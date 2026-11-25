@@ -239,7 +239,7 @@ impl EguiState {
         let tex_h = (ih as f32 * inv) as i32;
 
         let input = self.raw_input(pw, ph, inv)?;
-        let output = self.ctx.run_pass(input, |ctx| ui(ctx));
+        let mut output = self.ctx.run_pass(input, |ctx| ui(ctx));
         for (id, deltas) in &output.textures_delta.set {
             if matches!(id, egui::TextureId::Managed(_)) {
                 for delta in deltas {
@@ -247,6 +247,10 @@ impl EguiState {
                 }
             }
         }
+        // The `.set` deltas are uploaded above; mark the whole delta consumed so
+        // epaint's `TexturesDelta::drop` debug_assert passes (a debug build would
+        // otherwise panic here). `.free` ids aren't reclaimed in Unity yet.
+        output.textures_delta.clear();
         let primitives = self.ctx.tessellate(output.shapes, 1.0);
         self.render(pw, ph, (tex_w, tex_h), &primitives)
     }
