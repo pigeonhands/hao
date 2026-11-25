@@ -12,6 +12,12 @@ use ash::vk;
 
 use crate::input;
 
+// Attach-time path: inline-hook the live Vulkan functions when the game has
+// already loaded Vulkan (runtime injection), since dlsym interception only
+// catches load-time resolution. Child module → sees this module's privates.
+#[cfg(feature = "hooking")]
+pub(crate) mod attach;
+
 static REAL_GET_INSTANCE_PROC: Mutex<Option<vk::PFN_vkGetInstanceProcAddr>> = Mutex::new(None);
 static REAL_GET_DEVICE_PROC: Mutex<Option<vk::PFN_vkGetDeviceProcAddr>> = Mutex::new(None);
 static STATE: Mutex<Option<VkOverlay>> = Mutex::new(None);
@@ -256,8 +262,10 @@ impl VkOverlay {
         let pipeline_layout = device.create_pipeline_layout(&pl_info, None).unwrap();
 
         // Shaders
-        let vert_code = include_bytes!("shaders/egui.vert.spv");
-        let frag_code = include_bytes!("shaders/egui.frag.spv");
+        // Paths are relative to this file; it lives one level down in
+        // `vk_backend/`, so reach back up to `src/shaders/`.
+        let vert_code = include_bytes!("../shaders/egui.vert.spv");
+        let frag_code = include_bytes!("../shaders/egui.frag.spv");
 
         let vert_words: Vec<u32> = vert_code
             .chunks_exact(4)
@@ -820,7 +828,7 @@ impl VkOverlay {
 
         self.ctx.set_pixels_per_point(scale);
         let raw_input = input::gather(pw, ph, inv, &mut self.pointer_down, &mut self.keys_down, &mut self.last_pos);
-        let output = self.ctx.run_pass(raw_input, |ctx| draw(ctx));
+        let mut output = self.ctx.run_pass(raw_input, |ctx| draw(ctx));
 
         for (id, deltas) in &output.textures_delta.set {
             for delta in deltas {
@@ -830,6 +838,9 @@ impl VkOverlay {
         for id in &output.textures_delta.free {
             self.free_texture(ds, *id);
         }
+        // The deltas are now applied; clear them so epaint's TexturesDelta drop
+        // guard (which panics on unapplied deltas in debug builds) is satisfied.
+        output.textures_delta.clear();
 
         let primitives = self.ctx.tessellate(output.shapes, scale);
 

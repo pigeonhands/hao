@@ -76,6 +76,14 @@ pub fn is_visible() -> bool {
 /// Install OpenGL and Vulkan hooks. The first renderer the game activates wins.
 pub fn init() {
     tracing::info!("hao-egui-overlay: installing hooks");
+    // Attach-time injection: the game may already have Vulkan loaded and its
+    // entry points resolved, so dlsym interception (below) would never fire.
+    // Inline-hook the live swapchain/present functions instead, and skip the
+    // load-time hooks entirely when that succeeds.
+    #[cfg(all(feature = "vulkan", feature = "hooking"))]
+    if vk_backend::attach::try_init() {
+        return;
+    }
     #[cfg(feature = "hooking")]
     hook::install();
     #[cfg(feature = "opengl")]
