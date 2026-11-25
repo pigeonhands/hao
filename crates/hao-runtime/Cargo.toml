@@ -21,6 +21,7 @@ hao = { version = "0.0.11", path = "../hao", optional = true }
 # crate's trampoline is x86_64-only (Linux and Windows).
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 hooking = "0.6"
+iced-x86 = "1.21"
 
 # `alloc_console` gives a windowed game (no console) somewhere for logs to go.
 [target.'cfg(windows)'.dependencies]
