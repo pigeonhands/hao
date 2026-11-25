@@ -156,12 +156,59 @@ pub fn on_clr_init(callback: impl FnOnce(ClrHost) + Send + 'static) {
         std::thread::spawn(move || callback(host));
         return;
     }
+    // Attach-time injection: the stub may load *after* the game already ran
+    // coreclr_initialize, so hooking it would never fire. If the CLR is already
+    // up, capture its host directly from the exported GetCLRRuntimeHost and run
+    // the callback now (the runtime is fully started, so managed code is safe).
+    #[cfg(target_arch = "x86_64")]
+    if let Some(host) = try_capture_running_host() {
+        diag("on_clr_init: captured already-running CLR via GetCLRRuntimeHost");
+        let host = *HOST.get_or_init(|| host);
+        std::thread::spawn(move || callback(host));
+        return;
+    }
+
     diag("on_clr_init: HOST not set, registering callback + loader hook");
     CALLBACKS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(Box::new(callback));
     install_loader_hook();
+}
+
+/// If CoreCLR is already loaded *and initialized* (attach-time injection, after
+/// `coreclr_initialize` has run), capture the running host without hooking init.
+///
+/// hao runs inside the target process, so it can call the exported
+/// `GetCLRRuntimeHost` directly: it returns the live `CorHost2` (the same object
+/// `coreclr_create_delegate` expects), accepting `IID_IUnknown`. The default
+/// AppDomain id is 1. Returns `None` if CoreCLR isn't loaded or isn't started
+/// yet, in which case the caller falls back to hooking `coreclr_initialize`.
+#[cfg(target_arch = "x86_64")]
+fn try_capture_running_host() -> Option<ClrHost> {
+    // IID_IUnknown {00000000-0000-0000-C000-000000000046}.
+    const IID_IUNKNOWN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
+    type GetClrRuntimeHost = unsafe extern "C" fn(*const u8, *mut *mut c_void) -> c_int;
+
+    // CoreCLR is loaded by full path; dlopen by soname returns the same handle
+    // (no second copy). If it isn't loaded, this fails → fall back.
+    let lib = unsafe { libloading::Library::new(CORECLR) }.ok()?;
+    let get_host = unsafe { lib.get::<GetClrRuntimeHost>(b"GetCLRRuntimeHost\0") }.ok()?;
+    let create = unsafe { lib.get::<CoreclrCreateDelegate>(b"coreclr_create_delegate\0") }.ok()?;
+    let create_delegate: CoreclrCreateDelegate = *create;
+
+    let mut host: *mut c_void = std::ptr::null_mut();
+    let code = unsafe { (*get_host)(IID_IUNKNOWN.as_ptr(), &mut host) };
+    std::mem::forget(lib); // keep CoreCLR mapped for the life of the process
+
+    if code != 0 || host.is_null() {
+        return None; // not initialized yet → hook coreclr_initialize instead
+    }
+    Some(ClrHost {
+        handle: host,
+        domain: 1,
+        create_delegate,
+    })
 }
 
 /// Runs the queued callbacks on a background thread, off the init thread.
@@ -269,8 +316,7 @@ fn install_loader_hook() {
         fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     }
     const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
-    let probe =
-        unsafe { dlsym(RTLD_DEFAULT, c"coreclr_initialize".as_ptr()) };
+    let probe = unsafe { dlsym(RTLD_DEFAULT, c"coreclr_initialize".as_ptr()) };
     if !probe.is_null() {
         diag("coreclr already loaded, hooking directly");
         tracing::info!("{CORECLR} is already loaded, hooking coreclr_initialize directly");
@@ -313,9 +359,7 @@ extern "C" fn dlopen_detour(filename: *const c_char, flags: c_int) -> *mut c_voi
             unsafe extern "C" {
                 fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
             }
-            let sym = unsafe {
-                dlsym(handle, c"coreclr_initialize".as_ptr())
-            };
+            let sym = unsafe { dlsym(handle, c"coreclr_initialize".as_ptr()) };
             if !sym.is_null() {
                 hook_coreclr_init();
             }
@@ -331,7 +375,11 @@ fn install_loader_hook() {
     }
     tracing::info!("hooking LoadLibraryExW to wait for {CORECLR}");
     match unsafe {
-        hooking::Hook::by_name(Some(c"kernelbase.dll"), c"LoadLibraryExW", loadlibrary_detour as *mut u8)
+        hooking::Hook::by_name(
+            Some(c"kernelbase.dll"),
+            c"LoadLibraryExW",
+            loadlibrary_detour as *mut u8,
+        )
     } {
         Ok(mut hook) => {
             if let Err(e) = unsafe { hook.apply_hook() } {
@@ -349,7 +397,8 @@ extern "C" fn loadlibrary_detour(
     file: *mut c_void,
     flags: u32,
 ) -> *mut c_void {
-    let original = hooking::original_function_ptr().expect("original! inside the LoadLibraryExW hook");
+    let original =
+        hooking::original_function_ptr().expect("original! inside the LoadLibraryExW hook");
     let original: unsafe extern "C" fn(*const u16, *mut c_void, u32) -> *mut c_void =
         unsafe { std::mem::transmute(original.as_ptr()) };
     let handle = unsafe { original(filename, file, flags) };
