@@ -1227,10 +1227,7 @@ pub(crate) fn write_module(module: &Module) -> Result<Vec<u8>> {
         .find_rva(cor20_rva as usize)
         .ok_or_else(|| err("CLR runtime header is not inside any section"))?
         .virtual_address;
-    let content_offset = align_up(
-        (cor20_rva - code_va) as usize + ImageCor20Header::SIZE,
-        8,
-    );
+    let content_offset = align_up((cor20_rva - code_va) as usize + ImageCor20Header::SIZE, 8);
     let section_rva = code_va + content_offset as u32;
 
     let mut writer = ModuleWriter::new(module, section_rva);
@@ -1378,7 +1375,8 @@ fn fix_section_overlaps(image: &mut PEImageDef, section_alignment: usize) {
             deltas.push((old_va, new_va, old_vsize));
             section.virtual_address = new_va;
         }
-        prev_end = section.virtual_address as usize + section.virtual_size().max(section.data.len());
+        prev_end =
+            section.virtual_address as usize + section.virtual_size().max(section.data.len());
     }
 
     if deltas.is_empty() {
@@ -1462,8 +1460,7 @@ fn rebuild_imports(section: &mut SectionHeap, is_pe32_plus: bool, is_dll: bool) 
     block[16..20].copy_from_slice(&section_va.to_le_bytes());
 
     if is_pe32_plus {
-        block[ilt_offset..ilt_offset + 8]
-            .copy_from_slice(&(hint_name_rva as u64).to_le_bytes());
+        block[ilt_offset..ilt_offset + 8].copy_from_slice(&(hint_name_rva as u64).to_le_bytes());
     } else {
         block[ilt_offset..ilt_offset + 4].copy_from_slice(&hint_name_rva.to_le_bytes());
     }

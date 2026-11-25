@@ -55,8 +55,7 @@ impl ChainImports {
     pub fn resolve(module: &mut Module) -> crate::error::Result<Self> {
         Ok(Self {
             exception: module.corlib_type(SystemType::Exception)?,
-            callconv_cdecl: module
-                .corlib_type(SystemRuntimeCompilerServicesType::CallConvCdecl)?,
+            callconv_cdecl: module.corlib_type(SystemRuntimeCompilerServicesType::CallConvCdecl)?,
             callconv_suppress_gc: module
                 .corlib_type(SystemRuntimeCompilerServicesType::CallConvSuppressGCTransition)?,
         })

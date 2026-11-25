@@ -183,10 +183,7 @@ impl WellKnownMethod {
     /// `System.Console` assembly) resolves to the right assembly rather than
     /// being forced into the corlib reference; fall back to corlib for
     /// freshly-generated modules whose dependencies aren't resolved.
-    pub fn resolve(
-        self,
-        module: &mut Module,
-    ) -> Result<(TypeDefOrRef, &'static str, MethodSig)> {
+    pub fn resolve(self, module: &mut Module) -> Result<(TypeDefOrRef, &'static str, MethodSig)> {
         let ty = resolve_type(module, self.declaring())?;
         let signature = self.signature(module)?;
         Ok((ty, self.method_name(), signature))
@@ -201,8 +198,11 @@ mod tests {
 
     #[test]
     fn resolves_common_methods() {
-        let mut module =
-            Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCoreImplementation(8));
+        let mut module = Module::new(
+            "Test",
+            ModuleKind::Dll,
+            TargetRuntime::NetCoreImplementation(8),
+        );
         for m in [
             WellKnownMethod::Console(ConsoleMethod::WriteLineStr),
             WellKnownMethod::Console(ConsoleMethod::ReadLine),

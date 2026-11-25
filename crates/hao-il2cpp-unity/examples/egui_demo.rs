@@ -82,11 +82,13 @@ extern "C" fn load() {
                     });
 
                     // Scroll test.
-                    egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
-                        for i in 1..=40 {
-                            ui.label(format!("scrollable line {i}"));
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            for i in 1..=40 {
+                                ui.label(format!("scrollable line {i}"));
+                            }
+                        });
                 });
         })?;
         tracing::info!("egui overlay running (F1 to toggle)");

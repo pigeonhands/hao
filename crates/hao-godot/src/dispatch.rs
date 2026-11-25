@@ -24,8 +24,7 @@ static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
 
 fn drain() {
-    let jobs: Vec<Job> =
-        std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+    let jobs: Vec<Job> = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
     for job in jobs {
         job();
     }
@@ -72,9 +71,7 @@ pub fn queue(f: impl FnOnce() + Send + 'static) -> Result<()> {
 
 /// Runs `f` on Godot's main thread and blocks the caller until the result
 /// is ready.
-pub fn call<R: Send + 'static>(
-    f: impl FnOnce() -> R + Send + 'static,
-) -> Result<R> {
+pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R> {
     if !crate::lifecycle::is_pump_active() {
         return Err(Error::Other(
             "dispatch: lifecycle pump not started — call lifecycle::start_pump or \

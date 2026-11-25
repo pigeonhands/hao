@@ -418,7 +418,10 @@ fn roundtrip_no_section_overlap() {
     let module = Module::from_bytes(&original).unwrap();
     let roundtripped = module.write().unwrap();
     assert_no_section_overlaps(&roundtripped);
-    eprintln!("roundtrip_no_section_overlap: passed, {} bytes", roundtripped.len());
+    eprintln!(
+        "roundtrip_no_section_overlap: passed, {} bytes",
+        roundtripped.len()
+    );
 }
 
 /// Roundtrip GodotSharp.dll, reload it, and verify the metadata is intact.
@@ -433,7 +436,10 @@ fn roundtrip_valid_metadata() {
 
     // Check BSJB signature by verifying we can read types.
     let scene_tree = reloaded.find_type("Godot", "SceneTree");
-    assert!(scene_tree.is_some(), "Godot.SceneTree not found in roundtripped module");
+    assert!(
+        scene_tree.is_some(),
+        "Godot.SceneTree not found in roundtripped module"
+    );
     assert_eq!(
         reloaded.all_types().len(),
         module.all_types().len(),
@@ -457,17 +463,17 @@ fn roundtrip_patch_and_reload() {
     };
     let mut module = Module::from_bytes(&original).unwrap();
 
-    let target = module.find_method("Godot.SceneTree", "InvokeGodotClassMethod").unwrap();
+    let target = module
+        .find_method("Godot.SceneTree", "InvokeGodotClassMethod")
+        .unwrap();
     let declaring = target.get().declaring_type.upgrade().unwrap();
     let module_ref = Entry::new(ModuleRef {
         name: "libtest_hook.so".to_string(),
         ..Default::default()
     });
     module.module_refs.push(module_ref.clone());
-    let mut pinvoke = Method::public_static(
-        "test_hook",
-        MethodSig::new_static(TypeSig::VOID, vec![]),
-    );
+    let mut pinvoke =
+        Method::public_static("test_hook", MethodSig::new_static(TypeSig::VOID, vec![]));
     pinvoke.flags |= MethodFlags::PinvokeImpl;
     pinvoke.impl_map = Some(ImplMap {
         flags: PInvokeMapFlags::CallConvCdecl | PInvokeMapFlags::NoMangle,
@@ -487,7 +493,10 @@ fn roundtrip_patch_and_reload() {
     assert!(hook.is_some(), "test_hook P/Invoke not found");
     let hook = hook.unwrap();
     let hook_data = hook.get();
-    let impl_map = hook_data.impl_map.as_ref().expect("P/Invoke impl_map missing");
+    let impl_map = hook_data
+        .impl_map
+        .as_ref()
+        .expect("P/Invoke impl_map missing");
     assert_eq!(impl_map.import_name, "test_hook");
     assert_eq!(impl_map.scope.get().name, "libtest_hook.so");
 }
@@ -502,7 +511,10 @@ fn roundtrip_entry_point_valid() {
         return;
     };
     let orig_image = PEImageDef::parse(&original).unwrap();
-    let orig_entry = orig_image.optional_header.standard_fields.address_of_entry_point;
+    let orig_entry = orig_image
+        .optional_header
+        .standard_fields
+        .address_of_entry_point;
     if orig_entry == 0 {
         eprintln!("no entry point in original, nothing to check");
         return;
@@ -512,7 +524,10 @@ fn roundtrip_entry_point_valid() {
     let module = Module::from_bytes(&original).unwrap();
     let roundtripped = module.write().unwrap();
     let new_image = PEImageDef::parse(&roundtripped).unwrap();
-    let new_entry = new_image.optional_header.standard_fields.address_of_entry_point;
+    let new_entry = new_image
+        .optional_header
+        .standard_fields
+        .address_of_entry_point;
     eprintln!("new entry point RVA: 0x{new_entry:x}");
 
     // The entry point must land inside some section.
@@ -530,10 +545,7 @@ fn roundtrip_entry_point_valid() {
     let entry_data = new_image.data_at_rva(new_entry);
     assert!(entry_data.is_some(), "cannot read data at entry point RVA");
     let bytes = entry_data.unwrap();
-    assert!(
-        bytes.len() >= 2,
-        "not enough data at entry point"
-    );
+    assert!(bytes.len() >= 2, "not enough data at entry point");
     assert_eq!(
         bytes[0..2],
         [0xFF, 0x25],

@@ -67,7 +67,11 @@ impl Game {
         let image = pewter::image::AnyImage::load(binary_bytes)
             .map_err(|e| Error::Binary(format!("{:?}", e)))?;
         let binary = Binary::read(&image, &metadata)?;
-        Ok(Self::new_with_image(metadata, binary, binary_bytes.to_vec()))
+        Ok(Self::new_with_image(
+            metadata,
+            binary,
+            binary_bytes.to_vec(),
+        ))
     }
 
     pub fn new(metadata: Metadata, binary: Binary) -> Self {
@@ -325,7 +329,10 @@ impl<'g> FieldView<'g> {
             crate::binary::TypeKind::Primitive(code) => *code,
             _ => return None,
         };
-        ConstValue::decode(code, self.game.metadata.default_value_data(value.data_index))
+        ConstValue::decode(
+            code,
+            self.game.metadata.default_value_data(value.data_index),
+        )
     }
 }
 

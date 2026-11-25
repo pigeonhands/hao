@@ -132,11 +132,14 @@ mod intercept {
         basename: &str,
         patch: impl Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync + 'static,
     ) {
-        TARGETS.lock().unwrap_or_else(|e| e.into_inner()).push(Target {
-            basename: basename.to_string(),
-            patch: Box::new(patch),
-            patched: Mutex::new(None),
-        });
+        TARGETS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Target {
+                basename: basename.to_string(),
+                patch: Box::new(patch),
+                patched: Mutex::new(None),
+            });
     }
 
     /// Installs the open/openat hooks so registered targets are intercepted.
@@ -190,7 +193,9 @@ mod intercept {
         if path.is_null() || BUILDING.with(Cell::get) {
             return None;
         }
-        let path = unsafe { CStr::from_ptr(path) }.to_string_lossy().into_owned();
+        let path = unsafe { CStr::from_ptr(path) }
+            .to_string_lossy()
+            .into_owned();
         let name = path.rsplit('/').next().unwrap_or(&path);
         // Lock scope: find target and get/build cached result, then drop lock
         // before any I/O (diag opens files → open_detour → redirect → deadlock
@@ -227,9 +232,8 @@ mod intercept {
                 tracing::error!("memfd_create failed for {path}");
                 return None;
             }
-            let written = unsafe {
-                libc_write(fd, patched.as_ptr() as *const c_void, patched.len())
-            };
+            let written =
+                unsafe { libc_write(fd, patched.as_ptr() as *const c_void, patched.len()) };
             if written < 0 || written as usize != patched.len() {
                 unsafe { libc_close(fd) };
                 tracing::error!("write to memfd failed for {path}");

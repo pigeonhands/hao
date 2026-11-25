@@ -22,9 +22,9 @@ pub mod format {
 pub fn decompress(rt: &Runtime, instance: usize) -> Result<()> {
     let err = DECOMPRESS.call1(rt, instance as u64)?;
     if err != 0 {
-        return Err(hao_runtime::Error::Other(
-            format!("Image.Decompress failed (godot error {err})")
-        ));
+        return Err(hao_runtime::Error::Other(format!(
+            "Image.Decompress failed (godot error {err})"
+        )));
     }
     Ok(())
 }
@@ -32,9 +32,9 @@ pub fn decompress(rt: &Runtime, instance: usize) -> Result<()> {
 pub fn convert(rt: &Runtime, instance: usize, format: i64) -> Result<()> {
     let err = CONVERT.call2(rt, instance as u64, format as u64)?;
     if err != 0 {
-        return Err(hao_runtime::Error::Other(
-            format!("Image.Convert failed (godot error {err})")
-        ));
+        return Err(hao_runtime::Error::Other(format!(
+            "Image.Convert failed (godot error {err})"
+        )));
     }
     Ok(())
 }
@@ -116,7 +116,9 @@ pub fn extract_rgba_compound(rt: &Runtime, rid: u64) -> Result<(u32, u32, Vec<u8
             Ok(()) => {
                 let (w, h) = (header.width as u32, header.height as u32);
                 if w == 0 || h == 0 {
-                    return Err(hao_runtime::Error::Other("image has zero dimensions".into()));
+                    return Err(hao_runtime::Error::Other(
+                        "image has zero dimensions".into(),
+                    ));
                 }
                 let data = buf[header_size..header_size + header.data_len as usize].to_vec();
                 return Ok((w, h, data));
@@ -151,7 +153,9 @@ pub fn extract_rgba(rt: &Runtime, instance: usize) -> Result<(u32, u32, Vec<u8>)
         }
     }
     if w == 0 || h == 0 {
-        return Err(hao_runtime::Error::Other("image has zero dimensions".into()));
+        return Err(hao_runtime::Error::Other(
+            "image has zero dimensions".into(),
+        ));
     }
 
     let arr = get_data(rt, instance)?;

@@ -39,7 +39,10 @@ fn matches_hand_built_body() {
         &mut module,
         WellKnownMethod::TypeExt(TypeExtMethod::GetTypeStatic),
     );
-    let get_method = wk(&mut module, WellKnownMethod::TypeExt(TypeExtMethod::GetMethodBF));
+    let get_method = wk(
+        &mut module,
+        WellKnownMethod::TypeExt(TypeExtMethod::GetMethodBF),
+    );
     let get_full_name = wk(&mut module, WellKnownMethod::Type(TypeMethod::GetFullName));
     let method_handle = wk(
         &mut module,
@@ -141,7 +144,9 @@ fn control_flow_matches_hand_built_body() {
     let app_domain = module.corlib_type(SystemType::AppDomain).unwrap();
     let assembly = module.corlib_type(SystemReflectionType::Assembly).unwrap();
     let get_current_domain = module
-        .import_well_known_method(WellKnownMethod::AppDomain(AppDomainMethod::GetCurrentDomain))
+        .import_well_known_method(WellKnownMethod::AppDomain(
+            AppDomainMethod::GetCurrentDomain,
+        ))
         .unwrap();
     let get_assemblies = module
         .import_well_known_method(WellKnownMethod::AppDomain(AppDomainMethod::GetAssemblies))
@@ -214,8 +219,7 @@ fn control_flow_matches_hand_built_body() {
                 e.ldstr("x").stloc(needle);
                 let domain = e.declare_local(TypeSig::class(app_domain.clone()));
                 e.call(&get_current_domain).stloc(domain);
-                let asms =
-                    e.declare_local(TypeSig::sz_array(TypeSig::class(assembly.clone())));
+                let asms = e.declare_local(TypeSig::sz_array(TypeSig::class(assembly.clone())));
                 e.ldloc(domain).callvirt(&get_assemblies).stloc(asms);
                 let n = e.declare_local(TypeSig::INT32);
                 e.ldloc(asms).op(OpCode::Ldlen).op(OpCode::Conv_I4).stloc(n);

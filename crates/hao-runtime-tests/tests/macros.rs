@@ -20,7 +20,11 @@ fn runtime() -> Option<Runtime> {
 }
 
 fn new_module(name: &str) -> Module {
-    Module::new(name, ModuleKind::Dll, TargetRuntime::NetCoreImplementation(8))
+    Module::new(
+        name,
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(8),
+    )
 }
 
 extern "C" fn add_ten(x: u64) -> u64 {
@@ -175,7 +179,9 @@ fn managed_body_control_flow_executes() {
     );
     let get_asm_name = wk(
         &mut module,
-        WellKnownMethod::Assembly(hao_runtime::hao::dotnet::entries::well_known::AssemblyMethod::GetName),
+        WellKnownMethod::Assembly(
+            hao_runtime::hao::dotnet::entries::well_known::AssemblyMethod::GetName,
+        ),
     );
     let get_name_prop = wk(
         &mut module,

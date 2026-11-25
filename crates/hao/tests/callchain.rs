@@ -106,7 +106,10 @@ fn matches_hand_built_body() {
                 e.ldloc(out_ptr).ldc_i4(8).op(OpCode::Add);
                 e.ldloc(peeked).op(OpCode::Stind_I8);
                 // then the tail bounds check
-                e.ldc_i4(16).op(OpCode::Conv_I8).ldloc(peeked).op(OpCode::Add);
+                e.ldc_i4(16)
+                    .op(OpCode::Conv_I8)
+                    .ldloc(peeked)
+                    .op(OpCode::Add);
                 e.ldloc(cap).branch(OpCode::Bgt, err_null);
                 // tail copy at out_ptr + size_of::<TestHeader>()
                 e.ldloc(out_ptr).ldc_i4(16).op(OpCode::Add);
@@ -114,9 +117,15 @@ fn matches_hand_built_body() {
                 e.ldloc(peeked).op(OpCode::Conv_I4);
                 e.op(OpCode::Cpblk);
                 // success + error exits
-                e.ldc_i4(0).op(OpCode::Conv_I8).stloc(result).branch(OpCode::Leave, done);
+                e.ldc_i4(0)
+                    .op(OpCode::Conv_I8)
+                    .stloc(result)
+                    .branch(OpCode::Leave, done);
                 e.mark(err_null);
-                e.ldc_i4(7).op(OpCode::Conv_I8).stloc(result).branch(OpCode::Leave, done);
+                e.ldc_i4(7)
+                    .op(OpCode::Conv_I8)
+                    .stloc(result)
+                    .branch(OpCode::Leave, done);
             },
             |e| {
                 e.pop();
@@ -161,10 +170,7 @@ fn survives_a_module_round_trip() {
         &class,
         Method::public_static(
             "Run",
-            MethodSig::new_static(
-                TypeSig::INT64,
-                vec![TypeSig::INT64, TypeSig::NATIVE_INT],
-            ),
+            MethodSig::new_static(TypeSig::INT64, vec![TypeSig::INT64, TypeSig::NATIVE_INT]),
         )
         .with_body(body),
     );

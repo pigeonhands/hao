@@ -12,17 +12,27 @@ fn main() {
     let built = Command::new("dotnet")
         .args(["build", "-c", "Release", "-o"])
         .arg(&out)
-        .arg(format!("-p:BaseIntermediateOutputPath={}/obj/", out.display()))
+        .arg(format!(
+            "-p:BaseIntermediateOutputPath={}/obj/",
+            out.display()
+        ))
         .arg(&project)
         .output();
     match built {
         Ok(output) if output.status.success() => {
-            println!("cargo::rustc-env=HAO_TEST_LIB={}", out.join("TestLib.dll").display());
+            println!(
+                "cargo::rustc-env=HAO_TEST_LIB={}",
+                out.join("TestLib.dll").display()
+            );
             println!("cargo::rustc-cfg=hao_test_lib");
         }
         Ok(output) => println!(
             "cargo::warning=building TestLib failed, skipping binding tests: {}",
-            String::from_utf8_lossy(&output.stdout).lines().filter(|l| l.contains("error")).collect::<Vec<_>>().join(" ")
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|l| l.contains("error"))
+                .collect::<Vec<_>>()
+                .join(" ")
         ),
         Err(_) => println!("cargo::warning=dotnet not found, skipping binding tests"),
     }

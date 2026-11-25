@@ -38,7 +38,9 @@ extern "C" fn load() {
     };
     let assembly = std::env::var("HAO_REWRITE_ASSEMBLY").unwrap_or_else(|_| "sts2.dll".into());
     let lib = lib_path();
-    tracing::info!("rewriting {assembly}: call hao_tick at the start of {ty}::{method} (via {lib})");
+    tracing::info!(
+        "rewriting {assembly}: call hao_tick at the start of {ty}::{method} (via {lib})"
+    );
 
     hao_runtime::rewrite::intercept_assembly(&assembly, move |bytes| {
         hao_runtime::rewrite::patch_call(bytes, &ty, &method, &lib, "hao_tick")

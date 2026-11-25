@@ -33,7 +33,11 @@ pub fn set_ui_scale(scale: f32) {
 
 fn ui_scale() -> f32 {
     let bits = UI_SCALE.load(Ordering::Relaxed);
-    if bits == 0 { 1.0 } else { f32::from_bits(bits) }
+    if bits == 0 {
+        1.0
+    } else {
+        f32::from_bits(bits)
+    }
 }
 
 /// Registers a Unity texture object for use in egui as a user texture.
@@ -149,16 +153,41 @@ const KEYS: &[(crate::KeyCode, egui::Key)] = {
 const TEXT_KEYS: &[(crate::KeyCode, char, char)] = {
     use crate::KeyCode as K;
     &[
-        (K::A, 'a', 'A'), (K::B, 'b', 'B'), (K::C, 'c', 'C'), (K::D, 'd', 'D'),
-        (K::E, 'e', 'E'), (K::F, 'f', 'F'), (K::G, 'g', 'G'), (K::H, 'h', 'H'),
-        (K::I, 'i', 'I'), (K::J, 'j', 'J'), (K::K, 'k', 'K'), (K::L, 'l', 'L'),
-        (K::M, 'm', 'M'), (K::N, 'n', 'N'), (K::O, 'o', 'O'), (K::P, 'p', 'P'),
-        (K::Q, 'q', 'Q'), (K::R, 'r', 'R'), (K::S, 's', 'S'), (K::T, 't', 'T'),
-        (K::U, 'u', 'U'), (K::V, 'v', 'V'), (K::W, 'w', 'W'), (K::X, 'x', 'X'),
-        (K::Y, 'y', 'Y'), (K::Z, 'z', 'Z'),
-        (K::ALPHA0, '0', ')'), (K::ALPHA1, '1', '!'), (K::ALPHA2, '2', '@'),
-        (K::ALPHA3, '3', '#'), (K(52), '4', '$'), (K(53), '5', '%'),
-        (K(54), '6', '^'), (K(55), '7', '&'), (K(56), '8', '*'),
+        (K::A, 'a', 'A'),
+        (K::B, 'b', 'B'),
+        (K::C, 'c', 'C'),
+        (K::D, 'd', 'D'),
+        (K::E, 'e', 'E'),
+        (K::F, 'f', 'F'),
+        (K::G, 'g', 'G'),
+        (K::H, 'h', 'H'),
+        (K::I, 'i', 'I'),
+        (K::J, 'j', 'J'),
+        (K::K, 'k', 'K'),
+        (K::L, 'l', 'L'),
+        (K::M, 'm', 'M'),
+        (K::N, 'n', 'N'),
+        (K::O, 'o', 'O'),
+        (K::P, 'p', 'P'),
+        (K::Q, 'q', 'Q'),
+        (K::R, 'r', 'R'),
+        (K::S, 's', 'S'),
+        (K::T, 't', 'T'),
+        (K::U, 'u', 'U'),
+        (K::V, 'v', 'V'),
+        (K::W, 'w', 'W'),
+        (K::X, 'x', 'X'),
+        (K::Y, 'y', 'Y'),
+        (K::Z, 'z', 'Z'),
+        (K::ALPHA0, '0', ')'),
+        (K::ALPHA1, '1', '!'),
+        (K::ALPHA2, '2', '@'),
+        (K::ALPHA3, '3', '#'),
+        (K(52), '4', '$'),
+        (K(53), '5', '%'),
+        (K(54), '6', '^'),
+        (K(55), '7', '&'),
+        (K(56), '8', '*'),
         (K(57), '9', '('),
         (K::SPACE, ' ', ' '),
     ]
@@ -429,12 +458,10 @@ impl EguiState {
                 };
                 let wanted = match mesh.texture_id {
                     egui::TextureId::Managed(_) => atlas_obj,
-                    egui::TextureId::User(id) => {
-                        match user_textures.get(&id) {
-                            Some(handle) => handle.target(),
-                            None => atlas_obj,
-                        }
-                    }
+                    egui::TextureId::User(id) => match user_textures.get(&id) {
+                        Some(handle) => handle.target(),
+                        None => atlas_obj,
+                    },
                 };
                 if wanted != active_texture {
                     material.set_main_texture(Texture2D(wanted))?;

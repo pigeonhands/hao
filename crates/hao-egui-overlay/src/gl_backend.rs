@@ -84,9 +84,10 @@ unsafe fn frame_gl() {
 
     // Query viewport for screen size
     let mut viewport = [0i32; 4];
-    let gl_get_integerv: unsafe extern "C" fn(u32, *mut i32) = std::mem::transmute(
-        libc::dlsym(libc::RTLD_DEFAULT, b"glGetIntegerv\0".as_ptr() as _),
-    );
+    let gl_get_integerv: unsafe extern "C" fn(u32, *mut i32) = std::mem::transmute(libc::dlsym(
+        libc::RTLD_DEFAULT,
+        b"glGetIntegerv\0".as_ptr() as _,
+    ));
     gl_get_integerv(0x0BA2 /* GL_VIEWPORT */, viewport.as_mut_ptr());
     let (w, h) = (viewport[2].max(1) as u32, viewport[3].max(1) as u32);
 
@@ -95,16 +96,19 @@ unsafe fn frame_gl() {
     let (pw, ph) = (w as f32 * inv, h as f32 * inv);
 
     state.ctx.set_pixels_per_point(scale);
-    let raw_input =
-        input::gather(pw, ph, inv, &mut state.pointer_down, &mut state.keys_down, &mut state.last_pos);
+    let raw_input = input::gather(
+        pw,
+        ph,
+        inv,
+        &mut state.pointer_down,
+        &mut state.keys_down,
+        &mut state.last_pos,
+    );
     let mut output = state.ctx.run_pass(raw_input, |ctx| draw(ctx));
     let primitives = state.ctx.tessellate(output.shapes, scale);
-    state.painter.paint_and_update_textures(
-        [w, h],
-        scale,
-        &primitives,
-        &mut output.textures_delta,
-    );
+    state
+        .painter
+        .paint_and_update_textures([w, h], scale, &primitives, &mut output.textures_delta);
 }
 
 /// LD_PRELOAD hook: exported as `glXSwapBuffers` so the game's GL calls

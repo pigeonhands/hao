@@ -38,7 +38,11 @@ fn call(host: hao_godot::ClrHost) -> Result<(), String> {
 
     tracing::info!("resolving System.Environment.get_ProcessId");
     let pointer = runtime
-        .method_pointer("System.Private.CoreLib", "System.Environment", "get_ProcessId")
+        .method_pointer(
+            "System.Private.CoreLib",
+            "System.Environment",
+            "get_ProcessId",
+        )
         .map_err(|e| e.to_string())?;
 
     let get_process_id: extern "C" fn() -> i32 = unsafe { std::mem::transmute(pointer) };

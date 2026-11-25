@@ -9,26 +9,26 @@
 //! static methods on CoreCLR, or any static method on Mono. Bindings generated
 //! by `hao-runtime-macros` produce such methods for you.
 
-pub mod bindings;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod attach;
+pub mod bindings;
 pub mod console;
-pub mod jit;
 #[cfg(feature = "coreclr")]
 mod coreclr;
 mod error;
+pub mod jit;
 // Only CoreCLR consumes the `Hao.Loader` helper assembly; the `coreclr`
 // feature always enables `hao`, so this is where it belongs.
 #[cfg(feature = "coreclr")]
 mod loader;
-#[cfg(feature = "coreclr")]
-pub mod profiler;
-#[cfg(feature = "hao")]
-pub mod rewrite;
-#[cfg(feature = "reflect")]
-pub mod reflect;
 #[cfg(feature = "mono")]
 mod mono;
+#[cfg(feature = "coreclr")]
+pub mod profiler;
+#[cfg(feature = "reflect")]
+pub mod reflect;
+#[cfg(feature = "hao")]
+pub mod rewrite;
 
 use std::{ffi::c_void, path::Path, sync::Arc};
 
@@ -59,9 +59,7 @@ pub enum Backend {
 // `match &*self.0` is a non-exhaustive match on the (still inhabited) `&Inner`.
 // Require a backend explicitly rather than emit a wall of E0004s.
 #[cfg(not(any(feature = "coreclr", feature = "mono")))]
-compile_error!(
-    "hao-runtime requires a backend feature: enable `coreclr` (the default) or `mono`"
-);
+compile_error!("hao-runtime requires a backend feature: enable `coreclr` (the default) or `mono`");
 
 enum Inner {
     #[cfg(feature = "coreclr")]

@@ -211,8 +211,7 @@ pub fn intercept_process(
     let lib = lib_name.to_string();
 
     hao_runtime::rewrite::intercept_assembly(assembly_basename, move |bytes| {
-        let result =
-            hao_runtime::rewrite::patch_call(bytes, &ty, &method, &lib, "hao_godot_tick");
+        let result = hao_runtime::rewrite::patch_call(bytes, &ty, &method, &lib, "hao_godot_tick");
         if result.is_ok() {
             PUMP_ACTIVE.store(true, Ordering::SeqCst);
         }

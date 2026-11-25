@@ -122,7 +122,11 @@ impl Mod {
                 }
 
                 ui.separator();
-                let ready = self.inventory.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+                let ready = self
+                    .inventory
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some();
                 ui.add_enabled_ui(ready, |ui| {
                     ui.label(if ready {
                         "Add item:"
@@ -132,7 +136,10 @@ impl Mod {
                     ui.horizontal_wrapped(|ui| {
                         for (name, value) in ITEMS {
                             if ui.button(*name).clicked() {
-                                self.pending.lock().unwrap_or_else(|e| e.into_inner()).push(*value);
+                                self.pending
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .push(*value);
                             }
                         }
                     });

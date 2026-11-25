@@ -138,11 +138,7 @@ impl Module {
     }
 
     /// Gets a reference to a type in the referenced assembly `assembly`.
-    pub fn import_type_from(
-        &mut self,
-        assembly: &str,
-        ty: impl TypeName,
-    ) -> Result<TypeDefOrRef> {
+    pub fn import_type_from(&mut self, assembly: &str, ty: impl TypeName) -> Result<TypeDefOrRef> {
         let (namespace, name) = ty.type_name();
         self.import_type_from_named(assembly, &namespace, &name)
     }
@@ -257,7 +253,9 @@ impl Module {
                 .get()
                 .find_field(name)
                 .map(MemberToken::Field)
-                .ok_or_else(|| not_found(format!("{}::{}", display_name(namespace, type_name), name))),
+                .ok_or_else(|| {
+                    not_found(format!("{}::{}", display_name(namespace, type_name), name))
+                }),
             parent => Ok(MemberToken::MemberRef(self.import_member_ref(
                 parent,
                 name,

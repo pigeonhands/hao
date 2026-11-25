@@ -72,16 +72,30 @@ impl ElementType {
     pub fn is_integer(self) -> bool {
         matches!(
             self,
-            Self::Boolean | Self::Char | Self::I1 | Self::U1 | Self::I2 | Self::U2
-                | Self::I4 | Self::U4 | Self::I8 | Self::U8 | Self::I | Self::U
+            Self::Boolean
+                | Self::Char
+                | Self::I1
+                | Self::U1
+                | Self::I2
+                | Self::U2
+                | Self::I4
+                | Self::U4
+                | Self::I8
+                | Self::U8
+                | Self::I
+                | Self::U
         )
     }
 
     pub fn is_reference(self) -> bool {
         matches!(
             self,
-            Self::String | Self::Class | Self::Object | Self::GenericInst
-                | Self::Array | Self::SzArray
+            Self::String
+                | Self::Class
+                | Self::Object
+                | Self::GenericInst
+                | Self::Array
+                | Self::SzArray
         )
     }
 
@@ -714,9 +728,10 @@ impl Method {
         let state = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
         let state_ptr = state as *const std::sync::atomic::AtomicBool;
 
-        let mut hook =
-            unsafe { hooking::Hook::create(self.code() as *mut u8, void_block_trampoline as *mut u8) }
-                .map_err(Error::Hook)?;
+        let mut hook = unsafe {
+            hooking::Hook::create(self.code() as *mut u8, void_block_trampoline as *mut u8)
+        }
+        .map_err(Error::Hook)?;
         let original = hook.data.original_fn_call_stub_data.as_ptr() as usize;
         register(original, state_ptr as usize);
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
@@ -741,7 +756,8 @@ pub struct VoidBlockHook {
 impl VoidBlockHook {
     /// When `true`, calls to the hooked method return immediately.
     pub fn set_blocked(&self, blocked: bool) {
-        self.state.store(blocked, std::sync::atomic::Ordering::Relaxed);
+        self.state
+            .store(blocked, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn is_blocked(&self) -> bool {
@@ -787,7 +803,11 @@ pub struct GenericHookMeta {
 #[cfg(target_arch = "x86_64")]
 struct GenericHookEntry {
     meta: GenericHookMeta,
-    callback: Box<dyn Fn(usize, &GenericHookMeta, &mut hooking::SavedRegs) -> hooking::HookAction + Send + Sync>,
+    callback: Box<
+        dyn Fn(usize, &GenericHookMeta, &mut hooking::SavedRegs) -> hooking::HookAction
+            + Send
+            + Sync,
+    >,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -820,7 +840,10 @@ impl Method {
     /// ```
     pub fn hook_generic(
         &self,
-        callback: impl Fn(usize, &GenericHookMeta, &mut hooking::SavedRegs) -> hooking::HookAction + Send + Sync + 'static,
+        callback: impl Fn(usize, &GenericHookMeta, &mut hooking::SavedRegs) -> hooking::HookAction
+            + Send
+            + Sync
+            + 'static,
     ) -> Result<crate::MethodHook> {
         let meta = self.build_generic_meta();
         let entry = GenericHookEntry {
@@ -829,10 +852,7 @@ impl Method {
         };
 
         let mut hook = unsafe {
-            hooking::Hook::create_save_registers(
-                self.code() as *mut u8,
-                generic_hook_dispatch,
-            )
+            hooking::Hook::create_save_registers(self.code() as *mut u8, generic_hook_dispatch)
         }
         .map_err(Error::Hook)?;
 
@@ -890,7 +910,11 @@ impl Method {
                 continue;
             };
 
-            params.push(GenericParam { slot, type_info: info, name });
+            params.push(GenericParam {
+                slot,
+                type_info: info,
+                name,
+            });
         }
 
         let ret_ty = unsafe { (self.il2cpp.api.il2cpp_method_get_return_type)(self.ptr) };

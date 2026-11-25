@@ -69,9 +69,9 @@ pub fn set_runtime(rt: Runtime) {
 /// Returns the stored runtime, or an error if [`set_runtime`] hasn't
 /// been called yet.
 pub fn runtime() -> hao_runtime::Result<&'static Runtime> {
-    RUNTIME
-        .get()
-        .ok_or_else(|| hao_runtime::Error::NotFound("runtime not set — call set_runtime first".into()))
+    RUNTIME.get().ok_or_else(|| {
+        hao_runtime::Error::NotFound("runtime not set — call set_runtime first".into())
+    })
 }
 
 /// Allocates a console (on platforms that need one) and installs a `tracing`
@@ -79,8 +79,8 @@ pub fn runtime() -> hao_runtime::Result<&'static Runtime> {
 /// from `RUST_LOG`, defaulting to `info`. Safe to call more than once.
 pub fn init_logging() {
     hao_runtime::console::alloc_console();
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "info".into());
+    let filter =
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)

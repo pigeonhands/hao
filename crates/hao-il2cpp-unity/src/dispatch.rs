@@ -25,11 +25,9 @@ static PUMP_ERR: OnceLock<Option<String>> = OnceLock::new();
 static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
 
 fn ensure_pump() -> Result<()> {
-    let err = PUMP_ERR.get_or_init(|| {
-        match super::lifecycle::on_update(drain) {
-            Ok(()) => None,
-            Err(e) => Some(e.to_string()),
-        }
+    let err = PUMP_ERR.get_or_init(|| match super::lifecycle::on_update(drain) {
+        Ok(()) => None,
+        Err(e) => Some(e.to_string()),
     });
     match err {
         None => Ok(()),
@@ -38,8 +36,7 @@ fn ensure_pump() -> Result<()> {
 }
 
 fn drain() {
-    let jobs: Vec<Job> =
-        std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
+    let jobs: Vec<Job> = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
     for job in jobs {
         job();
     }
@@ -79,9 +76,7 @@ pub fn queue(f: impl FnOnce() + Send + 'static) -> Result<()> {
 
 /// Runs `f` on Unity's main thread and blocks the caller until the result
 /// is ready.
-pub fn call<R: Send + 'static>(
-    f: impl FnOnce() -> R + Send + 'static,
-) -> Result<R> {
+pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R> {
     ensure_pump()?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     tracing::debug!("dispatch::call: queuing job");
@@ -93,7 +88,8 @@ pub fn call<R: Send + 'static>(
             let _ = tx.send(f());
         }));
     wake();
-    let result = rx.recv()
+    let result = rx
+        .recv()
         .map_err(|_| Error::Exception("main-thread dispatch: channel closed".into()));
     tracing::debug!("dispatch::call: job completed");
     result

@@ -401,9 +401,7 @@ impl CoreClr {
                 invoke_float: std::mem::transmute::<*const c_void, ManagedInvokeFloat>(
                     invoke_float,
                 ),
-                get_type_names: std::mem::transmute::<*const c_void, GetTypeNames>(
-                    get_type_names,
-                ),
+                get_type_names: std::mem::transmute::<*const c_void, GetTypeNames>(get_type_names),
                 get_method_names: std::mem::transmute::<*const c_void, GetMethodNames>(
                     get_method_names,
                 ),
@@ -689,4 +687,3 @@ fn read_cotask_utf16(ptr: *mut CharT) -> String {
 }
 
 const LOADER: &str = "Hao.Loader";
-

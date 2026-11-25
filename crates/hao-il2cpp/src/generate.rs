@@ -485,7 +485,11 @@ impl<'a> Generator<'a> {
                 return Some(*e);
             }
         }
-        match &self.binary.type_at(self.metadata.type_fields(ty).first()?.type_index)?.kind {
+        match &self
+            .binary
+            .type_at(self.metadata.type_fields(ty).first()?.type_index)?
+            .kind
+        {
             TypeKind::Primitive(e) => Some(*e),
             _ => None,
         }
@@ -665,7 +669,10 @@ impl<'a> Generator<'a> {
         index: usize,
         is_field: bool,
     ) -> Option<String> {
-        let ty = self.metadata.type_definitions.get(usize::try_from(decl).ok()?)?;
+        let ty = self
+            .metadata
+            .type_definitions
+            .get(usize::try_from(decl).ok()?)?;
         let name_index = if is_field {
             let start = ty.field_start.max(0) as usize;
             self.metadata.fields.get(start + index)?.name_index
@@ -790,18 +797,24 @@ impl<'a> Generator<'a> {
     ) -> Option<CustomAttributeCtor> {
         match self.type_ref(module, decl) {
             TypeDefOrRef::TypeDef(def) => {
-                let method_start = self.metadata.type_definitions.get(decl as usize)?.method_start;
+                let method_start = self
+                    .metadata
+                    .type_definitions
+                    .get(decl as usize)?
+                    .method_start;
                 let local = usize::try_from(ctor_index - method_start).ok()?;
                 Some(CustomAttributeCtor::Method(
                     def.get().methods.get(local)?.clone(),
                 ))
             }
-            TypeDefOrRef::TypeRef(r) => Some(CustomAttributeCtor::MemberRef(Entry::new(MemberRef {
-                parent: MemberRefParent::TypeRef(r),
-                name: ".ctor".into(),
-                signature: MemberRefSig::Method(MethodSig::new_instance(TypeSig::VOID, params)),
-                custom_attributes: Vec::new(),
-            }))),
+            TypeDefOrRef::TypeRef(r) => {
+                Some(CustomAttributeCtor::MemberRef(Entry::new(MemberRef {
+                    parent: MemberRefParent::TypeRef(r),
+                    name: ".ctor".into(),
+                    signature: MemberRefSig::Method(MethodSig::new_instance(TypeSig::VOID, params)),
+                    custom_attributes: Vec::new(),
+                })))
+            }
             TypeDefOrRef::TypeSpec(_) => None,
         }
     }
@@ -1208,7 +1221,11 @@ mod tests {
                         member_attributes += param.get().custom_attributes.len();
                     }
                 }
-                member_attributes += t.fields.iter().map(|f| f.get().custom_attributes.len()).sum::<usize>();
+                member_attributes += t
+                    .fields
+                    .iter()
+                    .map(|f| f.get().custom_attributes.len())
+                    .sum::<usize>();
             }
         }
 
@@ -1228,7 +1245,13 @@ mod tests {
             type_attributes.contains("System.Reflection.DefaultMemberAttribute"),
             "DefaultMember should still be present"
         );
-        assert!(default_member_item, "DefaultMember(\"Item\") argument should round-trip");
-        assert!(member_attributes > 0, "expected recovered method/field/param attributes");
+        assert!(
+            default_member_item,
+            "DefaultMember(\"Item\") argument should round-trip"
+        );
+        assert!(
+            member_attributes > 0,
+            "expected recovered method/field/param attributes"
+        );
     }
 }

@@ -33,7 +33,9 @@ pub fn get_current_animation(rt: &Runtime, instance: usize) -> Result<*const c_v
 }
 
 pub fn get_speed_scale(rt: &Runtime, instance: usize) -> Result<f32> {
-    Ok(f32::from_bits(GET_SPEED_SCALE.call1(rt, instance as u64)? as u32))
+    Ok(f32::from_bits(
+        GET_SPEED_SCALE.call1(rt, instance as u64)? as u32
+    ))
 }
 
 pub fn set_speed_scale(rt: &Runtime, instance: usize, scale: f32) -> Result<()> {

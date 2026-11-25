@@ -24,9 +24,9 @@ mod api;
 mod error;
 #[cfg(unix)]
 mod loader;
-mod typed;
 #[cfg(feature = "reflect")]
 pub mod reflect;
+mod typed;
 
 use std::{
     ffi::{c_void, CStr, CString},
@@ -244,7 +244,12 @@ impl Il2Cpp {
         };
         for class in image.classes() {
             if let Some(method) = class.methods().find(|m| m.token() == token) {
-                tracing::trace!(image = image_name, token, class = class.name(), "found method by token");
+                tracing::trace!(
+                    image = image_name,
+                    token,
+                    class = class.name(),
+                    "found method by token"
+                );
                 return Ok(method);
             }
         }
@@ -272,7 +277,11 @@ impl Il2Cpp {
         // Array elements follow the header (object header, bounds, length): 4 pointers.
         let base = 4 * std::mem::size_of::<usize>();
         unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), (array as *mut u8).add(base), bytes.len());
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                (array as *mut u8).add(base),
+                bytes.len(),
+            );
         }
         Ok(Object(array))
     }
@@ -340,11 +349,8 @@ impl Il2Cpp {
 
         if !cls.is_null() {
             if let Ok(to_string) = cstring("ToString") {
-                let method = (self.api.il2cpp_class_get_method_from_name)(
-                    cls,
-                    to_string.as_ptr(),
-                    0,
-                );
+                let method =
+                    (self.api.il2cpp_class_get_method_from_name)(cls, to_string.as_ptr(), 0);
                 if !method.is_null() {
                     let mut nested: Ptr = std::ptr::null_mut();
                     let str_obj = (self.api.il2cpp_runtime_invoke)(

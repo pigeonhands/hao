@@ -25,7 +25,9 @@ pub fn set_position(rt: &Runtime, instance: usize, pos: u64) -> Result<()> {
 }
 
 pub fn get_rotation(rt: &Runtime, instance: usize) -> Result<f32> {
-    Ok(f32::from_bits(GET_ROTATION.call1(rt, instance as u64)? as u32))
+    Ok(f32::from_bits(
+        GET_ROTATION.call1(rt, instance as u64)? as u32
+    ))
 }
 
 pub fn set_rotation(rt: &Runtime, instance: usize, radians: f32) -> Result<()> {

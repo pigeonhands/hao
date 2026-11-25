@@ -31,7 +31,9 @@ pub mod dispatch;
 #[cfg(feature = "egui")]
 pub mod egui {
     //! egui integration (requires the `egui` feature). See [`on_egui`].
-    pub use crate::egui_backend::{on_egui, register_user_texture, set_ui_scale, unregister_user_texture};
+    pub use crate::egui_backend::{
+        on_egui, register_user_texture, set_ui_scale, unregister_user_texture,
+    };
     pub use ::egui::*;
 }
 #[cfg(feature = "egui")]
@@ -40,9 +42,9 @@ pub mod gl;
 mod lifecycle;
 mod objects;
 mod overlay;
-mod scene;
 #[cfg(feature = "reflect")]
 pub mod reflect;
+mod scene;
 mod values;
 
 pub use hao_il2cpp_runtime as runtime;

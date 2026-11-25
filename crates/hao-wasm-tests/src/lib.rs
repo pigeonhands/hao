@@ -62,9 +62,17 @@ pub extern "C" fn create_assembly() -> i64 {
 /// # Safety
 /// Both pointers must point to their lengths of readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn il2cpp_assemblies(metadata: *const u8, metadata_len: usize, binary: *const u8, binary_len: usize) -> i64 {
+pub unsafe extern "C" fn il2cpp_assemblies(
+    metadata: *const u8,
+    metadata_len: usize,
+    binary: *const u8,
+    binary_len: usize,
+) -> i64 {
     let generate = || -> hao_il2cpp::Result<i64> {
-        let game = hao_il2cpp::Game::from_bytes(unsafe { bytes(metadata, metadata_len) }.to_vec(), unsafe { bytes(binary, binary_len) })?;
+        let game = hao_il2cpp::Game::from_bytes(
+            unsafe { bytes(metadata, metadata_len) }.to_vec(),
+            unsafe { bytes(binary, binary_len) },
+        )?;
         let assemblies = game.generate()?;
         for assembly in &assemblies {
             assembly.module.write()?;

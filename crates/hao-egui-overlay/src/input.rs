@@ -173,33 +173,68 @@ const KEY_RALT: u8 = 108;
 
 const KEYS: &[(u8, egui::Key)] = &[
     // Letters
-    (38, egui::Key::A), (56, egui::Key::B), (54, egui::Key::C),
-    (40, egui::Key::D), (26, egui::Key::E), (41, egui::Key::F),
-    (42, egui::Key::G), (43, egui::Key::H), (31, egui::Key::I),
-    (44, egui::Key::J), (45, egui::Key::K), (46, egui::Key::L),
-    (58, egui::Key::M), (57, egui::Key::N), (32, egui::Key::O),
-    (33, egui::Key::P), (24, egui::Key::Q), (27, egui::Key::R),
-    (39, egui::Key::S), (28, egui::Key::T), (30, egui::Key::U),
-    (55, egui::Key::V), (25, egui::Key::W), (53, egui::Key::X),
-    (29, egui::Key::Y), (52, egui::Key::Z),
+    (38, egui::Key::A),
+    (56, egui::Key::B),
+    (54, egui::Key::C),
+    (40, egui::Key::D),
+    (26, egui::Key::E),
+    (41, egui::Key::F),
+    (42, egui::Key::G),
+    (43, egui::Key::H),
+    (31, egui::Key::I),
+    (44, egui::Key::J),
+    (45, egui::Key::K),
+    (46, egui::Key::L),
+    (58, egui::Key::M),
+    (57, egui::Key::N),
+    (32, egui::Key::O),
+    (33, egui::Key::P),
+    (24, egui::Key::Q),
+    (27, egui::Key::R),
+    (39, egui::Key::S),
+    (28, egui::Key::T),
+    (30, egui::Key::U),
+    (55, egui::Key::V),
+    (25, egui::Key::W),
+    (53, egui::Key::X),
+    (29, egui::Key::Y),
+    (52, egui::Key::Z),
     // Numbers
-    (19, egui::Key::Num0), (10, egui::Key::Num1), (11, egui::Key::Num2),
-    (12, egui::Key::Num3), (13, egui::Key::Num4), (14, egui::Key::Num5),
-    (15, egui::Key::Num6), (16, egui::Key::Num7), (17, egui::Key::Num8),
+    (19, egui::Key::Num0),
+    (10, egui::Key::Num1),
+    (11, egui::Key::Num2),
+    (12, egui::Key::Num3),
+    (13, egui::Key::Num4),
+    (14, egui::Key::Num5),
+    (15, egui::Key::Num6),
+    (16, egui::Key::Num7),
+    (17, egui::Key::Num8),
     (18, egui::Key::Num9),
     // Navigation
-    (22, egui::Key::Backspace), (119, egui::Key::Delete),
-    (36, egui::Key::Enter), (23, egui::Key::Tab), (9, egui::Key::Escape),
-    (113, egui::Key::ArrowLeft), (114, egui::Key::ArrowRight),
-    (111, egui::Key::ArrowUp), (116, egui::Key::ArrowDown),
-    (110, egui::Key::Home), (115, egui::Key::End),
-    (112, egui::Key::PageUp), (117, egui::Key::PageDown),
+    (22, egui::Key::Backspace),
+    (119, egui::Key::Delete),
+    (36, egui::Key::Enter),
+    (23, egui::Key::Tab),
+    (9, egui::Key::Escape),
+    (113, egui::Key::ArrowLeft),
+    (114, egui::Key::ArrowRight),
+    (111, egui::Key::ArrowUp),
+    (116, egui::Key::ArrowDown),
+    (110, egui::Key::Home),
+    (115, egui::Key::End),
+    (112, egui::Key::PageUp),
+    (117, egui::Key::PageDown),
     (65, egui::Key::Space),
     // Punctuation
-    (20, egui::Key::Minus), (60, egui::Key::Period), (59, egui::Key::Comma),
+    (20, egui::Key::Minus),
+    (60, egui::Key::Period),
+    (59, egui::Key::Comma),
     // F-keys (for toggle hotkey)
-    (67, egui::Key::F1), (68, egui::Key::F2), (69, egui::Key::F3),
-    (70, egui::Key::F4), (71, egui::Key::F5),
+    (67, egui::Key::F1),
+    (68, egui::Key::F2),
+    (69, egui::Key::F3),
+    (70, egui::Key::F4),
+    (71, egui::Key::F5),
 ];
 
 // --- Xlib FFI loaded at runtime via dlsym ---
@@ -210,10 +245,14 @@ type Window = libc::c_ulong;
 type XOpenDisplayFn = unsafe extern "C" fn(*const libc::c_char) -> *mut Display;
 type XDefaultRootWindowFn = unsafe extern "C" fn(*mut Display) -> Window;
 type XQueryPointerFn = unsafe extern "C" fn(
-    *mut Display, Window,
-    *mut Window, *mut Window,
-    *mut libc::c_int, *mut libc::c_int,
-    *mut libc::c_int, *mut libc::c_int,
+    *mut Display,
+    Window,
+    *mut Window,
+    *mut Window,
+    *mut libc::c_int,
+    *mut libc::c_int,
+    *mut libc::c_int,
+    *mut libc::c_int,
     *mut libc::c_uint,
 ) -> libc::c_int;
 type XQueryKeymapFn = unsafe extern "C" fn(*mut Display, *mut [libc::c_char; 32]) -> libc::c_int;
@@ -232,19 +271,17 @@ static XLIB: OnceLock<Option<Xlib>> = OnceLock::new();
 
 impl Xlib {
     fn get() -> Option<&'static Xlib> {
-        XLIB.get_or_init(|| {
-            unsafe {
-                let lib = libc::dlopen(b"libX11.so.6\0".as_ptr() as _, libc::RTLD_LAZY);
+        XLIB.get_or_init(|| unsafe {
+            let lib = libc::dlopen(b"libX11.so.6\0".as_ptr() as _, libc::RTLD_LAZY);
+            if lib.is_null() {
+                let lib = libc::dlopen(b"libX11.so\0".as_ptr() as _, libc::RTLD_LAZY);
                 if lib.is_null() {
-                    let lib = libc::dlopen(b"libX11.so\0".as_ptr() as _, libc::RTLD_LAZY);
-                    if lib.is_null() {
-                        tracing::warn!("hao-egui-overlay: failed to load libX11");
-                        return None;
-                    }
-                    return Self::init_from(lib);
+                    tracing::warn!("hao-egui-overlay: failed to load libX11");
+                    return None;
                 }
-                Self::init_from(lib)
+                return Self::init_from(lib);
             }
+            Self::init_from(lib)
         })
         .as_ref()
     }
@@ -281,9 +318,14 @@ impl Xlib {
             let mut child = 0;
             let mut root_ret = 0;
             (self.query_pointer_fn)(
-                self.display, self.root,
-                &mut root_ret, &mut child,
-                &mut rx, &mut ry, &mut wx, &mut wy,
+                self.display,
+                self.root,
+                &mut root_ret,
+                &mut child,
+                &mut rx,
+                &mut ry,
+                &mut wx,
+                &mut wy,
                 &mut mask,
             );
             (rx, ry, mask)

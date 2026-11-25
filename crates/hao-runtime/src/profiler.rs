@@ -74,21 +74,56 @@ pub struct Guid {
 }
 
 const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> Guid {
-    Guid { data1, data2, data3, data4 }
+    Guid {
+        data1,
+        data2,
+        data3,
+        data4,
+    }
 }
 
 // The CLSID a host passes as CORECLR_PROFILER. Ours; not a well-known value.
-const CLSID_HAO_PROFILER: Guid = guid(0x7F9A_1B2C, 0x3D4E, 0x4F50, [0x9A, 0x1B, 0x2C, 0x3D, 0x4E, 0x5F, 0x60, 0x71]);
+const CLSID_HAO_PROFILER: Guid = guid(
+    0x7F9A_1B2C,
+    0x3D4E,
+    0x4F50,
+    [0x9A, 0x1B, 0x2C, 0x3D, 0x4E, 0x5F, 0x60, 0x71],
+);
 /// The string form of our profiler CLSID, for `CORECLR_PROFILER`.
 pub const CLSID_STRING: &str = "{7F9A1B2C-3D4E-4F50-9A1B-2C3D4E5F6071}";
 
 const IID_IUNKNOWN: Guid = guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
 const IID_ICLASSFACTORY: Guid = guid(1, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
-const IID_ICORPROFILERCALLBACK: Guid = guid(0x176F_BED1, 0xA55C, 0x4796, [0x98, 0xCA, 0xA9, 0xDA, 0x0E, 0xF8, 0x83, 0xE7]);
-const IID_ICORPROFILERCALLBACK2: Guid = guid(0x8A8C_C829, 0xCCF2, 0x49FE, [0xBB, 0xAE, 0x0F, 0x02, 0x22, 0x28, 0x07, 0x1A]);
-const IID_ICORPROFILERCALLBACK3: Guid = guid(0x4FD2_ED52, 0x7731, 0x4B8D, [0x94, 0x69, 0x03, 0xD2, 0xCC, 0x30, 0x86, 0xC5]);
-const IID_ICORPROFILERCALLBACK4: Guid = guid(0x7B63_B2E3, 0x107D, 0x4D48, [0xB2, 0xF6, 0xF6, 0x1E, 0x22, 0x94, 0x70, 0xD2]);
-const IID_ICORPROFILERINFO: Guid = guid(0x28B5_557D, 0x3F3F, 0x48B4, [0x90, 0xB2, 0x5F, 0x9E, 0xEA, 0x2F, 0x6C, 0x48]);
+const IID_ICORPROFILERCALLBACK: Guid = guid(
+    0x176F_BED1,
+    0xA55C,
+    0x4796,
+    [0x98, 0xCA, 0xA9, 0xDA, 0x0E, 0xF8, 0x83, 0xE7],
+);
+const IID_ICORPROFILERCALLBACK2: Guid = guid(
+    0x8A8C_C829,
+    0xCCF2,
+    0x49FE,
+    [0xBB, 0xAE, 0x0F, 0x02, 0x22, 0x28, 0x07, 0x1A],
+);
+const IID_ICORPROFILERCALLBACK3: Guid = guid(
+    0x4FD2_ED52,
+    0x7731,
+    0x4B8D,
+    [0x94, 0x69, 0x03, 0xD2, 0xCC, 0x30, 0x86, 0xC5],
+);
+const IID_ICORPROFILERCALLBACK4: Guid = guid(
+    0x7B63_B2E3,
+    0x107D,
+    0x4D48,
+    [0xB2, 0xF6, 0xF6, 0x1E, 0x22, 0x94, 0x70, 0xD2],
+);
+const IID_ICORPROFILERINFO: Guid = guid(
+    0x28B5_557D,
+    0x3F3F,
+    0x48B4,
+    [0x90, 0xB2, 0x5F, 0x9E, 0xEA, 0x2F, 0x6C, 0x48],
+);
 
 use tracing::info;
 
@@ -122,7 +157,7 @@ struct CallbackVtbl {
     initialize: unsafe extern "C" fn(*mut Callback, *mut c_void) -> Hresult,
     gap_a: [*const c_void; 10], // slots 4..=13
     module_load_finished: unsafe extern "C" fn(*mut Callback, usize, Hresult) -> Hresult, // 14
-    gap_b: [*const c_void; 9], // slots 15..=23
+    gap_b: [*const c_void; 9],  // slots 15..=23
     jit_compilation_finished: unsafe extern "C" fn(*mut Callback, usize, Hresult, i32) -> Hresult, // 24
     gap_c: [*const c_void; 73], // slots 25..=97
 }
@@ -382,12 +417,12 @@ unsafe fn get_module_name(info: *mut c_void, module_id: usize) -> Option<String>
     }
     type Fn = unsafe extern "C" fn(
         *mut c_void,
-        usize,            // moduleId
-        *mut *const u8,   // ppBaseLoadAddress
-        u32,              // cchName
-        *mut u32,         // pcchName
-        *mut u16,         // szName[]
-        *mut usize,       // pAssemblyId
+        usize,          // moduleId
+        *mut *const u8, // ppBaseLoadAddress
+        u32,            // cchName
+        *mut u32,       // pcchName
+        *mut u16,       // szName[]
+        *mut usize,     // pAssemblyId
     ) -> Hresult;
     let f: Fn = unsafe { std::mem::transmute(slot(info, SLOT_GET_MODULE_INFO)) };
     let mut base = std::ptr::null();
@@ -395,14 +430,30 @@ unsafe fn get_module_name(info: *mut c_void, module_id: usize) -> Option<String>
     let mut assembly = 0usize;
     // First call learns the name length.
     unsafe {
-        f(info, module_id, &mut base, 0, &mut needed, std::ptr::null_mut(), &mut assembly);
+        f(
+            info,
+            module_id,
+            &mut base,
+            0,
+            &mut needed,
+            std::ptr::null_mut(),
+            &mut assembly,
+        );
     }
     if needed == 0 {
         return None;
     }
     let mut buf = vec![0u16; needed as usize];
     let hr = unsafe {
-        f(info, module_id, &mut base, needed, &mut needed, buf.as_mut_ptr(), &mut assembly)
+        f(
+            info,
+            module_id,
+            &mut base,
+            needed,
+            &mut needed,
+            buf.as_mut_ptr(),
+            &mut assembly,
+        )
     };
     if hr != S_OK {
         return None;
@@ -427,7 +478,11 @@ unsafe fn get_function_info(info: *mut c_void, function_id: usize) -> Option<(us
 }
 
 /// `ICorProfilerInfo::GetFunctionFromToken`, resolving a `FunctionID`.
-unsafe fn get_function_from_token(info: *mut c_void, module_id: usize, token: u32) -> Option<usize> {
+unsafe fn get_function_from_token(
+    info: *mut c_void,
+    module_id: usize,
+    token: u32,
+) -> Option<usize> {
     if info.is_null() {
         return None;
     }

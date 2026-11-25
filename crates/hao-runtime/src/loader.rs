@@ -13,9 +13,9 @@ use hao::{
             well_known::{
                 AppDomainMethod, ArrayListMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags,
                 ExceptionMethod, GcMethod, IEnumerableMethod, IEnumeratorMethod, MarshalMethod,
-                MemberInfoMethod, MethodBaseMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
-                StringExtMethod, StringMethod, SystemCollectionsType, SystemReflectionType,
-                SystemType, TypeExtMethod, TypeMethod, WellKnownMethod,
+                MemberInfoMethod, MethodBaseMethod, RuntimeHelpersMethod,
+                RuntimeMethodHandleMethod, StringExtMethod, StringMethod, SystemCollectionsType,
+                SystemReflectionType, SystemType, TypeExtMethod, TypeMethod, WellKnownMethod,
             },
             TypeDefOrRef,
         },
@@ -95,10 +95,12 @@ impl Tokens {
             assembly_name: module.corlib_type(SystemReflectionType::AssemblyName)?,
             app_domain: module.corlib_type(SystemType::AppDomain)?,
             parameter_info: module.corlib_type(SystemReflectionType::ParameterInfo)?,
-            to_string: module
-                .import_well_known_method(WellKnownMethod::Marshal(MarshalMethod::PtrToStringAuto))?,
-            hresult: module
-                .import_well_known_method(WellKnownMethod::Exception(ExceptionMethod::GetHResult))?,
+            to_string: module.import_well_known_method(WellKnownMethod::Marshal(
+                MarshalMethod::PtrToStringAuto,
+            ))?,
+            hresult: module.import_well_known_method(WellKnownMethod::Exception(
+                ExceptionMethod::GetHResult,
+            ))?,
             asm_load_from: module
                 .import_well_known_method(WellKnownMethod::Assembly(AssemblyMethod::LoadFrom))?,
             get_type: module
@@ -117,8 +119,9 @@ impl Tokens {
             get_current_domain: module.import_well_known_method(WellKnownMethod::AppDomain(
                 AppDomainMethod::GetCurrentDomain,
             ))?,
-            get_assemblies: module
-                .import_well_known_method(WellKnownMethod::AppDomain(AppDomainMethod::GetAssemblies))?,
+            get_assemblies: module.import_well_known_method(WellKnownMethod::AppDomain(
+                AppDomainMethod::GetAssemblies,
+            ))?,
             get_asm_name: module
                 .import_well_known_method(WellKnownMethod::Assembly(AssemblyMethod::GetName))?,
             get_name_prop: module.import_well_known_method(WellKnownMethod::AssemblyName(
@@ -126,13 +129,13 @@ impl Tokens {
             ))?,
             asm_get_type: module
                 .import_well_known_method(WellKnownMethod::Assembly(AssemblyMethod::GetTypeStr))?,
-            string_equals: module
-                .import_well_known_method(WellKnownMethod::StringExt(StringExtMethod::OpEquality))?,
+            string_equals: module.import_well_known_method(WellKnownMethod::StringExt(
+                StringExtMethod::OpEquality,
+            ))?,
             get_methods: module
                 .import_well_known_method(WellKnownMethod::TypeExt(TypeExtMethod::GetMethodsBF))?,
-            get_member_name: module.import_well_known_method(WellKnownMethod::MemberInfo(
-                MemberInfoMethod::GetName,
-            ))?,
+            get_member_name: module
+                .import_well_known_method(WellKnownMethod::MemberInfo(MemberInfoMethod::GetName))?,
             get_parameters: module.import_well_known_method(WellKnownMethod::MethodBase(
                 MethodBaseMethod::GetParameters,
             ))?,
@@ -149,7 +152,8 @@ impl Tokens {
                 .import_well_known_method(WellKnownMethod::String(StringMethod::GetLength))?,
             gc_try_start: module
                 .import_well_known_method(WellKnownMethod::Gc(GcMethod::TryStartNoGCRegion))?,
-            gc_end: module.import_well_known_method(WellKnownMethod::Gc(GcMethod::EndNoGCRegion))?,
+            gc_end: module
+                .import_well_known_method(WellKnownMethod::Gc(GcMethod::EndNoGCRegion))?,
             arraylist_ctor: module
                 .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::New))?,
             arraylist_add: module
@@ -159,8 +163,9 @@ impl Tokens {
             get_enumerator: module.import_well_known_method(WellKnownMethod::IEnumerable(
                 IEnumerableMethod::GetEnumerator,
             ))?,
-            move_next: module
-                .import_well_known_method(WellKnownMethod::IEnumerator(IEnumeratorMethod::MoveNext))?,
+            move_next: module.import_well_known_method(WellKnownMethod::IEnumerator(
+                IEnumeratorMethod::MoveNext,
+            ))?,
             get_current: module.import_well_known_method(WellKnownMethod::IEnumerator(
                 IEnumeratorMethod::GetCurrent,
             ))?,

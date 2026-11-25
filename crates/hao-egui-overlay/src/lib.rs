@@ -14,11 +14,11 @@
 
 pub use egui;
 
+#[cfg(feature = "opengl")]
+pub mod gl_backend;
 #[cfg(feature = "hooking")]
 mod hook;
 pub mod input;
-#[cfg(feature = "opengl")]
-pub mod gl_backend;
 #[cfg(feature = "vulkan")]
 pub mod vk_backend;
 
@@ -39,7 +39,11 @@ pub fn set_scale(scale: f32) {
 
 pub fn ui_scale() -> f32 {
     let bits = UI_SCALE.load(Ordering::Relaxed);
-    if bits == 0 { 1.0 } else { f32::from_bits(bits) }
+    if bits == 0 {
+        1.0
+    } else {
+        f32::from_bits(bits)
+    }
 }
 
 type DrawFn = dyn Fn(&egui::Context) + Send + Sync + 'static;

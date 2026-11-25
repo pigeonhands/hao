@@ -74,8 +74,6 @@ well_known_namespaces! {
     "System.Globalization" => SystemGlobalization(SystemGlobalizationType),
 }
 
-
-
 fn strip_arity(name: &'static str) -> &'static str {
     name.split('`').next().unwrap_or(name)
 }
@@ -298,7 +296,6 @@ pub enum SystemType {
     ArithmeticException,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemRuntimeCompilerServicesType {
@@ -361,7 +358,6 @@ pub enum SystemRuntimeCompilerServicesType {
     CallConvMemberFunction,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemCollectionsGenericType {
@@ -419,7 +415,6 @@ pub enum SystemCollectionsGenericType {
     IAsyncEnumerator_1,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemCollectionsType {
@@ -438,7 +433,6 @@ pub enum SystemCollectionsType {
     ICollection,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemCollectionsObjectModelType {
@@ -448,13 +442,11 @@ pub enum SystemCollectionsObjectModelType {
     ReadOnlyCollection_1,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemCollectionsSpecializedType {
     INotifyCollectionChanged,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -487,7 +479,6 @@ pub enum SystemReflectionType {
     Assembly,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemDiagnosticsType {
@@ -510,13 +501,11 @@ pub enum SystemDiagnosticsType {
     DebuggableAttribute,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemRuntimeExceptionServicesType {
     ExceptionDispatchInfo,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -569,7 +558,6 @@ pub enum SystemRuntimeInteropServicesType {
     ComWrappers,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemThreadingTasksType {
@@ -589,7 +577,6 @@ pub enum SystemThreadingTasksType {
     ValueTask_1,
     ValueTask,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -614,7 +601,6 @@ pub enum SystemThreadingType {
     EventWaitHandle,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum MicrosoftCSharpRuntimeBinderType {
@@ -623,7 +609,6 @@ pub enum MicrosoftCSharpRuntimeBinderType {
     CSharpArgumentInfoFlags,
     CSharpBinderFlags,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -638,7 +623,6 @@ pub enum MicrosoftVisualBasicType {
     Interaction,
     Conversion,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -658,14 +642,12 @@ pub enum MicrosoftVisualBasicCompilerServicesType {
     Versioned,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum MicrosoftVisualBasicApplicationServicesType {
     ApplicationBase,
     WindowsFormsApplicationBase,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -676,7 +658,6 @@ pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
     WindowsRuntimeMarshal,
     RuntimeClass,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -690,7 +671,6 @@ pub enum WindowsFoundationType {
     IAsyncOperationWithProgress_2,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemComponentModelType {
@@ -699,7 +679,6 @@ pub enum SystemComponentModelType {
     EditorBrowsableAttribute,
     EditorBrowsableState,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -713,7 +692,6 @@ pub enum SystemLinqType {
     SystemCore_EnumerableDebugView_1,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemLinqExpressionsType {
@@ -725,7 +703,6 @@ pub enum SystemLinqExpressionsType {
     MemberBinding,
     ExpressionType,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -744,13 +721,11 @@ pub enum SystemXmlLinqType {
     XProcessingInstruction,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemSecurityType {
     UnverifiableCodeAttribute,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -761,7 +736,6 @@ pub enum SystemSecurityPermissionsType {
     PermissionSetAttribute,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemWindowsFormsType {
@@ -769,13 +743,11 @@ pub enum SystemWindowsFormsType {
     Application,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemRuntimeType {
     GCLatencyMode,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -789,7 +761,6 @@ pub enum SystemTextType {
     NormalizationForm,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemThreadingTasksSourcesType {
@@ -801,7 +772,6 @@ pub enum SystemThreadingTasksSourcesType {
     IValueTaskSource_1,
     IValueTaskSource,
 }
-
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
@@ -829,7 +799,6 @@ pub enum SystemIoType {
     DirectoryNotFoundException,
 }
 
-
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 pub enum SystemGlobalizationType {
@@ -843,7 +812,6 @@ pub enum SystemGlobalizationType {
     TextInfo,
     Calendar,
 }
-
 
 /// A type named either by a full-name string (`"System.Text.StringBuilder"`) or
 /// by a compile-checked [`WellKnown`] value or one of its namespace sub-enums
@@ -898,7 +866,10 @@ mod tests {
             ("System", "Console"),
             ("System", "ArgumentNullException"),
             ("System.Text", "StringBuilder"),
-            ("System.Runtime.InteropServices", "UnmanagedCallersOnlyAttribute"),
+            (
+                "System.Runtime.InteropServices",
+                "UnmanagedCallersOnlyAttribute",
+            ),
             ("System.Reflection", "BindingFlags"),
             ("System.Diagnostics", "Stopwatch"),
             ("System.IO", "Path"),

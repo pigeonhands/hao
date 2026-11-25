@@ -121,7 +121,10 @@ unsafe fn vk_dlsym(symbol: *const c_char) -> *mut c_void {
     if !sym.is_null() {
         return sym;
     }
-    let lib = libc::dlopen(b"libvulkan.so.1\0".as_ptr() as _, libc::RTLD_NOW | libc::RTLD_NOLOAD);
+    let lib = libc::dlopen(
+        b"libvulkan.so.1\0".as_ptr() as _,
+        libc::RTLD_NOW | libc::RTLD_NOLOAD,
+    );
     if lib.is_null() {
         let lib = libc::dlopen(b"libvulkan.so.1\0".as_ptr() as _, libc::RTLD_NOW);
         if lib.is_null() {
@@ -148,9 +151,7 @@ fn get_real_get_instance_proc() -> Option<vk::PFN_vkGetInstanceProcAddr> {
         return Some(f);
     }
 
-    let sym = unsafe {
-        libc::dlsym(libc::RTLD_NEXT, b"vkGetInstanceProcAddr\0".as_ptr() as _)
-    };
+    let sym = unsafe { libc::dlsym(libc::RTLD_NEXT, b"vkGetInstanceProcAddr\0".as_ptr() as _) };
     if !sym.is_null() {
         let f = unsafe { std::mem::transmute(sym) };
         *guard = Some(f);
@@ -160,19 +161,17 @@ fn get_real_get_instance_proc() -> Option<vk::PFN_vkGetInstanceProcAddr> {
     // Godot and other engines dlopen libvulkan with RTLD_LOCAL,
     // so RTLD_NEXT can't see it. Try NOLOAD first, then a real load.
     for &flags in &[libc::RTLD_NOW | libc::RTLD_NOLOAD, libc::RTLD_NOW] {
-        let lib = unsafe {
-            libc::dlopen(b"libvulkan.so.1\0".as_ptr() as _, flags)
-        };
+        let lib = unsafe { libc::dlopen(b"libvulkan.so.1\0".as_ptr() as _, flags) };
         if lib.is_null() {
             continue;
         }
         #[cfg(feature = "hooking")]
-        let sym = unsafe {
-            super::hook::real_dlsym(lib, b"vkGetInstanceProcAddr\0".as_ptr() as _)
-        };
+        let sym = unsafe { super::hook::real_dlsym(lib, b"vkGetInstanceProcAddr\0".as_ptr() as _) };
         #[cfg(not(feature = "hooking"))]
         let sym = unsafe { libc::dlsym(lib, b"vkGetInstanceProcAddr\0".as_ptr() as _) };
-        unsafe { libc::dlclose(lib); }
+        unsafe {
+            libc::dlclose(lib);
+        }
         if !sym.is_null() {
             let f = unsafe { std::mem::transmute(sym) };
             *guard = Some(f);
@@ -201,7 +200,12 @@ fn find_memory_type(
 }
 
 impl VkOverlay {
-    unsafe fn new(ds: &DeviceState, images: &[vk::Image], format: vk::Format, extent: vk::Extent2D) -> Self {
+    unsafe fn new(
+        ds: &DeviceState,
+        images: &[vk::Image],
+        format: vk::Format,
+        extent: vk::Extent2D,
+    ) -> Self {
         let device = &ds.device;
 
         // Render pass
@@ -244,8 +248,8 @@ impl VkOverlay {
             .descriptor_count(1)
             .stage_flags(vk::ShaderStageFlags::FRAGMENT);
 
-        let dsl_info = vk::DescriptorSetLayoutCreateInfo::default()
-            .bindings(std::slice::from_ref(&binding));
+        let dsl_info =
+            vk::DescriptorSetLayoutCreateInfo::default().bindings(std::slice::from_ref(&binding));
         let descriptor_set_layout = device
             .create_descriptor_set_layout(&dsl_info, None)
             .unwrap();
@@ -555,11 +559,12 @@ impl VkOverlay {
                         let dst = ((y + row) * full_w + x) * 4;
                         let src = row * dw * 4;
                         if dst + dw * 4 <= mt.atlas.len() {
-                            mt.atlas[dst..dst + dw * 4]
-                                .copy_from_slice(&pixels[src..src + dw * 4]);
+                            mt.atlas[dst..dst + dw * 4].copy_from_slice(&pixels[src..src + dw * 4]);
                         }
                     }
-                    Self::upload_texture_data(&ds.device, &mt.vk_tex, mt.size[0], mt.size[1], &mt.atlas);
+                    Self::upload_texture_data(
+                        &ds.device, &mt.vk_tex, mt.size[0], mt.size[1], &mt.atlas,
+                    );
                 }
             }
         }
@@ -646,12 +651,11 @@ impl VkOverlay {
         let current = *self.descriptor_pools.last().unwrap();
         let (pool, descriptor_set) = match alloc_from(current) {
             Ok(sets) => (current, sets[0]),
-            Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY)
-            | Err(vk::Result::ERROR_FRAGMENTED_POOL) => {
+            Err(vk::Result::ERROR_OUT_OF_POOL_MEMORY) | Err(vk::Result::ERROR_FRAGMENTED_POOL) => {
                 let fresh = create_descriptor_pool(device);
                 self.descriptor_pools.push(fresh);
-                let set = alloc_from(fresh)
-                    .expect("fresh descriptor pool cannot be out of memory")[0];
+                let set =
+                    alloc_from(fresh).expect("fresh descriptor pool cannot be out of memory")[0];
                 (fresh, set)
             }
             Err(e) => panic!("allocate_descriptor_sets: {e:?}"),
@@ -728,8 +732,7 @@ impl VkOverlay {
         height: usize,
         data: &[u8],
     ) {
-        let subres = vk::ImageSubresource::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR);
+        let subres = vk::ImageSubresource::default().aspect_mask(vk::ImageAspectFlags::COLOR);
         let layout = device.get_image_subresource_layout(tex.image, subres);
         let row_pitch = layout.row_pitch as usize;
         let src_stride = width * 4;
@@ -824,10 +827,20 @@ impl VkOverlay {
 
         let scale = crate::ui_scale();
         let inv = 1.0 / scale;
-        let (pw, ph) = (self.extent.width as f32 * inv, self.extent.height as f32 * inv);
+        let (pw, ph) = (
+            self.extent.width as f32 * inv,
+            self.extent.height as f32 * inv,
+        );
 
         self.ctx.set_pixels_per_point(scale);
-        let raw_input = input::gather(pw, ph, inv, &mut self.pointer_down, &mut self.keys_down, &mut self.last_pos);
+        let raw_input = input::gather(
+            pw,
+            ph,
+            inv,
+            &mut self.pointer_down,
+            &mut self.keys_down,
+            &mut self.last_pos,
+        );
         let mut output = self.ctx.run_pass(raw_input, |ctx| draw(ctx));
 
         for (id, deltas) in &output.textures_delta.set {
@@ -890,15 +903,9 @@ impl VkOverlay {
             return vk::Semaphore::null();
         }
 
-        let vert_bytes = unsafe {
-            std::slice::from_raw_parts(vertices.as_ptr(), vertices.len())
-        };
-        let idx_bytes = unsafe {
-            std::slice::from_raw_parts(
-                indices.as_ptr() as *const u8,
-                indices.len() * 4,
-            )
-        };
+        let vert_bytes = unsafe { std::slice::from_raw_parts(vertices.as_ptr(), vertices.len()) };
+        let idx_bytes =
+            unsafe { std::slice::from_raw_parts(indices.as_ptr() as *const u8, indices.len() * 4) };
 
         Self::ensure_buffer(
             device,
@@ -982,10 +989,7 @@ impl VkOverlay {
                 cb,
                 0,
                 &[vk::Rect2D {
-                    offset: vk::Offset2D {
-                        x: min_x,
-                        y: min_y,
-                    },
+                    offset: vk::Offset2D { x: min_x, y: min_y },
                     extent: vk::Extent2D {
                         width: (max_x - min_x) as u32,
                         height: (max_y - min_y) as u32,
@@ -1092,9 +1096,8 @@ unsafe extern "C" fn hooked_create_device(
         vk::Instance::null(),
     );
 
-    let get_device_proc: vk::PFN_vkGetDeviceProcAddr = std::mem::transmute(
-        vk_dlsym(b"vkGetDeviceProcAddr\0".as_ptr() as _),
-    );
+    let get_device_proc: vk::PFN_vkGetDeviceProcAddr =
+        std::mem::transmute(vk_dlsym(b"vkGetDeviceProcAddr\0".as_ptr() as _));
     *REAL_GET_DEVICE_PROC.lock().unwrap() = Some(get_device_proc);
     let ash_device = ash::Device::load_with(
         |name| std::mem::transmute(get_device_proc(vk_device, name.as_ptr())),
@@ -1115,12 +1118,14 @@ unsafe extern "C" fn hooked_create_device(
     // Get real device-level function pointers via the real vkGetDeviceProcAddr,
     // NOT vk_dlsym — vk_dlsym returns the loader's dispatch which loops back
     // through our exported vkGetDeviceProcAddr.
-    let real_queue_present: vk::PFN_vkQueuePresentKHR = std::mem::transmute(
-        get_device_proc(vk_device, b"vkQueuePresentKHR\0".as_ptr() as _),
-    );
-    let real_create_swapchain: vk::PFN_vkCreateSwapchainKHR = std::mem::transmute(
-        get_device_proc(vk_device, b"vkCreateSwapchainKHR\0".as_ptr() as _),
-    );
+    let real_queue_present: vk::PFN_vkQueuePresentKHR = std::mem::transmute(get_device_proc(
+        vk_device,
+        b"vkQueuePresentKHR\0".as_ptr() as _,
+    ));
+    let real_create_swapchain: vk::PFN_vkCreateSwapchainKHR = std::mem::transmute(get_device_proc(
+        vk_device,
+        b"vkCreateSwapchainKHR\0".as_ptr() as _,
+    ));
     let real_destroy_swapchain: vk::PFN_vkDestroySwapchainKHR = std::mem::transmute(
         get_device_proc(vk_device, b"vkDestroySwapchainKHR\0".as_ptr() as _),
     );
@@ -1213,10 +1218,7 @@ unsafe extern "C" fn hooked_create_swapchain(
         "hao-egui-overlay: Vulkan swapchain created"
     );
 
-    let images = ds
-        .swapchain_fn
-        .get_swapchain_images(*swapchain)
-        .unwrap();
+    let images = ds.swapchain_fn.get_swapchain_images(*swapchain).unwrap();
 
     // Destroy old overlay if any
     let mut state = STATE.lock().unwrap();

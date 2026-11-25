@@ -22,7 +22,14 @@ fn runs_in_wasm() {
     };
     let target_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wasm");
     let build = Command::new(env!("CARGO"))
-        .args(["build", "--release", "-p", "hao-wasm-tests", "--target", "wasm32-unknown-unknown"])
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "hao-wasm-tests",
+            "--target",
+            "wasm32-unknown-unknown",
+        ])
         .env("CARGO_TARGET_DIR", &target_dir)
         .output()
         .unwrap();
@@ -40,23 +47,39 @@ fn runs_in_wasm() {
     node.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/run.mjs"))
         .arg(target_dir.join("wasm32-unknown-unknown/release/hao_wasm_tests.wasm"))
         .arg(&assembly);
-    let game = std::env::var_os("HAO_IL2CPP_GAME").map(|dir| hao_il2cpp::Game::open(&dir).map(|g| (dir, g)));
+    let game = std::env::var_os("HAO_IL2CPP_GAME")
+        .map(|dir| hao_il2cpp::Game::open(&dir).map(|g| (dir, g)));
     if let Some(Ok((dir, _))) = &game {
         let metadata = std::fs::read_dir(dir)
             .unwrap()
-            .filter_map(|e| e.ok().map(|e| e.path().join("il2cpp_data/Metadata/global-metadata.dat")))
+            .filter_map(|e| {
+                e.ok()
+                    .map(|e| e.path().join("il2cpp_data/Metadata/global-metadata.dat"))
+            })
             .find(|p| p.exists())
             .unwrap();
-        node.arg(metadata).arg(PathBuf::from(dir).join("GameAssembly.so"));
+        node.arg(metadata)
+            .arg(PathBuf::from(dir).join("GameAssembly.so"));
     }
     let output = node.output().unwrap();
-    let output = String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr);
+    let output = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
 
     let native = hao::Module::from_path_no_resolve(&assembly).unwrap();
-    assert_eq!(result(&output, "rewrite_assembly"), Some(native.all_types().len() as i64), "{}", output);
+    assert_eq!(
+        result(&output, "rewrite_assembly"),
+        Some(native.all_types().len() as i64),
+        "{}",
+        output
+    );
     assert_eq!(result(&output, "create_assembly"), Some(2), "{}", output);
     if let Some(game) = game {
         let (_, game) = game.unwrap();
-        assert_eq!(result(&output, "il2cpp_assemblies"), Some(game.image_names().count() as i64), "{}", output);
+        assert_eq!(
+            result(&output, "il2cpp_assemblies"),
+            Some(game.image_names().count() as i64),
+            "{}",
+            output
+        );
     }
 }

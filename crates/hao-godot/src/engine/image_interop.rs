@@ -65,7 +65,9 @@ pub(crate) fn extract_image_rgba(rt: &Runtime, rid: u64, result: &mut [u8]) -> R
         0 => Ok(()),
         1 => Err(Error::Other("Texture2DGet returned null".into())),
         2 => Err(Error::Other("Image.GetData returned null".into())),
-        3 => Err(Error::Other("result buffer too small for pixel data".into())),
+        3 => Err(Error::Other(
+            "result buffer too small for pixel data".into(),
+        )),
         _ => Err(Error::Other(format!("ExtractImageRgba error {rc}"))),
     }
 }

@@ -415,7 +415,10 @@ impl Mono {
         unsafe {
             let class = (self.api.class_from_name)(corlib, namespace_c.as_ptr(), name_c.as_ptr());
             if class.is_null() {
-                return Err(Error::NotFound(format!("corlib type {}.{}", namespace, name)));
+                return Err(Error::NotFound(format!(
+                    "corlib type {}.{}",
+                    namespace, name
+                )));
             }
             let method_ptr = (self.api.class_get_method_from_name)(class, method_c.as_ptr(), arity);
             if method_ptr.is_null() {
@@ -510,7 +513,10 @@ impl Mono {
                 }
                 let method = (self.api.class_get_method_from_name)(class, m_c.as_ptr(), 0);
                 if method.is_null() {
-                    return Err(Error::NotFound(format!("corlib method {}.{}::{}", ns, ty, m)));
+                    return Err(Error::NotFound(format!(
+                        "corlib method {}.{}::{}",
+                        ns, ty, m
+                    )));
                 }
                 Ok(method as usize)
             }

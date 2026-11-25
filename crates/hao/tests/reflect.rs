@@ -7,9 +7,7 @@ use bitflags::Flags;
 use facet::Facet;
 use hao::{
     dotnet::{
-        entries::{
-            Entry, Field, Method, ModuleDef, TypeDef, TypeDefOrRef, WeakEntry,
-        },
+        entries::{Entry, Field, Method, ModuleDef, TypeDef, TypeDefOrRef, WeakEntry},
         il::{Instruction, OpCode, Operand},
         md::streams::tables_stream::TypeAttributes,
         signature::{ElementType, MethodSig, PrimitiveType, SignatureFlags, TypeSig},

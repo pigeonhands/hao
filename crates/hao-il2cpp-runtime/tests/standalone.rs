@@ -134,7 +134,10 @@ fn hooks_il2cpp_code() {
     let also: Il2CppString = il2cpp
         .method("mscorlib.dll", token)
         .unwrap()
-        .call((il2cpp.string("Kia ").unwrap(), il2cpp.string("ora").unwrap()))
+        .call((
+            il2cpp.string("Kia ").unwrap(),
+            il2cpp.string("ora").unwrap(),
+        ))
         .unwrap();
     assert_eq!(also.to_rust().unwrap(), "Kia ora");
     // A token not present in the image is a clean error, not a crash.

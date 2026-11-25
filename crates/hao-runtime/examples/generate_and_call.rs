@@ -83,10 +83,12 @@ fn calc_module() -> Result<Module> {
     // A class-typed well-known member: Object.GetType() returns System.Type,
     // whose ToString() is the type's full name. Returns 1 iff it equals
     // "System.String" — proving the class-typed return resolves and loads.
-    let get_type = module.import_well_known_method(WellKnownMethod::Object(ObjectMethod::GetType))?;
+    let get_type =
+        module.import_well_known_method(WellKnownMethod::Object(ObjectMethod::GetType))?;
     let to_string =
         module.import_well_known_method(WellKnownMethod::Object(ObjectMethod::ToString))?;
-    let equals = module.import_well_known_method(WellKnownMethod::String(StringMethod::EqualsStr))?;
+    let equals =
+        module.import_well_known_method(WellKnownMethod::String(StringMethod::EqualsStr))?;
     let mut is_string = Emitter::new();
     is_string
         .ldstr("x")
@@ -95,17 +97,23 @@ fn calc_module() -> Result<Module> {
         .ldstr("System.String")
         .callvirt(equals)
         .ret();
-    TypeDef::add_method(&calc, int_method("IsString", 0).with_body(is_string.finish()));
+    TypeDef::add_method(
+        &calc,
+        int_method("IsString", 0).with_body(is_string.finish()),
+    );
 
     // newobj + a fluent class-typed chain, built entirely from well-known
     // members: new StringBuilder("ab").Append("cd").ToString().Length == 4.
-    let sb_new =
-        module.import_well_known_method(WellKnownMethod::StringBuilder(StringBuilderMethod::NewStr))?;
-    let sb_append = module
-        .import_well_known_method(WellKnownMethod::StringBuilder(StringBuilderMethod::AppendStr))?;
-    let sb_to_string = module
-        .import_well_known_method(WellKnownMethod::StringBuilder(StringBuilderMethod::ToString))?;
-    let str_len = module.import_well_known_method(WellKnownMethod::String(StringMethod::GetLength))?;
+    let sb_new = module
+        .import_well_known_method(WellKnownMethod::StringBuilder(StringBuilderMethod::NewStr))?;
+    let sb_append = module.import_well_known_method(WellKnownMethod::StringBuilder(
+        StringBuilderMethod::AppendStr,
+    ))?;
+    let sb_to_string = module.import_well_known_method(WellKnownMethod::StringBuilder(
+        StringBuilderMethod::ToString,
+    ))?;
+    let str_len =
+        module.import_well_known_method(WellKnownMethod::String(StringMethod::GetLength))?;
     let mut build_len = Emitter::new();
     build_len
         .ldstr("ab")
@@ -115,7 +123,10 @@ fn calc_module() -> Result<Module> {
         .callvirt(sb_to_string)
         .callvirt(str_len)
         .ret();
-    TypeDef::add_method(&calc, int_method("BuildLen", 0).with_body(build_len.finish()));
+    TypeDef::add_method(
+        &calc,
+        int_method("BuildLen", 0).with_body(build_len.finish()),
+    );
     Ok(module)
 }
 
@@ -129,14 +140,12 @@ fn main() -> hao_runtime::Result<()> {
     let factorial: extern "C" fn(i32) -> i32 =
         unsafe { std::mem::transmute(function("Factorial")?) };
 
-    let is_string: extern "C" fn() -> i32 =
-        unsafe { std::mem::transmute(function("IsString")?) };
+    let is_string: extern "C" fn() -> i32 = unsafe { std::mem::transmute(function("IsString")?) };
 
     println!("Calc.Add(40, 2)    = {}", add(40, 2));
     println!("Calc.Max(-3, 7)    = {}", max(-3, 7));
     println!("Calc.Factorial(10) = {}", factorial(10));
-    let build_len: extern "C" fn() -> i32 =
-        unsafe { std::mem::transmute(function("BuildLen")?) };
+    let build_len: extern "C" fn() -> i32 = unsafe { std::mem::transmute(function("BuildLen")?) };
 
     println!("Calc.IsString()    = {}", is_string());
     println!("Calc.BuildLen()    = {}", build_len());

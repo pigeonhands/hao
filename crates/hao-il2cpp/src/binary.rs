@@ -284,7 +284,11 @@ impl Binary {
             return None;
         }
         let ptr = *module.method_pointers.get(rid - 1)?;
-        if ptr == 0 { None } else { Some(ptr) }
+        if ptr == 0 {
+            None
+        } else {
+            Some(ptr)
+        }
     }
 }
 
