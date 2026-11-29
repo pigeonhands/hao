@@ -273,10 +273,19 @@ impl Loader<'_> {
                 .map(|n| n.rva)
                 .filter(|n| *n > row.rva);
             let size = field_initial_value_size(&field.get().signature.ty)
-                .or_else(|| next_rva.map(|n| (n - row.rva) as usize))
-                .ok_or(HaoError::BadImageFormat(
-                    "Could not determine FieldRVA data size",
-                ))?;
+                .or_else(|| next_rva.map(|n| (n - row.rva) as usize));
+            let size = match size {
+                Some(size) => size,
+                None if self.options.strict_field_rva => {
+                    return Err(HaoError::BadImageFormat(
+                        "Could not determine FieldRVA data size",
+                    ))
+                }
+                // Can't size this initializer (an external value type in the
+                // last FieldRVA entry). Leave it unset rather than failing to
+                // open the module.
+                None => continue,
+            };
             let data = self
                 .md
                 .pe_image

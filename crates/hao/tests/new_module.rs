@@ -10,7 +10,7 @@ use hao::{
         },
         il::{Instruction, MethodBody, OpCode, Operand},
         md::streams::tables_stream::{FieldFlags, MethodFlags, TypeAttributes},
-        module::{ModuleKind, TargetRuntime},
+        module::{ModuleKind, ModuleLoadOptions, TargetRuntime},
         signature::{FieldSig, MethodSig, TypeSig},
     },
     Module,
@@ -333,4 +333,54 @@ fn builder_helpers() {
         body.exception_handlers[0].kind,
         HandlerKind::Catch(_)
     ));
+}
+
+/// https://github.com/pigeonhands/hao/issues/3 — the last FieldRVA entry is a
+/// static field of an external value type (`System.Guid`), so its initializer
+/// size can't be determined without resolving mscorlib.
+#[test]
+fn field_rva_external_value_type_is_lenient() {
+    fn repro() -> Module {
+        let mut module = Module::new(
+            "FieldRvaRepro",
+            ModuleKind::Dll,
+            TargetRuntime::NetFramework,
+        );
+        let owner = module.add_static_class("Repro", "Data").unwrap();
+        let guid = module.corlib_type(SystemType::Guid).unwrap();
+        let mut field = Field::new(
+            FieldFlags::Public | FieldFlags::Static | FieldFlags::HasFieldRVA,
+            "Value",
+            FieldSig {
+                ty: TypeSig::ValueType(guid),
+            },
+        );
+        field.initial_value = Some(vec![0; 16]);
+        TypeDef::add_field(&owner, field);
+        module
+    }
+
+    let bytes = repro().write().unwrap();
+
+    // Lenient by default: the module opens, the un-sizable initializer skipped.
+    let module = Module::from_bytes(&bytes).expect("lenient load should succeed");
+    let data = module.find_type("Repro", "Data").expect("Repro.Data");
+    let field = data.get().find_field("Value").expect("Value field");
+    assert!(
+        field.get().initial_value.is_none(),
+        "un-sizable initializer should be skipped",
+    );
+
+    // Opt-out restores the hard error.
+    let err = Module::from_bytes_with_options(
+        &bytes,
+        ModuleLoadOptions {
+            strict_field_rva: true,
+        },
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("FieldRVA data size"),
+        "expected a FieldRVA size error, got: {err:?}",
+    );
 }

@@ -52,6 +52,18 @@ pub struct Module {
     pub(crate) kind: super::ModuleKind,
 }
 
+/// Options controlling how a module is loaded.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ModuleLoadOptions {
+    /// Fail to load when a field initializer's size can't be determined (an
+    /// external value type in the last `FieldRVA` entry) instead of skipping it.
+    ///
+    /// Default `false`: such an initializer is skipped (its `initial_value`
+    /// stays `None`) so the module still opens. Set `true` to restore the hard
+    /// `BadImageFormat` error.
+    pub strict_field_rva: bool,
+}
+
 impl Module {
     /// Loads a module and resolves its dependencies with a [`PathAssemblyResolver`]
     /// rooted at the module's directory.
@@ -65,12 +77,25 @@ impl Module {
 
     /// Loads a module without resolving its dependencies.
     pub fn from_path_no_resolve(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        Self::from_path_no_resolve_with_options(path, ModuleLoadOptions::default())
+    }
+
+    /// Like [`Module::from_path_no_resolve`] with explicit [`ModuleLoadOptions`].
+    pub fn from_path_no_resolve_with_options(
+        path: impl AsRef<std::path::Path>,
+        options: ModuleLoadOptions,
+    ) -> Result<Self> {
         let data = std::fs::read(path.as_ref()).map_err(HaoError::IoError)?;
-        Self::from_bytes(&data)
+        Self::from_bytes_with_options(&data, options)
     }
 
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
-        Self::from_metadata(&Metadata::parse(data)?)
+        Self::from_bytes_with_options(data, ModuleLoadOptions::default())
+    }
+
+    /// Like [`Module::from_bytes`] with explicit [`ModuleLoadOptions`].
+    pub fn from_bytes_with_options(data: &[u8], options: ModuleLoadOptions) -> Result<Self> {
+        Self::from_metadata_with_options(&Metadata::parse(data)?, options)
     }
 
     /// Loads a module from a PE parsed with pewter, instead of re-parsing bytes.
@@ -87,6 +112,14 @@ impl Module {
 
     /// Loads a module from parsed metadata. Dependencies are not resolved.
     pub fn from_metadata(metadata: &Metadata) -> Result<Self> {
+        Self::from_metadata_with_options(metadata, ModuleLoadOptions::default())
+    }
+
+    /// Like [`Module::from_metadata`] with explicit [`ModuleLoadOptions`].
+    pub fn from_metadata_with_options(
+        metadata: &Metadata,
+        options: ModuleLoadOptions,
+    ) -> Result<Self> {
         let Tables {
             module,
             type_refs,
@@ -102,7 +135,7 @@ impl Module {
             resources,
             entry_point,
             ..
-        } = Loader::new(metadata).load()?;
+        } = Loader::new_with_options(metadata, options).load()?;
 
         Ok(Self {
             module: module

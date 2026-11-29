@@ -5,6 +5,8 @@
 
 use pewter::pe::sections::cor20::Cor20Flags;
 
+use super::ModuleLoadOptions;
+
 use crate::{
     dotnet::{
         entries::*,
@@ -53,6 +55,7 @@ pub(crate) struct Loader<'a> {
     locations: &'a TableLocations,
     t: Tables,
     ptrs: PtrTables,
+    options: ModuleLoadOptions,
 }
 
 /// Indirection tables only present in uncompressed (`#-`) metadata.
@@ -109,7 +112,7 @@ fn range<T>(
 }
 
 impl<'a> Loader<'a> {
-    pub fn new(md: &'a Metadata<'a>) -> Self {
+    pub fn new_with_options(md: &'a Metadata<'a>, options: ModuleLoadOptions) -> Self {
         let streams = &md.metadata_streams;
         let locations = &streams.tables_stream.header.table_locations;
 
@@ -145,6 +148,7 @@ impl<'a> Loader<'a> {
             locations,
             t,
             ptrs: PtrTables::default(),
+            options,
         }
     }
 
@@ -666,7 +670,11 @@ impl SecurityOwner {
 fn field_initial_value_size(ty: &TypeSig) -> Option<usize> {
     match ty.unmodified() {
         TypeSig::Primitive(p) => p.size(),
-        TypeSig::ValueType(TypeDefOrRef::TypeDef(def)) => {
+        TypeSig::ValueType(ty) => {
+            // Resolves a TypeRef to its definition only when the referenced
+            // assembly is loaded; an unresolved external value type yields None
+            // (handled leniently by the FieldRVA loader).
+            let def = ty.resolve()?;
             let def = def.get();
             if let Some(layout) = def.class_layout.filter(|l| l.class_size > 0) {
                 return Some(layout.class_size as usize);
