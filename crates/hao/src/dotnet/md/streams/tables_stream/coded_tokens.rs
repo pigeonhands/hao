@@ -1,6 +1,6 @@
 use std::fmt::Debug;
 
-use strum::FromRepr;
+use strum::{FromRepr, IntoStaticStr};
 
 use crate::{
     dotnet::md::streams::tables_stream::metadata::TableRowCount,
@@ -272,7 +272,7 @@ impl CodedTokenTarget for HasConstantToken {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr, IntoStaticStr)]
 #[repr(u32)]
 pub enum HasCustomAttributeToken {
     Method,

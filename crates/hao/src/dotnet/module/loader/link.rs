@@ -388,10 +388,13 @@ impl Loader<'_> {
                 value: self.blob(row.value)?.to_vec(),
             };
             let rid = row.parent.rid;
+            // The owner-table name (used only in the not-found error) is the
+            // token's own variant name, via strum.
+            let name: &'static str = row.parent.target.into();
             let t = &self.t;
             macro_rules! push {
-                ($table:expr, $name:literal) => {
-                    get(&$table, rid, $name)?
+                ($table:expr) => {
+                    get(&$table, rid, name)?
                         .get_mut()
                         .custom_attributes
                         .push(attribute)
@@ -407,24 +410,24 @@ impl Loader<'_> {
                     ))
             };
             match row.parent.target {
-                HasCustomAttributeToken::Method => push!(t.methods, "Method"),
-                HasCustomAttributeToken::Field => push!(t.fields, "Field"),
-                HasCustomAttributeToken::TypeRef => push!(t.type_refs, "TypeRef"),
-                HasCustomAttributeToken::TypeDef => push!(t.type_defs, "TypeDef"),
-                HasCustomAttributeToken::Param => push!(t.params, "Param"),
-                HasCustomAttributeToken::MemberRef => push!(t.member_refs, "MemberRef"),
-                HasCustomAttributeToken::Module => push!(t.module, "Module"),
-                HasCustomAttributeToken::Property => push!(t.properties, "Property"),
-                HasCustomAttributeToken::Event => push!(t.events, "Event"),
-                HasCustomAttributeToken::ModuleRef => push!(t.module_refs, "ModuleRef"),
-                HasCustomAttributeToken::TypeSpec => push!(t.type_specs, "TypeSpec"),
-                HasCustomAttributeToken::Assembly => push!(t.assembly, "Assembly"),
-                HasCustomAttributeToken::AssemblyRef => push!(t.assembly_refs, "AssemblyRef"),
-                HasCustomAttributeToken::File => push!(t.files, "File"),
-                HasCustomAttributeToken::ExportedType => push!(t.exported_types, "ExportedType"),
-                HasCustomAttributeToken::ManifestResource => push!(t.resources, "ManifestResource"),
-                HasCustomAttributeToken::GenericParam => push!(t.generic_params, "GenericParam"),
-                HasCustomAttributeToken::MethodSpec => push!(t.method_specs, "MethodSpec"),
+                HasCustomAttributeToken::Method => push!(t.methods),
+                HasCustomAttributeToken::Field => push!(t.fields),
+                HasCustomAttributeToken::TypeRef => push!(t.type_refs),
+                HasCustomAttributeToken::TypeDef => push!(t.type_defs),
+                HasCustomAttributeToken::Param => push!(t.params),
+                HasCustomAttributeToken::MemberRef => push!(t.member_refs),
+                HasCustomAttributeToken::Module => push!(t.module),
+                HasCustomAttributeToken::Property => push!(t.properties),
+                HasCustomAttributeToken::Event => push!(t.events),
+                HasCustomAttributeToken::ModuleRef => push!(t.module_refs),
+                HasCustomAttributeToken::TypeSpec => push!(t.type_specs),
+                HasCustomAttributeToken::Assembly => push!(t.assembly),
+                HasCustomAttributeToken::AssemblyRef => push!(t.assembly_refs),
+                HasCustomAttributeToken::File => push!(t.files),
+                HasCustomAttributeToken::ExportedType => push!(t.exported_types),
+                HasCustomAttributeToken::ManifestResource => push!(t.resources),
+                HasCustomAttributeToken::GenericParam => push!(t.generic_params),
+                HasCustomAttributeToken::MethodSpec => push!(t.method_specs),
                 HasCustomAttributeToken::InterfaceImpl => {
                     let (class, i) = &interface_impls[index(interface_impls.len())?];
                     class.get_mut().interfaces[*i]
