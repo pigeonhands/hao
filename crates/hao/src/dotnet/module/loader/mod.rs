@@ -623,7 +623,6 @@ impl<'a> Loader<'a> {
         Ok(reader.read_slice(len as usize)?.to_vec())
     }
 
-
     fn load_bodies(&self, rvas: &[u32]) -> Result<()> {
         for (method, rva) in self.t.methods.iter().zip(rvas) {
             let is_il = {
