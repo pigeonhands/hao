@@ -30,10 +30,7 @@ fn calc_assembly() -> hao::error::Result<Vec<u8>> {
         let body = Emitter::build(|e| {
             e.ldarg(0).ldarg(1).op(opcode).ret();
         });
-        TypeDef::add_method(
-            &calc,
-            Method::public_static(name, signature).with_body(body),
-        );
+        calc.add_method(Method::public_static(name, signature).with_body(body));
     }
     module.write()
 }

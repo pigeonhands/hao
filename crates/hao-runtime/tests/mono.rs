@@ -22,14 +22,11 @@ fn exports_assembly(name: &str) -> Vec<u8> {
         "Exports",
         Some(object),
     ));
-    let add = TypeDef::add_method(
-        &exports,
-        Method::new(
-            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
-            "Add",
-            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
-        ),
-    );
+    let add = exports.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+        "Add",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
+    ));
     add.get_mut().body = Some(MethodBody {
         instructions: vec![
             Instruction::ldarg(0),

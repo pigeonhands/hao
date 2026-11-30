@@ -9,7 +9,7 @@
 
 use hao::{
     dotnet::{
-        entries::{Method, TypeDef},
+        entries::Method,
         il::{Emitter, Instruction, OpCode},
         module::{ModuleKind, TargetRuntime},
         signature::{MethodSig, TypeSig},
@@ -32,14 +32,12 @@ fn calc_module() -> Module {
     );
     let calc = module.add_static_class("Plain", "Calc").unwrap();
     let signature = |params| MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32; params]);
-    TypeDef::add_method(
-        &calc,
+    calc.add_method(
         Method::public_static("Add", signature(2)).with_body(Emitter::build(|e| {
             e.ldarg(0).ldarg(1).op(OpCode::Add).ret();
         })),
     );
-    TypeDef::add_method(
-        &calc,
+    calc.add_method(
         Method::public_static("Double", signature(1)).with_body(Emitter::build(|e| {
             e.ldarg(0).ldarg(0).op(OpCode::Add).ret();
         })),

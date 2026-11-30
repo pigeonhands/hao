@@ -936,7 +936,7 @@ impl<'a> Generator<'a> {
                     field.flags.insert(FieldFlags::HasDefault);
                 }
             }
-            TypeDef::add_field(&entry, field);
+            entry.add_field(field);
         }
 
         let mut methods = Vec::new();
@@ -991,7 +991,7 @@ impl<'a> Generator<'a> {
                     ..Default::default()
                 });
             }
-            methods.push(TypeDef::add_method(&entry, method));
+            methods.push(entry.add_method(method));
         }
 
         let property_start = def.property_start.max(0) as usize;

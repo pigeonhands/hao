@@ -33,8 +33,7 @@ fn exports_assembly() -> Vec<u8> {
     let body = Emitter::build(|e| {
         e.ldarg(0).ldarg(1).op(OpCode::Mul).ret();
     });
-    TypeDef::add_method(
-        &exports,
+    exports.add_method(
         Method::public_static(
             "Mul",
             MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32; 2]),

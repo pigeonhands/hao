@@ -452,7 +452,7 @@ fn roundtrip_valid_metadata() {
 #[test]
 fn roundtrip_patch_and_reload() {
     use hao::dotnet::{
-        entries::{Entry, ImplMap, Method, ModuleRef, TypeDef},
+        entries::{Entry, ImplMap, Method, ModuleRef},
         il::Instruction,
         md::streams::tables_stream::{MethodFlags, PInvokeMapFlags},
         signature::{MethodSig, TypeSig},
@@ -480,7 +480,7 @@ fn roundtrip_patch_and_reload() {
         import_name: "test_hook".to_string(),
         scope: module_ref,
     });
-    let pinvoke_entry = TypeDef::add_method(&declaring, pinvoke);
+    let pinvoke_entry = declaring.add_method(pinvoke);
     target.edit_body(|body| {
         body.insert(0, [Instruction::call(pinvoke_entry)]);
     });

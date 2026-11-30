@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use hao::{
     dotnet::{
-        entries::{well_known::SystemRuntimeInteropServicesType, Method, TypeDef},
+        entries::{well_known::SystemRuntimeInteropServicesType, Method},
         il::{Emitter, Instruction, OpCode},
         module::{ModuleKind, TargetRuntime},
         signature::{MethodSig, TypeSig},
@@ -66,10 +66,7 @@ fn game_assembly() -> hao::error::Result<Vec<u8>> {
         |params: u16| MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32; params as usize]);
 
     let add = |name, params, body| {
-        TypeDef::add_method(
-            &player,
-            Method::public_static(name, signature(params)).with_body(body),
-        )
+        player.add_method(Method::public_static(name, signature(params)).with_body(body))
     };
     let take_damage = add(
         "TakeDamage",
@@ -95,7 +92,7 @@ fn game_assembly() -> hao::error::Result<Vec<u8>> {
         let entry = Method::public_static(name, signature(params))
             .with_attribute(uco.clone())
             .with_body(body);
-        TypeDef::add_method(&player, entry);
+        player.add_method(entry);
     }
     module.write()
 }

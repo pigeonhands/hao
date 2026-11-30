@@ -11,7 +11,7 @@ use hao::{
                 MathMethod, ObjectMethod, StringBuilderMethod, StringMethod,
                 SystemRuntimeInteropServicesType, WellKnownMethod,
             },
-            Method, TypeDef,
+            Method,
         },
         il::{Emitter, OpCode},
         module::{ModuleKind, TargetRuntime},
@@ -53,13 +53,13 @@ fn calc_module() -> Result<Module> {
 
     let mut add = Emitter::new();
     add.ldarg(0).ldarg(1).op(OpCode::Add).ret();
-    TypeDef::add_method(&calc, int_method("Add", 2).with_body(add.finish()));
+    calc.add_method(int_method("Add", 2).with_body(add.finish()));
 
     // Calls into the .NET class library.
     let math_max = module.import_well_known_method(WellKnownMethod::Math(MathMethod::MaxI32))?;
     let mut max = Emitter::new();
     max.ldarg(0).ldarg(1).call(math_max).ret();
-    TypeDef::add_method(&calc, int_method("Max", 2).with_body(max.finish()));
+    calc.add_method(int_method("Max", 2).with_body(max.finish()));
 
     // Locals and a loop.
     let mut factorial = Emitter::new();
@@ -75,10 +75,7 @@ fn calc_module() -> Result<Module> {
         },
     );
     factorial.ldloc(result).ret();
-    TypeDef::add_method(
-        &calc,
-        int_method("Factorial", 1).with_body(factorial.finish()),
-    );
+    calc.add_method(int_method("Factorial", 1).with_body(factorial.finish()));
 
     // A class-typed well-known member: Object.GetType() returns System.Type,
     // whose ToString() is the type's full name. Returns 1 iff it equals
@@ -97,10 +94,7 @@ fn calc_module() -> Result<Module> {
         .ldstr("System.String")
         .callvirt(equals)
         .ret();
-    TypeDef::add_method(
-        &calc,
-        int_method("IsString", 0).with_body(is_string.finish()),
-    );
+    calc.add_method(int_method("IsString", 0).with_body(is_string.finish()));
 
     // newobj + a fluent class-typed chain, built entirely from well-known
     // members: new StringBuilder("ab").Append("cd").ToString().Length == 4.
@@ -123,10 +117,7 @@ fn calc_module() -> Result<Module> {
         .callvirt(sb_to_string)
         .callvirt(str_len)
         .ret();
-    TypeDef::add_method(
-        &calc,
-        int_method("BuildLen", 0).with_body(build_len.finish()),
-    );
+    calc.add_method(int_method("BuildLen", 0).with_body(build_len.finish()));
     Ok(module)
 }
 

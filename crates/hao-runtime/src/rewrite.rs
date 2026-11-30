@@ -9,7 +9,7 @@
 
 use hao::{
     dotnet::{
-        entries::{Entry, ImplMap, Method, ModuleRef, TypeDef},
+        entries::{Entry, ImplMap, Method, ModuleRef},
         il::Instruction,
         md::streams::tables_stream::{MethodFlags, PInvokeMapFlags},
         signature::{MethodSig, TypeSig},
@@ -57,7 +57,7 @@ pub fn patch_call(
         import_name: symbol.to_string(),
         scope: module_ref,
     });
-    let pinvoke = TypeDef::add_method(&declaring, pinvoke);
+    let pinvoke = declaring.add_method(pinvoke);
 
     // Call it first thing in the target method.
     {
@@ -290,7 +290,7 @@ mod intercept {
 mod tests {
     use super::*;
     use hao::dotnet::{
-        entries::Version,
+        entries::{TypeDef, Version},
         il::{MethodBody, OpCode},
         md::streams::tables_stream::TypeAttributes,
         module::{ModuleKind, TargetRuntime},
@@ -314,10 +314,10 @@ mod tests {
             "Loop",
             Some(object),
         ));
-        let tick = TypeDef::add_method(
-            &ty,
-            Method::public_static("Tick", MethodSig::new_static(TypeSig::VOID, vec![])),
-        );
+        let tick = ty.add_method(Method::public_static(
+            "Tick",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        ));
         tick.get_mut().body = Some(MethodBody {
             instructions: vec![Instruction::ret()],
             ..Default::default()

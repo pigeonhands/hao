@@ -173,7 +173,7 @@ macro_rules! dotnet_class {
         )
         .with_body($mname);
         $( __method = __method.with_attribute($crate::dotnet_class!(@attr $module, $attr)); )?
-        $crate::dotnet::entries::TypeDef::add_method(&$class, __method);
+        $class.add_method(__method);
     };
 
     // ── attributes ───────────────────────────────────────────────────

@@ -143,7 +143,7 @@ fn matches_hand_built_body() {
 
 #[test]
 fn survives_a_module_round_trip() {
-    use hao::dotnet::entries::{Method, TypeDef};
+    use hao::dotnet::entries::Method;
     use hao::dotnet::il::Operand;
     use hao::dotnet::signature::CallingConvention;
 
@@ -166,8 +166,7 @@ fn survives_a_module_round_trip() {
     };
 
     let class = module.add_static_class("Test", "Chain").unwrap();
-    TypeDef::add_method(
-        &class,
+    class.add_method(
         Method::public_static(
             "Run",
             MethodSig::new_static(TypeSig::INT64, vec![TypeSig::INT64, TypeSig::NATIVE_INT]),

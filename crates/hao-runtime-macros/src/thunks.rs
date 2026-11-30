@@ -248,7 +248,7 @@ impl Builder {
         if let Some(attribute) = &self.attribute {
             method = method.with_attribute(attribute.clone());
         }
-        TypeDef::add_method(&self.class, method);
+        self.class.add_method(method);
         self.count += 1;
         Ok(())
     }

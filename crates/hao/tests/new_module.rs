@@ -68,29 +68,23 @@ fn hello_world() -> Module {
         "Greeter",
         Some(object.clone()),
     ));
-    let name = TypeDef::add_field(
-        &greeter,
-        Field::new(
-            FieldFlags::Private,
-            "name",
-            FieldSig {
-                ty: TypeSig::STRING,
-            },
-        ),
-    );
+    let name = greeter.add_field(Field::new(
+        FieldFlags::Private,
+        "name",
+        FieldSig {
+            ty: TypeSig::STRING,
+        },
+    ));
 
     let ctor_flags = MethodFlags::Public
         | MethodFlags::HideBySig
         | MethodFlags::SpecialName
         | MethodFlags::RTSpecialName;
-    let ctor = TypeDef::add_method(
-        &greeter,
-        Method::new(
-            ctor_flags,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::STRING]),
-        ),
-    );
+    let ctor = greeter.add_method(Method::new(
+        ctor_flags,
+        ".ctor",
+        MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::STRING]),
+    ));
     {
         let mut c = ctor.get_mut();
         c.params
@@ -105,14 +99,11 @@ fn hello_world() -> Module {
         ]);
     }
 
-    let greet = TypeDef::add_method(
-        &greeter,
-        Method::new(
-            MethodFlags::Public | MethodFlags::HideBySig,
-            "Greet",
-            MethodSig::new_instance(TypeSig::STRING, vec![]),
-        ),
-    );
+    let greet = greeter.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::HideBySig,
+        "Greet",
+        MethodSig::new_instance(TypeSig::STRING, vec![]),
+    ));
     greet.get_mut().body = body(vec![
         Instruction::ldstr("Hello, "),
         Instruction::ldarg(0),
@@ -130,14 +121,11 @@ fn hello_world() -> Module {
         "Program",
         Some(object),
     ));
-    let main = TypeDef::add_method(
-        &program,
-        Method::new(
-            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
-            "Main",
-            MethodSig::new_static(TypeSig::VOID, vec![]),
-        ),
-    );
+    let main = program.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+        "Main",
+        MethodSig::new_static(TypeSig::VOID, vec![]),
+    ));
     main.get_mut().body = body(vec![
         Instruction::ldstr("hao"),
         Instruction::newobj(ctor),
@@ -221,14 +209,11 @@ fn call_into_another_module() {
         "Program",
         Some(object),
     ));
-    let main = TypeDef::add_method(
-        &program,
-        Method::new(
-            MethodFlags::Public | MethodFlags::Static,
-            "Main",
-            MethodSig::new_static(TypeSig::VOID, vec![]),
-        ),
-    );
+    let main = program.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::Static,
+        "Main",
+        MethodSig::new_static(TypeSig::VOID, vec![]),
+    ));
     main.get_mut().body = body(vec![
         Instruction::ldc_i4(40),
         Instruction::ldc_i4(2),
@@ -298,8 +283,7 @@ fn builder_helpers() {
         },
     );
     e.ldloc(result).ret();
-    TypeDef::add_method(
-        &exports,
+    exports.add_method(
         Method::public_static(
             "SafeMax",
             MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32; 2]),
@@ -356,7 +340,7 @@ fn field_rva_external_value_type_is_lenient() {
             },
         );
         field.initial_value = Some(vec![0; 16]);
-        TypeDef::add_field(&owner, field);
+        owner.add_field(field);
         module
     }
 

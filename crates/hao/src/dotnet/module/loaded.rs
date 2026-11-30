@@ -182,7 +182,7 @@ impl Module {
 
     /// All types including nested ones, depth first.
     pub fn all_types(&self) -> Vec<Entry<TypeDef>> {
-        self.types.iter().flat_map(TypeDef::with_nested).collect()
+        self.types.iter().flat_map(|t| t.with_nested()).collect()
     }
 
     pub fn all_fields(&self) -> Vec<Entry<Field>> {

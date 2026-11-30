@@ -97,7 +97,7 @@ let body = Emitter::build(|e| {
     e.ret();
 });
 let signature = MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]);
-TypeDef::add_method(&answer, Method::public_static("Get", signature).with_body(body));
+answer.add_method(Method::public_static("Get", signature).with_body(body));
 module.write_to_path("Generated.dll")?;
 ```
 

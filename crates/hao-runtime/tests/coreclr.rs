@@ -53,14 +53,11 @@ fn exports_assembly(name: &str, runtime: TargetRuntime) -> Vec<u8> {
         "Exports",
         Some(object),
     ));
-    let add = TypeDef::add_method(
-        &exports,
-        Method::new(
-            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
-            "Add",
-            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
-        ),
-    );
+    let add = exports.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+        "Add",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
+    ));
     let mut add = add.get_mut();
     add.custom_attributes.push(
         CustomAttribute::new(
