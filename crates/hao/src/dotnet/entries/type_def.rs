@@ -179,32 +179,54 @@ impl TypeDef {
         self.fields.iter().find(|f| f.get().name == name).cloned()
     }
 
-    pub fn add_field(this: &Entry<TypeDef>, mut field: Field) -> Entry<Field> {
-        field.declaring_type = this.downgrade();
-        let field = Entry::new(field);
-        this.get_mut().fields.push(field.clone());
-        field
+    pub fn add_field(this: &Entry<TypeDef>, field: Field) -> Entry<Field> {
+        this.add_field(field)
     }
 
-    pub fn add_method(this: &Entry<TypeDef>, mut method: Method) -> Entry<Method> {
-        method.declaring_type = this.downgrade();
-        let method = Entry::new(method);
-        this.get_mut().methods.push(method.clone());
-        method
+    pub fn add_method(this: &Entry<TypeDef>, method: Method) -> Entry<Method> {
+        this.add_method(method)
     }
 
-    pub fn add_nested_type(this: &Entry<TypeDef>, mut ty: TypeDef) -> Entry<TypeDef> {
-        ty.declaring_type = this.downgrade();
-        let ty = Entry::new(ty);
-        this.get_mut().nested_types.push(ty.clone());
-        ty
+    pub fn add_nested_type(this: &Entry<TypeDef>, ty: TypeDef) -> Entry<TypeDef> {
+        this.add_nested_type(ty)
     }
 
     /// This type and all nested types, depth first.
     pub fn with_nested(this: &Entry<TypeDef>) -> Vec<Entry<TypeDef>> {
-        let mut out = vec![this.clone()];
-        for nested in &this.get().nested_types {
-            out.extend(Self::with_nested(nested));
+        this.with_nested()
+    }
+}
+
+/// Builder methods that need the shared handle (to set each child's
+/// `declaring_type` back-reference to its parent), so they live on
+/// `Entry<TypeDef>` rather than `TypeDef`.
+impl Entry<TypeDef> {
+    pub fn add_field(&self, mut field: Field) -> Entry<Field> {
+        field.declaring_type = self.downgrade();
+        let field = Entry::new(field);
+        self.get_mut().fields.push(field.clone());
+        field
+    }
+
+    pub fn add_method(&self, mut method: Method) -> Entry<Method> {
+        method.declaring_type = self.downgrade();
+        let method = Entry::new(method);
+        self.get_mut().methods.push(method.clone());
+        method
+    }
+
+    pub fn add_nested_type(&self, mut ty: TypeDef) -> Entry<TypeDef> {
+        ty.declaring_type = self.downgrade();
+        let ty = Entry::new(ty);
+        self.get_mut().nested_types.push(ty.clone());
+        ty
+    }
+
+    /// This type and all nested types, depth first.
+    pub fn with_nested(&self) -> Vec<Entry<TypeDef>> {
+        let mut out = vec![self.clone()];
+        for nested in &self.get().nested_types {
+            out.extend(nested.with_nested());
         }
         out
     }
