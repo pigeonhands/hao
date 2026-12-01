@@ -7,7 +7,10 @@ use bitflags::Flags;
 use facet::Facet;
 use hao::{
     dotnet::{
-        entries::{Entry, Field, Method, ModuleDef, TypeDef, TypeDefOrRef, WeakEntry},
+        entries::{
+            ConstantValue, Entry, Field, Method, ModuleDef, TypeDef, TypeDefOrRef, TypeKind,
+            WeakEntry,
+        },
         il::{Instruction, OpCode, Operand},
         md::streams::tables_stream::TypeAttributes,
         signature::{ElementType, MethodSig, PrimitiveType, SignatureFlags, TypeSig},
@@ -44,13 +47,20 @@ fn every_category_is_reflected() {
     // Bitflags, registered opaque.
     assert_facet::<TypeAttributes>();
     assert_facet::<SignatureFlags>();
+    // Computed views, exposed as explicit reflect roots.
+    assert_facet::<ConstantValue>();
+    assert_facet::<TypeKind>();
 }
 
 #[test]
 fn roots_are_exposed() {
-    let roots = hao::reflect::roots();
-    assert_eq!(roots.len(), 1);
-    assert_eq!(roots[0].type_identifier, "Module");
+    let names: Vec<_> = hao::reflect::roots()
+        .iter()
+        .map(|r| r.type_identifier)
+        .collect();
+    assert!(names.contains(&"Module"));
+    assert!(names.contains(&"ConstantValue"));
+    assert!(names.contains(&"TypeKind"));
 }
 
 #[test]

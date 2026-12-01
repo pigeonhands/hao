@@ -15,6 +15,8 @@ use strum::IntoStaticStr;
 
 /// The broad kind of a [`TypeDef`], named with its C# keyword.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[cfg_attr(feature = "reflect", repr(u8))]
 pub enum TypeKind {
     #[strum(serialize = "class")]
     Class,

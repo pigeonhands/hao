@@ -25,10 +25,20 @@
 
 use facet::{Facet, Shape};
 
-use crate::Module;
+use crate::{
+    dotnet::entries::{ConstantValue, TypeKind},
+    Module,
+};
 
-/// The shape of hao's entry-point type. Walk its fields and variants to reach
-/// every reflected type in the crate.
+/// The reflected roots. Walking [`Module`]'s fields and variants reaches every
+/// stored type; the others are computed views ([`ConstantValue`] from
+/// [`Constant::decode`](crate::dotnet::entries::Constant::decode), [`TypeKind`]
+/// from [`TypeDef::kind`](crate::dotnet::entries::TypeDef::kind)) that are not
+/// reachable by walking, so they are listed explicitly.
 pub fn roots() -> &'static [&'static Shape] {
-    &[<Module as Facet>::SHAPE]
+    &[
+        <Module as Facet>::SHAPE,
+        <ConstantValue as Facet>::SHAPE,
+        <TypeKind as Facet>::SHAPE,
+    ]
 }

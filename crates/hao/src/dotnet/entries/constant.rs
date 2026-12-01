@@ -59,6 +59,8 @@ impl Constant {
 
 /// A decoded [`Constant`] value.
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[cfg_attr(feature = "reflect", repr(C))]
 pub enum ConstantValue {
     Bool(bool),
     /// A UTF-16 code unit (`System.Char`).
