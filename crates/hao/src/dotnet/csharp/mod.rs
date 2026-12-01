@@ -651,27 +651,33 @@ fn write_type<W: Write>(w: &mut CSharpWriter<W>, t: &TypeDef) -> fmt::Result {
         }
     }
 
-    let kind = if t.is_enum() {
-        "enum"
-    } else if t.is_interface() {
-        "interface"
-    } else if t.is_value_type() {
-        if t.custom_attributes
-            .iter()
-            .any(|a| a.type_name().ends_with("IsReadOnlyAttribute"))
-        {
-            "readonly struct"
-        } else {
-            "struct"
+    // Delegates are handled above; the remaining kinds reuse TypeDef::kind and add
+    // C# modifiers on top of its base keyword.
+    let kind = match t.kind() {
+        TypeKind::Enum => "enum",
+        TypeKind::Interface => "interface",
+        TypeKind::Delegate => "delegate",
+        TypeKind::ValueType => {
+            if t.custom_attributes
+                .iter()
+                .any(|a| a.type_name().ends_with("IsReadOnlyAttribute"))
+            {
+                "readonly struct"
+            } else {
+                "struct"
+            }
         }
-    } else if t.is_static() {
-        "static class"
-    } else if t.flags.contains(TypeAttributes::Abstract) {
-        "abstract class"
-    } else if t.flags.contains(TypeAttributes::Sealed) {
-        "sealed class"
-    } else {
-        "class"
+        TypeKind::Class => {
+            if t.is_static() {
+                "static class"
+            } else if t.flags.contains(TypeAttributes::Abstract) {
+                "abstract class"
+            } else if t.flags.contains(TypeAttributes::Sealed) {
+                "sealed class"
+            } else {
+                "class"
+            }
+        }
     };
     write!(w, "{} {}", kind, strip_arity(&t.name))?;
     let inherited = t

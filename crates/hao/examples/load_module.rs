@@ -1,11 +1,10 @@
 //! Loads an assembly and prints its types and constant field values, showcasing
-//! the typed APIs: `use hao::prelude::*;`, `extends_system_type` (checked
-//! well-known names instead of magic strings), and `Constant::decode` ->
+//! the typed APIs: `use hao::prelude::*;`, `TypeDef::kind` (the C# keyword
+//! instead of a hand-rolled classification), and `Constant::decode` ->
 //! `ConstantValue`.
 //!
 //! Usage: `cargo run --example load_module -- <assembly.dll>`
 
-use hao::dotnet::entries::well_known::SystemType;
 use hao::prelude::*;
 
 fn main() {
@@ -17,14 +16,7 @@ fn main() {
 
     for ty in module.all_types() {
         let ty = ty.get();
-        let kind = if ty.is_enum() {
-            "enum"
-        } else if ty.extends_system_type(SystemType::Object) {
-            "class"
-        } else {
-            "type"
-        };
-        println!("{kind} {}.{}", ty.namespace, ty.name);
+        println!("{} {}.{}", ty.kind().keyword(), ty.namespace, ty.name);
 
         // Decode compile-time constants (enum members and `const` fields) into a
         // typed value, rather than hand-reading the raw blob.

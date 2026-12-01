@@ -11,6 +11,29 @@ use crate::dotnet::{
     },
     signature::{FieldSig, MethodSig, PropertySig},
 };
+use strum::IntoStaticStr;
+
+/// The broad kind of a [`TypeDef`], named with its C# keyword.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
+pub enum TypeKind {
+    #[strum(serialize = "class")]
+    Class,
+    #[strum(serialize = "struct")]
+    ValueType,
+    #[strum(serialize = "interface")]
+    Interface,
+    #[strum(serialize = "enum")]
+    Enum,
+    #[strum(serialize = "delegate")]
+    Delegate,
+}
+
+impl TypeKind {
+    /// The C# keyword, e.g. `class`, `struct`, `interface`, `enum`, `delegate`.
+    pub fn keyword(self) -> &'static str {
+        self.into()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -134,6 +157,21 @@ impl TypeDef {
 
     pub fn extends_system_type(&self, system_type: SystemType) -> bool {
         self.extends_type(WellKnown::System(system_type))
+    }
+
+    /// The broad kind of this type (its C# keyword via [`TypeKind::keyword`]).
+    pub fn kind(&self) -> TypeKind {
+        if self.is_enum() {
+            TypeKind::Enum
+        } else if self.is_interface() {
+            TypeKind::Interface
+        } else if self.is_delegate() {
+            TypeKind::Delegate
+        } else if self.is_value_type() {
+            TypeKind::ValueType
+        } else {
+            TypeKind::Class
+        }
     }
 
     pub fn is_interface(&self) -> bool {
