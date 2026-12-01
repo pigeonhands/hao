@@ -3,6 +3,22 @@
 //!
 //! The binary is read through pewter's [`LoadedImage`], which abstracts over
 //! ELF (`.so`) and PE (`.dll`) and resolves virtual addresses after relocation.
+//!
+//! ```no_run
+//! use hao_il2cpp::{AnyImage, Binary, Metadata};
+//!
+//! let metadata = Metadata::from_path("Game_Data/il2cpp_data/Metadata/global-metadata.dat")?;
+//! let bytes = std::fs::read("GameAssembly.so")?;
+//! let image = AnyImage::load(&bytes).expect("not an ELF or PE file");
+//! let binary = Binary::read(&image, &metadata)?;
+//!
+//! // A field's type index points into the binary's type table.
+//! let field = &metadata.fields[0];
+//! if let Some(ty) = binary.type_at(field.type_index) {
+//!     println!("{} {}", ty.name(&metadata), metadata.string(field.name_index));
+//! }
+//! # Ok::<(), hao_il2cpp::Error>(())
+//! ```
 
 pub use pewter::image::{ElfImage, LoadedImage, PeImage};
 
@@ -13,50 +29,82 @@ use crate::{
     metadata::{Metadata, TypeDefinitionIndex},
 };
 
+/// What an [`Il2CppType`] is: its element type and the data that goes with it.
+///
+/// Mirrors `Il2CppTypeEnum` plus the `data` union of IL2CPP's `Il2CppType`.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum TypeKind {
     /// `void`, `bool`, ..., `string`, `object`, `IntPtr`, `TypedReference`.
     Primitive(PrimitiveType),
+    /// A reference type, by index into [`Metadata::type_definitions`].
     Class(TypeDefinitionIndex),
+    /// A value type, by index into [`Metadata::type_definitions`].
     ValueType(TypeDefinitionIndex),
+    /// A single-dimension, zero-based array (`T[]`).
     SzArray(Box<Il2CppType>),
+    /// A multi-dimensional array (`T[,]`).
     Array {
+        /// The type of each element.
         element: Box<Il2CppType>,
+        /// The number of dimensions.
         rank: u8,
     },
+    /// An unmanaged pointer (`T*`).
     Ptr(Box<Il2CppType>),
+    /// A constructed generic type, e.g. `List<int>`.
     GenericInst {
+        /// The generic type definition, e.g. `List<T>`.
         generic: Box<Il2CppType>,
+        /// The type arguments, in order.
         args: Vec<Il2CppType>,
     },
-    /// Index into [`Metadata::generic_parameters`].
+    /// A type's generic parameter, by index into [`Metadata::generic_parameters`].
     Var(i32),
+    /// A method's generic parameter, by index into [`Metadata::generic_parameters`].
     MVar(i32),
+    /// A function pointer. Its signature isn't decoded.
     FnPtr,
+    /// An element type this reader doesn't know, with its raw `Il2CppTypeEnum` value.
     Unknown(u8),
 }
 
+/// One entry of the binary's `Il2CppType` table: the type of a field,
+/// parameter or return value, which metadata refers to by type index.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Il2CppType {
+    /// What the type is, with its element or definition.
     pub kind: TypeKind,
+    /// The low 16 bits of the bitfield: the owning field's or parameter's
+    /// attributes (`FieldAttributes` / `ParamAttributes`) where it has them.
     pub attrs: u16,
+    /// Passed by reference (`ref`, `out` or `in`).
     pub byref: bool,
 }
 
 /// `Il2CppMetadataRegistration` (v29).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
+///
+/// Each table is a `(count, address)` pair, as the struct lays them out.
 pub struct MetadataRegistration {
+    /// Where the struct itself is, as a virtual address.
     pub address: u64,
+    /// `genericClasses`: every generic type instance the game uses.
     pub generic_classes: (u64, u64),
+    /// `genericInsts`: the type argument lists those instances share.
     pub generic_insts: (u64, u64),
+    /// `genericMethodTable`: generic method instances and their code.
     pub generic_method_table: (u64, u64),
+    /// `types`: the `Il2CppType` pointer table that metadata type indices refer to.
     pub types: (u64, u64),
+    /// `methodSpecs`: generic method instances, as (method, class args, method args).
     pub method_specs: (u64, u64),
+    /// `fieldOffsets`: per type definition, its fields' offsets in the object.
     pub field_offsets: (u64, u64),
+    /// `typeDefinitionsSizes`: per type definition, its instance and static sizes.
     pub type_definition_sizes: (u64, u64),
 }
 
@@ -113,7 +161,10 @@ impl MetadataRegistration {
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct CodeGenModule {
+    /// The image this module was generated from, e.g. `Assembly-CSharp.dll`.
     pub name: String,
+    /// The native code address of each method, indexed by its token's RID
+    /// minus one; `0` where a method has no code (abstract, or stripped).
     pub method_pointers: Vec<u64>,
 }
 
@@ -122,6 +173,7 @@ pub struct CodeGenModule {
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct CodeRegistration {
+    /// One code generation module per image.
     pub modules: Vec<CodeGenModule>,
 }
 
@@ -219,12 +271,22 @@ impl CodeRegistration {
 /// The game binary's type table, decoded.
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Binary {
+    /// Where the binary's type and generic tables are.
     pub metadata_registration: MetadataRegistration,
+    /// The method code tables, or `None` if `CodeRegistration` wasn't found
+    /// (then [`method_pointer`](Self::method_pointer) always returns `None`).
     pub code_registration: Option<CodeRegistration>,
+    /// The `Il2CppType` table, decoded; metadata type indices index into it.
     pub types: Vec<Il2CppType>,
 }
 
 impl Binary {
+    /// Finds the registration structs in a loaded game binary and decodes
+    /// its type table, using `metadata` to recognise them.
+    ///
+    /// Fails if `MetadataRegistration` isn't found or a type can't be read;
+    /// a missing `CodeRegistration` only leaves
+    /// [`code_registration`](Self::code_registration) `None`.
     pub fn read(image: &impl LoadedImage, metadata: &Metadata) -> Result<Self> {
         let registration = MetadataRegistration::find(image, metadata)?;
         let (count, array) = registration.types;
@@ -242,6 +304,8 @@ impl Binary {
         })
     }
 
+    /// The type at a metadata type index (e.g. a field's `type_index`), or
+    /// `None` if it's negative or out of range.
     pub fn type_at(&self, index: i32) -> Option<&Il2CppType> {
         usize::try_from(index).ok().and_then(|i| self.types.get(i))
     }

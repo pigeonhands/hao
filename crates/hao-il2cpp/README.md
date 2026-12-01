@@ -86,6 +86,20 @@ cargo run --release -p hao-il2cpp --example game_info -- path/to/game System.Str
 cargo run --release -p hao-il2cpp --example generate_dlls -- path/to/game out
 ```
 
+## Documentation
+
+The API docs are on [docs.rs](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/). Start with
+[`Game`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/game/struct.Game.html), then:
+
+| | |
+| --- | --- |
+| [`game`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/game/index.html) | types, fields and methods by name, with their addresses |
+| [`generate`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/generate/index.html) | declaration assemblies (dummy DLLs) from the metadata |
+| [`metadata`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/metadata/index.html) | `global-metadata.dat`, as raw IL2CPP structures |
+| [`binary`](https://docs.rs/hao-il2cpp/latest/hao_il2cpp/binary/index.html) | the game binary's registration tables |
+
+The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).
+
 ## Tests
 
 The tests need a real game, which you point them at:

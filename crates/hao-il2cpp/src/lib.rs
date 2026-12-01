@@ -23,6 +23,7 @@
 //! declaration assemblies.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
 
 pub mod binary;
 mod error;

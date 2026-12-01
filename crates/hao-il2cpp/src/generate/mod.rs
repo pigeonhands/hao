@@ -1,5 +1,19 @@
 //! Generates declaration assemblies ("dummy DLLs") from Il2Cpp metadata: every
 //! type, field, method signature, property and event, with stub method bodies.
+//!
+//! [`Game::write_assemblies`](crate::Game::write_assemblies) does this and
+//! writes the files; call [`generate()`] yourself to change the modules first.
+//!
+//! ```no_run
+//! use hao_il2cpp::{generate, Game};
+//!
+//! let game = Game::open("path/to/game")?;
+//! for assembly in generate(game.metadata(), game.binary())? {
+//!     println!("{}: {} types", assembly.file_name, assembly.module.types.len());
+//!     assembly.module.write_to_path(format!("out/{}", assembly.file_name))?;
+//! }
+//! # Ok::<(), hao_il2cpp::Error>(())
+//! ```
 
 use std::collections::HashMap;
 
@@ -20,6 +34,7 @@ mod signature;
 pub struct GeneratedAssembly {
     /// The image name, e.g. `Assembly-CSharp.dll`.
     pub file_name: String,
+    /// The declaration assembly, ready to write with [`Module::write_to_path`].
     pub module: Module,
 }
 
