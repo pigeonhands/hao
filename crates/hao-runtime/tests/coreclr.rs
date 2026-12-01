@@ -108,3 +108,91 @@ fn call_generated_unmanaged_callers_only_method() {
         .function_pointer("NativeExports", "Native.Exports", "Missing")
         .is_err());
 }
+
+/// `static class Over.Picks` with `Pick<T>(int) => 1`, `Pick(int) => 2` and
+/// `Pick(string) => 3`, in that order: the generic definition comes first,
+/// as GodotSharp declares `GetChild<T>` before `GetChild`.
+fn overloads_assembly() -> Vec<u8> {
+    use hao::dotnet::{
+        entries::{Entry, GenericParam},
+        md::streams::tables_stream::GenericParamFlags,
+        signature::SignatureFlags,
+    };
+    let mut module = Module::new("Overloads", ModuleKind::Dll, TargetRuntime::NetCore(8));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let picks = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "Over",
+        "Picks",
+        Some(object),
+    ));
+    let returns = |value: i32| MethodBody {
+        instructions: vec![Instruction::ldc_i4(value), Instruction::ret()],
+        ..Default::default()
+    };
+    let flags = MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig;
+
+    let mut generic_sig = MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]);
+    generic_sig.flags |= SignatureFlags::GENERIC;
+    generic_sig.generic_param_count = 1;
+    let generic = picks.add_method(Method::new(flags, "Pick", generic_sig));
+    generic
+        .get_mut()
+        .generic_params
+        .push(Entry::new(GenericParam {
+            number: 0,
+            flags: GenericParamFlags::empty(),
+            name: "T".into(),
+            constraints: Vec::new(),
+            custom_attributes: Vec::new(),
+        }));
+    generic.get_mut().body = Some(returns(1));
+
+    let int = picks.add_method(Method::new(
+        flags,
+        "Pick",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+    ));
+    int.get_mut().body = Some(returns(2));
+    let string = picks.add_method(Method::new(
+        flags,
+        "Pick",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::STRING]),
+    ));
+    string.get_mut().body = Some(returns(3));
+    drop((generic, int, string));
+    module.write().unwrap()
+}
+
+#[test]
+fn find_method_skips_generic_definitions_and_matches_the_first_param() {
+    if hao_runtime::find_dotnet_root().is_none() {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    }
+    let runtime = Runtime::coreclr().unwrap();
+    runtime
+        .load_assembly_bytes("Overloads", &overloads_assembly())
+        .unwrap();
+
+    // The generic `Pick<T>(int)` comes first but can't be prepared; the
+    // lookup skips it for `Pick(int)`.
+    let pick_int = runtime
+        .find_method_from_loaded("Overloads", "Over.Picks", "Pick", 1)
+        .expect("Pick(int) despite Pick<T>(int) before it");
+    let pick_int: extern "C" fn(i32) -> i32 = unsafe { std::mem::transmute(pick_int) };
+    assert_eq!(pick_int(0), 2);
+
+    // The first parameter's type picks between same-count overloads.
+    let by_int = runtime
+        .find_method_from_loaded_typed("Overloads", "Over.Picks", "Pick", 1, "System.Int32")
+        .unwrap();
+    let by_string = runtime
+        .find_method_from_loaded_typed("Overloads", "Over.Picks", "Pick", 1, "System.String")
+        .unwrap();
+    assert_eq!(by_int as usize, pick_int as usize);
+    assert_ne!(by_string, by_int);
+    assert!(runtime
+        .find_method_from_loaded_typed("Overloads", "Over.Picks", "Pick", 1, "System.Double")
+        .is_err());
+}

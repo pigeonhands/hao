@@ -10,9 +10,9 @@
 use hao::prelude::well_known::{
     AppDomainMethod, ArrayListMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags,
     ExceptionMethod, GcMethod, IEnumerableMethod, IEnumeratorMethod, MarshalMethod,
-    MemberInfoMethod, MethodBaseMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
-    StringExtMethod, StringMethod, SystemCollectionsType, SystemReflectionType, SystemType,
-    TypeExtMethod, TypeMethod,
+    MemberInfoMethod, MethodBaseMethod, ParameterInfoMethod, RuntimeHelpersMethod,
+    RuntimeMethodHandleMethod, StringExtMethod, StringMethod, SystemCollectionsType,
+    SystemReflectionType, SystemType, TypeExtMethod, TypeMethod,
 };
 use hao::prelude::*;
 
@@ -53,6 +53,8 @@ struct Tokens {
     get_methods: MemberToken,
     get_member_name: MemberToken,
     get_parameters: MemberToken,
+    is_generic_definition: MemberToken,
+    parameter_type: MemberToken,
     type_get_full_name: MemberToken,
     marshal_to_cotask: MemberToken,
     get_length: MemberToken,
@@ -128,6 +130,12 @@ impl Tokens {
                 .import_well_known_method(WellKnownMethod::MemberInfo(MemberInfoMethod::GetName))?,
             get_parameters: module.import_well_known_method(WellKnownMethod::MethodBase(
                 MethodBaseMethod::GetParameters,
+            ))?,
+            is_generic_definition: module.import_well_known_method(WellKnownMethod::MethodBase(
+                MethodBaseMethod::GetIsGenericMethodDefinition,
+            ))?,
+            parameter_type: module.import_well_known_method(WellKnownMethod::ParameterInfo(
+                ParameterInfoMethod::GetParameterType,
             ))?,
             asm_get_types: module
                 .import_well_known_method(WellKnownMethod::Assembly(AssemblyMethod::GetTypes))?,
@@ -287,10 +295,13 @@ fn get_method_from_loaded_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
     }
 }
 
-/// `IntPtr FindMethodFromLoaded(IntPtr typeName, IntPtr methodName, IntPtr asmName, int paramCount)`
+/// `IntPtr FindMethodFromLoaded(IntPtr typeName, IntPtr methodName, IntPtr asmName, int paramCount, IntPtr firstParam)`
 ///
 /// Like `GetMethodFromLoaded` but uses `GetMethods()` + name/param-count
-/// filter, so overloaded methods resolve correctly.
+/// filter, so overloaded methods resolve correctly. Generic method
+/// definitions are skipped (they can't be prepared, and GodotSharp declares
+/// `GetChild<T>` before `GetChild`). A non-null `firstParam` (a type full
+/// name, e.g. `System.String`) also requires the first parameter's type.
 fn find_method_from_loaded_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
     hao::managed_body! {
         exception: t.exception.clone(),
@@ -317,16 +328,21 @@ fn find_method_from_loaded_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
             get_methods: virtual &t.get_methods,
             get_member_name: virtual &t.get_member_name,
             get_parameters: virtual &t.get_parameters,
+            is_generic_definition: virtual &t.is_generic_definition,
+            parameter_type: virtual &t.parameter_type,
+            type_full_name: virtual &t.type_get_full_name,
             method_handle: virtual &t.method_handle,
             prepare: static &t.prepare,
             function_pointer: instance &t.function_pointer,
         },
-        params(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint, param_count: i32),
+        params(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint, param_count: i32, first_param_ptr: nint),
         result: nint = 0,
         body {
             let type_name: string = to_string(type_name_ptr);
             let method_name: string = to_string(method_name_ptr);
             let asm_name: string = to_string(asm_name_ptr);
+            // Null when `firstParam` is 0: any first parameter matches.
+            let first_param: string = to_string(first_param_ptr);
             let domain: AppDomain = get_current_domain();
             let assemblies: Assemblies = domain.get_assemblies();
             for current: Assembly in assemblies {
@@ -339,13 +355,49 @@ fn find_method_from_loaded_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
                         for candidate: MethodInfo in methods {
                             let candidate_name: string = candidate.get_member_name();
                             if string_equals(candidate_name, method_name) {
-                                let parameters: Parameters = candidate.get_parameters();
-                                let arity: i32 = len(parameters);
-                                if arity == param_count {
-                                    let handle: MethodHandle = candidate.method_handle();
-                                    prepare(handle);
-                                    result = handle.function_pointer();
-                                    return;
+                                if candidate.is_generic_definition() {
+                                } else {
+                                    let parameters: Parameters = candidate.get_parameters();
+                                    let arity: i32 = len(parameters);
+                                    if arity == param_count {
+                                        // first_ok = first_param == null
+                                        //   || (arity > 0 && parameters[0].ParameterType.FullName == first_param)
+                                        let first_ok: i32 = len(parameters);
+                                        raw |e| {
+                                            first_param.load(e);
+                                            e.if_else(
+                                                |e| {
+                                                    arity.load(e);
+                                                    e.if_else(
+                                                        |e| {
+                                                            parameters.load(e);
+                                                            e.ldc_i4(0);
+                                                            e.op(hao::dotnet::il::OpCode::Ldelem_Ref);
+                                                            parameter_type.emit_call(e);
+                                                            type_full_name.emit_call(e);
+                                                            first_param.load(e);
+                                                            string_equals.emit_call(e);
+                                                            first_ok.store(e);
+                                                        },
+                                                        |e| {
+                                                            e.ldc_i4(0);
+                                                            first_ok.store(e);
+                                                        },
+                                                    );
+                                                },
+                                                |e| {
+                                                    e.ldc_i4(1);
+                                                    first_ok.store(e);
+                                                },
+                                            );
+                                        }
+                                        if first_ok {
+                                            let handle: MethodHandle = candidate.method_handle();
+                                            prepare(handle);
+                                            result = handle.function_pointer();
+                                            return;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -619,8 +671,9 @@ fn enumerate_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
 /// - `IntPtr GetMethodFromLoaded(IntPtr typeName, IntPtr methodName,
 ///   IntPtr asmName)` — like `GetMethod` but iterates loaded assemblies.
 /// - `IntPtr FindMethodFromLoaded(IntPtr typeName, IntPtr methodName,
-///   IntPtr asmName, int paramCount)` — overload-safe: matches by name
-///   and parameter count via `GetMethods()`.
+///   IntPtr asmName, int paramCount, IntPtr firstParam)` — overload-safe:
+///   matches by name, parameter count and (if given) first parameter type
+///   via `GetMethods()`, skipping generic method definitions.
 /// - `IntPtr GetTypeNames(IntPtr asmName)` — returns CoTaskMem UTF-16
 ///   string of `\n`-separated type full names from a loaded assembly.
 /// - `IntPtr GetMethodNames(IntPtr typeName, IntPtr asmName)` — returns
@@ -649,7 +702,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 fn GetMethodFromLoaded(type_name: nint, method_name: nint, asm_name: nint) -> nint =
                     get_method_from_loaded_body(&tokens);
                 #[unmanaged_callers_only]
-                fn FindMethodFromLoaded(type_name: nint, method_name: nint, asm_name: nint, param_count: i32) -> nint =
+                fn FindMethodFromLoaded(type_name: nint, method_name: nint, asm_name: nint, param_count: i32, first_param: nint) -> nint =
                     find_method_from_loaded_body(&tokens);
                 #[unmanaged_callers_only]
                 fn Invoke(method_ptr: nint, a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64) -> i64 =

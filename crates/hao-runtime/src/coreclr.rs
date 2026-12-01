@@ -67,8 +67,13 @@ type LoadFrom = unsafe extern "system" fn(*const CharT) -> i32;
 type GetMethod = unsafe extern "system" fn(*const CharT, *const CharT) -> *mut c_void;
 type GetMethodFromLoaded =
     unsafe extern "system" fn(*const CharT, *const CharT, *const CharT) -> *mut c_void;
-type FindMethodFromLoaded =
-    unsafe extern "system" fn(*const CharT, *const CharT, *const CharT, i32) -> *mut c_void;
+type FindMethodFromLoaded = unsafe extern "system" fn(
+    *const CharT,
+    *const CharT,
+    *const CharT,
+    i32,
+    *const CharT,
+) -> *mut c_void;
 type ManagedInvoke = unsafe extern "system" fn(usize, u64, u64, u64, u64, u64, u64) -> u64;
 type ManagedInvokeFloat = unsafe extern "system" fn(usize, u64, u64, u64, u64, u64, u64) -> f64;
 type GetTypeNames = unsafe extern "system" fn(*const CharT) -> *mut CharT;
@@ -481,28 +486,36 @@ impl CoreClr {
 
     /// Like [`method_pointer_from_loaded`](Self::method_pointer_from_loaded)
     /// but matches by parameter count, so it works with overloaded methods.
+    /// Generic method definitions are skipped. `first_param`, a type full name
+    /// such as `"System.String"`, also requires the first parameter's type.
     pub fn find_method_from_loaded(
         &self,
         assembly: &str,
         type_name: &str,
         method: &str,
         param_count: i32,
+        first_param: Option<&str>,
     ) -> Result<*const c_void> {
         let type_name_w = wide(type_name);
         let method_w = wide(method);
         let asm_w = wide(assembly);
+        let first_param_w = first_param.map(wide);
         let pointer = unsafe {
             (self.loader()?.find_method_from_loaded)(
                 type_name_w.as_ptr(),
                 method_w.as_ptr(),
                 asm_w.as_ptr(),
                 param_count,
+                first_param_w
+                    .as_ref()
+                    .map_or(std::ptr::null(), |w| w.as_ptr()),
             )
         };
         if pointer.is_null() {
+            let first = first_param.map_or(String::new(), |p| format!(", first {p}"));
             return Err(Error::NotFound(format!(
-                "method {}::{}({} params) in loaded assembly \"{}\"",
-                type_name, method, param_count, assembly
+                "method {}::{}({} params{}) in loaded assembly \"{}\"",
+                type_name, method, param_count, first, assembly
             )));
         }
         Ok(pointer)

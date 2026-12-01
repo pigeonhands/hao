@@ -323,6 +323,7 @@ impl Runtime {
                     &full_name,
                     method.method_name(),
                     method.param_count() as i32,
+                    None,
                 )
             }
             #[cfg(feature = "mono")]
@@ -347,10 +348,40 @@ impl Runtime {
         match &*self.0 {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => {
-                clr.find_method_from_loaded(assembly, type_name, method, param_count)
+                clr.find_method_from_loaded(assembly, type_name, method, param_count, None)
             }
             #[cfg(feature = "mono")]
             Inner::Mono(mono) => mono.find_method(assembly, type_name, method, param_count),
+        }
+    }
+
+    /// Like [`find_method_from_loaded`](Self::find_method_from_loaded), but
+    /// also requires the first parameter's type, by full name (e.g.
+    /// `"System.String"`), to tell apart overloads with the same parameter
+    /// count, like `GD.Print(string)` and `GD.Print(params object[])`.
+    ///
+    /// CoreCLR only: on Mono it returns [`Error::Other`].
+    pub fn find_method_from_loaded_typed(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: i32,
+        first_param: &str,
+    ) -> Result<*const c_void> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(clr) => clr.find_method_from_loaded(
+                assembly,
+                type_name,
+                method,
+                param_count,
+                Some(first_param),
+            ),
+            #[cfg(feature = "mono")]
+            Inner::Mono(_) => Err(Error::Other(format!(
+                "matching {type_name}::{method} by parameter type isn't supported on Mono"
+            ))),
         }
     }
 
