@@ -76,11 +76,9 @@ unsafe extern "C" fn hooked_dlsym(handle: *mut c_void, symbol: *const c_char) ->
                 }
             }
             #[cfg(feature = "opengl")]
-            b"glXSwapBuffers" => {
-                if !GL_HOOKED.swap(true, Ordering::Relaxed) {
-                    tracing::info!("hao-egui-overlay: intercepted dlsym(glXSwapBuffers)");
-                    return super::gl_backend::glXSwapBuffers as *mut c_void;
-                }
+            b"glXSwapBuffers" if !GL_HOOKED.swap(true, Ordering::Relaxed) => {
+                tracing::info!("hao-egui-overlay: intercepted dlsym(glXSwapBuffers)");
+                return super::gl_backend::glXSwapBuffers as *mut c_void;
             }
             _ => {}
         }

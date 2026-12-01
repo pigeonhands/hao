@@ -33,7 +33,7 @@ fn get_real_swap() -> GlXSwapBuffersFn {
         return f;
     }
     let f = unsafe {
-        let sym = libc::dlsym(libc::RTLD_NEXT, b"glXSwapBuffers\0".as_ptr() as _);
+        let sym = libc::dlsym(libc::RTLD_NEXT, c"glXSwapBuffers".as_ptr() as _);
         if sym.is_null() {
             panic!("hao-egui-overlay: could not find real glXSwapBuffers");
         }
@@ -86,7 +86,7 @@ unsafe fn frame_gl() {
     let mut viewport = [0i32; 4];
     let gl_get_integerv: unsafe extern "C" fn(u32, *mut i32) = std::mem::transmute(libc::dlsym(
         libc::RTLD_DEFAULT,
-        b"glGetIntegerv\0".as_ptr() as _,
+        c"glGetIntegerv".as_ptr() as _,
     ));
     gl_get_integerv(0x0BA2 /* GL_VIEWPORT */, viewport.as_mut_ptr());
     let (w, h) = (viewport[2].max(1) as u32, viewport[3].max(1) as u32);

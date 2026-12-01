@@ -272,9 +272,9 @@ static XLIB: OnceLock<Option<Xlib>> = OnceLock::new();
 impl Xlib {
     fn get() -> Option<&'static Xlib> {
         XLIB.get_or_init(|| unsafe {
-            let lib = libc::dlopen(b"libX11.so.6\0".as_ptr() as _, libc::RTLD_LAZY);
+            let lib = libc::dlopen(c"libX11.so.6".as_ptr() as _, libc::RTLD_LAZY);
             if lib.is_null() {
-                let lib = libc::dlopen(b"libX11.so\0".as_ptr() as _, libc::RTLD_LAZY);
+                let lib = libc::dlopen(c"libX11.so".as_ptr() as _, libc::RTLD_LAZY);
                 if lib.is_null() {
                     tracing::warn!("hao-egui-overlay: failed to load libX11");
                     return None;
@@ -288,13 +288,13 @@ impl Xlib {
 
     unsafe fn init_from(lib: *mut libc::c_void) -> Option<Xlib> {
         let open: XOpenDisplayFn =
-            std::mem::transmute(libc::dlsym(lib, b"XOpenDisplay\0".as_ptr() as _));
+            std::mem::transmute(libc::dlsym(lib, c"XOpenDisplay".as_ptr() as _));
         let root_fn: XDefaultRootWindowFn =
-            std::mem::transmute(libc::dlsym(lib, b"XDefaultRootWindow\0".as_ptr() as _));
+            std::mem::transmute(libc::dlsym(lib, c"XDefaultRootWindow".as_ptr() as _));
         let qp: XQueryPointerFn =
-            std::mem::transmute(libc::dlsym(lib, b"XQueryPointer\0".as_ptr() as _));
+            std::mem::transmute(libc::dlsym(lib, c"XQueryPointer".as_ptr() as _));
         let qk: XQueryKeymapFn =
-            std::mem::transmute(libc::dlsym(lib, b"XQueryKeymap\0".as_ptr() as _));
+            std::mem::transmute(libc::dlsym(lib, c"XQueryKeymap".as_ptr() as _));
 
         let display = open(std::ptr::null());
         if display.is_null() {

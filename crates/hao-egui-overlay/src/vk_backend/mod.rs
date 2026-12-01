@@ -122,11 +122,11 @@ unsafe fn vk_dlsym(symbol: *const c_char) -> *mut c_void {
         return sym;
     }
     let lib = libc::dlopen(
-        b"libvulkan.so.1\0".as_ptr() as _,
+        c"libvulkan.so.1".as_ptr() as _,
         libc::RTLD_NOW | libc::RTLD_NOLOAD,
     );
     if lib.is_null() {
-        let lib = libc::dlopen(b"libvulkan.so.1\0".as_ptr() as _, libc::RTLD_NOW);
+        let lib = libc::dlopen(c"libvulkan.so.1".as_ptr() as _, libc::RTLD_NOW);
         if lib.is_null() {
             return std::ptr::null_mut();
         }
@@ -151,9 +151,9 @@ fn get_real_get_instance_proc() -> Option<vk::PFN_vkGetInstanceProcAddr> {
         return Some(f);
     }
 
-    let sym = unsafe { libc::dlsym(libc::RTLD_NEXT, b"vkGetInstanceProcAddr\0".as_ptr() as _) };
+    let sym = unsafe { libc::dlsym(libc::RTLD_NEXT, c"vkGetInstanceProcAddr".as_ptr() as _) };
     if !sym.is_null() {
-        let f = unsafe { std::mem::transmute(sym) };
+        let f = unsafe { std::mem::transmute::<*mut c_void, vk::PFN_vkGetInstanceProcAddr>(sym) };
         *guard = Some(f);
         return Some(f);
     }
@@ -161,19 +161,20 @@ fn get_real_get_instance_proc() -> Option<vk::PFN_vkGetInstanceProcAddr> {
     // Godot and other engines dlopen libvulkan with RTLD_LOCAL,
     // so RTLD_NEXT can't see it. Try NOLOAD first, then a real load.
     for &flags in &[libc::RTLD_NOW | libc::RTLD_NOLOAD, libc::RTLD_NOW] {
-        let lib = unsafe { libc::dlopen(b"libvulkan.so.1\0".as_ptr() as _, flags) };
+        let lib = unsafe { libc::dlopen(c"libvulkan.so.1".as_ptr() as _, flags) };
         if lib.is_null() {
             continue;
         }
         #[cfg(feature = "hooking")]
-        let sym = unsafe { super::hook::real_dlsym(lib, b"vkGetInstanceProcAddr\0".as_ptr() as _) };
+        let sym = unsafe { super::hook::real_dlsym(lib, c"vkGetInstanceProcAddr".as_ptr() as _) };
         #[cfg(not(feature = "hooking"))]
-        let sym = unsafe { libc::dlsym(lib, b"vkGetInstanceProcAddr\0".as_ptr() as _) };
+        let sym = unsafe { libc::dlsym(lib, c"vkGetInstanceProcAddr".as_ptr() as _) };
         unsafe {
             libc::dlclose(lib);
         }
         if !sym.is_null() {
-            let f = unsafe { std::mem::transmute(sym) };
+            let f =
+                unsafe { std::mem::transmute::<*mut c_void, vk::PFN_vkGetInstanceProcAddr>(sym) };
             *guard = Some(f);
             return Some(f);
         }
@@ -272,11 +273,15 @@ impl VkOverlay {
         let frag_code = include_bytes!("../shaders/egui.frag.spv");
 
         let vert_words: Vec<u32> = vert_code
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
         let frag_words: Vec<u32> = frag_code
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
             .collect();
 
@@ -396,7 +401,7 @@ impl VkOverlay {
 
         // First descriptor pool; more are appended on demand (see
         // create_texture_image).
-        let descriptor_pool = create_descriptor_pool(&device);
+        let descriptor_pool = create_descriptor_pool(device);
 
         // Sampler
         let sampler_info = vk::SamplerCreateInfo::default()
@@ -1028,6 +1033,9 @@ impl VkOverlay {
 // --- Vulkan hook entry points ---
 
 #[no_mangle]
+/// # Safety
+/// Called by the Vulkan loader: `name` must be a valid NUL-terminated C string
+/// and `instance` a valid instance (or null for global commands).
 pub unsafe extern "C" fn vkGetInstanceProcAddr(
     instance: vk::Instance,
     name: *const c_char,
@@ -1035,33 +1043,43 @@ pub unsafe extern "C" fn vkGetInstanceProcAddr(
     let name_str = CStr::from_ptr(name);
     match name_str.to_bytes() {
         b"vkGetInstanceProcAddr" => {
-            return std::mem::transmute(vkGetInstanceProcAddr as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                vkGetInstanceProcAddr as *const c_void,
+            );
         }
         b"vkCreateDevice" => {
-            return std::mem::transmute(hooked_create_device as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                hooked_create_device as *const c_void,
+            );
         }
         b"vkGetDeviceProcAddr" => {
-            return std::mem::transmute(vkGetDeviceProcAddr as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                vkGetDeviceProcAddr as *const c_void,
+            );
         }
         _ => {}
     }
 
     match name_str.to_bytes() {
         b"vkQueuePresentKHR" => {
-            return std::mem::transmute(hooked_queue_present as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                hooked_queue_present as *const c_void,
+            );
         }
         b"vkCreateSwapchainKHR" => {
-            return std::mem::transmute(hooked_create_swapchain as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                hooked_create_swapchain as *const c_void,
+            );
         }
         b"vkDestroySwapchainKHR" => {
-            return std::mem::transmute(hooked_destroy_swapchain as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                hooked_destroy_swapchain as *const c_void,
+            );
         }
         _ => {}
     }
 
-    let Some(real) = get_real_get_instance_proc() else {
-        return None;
-    };
+    let real = get_real_get_instance_proc()?;
     real(instance, name)
 }
 
@@ -1074,7 +1092,7 @@ unsafe extern "C" fn hooked_create_device(
     let real_get = get_real_get_instance_proc()
         .expect("real vkGetInstanceProcAddr must be resolved before vkCreateDevice");
 
-    let real_create_ptr = vk_dlsym(b"vkCreateDevice\0".as_ptr() as _);
+    let real_create_ptr = vk_dlsym(c"vkCreateDevice".as_ptr() as _);
     let real_create: vk::PFN_vkCreateDevice = std::mem::transmute(real_create_ptr);
     let result = real_create(physical_device, create_info, allocator, device);
     if result != vk::Result::SUCCESS {
@@ -1097,7 +1115,7 @@ unsafe extern "C" fn hooked_create_device(
     );
 
     let get_device_proc: vk::PFN_vkGetDeviceProcAddr =
-        std::mem::transmute(vk_dlsym(b"vkGetDeviceProcAddr\0".as_ptr() as _));
+        std::mem::transmute(vk_dlsym(c"vkGetDeviceProcAddr".as_ptr() as _));
     *REAL_GET_DEVICE_PROC.lock().unwrap() = Some(get_device_proc);
     let ash_device = ash::Device::load_with(
         |name| std::mem::transmute(get_device_proc(vk_device, name.as_ptr())),
@@ -1120,14 +1138,14 @@ unsafe extern "C" fn hooked_create_device(
     // through our exported vkGetDeviceProcAddr.
     let real_queue_present: vk::PFN_vkQueuePresentKHR = std::mem::transmute(get_device_proc(
         vk_device,
-        b"vkQueuePresentKHR\0".as_ptr() as _,
+        c"vkQueuePresentKHR".as_ptr() as _,
     ));
     let real_create_swapchain: vk::PFN_vkCreateSwapchainKHR = std::mem::transmute(get_device_proc(
         vk_device,
-        b"vkCreateSwapchainKHR\0".as_ptr() as _,
+        c"vkCreateSwapchainKHR".as_ptr() as _,
     ));
     let real_destroy_swapchain: vk::PFN_vkDestroySwapchainKHR = std::mem::transmute(
-        get_device_proc(vk_device, b"vkDestroySwapchainKHR\0".as_ptr() as _),
+        get_device_proc(vk_device, c"vkDestroySwapchainKHR".as_ptr() as _),
     );
 
     *DEVICE_MAP.lock().unwrap() = Some(DeviceState {
@@ -1155,16 +1173,19 @@ fn get_real_get_device_proc() -> Option<vk::PFN_vkGetDeviceProcAddr> {
     if let Some(f) = *guard {
         return Some(f);
     }
-    let sym = unsafe { vk_dlsym(b"vkGetDeviceProcAddr\0".as_ptr() as _) };
+    let sym = unsafe { vk_dlsym(c"vkGetDeviceProcAddr".as_ptr() as _) };
     if sym.is_null() {
         return None;
     }
-    let f = unsafe { std::mem::transmute(sym) };
+    let f = unsafe { std::mem::transmute::<*mut c_void, vk::PFN_vkGetDeviceProcAddr>(sym) };
     *guard = Some(f);
     Some(f)
 }
 
 #[no_mangle]
+/// # Safety
+/// Called by the Vulkan loader: `name` must be a valid NUL-terminated C string
+/// and `device` a valid device handle.
 pub unsafe extern "C" fn vkGetDeviceProcAddr(
     device: vk::Device,
     name: *const c_char,
@@ -1172,16 +1193,24 @@ pub unsafe extern "C" fn vkGetDeviceProcAddr(
     let name_str = CStr::from_ptr(name);
     match name_str.to_bytes() {
         b"vkQueuePresentKHR" => {
-            return std::mem::transmute(hooked_queue_present as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                hooked_queue_present as *const c_void,
+            );
         }
         b"vkCreateSwapchainKHR" => {
-            return std::mem::transmute(hooked_create_swapchain as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                hooked_create_swapchain as *const c_void,
+            );
         }
         b"vkDestroySwapchainKHR" => {
-            return std::mem::transmute(hooked_destroy_swapchain as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                hooked_destroy_swapchain as *const c_void,
+            );
         }
         b"vkGetDeviceProcAddr" => {
-            return std::mem::transmute(vkGetDeviceProcAddr as *const c_void);
+            return std::mem::transmute::<*const c_void, vk::PFN_vkVoidFunction>(
+                vkGetDeviceProcAddr as *const c_void,
+            );
         }
         _ => {}
     }
@@ -1189,7 +1218,7 @@ pub unsafe extern "C" fn vkGetDeviceProcAddr(
         Some(real) => real(device, name),
         None => {
             let sym = vk_dlsym(name);
-            std::mem::transmute(sym)
+            std::mem::transmute::<*mut c_void, vk::PFN_vkVoidFunction>(sym)
         }
     }
 }

@@ -801,8 +801,9 @@ pub struct GenericHookMeta {
 }
 
 #[cfg(target_arch = "x86_64")]
-type GenericHookCallback =
-    Box<dyn Fn(usize, &GenericHookMeta, &mut hooking::SavedRegs) -> hooking::HookAction + Send + Sync>;
+type GenericHookCallback = Box<
+    dyn Fn(usize, &GenericHookMeta, &mut hooking::SavedRegs) -> hooking::HookAction + Send + Sync,
+>;
 
 struct GenericHookEntry {
     meta: GenericHookMeta,

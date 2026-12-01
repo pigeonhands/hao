@@ -108,7 +108,8 @@ impl Mod {
             return;
         }
 
-        let frame = egui::Frame::window(&ctx.style_of(ctx.theme())).fill(egui::Color32::from_rgb(24, 24, 28));
+        let frame = egui::Frame::window(&ctx.style_of(ctx.theme()))
+            .fill(egui::Color32::from_rgb(24, 24, 28));
         egui::Window::new("Megabonk mod")
             .frame(frame)
             .default_pos([24.0, 24.0])
