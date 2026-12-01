@@ -57,7 +57,19 @@ macro_rules! well_known_namespaces {
                 })
             }
 
-            /// The `(namespace, name)` pair, e.g. `("System", "Nullable")`.
+            /// The `(namespace, name)` pair as it appears in metadata, with a
+            /// generic type's arity suffix: `("System", "Nullable`1")`. This is
+            /// what references and name comparisons use, and what
+            /// [`from_full_name`](Self::from_full_name) parses.
+            pub fn metadata_full_name(&self) -> (&'static str, &'static str) {
+                match self {
+                    $( Self::$variant(ty) => ($ns, ty.metadata_name()), )+
+                }
+            }
+
+            /// The `(namespace, name)` pair for display, without the arity
+            /// suffix: `("System", "Nullable")`. Use
+            /// [`metadata_full_name`](Self::metadata_full_name) to refer to the type.
             pub fn full_name(&self) -> (&'static str, &'static str) {
                 match self {
                     $( Self::$variant(ty) => ($ns, ty.name()), )+
@@ -99,15 +111,21 @@ macro_rules! well_known_namespaces {
                     name.parse().ok()
                 }
 
-                /// The type name without the generic arity suffix.
+                /// The type name without the generic arity suffix, for display.
                 pub fn name(&self) -> &'static str {
                     strip_arity(self.into())
+                }
+
+                /// The type name as it appears in metadata, with a generic
+                /// type's arity suffix (``List`1``).
+                pub fn metadata_name(&self) -> &'static str {
+                    self.into()
                 }
             }
 
             impl TypeName for $sub {
                 fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
-                    let (namespace, name) = WellKnown::$variant(*self).full_name();
+                    let (namespace, name) = WellKnown::$variant(*self).metadata_full_name();
                     (Cow::Borrowed(namespace), Cow::Borrowed(name))
                 }
             }
@@ -116,16 +134,20 @@ macro_rules! well_known_namespaces {
 }
 
 /// Expands a well-known assembly's public-key token keyword to its 8 bytes.
-/// `Ecma` is `b03f5f7f11d50a3a`, the token almost every .NET (Core) `System.*`
-/// reference assembly carries (Microsoft's key, despite the keyword);
-/// `Microsoft` is `b77a5c561934e089`, .NET Framework's `mscorlib` (the ECMA
-/// key); and `CoreLib` is CoreCLR's `System.Private.CoreLib`.
+/// `Microsoft` is `b03f5f7f11d50a3a` (Microsoft's key), the token almost every
+/// .NET (Core) `System.*` reference assembly carries; `Ecma` is
+/// `b77a5c561934e089` (the ECMA key), .NET Framework's `mscorlib` and core
+/// libraries; `NetStandard` is `cc7b13ffcd2ddd51`, `netstandard`'s; and
+/// `CoreLib` is CoreCLR's `System.Private.CoreLib`.
 macro_rules! wk_module_token {
-    (Ecma) => {
+    (Microsoft) => {
         [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a]
     };
-    (Microsoft) => {
+    (Ecma) => {
         [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89]
+    };
+    (NetStandard) => {
+        [0xcc, 0x7b, 0x13, 0xff, 0xcd, 0x2d, 0xdd, 0x51]
     };
     (CoreLib) => {
         [0x7c, 0xec, 0x85, 0xd7, 0xbe, 0xa7, 0x79, 0x8e]

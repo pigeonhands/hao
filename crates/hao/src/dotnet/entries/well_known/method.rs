@@ -148,6 +148,10 @@ well_known_methods! {
     MethodBase(MethodBaseMethod) = WellKnown::SystemReflection(SystemReflectionType::MethodBase) => {
         GetMethodHandle = Instance "get_MethodHandle" () -> (valuetype { WellKnown::System(SystemType::RuntimeMethodHandle) });
         GetParameters   = Instance "GetParameters"    () -> [{ WellKnown::SystemReflection(SystemReflectionType::ParameterInfo) }];
+        GetIsGenericMethodDefinition = Instance "get_IsGenericMethodDefinition" () -> bool;
+    }
+    ParameterInfo(ParameterInfoMethod) = WellKnown::SystemReflection(SystemReflectionType::ParameterInfo) => {
+        GetParameterType = Instance "get_ParameterType" () -> { WellKnown::System(SystemType::Type) };
     }
     RuntimeMethodHandle(RuntimeMethodHandleMethod) = WellKnown::System(SystemType::RuntimeMethodHandle) => {
         GetFunctionPointer = Instance "GetFunctionPointer" () -> nint;
@@ -184,7 +188,7 @@ well_known_methods! {
 
 #[cfg(test)]
 mod tests {
-    use super::super::WellKnownModule;
+    use super::super::{SystemCollectionsGenericType, WellKnownModule};
     use super::*;
     use crate::dotnet::il::MemberToken;
     use crate::dotnet::module::Module;
@@ -207,6 +211,22 @@ mod tests {
             Some(crate::dotnet::entries::ResolutionScope::AssemblyRef(a)) => a.get().name.clone(),
             _ => panic!("an assembly scope"),
         }
+    }
+
+    #[test]
+    fn generic_types_are_referenced_with_their_arity() {
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        module
+            .corlib_type(SystemCollectionsGenericType::List_1)
+            .unwrap();
+        assert!(
+            module
+                .type_refs
+                .iter()
+                .any(|t| t.get().namespace == "System.Collections.Generic"
+                    && t.get().name == "List`1"),
+            "List<T> is referenced as List`1"
+        );
     }
 
     #[test]

@@ -11,24 +11,24 @@ use crate::dotnet::entries::{AssemblyRef, Version};
 
 well_known_modules! {
     //  Variant                      => assembly name                   : token
-    Mscorlib                       => "mscorlib"                      : Microsoft,
+    Mscorlib                       => "mscorlib"                      : Ecma,
     SystemPrivateCoreLib           => "System.Private.CoreLib"        : CoreLib,
-    SystemRuntime                  => "System.Runtime"                : Ecma,
-    NetStandard                    => "netstandard"                   : Ecma,
-    SystemConsole                  => "System.Console"                : Ecma,
-    SystemRuntimeExtensions        => "System.Runtime.Extensions"     : Ecma,
-    SystemCollections              => "System.Collections"            : Ecma,
-    SystemObjectModel              => "System.ObjectModel"            : Ecma,
-    SystemLinq                     => "System.Linq"                   : Ecma,
-    SystemLinqExpressions          => "System.Linq.Expressions"       : Ecma,
-    SystemRuntimeInteropServices   => "System.Runtime.InteropServices": Ecma,
-    SystemThreadingTasks           => "System.Threading.Tasks"        : Ecma,
-    SystemThreading                => "System.Threading"              : Ecma,
-    SystemComponentModelPrimitives => "System.ComponentModel.Primitives" : Ecma,
-    SystemXmlLinq                  => "System.Xml.XDocument"          : Ecma,
-    MicrosoftCSharp                => "Microsoft.CSharp"              : Ecma,
-    MicrosoftVisualBasic           => "Microsoft.VisualBasic.Core"    : Ecma,
-    SystemWindowsForms             => "System.Windows.Forms"          : Microsoft,
+    SystemRuntime                  => "System.Runtime"                : Microsoft,
+    NetStandard                    => "netstandard"                   : NetStandard,
+    SystemConsole                  => "System.Console"                : Microsoft,
+    SystemRuntimeExtensions        => "System.Runtime.Extensions"     : Microsoft,
+    SystemCollections              => "System.Collections"            : Microsoft,
+    SystemObjectModel              => "System.ObjectModel"            : Microsoft,
+    SystemLinq                     => "System.Linq"                   : Microsoft,
+    SystemLinqExpressions          => "System.Linq.Expressions"       : Microsoft,
+    SystemRuntimeInteropServices   => "System.Runtime.InteropServices": Microsoft,
+    SystemThreadingTasks           => "System.Threading.Tasks"        : Microsoft,
+    SystemThreading                => "System.Threading"              : Microsoft,
+    SystemComponentModelPrimitives => "System.ComponentModel.Primitives" : Microsoft,
+    SystemXmlLinq                  => "System.Xml.XDocument"          : Microsoft,
+    MicrosoftCSharp                => "Microsoft.CSharp"              : Microsoft,
+    MicrosoftVisualBasic           => "Microsoft.VisualBasic.Core"    : Microsoft,
+    SystemWindowsForms             => "System.Windows.Forms"          : Ecma,
 }
 
 /// An assembly reference, named by any of the forms below. The counterpart to
@@ -148,6 +148,37 @@ mod tests {
             WellKnownModule::Mscorlib.public_key_token(),
             [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89]
         );
+    }
+
+    #[test]
+    fn public_key_tokens() {
+        const MICROSOFT: [u8; 8] = [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a];
+        const ECMA: [u8; 8] = [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89];
+        const CORE_LIB: [u8; 8] = [0x7c, 0xec, 0x85, 0xd7, 0xbe, 0xa7, 0x79, 0x8e];
+        const NET_STANDARD: [u8; 8] = [0xcc, 0x7b, 0x13, 0xff, 0xcd, 0x2d, 0xdd, 0x51];
+        use WellKnownModule::*;
+        for (module, token) in [
+            (Mscorlib, ECMA),
+            (SystemPrivateCoreLib, CORE_LIB),
+            (SystemRuntime, MICROSOFT),
+            (NetStandard, NET_STANDARD),
+            (SystemConsole, MICROSOFT),
+            (SystemRuntimeExtensions, MICROSOFT),
+            (SystemCollections, MICROSOFT),
+            (SystemObjectModel, MICROSOFT),
+            (SystemLinq, MICROSOFT),
+            (SystemLinqExpressions, MICROSOFT),
+            (SystemRuntimeInteropServices, MICROSOFT),
+            (SystemThreadingTasks, MICROSOFT),
+            (SystemThreading, MICROSOFT),
+            (SystemComponentModelPrimitives, MICROSOFT),
+            (SystemXmlLinq, MICROSOFT),
+            (MicrosoftCSharp, MICROSOFT),
+            (MicrosoftVisualBasic, MICROSOFT),
+            (SystemWindowsForms, ECMA),
+        ] {
+            assert_eq!(module.public_key_token(), token, "{module:?}");
+        }
     }
 
     #[test]

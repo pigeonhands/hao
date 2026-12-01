@@ -72,7 +72,12 @@ impl TargetRuntime {
         }
     }
 
-    /// The public key token framework assemblies other than the core library use.
+    /// Microsoft's public key token (`b03f5f7f11d50a3a`), which the .NET
+    /// (Core) reference assemblies other than the core library use. On .NET
+    /// Framework it depends on the assembly (`System` and `System.Core` use the
+    /// ECMA key, `b77a5c561934e089`), so reference those through
+    /// [`WellKnownModule`](crate::dotnet::entries::WellKnownModule), which
+    /// carries each assembly's own token.
     pub fn framework_token(self) -> [u8; 8] {
         [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a]
     }

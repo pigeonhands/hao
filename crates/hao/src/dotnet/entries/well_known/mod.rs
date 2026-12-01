@@ -140,7 +140,7 @@ impl TypeName for (&str, &str) {
 
 impl TypeName for WellKnown {
     fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
-        let (namespace, name) = self.full_name();
+        let (namespace, name) = self.metadata_full_name();
         (Cow::Borrowed(namespace), Cow::Borrowed(name))
     }
 }
@@ -194,6 +194,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("{namespace}.{name} should be well known"));
             let stripped = name.split('`').next().unwrap();
             assert_eq!(wk.full_name(), (namespace, stripped));
+            // The metadata name round-trips.
+            assert_eq!(wk.metadata_full_name(), (namespace, name));
         }
     }
 
@@ -211,11 +213,12 @@ mod tests {
             SystemRuntimeInteropServicesType::GCHandle.type_name(),
             ("System.Runtime.InteropServices".into(), "GCHandle".into())
         );
-        // Generic arity is stripped by `name()`.
+        // References use the metadata name, arity included; `name()` strips it.
         assert_eq!(
             SystemCollectionsGenericType::HashSet_1.type_name(),
-            ("System.Collections.Generic".into(), "HashSet".into())
+            ("System.Collections.Generic".into(), "HashSet`1".into())
         );
+        assert_eq!(SystemCollectionsGenericType::HashSet_1.name(), "HashSet");
         // A free-form string splits on the last dot.
         assert_eq!(
             "System.Text.StringBuilder".type_name(),
