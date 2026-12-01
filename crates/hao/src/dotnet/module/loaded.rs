@@ -27,24 +27,39 @@ use crate::{
 #[derive(Debug, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Module {
+    /// This module's name and identity.
     pub module: Entry<ModuleDef>,
+    /// The assembly's name, version and key; `None` for a netmodule.
     pub assembly: Option<Entry<Assembly>>,
     /// Top level types. The first one is the global `<Module>` type.
     pub types: Vec<Entry<TypeDef>>,
+    /// Types used from other assemblies and modules.
     pub type_refs: Vec<Entry<TypeRef>>,
+    /// Constructed types (generic instances, arrays, pointers) used as tokens.
     pub type_specs: Vec<Entry<TypeSpec>>,
+    /// Methods and fields used from other types, by reference.
     pub member_refs: Vec<Entry<MemberRef>>,
+    /// Generic method instances.
     pub method_specs: Vec<Entry<MethodSpec>>,
+    /// Native libraries (for P/Invoke) and other modules, by name.
     pub module_refs: Vec<Entry<ModuleRef>>,
+    /// Assemblies this module references.
     pub assembly_refs: Vec<Entry<AssemblyRef>>,
+    /// The other files of a multi-file assembly.
     pub files: Vec<Entry<File>>,
+    /// Types the assembly exposes from elsewhere, e.g. type forwarders.
     pub exported_types: Vec<Entry<ExportedType>>,
+    /// Embedded and linked resources.
     pub resources: Vec<Entry<ManifestResource>>,
+    /// The method run when the assembly is executed (`Main`), if any.
     pub entry_point: Option<Entry<Method>>,
     /// Metadata version string, e.g. `v4.0.30319`.
     pub runtime_version: String,
+    /// The PE image this module was loaded from, which writing reuses; empty
+    /// for a new module.
     #[cfg_attr(feature = "reflect", facet(skip))]
     pub(crate) image: Vec<u8>,
+    /// The image's CLI header, which writing updates.
     #[cfg_attr(feature = "reflect", facet(skip))]
     pub(crate) cor20: ImageCor20Header,
     /// Used when writing a module that wasn't loaded from an image.
