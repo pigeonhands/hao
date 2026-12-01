@@ -213,16 +213,9 @@ impl<'a> Generator<'a> {
             }
         }
 
-        let (dm_namespace, dm_name) =
-            WellKnown::SystemReflection(SystemReflectionType::DefaultMemberAttribute).full_name();
-        let default_member = metadata
-            .type_definitions
-            .iter()
-            .position(|t| {
-                metadata.string(t.namespace_index) == dm_namespace
-                    && metadata.string(t.name_index) == dm_name
-            })
-            .map(|i| i as i32);
+        let default_member = metadata.find_type(WellKnown::SystemReflection(
+            SystemReflectionType::DefaultMemberAttribute,
+        ));
 
         // Custom attribute data (v29+): the global range table maps each entity's
         // metadata token to an offset into the `attribute_data` blob. The ranges are

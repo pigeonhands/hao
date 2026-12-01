@@ -20,6 +20,8 @@
 
 use std::collections::HashMap;
 
+use hao::dotnet::entries::well_known::TypeName;
+
 use crate::error::{Error, Result};
 
 const SANITY: u32 = 0xFAB1_1BAF;
@@ -666,6 +668,21 @@ impl Metadata {
             "" => name.to_owned(),
             ns => format!("{}.{}", ns, name),
         }
+    }
+
+    /// The index of the top-level type definition named `ty`, e.g.
+    /// `metadata.find_type(WellKnown::System(SystemType::String))` or
+    /// `metadata.find_type(("System", "String"))`.
+    pub fn find_type(&self, ty: impl TypeName) -> Option<TypeDefinitionIndex> {
+        let (namespace, name) = ty.type_name();
+        self.type_definitions
+            .iter()
+            .position(|t| {
+                t.declaring_type_index < 0
+                    && self.string(t.namespace_index) == namespace.as_ref()
+                    && self.string(t.name_index) == name.as_ref()
+            })
+            .map(|i| i as TypeDefinitionIndex)
     }
 
     /// The enclosing type definition, found through the nested type lists.
