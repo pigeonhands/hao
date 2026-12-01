@@ -18,7 +18,7 @@
 //! `raw` blocks.
 
 use crate::dotnet::il::{Emitter, MemberToken};
-use crate::dotnet::signature::TypeSig;
+use crate::dotnet::signature::{PrimitiveType, TypeSig};
 
 /// A typed IL local declared by [`managed_body!`](crate::managed_body):
 /// its slot index plus whether it holds a value type, which decides how it
@@ -34,10 +34,11 @@ pub struct ManagedLocal {
 impl ManagedLocal {
     /// Declares a local of type `sig` on `e`.
     ///
-    /// Only a [`TypeSig::ValueType`] counts as a value type; primitives and generic
-    /// instances are treated as references.
+    /// A [`TypeSig::ValueType`], a primitive other than `string` and `object`
+    /// (`int`, `bool`, `nint`, ...) and a generic instance of a value type
+    /// (`Nullable<int>`) count as value types.
     pub fn declare(e: &mut Emitter, sig: TypeSig) -> Self {
-        let is_value_type = matches!(sig, TypeSig::ValueType(_));
+        let is_value_type = is_value_type(&sig);
         Self {
             index: e.declare_local(sig),
             is_value_type,
@@ -62,6 +63,18 @@ impl ManagedLocal {
     /// Stores the value on top of the stack into the local (`stloc`).
     pub fn store(&self, e: &mut Emitter) {
         e.stloc(self.index);
+    }
+}
+
+/// Whether a local of type `sig` holds a value type, which is passed to an
+/// instance method by address.
+fn is_value_type(sig: &TypeSig) -> bool {
+    match sig {
+        TypeSig::Primitive(p) => !matches!(p, PrimitiveType::String | PrimitiveType::Object),
+        TypeSig::ValueType(_) => true,
+        TypeSig::GenericInst { generic, .. } => is_value_type(generic),
+        TypeSig::Modified { ty, .. } | TypeSig::Pinned(ty) => is_value_type(ty),
+        _ => false,
     }
 }
 
@@ -679,4 +692,49 @@ macro_rules! managed_body {
     (@local_sig f64) => { $crate::dotnet::signature::TypeSig::FLOAT64 };
     (@local_sig bool) => { $crate::dotnet::signature::TypeSig::BOOL };
     (@local_sig $t:ident) => { $t.clone() };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dotnet::entries::well_known::{SystemCollectionsGenericType, SystemType};
+    use crate::dotnet::il::OpCode;
+    use crate::dotnet::module::{ModuleKind, TargetRuntime};
+    use crate::Module;
+
+    fn receiver_opcode(sig: TypeSig) -> OpCode {
+        let body = Emitter::build(|e| ManagedLocal::declare(e, sig).load_receiver(e));
+        body.instructions[0].opcode
+    }
+
+    #[test]
+    fn value_type_receivers_load_by_address() {
+        let mut module = Module::new(
+            "Test",
+            ModuleKind::Dll,
+            TargetRuntime::NetCoreImplementation(9),
+        );
+        let nullable = module.corlib_type(SystemType::Nullable_1).unwrap();
+        let list = module
+            .corlib_type(SystemCollectionsGenericType::List_1)
+            .unwrap();
+        let generic = |base: TypeSig| TypeSig::GenericInst {
+            generic: Box::new(base),
+            args: vec![TypeSig::INT32],
+        };
+
+        assert_eq!(receiver_opcode(TypeSig::INT32), OpCode::Ldloca_S);
+        assert_eq!(receiver_opcode(TypeSig::BOOL), OpCode::Ldloca_S);
+        assert_eq!(receiver_opcode(TypeSig::NATIVE_INT), OpCode::Ldloca_S);
+        assert_eq!(
+            receiver_opcode(generic(TypeSig::value_type(nullable))),
+            OpCode::Ldloca_S
+        );
+        assert_eq!(receiver_opcode(TypeSig::STRING), OpCode::Ldloc_0);
+        assert_eq!(receiver_opcode(TypeSig::OBJECT), OpCode::Ldloc_0);
+        assert_eq!(
+            receiver_opcode(generic(TypeSig::class(list))),
+            OpCode::Ldloc_0
+        );
+    }
 }
