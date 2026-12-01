@@ -7,7 +7,10 @@ use crate::dotnet::md::calculator::{SizeCalculator, TablePositionCalculator};
 use crate::dotnet::md::streams::Version;
 use crate::dotnet::md::MDStreamFlags;
 use crate::io::ReadData;
-use crate::{error::Result, io::DataReader};
+use crate::{
+    error::{HaoError, Result},
+    io::DataReader,
+};
 use bitflags::bitflags;
 
 bitflags! {
@@ -108,21 +111,21 @@ bitflags! {
         /// GenericParamConstraint: constraints on generic parameters.
         const GenericParamConstraint = 1<<44;
         /// Document: Portable PDB: source files.
-        const Document = 1<<45;
+        const Document = 1<<48;
         /// MethodDebugInformation: Portable PDB: sequence points.
-        const MethodDebugInformation = 1<<46;
+        const MethodDebugInformation = 1<<49;
         /// LocalScope: Portable PDB: local variable scopes.
-        const LocalScope = 1<<47;
+        const LocalScope = 1<<50;
         /// LocalVariable: Portable PDB: local variable names.
-        const LocalVariable = 1<<48;
+        const LocalVariable = 1<<51;
         /// LocalConstant: Portable PDB: local constants.
-        const LocalConstant = 1<<49;
+        const LocalConstant = 1<<52;
         /// ImportScope: Portable PDB: namespace imports.
-        const ImportScope = 1<<50;
+        const ImportScope = 1<<53;
         /// StateMachineMethod: Portable PDB: async and iterator kickoff methods.
-        const StateMachineMethod = 1<<51;
+        const StateMachineMethod = 1<<54;
         /// CustomDebugInformation: Portable PDB: custom debug information.
-        const CustomDebugInformation = 1<<52;
+        const CustomDebugInformation = 1<<55;
     }
 }
 
@@ -267,7 +270,8 @@ pub struct TableRows {
 
 impl TableRows {
     /// Reads the row counts that follow the header: one `u32` for each table set in
-    /// `valid_rows`, in table order.
+    /// `valid_rows`, in table order. Errors if `valid_rows` has a bit for a table
+    /// hao doesn't know, since its count can't be skipped.
     pub fn from_reader(reader: &mut DataReader, valid_rows: TableExistsFlags) -> Result<Self> {
         fn read_if_flag(
             reader: &mut DataReader,
@@ -279,6 +283,14 @@ impl TableRows {
             } else {
                 Ok(TableRowCount(0))
             }
+        }
+
+        // A count is stored for every set bit, so an unknown table would shift
+        // every count after it.
+        if valid_rows.bits() & !TableExistsFlags::all().bits() != 0 {
+            return Err(HaoError::BadImageFormat(
+                "tables stream has a table hao doesn't know",
+            ));
         }
 
         Ok(Self {
@@ -562,5 +574,64 @@ impl TableLocations {
                 rows.custom_debug_information,
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_bits_are_table_numbers() {
+        // ECMA-335 §II.22 and the Portable PDB spec number the tables.
+        let numbers = [
+            (TableExistsFlags::Module, 0x00),
+            (TableExistsFlags::TypeDef, 0x02),
+            (TableExistsFlags::Field, 0x04),
+            (TableExistsFlags::Method, 0x06),
+            (TableExistsFlags::Param, 0x08),
+            (TableExistsFlags::CustomAttribute, 0x0C),
+            (TableExistsFlags::StandAloneSig, 0x11),
+            (TableExistsFlags::Property, 0x17),
+            (TableExistsFlags::FieldRva, 0x1D),
+            (TableExistsFlags::Assembly, 0x20),
+            (TableExistsFlags::AssemblyRef, 0x23),
+            (TableExistsFlags::ManifestResource, 0x28),
+            (TableExistsFlags::GenericParamConstraint, 0x2C),
+            (TableExistsFlags::Document, 0x30),
+            (TableExistsFlags::MethodDebugInformation, 0x31),
+            (TableExistsFlags::LocalScope, 0x32),
+            (TableExistsFlags::LocalVariable, 0x33),
+            (TableExistsFlags::LocalConstant, 0x34),
+            (TableExistsFlags::ImportScope, 0x35),
+            (TableExistsFlags::StateMachineMethod, 0x36),
+            (TableExistsFlags::CustomDebugInformation, 0x37),
+        ];
+        for (flag, number) in numbers {
+            assert_eq!(flag.bits(), 1 << number, "{flag:?}");
+        }
+    }
+
+    fn counts(counts: &[u32]) -> Vec<u8> {
+        counts.iter().flat_map(|c| c.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn row_counts_in_table_order() {
+        // Module (bit 0) and Document (bit 0x30).
+        let valid = TableExistsFlags::from_bits_retain(1 | 1 << 0x30);
+        let data = counts(&[1, 5]);
+        let rows = TableRows::from_reader(&mut DataReader::new(&data), valid).unwrap();
+        assert_eq!(rows.module, 1);
+        assert_eq!(rows.document, 5);
+        assert_eq!(rows.local_variable, 0);
+    }
+
+    #[test]
+    fn unknown_table_bit_is_an_error() {
+        // Bit 0x2D names no table; its row count would shift every later one.
+        let valid = TableExistsFlags::from_bits_retain(1 | 1 << 0x2D | 1 << 0x30);
+        let data = counts(&[1, 7, 5]);
+        assert!(TableRows::from_reader(&mut DataReader::new(&data), valid).is_err());
     }
 }

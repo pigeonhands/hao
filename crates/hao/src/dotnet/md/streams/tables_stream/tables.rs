@@ -1929,6 +1929,7 @@ impl<'a> CalculateTableSize<LocalScopeTableRow> for SizeCalculator<'a> {
     fn calculate_table_size_bytes(&self) -> usize {
         MethodTableOffset::table_offset_size(self.rows).byte_size()
             + ImportScopeTableOffset::table_offset_size(self.rows).byte_size()
+            + LocalVariableTableOffset::table_offset_size(self.rows).byte_size()
             + LocalConstantTableOffset::table_offset_size(self.rows).byte_size()
             + self.size_of_prim::<u32>()
             + self.size_of_prim::<u32>()

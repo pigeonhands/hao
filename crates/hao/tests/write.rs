@@ -49,6 +49,22 @@ fn rewrite_unmodified() {
 }
 
 #[test]
+fn mvid_round_trips() {
+    let sample = sample!();
+    let module = Module::from_bytes(&sample.bytes).unwrap();
+    let mvid = module.module.get().mvid;
+    assert!(!mvid.is_nil());
+    // The compiler wrote it in .NET's layout: the first three fields little-endian.
+    let le = mvid.to_bytes_le();
+    assert!(sample.bytes.windows(16).any(|w| w == le));
+
+    let written = module.write().unwrap();
+    assert!(written.windows(16).any(|w| w == le));
+    let reloaded = Module::from_bytes(&written).unwrap();
+    assert_eq!(reloaded.module.get().mvid, mvid);
+}
+
+#[test]
 fn patch_instructions() {
     let sample = sample!();
     let module = Module::from_bytes(&sample.bytes).unwrap();

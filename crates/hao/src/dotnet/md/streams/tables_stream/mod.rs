@@ -150,3 +150,49 @@ impl<'a> TablesStreams<'a> {
         self.row_iter(self.header.table_locations.module)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tables stream: the header for `valid` with these row counts, then `rows`.
+    fn stream(valid: TableExistsFlags, counts: &[u32], rows: &[u8]) -> Vec<u8> {
+        let mut data = vec![0, 0, 0, 0, 2, 0, 0, 1];
+        data.extend_from_slice(&valid.bits().to_le_bytes());
+        data.extend_from_slice(&0u64.to_le_bytes());
+        for count in counts {
+            data.extend_from_slice(&count.to_le_bytes());
+        }
+        data.extend_from_slice(rows);
+        data
+    }
+
+    #[test]
+    fn local_scope_rows() {
+        // Method, ImportScope, VariableList, ConstantList (2 bytes each), then
+        // StartOffset and Length (4 bytes each).
+        let mut rows = Vec::new();
+        for (method, start, length) in [(1u16, 0u32, 10u32), (2, 4, 6)] {
+            for index in [method, 0, 1, 1] {
+                rows.extend_from_slice(&index.to_le_bytes());
+            }
+            rows.extend_from_slice(&start.to_le_bytes());
+            rows.extend_from_slice(&length.to_le_bytes());
+        }
+        let data = stream(TableExistsFlags::LocalScope, &[2], &rows);
+        let tables = TablesStreams::from_reader(DataReader::new(&data)).unwrap();
+        let location = tables.header.table_locations.local_scope;
+        assert_eq!(location.row_size, 16);
+
+        let read: Vec<LocalScopeTableRow> = tables
+            .row_iter(location)
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(read.len(), 2);
+        assert_eq!(read[1].method, MethodTableOffset(2));
+        assert_eq!(read[1].variable_list, LocalVariableTableOffset(1));
+        assert_eq!(read[1].constant_list, LocalConstantTableOffset(1));
+        assert_eq!((read[1].start_offset, read[1].length), (4, 6));
+    }
+}
