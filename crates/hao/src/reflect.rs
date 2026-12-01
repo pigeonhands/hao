@@ -10,7 +10,7 @@
 //! value, so a walker that dedups by shape pointer terminates.
 //!
 //! The reflected surface is the modeled metadata graph reachable from
-//! [`Module`](crate::Module): its entries (types, methods, fields, ...),
+//! [`Module`]: its entries (types, methods, fields, ...),
 //! signatures and IL. The raw metadata tables and the backing image bytes are
 //! load/write details and are left out.
 //!

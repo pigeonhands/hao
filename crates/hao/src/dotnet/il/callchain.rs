@@ -64,7 +64,7 @@ impl ChainImports {
 
 /// Emits a [`MethodBody`](crate::dotnet::il::MethodBody) for an
 /// `[UnmanagedCallersOnly]` native-call chain — see the
-/// [module docs](crate::dotnet::il::callchain) for the pattern.
+/// [module docs](mod@crate::dotnet::il::callchain) for the pattern.
 ///
 /// # Grammar
 ///

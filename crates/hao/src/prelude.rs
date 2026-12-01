@@ -1,4 +1,4 @@
-//! The common imports for building and inspecting a [`Module`](crate::Module):
+//! The common imports for building and inspecting a [`Module`]:
 //!
 //! ```
 //! use hao::prelude::*;

@@ -43,6 +43,8 @@
 //! See the crate's examples for capturing the host, calling managed code, the
 //! CoreCLR profiler, and rewriting the game assembly's IL.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 pub mod binding;
 pub mod dispatch;
 pub mod engine;

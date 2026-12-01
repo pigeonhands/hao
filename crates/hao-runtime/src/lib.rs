@@ -9,6 +9,8 @@
 //! static methods on CoreCLR, or any static method on Mono. Bindings generated
 //! by `hao-runtime-macros` produce such methods for you.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod attach;
 pub mod bindings;

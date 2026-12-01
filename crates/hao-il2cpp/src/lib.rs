@@ -22,6 +22,8 @@
 //! `Il2CppType` table from the game binary, and [`generate()`] builds the
 //! declaration assemblies.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 pub mod binary;
 mod error;
 pub mod game;

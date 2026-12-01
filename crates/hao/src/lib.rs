@@ -32,6 +32,8 @@
 //!
 //! Loading is strict: malformed metadata is an error rather than being skipped.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 pub mod dotnet;
 pub mod error;
 pub mod io;

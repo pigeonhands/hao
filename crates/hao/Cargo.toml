@@ -36,3 +36,4 @@ reflect = ["dep:facet", "sync", "pewter/reflect"]
 
 [package.metadata.docs.rs]
 all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

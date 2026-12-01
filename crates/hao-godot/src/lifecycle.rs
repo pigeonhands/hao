@@ -173,7 +173,7 @@ fn deferred_native_hook() {
 ///
 /// Tries to install the native hook immediately. If the assembly hasn't been
 /// loaded yet (common on the LD_PRELOAD path), the rewrite callback's
-/// [`deferred_native_hook`] will handle it once the assembly is available.
+/// `deferred_native_hook` will handle it once the assembly is available.
 #[cfg(target_arch = "x86_64")]
 pub fn ensure_scene_tree_pump(runtime: &hao_runtime::Runtime) -> hao_runtime::Result<()> {
     if !SCENE_TREE_REQUESTED.load(Ordering::SeqCst) {

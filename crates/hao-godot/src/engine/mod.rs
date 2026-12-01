@@ -2,7 +2,7 @@
 //!
 //! Each binding resolves `GodotSharp` managed methods at first call via
 //! [`crate::binding::Binding`] and caches the native pointer in a
-//! [`OnceLock`]. This means:
+//! [`OnceLock`](std::sync::OnceLock). This means:
 //!
 //! - **No build-time dependency** on `GodotSharp.dll` — the crate builds
 //!   anywhere, and resolution happens at runtime when the game is running.

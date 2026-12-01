@@ -25,6 +25,8 @@
 //! strings or classes are bound. Static methods and constructors take the
 //! [`Runtime`](https://docs.rs/hao-runtime) to call into.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 mod codegen;
 mod model;
 mod names;

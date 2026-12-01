@@ -12,6 +12,8 @@
 //! hao_egui_overlay::init();
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 pub use egui;
 
 #[cfg(feature = "opengl")]

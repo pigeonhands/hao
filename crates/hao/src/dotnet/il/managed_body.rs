@@ -102,7 +102,7 @@ impl ManagedMethod {
 }
 
 /// Emits a [`MethodBody`](crate::dotnet::il::MethodBody) of straight-line
-/// managed calls — see the [module docs](crate::dotnet::il::managed_body).
+/// managed calls — see the [module docs](mod@crate::dotnet::il::managed_body).
 ///
 /// # Grammar
 ///

@@ -25,6 +25,8 @@
 //! Unity's API may only be used from its main thread: inside hooks of methods
 //! the game calls on it, such as [`on_scene_loaded`]'s callbacks.
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
 mod binding;
 mod bindings;
 pub mod dispatch;

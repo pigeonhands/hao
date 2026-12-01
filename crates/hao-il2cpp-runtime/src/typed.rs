@@ -697,7 +697,7 @@ impl Method {
     }
 
     /// Hooks a **void** method with a conditional block: when
-    /// [`VoidBlockHook::set_blocked(true)`] is active, calls to the method
+    /// [`VoidBlockHook::set_blocked`]`(true)` is active, calls to the method
     /// return immediately without running the original code.
     ///
     /// Works for any void method regardless of its parameter types — the
