@@ -241,7 +241,7 @@ impl WriteCSharp for TypeSig {
             Self::GenericInst { generic, args } => {
                 if generic
                     .type_def_or_ref()
-                    .is_some_and(|t| t.full_name_is("System", "Nullable`1"))
+                    .is_some_and(|t| t.full_name_is(("System", "Nullable`1")))
                     && args.len() == 1
                 {
                     args[0].write_csharp(w)?;

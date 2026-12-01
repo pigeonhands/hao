@@ -1,6 +1,7 @@
 use super::{
-    well_known::SystemType, Constant, CustomAttribute, CustomAttributeCtor, DeclSecurity, Entry,
-    EntryName, ImplMap, MethodDefOrRef, TypeDefOrRef, WeakEntry,
+    well_known::{SystemType, TypeName, WellKnown},
+    Constant, CustomAttribute, CustomAttributeCtor, DeclSecurity, Entry, EntryName, ImplMap,
+    MethodDefOrRef, TypeDefOrRef, WeakEntry,
 };
 use crate::dotnet::{
     il::MethodBody,
@@ -121,14 +122,18 @@ impl TypeDef {
         }
     }
 
-    pub fn full_name_is(&self, namespace: &str, name: &str) -> bool {
-        self.namespace == namespace && self.name == name
+    pub fn full_name_is(&self, ty: impl TypeName) -> bool {
+        let (namespace, name) = ty.type_name();
+        self.namespace.as_str() == &*namespace && self.name.as_str() == &*name
+    }
+
+    /// Whether this type's base type is `ty`.
+    pub fn extends_type(&self, ty: impl TypeName) -> bool {
+        self.extends.as_ref().is_some_and(|e| e.full_name_is(ty))
     }
 
     pub fn extends_system_type(&self, system_type: SystemType) -> bool {
-        self.extends
-            .as_ref()
-            .is_some_and(|e| e.is_system_type(system_type))
+        self.extends_type(WellKnown::System(system_type))
     }
 
     pub fn is_interface(&self) -> bool {
@@ -142,7 +147,7 @@ impl TypeDef {
     pub fn is_value_type(&self) -> bool {
         self.is_enum()
             || (self.extends_system_type(SystemType::ValueType)
-                && !self.full_name_is("System", "Enum"))
+                && !self.full_name_is(SystemType::Enum))
     }
 
     pub fn is_delegate(&self) -> bool {

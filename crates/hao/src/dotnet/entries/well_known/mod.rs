@@ -848,6 +848,13 @@ impl TypeName for String {
     }
 }
 
+/// An explicit `(namespace, name)` pair, e.g. `("System", "Object")`.
+impl TypeName for (&str, &str) {
+    fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
+        (Cow::Borrowed(self.0), Cow::Borrowed(self.1))
+    }
+}
+
 impl TypeName for WellKnown {
     fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
         let (namespace, name) = self.full_name();

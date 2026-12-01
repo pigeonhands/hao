@@ -1,6 +1,8 @@
 //! Decoding and encoding of custom attribute values (ECMA-335 II.23.3).
 
-use super::{CustomAttribute, CustomAttributeCtor, Entry, TypeDef, TypeDefOrRef};
+use super::{
+    well_known::SystemType, CustomAttribute, CustomAttributeCtor, Entry, TypeDef, TypeDefOrRef,
+};
 use crate::{
     dotnet::signature::{
         decode_compressed_u32, encode_compressed_u32, MemberRefSig, PrimitiveType, TypeSig,
@@ -302,7 +304,7 @@ impl<'a> Reader<'a> {
             TypeSig::Primitive(PrimitiveType::Object) => CAType::Object,
             TypeSig::Primitive(p) => CAType::Primitive(*p),
             TypeSig::SzArray(element) => CAType::SzArray(Box::new(self.sig_type(element)?)),
-            TypeSig::Class(t) if t.full_name_is("System", "Type") => CAType::Type,
+            TypeSig::Class(t) if t.full_name_is(SystemType::Type) => CAType::Type,
             TypeSig::ValueType(t) => {
                 let def = t.resolve().ok_or_else(|| {
                     error(format!(

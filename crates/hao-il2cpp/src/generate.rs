@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use hao::{
     dotnet::{
+        entries::well_known::SystemType,
         entries::MemberRef,
         entries::{
             AssemblyRef, CANamedArgument, CAType, CAValue, Constant, CustomAttribute,
@@ -131,7 +132,7 @@ fn read_ser_string(data: &[u8], position: &mut usize) -> Option<Option<String>> 
 fn needs_boxing(sig: &TypeSig) -> bool {
     match sig.unmodified() {
         TypeSig::Primitive(PrimitiveType::Object) => true,
-        TypeSig::Class(t) => t.full_name_is("System", "Object"),
+        TypeSig::Class(t) => t.full_name_is(SystemType::Object),
         TypeSig::SzArray(element) => needs_boxing(element),
         _ => false,
     }

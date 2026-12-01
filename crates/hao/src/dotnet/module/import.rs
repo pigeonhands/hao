@@ -114,7 +114,7 @@ impl Module {
         if let Some(existing) = self
             .type_refs
             .iter()
-            .find(|t| t.get().full_name_is(namespace, name))
+            .find(|t| t.get().full_name_is((namespace, name)))
         {
             return Ok(TypeDefOrRef::TypeRef(existing.clone()));
         }
@@ -153,7 +153,7 @@ impl Module {
     ) -> Result<TypeDefOrRef> {
         if let Some(existing) = self.type_refs.iter().find(|t| {
             let t = t.get();
-            t.full_name_is(namespace, name)
+            t.full_name_is((namespace, name))
                 && matches!(&t.scope, Some(ResolutionScope::AssemblyRef(a)) if a.get().name.eq_ignore_ascii_case(assembly))
         }) {
             return Ok(TypeDefOrRef::TypeRef(existing.clone()));
@@ -324,7 +324,7 @@ impl Module {
     ) -> Entry<TypeRef> {
         if let Some(existing) = self.type_refs.iter().find(|t| {
             let t = t.get();
-            t.full_name_is(namespace, name) && t.scope.as_ref() == Some(&scope)
+            t.full_name_is((namespace, name)) && t.scope.as_ref() == Some(&scope)
         }) {
             return existing.clone();
         }

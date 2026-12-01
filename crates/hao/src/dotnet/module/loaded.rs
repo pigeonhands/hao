@@ -203,7 +203,7 @@ impl Module {
     pub fn find_type(&self, namespace: &str, name: &str) -> Option<Entry<TypeDef>> {
         self.types
             .iter()
-            .find(|t| t.get().full_name_is(namespace, name))
+            .find(|t| t.get().full_name_is((namespace, name)))
             .cloned()
     }
 

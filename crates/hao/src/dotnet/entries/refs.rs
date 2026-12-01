@@ -1,5 +1,5 @@
 use super::{
-    well_known::{SystemType, WellKnown},
+    well_known::{SystemType, TypeName, WellKnown},
     AssemblyRef, CustomAttribute, Entry, EntryName, Method, ModuleDef, TypeDef,
 };
 use crate::{
@@ -43,17 +43,16 @@ impl TypeDefOrRef {
         }
     }
 
-    pub fn full_name_is(&self, namespace: &str, name: &str) -> bool {
+    pub fn full_name_is(&self, ty: impl TypeName) -> bool {
         match self {
-            Self::TypeDef(t) => t.get().full_name_is(namespace, name),
-            Self::TypeRef(t) => t.get().full_name_is(namespace, name),
+            Self::TypeDef(t) => t.get().full_name_is(ty),
+            Self::TypeRef(t) => t.get().full_name_is(ty),
             Self::TypeSpec(_) => false,
         }
     }
 
     pub fn is_system_type(&self, system_type: SystemType) -> bool {
-        self.namespace() == "System"
-            && SystemType::from_type_name(&self.name()) == Some(system_type)
+        self.full_name_is(WellKnown::System(system_type))
     }
 
     /// The type definition, looking through resolved assembly references.
@@ -110,8 +109,9 @@ impl TypeRef {
         }
     }
 
-    pub fn full_name_is(&self, namespace: &str, name: &str) -> bool {
-        self.namespace == namespace && self.name == name
+    pub fn full_name_is(&self, ty: impl TypeName) -> bool {
+        let (namespace, name) = ty.type_name();
+        self.namespace.as_str() == &*namespace && self.name.as_str() == &*name
     }
 
     pub fn is_corlib(&self) -> bool {
