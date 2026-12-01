@@ -85,7 +85,7 @@ impl<'a> Generator<'a> {
             if let Some(TypeKind::Primitive(e)) =
                 self.binary.type_at(ty.element_type_index).map(|t| &t.kind)
             {
-                return Some(*e);
+                return Some(*e as u8);
             }
         }
         match &self
@@ -93,7 +93,7 @@ impl<'a> Generator<'a> {
             .type_at(self.metadata.type_fields(ty).first()?.type_index)?
             .kind
         {
-            TypeKind::Primitive(e) => Some(*e),
+            TypeKind::Primitive(e) => Some(*e as u8),
             _ => None,
         }
     }
@@ -149,7 +149,6 @@ impl<'a> Generator<'a> {
         tag: u8,
         enum_def: Option<TypeDefinitionIndex>,
     ) -> Option<Arg> {
-        use element::*;
         if let Some(def) = enum_def {
             // Read the underlying value, then wrap it with the enum's name.
             let Arg::Value(inner) = self.read_value(blob, pos, tag, None)? else {
@@ -163,21 +162,22 @@ impl<'a> Generator<'a> {
                 None => Arg::Skip,
             });
         }
-        let value = match tag {
-            BOOLEAN => CAValue::Bool(read_u8(blob, pos)? != 0),
-            I1 => CAValue::I1(read_u8(blob, pos)? as i8),
-            U1 => CAValue::U1(read_u8(blob, pos)?),
-            CHAR => CAValue::Char(u16::from_le_bytes(read_fixed(blob, pos)?)),
-            I2 => CAValue::I2(i16::from_le_bytes(read_fixed(blob, pos)?)),
-            U2 => CAValue::U2(u16::from_le_bytes(read_fixed(blob, pos)?)),
-            I4 => CAValue::I4(read_compressed_i32(blob, pos)?),
-            U4 => CAValue::U4(read_compressed_u32(blob, pos)?),
-            I8 => CAValue::I8(i64::from_le_bytes(read_fixed(blob, pos)?)),
-            U8 => CAValue::U8(u64::from_le_bytes(read_fixed(blob, pos)?)),
-            R4 => CAValue::R4(f32::from_le_bytes(read_fixed(blob, pos)?)),
-            R8 => CAValue::R8(f64::from_le_bytes(read_fixed(blob, pos)?)),
-            STRING => CAValue::String(read_ser_string(blob, pos)?),
-            TAG_TYPE_INDEX => {
+        let value = match ElementType::from_repr(tag) {
+            Some(ElementType::Boolean) => CAValue::Bool(read_u8(blob, pos)? != 0),
+            Some(ElementType::I1) => CAValue::I1(read_u8(blob, pos)? as i8),
+            Some(ElementType::U1) => CAValue::U1(read_u8(blob, pos)?),
+            Some(ElementType::Char) => CAValue::Char(u16::from_le_bytes(read_fixed(blob, pos)?)),
+            Some(ElementType::I2) => CAValue::I2(i16::from_le_bytes(read_fixed(blob, pos)?)),
+            Some(ElementType::U2) => CAValue::U2(u16::from_le_bytes(read_fixed(blob, pos)?)),
+            Some(ElementType::I4) => CAValue::I4(read_compressed_i32(blob, pos)?),
+            Some(ElementType::U4) => CAValue::U4(read_compressed_u32(blob, pos)?),
+            Some(ElementType::I8) => CAValue::I8(i64::from_le_bytes(read_fixed(blob, pos)?)),
+            Some(ElementType::U8) => CAValue::U8(u64::from_le_bytes(read_fixed(blob, pos)?)),
+            Some(ElementType::R4) => CAValue::R4(f32::from_le_bytes(read_fixed(blob, pos)?)),
+            Some(ElementType::R8) => CAValue::R8(f64::from_le_bytes(read_fixed(blob, pos)?)),
+            Some(ElementType::String) => CAValue::String(read_ser_string(blob, pos)?),
+            Some(ElementType::SzArray) => return self.read_array(blob, pos),
+            _ if tag == TAG_TYPE_INDEX => {
                 let type_index = read_compressed_i32(blob, pos)?;
                 if type_index < 0 {
                     CAValue::Type(None)
@@ -188,7 +188,6 @@ impl<'a> Generator<'a> {
                     }
                 }
             }
-            SZARRAY => return self.read_array(blob, pos),
             _ => return None,
         };
         Some(Arg::Value(value))
@@ -234,20 +233,31 @@ impl<'a> Generator<'a> {
         tag: u8,
         enum_def: Option<TypeDefinitionIndex>,
     ) -> Option<CAType> {
-        use element::*;
         if let Some(def) = enum_def {
             return Some(CAType::Enum {
                 type_name: self.serialized_type_name(def)?,
                 underlying: PrimitiveType::from_repr(tag)?,
             });
         }
-        Some(match tag {
-            TAG_TYPE_INDEX => CAType::Type,
-            BOOLEAN | CHAR | I1 | U1 | I2 | U2 | I4 | U4 | I8 | U8 | R4 | R8 | STRING => {
-                CAType::Primitive(PrimitiveType::from_repr(tag)?)
-            }
-            _ => return None,
-        })
+        if tag == TAG_TYPE_INDEX {
+            return Some(CAType::Type);
+        }
+        match ElementType::from_repr(tag)? {
+            ElementType::Boolean
+            | ElementType::Char
+            | ElementType::I1
+            | ElementType::U1
+            | ElementType::I2
+            | ElementType::U2
+            | ElementType::I4
+            | ElementType::U4
+            | ElementType::I8
+            | ElementType::U8
+            | ElementType::R4
+            | ElementType::R8
+            | ElementType::String => Some(CAType::Primitive(PrimitiveType::from_repr(tag)?)),
+            _ => None,
+        }
     }
 
     /// The name of a named-argument field or property, from its declaring type and

@@ -28,7 +28,7 @@ use hao::{
 };
 
 use crate::{
-    binary::{element, Binary, Il2CppType, TypeKind},
+    binary::{Binary, Il2CppType, TypeKind},
     error::Result,
     metadata::{Metadata, TypeDefinitionIndex},
 };
@@ -51,7 +51,7 @@ struct Generator<'a> {
     types: Vec<Entry<TypeDef>>,
     type_image: Vec<usize>,
     type_refs: Vec<HashMap<TypeDefinitionIndex, Entry<TypeRef>>>,
-    primitive_types: HashMap<u8, TypeDefinitionIndex>,
+    primitive_types: HashMap<PrimitiveType, TypeDefinitionIndex>,
     default_member: Option<TypeDefinitionIndex>,
     /// `attribute_data_range` entries `(token, start_offset)`, in global order.
     attribute_ranges: Vec<(u32, u32)>,
@@ -145,18 +145,19 @@ fn needs_boxing(sig: &TypeSig) -> bool {
 fn constant(element_type: u8, data: &[u8]) -> Option<Constant> {
     let mut position = 0;
     let fixed = |n: usize| data.get(..n).map(<[u8]>::to_vec);
+    let element_type = ElementType::from_repr(element_type)?;
     let value = match element_type {
-        0x02 | 0x04 | 0x05 => fixed(1)?,
-        0x03 | 0x06 | 0x07 => fixed(2)?,
-        0x08 => read_compressed_i32(data, &mut position)?
+        ElementType::Boolean | ElementType::I1 | ElementType::U1 => fixed(1)?,
+        ElementType::Char | ElementType::I2 | ElementType::U2 => fixed(2)?,
+        ElementType::I4 => read_compressed_i32(data, &mut position)?
             .to_le_bytes()
             .to_vec(),
-        0x09 => read_compressed_u32(data, &mut position)?
+        ElementType::U4 => read_compressed_u32(data, &mut position)?
             .to_le_bytes()
             .to_vec(),
-        0x0A | 0x0B | 0x0D => fixed(8)?,
-        0x0C => fixed(4)?,
-        element::STRING => {
+        ElementType::I8 | ElementType::U8 | ElementType::R8 => fixed(8)?,
+        ElementType::R4 => fixed(4)?,
+        ElementType::String => {
             let length = read_compressed_i32(data, &mut position)?;
             if length < 0 {
                 return None;
@@ -168,7 +169,7 @@ fn constant(element_type: u8, data: &[u8]) -> Option<Constant> {
         _ => return None,
     };
     Some(Constant {
-        element_type: ElementType::from_repr(element_type)?,
+        element_type,
         value,
     })
 }
@@ -203,32 +204,11 @@ impl<'a> Generator<'a> {
             })
             .collect::<Vec<_>>();
 
-        let names = [
-            (0x01, "Void"),
-            (0x02, "Boolean"),
-            (0x03, "Char"),
-            (0x04, "SByte"),
-            (0x05, "Byte"),
-            (0x06, "Int16"),
-            (0x07, "UInt16"),
-            (0x08, "Int32"),
-            (0x09, "UInt32"),
-            (0x0A, "Int64"),
-            (0x0B, "UInt64"),
-            (0x0C, "Single"),
-            (0x0D, "Double"),
-            (0x0E, "String"),
-            (0x16, "TypedReference"),
-            (0x18, "IntPtr"),
-            (0x19, "UIntPtr"),
-            (0x1C, "Object"),
-        ];
         let mut primitive_types = HashMap::new();
         for (i, t) in metadata.type_definitions.iter().enumerate() {
             if metadata.string(t.namespace_index) == "System" && t.declaring_type_index < 0 {
-                let name = metadata.string(t.name_index);
-                if let Some((element, _)) = names.iter().find(|(_, n)| *n == name) {
-                    primitive_types.insert(*element, i as TypeDefinitionIndex);
+                if let Some(p) = PrimitiveType::from_clr_name(metadata.string(t.name_index)) {
+                    primitive_types.insert(p, i as TypeDefinitionIndex);
                 }
             }
         }
@@ -381,7 +361,10 @@ impl<'a> Generator<'a> {
                         _ => None,
                     });
                 field.constant = element.and_then(|e| {
-                    constant(e, self.metadata.default_value_data(default.data_index))
+                    constant(
+                        e as u8,
+                        self.metadata.default_value_data(default.data_index),
+                    )
                 });
                 if field.constant.is_some() {
                     field.flags.insert(FieldFlags::HasDefault);

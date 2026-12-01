@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use hao::dotnet::{entries::ConstantValue, signature::ElementType};
 use pewter::image::LoadedImage;
 
 use crate::{
@@ -318,7 +319,7 @@ impl<'g> FieldView<'g> {
 
     /// The field's compile-time constant, if it has one (enum members and
     /// `const` fields). The common case is an enum member's integer value.
-    pub fn constant(&self) -> Option<ConstValue> {
+    pub fn constant(&self) -> Option<ConstantValue> {
         let value = self
             .game
             .metadata
@@ -329,95 +330,39 @@ impl<'g> FieldView<'g> {
             crate::binary::TypeKind::Primitive(code) => *code,
             _ => return None,
         };
-        ConstValue::decode(
-            code,
+        decode_constant(
+            code as u8,
             self.game.metadata.default_value_data(value.data_index),
         )
     }
 }
 
-/// A field's compile-time constant value (an enum member or a `const`).
-#[derive(Debug, Clone, PartialEq)]
-pub enum ConstValue {
-    Bool(bool),
-    Char(u16),
-    I8(i8),
-    U8(u8),
-    I16(i16),
-    U16(u16),
-    I32(i32),
-    U32(u32),
-    I64(i64),
-    U64(u64),
-    F32(f32),
-    F64(f64),
-    String(String),
-}
-
-impl ConstValue {
-    /// Decodes a constant of ECMA element type `code` from the front of `bytes`.
-    fn decode(code: u8, bytes: &[u8]) -> Option<Self> {
-        use crate::binary::element::*;
-        fn le<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
-            bytes.get(..N)?.try_into().ok()
+/// Decodes an il2cpp default-value blob (ECMA element type `code`) into a typed
+/// [`ConstantValue`]. The blob is il2cpp's own wire layout: little-endian scalars
+/// and a length-prefixed UTF-8 string (unlike hao's UTF-16 `Constant` blob).
+fn decode_constant(code: u8, bytes: &[u8]) -> Option<ConstantValue> {
+    fn le<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
+        bytes.get(..N)?.try_into().ok()
+    }
+    Some(match ElementType::from_repr(code)? {
+        ElementType::Boolean => ConstantValue::Bool(*bytes.first()? != 0),
+        ElementType::Char => ConstantValue::Char(u16::from_le_bytes(le(bytes)?)),
+        ElementType::I1 => ConstantValue::I1(*bytes.first()? as i8),
+        ElementType::U1 => ConstantValue::U1(*bytes.first()?),
+        ElementType::I2 => ConstantValue::I2(i16::from_le_bytes(le(bytes)?)),
+        ElementType::U2 => ConstantValue::U2(u16::from_le_bytes(le(bytes)?)),
+        ElementType::I4 => ConstantValue::I4(i32::from_le_bytes(le(bytes)?)),
+        ElementType::U4 => ConstantValue::U4(u32::from_le_bytes(le(bytes)?)),
+        ElementType::I8 => ConstantValue::I8(i64::from_le_bytes(le(bytes)?)),
+        ElementType::U8 => ConstantValue::U8(u64::from_le_bytes(le(bytes)?)),
+        ElementType::R4 => ConstantValue::R4(f32::from_le_bytes(le(bytes)?)),
+        ElementType::R8 => ConstantValue::R8(f64::from_le_bytes(le(bytes)?)),
+        ElementType::String => {
+            let len = usize::try_from(i32::from_le_bytes(le(bytes)?)).ok()?;
+            ConstantValue::String(String::from_utf8_lossy(bytes.get(4..4 + len)?).into_owned())
         }
-        Some(match code {
-            BOOLEAN => Self::Bool(*bytes.first()? != 0),
-            CHAR => Self::Char(u16::from_le_bytes(le(bytes)?)),
-            I1 => Self::I8(*bytes.first()? as i8),
-            U1 => Self::U8(*bytes.first()?),
-            I2 => Self::I16(i16::from_le_bytes(le(bytes)?)),
-            U2 => Self::U16(u16::from_le_bytes(le(bytes)?)),
-            I4 => Self::I32(i32::from_le_bytes(le(bytes)?)),
-            U4 => Self::U32(u32::from_le_bytes(le(bytes)?)),
-            I8 => Self::I64(i64::from_le_bytes(le(bytes)?)),
-            U8 => Self::U64(u64::from_le_bytes(le(bytes)?)),
-            R4 => Self::F32(f32::from_le_bytes(le(bytes)?)),
-            R8 => Self::F64(f64::from_le_bytes(le(bytes)?)),
-            STRING => {
-                let len = usize::try_from(i32::from_le_bytes(le(bytes)?)).ok()?;
-                Self::String(String::from_utf8_lossy(bytes.get(4..4 + len)?).into_owned())
-            }
-            _ => return None,
-        })
-    }
-
-    /// The value as a signed integer, for bool/char/integer constants.
-    pub fn as_i64(&self) -> Option<i64> {
-        Some(match self {
-            Self::Bool(b) => *b as i64,
-            Self::Char(c) => *c as i64,
-            Self::I8(v) => *v as i64,
-            Self::U8(v) => *v as i64,
-            Self::I16(v) => *v as i64,
-            Self::U16(v) => *v as i64,
-            Self::I32(v) => *v as i64,
-            Self::U32(v) => *v as i64,
-            Self::I64(v) => *v,
-            Self::U64(v) => *v as i64,
-            _ => return None,
-        })
-    }
-}
-
-impl std::fmt::Display for ConstValue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Bool(v) => write!(f, "{v}"),
-            Self::Char(v) => write!(f, "{v}"),
-            Self::I8(v) => write!(f, "{v}"),
-            Self::U8(v) => write!(f, "{v}"),
-            Self::I16(v) => write!(f, "{v}"),
-            Self::U16(v) => write!(f, "{v}"),
-            Self::I32(v) => write!(f, "{v}"),
-            Self::U32(v) => write!(f, "{v}"),
-            Self::I64(v) => write!(f, "{v}"),
-            Self::U64(v) => write!(f, "{v}"),
-            Self::F32(v) => write!(f, "{v}"),
-            Self::F64(v) => write!(f, "{v}"),
-            Self::String(v) => write!(f, "{v:?}"),
-        }
-    }
+        _ => return None,
+    })
 }
 
 impl std::fmt::Display for FieldView<'_> {

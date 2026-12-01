@@ -6,47 +6,19 @@
 
 pub use pewter::image::{ElfImage, LoadedImage, PeImage};
 
+use hao::dotnet::signature::{ElementType, PrimitiveType};
+
 use crate::{
     error::{Error, Result},
     metadata::{Metadata, TypeDefinitionIndex},
 };
-
-/// `Il2CppTypeEnum`, the same values as ECMA-335 element types.
-pub mod element {
-    pub const VOID: u8 = 0x01;
-    pub const BOOLEAN: u8 = 0x02;
-    pub const CHAR: u8 = 0x03;
-    pub const I1: u8 = 0x04;
-    pub const U1: u8 = 0x05;
-    pub const I2: u8 = 0x06;
-    pub const U2: u8 = 0x07;
-    pub const I4: u8 = 0x08;
-    pub const U4: u8 = 0x09;
-    pub const I8: u8 = 0x0A;
-    pub const U8: u8 = 0x0B;
-    pub const R4: u8 = 0x0C;
-    pub const R8: u8 = 0x0D;
-    pub const STRING: u8 = 0x0E;
-    pub const PTR: u8 = 0x0F;
-    pub const BYREF: u8 = 0x10;
-    pub const VALUETYPE: u8 = 0x11;
-    pub const CLASS: u8 = 0x12;
-    pub const VAR: u8 = 0x13;
-    pub const ARRAY: u8 = 0x14;
-    pub const GENERICINST: u8 = 0x15;
-    pub const TYPEDBYREF: u8 = 0x16;
-    pub const FNPTR: u8 = 0x1B;
-    pub const OBJECT: u8 = 0x1C;
-    pub const SZARRAY: u8 = 0x1D;
-    pub const MVAR: u8 = 0x1E;
-}
 
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum TypeKind {
     /// `void`, `bool`, ..., `string`, `object`, `IntPtr`, `TypedReference`.
-    Primitive(u8),
+    Primitive(PrimitiveType),
     Class(TypeDefinitionIndex),
     ValueType(TypeDefinitionIndex),
     SzArray(Box<Il2CppType>),
@@ -305,18 +277,18 @@ fn read_type(image: &impl LoadedImage, address: u64, depth: usize) -> Result<Il2
     let byref = (bits >> 29) & 1 == 1;
     let nested = |address: u64| read_type(image, address, depth + 1).map(Box::new);
 
-    let kind = match element {
-        element::CLASS => TypeKind::Class(data as i32),
-        element::VALUETYPE => TypeKind::ValueType(data as i32),
-        element::VAR => TypeKind::Var(data as i32),
-        element::MVAR => TypeKind::MVar(data as i32),
-        element::SZARRAY => TypeKind::SzArray(nested(data)?),
-        element::PTR => TypeKind::Ptr(nested(data)?),
-        element::ARRAY => TypeKind::Array {
+    let kind = match ElementType::from_repr(element) {
+        Some(ElementType::Class) => TypeKind::Class(data as i32),
+        Some(ElementType::ValueType) => TypeKind::ValueType(data as i32),
+        Some(ElementType::Var) => TypeKind::Var(data as i32),
+        Some(ElementType::MVar) => TypeKind::MVar(data as i32),
+        Some(ElementType::SzArray) => TypeKind::SzArray(nested(data)?),
+        Some(ElementType::Ptr) => TypeKind::Ptr(nested(data)?),
+        Some(ElementType::Array) => TypeKind::Array {
             element: nested(image.pointer(data).ok_or_else(unmapped)?)?,
             rank: image.u8(data + p).ok_or_else(unmapped)?,
         },
-        element::GENERICINST => {
+        Some(ElementType::GenericInst) => {
             // Il2CppGenericClass { type, context { class_inst, method_inst }, cached_class }
             let generic = nested(image.pointer(data).ok_or_else(unmapped)?)?;
             let class_inst = image.pointer(data + p).ok_or_else(unmapped)?;
@@ -337,37 +309,13 @@ fn read_type(image: &impl LoadedImage, address: u64, depth: usize) -> Result<Il2
                 .collect::<Result<_>>()?;
             TypeKind::GenericInst { generic, args }
         }
-        element::FNPTR => TypeKind::FnPtr,
-        0x01..=0x0E | element::TYPEDBYREF | 0x18 | 0x19 | element::OBJECT => {
-            TypeKind::Primitive(element)
-        }
-        other => TypeKind::Unknown(other),
+        Some(ElementType::FnPtr) => TypeKind::FnPtr,
+        _ => match PrimitiveType::from_repr(element) {
+            Some(p) => TypeKind::Primitive(p),
+            None => TypeKind::Unknown(element),
+        },
     };
     Ok(Il2CppType { kind, attrs, byref })
-}
-
-fn primitive_name(element: u8) -> &'static str {
-    match element {
-        0x01 => "void",
-        0x02 => "bool",
-        0x03 => "char",
-        0x04 => "sbyte",
-        0x05 => "byte",
-        0x06 => "short",
-        0x07 => "ushort",
-        0x08 => "int",
-        0x09 => "uint",
-        0x0A => "long",
-        0x0B => "ulong",
-        0x0C => "float",
-        0x0D => "double",
-        0x0E => "string",
-        0x16 => "TypedReference",
-        0x18 => "nint",
-        0x19 => "nuint",
-        0x1C => "object",
-        _ => "?",
-    }
 }
 
 /// Removes the `` `N `` generic arity suffixes from every part of a type name.
@@ -390,7 +338,7 @@ impl Il2CppType {
     /// A C#-like name, e.g. `List<int>[]`.
     pub fn name(&self, metadata: &Metadata) -> String {
         let name = match &self.kind {
-            TypeKind::Primitive(e) => primitive_name(*e).to_owned(),
+            TypeKind::Primitive(p) => p.keyword().to_owned(),
             TypeKind::Class(t) | TypeKind::ValueType(t) => metadata.type_full_name(*t),
             TypeKind::SzArray(e) => format!("{}[]", e.name(metadata)),
             TypeKind::Array { element, rank } => {

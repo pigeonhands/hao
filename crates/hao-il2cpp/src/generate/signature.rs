@@ -56,10 +56,7 @@ impl<'a> Generator<'a> {
 
     pub(super) fn sig(&mut self, module: usize, ty: &Il2CppType) -> TypeSig {
         let sig = match &ty.kind {
-            TypeKind::Primitive(e) => match PrimitiveType::from_repr(*e) {
-                Some(p) => TypeSig::Primitive(p),
-                None => TypeSig::OBJECT,
-            },
+            TypeKind::Primitive(p) => TypeSig::Primitive(*p),
             TypeKind::Class(t) => TypeSig::Class(self.type_ref(module, *t)),
             TypeKind::ValueType(t) => TypeSig::ValueType(self.type_ref(module, *t)),
             TypeKind::SzArray(e) => TypeSig::SzArray(Box::new(self.sig(module, e))),
