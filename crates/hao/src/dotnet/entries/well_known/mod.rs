@@ -9,6 +9,9 @@ mod macros;
 mod method;
 pub use method::*;
 
+mod module;
+pub use module::{AssemblyName, WellKnownModule};
+
 bitflags! {
     /// The values of `System.Reflection.BindingFlags`, for passing to
     /// reflection methods such as `Type.GetMethod(string, BindingFlags)`
@@ -41,37 +44,40 @@ bitflags! {
     }
 }
 
+// Each namespace names the well-known assembly it primarily lives in (see
+// `WellKnown::module()`). Namespaces whose types span assemblies (e.g. `System`,
+// where `Console` is in `System.Console`) point at their primary/corlib facade.
 well_known_namespaces! {
-    "System" => System(SystemType),
-    "System.Runtime.CompilerServices" => SystemRuntimeCompilerServices(SystemRuntimeCompilerServicesType),
-    "System.Collections.Generic" => SystemCollectionsGeneric(SystemCollectionsGenericType),
-    "System.Collections" => SystemCollections(SystemCollectionsType),
-    "System.Collections.ObjectModel" => SystemCollectionsObjectModel(SystemCollectionsObjectModelType),
-    "System.Collections.Specialized" => SystemCollectionsSpecialized(SystemCollectionsSpecializedType),
-    "System.Reflection" => SystemReflection(SystemReflectionType),
-    "System.Diagnostics" => SystemDiagnostics(SystemDiagnosticsType),
-    "System.Runtime.ExceptionServices" => SystemRuntimeExceptionServices(SystemRuntimeExceptionServicesType),
-    "System.Runtime.InteropServices" => SystemRuntimeInteropServices(SystemRuntimeInteropServicesType),
-    "System.Threading.Tasks" => SystemThreadingTasks(SystemThreadingTasksType),
-    "System.Threading" => SystemThreading(SystemThreadingType),
-    "Microsoft.CSharp.RuntimeBinder" => MicrosoftCSharpRuntimeBinder(MicrosoftCSharpRuntimeBinderType),
-    "Microsoft.VisualBasic" => MicrosoftVisualBasic(MicrosoftVisualBasicType),
-    "Microsoft.VisualBasic.CompilerServices" => MicrosoftVisualBasicCompilerServices(MicrosoftVisualBasicCompilerServicesType),
-    "Microsoft.VisualBasic.ApplicationServices" => MicrosoftVisualBasicApplicationServices(MicrosoftVisualBasicApplicationServicesType),
-    "System.Runtime.InteropServices.WindowsRuntime" => SystemRuntimeInteropServicesWindowsRuntime(SystemRuntimeInteropServicesWindowsRuntimeType),
-    "Windows.Foundation" => WindowsFoundation(WindowsFoundationType),
-    "System.ComponentModel" => SystemComponentModel(SystemComponentModelType),
-    "System.Linq" => SystemLinq(SystemLinqType),
-    "System.Linq.Expressions" => SystemLinqExpressions(SystemLinqExpressionsType),
-    "System.Xml.Linq" => SystemXmlLinq(SystemXmlLinqType),
-    "System.Security" => SystemSecurity(SystemSecurityType),
-    "System.Security.Permissions" => SystemSecurityPermissions(SystemSecurityPermissionsType),
-    "System.Windows.Forms" => SystemWindowsForms(SystemWindowsFormsType),
-    "System.Runtime" => SystemRuntime(SystemRuntimeType),
-    "System.Text" => SystemText(SystemTextType),
-    "System.Threading.Tasks.Sources" => SystemThreadingTasksSources(SystemThreadingTasksSourcesType),
-    "System.IO" => SystemIo(SystemIoType),
-    "System.Globalization" => SystemGlobalization(SystemGlobalizationType),
+    "System" in SystemRuntime => System(SystemType),
+    "System.Runtime.CompilerServices" in SystemRuntime => SystemRuntimeCompilerServices(SystemRuntimeCompilerServicesType),
+    "System.Collections.Generic" in SystemCollections => SystemCollectionsGeneric(SystemCollectionsGenericType),
+    "System.Collections" in SystemCollections => SystemCollections(SystemCollectionsType),
+    "System.Collections.ObjectModel" in SystemObjectModel => SystemCollectionsObjectModel(SystemCollectionsObjectModelType),
+    "System.Collections.Specialized" in SystemCollections => SystemCollectionsSpecialized(SystemCollectionsSpecializedType),
+    "System.Reflection" in SystemRuntime => SystemReflection(SystemReflectionType),
+    "System.Diagnostics" in SystemRuntime => SystemDiagnostics(SystemDiagnosticsType),
+    "System.Runtime.ExceptionServices" in SystemRuntime => SystemRuntimeExceptionServices(SystemRuntimeExceptionServicesType),
+    "System.Runtime.InteropServices" in SystemRuntimeInteropServices => SystemRuntimeInteropServices(SystemRuntimeInteropServicesType),
+    "System.Threading.Tasks" in SystemThreadingTasks => SystemThreadingTasks(SystemThreadingTasksType),
+    "System.Threading" in SystemThreading => SystemThreading(SystemThreadingType),
+    "Microsoft.CSharp.RuntimeBinder" in MicrosoftCSharp => MicrosoftCSharpRuntimeBinder(MicrosoftCSharpRuntimeBinderType),
+    "Microsoft.VisualBasic" in MicrosoftVisualBasic => MicrosoftVisualBasic(MicrosoftVisualBasicType),
+    "Microsoft.VisualBasic.CompilerServices" in MicrosoftVisualBasic => MicrosoftVisualBasicCompilerServices(MicrosoftVisualBasicCompilerServicesType),
+    "Microsoft.VisualBasic.ApplicationServices" in MicrosoftVisualBasic => MicrosoftVisualBasicApplicationServices(MicrosoftVisualBasicApplicationServicesType),
+    "System.Runtime.InteropServices.WindowsRuntime" in SystemRuntimeInteropServices => SystemRuntimeInteropServicesWindowsRuntime(SystemRuntimeInteropServicesWindowsRuntimeType),
+    "Windows.Foundation" in SystemRuntime => WindowsFoundation(WindowsFoundationType),
+    "System.ComponentModel" in SystemComponentModelPrimitives => SystemComponentModel(SystemComponentModelType),
+    "System.Linq" in SystemLinq => SystemLinq(SystemLinqType),
+    "System.Linq.Expressions" in SystemLinqExpressions => SystemLinqExpressions(SystemLinqExpressionsType),
+    "System.Xml.Linq" in SystemXmlLinq => SystemXmlLinq(SystemXmlLinqType),
+    "System.Security" in SystemRuntime => SystemSecurity(SystemSecurityType),
+    "System.Security.Permissions" in SystemRuntime => SystemSecurityPermissions(SystemSecurityPermissionsType),
+    "System.Windows.Forms" in SystemWindowsForms => SystemWindowsForms(SystemWindowsFormsType),
+    "System.Runtime" in SystemRuntime => SystemRuntime(SystemRuntimeType),
+    "System.Text" in SystemRuntime => SystemText(SystemTextType),
+    "System.Threading.Tasks.Sources" in SystemThreadingTasks => SystemThreadingTasksSources(SystemThreadingTasksSourcesType),
+    "System.IO" in SystemRuntime => SystemIo(SystemIoType),
+    "System.Globalization" in SystemRuntime => SystemGlobalization(SystemGlobalizationType),
 }
 
 fn strip_arity(name: &'static str) -> &'static str {

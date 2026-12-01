@@ -10,11 +10,12 @@
 
 pub use crate::{
     dotnet::{
-        // `entries::*` also brings the `well_known` module (so `well_known::SystemType`
-        // and the other namespace sub-enums are reachable); `WellKnown` and
-        // `WellKnownMethod` are lifted to the top level for convenience.
+        // The `well_known` module is re-exported so its namespace sub-enums are
+        // reachable as `well_known::SystemType`; `WellKnown`, `WellKnownMethod`
+        // and `WellKnownModule` are also lifted to the top level for convenience.
         entries::{
-            well_known::{WellKnown, WellKnownMethod},
+            well_known,
+            well_known::{WellKnown, WellKnownMethod, WellKnownModule},
             *,
         },
         il::*,

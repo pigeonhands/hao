@@ -6,7 +6,7 @@
 //!   helpers) generates `WellKnownMethod` and the per-type method sub-enums.
 
 macro_rules! well_known_namespaces {
-    ( $( $ns:literal => $variant:ident($sub:ident) ),+ $(,)? ) => {
+    ( $( $ns:literal in $module:ident => $variant:ident($sub:ident) ),+ $(,)? ) => {
         /// A well-known .NET type, grouped by namespace. `from_full_name`,
         /// `full_name` and `name` strip the generic arity suffix (e.g.
         /// `Nullable\`1` -> `Nullable`).
@@ -37,6 +37,18 @@ macro_rules! well_known_namespaces {
             pub fn type_name(&self) -> &'static str {
                 self.full_name().1
             }
+
+            /// The well-known assembly this type's namespace lives in.
+            ///
+            /// Mapped at the namespace level: a namespace whose types span
+            /// several assemblies (e.g. `System`, where `Console` lives in
+            /// `System.Console`) reports its primary/corlib assembly. Use an
+            /// explicit [`WellKnownModule`] where an outlier needs a different ref.
+            pub fn module(&self) -> WellKnownModule {
+                match self {
+                    $( Self::$variant(_) => WellKnownModule::$module, )+
+                }
+            }
         }
 
         $(
@@ -60,6 +72,56 @@ macro_rules! well_known_namespaces {
                 }
             }
         )+
+    };
+}
+
+/// Expands a well-known assembly's public-key token keyword to its 8 bytes.
+/// `Ecma` is the ECMA/framework token almost every `System.*` / `netstandard`
+/// assembly is signed with; `Microsoft` is .NET Framework's `mscorlib`; and
+/// `CoreLib` is CoreCLR's `System.Private.CoreLib`.
+macro_rules! wk_module_token {
+    (Ecma) => {
+        [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a]
+    };
+    (Microsoft) => {
+        [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89]
+    };
+    (CoreLib) => {
+        [0x7c, 0xec, 0x85, 0xd7, 0xbe, 0xa7, 0x79, 0x8e]
+    };
+}
+
+/// Generates [`WellKnownModule`] (one variant per well-known assembly) and its
+/// `assembly_name`/`public_key_token` impls from a declarative table. Each row
+/// is `Variant => "Assembly.Name" : <TokenKeyword>` (see [`wk_module_token!`]).
+macro_rules! well_known_modules {
+    ( $( $variant:ident => $name:literal : $token:ident ),+ $(,)? ) => {
+        /// A well-known .NET assembly a module references. Carries the stable
+        /// assembly name and public-key token; the version is version-dependent
+        /// and supplied separately (see [`AssemblyName`] impls, e.g.
+        /// `(WellKnownModule, Version)`).
+        #[allow(non_camel_case_types)]
+        #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+        #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+        pub enum WellKnownModule {
+            $( $variant, )+
+        }
+
+        impl WellKnownModule {
+            /// The assembly's simple name, e.g. `"System.Runtime"`.
+            pub fn assembly_name(&self) -> &'static str {
+                match self {
+                    $( Self::$variant => $name, )+
+                }
+            }
+
+            /// The assembly's 8-byte public-key token (stable across .NET versions).
+            pub fn public_key_token(&self) -> [u8; 8] {
+                match self {
+                    $( Self::$variant => wk_module_token!($token), )+
+                }
+            }
+        }
     };
 }
 
