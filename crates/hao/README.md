@@ -39,17 +39,15 @@ avoids re-parsing the PE.
 ## Patching IL
 
 ```rust
-use hao::{
-    dotnet::{il::{Instruction, OpCode}, signature::{MethodSig, TypeSig}},
-    Module,
-};
+use hao::prelude::*;
+use hao::prelude::well_known::{ConsoleMethod, WellKnownMethod};
 
 let mut module = Module::from_path_no_resolve("Sample.dll")?;
 
-let write_line = module.import_method(
-    "System.Console",
-    "WriteLine",
-    MethodSig::new_static(TypeSig::VOID, vec![TypeSig::STRING]),
+// Import Console.WriteLine(string) by its well-known identity — no assembly,
+// type or signature to spell out.
+let write_line = module.import_well_known_method(
+    WellKnownMethod::Console(ConsoleMethod::WriteLineStr),
 )?;
 
 let add = module.find_method("Sample.Calc", "Add").unwrap();
@@ -69,20 +67,13 @@ same instructions. See [`examples/patch_method.rs`](examples/patch_method.rs).
 ## Creating assemblies
 
 ```rust
-use hao::dotnet::{
-    entries::{Method, TypeDef},
-    il::{Emitter, OpCode},
-    module::{ModuleKind, TargetRuntime},
-    signature::{MethodSig, TypeSig},
-};
+use hao::prelude::*;
+use hao::prelude::well_known::{MathMethod, WellKnownMethod};
 
 let mut module = Module::new("Generated", ModuleKind::Dll, TargetRuntime::NetCore(9));
 let answer = module.add_static_class("Generated", "Answer")?;
-let max = module.import_corlib_method(
-    "System.Math",
-    "Max",
-    MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32; 2]),
-)?;
+// Math.Max(int, int) is a well-known method — import it by identity.
+let max = module.import_well_known_method(WellKnownMethod::Math(MathMethod::MaxI32))?;
 
 // public static int Get(int a) => a > 0 ? Math.Max(a, 42) : 0;
 let body = Emitter::build(|e| {
