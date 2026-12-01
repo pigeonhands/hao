@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use hao::{
     dotnet::{
-        entries::well_known::SystemType,
+        entries::well_known::{SystemReflectionType, SystemType, WellKnown},
         entries::MemberRef,
         entries::{
             AssemblyRef, CANamedArgument, CAType, CAValue, Constant, CustomAttribute,
@@ -213,8 +213,16 @@ impl<'a> Generator<'a> {
             }
         }
 
-        let default_member = (0..metadata.type_definitions.len() as i32)
-            .find(|i| metadata.type_full_name(*i) == "System.Reflection.DefaultMemberAttribute");
+        let (dm_namespace, dm_name) =
+            WellKnown::SystemReflection(SystemReflectionType::DefaultMemberAttribute).full_name();
+        let default_member = metadata
+            .type_definitions
+            .iter()
+            .position(|t| {
+                metadata.string(t.namespace_index) == dm_namespace
+                    && metadata.string(t.name_index) == dm_name
+            })
+            .map(|i| i as i32);
 
         // Custom attribute data (v29+): the global range table maps each entity's
         // metadata token to an offset into the `attribute_data` blob. The ranges are
@@ -583,7 +591,7 @@ pub fn generate(metadata: &Metadata, binary: &Binary) -> Result<Vec<GeneratedAss
             .get()
             .custom_attributes
             .iter()
-            .any(|a| a.type_name() == "System.Reflection.DefaultMemberAttribute");
+            .any(|a| a.is_type(SystemReflectionType::DefaultMemberAttribute));
         if has_indexer && !has_default_member {
             if let Some(attribute) =
                 generator.default_member_attribute(generator.type_image[i], "Item")
@@ -642,7 +650,7 @@ mod tests {
                 for attribute in &t.custom_attributes {
                     type_attributes.insert(attribute.type_name());
                     // The recovered DefaultMember still carries its string argument.
-                    if attribute.type_name() == "System.Reflection.DefaultMemberAttribute" {
+                    if attribute.is_type(SystemReflectionType::DefaultMemberAttribute) {
                         if let Ok(value) = attribute.decode(&assembly.module) {
                             default_member_item |=
                                 value.fixed.iter().any(|v| v.as_str() == Some("Item"));
