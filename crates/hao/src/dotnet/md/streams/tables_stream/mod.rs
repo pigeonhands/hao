@@ -132,7 +132,7 @@ impl<'a> TablesStreams<'a> {
     pub fn from_reader(mut reader: DataReader<'a>) -> Result<Self> {
         let header = reader.read()?;
 
-        let heap_data = reader.remaning_slice();
+        let heap_data = reader.remaining_slice();
 
         Ok(Self { header, heap_data })
     }

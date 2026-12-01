@@ -75,7 +75,7 @@ impl Loader<'_> {
             let class = get(&self.t.type_defs, row.class.0, "TypeDef")?;
             let interface = self
                 .type_def_or_ref(row.interface)?
-                .ok_or(HaoError::InvalidEntryRefrence("InterfaceImpl", 0))?;
+                .ok_or(HaoError::InvalidEntryReference("InterfaceImpl", 0))?;
             let index = class.get().interfaces.len();
             class
                 .get_mut()
@@ -345,7 +345,7 @@ impl Loader<'_> {
             let owner = get(&self.t.generic_params, row.owner.0, "GenericParam")?;
             let constraint = self
                 .type_def_or_ref(row.constraint)?
-                .ok_or(HaoError::InvalidEntryRefrence("GenericParamConstraint", 0))?;
+                .ok_or(HaoError::InvalidEntryReference("GenericParamConstraint", 0))?;
             let index = owner.get().constraints.len();
             owner.get_mut().constraints.push(GenericParamConstraint {
                 constraint,
@@ -404,7 +404,7 @@ impl Loader<'_> {
                 rid.checked_sub(1)
                     .map(|i| i as usize)
                     .filter(|i| *i < len)
-                    .ok_or(HaoError::InvalidEntryRefrence(
+                    .ok_or(HaoError::InvalidEntryReference(
                         "CustomAttribute parent",
                         rid as usize,
                     ))

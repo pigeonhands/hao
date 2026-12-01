@@ -101,7 +101,7 @@ pub struct AssemblyRef {
     pub hash_value: Vec<u8>,
     /// Attributes applied to this reference.
     pub custom_attributes: Vec<CustomAttribute>,
-    /// Set by [`Module::load_dependancies`].
+    /// Set by [`Module::load_dependencies`].
     pub resolved: Option<Shared<Module>>,
 }
 

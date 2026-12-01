@@ -72,7 +72,7 @@ fn get<T>(table: &[Entry<T>], rid: u32, name: &'static str) -> Result<Entry<T>> 
     rid.checked_sub(1)
         .and_then(|i| table.get(i as usize))
         .cloned()
-        .ok_or(HaoError::InvalidEntryRefrence(name, rid as usize))
+        .ok_or(HaoError::InvalidEntryReference(name, rid as usize))
 }
 
 fn get_opt<T>(table: &[Entry<T>], rid: u32, name: &'static str) -> Result<Option<Entry<T>>> {
@@ -633,7 +633,11 @@ impl<'a> Loader<'a> {
             if *rva == 0 || !is_il {
                 continue;
             }
-            let data = self.md.pe_image.create_reader(*rva, None)?.remaning_slice();
+            let data = self
+                .md
+                .pe_image
+                .create_reader(*rva, None)?
+                .remaining_slice();
             let body = BodyReader::new(data, self).read()?;
             method.get_mut().body = Some(body);
         }

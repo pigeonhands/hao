@@ -16,7 +16,7 @@ impl<'a> BlobStream<'a> {
     /// Uses the rest of `reader` as the heap.
     pub fn from_reader(reader: DataReader<'a>) -> Result<Self> {
         Ok(Self {
-            heap_data: reader.remaning_slice(),
+            heap_data: reader.remaining_slice(),
         })
     }
 
@@ -38,7 +38,7 @@ impl<'a> UserStringsStream<'a> {
     /// Uses the rest of `reader` as the heap.
     pub fn from_reader(reader: DataReader<'a>) -> Result<Self> {
         Ok(Self {
-            heap_data: reader.remaning_slice(),
+            heap_data: reader.remaining_slice(),
         })
     }
 

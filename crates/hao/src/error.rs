@@ -13,7 +13,7 @@ pub type Result<T> = std::result::Result<T, HaoError>;
 pub enum HaoError {
     /// Reading or writing the file on disk failed, in [`Module::from_path`](crate::Module::from_path)
     /// or [`Module::write_to_path`](crate::Module::write_to_path).
-    #[error("An IO error has occored. {0:?}")]
+    #[error("An IO error has occurred. {0:?}")]
     IoError(std::io::Error),
     /// The bytes are not a valid PE image, or its optional header is missing.
     #[error("failed to parse PE file")]
@@ -94,7 +94,7 @@ pub enum HaoError {
     /// A table row refers to a row of another table that doesn't exist; holds the
     /// table name and index.
     #[error("Invalid reference to entry in {0} table at index {1}.")]
-    InvalidEntryRefrence(&'static str, usize),
+    InvalidEntryReference(&'static str, usize),
     /// Unspecified failure. Currently never returned.
     #[error("unknown error")]
     Unknown,

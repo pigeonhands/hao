@@ -86,7 +86,7 @@ impl Module {
         let path = path.as_ref();
         let module = Self::from_path_no_resolve(path)?;
         let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-        module.load_dependancies(&mut PathAssemblyResolver::new(dir))?;
+        module.load_dependencies(&mut PathAssemblyResolver::new(dir))?;
         Ok(module)
     }
 
@@ -178,7 +178,7 @@ impl Module {
     }
 
     /// Loads referenced assemblies with `resolver`.
-    pub fn load_dependancies(&self, resolver: &mut impl AssemblyResolver) -> Result<()> {
+    pub fn load_dependencies(&self, resolver: &mut impl AssemblyResolver) -> Result<()> {
         for asm in &self.assembly_refs {
             if asm.get().resolved.is_some() {
                 continue;

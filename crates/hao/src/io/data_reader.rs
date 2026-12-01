@@ -14,7 +14,7 @@ use crate::error::{HaoError, Result};
 /// let mut reader = DataReader::new(&[0x34, 0x12, 0xff]);
 /// let word: u16 = reader.read().unwrap();
 /// assert_eq!(word, 0x1234);
-/// assert_eq!(reader.remaning(), 1);
+/// assert_eq!(reader.remaining(), 1);
 /// ```
 pub trait ReadData<T> {
     /// Reads the next value, or fails with
@@ -62,7 +62,7 @@ impl<'a> DataReader<'a> {
     }
 
     /// Bytes left to read.
-    pub fn remaning(&self) -> usize {
+    pub fn remaining(&self) -> usize {
         self.buffer.len() - self.position()
     }
 
@@ -111,7 +111,7 @@ impl<'a> DataReader<'a> {
 
     /// Borrows everything from the position to the end, without moving.
     #[inline(always)]
-    pub fn remaning_slice(&self) -> &'a [u8] {
+    pub fn remaining_slice(&self) -> &'a [u8] {
         &self.buffer[self.index..]
     }
 }

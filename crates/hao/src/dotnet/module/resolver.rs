@@ -2,7 +2,7 @@
 //!
 //! [`Module::from_path`](crate::Module::from_path) resolves dependencies with a
 //! [`PathAssemblyResolver`]; pass your own [`AssemblyResolver`] to
-//! [`Module::load_dependancies`] to control where they come from.
+//! [`Module::load_dependencies`] to control where they come from.
 
 use std::{
     fmt::Debug,
@@ -23,7 +23,7 @@ pub enum AssemblyLoadResult {
     Ignore,
 }
 
-/// Finds and loads referenced assemblies for [`Module::load_dependancies`].
+/// Finds and loads referenced assemblies for [`Module::load_dependencies`].
 /// Implement it to load from somewhere other than disk, or to cache modules
 /// across loads.
 pub trait AssemblyResolver: Debug {
@@ -165,7 +165,7 @@ impl AssemblyResolver for PathAssemblyResolver {
             Some(path) => {
                 let module = Shared::new(Module::from_path_no_resolve(path)?);
                 self.loaded.push((assembly_name.into(), module.clone()));
-                module.load_dependancies(self)?;
+                module.load_dependencies(self)?;
                 Ok(AssemblyLoadResult::Loaded(module))
             }
             None if self.ignore_missing => Ok(AssemblyLoadResult::Ignore),

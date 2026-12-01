@@ -28,7 +28,7 @@
 //! ```
 //!
 //! Loading resolves dependencies through a [`resolver::AssemblyResolver`];
-//! see [`Module::from_path`] and [`Module::load_dependancies`].
+//! see [`Module::from_path`] and [`Module::load_dependencies`].
 
 mod import;
 mod loaded;
