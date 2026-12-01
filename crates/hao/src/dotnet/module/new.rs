@@ -2,7 +2,10 @@ use pewter::pe::sections::cor20::{Cor20Flags, ImageCor20Header};
 
 use super::Module;
 use crate::dotnet::{
-    entries::{well_known::SystemType, *},
+    entries::{
+        well_known::{SystemType, WellKnown},
+        *,
+    },
     md::streams::tables_stream::{AssemblyFlags, TypeAttributes},
 };
 
@@ -210,6 +213,16 @@ impl Module {
     ) -> crate::error::Result<crate::dotnet::il::MemberToken> {
         let (ty, name, signature) = method.resolve(self)?;
         self.import_method_on(&ty, name, signature)
+    }
+
+    /// Imports a [`WellKnown`] type, resolving its assembly from
+    /// [`WellKnown::module`] and adding the reference automatically — so no
+    /// assembly name is needed, e.g.
+    /// `import_well_known_type(WellKnown::System(SystemType::Uri))`.
+    pub fn import_well_known_type(&mut self, ty: WellKnown) -> crate::error::Result<TypeDefOrRef> {
+        let module = ty.module();
+        self.add_assembly_ref(module);
+        self.import_type_from(module.assembly_name(), ty)
     }
 
     /// Adds a new top level type.
