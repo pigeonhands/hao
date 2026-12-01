@@ -30,17 +30,25 @@ use crate::dotnet::{
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Label(pub usize);
 
-/// A metadata token operand, resolved to its entry.
+/// A metadata token operand, resolved to its entry: the type, field or method
+/// an instruction such as `call`, `ldfld` or `newarr` refers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum MemberToken {
+    /// A type defined in this module.
     TypeDef(Entry<TypeDef>),
+    /// A type from another assembly or module.
     TypeRef(Entry<TypeRef>),
+    /// A constructed type (generic instance, array, pointer).
     TypeSpec(Entry<TypeSpec>),
+    /// A field defined in this module.
     Field(Entry<Field>),
+    /// A method defined in this module.
     Method(Entry<Method>),
+    /// A method or field of another type, by reference.
     MemberRef(Entry<MemberRef>),
+    /// A generic method instance.
     MethodSpec(Entry<MethodSpec>),
 }
 
