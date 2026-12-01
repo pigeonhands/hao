@@ -25,11 +25,11 @@ fn exports_assembly(name: &str, runtime: TargetRuntime) -> Vec<u8> {
             major,
             ..Default::default()
         };
-        module.add_assembly_ref(
+        module.add_assembly_ref((
             "System.Runtime.InteropServices",
             version,
-            &runtime.framework_token(),
-        );
+            &runtime.framework_token()[..],
+        ));
         module
             .import_type_from("System.Runtime.InteropServices", attribute_name)
             .unwrap()

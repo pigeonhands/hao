@@ -44,25 +44,20 @@ impl Module {
             .cloned()
     }
 
-    /// Adds a reference to the assembly `name`, or returns the existing one.
+    /// Adds a reference to an assembly, or returns the existing one.
     ///
-    /// `public_key_token` is the 8 byte token, e.g. `b03f5f7f11d50a3a` for
-    /// most framework assemblies. Pass an empty slice for unsigned assemblies.
-    pub fn add_assembly_ref(
-        &mut self,
-        name: &str,
-        version: Version,
-        public_key_token: &[u8],
-    ) -> Entry<AssemblyRef> {
-        if let Some(existing) = self.find_assembly_ref(name) {
+    /// The argument is anything implementing [`AssemblyName`]: a plain name
+    /// (`"System.Linq"`), a [`WellKnownModule`](crate::dotnet::entries::WellKnownModule)
+    /// (which carries the stable public-key token), or either of those paired
+    /// with an explicit [`Version`] — e.g. `(WellKnownModule::SystemConsole, version)`
+    /// or `("MyLib", version, &token[..])`. A bare name or well-known value uses
+    /// version `0.0.0.0`.
+    pub fn add_assembly_ref(&mut self, asm: impl AssemblyName) -> Entry<AssemblyRef> {
+        let reference = asm.assembly_ref();
+        if let Some(existing) = self.find_assembly_ref(&reference.name) {
             return existing;
         }
-        let assembly_ref = Entry::new(AssemblyRef {
-            version,
-            name: name.into(),
-            public_key_or_token: public_key_token.to_vec(),
-            ..Default::default()
-        });
+        let assembly_ref = Entry::new(reference);
         self.assembly_refs.push(assembly_ref.clone());
         assembly_ref
     }

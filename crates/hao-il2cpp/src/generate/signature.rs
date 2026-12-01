@@ -11,11 +11,11 @@ impl<'a> Generator<'a> {
         } else {
             assembly.public_key_token.to_vec()
         };
-        self.modules[module].add_assembly_ref(
+        self.modules[module].add_assembly_ref((
             self.metadata.string(assembly.name_index),
             version(assembly.version),
-            &token,
-        )
+            &token[..],
+        ))
     }
 
     /// A reference from `module` to type definition `index`.

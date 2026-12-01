@@ -259,8 +259,8 @@ fn reference_new_assembly() {
         revision: 0,
     };
     let token = [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a];
-    module.add_assembly_ref("System.Linq", version, &token);
-    let again = module.add_assembly_ref("System.Linq", version, &token);
+    module.add_assembly_ref(("System.Linq", version, &token[..]));
+    let again = module.add_assembly_ref(("System.Linq", version, &token[..]));
     assert_eq!(
         module
             .assembly_refs

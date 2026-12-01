@@ -25,14 +25,14 @@ fn body(instructions: Vec<Instruction>) -> Option<MethodBody> {
 
 fn hello_world() -> Module {
     let mut module = Module::new("Hello", ModuleKind::Console, TargetRuntime::NetCore(9));
-    module.add_assembly_ref(
+    module.add_assembly_ref((
         "System.Console",
         Version {
             major: 9,
             ..Default::default()
         },
-        &TargetRuntime::NetCore(9).framework_token(),
-    );
+        &TargetRuntime::NetCore(9).framework_token()[..],
+    ));
 
     let object = module.corlib_type(SystemType::Object).unwrap();
     let object_ctor = module
@@ -182,14 +182,14 @@ fn call_into_another_module() {
     let add = library.find_method("Sample.Calc", "Add").unwrap();
 
     let mut module = Module::new("Caller", ModuleKind::Console, TargetRuntime::NetCore(9));
-    module.add_assembly_ref(
+    module.add_assembly_ref((
         "System.Console",
         Version {
             major: 9,
             ..Default::default()
         },
-        &TargetRuntime::NetCore(9).framework_token(),
-    );
+        &TargetRuntime::NetCore(9).framework_token()[..],
+    ));
     let add = module.import_foreign_method(&add, &library).unwrap();
     let console = module
         .import_type_from("System.Console", SystemType::Console)

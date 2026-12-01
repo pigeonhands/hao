@@ -299,14 +299,14 @@ mod tests {
     /// A tiny assembly with `Game.Loop::Tick()` whose body is just `ret`.
     fn sample() -> Vec<u8> {
         let mut module = Module::new("Patchee", ModuleKind::Dll, TargetRuntime::NetCore(9));
-        module.add_assembly_ref(
+        module.add_assembly_ref((
             "System.Runtime",
             Version {
                 major: 9,
                 ..Default::default()
             },
-            &TargetRuntime::NetCore(9).framework_token(),
-        );
+            &TargetRuntime::NetCore(9).framework_token()[..],
+        ));
         let object = module.corlib_type("System.Object").unwrap();
         let ty = module.add_type(TypeDef::new(
             TypeAttributes::Public | TypeAttributes::BeforeFieldInit,
