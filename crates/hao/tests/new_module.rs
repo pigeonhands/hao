@@ -2,19 +2,8 @@ mod common;
 
 use std::process::Command;
 
-use hao::{
-    dotnet::{
-        entries::{
-            well_known::{SystemRuntimeInteropServicesType, SystemType},
-            Field, Method, Param, TypeDef, Version,
-        },
-        il::{Instruction, MethodBody, OpCode, Operand},
-        md::streams::tables_stream::{FieldFlags, MethodFlags, TypeAttributes},
-        module::{ModuleKind, ModuleLoadOptions, TargetRuntime},
-        signature::{FieldSig, MethodSig, TypeSig},
-    },
-    Module,
-};
+use hao::prelude::well_known::{SystemRuntimeInteropServicesType, SystemType};
+use hao::prelude::*;
 
 fn body(instructions: Vec<Instruction>) -> Option<MethodBody> {
     Some(MethodBody {

@@ -1,10 +1,7 @@
 //! Pins the `callchain!` expansion contract: the generated `MethodBody`
 //! must match the equivalent hand-built `Emitter` sequence exactly.
 
-use hao::dotnet::il::{ChainImports, Emitter, OpCode};
-use hao::dotnet::module::{ModuleKind, TargetRuntime};
-use hao::dotnet::signature::{MethodSig, TypeSig};
-use hao::Module;
+use hao::prelude::*;
 
 #[repr(C)]
 struct TestHeader {

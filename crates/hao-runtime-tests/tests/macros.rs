@@ -2,13 +2,10 @@
 //! `dotnet_class!` in a live CoreCLR — behavioral coverage beyond the
 //! structural expansion tests in the hao crate.
 
-use hao_runtime::hao::dotnet::entries::well_known::{
-    AppDomainMethod, MarshalMethod, StringExtMethod, StringMethod, SystemReflectionType,
-    SystemType, WellKnownMethod,
+use hao_runtime::hao::prelude::well_known::{
+    AppDomainMethod, MarshalMethod, StringExtMethod, StringMethod, SystemReflectionType, SystemType,
 };
-use hao_runtime::hao::dotnet::il::ChainImports;
-use hao_runtime::hao::dotnet::module::{ModuleKind, TargetRuntime};
-use hao_runtime::hao::Module;
+use hao_runtime::hao::prelude::*;
 use hao_runtime::Runtime;
 
 fn runtime() -> Option<Runtime> {

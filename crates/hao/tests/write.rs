@@ -2,10 +2,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use hao::{
-    dotnet::il::{Instruction, OpCode, Operand},
-    Module,
-};
+use hao::prelude::*;
 
 fn out_dir(sample: &common::Sample, name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);

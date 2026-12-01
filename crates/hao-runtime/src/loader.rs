@@ -7,24 +7,14 @@
 //! Each method body is emitted in its own function so the IL generation
 //! is easier to follow than a single monolithic builder.
 
-use hao::{
-    dotnet::{
-        entries::{
-            well_known::{
-                AppDomainMethod, ArrayListMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags,
-                ExceptionMethod, GcMethod, IEnumerableMethod, IEnumeratorMethod, MarshalMethod,
-                MemberInfoMethod, MethodBaseMethod, RuntimeHelpersMethod,
-                RuntimeMethodHandleMethod, StringExtMethod, StringMethod, SystemCollectionsType,
-                SystemReflectionType, SystemType, TypeExtMethod, TypeMethod, WellKnownMethod,
-            },
-            TypeDefOrRef,
-        },
-        il::{ChainImports, Emitter, MemberToken},
-        module::{ModuleKind, TargetRuntime},
-        signature::{MethodSig, TypeSig},
-    },
-    Module,
+use hao::prelude::well_known::{
+    AppDomainMethod, ArrayListMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags,
+    ExceptionMethod, GcMethod, IEnumerableMethod, IEnumeratorMethod, MarshalMethod,
+    MemberInfoMethod, MethodBaseMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
+    StringExtMethod, StringMethod, SystemCollectionsType, SystemReflectionType, SystemType,
+    TypeExtMethod, TypeMethod,
 };
+use hao::prelude::*;
 
 use crate::error::{Error, Result};
 

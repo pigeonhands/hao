@@ -1,14 +1,11 @@
 //! Pins the `managed_body!` expansion contract against a hand-built
 //! `Emitter` body, and round-trips a `dotnet_class!`-integrated body.
 
-use hao::dotnet::entries::well_known::{
+use hao::prelude::well_known::{
     MarshalMethod, MethodBaseMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
-    SystemReflectionType, SystemType, TypeExtMethod, TypeMethod, WellKnownMethod,
+    SystemReflectionType, SystemType, TypeExtMethod, TypeMethod,
 };
-use hao::dotnet::il::{Emitter, OpCode};
-use hao::dotnet::module::{ModuleKind, TargetRuntime};
-use hao::dotnet::signature::TypeSig;
-use hao::Module;
+use hao::prelude::*;
 
 /// Instance | Static | Public | NonPublic
 const BINDING_FLAGS: i32 = 4 | 8 | 16 | 32;

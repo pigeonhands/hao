@@ -7,14 +7,9 @@
 //! dotnet out/Sample.dll
 //! ```
 
-use hao::{
-    dotnet::{
-        csharp::WriteCSharp,
-        entries::well_known::{ConsoleMethod, WellKnownMethod},
-        il::{Instruction, OpCode},
-    },
-    Module,
-};
+use hao::dotnet::csharp::WriteCSharp;
+use hao::prelude::well_known::ConsoleMethod;
+use hao::prelude::*;
 
 fn main() -> hao::error::Result<()> {
     let mut args = std::env::args().skip(1);

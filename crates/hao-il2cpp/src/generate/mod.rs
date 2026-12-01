@@ -3,29 +3,8 @@
 
 use std::collections::HashMap;
 
-use hao::{
-    dotnet::{
-        entries::well_known::{SystemReflectionType, SystemType, WellKnown},
-        entries::MemberRef,
-        entries::{
-            AssemblyRef, CANamedArgument, CAType, CAValue, Constant, CustomAttribute,
-            CustomAttributeCtor, CustomAttributeValue, Entry, Event, Field, GenericParam,
-            GenericParamConstraint, InterfaceImpl, MemberRefParent, Method, Param, Property,
-            ResolutionScope, TypeDef, TypeDefOrRef, TypeRef, TypeSpec, Version,
-        },
-        il::{Instruction, MethodBody, OpCode},
-        md::streams::tables_stream::{
-            EventFlags, FieldFlags, GenericParamFlags, MethodFlags, MethodImplFlags, ParamFlags,
-            PropertyFlags, TypeAttributes,
-        },
-        module::{ModuleKind, TargetRuntime},
-        signature::{
-            ArrayShape, CallingConvention, ElementType, FieldSig, MemberRefSig, MethodSig,
-            PrimitiveType, PropertySig, SignatureFlags, TypeSig,
-        },
-    },
-    Module,
-};
+use hao::prelude::well_known::{SystemReflectionType, SystemType};
+use hao::prelude::*;
 
 use crate::{
     binary::{Binary, Il2CppType, TypeKind},
