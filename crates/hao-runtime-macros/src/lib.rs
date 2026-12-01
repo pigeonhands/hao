@@ -26,6 +26,7 @@
 //! [`Runtime`](https://docs.rs/hao-runtime) to call into.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
 
 mod codegen;
 mod model;

@@ -88,6 +88,11 @@ The source follows those steps: `options.rs` parses the input, `model.rs` picks 
 methods to bind and names them, `ty.rs` says how each kind of value crosses the native boundary,
 `thunks.rs` builds the thunk assembly and `codegen.rs` the Rust code.
 
+## Documentation
+
+[`bind!`](https://docs.rs/hao-runtime-macros/latest/hao_runtime_macros/macro.bind.html) on docs.rs documents every option; the
+generated code uses [`hao_runtime::bindings`](https://docs.rs/hao-runtime/latest/hao_runtime/bindings/index.html).
+
 ## Examples
 
 ```sh
