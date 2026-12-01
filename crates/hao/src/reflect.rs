@@ -26,19 +26,22 @@
 use facet::{Facet, Shape};
 
 use crate::{
-    dotnet::entries::{ConstantValue, TypeKind},
+    dotnet::entries::{well_known::WellKnown, ConstantValue, TypeKind},
     Module,
 };
 
 /// The reflected roots. Walking [`Module`]'s fields and variants reaches every
 /// stored type; the others are computed views ([`ConstantValue`] from
 /// [`Constant::decode`](crate::dotnet::entries::Constant::decode), [`TypeKind`]
-/// from [`TypeDef::kind`](crate::dotnet::entries::TypeDef::kind)) that are not
-/// reachable by walking, so they are listed explicitly.
+/// from [`TypeDef::kind`](crate::dotnet::entries::TypeDef::kind)) and the
+/// [`WellKnown`] vocabulary (whose namespace sub-enums the walk reaches through
+/// its variants) that are not reachable from [`Module`], so they are listed
+/// explicitly.
 pub fn roots() -> &'static [&'static Shape] {
     &[
         <Module as Facet>::SHAPE,
         <ConstantValue as Facet>::SHAPE,
         <TypeKind as Facet>::SHAPE,
+        <WellKnown as Facet>::SHAPE,
     ]
 }

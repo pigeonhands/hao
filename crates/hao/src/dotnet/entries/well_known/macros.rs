@@ -11,6 +11,7 @@ macro_rules! well_known_namespaces {
         /// `full_name` and `name` strip the generic arity suffix (e.g.
         /// `Nullable\`1` -> `Nullable`).
         #[derive(Debug, Copy, Clone, PartialEq)]
+        #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
         pub enum WellKnown {
             $( $variant($sub), )+
         }

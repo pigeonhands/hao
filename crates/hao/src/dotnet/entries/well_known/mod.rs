@@ -80,6 +80,7 @@ fn strip_arity(name: &'static str) -> &'static str {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemType {
     Object,
     Enum,
@@ -298,6 +299,7 @@ pub enum SystemType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeCompilerServicesType {
     MethodImplAttribute,
     MethodImplOptions,
@@ -360,6 +362,7 @@ pub enum SystemRuntimeCompilerServicesType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemCollectionsGenericType {
     #[strum(serialize = "HashSet`1")]
     HashSet_1,
@@ -417,6 +420,7 @@ pub enum SystemCollectionsGenericType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemCollectionsType {
     Hashtable,
     ArrayList,
@@ -435,6 +439,7 @@ pub enum SystemCollectionsType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemCollectionsObjectModelType {
     #[strum(serialize = "Collection`1")]
     Collection_1,
@@ -444,12 +449,14 @@ pub enum SystemCollectionsObjectModelType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemCollectionsSpecializedType {
     INotifyCollectionChanged,
 }
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemReflectionType {
     PropertyInfo,
     EventInfo,
@@ -481,6 +488,7 @@ pub enum SystemReflectionType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemDiagnosticsType {
     Stopwatch,
     Debug,
@@ -503,12 +511,14 @@ pub enum SystemDiagnosticsType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeExceptionServicesType {
     ExceptionDispatchInfo,
 }
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeInteropServicesType {
     StructLayoutAttribute,
     UnknownWrapper,
@@ -560,6 +570,7 @@ pub enum SystemRuntimeInteropServicesType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemThreadingTasksType {
     TaskCompletionSource,
     #[strum(serialize = "TaskCompletionSource`1")]
@@ -580,6 +591,7 @@ pub enum SystemThreadingTasksType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemThreadingType {
     Interlocked,
     Monitor,
@@ -603,6 +615,7 @@ pub enum SystemThreadingType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum MicrosoftCSharpRuntimeBinderType {
     Binder,
     CSharpArgumentInfo,
@@ -612,6 +625,7 @@ pub enum MicrosoftCSharpRuntimeBinderType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum MicrosoftVisualBasicType {
     CallType,
     Embedded,
@@ -626,6 +640,7 @@ pub enum MicrosoftVisualBasicType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum MicrosoftVisualBasicCompilerServicesType {
     Conversions,
     Operators,
@@ -644,6 +659,7 @@ pub enum MicrosoftVisualBasicCompilerServicesType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum MicrosoftVisualBasicApplicationServicesType {
     ApplicationBase,
     WindowsFormsApplicationBase,
@@ -651,6 +667,7 @@ pub enum MicrosoftVisualBasicApplicationServicesType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
     EventRegistrationToken,
     #[strum(serialize = "EventRegistrationTokenTable`1")]
@@ -661,6 +678,7 @@ pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum WindowsFoundationType {
     IAsyncAction,
     #[strum(serialize = "IAsyncActionWithProgress`1")]
@@ -673,6 +691,7 @@ pub enum WindowsFoundationType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemComponentModelType {
     DesignerSerializationVisibilityAttribute,
     INotifyPropertyChanged,
@@ -682,6 +701,7 @@ pub enum SystemComponentModelType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemLinqType {
     Enumerable,
     IQueryable,
@@ -694,6 +714,7 @@ pub enum SystemLinqType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemLinqExpressionsType {
     Expression,
     #[strum(serialize = "Expression`1")]
@@ -706,6 +727,7 @@ pub enum SystemLinqExpressionsType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemXmlLinqType {
     Extensions,
     XAttribute,
@@ -723,12 +745,14 @@ pub enum SystemXmlLinqType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemSecurityType {
     UnverifiableCodeAttribute,
 }
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemSecurityPermissionsType {
     SecurityAction,
     SecurityAttribute,
@@ -738,6 +762,7 @@ pub enum SystemSecurityPermissionsType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemWindowsFormsType {
     Form,
     Application,
@@ -745,12 +770,14 @@ pub enum SystemWindowsFormsType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeType {
     GCLatencyMode,
 }
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemTextType {
     Encoding,
     StringBuilder,
@@ -763,6 +790,7 @@ pub enum SystemTextType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemThreadingTasksSourcesType {
     #[strum(serialize = "ManualResetValueTaskSourceCore`1")]
     ManualResetValueTaskSourceCore_1,
@@ -775,6 +803,7 @@ pub enum SystemThreadingTasksSourcesType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemIoType {
     Path,
     File,
@@ -801,6 +830,7 @@ pub enum SystemIoType {
 
 #[allow(non_camel_case_types)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemGlobalizationType {
     CultureInfo,
     NumberStyles,
