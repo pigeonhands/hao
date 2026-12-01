@@ -3,11 +3,11 @@
 use hao_runtime::{Result, Runtime};
 
 crate::bindings! {
-    SCREEN_GET_SIZE:     "Godot.DisplayServer" "ScreenGetSize"     0;
-    WINDOW_GET_SIZE:     "Godot.DisplayServer" "WindowGetSize"     0;
-    WINDOW_SET_SIZE:     "Godot.DisplayServer" "WindowSetSize"     1;
-    WINDOW_GET_POSITION: "Godot.DisplayServer" "WindowGetPosition" 0;
-    WINDOW_SET_POSITION: "Godot.DisplayServer" "WindowSetPosition" 1;
+    SCREEN_GET_SIZE:     "Godot.DisplayServer" "ScreenGetSize"     1;
+    WINDOW_GET_SIZE:     "Godot.DisplayServer" "WindowGetSize"     1;
+    WINDOW_SET_SIZE:     "Godot.DisplayServer" "WindowSetSize"     2;
+    WINDOW_GET_POSITION: "Godot.DisplayServer" "WindowGetPosition" 1;
+    WINDOW_SET_POSITION: "Godot.DisplayServer" "WindowSetPosition" 2;
     GET_SCREEN_COUNT:    "Godot.DisplayServer" "GetScreenCount"    0;
 }
 

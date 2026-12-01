@@ -2,6 +2,8 @@
 
 use hao_runtime::{Result, Runtime};
 
+use crate::math::Vector3;
+
 crate::bindings! {
     GET_POSITION:        "Godot.Node3D" "get_Position"       0;
     SET_POSITION:        "Godot.Node3D" "set_Position"       1;
@@ -15,17 +17,14 @@ crate::bindings! {
     SET_VISIBLE:         "Godot.Node3D" "set_Visible"        1;
 }
 
-/// Position relative to the parent, as the raw 64-bit return value of the
-/// C# `Vector3` property.
-pub fn get_position(rt: &Runtime, instance: usize) -> Result<u64> {
-    GET_POSITION.call1(rt, instance as u64)
+/// Position relative to the parent.
+pub fn get_position(rt: &Runtime, instance: usize) -> Result<Vector3> {
+    GET_POSITION.call_vector3(rt, instance as u64)
 }
 
-/// Set the position relative to the parent, passing `pos` as the raw
-/// 64-bit argument.
-pub fn set_position(rt: &Runtime, instance: usize, pos: u64) -> Result<()> {
-    SET_POSITION.call2(rt, instance as u64, pos)?;
-    Ok(())
+/// Set the position relative to the parent.
+pub fn set_position(rt: &Runtime, instance: usize, pos: Vector3) -> Result<()> {
+    SET_POSITION.call_with_vector3(rt, instance as u64, pos)
 }
 
 /// Whether the node is set visible (its own flag, ignoring parents).

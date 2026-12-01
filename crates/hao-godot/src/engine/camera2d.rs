@@ -2,6 +2,8 @@
 
 use hao_runtime::{Result, Runtime};
 
+use crate::math::Vector2;
+
 crate::bindings! {
     MAKE_CURRENT: "Godot.Camera2D" "MakeCurrent" 0;
     IS_CURRENT:   "Godot.Camera2D" "IsCurrent"   0;
@@ -22,25 +24,22 @@ pub fn is_current(rt: &Runtime, instance: usize) -> Result<bool> {
     Ok(IS_CURRENT.call1(rt, instance as u64)? != 0)
 }
 
-/// Zoom factor as a packed `Vector2` (`x` in the low 32 bits, `y` in the
-/// high, both `f32`); larger values zoom in.
-pub fn get_zoom(rt: &Runtime, instance: usize) -> Result<u64> {
-    GET_ZOOM.call1(rt, instance as u64)
+/// Zoom factor per axis; larger values zoom in.
+pub fn get_zoom(rt: &Runtime, instance: usize) -> Result<Vector2> {
+    GET_ZOOM.call_vector2(rt, instance as u64)
 }
 
-/// Set the zoom from a packed `Vector2`, as [`get_zoom`] returns it.
-pub fn set_zoom(rt: &Runtime, instance: usize, zoom: u64) -> Result<()> {
-    SET_ZOOM.call2(rt, instance as u64, zoom)?;
-    Ok(())
+/// Set the zoom factor per axis.
+pub fn set_zoom(rt: &Runtime, instance: usize, zoom: Vector2) -> Result<()> {
+    SET_ZOOM.call_with_vector2(rt, instance as u64, zoom)
 }
 
-/// Camera offset from its position, as a packed `Vector2` (see [`get_zoom`]).
-pub fn get_offset(rt: &Runtime, instance: usize) -> Result<u64> {
-    GET_OFFSET.call1(rt, instance as u64)
+/// Camera offset from its position.
+pub fn get_offset(rt: &Runtime, instance: usize) -> Result<Vector2> {
+    GET_OFFSET.call_vector2(rt, instance as u64)
 }
 
-/// Set the camera offset from a packed `Vector2` (see [`get_zoom`]).
-pub fn set_offset(rt: &Runtime, instance: usize, offset: u64) -> Result<()> {
-    SET_OFFSET.call2(rt, instance as u64, offset)?;
-    Ok(())
+/// Set the camera offset from its position.
+pub fn set_offset(rt: &Runtime, instance: usize, offset: Vector2) -> Result<()> {
+    SET_OFFSET.call_with_vector2(rt, instance as u64, offset)
 }

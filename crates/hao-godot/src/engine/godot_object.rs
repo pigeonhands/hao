@@ -10,7 +10,7 @@ crate::bindings! {
     GET_INSTANCE_ID: "Godot.GodotObject" "GetInstanceId" 0;
     IS_CLASS:        "Godot.GodotObject" "IsClass"       1;
     SET_META:        "Godot.GodotObject" "SetMeta"       2;
-    GET_META:        "Godot.GodotObject" "GetMeta"       1;
+    GET_META:        "Godot.GodotObject" "GetMeta"       2;
     HAS_META:        "Godot.GodotObject" "HasMeta"       1;
 }
 

@@ -4,10 +4,13 @@
 //!
 //! Use the [`bindings!`](crate::bindings) macro to declare static bindings.
 //! Each entry specifies a fully-qualified C# type, the method name, and the
-//! number of parameters (used to disambiguate overloads):
+//! number of parameters (used to disambiguate overloads). The count is the
+//! managed method's full parameter list, optional parameters included: C#
+//! fills in defaults at the call site, so a caller here must pass them too.
 //!
 //! ```no_run
 //! mod player {
+//!     use hao_godot::Vector2;
 //!     use hao_runtime::{Result, Runtime};
 //!
 //!     hao_godot::bindings! {
@@ -16,24 +19,47 @@
 //!         GET_HEALTH:   "Game.Player"  "get_Health"   0;
 //!     }
 //!
-//!     pub fn get_position(rt: &Runtime, node: usize) -> Result<u64> {
-//!         GET_POSITION.call1(rt, node as u64)
+//!     pub fn get_position(rt: &Runtime, node: usize) -> Result<Vector2> {
+//!         GET_POSITION.call_vector2(rt, node as u64)
 //!     }
 //!
-//!     pub fn set_position(rt: &Runtime, node: usize, pos: u64) -> Result<()> {
-//!         SET_POSITION.call2(rt, node as u64, pos)?;
-//!         Ok(())
+//!     pub fn set_position(rt: &Runtime, node: usize, pos: Vector2) -> Result<()> {
+//!         SET_POSITION.call_with_vector2(rt, node as u64, pos)
 //!     }
 //!
 //!     pub fn get_health(rt: &Runtime, instance: usize) -> Result<f32> {
-//!         Ok(f32::from_bits(GET_HEALTH.call1(rt, instance as u64)? as u32))
+//!         GET_HEALTH.call_f32(rt, instance as u64)
 //!     }
 //! }
 //! ```
 //!
+//! # Calling
+//!
+//! Pick the call that matches the method's managed signature:
+//!
+//! - [`call0`](Binding::call0)…[`call3`](Binding::call3) and
+//!   [`call_ptr`](Binding::call_ptr) pass and return integers, `bool`s,
+//!   enums and object references, all of which use integer registers.
+//! - [`call_f32`](Binding::call_f32), [`call_f64`](Binding::call_f64),
+//!   [`call_vector2`](Binding::call_vector2),
+//!   [`call_vector3`](Binding::call_vector3) and the `call_with_*` calls
+//!   handle `float`, `double`, `Vector2` and `Vector3`, which travel in
+//!   vector registers. Using an integer call for these reads or passes the
+//!   wrong register.
+//!
+//! For any other shape, transmute [`resolve`](Binding::resolve)'s address to
+//! an `extern "C" fn` with the real Rust types.
+//!
+//! # Resolution
+//!
 //! Bindings resolve lazily on first use — no build-time dependency on
 //! GodotSharp or any game assembly. The resolved pointer is cached in a
-//! thread-safe [`OnceLock`] for the process lifetime.
+//! thread-safe [`OnceLock`] for the process lifetime. Generic method
+//! definitions are skipped (GodotSharp declares `GetChild<T>` before
+//! `GetChild`), and the first method with the right name and parameter count
+//! wins. Overloads with the same count, like `GD.Print(string)` and
+//! `GD.Print(params object[])`, are told apart by the first parameter's type
+//! ([`Binding::with_first_param`]).
 //!
 //! Pre-built bindings for common Godot types live in [`engine`](crate::engine).
 
@@ -50,8 +76,12 @@ pub struct Binding {
     pub type_name: &'static str,
     /// C# method name; property accessors are `get_X`/`set_X`.
     pub method: &'static str,
-    /// Number of parameters, not counting `this`; picks the overload.
+    /// Number of parameters, not counting `this` and including optional
+    /// ones; picks the overload.
     pub param_count: i32,
+    /// The first parameter's type full name, e.g. `"System.String"`, for
+    /// overloads with the same count; `None` matches any.
+    pub first_param: Option<&'static str>,
     cache: OnceLock<usize>,
 }
 
@@ -62,8 +92,17 @@ impl Binding {
             type_name,
             method,
             param_count,
+            first_param: None,
             cache: OnceLock::new(),
         }
+    }
+
+    /// A binding that also requires the first parameter's type (a full name
+    /// such as `"System.String"`), to pick between overloads with the same
+    /// parameter count.
+    pub const fn with_first_param(mut self, first_param: &'static str) -> Self {
+        self.first_param = Some(first_param);
+        self
     }
 
     /// The method's native entry point, looked up in the loaded `GodotSharp`
@@ -79,9 +118,22 @@ impl Binding {
             self.method,
             self.param_count
         );
-        let ptr = rt
-            .find_method_from_loaded("GodotSharp", self.type_name, self.method, self.param_count)
-            .map(|p| p as usize)?;
+        let ptr = match self.first_param {
+            Some(first) => rt.find_method_from_loaded_typed(
+                "GodotSharp",
+                self.type_name,
+                self.method,
+                self.param_count,
+                first,
+            ),
+            None => rt.find_method_from_loaded(
+                "GodotSharp",
+                self.type_name,
+                self.method,
+                self.param_count,
+            ),
+        }
+        .map(|p| p as usize)?;
         tracing::info!(
             "Binding::resolve: {}::{} -> 0x{:x}",
             self.type_name,
@@ -126,7 +178,8 @@ impl Binding {
     }
 
     /// Call the method and read a 4×f32 struct return (e.g. Rect2, Vector4)
-    /// from xmm0+xmm1 on x86-64.
+    /// from xmm0+xmm1, as x86-64 SysV returns it. Not correct on Windows,
+    /// where a 16-byte struct comes back through a hidden buffer.
     pub fn call_f32x4(&self, rt: &Runtime, args: &[u64]) -> Result<[f32; 4]> {
         let ptr = self.resolve(rt)?;
         Ok(unsafe { hao_runtime::jit::call_native_f32x4(ptr, args) })
@@ -138,17 +191,26 @@ impl Binding {
 /// ```no_run
 /// hao_godot::bindings! {
 ///     ENGINE_GET_MAIN_LOOP: "Godot.Engine" "GetMainLoop" 0;
-///     NODE_GET_CHILD:       "Godot.Node"   "GetChild"    1;
+///     // Node.GetChild(int idx, bool includeInternal = false)
+///     NODE_GET_CHILD:       "Godot.Node"   "GetChild"    2;
+///     // GD.Print(string), not GD.Print(params object[])
+///     GD_PRINT:             "Godot.GD"     "Print"       1 ("System.String");
 /// }
 /// ```
 ///
 /// Each entry becomes a `pub static Binding` resolved on first use via
-/// `find_method_from_loaded` with param-count matching (handles overloads).
+/// `find_method_from_loaded`, matching the name and the full parameter
+/// count (optional parameters included), and, when given in parentheses,
+/// the first parameter's type full name.
 #[macro_export]
 macro_rules! bindings {
-    ($($name:ident: $type_name:literal $method:literal $param_count:literal;)*) => {
-        $(#[doc = concat!("`", $type_name, ".", $method, "`, taking ", stringify!($param_count), " parameter(s).")]
+    ($($name:ident: $type_name:literal $method:literal $param_count:literal $(($first:literal))?;)*) => {
+        $(#[doc = concat!(
+            "`", $type_name, ".", $method, "`, taking ", stringify!($param_count), " parameter(s)",
+            $(", the first a `", $first, "`",)? "."
+        )]
         pub static $name: $crate::binding::Binding =
-            $crate::binding::Binding::new($type_name, $method, $param_count);)*
+            $crate::binding::Binding::new($type_name, $method, $param_count)
+                $(.with_first_param($first))?;)*
     };
 }

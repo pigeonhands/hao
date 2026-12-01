@@ -3,7 +3,7 @@
 use hao_runtime::{Result, Runtime};
 
 crate::bindings! {
-    START:         "Godot.Timer" "Start"         0;
+    START:         "Godot.Timer" "Start"         1;
     STOP:          "Godot.Timer" "Stop"          0;
     IS_STOPPED:    "Godot.Timer" "IsStopped"     0;
     GET_WAIT_TIME: "Godot.Timer" "get_WaitTime"  0;
@@ -17,8 +17,8 @@ crate::bindings! {
 
 /// Start (or restart) the timer with its wait time.
 pub fn start(rt: &Runtime, instance: usize) -> Result<()> {
-    START.call1(rt, instance as u64)?;
-    Ok(())
+    // Start(double timeSec = -1); a negative time keeps the wait time.
+    START.call_with_f64(rt, instance as u64, -1.0)
 }
 
 /// Stop the timer.
@@ -34,5 +34,5 @@ pub fn is_stopped(rt: &Runtime, instance: usize) -> Result<bool> {
 
 /// Seconds left before the timer fires.
 pub fn get_time_left(rt: &Runtime, instance: usize) -> Result<f64> {
-    Ok(f64::from_bits(GET_TIME_LEFT.call1(rt, instance as u64)?))
+    GET_TIME_LEFT.call_f64(rt, &[instance as u64])
 }

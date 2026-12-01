@@ -33,11 +33,10 @@ pub fn set_current(rt: &Runtime, instance: usize, current: bool) -> Result<()> {
 
 /// Vertical field of view in degrees.
 pub fn get_fov(rt: &Runtime, instance: usize) -> Result<f32> {
-    Ok(f32::from_bits(GET_FOV.call1(rt, instance as u64)? as u32))
+    GET_FOV.call_f32(rt, instance as u64)
 }
 
 /// Set the vertical field of view in degrees.
 pub fn set_fov(rt: &Runtime, instance: usize, fov: f32) -> Result<()> {
-    SET_FOV.call2(rt, instance as u64, fov.to_bits() as u64)?;
-    Ok(())
+    SET_FOV.call_with_f32(rt, instance as u64, fov)
 }

@@ -50,7 +50,9 @@ pub mod binding;
 pub mod dispatch;
 pub mod engine;
 pub mod lifecycle;
+pub mod math;
 pub mod scene;
+mod typed_call;
 
 #[cfg(feature = "reflect")]
 pub mod reflect;
@@ -58,6 +60,7 @@ pub mod reflect;
 pub use hao_runtime::attach::{on_clr_init, ClrHost};
 pub use hao_runtime::Runtime;
 pub use lifecycle::{is_shutting_down, on_process, shutdown};
+pub use math::{Vector2, Vector3};
 
 use std::sync::OnceLock;
 

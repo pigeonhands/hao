@@ -8,16 +8,16 @@ crate::bindings! {
     GET_NAME:          "Godot.Node" "get_Name"        0;
     SET_NAME:          "Godot.Node" "set_Name"        1;
     GET_PARENT:        "Godot.Node" "GetParent"       0;
-    GET_CHILD:         "Godot.Node" "GetChild"        1;
-    GET_CHILD_COUNT:   "Godot.Node" "GetChildCount"   0;
-    ADD_CHILD:         "Godot.Node" "AddChild"        1;
+    GET_CHILD:         "Godot.Node" "GetChild"        2;
+    GET_CHILD_COUNT:   "Godot.Node" "GetChildCount"   1;
+    ADD_CHILD:         "Godot.Node" "AddChild"        3;
     REMOVE_CHILD:      "Godot.Node" "RemoveChild"     1;
     QUEUE_FREE:        "Godot.Node" "QueueFree"       0;
     GET_PATH:          "Godot.Node" "GetPath"         0;
     GET_TREE:          "Godot.Node" "GetTree"         0;
     IS_INSIDE_TREE:    "Godot.Node" "IsInsideTree"    0;
-    GET_INDEX:         "Godot.Node" "GetIndex"        0;
-    FIND_CHILD:        "Godot.Node" "FindChild"       1;
+    GET_INDEX:         "Godot.Node" "GetIndex"        1;
+    FIND_CHILD:        "Godot.Node" "FindChild"       3;
     GET_NODE_OR_NULL:  "Godot.Node" "GetNodeOrNull"   1;
     SET_PROCESS:       "Godot.Node" "SetProcess"      1;
     GET_OWNER:         "Godot.Node" "get_Owner"       0;
@@ -38,17 +38,21 @@ pub fn get_parent(rt: &Runtime, instance: usize) -> Result<*const c_void> {
 
 /// The child at `idx`; negative indexes count from the end.
 pub fn get_child(rt: &Runtime, instance: usize, idx: i32) -> Result<*const c_void> {
-    GET_CHILD.call_ptr(rt, &[instance as u64, idx as u64])
+    // GetChild(int idx, bool includeInternal = false)
+    GET_CHILD.call_ptr(rt, &[instance as u64, idx as u64, 0])
 }
 
 /// How many children the node has.
 pub fn get_child_count(rt: &Runtime, instance: usize) -> Result<i32> {
-    Ok(GET_CHILD_COUNT.call1(rt, instance as u64)? as i32)
+    // GetChildCount(bool includeInternal = false)
+    Ok(GET_CHILD_COUNT.call2(rt, instance as u64, 0)? as i32)
 }
 
 /// Add the node `child` as the last child.
 pub fn add_child(rt: &Runtime, instance: usize, child: usize) -> Result<()> {
-    ADD_CHILD.call2(rt, instance as u64, child as u64)?;
+    // AddChild(Node node, bool forceReadableName = false,
+    //          InternalMode internal = Disabled)
+    ADD_CHILD.call_ptr(rt, &[instance as u64, child as u64, 0, 0])?;
     Ok(())
 }
 
@@ -81,13 +85,16 @@ pub fn is_inside_tree(rt: &Runtime, instance: usize) -> Result<bool> {
 
 /// The node's position among its parent's children.
 pub fn get_index(rt: &Runtime, instance: usize) -> Result<i32> {
-    Ok(GET_INDEX.call1(rt, instance as u64)? as i32)
+    // GetIndex(bool includeInternal = false)
+    Ok(GET_INDEX.call2(rt, instance as u64, 0)? as i32)
 }
 
 /// The first descendant whose name matches `pattern` (a managed `string`,
-/// `*` and `?` wildcards allowed), or null.
+/// `*` and `?` wildcards allowed), searching recursively and only nodes with
+/// an owner, or null.
 pub fn find_child(rt: &Runtime, instance: usize, pattern: usize) -> Result<*const c_void> {
-    FIND_CHILD.call_ptr(rt, &[instance as u64, pattern as u64])
+    // FindChild(string pattern, bool recursive = true, bool owned = true)
+    FIND_CHILD.call_ptr(rt, &[instance as u64, pattern as u64, 1, 1])
 }
 
 /// The node at `path` (a managed `NodePath`), relative to this node, or

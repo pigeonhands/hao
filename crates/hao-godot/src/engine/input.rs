@@ -3,9 +3,9 @@
 use hao_runtime::{Result, Runtime};
 
 crate::bindings! {
-    IS_ACTION_PRESSED:       "Godot.Input" "IsActionPressed"       1;
-    IS_ACTION_JUST_PRESSED:  "Godot.Input" "IsActionJustPressed"   1;
-    IS_ACTION_JUST_RELEASED: "Godot.Input" "IsActionJustReleased"  1;
+    IS_ACTION_PRESSED:       "Godot.Input" "IsActionPressed"       2;
+    IS_ACTION_JUST_PRESSED:  "Godot.Input" "IsActionJustPressed"   2;
+    IS_ACTION_JUST_RELEASED: "Godot.Input" "IsActionJustReleased"  2;
     IS_KEY_PRESSED:          "Godot.Input" "IsKeyPressed"          1;
     IS_MOUSE_BUTTON_PRESSED: "Godot.Input" "IsMouseButtonPressed"  1;
     GET_MOUSE_POSITION:      "Godot.Input" "GetGlobalMousePosition" 0;
@@ -16,13 +16,15 @@ crate::bindings! {
 /// Whether the input action named by `action` (a managed `StringName`) is
 /// held.
 pub fn is_action_pressed(rt: &Runtime, action: usize) -> Result<bool> {
-    Ok(IS_ACTION_PRESSED.call1(rt, action as u64)? != 0)
+    // IsActionPressed(StringName action, bool exactMatch = false)
+    Ok(IS_ACTION_PRESSED.call2(rt, action as u64, 0)? != 0)
 }
 
 /// Whether the action named by `action` (a managed `StringName`) was
 /// pressed this frame.
 pub fn is_action_just_pressed(rt: &Runtime, action: usize) -> Result<bool> {
-    Ok(IS_ACTION_JUST_PRESSED.call1(rt, action as u64)? != 0)
+    // IsActionJustPressed(StringName action, bool exactMatch = false)
+    Ok(IS_ACTION_JUST_PRESSED.call2(rt, action as u64, 0)? != 0)
 }
 
 /// Whether a key is held; `keycode` is a Godot `Key` value.

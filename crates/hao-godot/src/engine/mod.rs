@@ -8,8 +8,9 @@
 //!   anywhere, and resolution happens at runtime when the game is running.
 //! - **Thread-safe one-shot init** — the pointer is resolved once and
 //!   reused for the lifetime of the process.
-//! - **Overload-safe** — bindings specify a parameter count so methods
-//!   like `Node.GetChild(int)` resolve correctly even when overloaded.
+//! - **Overloads by count** — bindings specify the full parameter count,
+//!   optional parameters included (`Node.GetChild(int idx, bool
+//!   includeInternal = false)` is 2), and the wrappers pass C#'s defaults.
 //!
 //! # Usage
 //!
@@ -37,11 +38,12 @@
 //!
 //! Functions on an instance take `instance`, the address of the managed
 //! object (as returned by another binding, cast to `usize`), and return
-//! managed objects as `*const c_void` (null for C# `null`). `bool` and
-//! integer results are read from the return register; `Vector2` values are
-//! passed as a `u64` holding the two `f32`s (`x` low, `y` high). Each
-//! module's `static`s are the raw [`Binding`](crate::binding::Binding)s,
-//! including some with no wrapper function, for calling directly.
+//! managed objects as `*const c_void` (null for C# `null`). `float` and
+//! `double` map to `f32` and `f64`, and `Vector2`/`Vector3` to
+//! [`Vector2`](crate::Vector2)/[`Vector3`](crate::Vector3). Each module's
+//! `static`s are the raw [`Binding`](crate::binding::Binding)s, including
+//! some with no wrapper function, for calling directly; see
+//! [`binding`](crate::binding#calling) for which call fits which signature.
 //!
 //! # Modules
 //!

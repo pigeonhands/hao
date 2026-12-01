@@ -6,7 +6,7 @@ use hao_runtime::{Result, Runtime};
 
 crate::bindings! {
     GET_ROOT:          "Godot.SceneTree" "GetRoot"          0;
-    QUIT:              "Godot.SceneTree" "Quit"             0;
+    QUIT:              "Godot.SceneTree" "Quit"             1;
     GET_CURRENT_SCENE: "Godot.SceneTree" "get_CurrentScene" 0;
     SET_CURRENT_SCENE: "Godot.SceneTree" "set_CurrentScene" 1;
     GET_PAUSED:        "Godot.SceneTree" "get_Paused"       0;
@@ -21,7 +21,8 @@ pub fn get_root(rt: &Runtime, instance: usize) -> Result<*const c_void> {
 
 /// Ask the game to exit at the end of the frame.
 pub fn quit(rt: &Runtime, instance: usize) -> Result<()> {
-    QUIT.call1(rt, instance as u64)?;
+    // Quit(int exitCode = 0)
+    QUIT.call2(rt, instance as u64, 0)?;
     Ok(())
 }
 

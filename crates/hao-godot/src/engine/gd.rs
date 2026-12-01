@@ -2,24 +2,24 @@
 
 use hao_runtime::{Result, Runtime};
 
+// Each of these has two one-parameter overloads, `(string)` and
+// `(params object[])`; the first parameter's type picks the `string` one.
 crate::bindings! {
-    PRINT:        "Godot.GD" "Print"       1;
-    PRINT_ERR:    "Godot.GD" "PrintErr"    1;
-    PUSH_ERROR:   "Godot.GD" "PushError"   1;
-    PUSH_WARNING: "Godot.GD" "PushWarning" 1;
+    PRINT:        "Godot.GD" "Print"       1 ("System.String");
+    PRINT_ERR:    "Godot.GD" "PrintErr"    1 ("System.String");
+    PUSH_ERROR:   "Godot.GD" "PushError"   1 ("System.String");
+    PUSH_WARNING: "Godot.GD" "PushWarning" 1 ("System.String");
 }
 
-/// Print to Godot's output. `args` is the managed argument object passed to
-/// `GD.Print` (a `string` or `Variant[]`, depending on which one-parameter
-/// overload resolved).
-pub fn print(rt: &Runtime, args: usize) -> Result<()> {
-    PRINT.call1(rt, args as u64)?;
+/// Print a line to Godot's output; `msg` is a managed `string`.
+pub fn print(rt: &Runtime, msg: usize) -> Result<()> {
+    PRINT.call1(rt, msg as u64)?;
     Ok(())
 }
 
-/// Print to Godot's error output; `args` as for [`print()`].
-pub fn print_err(rt: &Runtime, args: usize) -> Result<()> {
-    PRINT_ERR.call1(rt, args as u64)?;
+/// Print a line to Godot's error output; `msg` is a managed `string`.
+pub fn print_err(rt: &Runtime, msg: usize) -> Result<()> {
+    PRINT_ERR.call1(rt, msg as u64)?;
     Ok(())
 }
 
