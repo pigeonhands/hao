@@ -19,8 +19,32 @@
 //!     Ok(())
 //! });
 //! ```
+//!
+//! Methods are called the same way, with a tuple of arguments checked against
+//! the signature. Outside a game, [`Il2Cpp::load`] and
+//! [`Il2Cpp::init_standalone`] run a game's plain .NET code in an ordinary
+//! process:
+//!
+//! ```no_run
+//! use hao_il2cpp_runtime::{Il2Cpp, Il2CppString};
+//!
+//! # fn main() -> hao_il2cpp_runtime::Result<()> {
+//! let il2cpp = Il2Cpp::load("Game/GameAssembly.so")?;
+//! il2cpp.init_standalone("Game/Game_Data/il2cpp_data")?;
+//!
+//! let concat = il2cpp
+//!     .class("mscorlib", "System", "String")?
+//!     .methods()
+//!     .find(|m| m.signature() == "static System.String Concat(System.String, System.String)")
+//!     .expect("String.Concat(string, string)");
+//! let joined: Il2CppString = concat.call((il2cpp.string("Kia ")?, il2cpp.string("ora")?))?;
+//! assert_eq!(joined.to_rust().as_deref(), Some("Kia ora"));
+//! # Ok(())
+//! # }
+//! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
 
 mod api;
 mod error;
@@ -173,6 +197,7 @@ impl Il2Cpp {
         INSTANCE.get()
     }
 
+    /// The raw `il2cpp_*` functions, for anything this crate doesn't wrap.
     pub fn api(&self) -> &Api {
         &self.api
     }
@@ -385,14 +410,17 @@ unsafe impl Send for Class {}
 unsafe impl Sync for Class {}
 
 impl Class {
+    /// The `Il2CppClass*`, to pass to raw [`Api`] functions.
     pub fn as_ptr(&self) -> Ptr {
         self.ptr
     }
 
+    /// The class's simple name, e.g. `PlayerHealth`; nested classes give their own name only.
     pub fn name(&self) -> &'static str {
         unsafe { c_str((self.il2cpp.api.il2cpp_class_get_name)(self.ptr)) }
     }
 
+    /// The class's namespace, e.g. `UnityEngine`; empty for the global namespace.
     pub fn namespace(&self) -> &'static str {
         unsafe { c_str((self.il2cpp.api.il2cpp_class_get_namespace)(self.ptr)) }
     }
@@ -493,14 +521,17 @@ unsafe impl Send for Image {}
 unsafe impl Sync for Image {}
 
 impl Image {
+    /// The image's file name, e.g. `Assembly-CSharp.dll`.
     pub fn name(&self) -> &'static str {
         unsafe { c_str((self.il2cpp.api.il2cpp_image_get_name)(self.ptr)) }
     }
 
+    /// How many classes the image defines, including nested ones.
     pub fn class_count(&self) -> usize {
         unsafe { (self.il2cpp.api.il2cpp_image_get_class_count)(self.ptr) }
     }
 
+    /// Every class the image defines, e.g. to search for one by name.
     pub fn classes(&self) -> impl Iterator<Item = Class> + '_ {
         let count = self.class_count();
         (0..count).map(move |i| {
@@ -527,10 +558,12 @@ unsafe impl Sync for Field {}
 const FIELD_STATIC: i32 = 0x0010;
 
 impl Field {
+    /// The `FieldInfo*`, to pass to raw [`Api`] functions.
     pub fn as_ptr(&self) -> Ptr {
         self.ptr
     }
 
+    /// The field's name as declared, e.g. `_health` or `<Health>k__BackingField`.
     pub fn name(&self) -> &'static str {
         unsafe { c_str((self.il2cpp.api.il2cpp_field_get_name)(self.ptr)) }
     }
@@ -547,10 +580,14 @@ impl Field {
         unsafe { (self.il2cpp.api.il2cpp_field_get_offset)(self.ptr) }
     }
 
+    /// Whether the field is static, so it lives with the class rather than at
+    /// [`Field::offset`] in each object.
     pub fn is_static(&self) -> bool {
         unsafe { (self.il2cpp.api.il2cpp_field_get_flags)(self.ptr) & FIELD_STATIC != 0 }
     }
 
+    /// The field type's kind (`int`, `float`, class, value type, ...), e.g. to
+    /// pick the `T` for [`Field::read`].
     pub fn element_type(&self) -> typed::ElementType {
         let ty = unsafe { (self.il2cpp.api.il2cpp_field_get_type)(self.ptr) };
         let raw = unsafe { (self.il2cpp.api.il2cpp_type_get_type)(ty) };
@@ -587,6 +624,7 @@ unsafe impl Send for GcHandle {}
 unsafe impl Sync for GcHandle {}
 
 impl GcHandle {
+    /// Pins `object` so it stays alive until the handle is dropped.
     pub fn new(il2cpp: &'static Il2Cpp, object: Object) -> Self {
         Self {
             il2cpp,
@@ -594,6 +632,7 @@ impl GcHandle {
         }
     }
 
+    /// The object, wherever the collector has moved it since.
     pub fn target(&self) -> Object {
         Object(unsafe { (self.il2cpp.api.il2cpp_gchandle_get_target)(self.handle) })
     }
@@ -621,6 +660,7 @@ impl Method {
         self.ptr
     }
 
+    /// The method's name, e.g. `Heal`, `.ctor` or `get_Health`.
     pub fn name(&self) -> &'static str {
         unsafe { c_str((self.il2cpp.api.il2cpp_method_get_name)(self.ptr)) }
     }
@@ -687,6 +727,7 @@ impl Method {
 pub struct MethodHook(pub(crate) hooking::Hook<'static>);
 
 impl MethodHook {
+    /// Takes the hook out, so calls run the method's original code again.
     pub fn remove(mut self) -> Result<()> {
         unsafe { self.0.remove_hook() }.map_err(Error::Hook)?;
         tracing::debug!(code = ?self.0.data.symbol_address, "removed hook");

@@ -6,6 +6,8 @@ use libloading::Library;
 
 use crate::error::{Error, Result};
 
+/// An untyped pointer into the Il2Cpp runtime: a domain, image, class,
+/// method, field, type or object, depending on the function.
 pub type Ptr = *mut c_void;
 
 macro_rules! api {
@@ -13,7 +15,9 @@ macro_rules! api {
         /// Function pointers into the game's Il2Cpp runtime.
         #[allow(non_snake_case)]
         pub struct Api {
-            $(pub $name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
+            $(
+                #[doc = concat!("The game's `", stringify!($name), "` export.")]
+                pub $name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)*
         }
 
         impl Api {

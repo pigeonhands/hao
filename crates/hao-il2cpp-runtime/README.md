@@ -119,6 +119,12 @@ let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::s
 
 Then `RUST_LOG=hao_il2cpp_runtime=debug` in the game's launch options shows what hao is doing.
 
+## Documentation
+
+The API docs are on [docs.rs](https://docs.rs/hao-il2cpp-runtime/latest/hao_il2cpp_runtime/): the crate page covers hooking and
+calling, with [`Api`](https://docs.rs/hao-il2cpp-runtime/latest/hao_il2cpp_runtime/struct.Api.html) for the raw `il2cpp_*`
+exports. The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).
+
 ## Tests
 
 `HAO_IL2CPP_GAME=/path/to/game cargo test -p hao-il2cpp-runtime` loads the game's Il2Cpp runtime

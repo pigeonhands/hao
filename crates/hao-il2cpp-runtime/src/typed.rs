@@ -6,69 +6,123 @@ use crate::{Error, Il2Cpp, Method, MethodInfo, Ptr, Result};
 
 /// Managed element types (`Il2CppTypeEnum`).
 pub mod element {
+    /// `void`, only as a return type.
     pub const VOID: i32 = 0x01;
+    /// `bool`.
     pub const BOOLEAN: i32 = 0x02;
+    /// `char`, a UTF-16 code unit.
     pub const CHAR: i32 = 0x03;
+    /// `sbyte`.
     pub const I1: i32 = 0x04;
+    /// `byte`.
     pub const U1: i32 = 0x05;
+    /// `short`.
     pub const I2: i32 = 0x06;
+    /// `ushort`.
     pub const U2: i32 = 0x07;
+    /// `int`.
     pub const I4: i32 = 0x08;
+    /// `uint`.
     pub const U4: i32 = 0x09;
+    /// `long`.
     pub const I8: i32 = 0x0A;
+    /// `ulong`.
     pub const U8: i32 = 0x0B;
+    /// `float`.
     pub const R4: i32 = 0x0C;
+    /// `double`.
     pub const R8: i32 = 0x0D;
+    /// `string` (`System.String`).
     pub const STRING: i32 = 0x0E;
+    /// An unmanaged pointer, e.g. `int*`.
     pub const PTR: i32 = 0x0F;
+    /// A struct or enum (enums are reported by their underlying integer in [`TypeInfo::element`](super::TypeInfo::element)).
     pub const VALUETYPE: i32 = 0x11;
+    /// A reference type other than `string` and `object`.
     pub const CLASS: i32 = 0x12;
+    /// A type parameter of the enclosing generic class, e.g. `T` in `List<T>`.
     pub const VAR: i32 = 0x13;
+    /// A multi-dimensional array, e.g. `int[,]`.
     pub const ARRAY: i32 = 0x14;
+    /// A constructed generic type, e.g. `List<int>`.
     pub const GENERICINST: i32 = 0x15;
+    /// `nint` (`System.IntPtr`).
     pub const I: i32 = 0x18;
+    /// `nuint` (`System.UIntPtr`).
     pub const U: i32 = 0x19;
+    /// `object` (`System.Object`).
     pub const OBJECT: i32 = 0x1C;
+    /// A single-dimensional, zero-based array, e.g. `int[]`.
     pub const SZARRAY: i32 = 0x1D;
+    /// A type parameter of a generic method, e.g. `T` in `Get<T>()`.
     pub const MVAR: i32 = 0x1E;
 }
 
 /// The managed element type of a field, parameter, or return value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ElementType {
+    /// `void`.
     Void,
+    /// `bool`.
     Boolean,
+    /// `char`.
     Char,
+    /// `sbyte`.
     I1,
+    /// `byte`.
     U1,
+    /// `short`.
     I2,
+    /// `ushort`.
     U2,
+    /// `int`.
     I4,
+    /// `uint`.
     U4,
+    /// `long`.
     I8,
+    /// `ulong`.
     U8,
+    /// `float`.
     R4,
+    /// `double`.
     R8,
+    /// `string`.
     String,
+    /// An unmanaged pointer.
     Ptr,
+    /// A struct or enum.
     ValueType,
+    /// A reference type other than `string` and `object`.
     Class,
+    /// A generic class's type parameter.
     Var,
+    /// A multi-dimensional array.
     Array,
+    /// A constructed generic type, e.g. `List<int>`.
     GenericInst,
+    /// `nint`.
     I,
+    /// `nuint`.
     U,
+    /// `object`.
     Object,
+    /// A single-dimensional array, e.g. `int[]`.
     SzArray,
+    /// A generic method's type parameter.
     MVar,
+    /// Any other `Il2CppTypeEnum` value, kept as is.
     Unknown(i32),
 }
 
 impl ElementType {
+    /// Whether this is `float` or `double`, passed in floating-point registers.
     pub fn is_float(self) -> bool {
         matches!(self, Self::R4 | Self::R8)
     }
 
+    /// Whether this is passed as an integer: `bool`, `char` and every integer
+    /// type, including `nint`/`nuint`.
     pub fn is_integer(self) -> bool {
         matches!(
             self,
@@ -87,6 +141,9 @@ impl ElementType {
         )
     }
 
+    /// Whether a value of this type is an object pointer (string, class,
+    /// object, array or generic instance). A generic instance can also be a
+    /// struct; check [`TypeInfo::value_type`] for that.
     pub fn is_reference(self) -> bool {
         matches!(
             self,
@@ -99,6 +156,7 @@ impl ElementType {
         )
     }
 
+    /// The `Il2CppTypeEnum` value, one of the [`element`] constants.
     pub fn raw(self) -> i32 {
         match self {
             Self::Void => element::VOID,
@@ -203,10 +261,16 @@ impl std::fmt::Display for ElementType {
 pub struct TypeInfo {
     /// The `Il2CppTypeEnum` value. For enums, the element type of the underlying integer.
     pub element: i32,
+    /// Whether values are passed by value as a struct (including enums and
+    /// generic structs like `Nullable<int>`), not as an object pointer.
     pub value_type: bool,
+    /// Whether the type is an enum; [`TypeInfo::element`] is then its underlying integer type.
     pub is_enum: bool,
+    /// Whether this is a `ref`/`out`/`in` parameter, passed as a pointer.
     pub byref: bool,
+    /// The class's namespace, e.g. `UnityEngine`; empty for primitives without a class.
     pub namespace: &'static str,
+    /// The class's name, e.g. `Vector3`; empty for primitives without a class.
     pub name: &'static str,
 }
 
@@ -241,12 +305,15 @@ unsafe impl Send for Object {}
 unsafe impl Sync for Object {}
 
 impl Object {
+    /// The null reference.
     pub const NULL: Object = Object(std::ptr::null_mut());
 
+    /// Whether this is the null reference.
     pub fn is_null(&self) -> bool {
         self.0.is_null()
     }
 
+    /// The `Il2CppObject*`, to pass to raw [`Api`](crate::Api) functions.
     pub fn as_ptr(&self) -> Ptr {
         self.0
     }
@@ -258,10 +325,12 @@ impl Object {
 pub struct Il2CppString(pub Object);
 
 impl Il2CppString {
+    /// A new managed string holding `value`; see [`Il2Cpp::string`].
     pub fn new(il2cpp: &Il2Cpp, value: &str) -> Result<Self> {
         il2cpp.string(value)
     }
 
+    /// Whether this is a null string reference.
     pub fn is_null(&self) -> bool {
         self.0.is_null()
     }
@@ -280,8 +349,10 @@ impl Il2CppString {
 /// # Safety
 /// `matches` may only accept managed types whose values are passed exactly like `Self`.
 pub unsafe trait Il2CppValue: Copy + 'static {
+    /// Whether values of the managed type `ty` are passed exactly like `Self`.
     fn matches(ty: TypeInfo) -> bool;
 
+    /// The name shown for this type in signature-mismatch errors.
     fn describe() -> &'static str {
         std::any::type_name::<Self>()
     }
@@ -372,12 +443,16 @@ pub struct Original<Args, R> {
 /// How a Rust type is checked against a managed parameter or return type.
 #[derive(Clone, Copy)]
 pub struct ValueCheck {
+    /// [`Il2CppValue::matches`] of the Rust type.
     pub matches: fn(TypeInfo) -> bool,
+    /// The Rust type's name, for error messages.
     pub name: &'static str,
+    /// Whether the Rust type is an object pointer, so it can be the instance (`this`).
     pub reference: bool,
 }
 
 impl ValueCheck {
+    /// The check for the Rust type `T`.
     pub fn of<T: Il2CppValue>() -> Self {
         Self {
             matches: T::matches,
@@ -389,7 +464,9 @@ impl ValueCheck {
 
 /// The Rust types of a hook or call, checked against the method before use.
 pub struct Signature {
+    /// One check per argument, the instance (`this`) first for instance methods.
     pub parameters: Vec<ValueCheck>,
+    /// The check for the return type.
     pub ret: ValueCheck,
 }
 
@@ -547,10 +624,13 @@ impl Method {
         }
     }
 
+    /// Whether the method takes an instance (`this`) as its first argument,
+    /// i.e. isn't static.
     pub fn is_instance(&self) -> bool {
         unsafe { (self.il2cpp.api.il2cpp_method_is_instance)(self.ptr) }
     }
 
+    /// The number of declared parameters, not counting `this` or the trailing `MethodInfo*`.
     pub fn parameter_count(&self) -> u32 {
         unsafe { (self.il2cpp.api.il2cpp_method_get_param_count)(self.ptr) }
     }
@@ -760,6 +840,7 @@ impl VoidBlockHook {
             .store(blocked, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Whether calls to the hooked method are currently skipped.
     pub fn is_blocked(&self) -> bool {
         self.state.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -781,8 +862,12 @@ pub enum ParamSlot {
 #[cfg(target_arch = "x86_64")]
 #[derive(Debug, Clone)]
 pub struct GenericParam {
+    /// Which register holds the argument when the hook runs.
     pub slot: ParamSlot,
+    /// The parameter's managed type.
     pub type_info: TypeInfo,
+    /// The declared name, `this` for the instance (release builds may strip
+    /// names to `arg0`, `arg1`, ...).
     pub name: String,
 }
 
@@ -794,9 +879,14 @@ pub struct GenericParam {
 #[cfg(target_arch = "x86_64")]
 #[derive(Debug, Clone)]
 pub struct GenericHookMeta {
+    /// The register-passed parameters, `this` first for instance methods.
+    /// Parameters past the last free register are left out.
     pub params: Vec<GenericParam>,
+    /// The method's managed return type.
     pub return_type: TypeInfo,
+    /// Whether the first entry of [`GenericHookMeta::params`] is `this`.
     pub is_instance: bool,
+    /// The managed signature, as [`Method::signature`] gives it.
     pub signature: String,
 }
 
