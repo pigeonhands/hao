@@ -213,6 +213,7 @@ macro_rules! well_known_methods {
         /// per-type method sub-enum, e.g.
         /// `WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`.
         #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+        #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
         pub enum WellKnownMethod {
             $( $group($sub), )+
         }
@@ -247,6 +248,7 @@ macro_rules! well_known_methods {
 
         $(
             #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+            #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
             pub enum $sub {
                 $( $variant, )+
             }

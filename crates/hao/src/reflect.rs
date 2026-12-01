@@ -27,7 +27,7 @@ use facet::{Facet, Shape};
 
 use crate::{
     dotnet::entries::{
-        well_known::{WellKnown, WellKnownModule},
+        well_known::{WellKnown, WellKnownMethod, WellKnownModule},
         ConstantValue, TypeKind,
     },
     Module,
@@ -46,6 +46,7 @@ pub fn roots() -> &'static [&'static Shape] {
         <ConstantValue as Facet>::SHAPE,
         <TypeKind as Facet>::SHAPE,
         <WellKnown as Facet>::SHAPE,
+        <WellKnownMethod as Facet>::SHAPE,
         <WellKnownModule as Facet>::SHAPE,
     ]
 }
