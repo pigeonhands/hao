@@ -1,48 +1,49 @@
 //! A small vocabulary of common BCL methods that carry their signature, so a
 //! caller imports e.g. `Console.WriteLine(string)` in one line without writing
-//! the [`MethodSig`] by hand.
+//! the [`MethodSig`](crate::dotnet::signature::MethodSig) by hand.
 //!
 //! Mirrors [`WellKnown`](super::WellKnown): a top-level
 //! [`WellKnownMethod`] keyed by declaring type, each wrapping a per-type method
-//! sub-enum. Resolve a member against a [`Module`] with
+//! sub-enum, all static metadata. Import a member into a module with
 //! [`Module::import_well_known_method`](crate::Module::import_well_known_method).
 //!
-//! The whole vocabulary is declared by the [`well_known_methods!`] table below:
-//! each line is `Variant = Static|Instance "<.NET name>"(params) -> ret`, where a
-//! type is a primitive (`void`/`bool`/`char`/`i32`/`string`/`object`) or a
-//! brace-wrapped `{ <WellKnown> }` class type. The macro generates the enums and
-//! all the `method_name`/`is_instance`/`signature` impls.
+//! The whole vocabulary is declared by the [`well_known_methods!`] table below
+//! (see the macro for the full syntax): a group per declaring type,
+//! `Group(SubEnum) = <WellKnown> => { .. }`, and in it
+//! a line per method, `Variant = Static|Instance "<.NET name>" (params) -> ret`,
+//! where a type is a primitive (`void`, `bool`, `char`, `i32`, `i64`, `f64`,
+//! `nint`), `string`, `object`, a class type `{ <WellKnown> }`, a value type
+//! `(valuetype { <WellKnown> })` or an array `[..]`.
 
 use super::{
     SystemCollectionsType, SystemReflectionType, SystemRuntimeCompilerServicesType,
     SystemRuntimeInteropServicesType, SystemTextType, SystemType, WellKnown,
 };
-use crate::dotnet::entries::TypeDefOrRef;
-use crate::dotnet::module::Module;
-use crate::dotnet::signature::{MethodSig, TypeSig};
-use crate::error::Result;
-
-/// Resolves a well-known type, reusing an existing reference or loaded
-/// dependency before falling back to the module's corlib reference. See
-/// [`WellKnownMethod::resolve`] for why both paths are needed. Used for a
-/// member's declaring type and for any class-typed parameter or return type.
-fn resolve_type(module: &mut Module, ty: WellKnown) -> Result<TypeDefOrRef> {
-    match module.import_type(ty) {
-        Ok(resolved) => Ok(resolved),
-        Err(_) => module.corlib_type(ty),
-    }
+/// A type in a well-known method's signature, as static metadata. Importing
+/// the method ([`Module::import_well_known_method`](crate::Module::import_well_known_method))
+/// turns class and value types into references in the module.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub enum WellKnownSigType {
+    Void,
+    Bool,
+    Char,
+    I32,
+    I64,
+    F64,
+    /// `nint` (`IntPtr`).
+    NInt,
+    String,
+    Object,
+    /// A reference type.
+    Class(WellKnown),
+    /// A value type (struct or enum).
+    ValueType(WellKnown),
+    /// A single-dimensional, zero-based array.
+    Array(&'static WellKnownSigType),
 }
 
-/// A class-typed signature fragment, resolved against a module.
-fn class(module: &mut Module, ty: WellKnown) -> Result<TypeSig> {
-    Ok(TypeSig::Class(resolve_type(module, ty)?))
-}
-
-/// A value-typed signature fragment, resolved against a module.
-fn value_type(module: &mut Module, ty: WellKnown) -> Result<TypeSig> {
-    Ok(TypeSig::value_type(resolve_type(module, ty)?))
-}
-
+// The vocabulary. Which assembly a declaring type lives in comes from the
+// type (`WellKnown::module`), not from here.
 well_known_methods! {
     Console(ConsoleMethod) = WellKnown::System(SystemType::Console) => {
         WriteLine     = Static "WriteLine" ()        -> void;
@@ -173,28 +174,73 @@ well_known_methods! {
     }
 }
 
-impl WellKnownMethod {
-    /// Resolves the declaring type in `module` and returns the pieces needed to
-    /// import the member.
-    ///
-    /// The declaring type (and any class-typed parameter) is resolved via
-    /// [`resolve_type`]: prefer an existing reference or loaded dependency, so a
-    /// type that lives outside corlib (e.g. `System.Console`, in the
-    /// `System.Console` assembly) resolves to the right assembly rather than
-    /// being forced into the corlib reference; fall back to corlib for
-    /// freshly-generated modules whose dependencies aren't resolved.
-    pub fn resolve(self, module: &mut Module) -> Result<(TypeDefOrRef, &'static str, MethodSig)> {
-        let ty = resolve_type(module, self.declaring())?;
-        let signature = self.signature(module)?;
-        Ok((ty, self.method_name(), signature))
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::WellKnownModule;
     use super::*;
     use crate::dotnet::il::MemberToken;
+    use crate::dotnet::module::Module;
     use crate::dotnet::module::{ModuleKind, TargetRuntime};
+
+    /// The assembly a method's declaring type is referenced from, once it's
+    /// imported into a new module.
+    fn declaring_assembly(runtime: TargetRuntime, method: WellKnownMethod) -> String {
+        let mut module = Module::new("Test", ModuleKind::Dll, runtime);
+        module.import_well_known_method(method).unwrap();
+        let (namespace, name) = method.declaring().full_name();
+        let ty = module
+            .type_refs
+            .iter()
+            .find(|t| t.get().namespace == namespace && t.get().name == name)
+            .expect("the declaring type was referenced")
+            .clone();
+        let scope = ty.get().scope.clone();
+        match scope {
+            Some(crate::dotnet::entries::ResolutionScope::AssemblyRef(a)) => a.get().name.clone(),
+            _ => panic!("an assembly scope"),
+        }
+    }
+
+    #[test]
+    fn types_outside_corlib_come_from_their_assembly() {
+        let write_line = WellKnownMethod::Console(ConsoleMethod::WriteLineStr);
+        let marshal = WellKnownMethod::Marshal(MarshalMethod::FreeCoTaskMem);
+        let to_string = WellKnownMethod::Object(ObjectMethod::ToString);
+        // .NET reference assemblies: Console isn't in System.Runtime.
+        assert_eq!(
+            declaring_assembly(TargetRuntime::NetCore(9), write_line),
+            "System.Console"
+        );
+        assert_eq!(
+            declaring_assembly(TargetRuntime::NetCore(9), marshal),
+            "System.Runtime.InteropServices"
+        );
+        assert_eq!(
+            declaring_assembly(TargetRuntime::NetCore(9), to_string),
+            "System.Runtime"
+        );
+        // System.Private.CoreLib doesn't have Console either.
+        assert_eq!(
+            declaring_assembly(TargetRuntime::NetCoreImplementation(9), write_line),
+            "System.Console"
+        );
+        // The System.Collections types are in System.Runtime, not their
+        // namespace's System.Collections.
+        let array_list = WellKnownMethod::ArrayList(ArrayListMethod::New);
+        assert_eq!(
+            array_list.declaring().module(),
+            WellKnownModule::SystemRuntime
+        );
+        assert_eq!(
+            declaring_assembly(TargetRuntime::NetCore(9), array_list),
+            "System.Runtime"
+        );
+        // .NET Framework: everything is in mscorlib.
+        assert_eq!(
+            declaring_assembly(TargetRuntime::NetFramework, write_line),
+            "mscorlib"
+        );
+    }
 
     #[test]
     fn resolves_common_methods() {

@@ -204,17 +204,6 @@ impl Module {
         })
     }
 
-    /// Imports a [`WellKnownMethod`] — a common BCL member whose signature is
-    /// baked in — in one call, e.g.
-    /// `WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`.
-    pub fn import_well_known_method(
-        &mut self,
-        method: impl Into<WellKnownMethod>,
-    ) -> crate::error::Result<crate::dotnet::il::MemberToken> {
-        let (ty, name, signature) = method.into().resolve(self)?;
-        self.import_method_on(&ty, name, signature)
-    }
-
     /// Imports a [`WellKnown`] type, resolving its assembly from
     /// [`WellKnown::module`] and adding the reference automatically — so no
     /// assembly name is needed, e.g.

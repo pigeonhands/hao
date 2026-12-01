@@ -114,6 +114,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn well_known_modules_by_assembly_name() {
+        assert_eq!(
+            WellKnownModule::from_assembly_name("System.Console"),
+            Some(WellKnownModule::SystemConsole)
+        );
+        assert_eq!(WellKnownModule::from_assembly_name("Game"), None);
+    }
+
+    #[test]
     fn well_known_module_metadata() {
         assert_eq!(
             WellKnownModule::SystemRuntime.assembly_name(),

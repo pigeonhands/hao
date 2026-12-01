@@ -1,0 +1,90 @@
+//! Importing a well-known method ([`WellKnownMethod`], static metadata) into a
+//! module: references for its declaring type, the types in its signature, and
+//! the member itself.
+
+use super::Module;
+use crate::dotnet::entries::well_known::WellKnown;
+use crate::dotnet::entries::{TypeDefOrRef, WellKnownMethod, WellKnownModule, WellKnownSigType};
+use crate::dotnet::il::MemberToken;
+use crate::dotnet::signature::{MethodSig, TypeSig};
+use crate::error::Result;
+
+impl Module {
+    /// Imports a [`WellKnownMethod`] — a common BCL member whose signature is
+    /// baked in — in one call, e.g.
+    /// `WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`. Adds the
+    /// assembly, type and member references it needs, reusing any already in
+    /// the module.
+    pub fn import_well_known_method(
+        &mut self,
+        method: impl Into<WellKnownMethod>,
+    ) -> Result<MemberToken> {
+        let method = method.into();
+        let ty = self.import_declaring_type(method)?;
+        let ret = self.import_sig_type(method.ret())?;
+        let params = method
+            .params()
+            .iter()
+            .map(|&p| self.import_sig_type(p))
+            .collect::<Result<Vec<_>>>()?;
+        let signature = if method.is_instance() {
+            MethodSig::new_instance(ret, params)
+        } else {
+            MethodSig::new_static(ret, params)
+        };
+        self.import_method_on(&ty, method.method_name(), signature)
+    }
+
+    /// Imports a well-known method's declaring type. An existing definition or
+    /// reference, or one from a loaded dependency, is used when there is one.
+    /// Otherwise, for a module targeting .NET (Core), the type is referenced
+    /// from the assembly it lives in ([`WellKnown::module`]; `System.Console`
+    /// for `Console`, which neither `System.Runtime` nor
+    /// `System.Private.CoreLib` has); types in `System.Runtime`, and every type
+    /// on .NET Framework, come from corlib.
+    fn import_declaring_type(&mut self, method: WellKnownMethod) -> Result<TypeDefOrRef> {
+        let ty = method.declaring();
+        if let Ok(existing) = self.import_type(ty) {
+            return Ok(existing);
+        }
+        let assembly = ty.module();
+        let net_core = self.corlib().is_some_and(|corlib| {
+            matches!(
+                WellKnownModule::from_assembly_name(&corlib.get().name),
+                Some(WellKnownModule::SystemRuntime | WellKnownModule::SystemPrivateCoreLib)
+            )
+        });
+        if net_core && assembly != WellKnownModule::SystemRuntime {
+            self.add_assembly_ref(assembly);
+            self.import_type_from(assembly, ty)
+        } else {
+            self.corlib_type(ty)
+        }
+    }
+
+    /// A signature type, importing the type it names (an existing reference
+    /// or loaded dependency first, otherwise from corlib).
+    fn import_sig_type(&mut self, ty: WellKnownSigType) -> Result<TypeSig> {
+        Ok(match ty {
+            WellKnownSigType::Void => TypeSig::VOID,
+            WellKnownSigType::Bool => TypeSig::BOOL,
+            WellKnownSigType::Char => TypeSig::CHAR,
+            WellKnownSigType::I32 => TypeSig::INT32,
+            WellKnownSigType::I64 => TypeSig::INT64,
+            WellKnownSigType::F64 => TypeSig::FLOAT64,
+            WellKnownSigType::NInt => TypeSig::NATIVE_INT,
+            WellKnownSigType::String => TypeSig::STRING,
+            WellKnownSigType::Object => TypeSig::OBJECT,
+            WellKnownSigType::Class(wk) => TypeSig::Class(self.import_type_or_corlib(wk)?),
+            WellKnownSigType::ValueType(wk) => TypeSig::value_type(self.import_type_or_corlib(wk)?),
+            WellKnownSigType::Array(inner) => TypeSig::sz_array(self.import_sig_type(*inner)?),
+        })
+    }
+
+    fn import_type_or_corlib(&mut self, ty: WellKnown) -> Result<TypeDefOrRef> {
+        match self.import_type(ty) {
+            Ok(existing) => Ok(existing),
+            Err(_) => self.corlib_type(ty),
+        }
+    }
+}

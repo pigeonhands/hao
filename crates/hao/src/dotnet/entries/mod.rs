@@ -14,4 +14,4 @@ pub use constant::*;
 pub use handle::*;
 pub use refs::*;
 pub use type_def::*;
-pub use well_known::{AssemblyName, TypeName, WellKnownMethod, WellKnownModule};
+pub use well_known::{AssemblyName, TypeName, WellKnownMethod, WellKnownModule, WellKnownSigType};

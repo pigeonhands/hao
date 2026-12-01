@@ -1,12 +1,40 @@
 //! The table macros for this module:
-//! - `well_known_namespaces!` generates the `WellKnown` enum and, per sub-enum,
-//!   the `from_full_name`/`full_name` arms and the `from_type_name`/`name`/
+//! - `well_known_namespaces!` generates the `WellKnown` enum (with each type's
+//!   namespace and assembly) and, per sub-enum, the `from_type_name`/`name`/
 //!   `TypeName` impls.
-//! - `well_known_methods!` (with its `wk_type!`/`wk_is_instance!`/`wk_new_sig!`
-//!   helpers) generates `WellKnownMethod` and the per-type method sub-enums.
+//! - `well_known_methods!` (with its `wk_sig_type!`/`wk_is_instance!`
+//!   helpers) generates `WellKnownMethod` and the per-type method sub-enums,
+//!   as static metadata.
 
+/// Declares the well-known namespaces: one row per .NET namespace, naming the
+/// assembly its types live in and the sub-enum (in `types.rs`) that lists them.
+///
+/// ```ignore
+/// well_known_namespaces! {
+///     // "<namespace>" in <WellKnownModule> [(<Type> in <WellKnownModule>, ..)] => Variant(SubEnum)
+///     "System" in SystemRuntime (Console in SystemConsole) => System(SystemType),
+///     "System.Reflection" in SystemRuntime => SystemReflection(SystemReflectionType),
+/// }
+/// ```
+///
+/// - `"<namespace>"` is the .NET namespace, e.g. `"System.Collections"`.
+/// - `in <WellKnownModule>` is the .NET (Core) reference assembly the
+///   namespace's types live in.
+/// - `(<Type> in <WellKnownModule>, ..)` (optional) lists the namespace's types
+///   that live in a different assembly, by sub-enum variant: `Console` is in
+///   `System.Console`, not `System.Runtime` like the rest of `System`. Check
+///   the reference pack (`packs/Microsoft.NETCore.App.Ref`) when adding types.
+/// - `Variant(SubEnum)` becomes `WellKnown::Variant(SubEnum)`.
+///
+/// Generated: [`WellKnown`](crate::dotnet::entries::well_known::WellKnown) with
+/// `from_full_name`, `full_name`, `namespace`, `type_name` and `module` (the
+/// type's assembly: its own if listed, otherwise its namespace's), and
+/// per sub-enum `from_type_name`, `name` and `TypeName`.
 macro_rules! well_known_namespaces {
-    ( $( $ns:literal in $module:ident => $variant:ident($sub:ident) ),+ $(,)? ) => {
+    ( $(
+        $ns:literal in $module:ident $( ( $( $ty:ident in $ty_module:ident ),+ $(,)? ) )?
+            => $variant:ident($sub:ident)
+    ),+ $(,)? ) => {
         /// A well-known .NET type, grouped by namespace. `from_full_name`,
         /// `full_name` and `name` strip the generic arity suffix (e.g.
         /// `Nullable\`1` -> `Nullable`).
@@ -38,15 +66,19 @@ macro_rules! well_known_namespaces {
                 self.full_name().1
             }
 
-            /// The well-known assembly this type's namespace lives in.
-            ///
-            /// Mapped at the namespace level: a namespace whose types span
-            /// several assemblies (e.g. `System`, where `Console` lives in
-            /// `System.Console`) reports its primary/corlib assembly. Use an
-            /// explicit [`WellKnownModule`] where an outlier needs a different ref.
+            /// The well-known (.NET reference) assembly this type lives in: its
+            /// namespace's, unless the namespace table lists the type as living
+            /// elsewhere (`Console` is in `System.Console`, not `System.Runtime`
+            /// like the rest of `System`).
             pub fn module(&self) -> WellKnownModule {
                 match self {
-                    $( Self::$variant(_) => WellKnownModule::$module, )+
+                    $(
+                        Self::$variant(ty) => match ty {
+                            $( $( $sub::$ty => WellKnownModule::$ty_module, )+ )?
+                            #[allow(unreachable_patterns)]
+                            _ => WellKnownModule::$module,
+                        },
+                    )+
                 }
             }
         }
@@ -115,6 +147,14 @@ macro_rules! well_known_modules {
                 }
             }
 
+            /// The well-known assembly with simple name `name`, if it is one.
+            pub fn from_assembly_name(name: &str) -> Option<Self> {
+                match name {
+                    $( $name => Some(Self::$variant), )+
+                    _ => None,
+                }
+            }
+
             /// The assembly's 8-byte public-key token (stable across .NET versions).
             pub fn public_key_token(&self) -> [u8; 8] {
                 match self {
@@ -125,48 +165,23 @@ macro_rules! well_known_modules {
     };
 }
 
-/// Expands a type token to a `TypeSig`. A class type (`{ <WellKnown> }`) resolves
-/// against the module and may early-return via `?`, so it is only valid inside a
-/// function returning `Result`.
-macro_rules! wk_type {
-    ($m:ident, void) => {
-        TypeSig::VOID
-    };
-    ($m:ident, bool) => {
-        TypeSig::BOOL
-    };
-    ($m:ident, char) => {
-        TypeSig::CHAR
-    };
-    ($m:ident, i32) => {
-        TypeSig::INT32
-    };
-    ($m:ident, i64) => {
-        TypeSig::INT64
-    };
-    ($m:ident, f64) => {
-        TypeSig::FLOAT64
-    };
-    ($m:ident, nint) => {
-        TypeSig::NATIVE_INT
-    };
-    ($m:ident, string) => {
-        TypeSig::STRING
-    };
-    ($m:ident, object) => {
-        TypeSig::OBJECT
-    };
-    ($m:ident, { $wk:expr }) => {
-        class($m, $wk)?
-    };
-    // valuetype wrapped in parens: (valuetype { WellKnown::... })
-    ($m:ident, (valuetype { $wk:expr })) => {
-        value_type($m, $wk)?
-    };
-    // array wrapped in brackets: [{ WellKnown::... }] or [i32] etc.
-    ($m:ident, [$($inner:tt)+]) => {
-        TypeSig::sz_array(wk_type!($m, $($inner)+))
-    };
+/// Expands a type token to a [`WellKnownSigType`](crate::dotnet::entries::well_known::WellKnownSigType):
+/// static metadata, a constant expression.
+macro_rules! wk_sig_type {
+    (void) => { WellKnownSigType::Void };
+    (bool) => { WellKnownSigType::Bool };
+    (char) => { WellKnownSigType::Char };
+    (i32) => { WellKnownSigType::I32 };
+    (i64) => { WellKnownSigType::I64 };
+    (f64) => { WellKnownSigType::F64 };
+    (nint) => { WellKnownSigType::NInt };
+    (string) => { WellKnownSigType::String };
+    (object) => { WellKnownSigType::Object };
+    ({ $wk:expr }) => { WellKnownSigType::Class($wk) };
+    // A value type, wrapped in parens: (valuetype { WellKnown::... })
+    ((valuetype { $wk:expr })) => { WellKnownSigType::ValueType($wk) };
+    // An array, in brackets: [object], [{ WellKnown::... }]
+    ([$($inner:tt)+]) => { WellKnownSigType::Array(&wk_sig_type!($($inner)+)) };
 }
 
 macro_rules! wk_is_instance {
@@ -178,31 +193,50 @@ macro_rules! wk_is_instance {
     };
 }
 
-/// Maps any parameter token to `()` so parameters can be counted with
-/// `<[()]>::len`.
-macro_rules! wk_unit {
-    ($p:tt) => {
-        ()
-    };
-}
-
-macro_rules! wk_new_sig {
-    (Static, $ret:expr, $params:expr) => {
-        MethodSig::new_static($ret, $params)
-    };
-    (Instance, $ret:expr, $params:expr) => {
-        MethodSig::new_instance($ret, $params)
-    };
-}
-
-/// Generates [`WellKnownMethod`], every per-type method sub-enum, and their
-/// `method_name`/`is_instance`/`signature` impls from a declarative table.
+/// Declares the well-known method vocabulary: a table of method groups, one per
+/// declaring type, each listing methods with their .NET name and signature.
 ///
-/// Each parameter and the return type is a single token tree consumed by
-/// `wk_type!`. Primitives (`void`, `bool`, `i32`, `nint`, …), `string` and
-/// `object` are bare keywords.  Class types are `{ WellKnown::… }`, value
-/// types `(valuetype { WellKnown::… })`, and arrays `[inner]` where `inner`
-/// is any of the above forms.
+/// ```ignore
+/// well_known_methods! {
+///     // Group(SubEnum) = <declaring WellKnown type> => { .. }
+///     Console(ConsoleMethod) = WellKnown::System(SystemType::Console) => {
+///         // Variant = Static|Instance "<.NET name>" (<params>) -> <ret>;
+///         WriteLineStr = Static "WriteLine" (string) -> void;
+///         ReadLine     = Static "ReadLine"  ()       -> string;
+///     }
+///     Object(ObjectMethod) = WellKnown::System(SystemType::Object) => {
+///         GetType = Instance "GetType" () -> { WellKnown::System(SystemType::Type) };
+///     }
+/// }
+/// ```
+///
+/// A group:
+///
+/// - `Group(SubEnum)` becomes the variant `WellKnownMethod::Group(SubEnum)` and
+///   the per-type enum `SubEnum` (`ConsoleMethod`), whose variants are the
+///   group's methods. A bare `SubEnum` value converts into `WellKnownMethod`.
+/// - `= <expr>` is the declaring type, a [`WellKnown`](crate::dotnet::entries::well_known::WellKnown) expression.
+///   The assembly it lives in comes from the type
+///   ([`WellKnown::module`](crate::dotnet::entries::well_known::WellKnown::module)).
+///
+/// A method: `Variant = Static|Instance "<.NET name>" (<param>, ..) -> <ret>;`,
+/// where `<.NET name>` is the metadata name (`"get_Name"` for a property
+/// getter, `".ctor"` for a constructor, which is `Instance`). Each parameter and
+/// the return type is one token tree, expanded by `wk_sig_type!` into a
+/// `WellKnownSigType`:
+///
+/// - primitives: `void`, `bool`, `char`, `i32`, `i64`, `f64`, `nint`
+/// - `string`, `object`
+/// - a class type: `{ WellKnown::... }`
+/// - a value type: `(valuetype { WellKnown::... })`
+/// - an array: `[<any of these>]`, e.g. `[object]` or `[{ WellKnown::... }]`
+///
+/// Generated: [`WellKnownMethod`](crate::dotnet::entries::well_known::WellKnownMethod) with `declaring`,
+/// `method_name`, `is_instance`, `params`, `ret` and `param_count`;
+/// each sub-enum with the same per-method helpers; and
+/// `From<SubEnum> for WellKnownMethod`. All of it is static metadata: nothing
+/// here touches a module. [`Module::import_well_known_method`](crate::dotnet::module::Module::import_well_known_method)
+/// turns a method into references in a module.
 macro_rules! well_known_methods {
     ( $(
         $group:ident($sub:ident) = $declaring:expr => {
@@ -224,6 +258,7 @@ macro_rules! well_known_methods {
                 match self { $( Self::$group(_) => $declaring, )+ }
             }
 
+
             /// The .NET method name, e.g. `"WriteLine"`, `".ctor"`, or a property
             /// getter like `"get_NewLine"`.
             pub fn method_name(self) -> &'static str {
@@ -236,13 +271,19 @@ macro_rules! well_known_methods {
                 match self { $( Self::$group(m) => m.is_instance(), )+ }
             }
 
-            /// The number of declared parameters (`this` not counted).
-            pub fn param_count(self) -> usize {
-                match self { $( Self::$group(m) => m.param_count(), )+ }
+            /// The parameter types (`this` not included).
+            pub fn params(self) -> &'static [WellKnownSigType] {
+                match self { $( Self::$group(m) => m.params(), )+ }
             }
 
-            fn signature(self, module: &mut Module) -> Result<MethodSig> {
-                match self { $( Self::$group(m) => m.signature(module), )+ }
+            /// The return type.
+            pub fn ret(self) -> WellKnownSigType {
+                match self { $( Self::$group(m) => m.ret(), )+ }
+            }
+
+            /// The number of declared parameters (`this` not counted).
+            pub fn param_count(self) -> usize {
+                self.params().len()
             }
         }
 
@@ -271,22 +312,11 @@ macro_rules! well_known_methods {
                 fn is_instance(self) -> bool {
                     match self { $( Self::$variant => wk_is_instance!($kind), )+ }
                 }
-                fn param_count(self) -> usize {
-                    match self {
-                        $( Self::$variant => <[()]>::len(&[ $( wk_unit!($param) ),* ]), )+
-                    }
+                fn params(self) -> &'static [WellKnownSigType] {
+                    match self { $( Self::$variant => &[ $( wk_sig_type!($param) ),* ], )+ }
                 }
-                #[allow(unused_variables)]
-                fn signature(self, module: &mut Module) -> Result<MethodSig> {
-                    Ok(match self {
-                        $(
-                            Self::$variant => wk_new_sig!(
-                                $kind,
-                                wk_type!(module, $ret),
-                                vec![ $( wk_type!(module, $param) ),* ]
-                            ),
-                        )+
-                    })
+                fn ret(self) -> WellKnownSigType {
+                    match self { $( Self::$variant => wk_sig_type!($ret), )+ }
                 }
             }
         )+

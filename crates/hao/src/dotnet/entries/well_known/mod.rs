@@ -109,6 +109,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn types_know_their_assembly() {
+        // Their namespace's assembly...
+        assert_eq!(
+            WellKnown::System(SystemType::Object).module(),
+            WellKnownModule::SystemRuntime
+        );
+        // ...unless the table lists them as living elsewhere.
+        assert_eq!(
+            WellKnown::System(SystemType::Console).module(),
+            WellKnownModule::SystemConsole
+        );
+        assert_eq!(
+            WellKnown::SystemCollections(SystemCollectionsType::ArrayList).module(),
+            WellKnownModule::SystemRuntime
+        );
+    }
+
+    #[test]
     fn well_known_round_trips() {
         // Including the new namespaces and additions to existing sub-enums.
         for (namespace, name) in [
