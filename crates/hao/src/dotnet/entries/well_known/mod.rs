@@ -824,13 +824,19 @@ pub enum SystemGlobalizationType {
 /// [`import_corlib_method`](crate::Module::import_corlib_method) and friends — so
 /// a magic string and a checked `SystemType::String` are interchangeable.
 ///
+/// Implemented for a dotted `&str`/`String` (split on the last `.`), an explicit
+/// `(namespace, name)` tuple, and the well-known enums.
+///
 /// ```
 /// # use hao::dotnet::entries::well_known::{TypeName, SystemType};
 /// assert_eq!(SystemType::String.type_name(), ("System".into(), "String".into()));
 /// assert_eq!("System.Text.StringBuilder".type_name(), ("System.Text".into(), "StringBuilder".into()));
+/// assert_eq!(("System", "Object").type_name(), ("System".into(), "Object".into()));
 /// ```
 pub trait TypeName {
-    /// The `(namespace, type name)` pair, with any generic arity suffix stripped.
+    /// The `(namespace, type name)` pair. The well-known enum implementations
+    /// strip any generic arity suffix (`` HashSet`1 `` → `HashSet`); the `&str`
+    /// and tuple implementations pass the name through verbatim.
     fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>);
 }
 

@@ -1,4 +1,4 @@
-use super::{Entry, MemberRef, Method, ModuleRef};
+use super::{well_known::TypeName, Entry, MemberRef, Method, ModuleRef};
 use crate::dotnet::{il::MemberToken, md::streams::tables_stream::PInvokeMapFlags};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +54,21 @@ impl CustomAttribute {
                 .as_type()
                 .map(|t| t.full_name())
                 .unwrap_or_default(),
+        }
+    }
+
+    /// Whether the attribute's type is `ty`, e.g.
+    /// `ca.is_type(SystemReflectionType::DefaultMemberAttribute)`.
+    pub fn is_type(&self, ty: impl TypeName) -> bool {
+        match &self.constructor {
+            CustomAttributeCtor::Method(m) => m
+                .get()
+                .declaring_type
+                .upgrade()
+                .is_some_and(|t| t.get().full_name_is(ty)),
+            CustomAttributeCtor::MemberRef(m) => {
+                m.get().parent.as_type().is_some_and(|t| t.full_name_is(ty))
+            }
         }
     }
 }
