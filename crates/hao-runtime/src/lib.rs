@@ -8,8 +8,29 @@
 //! methods have to be callable from native code: `[UnmanagedCallersOnly]`
 //! static methods on CoreCLR, or any static method on Mono. Bindings generated
 //! by `hao-runtime-macros` produce such methods for you.
+//!
+//! ```no_run
+//! use hao_runtime::Runtime;
+//!
+//! # fn main() -> hao_runtime::Result<()> {
+//! let runtime = Runtime::coreclr()?;
+//! runtime.load_assembly("MyLib.dll")?;
+//!
+//! // A static `[UnmanagedCallersOnly] int Add(int, int)` in `MyLib.Exports`.
+//! let add = runtime.function_pointer("MyLib", "MyLib.Exports", "Add")?;
+//! let add: extern "C" fn(i32, i32) -> i32 = unsafe { std::mem::transmute(add) };
+//! assert_eq!(add(40, 2), 42);
+//!
+//! // Any other static method, JIT-compiled first.
+//! let twice = runtime.method_pointer("MyLib", "MyLib.Exports", "Twice")?;
+//! let twice: extern "C" fn(i32) -> i32 = unsafe { std::mem::transmute(twice) };
+//! assert_eq!(twice(21), 42);
+//! # Ok(())
+//! # }
+//! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
 
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod attach;
@@ -48,11 +69,17 @@ pub use coreclr::{find_dotnet_root, CoreClrOptions};
 #[cfg(feature = "mono")]
 pub use mono::MonoOptions;
 
+/// Which .NET runtime a [`Runtime`] is running on, which decides how native
+/// pointers to managed methods are called.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum Backend {
+    /// .NET (Core) 8+, started with [`Runtime::coreclr`] or attached with
+    /// [`Runtime::coreclr_attach`].
     CoreClr,
+    /// Mono, started with [`Runtime::mono`] or attached with [`Runtime::mono_attach`].
+    /// Its function pointers take a trailing exception argument.
     Mono,
 }
 
@@ -151,6 +178,7 @@ impl Runtime {
         Ok(started)
     }
 
+    /// Which runtime this is.
     pub fn backend(&self) -> Backend {
         match &*self.0 {
             #[cfg(feature = "coreclr")]

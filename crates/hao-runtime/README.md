@@ -52,6 +52,27 @@ let runtime = Runtime::mono(&MonoOptions {
 Calling methods by hand is fiddly; [`hao-runtime-macros`](../hao-runtime-macros) generates safe
 bindings instead. The `bindings` module holds the support code those bindings use.
 
+## Documentation
+
+The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). Start with
+[`Runtime`](https://docs.rs/hao-runtime/latest/hao_runtime/struct.Runtime.html), then:
+
+| | |
+| --- | --- |
+| [`attach`](https://docs.rs/hao-runtime/latest/hao_runtime/attach/index.html) | attach to a game's already-running CoreCLR from a native mod |
+| [`rewrite`](https://docs.rs/hao-runtime/latest/hao_runtime/rewrite/index.html) | rewrite an assembly's IL with hao before the runtime JITs it |
+| [`jit`](https://docs.rs/hao-runtime/latest/hao_runtime/jit/index.html) | call JIT'd methods and resolve precode |
+| [`bindings`](https://docs.rs/hao-runtime/latest/hao_runtime/bindings/index.html) | support for `bind!` from [`hao-runtime-macros`](../hao-runtime-macros) |
+| [`profiler`](https://docs.rs/hao-runtime/latest/hao_runtime/profiler/index.html) | a minimal CoreCLR profiler |
+| [`console`](https://docs.rs/hao-runtime/latest/hao_runtime/console/index.html) | a console for an injected mod's logs |
+
+| Feature | Default | |
+| --- | --- | --- |
+| `coreclr` | yes | the CoreCLR backend |
+| `mono` | | the Mono backend |
+| `hao` | (with `coreclr`) | `Runtime::load_module` for modules built or edited with hao |
+| `reflect` | | facet reflection roots, as in [hao](../hao#reflection) |
+
 ## Examples
 
 ```sh

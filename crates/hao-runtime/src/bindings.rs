@@ -6,6 +6,25 @@
 //! followed by an optional pointer to the return value and a pointer that
 //! receives a `GCHandle` to any exception thrown. Objects are passed as
 //! `GCHandle`s.
+//!
+//! None of this is called by hand: `bind!` generates a [`BoundAssembly`] and a
+//! struct per class wrapping an [`Object`], which looks like this to use:
+//!
+//! ```ignore
+//! // Needs the `hao-runtime-macros` crate, which isn't a dependency of this
+//! // one, and a built `dotnet/MyLib.dll` next to the calling crate.
+//! mod my_lib {
+//!     hao_runtime_macros::bind! {
+//!         assembly = "dotnet/MyLib.dll",
+//!     }
+//! }
+//!
+//! let runtime = hao_runtime::Runtime::coreclr()?;
+//! let calculator = my_lib::my_lib::Calculator::new(&runtime, 10)?;
+//! assert_eq!(calculator.add(5)?, 15);
+//! // The wrapped `Object` gives the managed `ToString()`.
+//! println!("{}", calculator.object().to_managed_string()?);
+//! ```
 
 use std::{
     ffi::c_void,
@@ -14,8 +33,11 @@ use std::{
 
 use crate::{Backend, Error, Result, Runtime};
 
+/// The full name of the static type holding the thunks in every generated
+/// thunk assembly.
 pub const THUNK_TYPE: &str = "HaoThunks.Thunks";
 
+/// Indexes of the helper thunks every generated thunk assembly starts with.
 pub mod helper {
     /// `free(handle)`
     pub const FREE: usize = 0;
@@ -25,6 +47,7 @@ pub mod helper {
     pub const STRING_COPY: usize = 2;
     /// `to_string(handle) -> handle`
     pub const TO_STRING: usize = 3;
+    /// How many helpers there are; bound methods' thunks start at this index.
     pub const COUNT: usize = 4;
 }
 
@@ -51,11 +74,18 @@ macro_rules! __call_thunk {
 /// A .NET assembly bound with `hao_runtime_macros::bind!`.
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct BoundAssembly {
+    /// The bound assembly's name, e.g. `MyLib`.
     pub assembly_name: &'static str,
+    /// Where the bound assembly is loaded from; empty when the runtime already
+    /// has it (a framework assembly).
     pub assembly_path: &'static str,
+    /// The generated thunk assembly's name.
     pub thunks_name: &'static str,
+    /// The thunk assembly for CoreCLR, whose thunks are `[UnmanagedCallersOnly]`.
     pub coreclr_thunks: &'static [u8],
+    /// The thunk assembly for Mono.
     pub mono_thunks: &'static [u8],
+    /// How many thunks there are, the [`helper`]s included.
     pub function_count: usize,
     coreclr: OnceLock<Vec<usize>>,
     mono: OnceLock<Vec<usize>>,
@@ -63,6 +93,8 @@ pub struct BoundAssembly {
 }
 
 impl BoundAssembly {
+    /// Describes a bound assembly; `bind!` generates this call, so there is
+    /// usually no need to write it.
     pub const fn new(
         assembly_name: &'static str,
         assembly_path: &'static str,
@@ -120,6 +152,9 @@ impl BoundAssembly {
         Ok(())
     }
 
+    /// A native pointer to thunk `f{index}`, loading the assembly and
+    /// attaching the calling thread first. Call it with [`Runtime::backend`]'s
+    /// calling convention.
     pub fn function(&self, runtime: &Runtime, index: usize) -> Result<*const c_void> {
         self.load(runtime)?;
         runtime.attach_thread();
@@ -148,6 +183,7 @@ impl BoundAssembly {
         Ok(())
     }
 
+    /// Frees a `GCHandle` a thunk returned, letting the object be collected.
     pub fn free(&self, runtime: &Runtime, handle: isize) -> Result<()> {
         self.call_helper(runtime, helper::FREE, handle, std::ptr::null_mut())
     }
@@ -221,14 +257,17 @@ impl Object {
         }
     }
 
+    /// The `GCHandle` to pass to thunks for this object; still owned by `self`.
     pub fn handle(&self) -> isize {
         self.handle
     }
 
+    /// The runtime the object lives in.
     pub fn runtime(&self) -> &Runtime {
         &self.runtime
     }
 
+    /// The bound assembly whose thunks handle this object.
     pub fn assembly(&self) -> &'static BoundAssembly {
         self.assembly
     }

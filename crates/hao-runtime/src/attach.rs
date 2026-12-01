@@ -13,6 +13,17 @@
 //! else, including the `coreclr_initialize` hook, is shared. Requires x86_64,
 //! where the inline-hook trampoline works. With the captured [`ClrHost`],
 //! [`ClrHost::attach`] builds a [`Runtime`] bound to that CLR.
+//!
+//! ```no_run
+//! // In the mod's entry point, which runs before the game starts .NET.
+//! hao_runtime::attach::on_clr_init(|host| {
+//!     // A .NET 8 game. This runs on a background thread, so call only
+//!     // thread-agnostic methods here.
+//!     let runtime = host.attach(8).expect("attach to the game's CoreCLR");
+//!     let main = runtime.method_pointer("MyMod", "MyMod.Entry", "Run");
+//!     # let _ = main;
+//! });
+//! ```
 
 use std::{
     ffi::{c_char, c_int, c_void},
@@ -55,7 +66,10 @@ const CORECLR: &str = if cfg!(windows) {
 /// A handle to the game's running CoreCLR, captured from `coreclr_initialize`.
 #[derive(Clone, Copy)]
 pub struct ClrHost {
+    /// The host handle `coreclr_initialize` returned, which
+    /// `coreclr_create_delegate` needs.
     pub handle: *mut c_void,
+    /// The id of the app domain the game's host created.
     pub domain: u32,
     create_delegate: CoreclrCreateDelegate,
 }

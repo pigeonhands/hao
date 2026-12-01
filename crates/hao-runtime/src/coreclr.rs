@@ -129,6 +129,8 @@ const DOTNET_ROOTS: &[&str] = &[
     r"C:\Program Files\dotnet",
 ];
 
+/// The .NET install to run: `DOTNET_ROOT` if set, else the first standard
+/// location with a `shared/Microsoft.NETCore.App` framework folder.
 pub fn find_dotnet_root() -> Option<PathBuf> {
     std::env::var_os("DOTNET_ROOT")
         .map(PathBuf::from)

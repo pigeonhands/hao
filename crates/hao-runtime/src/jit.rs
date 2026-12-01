@@ -28,6 +28,8 @@ use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind};
 /// Errors returned by JIT helpers.
 #[derive(Debug)]
 pub enum JitError {
+    /// The code at the address isn't a `jmp qword ptr [rip+slot]` precode stub,
+    /// so there is no target pointer to patch.
     NotAPrecode,
 }
 
