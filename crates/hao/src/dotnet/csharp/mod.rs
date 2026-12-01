@@ -11,7 +11,7 @@ use crate::{
         md::streams::tables_stream::{
             FieldFlags, GenericParamFlags, MethodFlags, ParamFlags, TypeAttributes,
         },
-        signature::{ElementType, MethodSig, TypeSig},
+        signature::{MethodSig, TypeSig},
     },
     Module,
 };
@@ -332,33 +332,19 @@ fn write_attributes<W: Write>(
 }
 
 fn write_constant<W: Write>(w: &mut CSharpWriter<W>, constant: &Constant) -> fmt::Result {
-    if let Some(s) = constant.as_string() {
-        return write!(w, "{:?}", s);
-    }
-    match constant.element_type {
-        ElementType::Boolean => w.write_str(if constant.as_i64() == Some(0) {
-            "false"
-        } else {
-            "true"
-        }),
-        ElementType::Char => match constant.as_i64().and_then(|c| char::from_u32(c as u32)) {
+    match constant.decode() {
+        Some(ConstantValue::String(s)) => write!(w, "{:?}", s),
+        Some(ConstantValue::Bool(b)) => w.write_str(if b { "true" } else { "false" }),
+        Some(ConstantValue::Char(c)) => match char::from_u32(c as u32) {
             Some(c) => write!(w, "{:?}", c),
             None => w.write_str("'\\0'"),
         },
-        ElementType::R4 => match constant.value.get(..4) {
-            Some(b) => write!(w, "{}f", f32::from_le_bytes(b.try_into().unwrap())),
-            None => w.write_str("0f"),
-        },
-        ElementType::R8 => match constant.value.get(..8) {
-            Some(b) => write!(w, "{}", f64::from_le_bytes(b.try_into().unwrap())),
-            None => w.write_str("0"),
-        },
-        ElementType::Class => w.write_str("null"),
-        ElementType::U8 => match constant.value.get(..8) {
-            Some(b) => write!(w, "{}", u64::from_le_bytes(b.try_into().unwrap())),
-            None => w.write_str("0"),
-        },
-        _ => write!(w, "{}", constant.as_i64().unwrap_or_default()),
+        Some(ConstantValue::R4(v)) => write!(w, "{v}f"),
+        Some(ConstantValue::R8(v)) => write!(w, "{v}"),
+        Some(ConstantValue::U8(v)) => write!(w, "{v}"),
+        Some(ConstantValue::Null) => w.write_str("null"),
+        Some(other) => write!(w, "{}", other.as_i64().unwrap_or_default()),
+        None => w.write_str("0"),
     }
 }
 
