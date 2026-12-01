@@ -1,3 +1,9 @@
+//! Finding the assemblies a module references.
+//!
+//! [`Module::from_path`](crate::Module::from_path) resolves dependencies with a
+//! [`PathAssemblyResolver`]; pass your own [`AssemblyResolver`] to
+//! [`Module::load_dependancies`] to control where they come from.
+
 use std::{
     fmt::Debug,
     path::{Path, PathBuf},
@@ -9,26 +15,41 @@ use crate::{
     Module,
 };
 
+/// What an [`AssemblyResolver`] did with a requested assembly.
 pub enum AssemblyLoadResult {
+    /// Found and loaded it; the reference's `resolved` is set to this module.
     Loaded(Shared<Module>),
+    /// Skipped it; the reference stays unresolved and loading carries on.
     Ignore,
 }
 
+/// Finds and loads referenced assemblies for [`Module::load_dependancies`].
+/// Implement it to load from somewhere other than disk, or to cache modules
+/// across loads.
 pub trait AssemblyResolver: Debug {
+    /// Loads the assembly with simple name `assembly_name` (e.g. `System.Runtime`).
+    /// Return an error to abort loading the dependencies.
     fn load(&mut self, assembly_name: &str) -> Result<AssemblyLoadResult>;
 }
 
-/// Resolves assemblies from a list of directories, by default the module's own
-/// directory followed by the newest installed `Microsoft.NETCore.App` framework.
+/// Resolves assemblies from a list of directories. [`new`](Self::new) searches
+/// the module's own directory, then the newest installed `Microsoft.NETCore.App`
+/// framework, then the system Mono class libraries.
+///
+/// Each assembly is loaded once and shared between all references to it.
 #[derive(Debug, Default)]
 pub struct PathAssemblyResolver {
+    /// Directories searched in order for `<name>.dll` then `<name>.exe`.
     pub search_paths: Vec<PathBuf>,
     /// Skip assemblies that can't be found instead of returning an error.
+    /// The constructors set it; `Default` leaves it `false`.
     pub ignore_missing: bool,
     loaded: Vec<(String, Shared<Module>)>,
 }
 
 impl PathAssemblyResolver {
+    /// Searches `base_path`, then the newest installed .NET framework, then the
+    /// system Mono class libraries. Missing assemblies are skipped.
     pub fn new(base_path: &Path) -> Self {
         let mut search_paths = vec![base_path.to_owned()];
         search_paths.extend(Self::find_framework_dir());
@@ -36,6 +57,7 @@ impl PathAssemblyResolver {
         Self::with_search_paths(search_paths)
     }
 
+    /// Searches only `search_paths`, in order. Missing assemblies are skipped.
     pub fn with_search_paths(search_paths: Vec<PathBuf>) -> Self {
         Self {
             search_paths,

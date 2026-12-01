@@ -6,7 +6,9 @@ use crate::dotnet::signature::ElementType;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Constant {
+    /// The constant's type; `Class` for `null`.
     pub element_type: ElementType,
+    /// The value, little-endian; UTF-16 for strings.
     pub value: Vec<u8>,
 }
 
@@ -62,19 +64,31 @@ impl Constant {
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum ConstantValue {
+    /// A `bool`.
     Bool(bool),
     /// A UTF-16 code unit (`System.Char`).
     Char(u16),
+    /// An `sbyte`.
     I1(i8),
+    /// A `byte`.
     U1(u8),
+    /// A `short`.
     I2(i16),
+    /// A `ushort`.
     U2(u16),
+    /// An `int`.
     I4(i32),
+    /// A `uint`.
     U4(u32),
+    /// A `long`.
     I8(i64),
+    /// A `ulong`.
     U8(u64),
+    /// A `float`.
     R4(f32),
+    /// A `double`.
     R8(f64),
+    /// A `string`.
     String(String),
     /// A `null` reference constant (element type `Class`).
     Null,

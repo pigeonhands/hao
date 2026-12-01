@@ -1,3 +1,10 @@
+//! Coded indexes (ECMA-335 §II.24.2.6): a row index plus a small tag saying
+//! which table it points into, packed into one 2- or 4-byte column.
+//!
+//! Each kind of coded index is an enum implementing [`CodedTokenTarget`]
+//! whose variants are the tables it can point into, in tag order. A column
+//! of that kind is read as a [`CodedToken`] of the enum.
+
 use std::fmt::Debug;
 
 use strum::{FromRepr, IntoStaticStr};
@@ -10,21 +17,28 @@ use crate::{
 
 use super::{TableRows, TablesStreamReader, ValueSize};
 
+/// A decoded coded index: which table (`target`) and which row (`rid`).
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct CodedToken<T: CodedTokenTarget> {
+    /// 1-based row in the target table; 0 means null.
     pub rid: u32,
+    /// The table the row is in.
     pub target: T,
 }
 
 impl<T: CodedTokenTarget> CodedToken<T> {
+    /// Points at row `rid` of `target`.
     pub fn new(target: T, rid: u32) -> Self {
         Self { rid, target }
     }
 
+    /// Packs into the stored form: `rid` shifted left by the tag width, with the
+    /// tag in the low bits.
     pub fn encode(&self) -> u32 {
         (self.rid << T::BITS) | self.target.tag()
     }
 
+    /// Unpacks a stored value. Errors if the tag isn't one of `T`'s tables.
     pub fn decode(coded_value: u32) -> Result<Self> {
         let offset_mask = 0xFFFFFFFF << T::BITS;
         let target_mask = !offset_mask;
@@ -55,25 +69,43 @@ impl<'a, T: CodedTokenTarget> ReadData<CodedToken<T>> for TablesStreamReader<'a>
     }
 }
 
+/// Whether each kind of coded index is 2 or 4 bytes in this tables stream. A
+/// kind is 4 bytes once a table it can point into has too many rows to fit in
+/// the 16 bits left after the tag.
 #[derive(Debug, Clone, Copy)]
 pub struct CodedTokenSizes {
+    /// Width of [`TypeDefOrRefToken`] columns.
     pub type_def_or_ref: ValueSize,
+    /// Width of [`HasConstantToken`] columns.
     pub has_constant: ValueSize,
+    /// Width of [`HasCustomAttributeToken`] columns.
     pub has_custom_attribute: ValueSize,
+    /// Width of [`HasFieldMarshalToken`] columns.
     pub has_field_marshal: ValueSize,
+    /// Width of [`HasDeclSecurityToken`] columns.
     pub has_decl_security: ValueSize,
+    /// Width of [`MemberRefParentToken`] columns.
     pub member_ref_parent: ValueSize,
+    /// Width of [`HasSemanticToken`] columns.
     pub has_semantic: ValueSize,
+    /// Width of [`MethodDefOrRefToken`] columns.
     pub method_def_or_ref: ValueSize,
+    /// Width of [`MemberForwardedToken`] columns.
     pub member_forwarded: ValueSize,
+    /// Width of [`ImplementationToken`] columns.
     pub implementation: ValueSize,
+    /// Width of [`CustomAttributeTypeToken`] columns.
     pub custom_attribute_type: ValueSize,
+    /// Width of [`ResolutionScopeToken`] columns.
     pub resolution_scope: ValueSize,
+    /// Width of [`TypeOrMethodDefToken`] columns.
     pub type_or_method_def: ValueSize,
+    /// Width of [`HasCustomDebugInformationToken`] columns.
     pub has_custom_debug_information: ValueSize,
 }
 
 impl CodedTokenSizes {
+    /// Works out every width from the tables' row counts.
     pub fn from_header(rows: &TableRows) -> Self {
         fn size_from_rows(bits: usize, rows: &[TableRowCount]) -> ValueSize {
             let max_row = rows.iter().map(|i| i.0).max().unwrap_or(0);
@@ -225,18 +257,29 @@ impl CodedTokenSizes {
     }
 }
 
+/// A kind of coded index: the set of tables it can point into, as an enum
+/// whose discriminants are the tags.
 pub trait CodedTokenTarget: Sized + Copy {
+    /// Number of low bits that hold the tag.
     const BITS: usize;
+    /// Width of this kind of column, looked up in `sizes`.
     fn token_size(sizes: &CodedTokenSizes) -> ValueSize;
+    /// The table for `tag`, or `None` if the tag is out of range.
     fn from_tag(tag: u32) -> Option<Self>;
+    /// The tag of this table.
     fn tag(self) -> u32;
 }
 
+/// A coded index to a type: defined here, referenced, or constructed. Used for
+/// base types, interfaces, constraints and event types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum TypeDefOrRefToken {
+    /// A type defined in this module.
     TypeDef,
+    /// A type from another module or assembly.
     TypeRef,
+    /// A constructed type (generic instance, array, pointer).
     TypeSpec,
 }
 impl CodedTokenTarget for TypeDefOrRefToken {
@@ -252,11 +295,15 @@ impl CodedTokenTarget for TypeDefOrRefToken {
     }
 }
 
+/// A coded index to what a Constant row is the default value of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum HasConstantToken {
+    /// A field: a `const` or a field with a default.
     Field,
+    /// A parameter with a default value.
     Param,
+    /// A property with a default value.
     Property,
 }
 impl CodedTokenTarget for HasConstantToken {
@@ -272,32 +319,57 @@ impl CodedTokenTarget for HasConstantToken {
     }
 }
 
+/// A coded index to what a custom attribute is applied to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr, IntoStaticStr)]
 #[repr(u32)]
 pub enum HasCustomAttributeToken {
+    /// A method.
     Method,
+    /// A field.
     Field,
+    /// A type from another module or assembly.
     TypeRef,
+    /// A type defined in this module.
     TypeDef,
+    /// A parameter or return value.
     Param,
+    /// A type's implementation of an interface.
     InterfaceImpl,
+    /// A referenced method or field.
     MemberRef,
+    /// This module.
     Module,
+    /// A security declaration.
     DeclSecurity,
+    /// A property.
     Property,
+    /// An event.
     Event,
+    /// A standalone signature.
     StandAloneSig,
+    /// A referenced module.
     ModuleRef,
+    /// A constructed type.
     TypeSpec,
+    /// This assembly.
     Assembly,
+    /// A referenced assembly.
     AssemblyRef,
+    /// A file of this assembly.
     File,
+    /// An exported type.
     ExportedType,
+    /// A resource.
     ManifestResource,
+    /// A generic parameter.
     GenericParam,
+    /// A generic parameter constraint.
     GenericParamConstraint,
+    /// A generic method instance.
     MethodSpec,
+    /// Tag 22, which no table uses.
     Unused1,
+    /// Tag 23, which no table uses.
     Unused2,
 }
 impl CodedTokenTarget for HasCustomAttributeToken {
@@ -313,10 +385,13 @@ impl CodedTokenTarget for HasCustomAttributeToken {
     }
 }
 
+/// A coded index to what a FieldMarshal row describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum HasFieldMarshalToken {
+    /// A field.
     Field,
+    /// A parameter or return value.
     Param,
 }
 impl CodedTokenTarget for HasFieldMarshalToken {
@@ -332,11 +407,15 @@ impl CodedTokenTarget for HasFieldMarshalToken {
     }
 }
 
+/// A coded index to what a DeclSecurity row applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum HasDeclSecurityToken {
+    /// A type defined in this module.
     TypeDef,
+    /// A method.
     Method,
+    /// This assembly.
     Assembly,
 }
 impl CodedTokenTarget for HasDeclSecurityToken {
@@ -352,13 +431,20 @@ impl CodedTokenTarget for HasDeclSecurityToken {
     }
 }
 
+/// A coded index to where a MemberRef's member is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum MemberRefParentToken {
+    /// A type defined in this module.
     TypeDef,
+    /// A type from another module or assembly.
     TypeRef,
+    /// Another module, for its global members.
     ModuleRef,
+    /// A vararg method defined here, for a call site that passes extra
+    /// arguments.
     Method,
+    /// A constructed type, such as a generic instance.
     TypeSpec,
 }
 impl CodedTokenTarget for MemberRefParentToken {
@@ -374,10 +460,13 @@ impl CodedTokenTarget for MemberRefParentToken {
     }
 }
 
+/// A coded index to the event or property of a MethodSemantics row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum HasSemanticToken {
+    /// An event.
     Event,
+    /// A property.
     Property,
 }
 impl CodedTokenTarget for HasSemanticToken {
@@ -393,10 +482,13 @@ impl CodedTokenTarget for HasSemanticToken {
     }
 }
 
+/// A coded index to a method: defined here or referenced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum MethodDefOrRefToken {
+    /// A method defined in this module.
     Method,
+    /// A referenced method.
     MemberRef,
 }
 impl CodedTokenTarget for MethodDefOrRefToken {
@@ -412,10 +504,13 @@ impl CodedTokenTarget for MethodDefOrRefToken {
     }
 }
 
+/// A coded index to the member an ImplMap (P/Invoke) row describes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum MemberForwardedToken {
+    /// A field. The encoding allows it, but only methods are P/Invoke.
     Field,
+    /// A method.
     Method,
 }
 impl CodedTokenTarget for MemberForwardedToken {
@@ -431,11 +526,15 @@ impl CodedTokenTarget for MemberForwardedToken {
     }
 }
 
+/// A coded index to where an exported type or resource actually is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum ImplementationToken {
+    /// Another file of this assembly.
     File,
+    /// Another assembly.
     AssemblyRef,
+    /// The enclosing exported type, for a nested exported type.
     ExportedType,
 }
 impl CodedTokenTarget for ImplementationToken {
@@ -451,13 +550,19 @@ impl CodedTokenTarget for ImplementationToken {
     }
 }
 
+/// A coded index to the constructor a custom attribute calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum CustomAttributeTypeToken {
+    /// Tag 0, which no table uses.
     Unused1,
+    /// Tag 1, which no table uses.
     Unused2,
+    /// A constructor defined in this module.
     Method,
+    /// A referenced constructor.
     MemberRef,
+    /// Tag 4, which no table uses.
     Unused3,
 }
 impl CodedTokenTarget for CustomAttributeTypeToken {
@@ -473,12 +578,17 @@ impl CodedTokenTarget for CustomAttributeTypeToken {
     }
 }
 
+/// A coded index to where a TypeRef's type is defined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum ResolutionScopeToken {
+    /// This module.
     Module,
+    /// Another module of this assembly.
     ModuleRef,
+    /// Another assembly.
     AssemblyRef,
+    /// The enclosing type, for a nested type.
     TypeRef,
 }
 impl CodedTokenTarget for ResolutionScopeToken {
@@ -495,10 +605,13 @@ impl CodedTokenTarget for ResolutionScopeToken {
     }
 }
 
+/// A coded index to the owner of a generic parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum TypeOrMethodDefToken {
+    /// A generic type.
     TypeDef,
+    /// A generic method.
     Method,
 }
 impl CodedTokenTarget for TypeOrMethodDefToken {
@@ -514,35 +627,64 @@ impl CodedTokenTarget for TypeOrMethodDefToken {
     }
 }
 
+/// A coded index to what a Portable PDB CustomDebugInformation row is attached
+/// to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum HasCustomDebugInformationToken {
+    /// A method.
     Method,
+    /// A field.
     Field,
+    /// A type from another module or assembly.
     TypeRef,
+    /// A type defined in this module.
     TypeDef,
+    /// A parameter or return value.
     Param,
+    /// A type's implementation of an interface.
     InterfaceImpl,
+    /// A referenced method or field.
     MemberRef,
+    /// This module.
     Module,
+    /// A security declaration.
     DeclSecurity,
+    /// A property.
     Property,
+    /// An event.
     Event,
+    /// A standalone signature.
     StandAloneSig,
+    /// A referenced module.
     ModuleRef,
+    /// A constructed type.
     TypeSpec,
+    /// This assembly.
     Assembly,
+    /// A referenced assembly.
     AssemblyRef,
+    /// A file of this assembly.
     File,
+    /// An exported type.
     ExportedType,
+    /// A resource.
     ManifestResource,
+    /// A generic parameter.
     GenericParam,
+    /// A generic parameter constraint.
     GenericParamConstraint,
+    /// A generic method instance.
     MethodSpec,
+    /// A source document.
     Document,
+    /// A local scope.
     LocalScope,
+    /// A local variable.
     LocalVariable,
+    /// A local constant.
     LocalConstant,
+    /// An import scope.
     ImportScope,
 }
 impl CodedTokenTarget for HasCustomDebugInformationToken {

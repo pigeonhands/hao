@@ -35,16 +35,21 @@ macro_rules! well_known_namespaces {
         $ns:literal in $module:ident $( ( $( $ty:ident in $ty_module:ident ),+ $(,)? ) )?
             => $variant:ident($sub:ident)
     ),+ $(,)? ) => {
-        /// A well-known .NET type, grouped by namespace. `from_full_name`,
-        /// `full_name` and `name` strip the generic arity suffix (e.g.
-        /// `Nullable\`1` -> `Nullable`).
+        /// A well-known .NET type, grouped by namespace. `full_name`,
+        /// `type_name` and the sub-enums' `name` strip the generic arity suffix
+        /// (``Nullable`1`` -> `Nullable`); `from_full_name` expects it.
         #[derive(Debug, Copy, Clone, PartialEq)]
         #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
         pub enum WellKnown {
-            $( $variant($sub), )+
+            $(
+                #[doc = concat!("A type in the `", $ns, "` namespace.")]
+                $variant($sub),
+            )+
         }
 
         impl WellKnown {
+            /// The well-known type `namespace.name`, if hao knows it. A generic
+            /// type's `name` must carry its arity suffix, as in metadata (``List`1``).
             pub fn from_full_name(namespace: &str, name: &str) -> Option<Self> {
                 Some(match namespace {
                     $( $ns => Self::$variant($sub::from_type_name(name)?), )+
@@ -52,16 +57,19 @@ macro_rules! well_known_namespaces {
                 })
             }
 
+            /// The `(namespace, name)` pair, e.g. `("System", "Nullable")`.
             pub fn full_name(&self) -> (&'static str, &'static str) {
                 match self {
                     $( Self::$variant(ty) => ($ns, ty.name()), )+
                 }
             }
 
+            /// The namespace, e.g. `"System"`.
             pub fn namespace(&self) -> &'static str {
                 self.full_name().0
             }
 
+            /// The type name without arity, e.g. `"Nullable"`.
             pub fn type_name(&self) -> &'static str {
                 self.full_name().1
             }
@@ -85,8 +93,8 @@ macro_rules! well_known_namespaces {
 
         $(
             impl $sub {
-                /// Parses a type name (with or without generic arity) into this
-                /// well-known type.
+                /// Parses a metadata type name into this well-known type. A
+                /// generic type needs its arity suffix (``List`1``).
                 pub fn from_type_name(name: &str) -> Option<Self> {
                     name.parse().ok()
                 }
@@ -108,9 +116,10 @@ macro_rules! well_known_namespaces {
 }
 
 /// Expands a well-known assembly's public-key token keyword to its 8 bytes.
-/// `Ecma` is the ECMA/framework token almost every `System.*` / `netstandard`
-/// assembly is signed with; `Microsoft` is .NET Framework's `mscorlib`; and
-/// `CoreLib` is CoreCLR's `System.Private.CoreLib`.
+/// `Ecma` is `b03f5f7f11d50a3a`, the token almost every .NET (Core) `System.*`
+/// reference assembly carries (Microsoft's key, despite the keyword);
+/// `Microsoft` is `b77a5c561934e089`, .NET Framework's `mscorlib` (the ECMA
+/// key); and `CoreLib` is CoreCLR's `System.Private.CoreLib`.
 macro_rules! wk_module_token {
     (Ecma) => {
         [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a]
@@ -136,7 +145,10 @@ macro_rules! well_known_modules {
         #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
         #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
         pub enum WellKnownModule {
-            $( $variant, )+
+            $(
+                #[doc = concat!("`", $name, "`")]
+                $variant,
+            )+
         }
 
         impl WellKnownModule {
@@ -249,7 +261,10 @@ macro_rules! well_known_methods {
         #[derive(Debug, Copy, Clone, PartialEq, Eq)]
         #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
         pub enum WellKnownMethod {
-            $( $group($sub), )+
+            $(
+                #[doc = concat!("A method of `", stringify!($group), "`.")]
+                $group($sub),
+            )+
         }
 
         impl WellKnownMethod {
@@ -299,10 +314,20 @@ macro_rules! well_known_methods {
         )+
 
         $(
+            #[doc = concat!(
+                "Well-known methods of `", stringify!($group), "`, for [`WellKnownMethod::",
+                stringify!($group), "`]. Each variant's doc is its signature."
+            )]
             #[derive(Debug, Copy, Clone, PartialEq, Eq)]
             #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
             pub enum $sub {
-                $( $variant, )+
+                $(
+                    #[doc = concat!(
+                        stringify!($kind), " `", $name, "(", stringify!($($param),*), ") -> ",
+                        stringify!($ret), "`"
+                    )]
+                    $variant,
+                )+
             }
 
             impl $sub {

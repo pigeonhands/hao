@@ -1,3 +1,12 @@
+//! The metadata streams: the tables (`#~`) and the heaps their rows point into.
+//!
+//! [`MetadataStreams`] holds one of each. The heaps are:
+//!
+//! - [`StringsStream`] (`#Strings`): names, as null-terminated UTF-8.
+//! - [`BlobStream`] (`#Blob`): signatures, constant values, attribute arguments.
+//! - [`GuidStream`] (`#GUID`): GUIDs, such as the module's MVID.
+//! - [`UserStringsStream`] (`#US`): string literals loaded by `ldstr`.
+
 mod blob_stream;
 pub mod tables_stream;
 mod values_streams;
@@ -11,24 +20,41 @@ use crate::{
 };
 use tables_stream::TablesStreams;
 
+/// Schema version of the tables stream (major, minor), usually 2.0. Some row
+/// layouts depend on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version(u8, u8);
 impl Version {
+    /// Makes a version from its major and minor numbers.
     pub fn new(major_version: u8, minor_version: u8) -> Self {
         Self(major_version, minor_version)
     }
 }
 
+/// The streams of a module's metadata.
 #[derive(Debug, Clone)]
 pub struct MetadataStreams<'a> {
+    /// `#~` (or `#-`): the metadata tables.
     pub tables_stream: TablesStreams<'a>,
+    /// `#Strings`: names, indexed by
+    /// [`StringsStreamOffset`](tables_stream::StringsStreamOffset).
     pub strings_stream: StringsStream<'a>,
+    /// `#GUID`: GUIDs, indexed by
+    /// [`GuidStreamOffset`](tables_stream::GuidStreamOffset).
     pub guid_stream: GuidStream<'a>,
+    /// `#Blob`: signatures and other binary values, indexed by
+    /// [`BlobStreamOffset`](tables_stream::BlobStreamOffset).
     pub blob_stream: BlobStream<'a>,
+    /// `#US`: string literals for `ldstr`. `None` if the module has none.
     pub user_strings_stream: Option<UserStringsStream<'a>>,
 }
 
 impl<'a> MetadataStreams<'a> {
+    /// Finds each stream from its header. Stream offsets are relative to the
+    /// metadata root, at RVA `metadata_virtual_address`.
+    ///
+    /// Errors if the tables, `#Strings`, `#GUID` or `#Blob` stream is missing.
+    /// Unknown streams, such as `#Pdb`, are ignored.
     pub fn from_headers(
         pe_image: &PEImage<'a>,
         streams: &[StreamHeader],

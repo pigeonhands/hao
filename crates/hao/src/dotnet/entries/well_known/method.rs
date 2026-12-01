@@ -24,15 +24,23 @@ use super::{
 /// turns class and value types into references in the module.
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum WellKnownSigType {
+    /// `void`, as a return type.
     Void,
+    /// `bool`.
     Bool,
+    /// `char`.
     Char,
+    /// `int`.
     I32,
+    /// `long`.
     I64,
+    /// `double`.
     F64,
     /// `nint` (`IntPtr`).
     NInt,
+    /// `string`.
     String,
+    /// `object`.
     Object,
     /// A reference type.
     Class(WellKnown),

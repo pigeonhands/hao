@@ -2,11 +2,32 @@ use std::{convert::TryInto, ops::Range};
 
 use crate::error::{HaoError, Result};
 
+/// Reads a `T` from the current position and advances past it.
+///
+/// Implemented by [`DataReader`] for little-endian `u8`/`u16`/`u32`/`u64`, byte
+/// arrays `[u8; N]`, and every [`Readable`] type, so values can be read with
+/// type inference:
+///
+/// ```
+/// use hao::io::{DataReader, ReadData};
+///
+/// let mut reader = DataReader::new(&[0x34, 0x12, 0xff]);
+/// let word: u16 = reader.read().unwrap();
+/// assert_eq!(word, 0x1234);
+/// assert_eq!(reader.remaning(), 1);
+/// ```
 pub trait ReadData<T> {
+    /// Reads the next value, or fails with
+    /// [`NotEnoughDataLeft`](HaoError::NotEnoughDataLeft) at the end of the buffer.
     fn read(&mut self) -> Result<T>;
 }
 
+/// A type that knows how to parse itself from a [`DataReader`].
+///
+/// Implemented by the metadata headers and table rows; implementing it also gives
+/// [`DataReader`] a [`ReadData`] impl for the type.
 pub trait Readable: Sized {
+    /// Parses one value starting at the reader's position.
     fn from_reader(reader: &mut DataReader) -> Result<Self>;
 }
 
@@ -20,6 +41,9 @@ where
     }
 }
 
+/// A forward-only cursor over a byte slice, used to parse PE and metadata
+/// structures. Reads are bounds-checked and return
+/// [`NotEnoughDataLeft`](HaoError::NotEnoughDataLeft) instead of panicking.
 #[derive(Debug, Clone)]
 pub struct DataReader<'a> {
     buffer: &'a [u8],
@@ -27,18 +51,22 @@ pub struct DataReader<'a> {
 }
 
 impl<'a> DataReader<'a> {
+    /// Starts reading at the beginning of `buffer`.
     pub fn new(buffer: &'a [u8]) -> Self {
         Self { buffer, index: 0 }
     }
 
+    /// Bytes read so far, i.e. the offset of the next read.
     pub fn position(&self) -> usize {
         self.index
     }
 
+    /// Bytes left to read.
     pub fn remaning(&self) -> usize {
         self.buffer.len() - self.position()
     }
 
+    /// Skips `amount` bytes.
     #[inline(always)]
     pub fn offset(&mut self, amount: usize) -> Result<()> {
         if self.buffer.len() < self.index + amount {
@@ -51,6 +79,8 @@ impl<'a> DataReader<'a> {
         Ok(())
     }
 
+    /// Borrows `range` of the whole buffer (absolute, not relative to the
+    /// position) without moving.
     #[inline]
     pub fn view_range(&self, range: Range<usize>) -> Result<&'a [u8]> {
         if self.buffer.len() < range.end {
@@ -60,6 +90,7 @@ impl<'a> DataReader<'a> {
         Ok(&self.buffer[range])
     }
 
+    /// Borrows the next `len` bytes without moving.
     #[inline]
     pub fn view_slice(&self, len: usize) -> Result<&'a [u8]> {
         if self.buffer.len() < self.index + len {
@@ -70,6 +101,7 @@ impl<'a> DataReader<'a> {
         Ok(&self.buffer[self.index..self.index + len])
     }
 
+    /// Borrows the next `len` bytes and moves past them.
     #[inline(always)]
     pub fn read_slice(&mut self, len: usize) -> Result<&'a [u8]> {
         let s = self.view_slice(len)?;
@@ -77,6 +109,7 @@ impl<'a> DataReader<'a> {
         Ok(s)
     }
 
+    /// Borrows everything from the position to the end, without moving.
     #[inline(always)]
     pub fn remaning_slice(&self) -> &'a [u8] {
         &self.buffer[self.index..]

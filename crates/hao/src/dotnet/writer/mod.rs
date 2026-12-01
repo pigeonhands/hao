@@ -1592,6 +1592,7 @@ impl Module {
         write_module(self)
     }
 
+    /// Writes the module and saves it to `path`, replacing any existing file.
     pub fn write_to_path(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
         let data = self.write()?;
         std::fs::write(path, data).map_err(HaoError::IoError)

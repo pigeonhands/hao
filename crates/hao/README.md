@@ -156,6 +156,23 @@ rather than listing them. It implies `sync`, since facet can reflect `Arc`/`RwLo
 
 [`facet::Facet`]: https://docs.rs/facet
 
+## Documentation
+
+The API docs are on [docs.rs](https://docs.rs/hao/latest/hao/); every item is documented, and the main
+modules start with a short example. Where to start:
+
+| | |
+| --- | --- |
+| [`Module`](https://docs.rs/hao/latest/hao/dotnet/module/struct.Module.html) | load, create, import into and write a module |
+| [`dotnet::entries`](https://docs.rs/hao/latest/hao/dotnet/entries/index.html) | types, methods, fields and the other entries, as [`Entry`] handles; well-known types and methods |
+| [`dotnet::signature`](https://docs.rs/hao/latest/hao/dotnet/signature/index.html) | type and method signatures |
+| [`dotnet::il`](https://docs.rs/hao/latest/hao/dotnet/il/index.html) | method bodies, instructions and the `Emitter` |
+| [`dotnet::csharp`](https://docs.rs/hao/latest/hao/dotnet/csharp/index.html) | C#-like output |
+| [`prelude`](https://docs.rs/hao/latest/hao/prelude/index.html) | the common imports |
+| [`dotnet::md`](https://docs.rs/hao/latest/hao/dotnet/md/index.html) | the raw metadata tables and heaps, if you need them |
+
+Features: `sync` (see [Thread safety](#thread-safety)) and `reflect` (see [Reflection](#reflection)).
+
 ## Tests
 
 The tests build `tests/fixtures/Sample` with the dotnet SDK and run the rewritten assemblies with

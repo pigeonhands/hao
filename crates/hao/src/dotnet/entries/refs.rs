@@ -8,12 +8,17 @@ use crate::{
     Module,
 };
 
+/// A type token: a type defined here, one referenced from elsewhere, or a
+/// constructed one. Used for base types, interfaces and attribute/IL operands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum TypeDefOrRef {
+    /// A type defined in this module.
     TypeDef(Entry<TypeDef>),
+    /// A type from another assembly or module.
     TypeRef(Entry<TypeRef>),
+    /// A constructed type (generic instance, array, pointer).
     TypeSpec(Entry<TypeSpec>),
 }
 
@@ -27,6 +32,7 @@ impl TypeDefOrRef {
         }
     }
 
+    /// The type's name without namespace (the signature for type specs).
     pub fn name(&self) -> String {
         match self {
             Self::TypeDef(t) => t.get().name.clone(),
@@ -35,6 +41,7 @@ impl TypeDefOrRef {
         }
     }
 
+    /// The type's namespace; empty for type specs and nested types.
     pub fn namespace(&self) -> String {
         match self {
             Self::TypeDef(t) => t.get().namespace.clone(),
@@ -43,6 +50,7 @@ impl TypeDefOrRef {
         }
     }
 
+    /// Whether this is the type `ty`, by namespace and name. Always `false` for type specs.
     pub fn full_name_is(&self, ty: impl TypeName) -> bool {
         match self {
             Self::TypeDef(t) => t.get().full_name_is(ty),
@@ -51,6 +59,7 @@ impl TypeDefOrRef {
         }
     }
 
+    /// Whether this is `System.<system_type>`, e.g. `SystemType::Object`.
     pub fn is_system_type(&self, system_type: SystemType) -> bool {
         self.full_name_is(WellKnown::System(system_type))
     }
@@ -65,27 +74,37 @@ impl TypeDefOrRef {
     }
 }
 
+/// Where a [`TypeRef`] is defined.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum ResolutionScope {
+    /// In this module.
     Module(Entry<ModuleDef>),
+    /// In another module of this assembly.
     ModuleRef(Entry<ModuleRef>),
+    /// In another assembly.
     AssemblyRef(Entry<AssemblyRef>),
+    /// Nested inside another referenced type.
     TypeRef(Entry<TypeRef>),
 }
 
+/// A reference to a type defined in another assembly or module (II.22.38).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct TypeRef {
     /// `None` means the type is found through the `ExportedType` table.
     pub scope: Option<ResolutionScope>,
+    /// Type name, e.g. ``List`1``.
     pub name: String,
+    /// Namespace; empty for nested types.
     pub namespace: String,
+    /// Attributes applied to this reference.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
 impl TypeRef {
+    /// A reference to `namespace.name` in `scope`.
     pub fn new(
         scope: ResolutionScope,
         namespace: impl Into<String>,
@@ -99,6 +118,7 @@ impl TypeRef {
         }
     }
 
+    /// `Namespace.Name`, or `Outer/Inner` for nested types.
     pub fn full_name(&self) -> String {
         match &self.scope {
             Some(ResolutionScope::TypeRef(parent)) => {
@@ -109,15 +129,18 @@ impl TypeRef {
         }
     }
 
+    /// Whether this references `ty`, by namespace and name.
     pub fn full_name_is(&self, ty: impl TypeName) -> bool {
         let (namespace, name) = ty.type_name();
         self.namespace.as_str() == &*namespace && self.name.as_str() == &*name
     }
 
+    /// Whether the type comes from the core library (see [`AssemblyRef::is_corlib`]).
     pub fn is_corlib(&self) -> bool {
         matches!(&self.scope, Some(ResolutionScope::AssemblyRef(r)) if r.get().is_corlib())
     }
 
+    /// The matching [`WellKnown`] type, if this is a core library type hao knows about.
     pub fn well_known(&self) -> Option<WellKnown> {
         if self.is_corlib() {
             WellKnown::from_full_name(&self.namespace, &self.name)
@@ -151,10 +174,13 @@ impl EntryName for TypeRef {
     }
 }
 
+/// A constructed type used as a token, e.g. `List<int>` or `int[]` (II.22.39).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct TypeSpec {
+    /// The type's signature.
     pub signature: TypeSig,
+    /// Attributes applied to the type spec.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
@@ -164,18 +190,25 @@ impl EntryName for TypeSpec {
     }
 }
 
+/// The type (or module, or method) a [`MemberRef`] belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum MemberRefParent {
+    /// A type defined in this module.
     TypeDef(Entry<TypeDef>),
+    /// A type from another assembly or module.
     TypeRef(Entry<TypeRef>),
+    /// A global member of another module.
     ModuleRef(Entry<ModuleRef>),
+    /// A vararg call site of a method defined here.
     Method(Entry<Method>),
+    /// A constructed type, e.g. a member of `List<int>`.
     TypeSpec(Entry<TypeSpec>),
 }
 
 impl MemberRefParent {
+    /// The parent as a type token; `None` for module and method parents.
     pub fn as_type(&self) -> Option<TypeDefOrRef> {
         match self {
             Self::TypeDef(t) => Some(TypeDefOrRef::TypeDef(t.clone())),
@@ -196,9 +229,13 @@ impl Default for MemberRefParent {
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct MemberRef {
+    /// The type declaring the member.
     pub parent: MemberRefParent,
+    /// Member name, e.g. `WriteLine` or `.ctor`.
     pub name: String,
+    /// Method or field signature, which picks the overload.
     pub signature: MemberRefSig,
+    /// Attributes applied to this reference.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
@@ -213,15 +250,19 @@ impl EntryName for MemberRef {
     }
 }
 
+/// A method token: one defined here or one referenced from elsewhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum MethodDefOrRef {
+    /// A method defined in this module.
     Method(Entry<Method>),
+    /// A method of another type, by reference.
     MemberRef(Entry<MemberRef>),
 }
 
 impl MethodDefOrRef {
+    /// The method's name.
     pub fn name(&self) -> String {
         match self {
             Self::Method(m) => m.get().name.clone(),
@@ -240,8 +281,11 @@ impl Default for MethodDefOrRef {
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct MethodSpec {
+    /// The generic method being instantiated.
     pub method: MethodDefOrRef,
+    /// The type arguments, in order.
     pub instantiation: Vec<TypeSig>,
+    /// Attributes applied to the method spec.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
@@ -251,10 +295,14 @@ impl EntryName for MethodSpec {
     }
 }
 
+/// A reference to another module by name (II.22.31): a native library used by
+/// P/Invoke, or another module of this assembly.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ModuleRef {
+    /// File name, e.g. `kernel32.dll` or `user32`.
     pub name: String,
+    /// Attributes applied to this reference.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 

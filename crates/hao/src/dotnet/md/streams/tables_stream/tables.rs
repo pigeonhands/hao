@@ -10,12 +10,19 @@ use crate::{
 use super::{coded_tokens::*, reader::TablesStreamReader, streams_offsets::*};
 use bitflags::bitflags;
 
+/// A row of the Module table (ECMA-335 §II.22.30): this module's name and
+/// identity. A valid file has exactly one.
 #[derive(Debug, Clone)]
 pub struct ModulesTableRow {
+    /// Edit and Continue generation; 0 in a normal file.
     pub generation: u16,
+    /// File name of the module, e.g. `Example.dll`, in #Strings.
     pub name: StringsStreamOffset,
+    /// The module version ID in #GUID, a GUID that changes on every build.
     pub mvid: GuidStreamOffset,
+    /// Edit and Continue ID in #GUID; 0 in a normal file.
     pub enc_id: GuidStreamOffset,
+    /// Edit and Continue base ID in #GUID; 0 in a normal file.
     pub enc_base_id: GuidStreamOffset,
 }
 
@@ -46,10 +53,16 @@ impl<'a> ReadData<ModulesTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the TypeRef table (ECMA-335 §II.22.38): a type defined in another
+/// module or assembly.
 #[derive(Debug, Clone)]
 pub struct TypeRefTableRow {
+    /// Where the type is defined: an assembly, a module, or for a nested
+    /// type the enclosing TypeRef.
     pub resolution_scope: CodedToken<ResolutionScopeToken>,
+    /// Type name in #Strings.
     pub name: StringsStreamOffset,
+    /// Namespace in #Strings; empty for nested types.
     pub namespace: StringsStreamOffset,
 }
 
@@ -72,68 +85,107 @@ impl<'a> ReadData<TypeRefTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of a TypeDef or ExportedType row (ECMA-335 §II.23.1.15): visibility,
+    /// layout, class or interface, and interop string format.
+    ///
+    /// Masked groups (visibility, layout, ...) are values, not bits: compare
+    /// `flags & TypeAttributes::VisibilityMask` against a value instead of using
+    /// `contains`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct TypeAttributes: u32 {
-                 // Use this mask to retrieve the type visibility information.
-        const     VisibilityMask        =   0x00000007;
-        const     NotPublic             =   0x00000000;     // Class is not public scope.
-        const     Public                =   0x00000001;     // Class is public scope.
-        const     NestedPublic          =   0x00000002;     // Class is nested with public visibility.
-        const     NestedPrivate         =   0x00000003;     // Class is nested with private visibility.
-        const     NestedFamily          =   0x00000004;     // Class is nested with family visibility.
-        const     NestedAssembly        =   0x00000005;     // Class is nested with assembly visibility.
-        const     NestedFamANDAssem     =   0x00000006;     // Class is nested with family and assembly visibility.
-        const     NestedFamORAssem      =   0x00000007;     // Class is nested with family or assembly visibility.
+        /// Mask for the visibility values, `NotPublic` to `NestedFamORAssem`.
+        const VisibilityMask = 0x00000007;
+        /// Top-level, not visible outside the assembly (`internal`).
+        const NotPublic = 0x00000000;
+        /// Top-level, visible outside the assembly.
+        const Public = 0x00000001;
+        /// Nested, `public`.
+        const NestedPublic = 0x00000002;
+        /// Nested, `private`.
+        const NestedPrivate = 0x00000003;
+        /// Nested, `protected`.
+        const NestedFamily = 0x00000004;
+        /// Nested, `internal`.
+        const NestedAssembly = 0x00000005;
+        /// Nested, `private protected`.
+        const NestedFamANDAssem = 0x00000006;
+        /// Nested, `protected internal`.
+        const NestedFamORAssem = 0x00000007;
 
-            // Use this mask to retrieve class layout information
-        const     LayoutMask            =   0x00000018;
-        const     AutoLayout            =   0x00000000;     // Class fields are auto-laid out
-        const     SequentialLayout      =   0x00000008;     // Class fields are laid out sequentially
-        const     ExplicitLayout        =   0x00000010;     // Layout is supplied explicitly
-             // end layout mask
+        /// Mask for the field layout values.
+        const LayoutMask = 0x00000018;
+        /// The runtime picks the field layout.
+        const AutoLayout = 0x00000000;
+        /// Fields are laid out in declaration order.
+        const SequentialLayout = 0x00000008;
+        /// Field offsets are given explicitly, in the FieldLayout table.
+        const ExplicitLayout = 0x00000010;
 
-            // Use this mask to retrieve class semantics information.
-        const     ClassSemanticsMask    =   0x00000060;
-        const     Class                 =   0x00000000;     // Type is a class.
-        const     Interface             =   0x00000020;     // Type is an interface.
-             // end semantics mask
+        /// Mask for class or interface.
+        const ClassSemanticsMask = 0x00000060;
+        /// A class or value type.
+        const Class = 0x00000000;
+        /// An interface.
+        const Interface = 0x00000020;
 
-            // Special semantics in addition to class semantics.
-        const     Abstract              =   0x00000080;     // Class is abstract
-        const     Sealed                =   0x00000100;     // Class is concrete and may not be extended
-        const     SpecialName           =   0x00000400;     // Class name is special. Name describes how.
+        /// Can't be instantiated.
+        const Abstract = 0x00000080;
+        /// Can't be inherited from.
+        const Sealed = 0x00000100;
+        /// The name has a special meaning, described by the name.
+        const SpecialName = 0x00000400;
 
-            // Implementation attributes.
-        const     Import                =   0x00001000;     // Class / interface is imported
-        const     Serializable          =   0x00002000;     // The class is Serializable.
+        /// Imported from a COM type library.
+        const Import = 0x00001000;
+        /// Can be serialized (`[Serializable]`).
+        const Serializable = 0x00002000;
 
-            // Use StringFormatMask to retrieve string information for native interop
-        const     StringFormatMask      =   0x00030000;
-        const     AnsiClass             =   0x00000000;     // LPTSTR is interpreted as ANSI in this class
-        const     UnicodeClass          =   0x00010000;     // LPTSTR is interpreted as UNICODE
-        const     AutoClass             =   0x00020000;     // LPTSTR is interpreted automatically
-        const     CustomFormatClass     =   0x00030000;     // A non-standard encoding specified by CustomFormatMask
-        const     CustomFormatMask      =   0x00C00000;     // Use this mask to retrieve non-standard encoding information for native interop. The meaning of the values of these 2 bits is unspecified.
+        /// Mask for how `LPTSTR` strings are marshalled.
+        const StringFormatMask = 0x00030000;
+        /// Strings marshal as ANSI.
+        const AnsiClass = 0x00000000;
+        /// Strings marshal as UTF-16.
+        const UnicodeClass = 0x00010000;
+        /// The platform picks how strings marshal.
+        const AutoClass = 0x00020000;
+        /// Strings use a non-standard encoding, given by `CustomFormatMask`.
+        const CustomFormatClass = 0x00030000;
+        /// Mask for the non-standard string encoding; its meaning is unspecified.
+        const CustomFormatMask = 0x00C00000;
 
-            // end string format mask
-        const     BeforeFieldInit       =   0x00100000;     // Initialize the class any time before first static field access.
-        const     Forwarder             =   0x00200000;     // This ExportedType is a type forwarder.
+        /// The type initializer may run any time before the first static field
+        /// access, rather than exactly at it.
+        const BeforeFieldInit = 0x00100000;
+        /// On an ExportedType: a type forwarder to another assembly.
+        const Forwarder = 0x00200000;
 
-            // Flags reserved for runtime use.
-        const     ReservedMask          =   0x00040800;
-        const     RTSpecialName         =   0x00000800;     // Runtime should check name encoding.
-        const     HasSecurity           =   0x00040000;     // Class has security associate with it.
+        /// Mask for the flags reserved for the runtime.
+        const ReservedMask = 0x00040800;
+        /// The runtime checks the name's encoding.
+        const RTSpecialName = 0x00000800;
+        /// Has declarative security (DeclSecurity rows).
+        const HasSecurity = 0x00040000;
     }
 }
 
+/// A row of the TypeDef table (ECMA-335 §II.22.37): a type defined in this
+/// module. Row 1 is the global `<Module>` type.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDefTableRow {
+    /// Visibility, layout, class or interface, and more.
     pub flags: TypeAttributes,
+    /// Type name in #Strings.
     pub name: StringsStreamOffset,
+    /// Namespace in #Strings; empty for nested types.
     pub namespace: StringsStreamOffset,
+    /// Base type; null (row 0) for interfaces and `System.Object`.
     pub extends: CodedToken<TypeDefOrRefToken>,
+    /// First of the type's fields. They run up to the next type's
+    /// `field_list`.
     pub field_list: FieldTableOffset,
+    /// First of the type's methods. They run up to the next type's
+    /// `method_list`.
     pub method_list: MethodTableOffset,
 }
 
@@ -161,8 +213,11 @@ impl<'a> ReadData<TypeDefTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the FieldPtr table: an indirection that unoptimized (`#-`)
+/// metadata uses to list Fields out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct FieldPtrTableRow {
+    /// The Field row this slot stands for.
     pub field: FieldTableOffset,
 }
 
@@ -181,44 +236,67 @@ impl<'a> ReadData<FieldPtrTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of a Field row (ECMA-335 §II.23.1.5): accessibility, `static`,
+    /// `readonly`, `const` and where extra data about the field is.
+    ///
+    /// The accessibility values are not bits: compare
+    /// `flags & FieldFlags::FieldAccessMask` against one.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct FieldFlags: u16 {
-        // member access mask - Use this mask to retrieve accessibility information.
-        const FieldAccessMask           =   0x0007;
-        const PrivateScope              =   0x0000;     // Member not referenceable.
-        const Private                   =   0x0001;     // Accessible only by the parent type.
-        const FamANDAssem               =   0x0002;     // Accessible by sub-types only in this Assembly.
-        const Assembly                  =   0x0003;     // Accessibly by anyone in the Assembly.
-        const Family                    =   0x0004;     // Accessible only by type and sub-types.
-        const FamORAssem                =   0x0005;     // Accessibly by sub-types anywhere; plus anyone in assembly.
-        const Public                    =   0x0006;     // Accessibly by anyone who has visibility to this scope.
-        // end member access mask
+        /// Mask for the accessibility values.
+        const FieldAccessMask = 0x0007;
+        /// Can't be referenced; compiler-controlled.
+        const PrivateScope = 0x0000;
+        /// `private`: only the declaring type.
+        const Private = 0x0001;
+        /// `private protected`: subtypes in this assembly.
+        const FamANDAssem = 0x0002;
+        /// `internal`: anything in this assembly.
+        const Assembly = 0x0003;
+        /// `protected`: the declaring type and its subtypes.
+        const Family = 0x0004;
+        /// `protected internal`: subtypes anywhere, plus this assembly.
+        const FamORAssem = 0x0005;
+        /// `public`.
+        const Public = 0x0006;
 
-        // field contract attributes.
-        const Static                    =   0x0010;     // Defined on type; else per instance.
-        const InitOnly                  =   0x0020;     // Field may only be initialized; not written to after init.
-        const Literal                   =   0x0040;     // Value is compile time constant.
-        const NotSerialized             =   0x0080;     // Field does not have to be serialized when type is remoted.
+        /// One per type rather than one per instance.
+        const Static = 0x0010;
+        /// Only set by a constructor (`readonly`).
+        const InitOnly = 0x0020;
+        /// A compile-time constant (`const`); the value is in the Constant table.
+        const Literal = 0x0040;
+        /// Skipped when the type is serialized (`[NonSerialized]`).
+        const NotSerialized = 0x0080;
 
-        const SpecialName               =   0x0200;     // field is special. Name describes how.
+        /// The name has a special meaning, described by the name.
+        const SpecialName = 0x0200;
 
-        // interop attributes
-        const PinvokeImpl               =   0x2000;     // Implementation is forwarded through pinvoke.
+        /// Implemented through P/Invoke (ImplMap table).
+        const PinvokeImpl = 0x2000;
 
-        // Reserved flags for runtime use only.
-        const ReservedMask              =   0x9500;
-        const RTSpecialName             =   0x0400;     // Runtime(metadata internal APIs) should check name encoding.
-        const HasFieldMarshal           =   0x1000;     // Field has marshalling information.
-        const HasDefault                =   0x8000;     // Field has default.
-        const HasFieldRVA               =   0x0100;     // Field has RVA.
+        /// Mask for the flags reserved for the runtime.
+        const ReservedMask = 0x9500;
+        /// The runtime checks the name's encoding.
+        const RTSpecialName = 0x0400;
+        /// Has marshalling info (FieldMarshal table).
+        const HasFieldMarshal = 0x1000;
+        /// Has a default value (Constant table).
+        const HasDefault = 0x8000;
+        /// Has initial data in the image (FieldRVA table), e.g. an array initializer.
+        const HasFieldRVA = 0x0100;
     }
 }
 
+/// A row of the Field table (ECMA-335 §II.22.15): a field defined in this module.
 #[derive(Debug, Clone)]
 pub struct FieldTableRow {
+    /// Accessibility, `static`, `readonly`, `const`, and more.
     pub flags: FieldFlags,
+    /// Field name in #Strings.
     pub name: StringsStreamOffset,
+    /// Field signature (§II.23.2.4) in #Blob: the field's type.
     pub signature: BlobStreamOffset,
 }
 
@@ -240,8 +318,11 @@ impl<'a> ReadData<FieldTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the MethodPtr table: an indirection that unoptimized (`#-`)
+/// metadata uses to list MethodDefs out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct MethodPtrTableRow {
+    /// The MethodDef row this slot stands for.
     pub method: MethodTableOffset,
 }
 
@@ -260,86 +341,129 @@ impl<'a> ReadData<MethodPtrTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Implementation flags of a MethodDef row (ECMA-335 §II.23.1.11): what kind of
+    /// code the body is, and how the runtime treats it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct MethodImplFlags: u16 {
-           // code impl mask
-        const CodeTypeMask      =   0x0003;   // Flags about code type.
-        const IL                =   0x0000;   // Method impl is IL.
-        const Native            =   0x0001;   // Method impl is native.
-        const OPTIL             =   0x0002;   // Method impl is OPTIL
-        const Runtime           =   0x0003;   // Method impl is provided by the runtime.
-        // end code impl mask
+        /// Mask for the code type values.
+        const CodeTypeMask = 0x0003;
+        /// The body is CIL.
+        const IL = 0x0000;
+        /// The body is native code.
+        const Native = 0x0001;
+        /// Optimized CIL; reserved, shouldn't be set.
+        const OPTIL = 0x0002;
+        /// The runtime provides the body, e.g. a delegate's `Invoke`.
+        const Runtime = 0x0003;
 
-        // managed mask
-        const ManagedMask       =   0x0004;   // Flags specifying whether the code is managed or unmanaged.
-        const Unmanaged         =   0x0004;   // Method impl is unmanaged; otherwise managed.
-        const Managed           =   0x0000;   // Method impl is managed.
-        // end managed mask
+        /// Mask for managed or unmanaged.
+        const ManagedMask = 0x0004;
+        /// The body is unmanaged code.
+        const Unmanaged = 0x0004;
+        /// The body is managed code.
+        const Managed = 0x0000;
 
-        // implementation info and interop
-        const ForwardRef        =   0x0010;   // Indicates method is defined; used primarily in merge scenarios.
-        const PreserveSig       =   0x0080;   // Indicates method sig is not to be mangled to do HRESULT conversion.
+        /// Declared here but defined elsewhere; used when merging modules.
+        const ForwardRef = 0x0010;
+        /// The signature is exported as is, without HRESULT conversion.
+        const PreserveSig = 0x0080;
 
-        const InternalCall      =   0x1000;   // Reserved for internal use.
+        /// Implemented inside the runtime (`[MethodImpl(InternalCall)]`).
+        const InternalCall = 0x1000;
 
-        const Synchronized      =   0x0020;   // Method is single threaded through the body.
-        const NoInlining        =   0x0008;   // Method may not be inlined.
-        const MaxMethodImplVal  =   0xffff;   // Range check value
+        /// The body holds a lock while it runs (`[MethodImpl(Synchronized)]`).
+        const Synchronized = 0x0020;
+        /// Must not be inlined.
+        const NoInlining = 0x0008;
+        /// Range check value, not a flag.
+        const MaxMethodImplVal = 0xffff;
     }
 }
 
 bitflags! {
+    /// Flags of a MethodDef row (ECMA-335 §II.23.1.10): accessibility, `static`,
+    /// `virtual`, vtable layout and interop.
+    ///
+    /// The accessibility and vtable layout values are not bits: compare
+    /// `flags & MethodFlags::MemberAccessMask` against one.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct MethodFlags: u16 {
-        // member access mask - Use this mask to retrieve accessibility information.
-        const MemberAccessMask          =   0x0007;
-        const PrivateScope              =   0x0000;     // Member not referenceable.
-        const Private                   =   0x0001;     // Accessible only by the parent type.
-        const FamANDAssem               =   0x0002;     // Accessible by sub-types only in this Assembly.
-        const Assem                     =   0x0003;     // Accessibly by anyone in the Assembly.
-        const Family                    =   0x0004;     // Accessible only by type and sub-types.
-        const FamORAssem                =   0x0005;     // Accessibly by sub-types anywhere; plus anyone in assembly.
-        const Public                    =   0x0006;     // Accessibly by anyone who has visibility to this scope.
-        // end member access mask
+        /// Mask for the accessibility values.
+        const MemberAccessMask = 0x0007;
+        /// Can't be referenced; compiler-controlled.
+        const PrivateScope = 0x0000;
+        /// `private`: only the declaring type.
+        const Private = 0x0001;
+        /// `private protected`: subtypes in this assembly.
+        const FamANDAssem = 0x0002;
+        /// `internal`: anything in this assembly.
+        const Assem = 0x0003;
+        /// `protected`: the declaring type and its subtypes.
+        const Family = 0x0004;
+        /// `protected internal`: subtypes anywhere, plus this assembly.
+        const FamORAssem = 0x0005;
+        /// `public`.
+        const Public = 0x0006;
 
-        // method contract attributes.
-        const Static                    =   0x0010;     // Defined on type; else per instance.
-        const Final                     =   0x0020;     // Method may not be overridden.
-        const Virtual                   =   0x0040;     // Method virtual.
-        const HideBySig                 =   0x0080;     // Method hides by name+sig; else just by name.
+        /// Has no `this`; called on the type.
+        const Static = 0x0010;
+        /// Can't be overridden (`sealed override`).
+        const Final = 0x0020;
+        /// Dispatched through the vtable.
+        const Virtual = 0x0040;
+        /// Hides base methods by name and signature, not by name alone.
+        const HideBySig = 0x0080;
 
-        // vtable layout mask - Use this mask to retrieve vtable attributes.
-        const VtableLayoutMask          =   0x0100;
-        const ReuseSlot                 =   0x0000;     // The default.
-        const NewSlot                   =   0x0100;     // Method always gets a new slot in the vtable.
-        // end vtable layout mask
+        /// Mask for the vtable slot values.
+        const VtableLayoutMask = 0x0100;
+        /// Reuses the base method's vtable slot, overriding it. The default.
+        const ReuseSlot = 0x0000;
+        /// Gets a new vtable slot (`new virtual`).
+        const NewSlot = 0x0100;
 
-        // method implementation attributes.
-        const CheckAccessOnOverride     =   0x0200;     // Overridability is the same as the visibility.
-        const Abstract                  =   0x0400;     // Method does not provide an implementation.
-        const SpecialName               =   0x0800;     // Method is special. Name describes how.
+        /// Can only be overridden where it is also accessible.
+        const CheckAccessOnOverride = 0x0200;
+        /// Has no body.
+        const Abstract = 0x0400;
+        /// The name has a special meaning, e.g. property accessors and operators.
+        const SpecialName = 0x0800;
 
-        // interop attributes
-        const PinvokeImpl               =   0x2000;     // Implementation is forwarded through pinvoke.
-        const UnmanagedExport           =   0x0008;     // Managed method exported via thunk to unmanaged code.
+        /// Implemented through P/Invoke (ImplMap table).
+        const PinvokeImpl = 0x2000;
+        /// Exported to unmanaged code through a thunk.
+        const UnmanagedExport = 0x0008;
 
-        // Reserved flags for runtime use only.
-        const ReservedMask              =   0xd000;
-        const RTSpecialName             =   0x1000;     // Runtime should check name encoding.
-        const HasSecurity               =   0x4000;     // Method has security associate with it.
-        const RequireSecObject          =   0x8000;     // Method calls another method containing security code.
+        /// Mask for the flags reserved for the runtime.
+        const ReservedMask = 0xd000;
+        /// The runtime checks the name, as for `.ctor` and `.cctor`.
+        const RTSpecialName = 0x1000;
+        /// Has declarative security (DeclSecurity rows).
+        const HasSecurity = 0x4000;
+        /// Calls another method that has security code.
+        const RequireSecObject = 0x8000;
     }
 }
 
+/// A row of the MethodDef table (ECMA-335 §II.22.26): a method defined in this
+/// module.
 #[derive(Debug, Clone)]
 pub struct MethodTableRow {
+    /// RVA of the method body; 0 for abstract, runtime-provided and P/Invoke
+    /// methods.
     pub rva: u32,
+    /// Code type (IL, native, runtime) and implementation details.
     pub impl_flags: MethodImplFlags,
+    /// Accessibility, `static`, `virtual`, vtable layout, and more.
     pub flags: MethodFlags,
+    /// Method name in #Strings.
     pub name: StringsStreamOffset,
+    /// Method signature (§II.23.2.1) in #Blob: calling convention,
+    /// parameter and return types.
     pub signature: BlobStreamOffset,
+    /// First of the method's Param rows. They run up to the next method's
+    /// `param_list`.
     pub param_list: ParamTableOffset,
 }
 
@@ -367,8 +491,11 @@ impl<'a> ReadData<MethodTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the ParamPtr table: an indirection that unoptimized (`#-`)
+/// metadata uses to list Params out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct ParamPtrTableRow {
+    /// The Param row this slot stands for.
     pub param: ParamTableOffset,
 }
 
@@ -387,26 +514,38 @@ impl<'a> ReadData<ParamPtrTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of a Param row (ECMA-335 §II.23.1.13).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct ParamFlags: u16 {
-        const In                        =   0x0001;     // Param is [In]
-        const Out                       =   0x0002;     // Param is [out]
-        const Optional                  =   0x0010;     // Param is optional
+        /// An input parameter (`[In]`).
+        const In = 0x0001;
+        /// An output parameter (`[Out]`, as on `out`).
+        const Out = 0x0002;
+        /// Optional (`[Optional]`).
+        const Optional = 0x0010;
 
-        // Reserved flags for Runtime use only.
-        const ReservedMask              =   0xf000;
-        const HasDefault                =   0x1000;     // Param has default value.
-        const HasFieldMarshal           =   0x2000;     // Param has FieldMarshal.
+        /// Mask for the flags reserved for the runtime.
+        const ReservedMask = 0xf000;
+        /// Has a default value (Constant table).
+        const HasDefault = 0x1000;
+        /// Has marshalling info (FieldMarshal table).
+        const HasFieldMarshal = 0x2000;
 
-        const Unused                    =   0xcfe0;
+        /// Bits ECMA-335 leaves unused.
+        const Unused = 0xcfe0;
     }
 }
 
+/// A row of the Param table (ECMA-335 §II.22.33): a parameter's name and flags.
+/// Parameter types are in the method's signature, not here.
 #[derive(Debug, Clone)]
 pub struct ParamTableRow {
+    /// `[In]`/`[Out]`, optional, and whether it has a default or marshalling.
     pub flags: ParamFlags,
+    /// Position: 1 for the first parameter, 0 for the return value.
     pub sequence: u16,
+    /// Parameter name in #Strings.
     pub name: StringsStreamOffset,
 }
 
@@ -428,9 +567,13 @@ impl<'a> ReadData<ParamTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the InterfaceImpl table (ECMA-335 §II.22.23): an interface a type
+/// implements.
 #[derive(Debug, Clone)]
 pub struct InterfaceImplTableRow {
+    /// The implementing type.
     pub class: TypeDefTableOffset,
+    /// The implemented interface.
     pub interface: CodedToken<TypeDefOrRefToken>,
 }
 
@@ -450,10 +593,15 @@ impl<'a> ReadData<InterfaceImplTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the MemberRef table (ECMA-335 §II.22.25): a reference to a method
+/// or field, usually of a type in another module.
 #[derive(Debug, Clone)]
 pub struct MemberRefTableRow {
+    /// Where the member is, usually its declaring type.
     pub class: CodedToken<MemberRefParentToken>,
+    /// Member name in #Strings.
     pub name: StringsStreamOffset,
+    /// Method or field signature in #Blob.
     pub signature: BlobStreamOffset,
 }
 
@@ -475,11 +623,17 @@ impl<'a> ReadData<MemberRefTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the Constant table (ECMA-335 §II.22.9): the default value of a field,
+/// parameter or property.
 #[derive(Debug, Clone)]
 pub struct ConstantTableRow {
+    /// Element type of the value (§II.23.1.16), e.g. `ELEMENT_TYPE_I4`.
     pub ty: u8,
+    /// Padding byte, 0.
     pub padding: u8,
+    /// The field, parameter or property the value belongs to.
     pub parent: CodedToken<HasConstantToken>,
+    /// The value's bytes in #Blob.
     pub value: BlobStreamOffset,
 }
 
@@ -503,10 +657,15 @@ impl<'a> ReadData<ConstantTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the CustomAttribute table (ECMA-335 §II.22.10): a custom attribute
+/// applied to something.
 #[derive(Debug, Clone)]
 pub struct CustomAttributeTableRow {
+    /// What the attribute is applied to.
     pub parent: CodedToken<HasCustomAttributeToken>,
+    /// The attribute's constructor.
     pub ty: CodedToken<CustomAttributeTypeToken>,
+    /// Constructor and named arguments (§II.23.3) in #Blob.
     pub value: BlobStreamOffset,
 }
 
@@ -528,9 +687,13 @@ impl<'a> ReadData<CustomAttributeTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the FieldMarshal table (ECMA-335 §II.22.17): how a field or
+/// parameter marshals to native code.
 #[derive(Debug, Clone)]
 pub struct FieldMarshalTableRow {
+    /// The field or parameter.
     pub parent: CodedToken<HasFieldMarshalToken>,
+    /// Marshalling descriptor (§II.23.4) in #Blob.
     pub native_type: BlobStreamOffset,
 }
 
@@ -550,10 +713,15 @@ impl<'a> ReadData<FieldMarshalTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the DeclSecurity table (ECMA-335 §II.22.11): a declarative security
+/// permission set.
 #[derive(Debug, Clone)]
 pub struct DeclSecurityTableRow {
+    /// Security action, e.g. `Demand` or `Assert`.
     pub action: u16,
+    /// The type, method or assembly the permissions apply to.
     pub parent: CodedToken<HasDeclSecurityToken>,
+    /// The permission set in #Blob.
     pub permission_set: BlobStreamOffset,
 }
 
@@ -575,10 +743,15 @@ impl<'a> ReadData<DeclSecurityTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the ClassLayout table (ECMA-335 §II.22.8): explicit packing and size
+/// of a type.
 #[derive(Debug, Clone)]
 pub struct ClassLayoutTableRow {
+    /// Field alignment in bytes (`Pack`); 0 for the default.
     pub packing_size: u16,
+    /// Size of the type in bytes (`Size`); 0 for the default.
     pub class_size: u32,
+    /// The type this layout applies to.
     pub parent: TypeDefTableOffset,
 }
 
@@ -600,9 +773,13 @@ impl<'a> ReadData<ClassLayoutTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the FieldLayout table (ECMA-335 §II.22.16): a field's offset in an
+/// explicit layout type.
 #[derive(Debug, Clone)]
 pub struct FieldLayoutTableRow {
+    /// Byte offset of the field within its type.
     pub offset: u32,
+    /// The field.
     pub field: FieldTableOffset,
 }
 
@@ -621,8 +798,11 @@ impl<'a> ReadData<FieldLayoutTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the StandAloneSig table (ECMA-335 §II.22.36): a signature that isn't
+/// a member's, such as a method body's locals or a `calli` call site.
 #[derive(Debug, Clone)]
 pub struct StandAloneSigTableRow {
+    /// The signature in #Blob.
     pub signature: BlobStreamOffset,
 }
 
@@ -640,9 +820,14 @@ impl<'a> ReadData<StandAloneSigTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the EventMap table (ECMA-335 §II.22.12): the run of events a type
+/// owns.
 #[derive(Debug, Clone)]
 pub struct EventMapTableRow {
+    /// The owning type.
     pub parent: TypeDefTableOffset,
+    /// First of the type's events. They run up to the next row's
+    /// `event_list`.
     pub event_list: EventTableOffset,
 }
 
@@ -662,8 +847,11 @@ impl<'a> ReadData<EventMapTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the EventPtr table: an indirection that unoptimized (`#-`)
+/// metadata uses to list Events out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct EventPtrTableRow {
+    /// The Event row this slot stands for.
     pub event: EventTableOffset,
 }
 
@@ -682,21 +870,29 @@ impl<'a> ReadData<EventPtrTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of an Event row (ECMA-335 §II.23.1.4).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct EventFlags: u16 {
-        const SpecialName           =   0x0200;     // const ent is special. Name describes how.
+        /// The name has a special meaning, described by the name.
+        const SpecialName = 0x0200;
 
-        // Reserved flags for Runtime use only.
-        const ReservedMask          =   0x0400;
-        const RTSpecialName         =   0x0400;     // Runtime(metadata internal APIs) should check name encoding.
+        /// Mask for the flags reserved for the runtime.
+        const ReservedMask = 0x0400;
+        /// The runtime checks the name's encoding.
+        const RTSpecialName = 0x0400;
     }
 }
 
+/// A row of the Event table (ECMA-335 §II.22.13): an event. Its accessors are
+/// found through the MethodSemantics table.
 #[derive(Debug, Clone)]
 pub struct EventTableRow {
+    /// Special name flags.
     pub event_flags: EventFlags,
+    /// Event name in #Strings.
     pub name: StringsStreamOffset,
+    /// The event's delegate type.
     pub event_type: CodedToken<TypeDefOrRefToken>,
 }
 
@@ -718,9 +914,14 @@ impl<'a> ReadData<EventTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the PropertyMap table (ECMA-335 §II.22.35): the run of properties a
+/// type owns.
 #[derive(Debug, Clone)]
 pub struct PropertyMapTableRow {
+    /// The owning type.
     pub parent: TypeDefTableOffset,
+    /// First of the type's properties. They run up to the next row's
+    /// `property_list`.
     pub property_list: PropertyTableOffset,
 }
 
@@ -740,8 +941,11 @@ impl<'a> ReadData<PropertyMapTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the PropertyPtr table: an indirection that unoptimized (`#-`)
+/// metadata uses to list Propertys out of order. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct PropertyPtrTableRow {
+    /// The Property row this slot stands for.
     pub property: PropertyTableOffset,
 }
 
@@ -760,25 +964,35 @@ impl<'a> ReadData<PropertyPtrTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of a Property row (ECMA-335 §II.23.1.14).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct PropertyFlags: u16 {
-        const SpecialName           =   0x0200;     // const operty is special. Name describes how.
+        /// The name has a special meaning, described by the name.
+        const SpecialName = 0x0200;
 
-        // Reserved flags for Runtime use only.
-        const ReservedMask          =   0xf400;
-        const RTSpecialName         =   0x0400;     // Runtime(metadata internal APIs) should check name encoding.
-        const HasDefault            =   0x1000;     // const operty has default
+        /// Mask for the flags reserved for the runtime.
+        const ReservedMask = 0xf400;
+        /// The runtime checks the name's encoding.
+        const RTSpecialName = 0x0400;
+        /// Has a default value (Constant table).
+        const HasDefault = 0x1000;
 
-        const Unused                =   0xe9ff;
+        /// Bits ECMA-335 leaves unused.
+        const Unused = 0xe9ff;
     }
 }
 
+/// A row of the Property table (ECMA-335 §II.22.34): a property. Its accessors
+/// are found through the MethodSemantics table.
 #[derive(Debug, Clone)]
 pub struct PropertyTableRow {
+    /// Special name flags, and whether it has a default value.
     pub prop_flags: PropertyFlags,
+    /// Property name in #Strings.
     pub name: StringsStreamOffset,
-    // indexes the signature in the Blob heap of the Property
+    /// Property signature (§II.23.2.5) in #Blob: its type and index
+    /// parameters.
     pub ty: BlobStreamOffset,
 }
 
@@ -801,22 +1015,34 @@ impl<'a> ReadData<PropertyTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// The role of a method in a MethodSemantics row (ECMA-335 §II.23.1.12).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct MethodSemanticsFlags: u16 {
-        const Setter    =   0x0001;     // Setter for property
-        const Getter    =   0x0002;     // Getter for property
-        const Other     =   0x0004;     // other method for property or event
-        const AddOn     =   0x0008;     // AddOn method for event
-        const RemoveOn  =   0x0010;     // RemoveOn method for event
-        const Fire      =   0x0020;     // Fire method for event
+        /// The property's setter.
+        const Setter = 0x0001;
+        /// The property's getter.
+        const Getter = 0x0002;
+        /// Another method of the property or event.
+        const Other = 0x0004;
+        /// The event's `add` method.
+        const AddOn = 0x0008;
+        /// The event's `remove` method.
+        const RemoveOn = 0x0010;
+        /// The event's `raise` method.
+        const Fire = 0x0020;
     }
 }
 
+/// A row of the MethodSemantics table (ECMA-335 §II.22.28): ties a method to a
+/// property or event as its getter, setter, `add`, `remove`, ...
 #[derive(Debug, Clone)]
 pub struct MethodSemanticsTableRow {
+    /// The method's role.
     pub semantic: MethodSemanticsFlags,
+    /// The accessor method.
     pub method: MethodTableOffset,
+    /// The property or event.
     pub association: CodedToken<HasSemanticToken>,
 }
 
@@ -838,10 +1064,15 @@ impl<'a> ReadData<MethodSemanticsTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the MethodImpl table (ECMA-335 §II.22.27): an explicit override,
+/// such as an explicit interface implementation.
 #[derive(Debug, Clone)]
 pub struct MethodImplTableRow {
+    /// The type the override is in.
     pub class: TypeDefTableOffset,
+    /// The implementing method.
     pub method_body: CodedToken<MethodDefOrRefToken>,
+    /// The method being overridden or implemented.
     pub method_declaration: CodedToken<MethodDefOrRefToken>,
 }
 
@@ -863,8 +1094,11 @@ impl<'a> ReadData<MethodImplTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the ModuleRef table (ECMA-335 §II.22.31): another module, either a
+/// native library for P/Invoke or a module of this assembly.
 #[derive(Debug, Clone)]
 pub struct ModuleRefTableRow {
+    /// Module or library name in #Strings.
     pub name: StringsStreamOffset,
 }
 
@@ -880,8 +1114,11 @@ impl<'a> ReadData<ModuleRefTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the TypeSpec table (ECMA-335 §II.22.39): a constructed type, such as
+/// a generic instance, array or pointer, where a token is needed.
 #[derive(Debug, Clone)]
 pub struct TypeSpecTableRow {
+    /// Type signature (§II.23.2.14) in #Blob.
     pub signature: BlobStreamOffsetTypeSpec,
 }
 
@@ -900,48 +1137,78 @@ impl<'a> ReadData<TypeSpecTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of an ImplMap row (ECMA-335 §II.23.1.8): how a P/Invoke call finds
+    /// its native function and marshals strings.
+    ///
+    /// The masked groups are values, not bits: compare
+    /// `flags & PInvokeMapFlags::CharSetMask` against one.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct PInvokeMapFlags: u16 {
-        const NoMangle          = 0x0001;   // Pinvoke is to use the member name as specified.
+        /// Use the name exactly as given; don't try `A`/`W` suffixed names.
+        const NoMangle = 0x0001;
 
-        // Use this mask to retrieve the CharSet information.
-        const CharSetMask       = 0x0006;
-        const CharSetNotSpec    = 0x0000;
-        const CharSetAnsi       = 0x0002;
-        const CharSetUnicode    = 0x0004;
-        const CharSetAuto       = 0x0006;
+        /// Mask for the character set values.
+        const CharSetMask = 0x0006;
+        /// Character set not specified.
+        const CharSetNotSpec = 0x0000;
+        /// Strings marshal as ANSI.
+        const CharSetAnsi = 0x0002;
+        /// Strings marshal as UTF-16.
+        const CharSetUnicode = 0x0004;
+        /// The platform picks the character set.
+        const CharSetAuto = 0x0006;
 
+        /// Best-fit mapping as the assembly specifies.
+        const BestFitUseAssem = 0x0000;
+        /// Map unmappable characters to close matches.
+        const BestFitEnabled = 0x0010;
+        /// Don't map unmappable characters to close matches.
+        const BestFitDisabled = 0x0020;
+        /// Mask for the best-fit values.
+        const BestFitMask = 0x0030;
 
-        const BestFitUseAssem   = 0x0000;
-        const BestFitEnabled    = 0x0010;
-        const BestFitDisabled   = 0x0020;
-        const BestFitMask       = 0x0030;
+        /// Throw on unmappable characters as the assembly specifies.
+        const ThrowOnUnmappableCharUseAssem = 0x0000;
+        /// Throw on unmappable characters.
+        const ThrowOnUnmappableCharEnabled = 0x1000;
+        /// Don't throw on unmappable characters.
+        const ThrowOnUnmappableCharDisabled = 0x2000;
+        /// Mask for the throw-on-unmappable values.
+        const ThrowOnUnmappableCharMask = 0x3000;
 
-        const ThrowOnUnmappableCharUseAssem   = 0x0000;
-        const ThrowOnUnmappableCharEnabled    = 0x1000;
-        const ThrowOnUnmappableCharDisabled   = 0x2000;
-        const ThrowOnUnmappableCharMask       = 0x3000;
+        /// The native function sets the last error (`SetLastError = true`).
+        const SupportsLastError = 0x0040;
 
-        const SupportsLastError = 0x0040;   // Information about target function. Not relevant for fields.
+        /// Mask for the calling convention values.
+        const CallConvMask = 0x0700;
+        /// The platform's default calling convention.
+        const CallConvWinapi = 0x0100;
+        /// `cdecl`.
+        const CallConvCdecl = 0x0200;
+        /// `stdcall`.
+        const CallConvStdcall = 0x0300;
+        /// `thiscall`.
+        const CallConvThiscall = 0x0400;
+        /// `fastcall`.
+        const CallConvFastcall = 0x0500;
 
-        // None of the calling convention flags is relevant for fields.
-        const CallConvMask      = 0x0700;
-        const CallConvWinapi    = 0x0100;   // Pinvoke will use native callconv appropriate to target windows platform.
-        const CallConvCdecl     = 0x0200;
-        const CallConvStdcall   = 0x0300;
-        const CallConvThiscall  = 0x0400;   // In M9; pinvoke will raise exception.
-        const CallConvFastcall  = 0x0500;
-
-        const MaxValue          = 0xFFFF;
+        /// Range check value, not a flag.
+        const MaxValue = 0xFFFF;
     }
 }
 
+/// A row of the ImplMap table (ECMA-335 §II.22.22): the native function a
+/// P/Invoke method calls.
 #[derive(Debug, Clone)]
 pub struct ImplMapTableRow {
+    /// Character set, calling convention and error handling.
     pub mapping_flags: PInvokeMapFlags,
+    /// The P/Invoke method.
     pub member_forwarded: CodedToken<MemberForwardedToken>,
+    /// Name of the native function in #Strings.
     pub import_name: StringsStreamOffset,
+    /// The native library.
     pub import_scope: ModuleRefTableOffset,
 }
 
@@ -965,9 +1232,13 @@ impl<'a> ReadData<ImplMapTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the FieldRVA table (ECMA-335 §II.22.18): a field's initial data in
+/// the image, e.g. the bytes behind an array initializer.
 #[derive(Debug, Clone)]
 pub struct FieldRVATableRow {
+    /// RVA of the data.
     pub rva: u32,
+    /// The field.
     pub field: FieldTableOffset,
 }
 
@@ -986,9 +1257,12 @@ impl<'a> ReadData<FieldRVATableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the ENCLog table: an Edit and Continue log entry. Not in ECMA-335.
 #[derive(Debug, Clone)]
 pub struct ENCLogTableRow {
+    /// Token of the changed row.
     pub token: u32,
+    /// What was done to it.
     pub func_code: u32,
 }
 
@@ -1007,8 +1281,11 @@ impl<'a> ReadData<ENCLogTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the ENCMap table: an Edit and Continue token map entry. Not in
+/// ECMA-335.
 #[derive(Debug, Clone)]
 pub struct ENCMapTableRow {
+    /// Token of a row in this delta.
     pub token: u32,
 }
 
@@ -1027,39 +1304,65 @@ impl<'a> ReadData<ENCMapTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of an Assembly or AssemblyRef row (ECMA-335 §II.23.1.2).
+    ///
+    /// The processor architecture (`PA_*`) is a value under `PA_Mask`, not bits.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct AssemblyFlags: u32 {
-        const PublicKey             =   0x0001;     // The assembly ref holds the full (unhashed) public key.
+        /// The row holds the full public key, not its token.
+        const PublicKey = 0x0001;
 
-        const PA_None               =   0x0000;     // Processor Architecture unspecified
-        const PA_MSIL               =   0x0010;     // Processor Architecture: neutral (PE32)
-        const PA_x86                =   0x0020;     // Processor Architecture: x86 (PE32)
-        const PA_IA64               =   0x0030;     // Processor Architecture: Itanium (PE32+)
-        const PA_AMD64              =   0x0040;     // Processor Architecture: AMD X64 (PE32+)
-        const PA_Specified          =   0x0080;     // Propagate PA flags to AssemblyRef record
-        const PA_Mask               =   0x0070;     // Bits describing the processor architecture
-        const PA_FullMask           =   0x00F0;     // Bits describing the PA incl. Specified
-        const PA_Shift              =   0x0004;     // NOT A FLAG; shift count in PA flags <--> index conversion
+        /// Processor architecture not specified.
+        const PA_None = 0x0000;
+        /// Processor neutral (AnyCPU).
+        const PA_MSIL = 0x0010;
+        /// x86.
+        const PA_x86 = 0x0020;
+        /// Itanium.
+        const PA_IA64 = 0x0030;
+        /// x64.
+        const PA_AMD64 = 0x0040;
+        /// The architecture bits are set and carry over to AssemblyRef rows.
+        const PA_Specified = 0x0080;
+        /// Mask for the processor architecture value.
+        const PA_Mask = 0x0070;
+        /// Mask for the processor architecture value plus `PA_Specified`.
+        const PA_FullMask = 0x00F0;
+        /// Not a flag: shift from the architecture bits to an index.
+        const PA_Shift = 0x0004;
 
-        const EnableJITcompileTracking  =   0x8000; // From "DebuggableAttribute".
-        const DisableJITcompileOptimizer=   0x4000; // From "DebuggableAttribute".
+        /// JIT tracking on (from `DebuggableAttribute`).
+        const EnableJITcompileTracking = 0x8000;
+        /// JIT optimizations off (from `DebuggableAttribute`).
+        const DisableJITcompileOptimizer = 0x4000;
 
-        const Retargetable          =   0x0100;     // The assembly can be retargeted (at runtime) to an
-                                                // assembly from a different publisher.
+        /// Can be retargeted at runtime to an assembly from another publisher.
+        const Retargetable = 0x0100;
     }
 }
 
+/// A row of the Assembly table (ECMA-335 §II.22.2): this assembly's name,
+/// version and key. A netmodule has none.
 #[derive(Debug, Clone)]
 pub struct AssemblyTableRow {
+    /// Hash algorithm of the File table hashes, e.g. `0x8004` for SHA-1.
     pub hash_alg_id: u32,
+    /// First part of the version.
     pub major_version: u16,
+    /// Second part of the version.
     pub minor_version: u16,
+    /// Third part of the version.
     pub build_number: u16,
+    /// Fourth part of the version.
     pub revision_number: u16,
+    /// Public key, retargetable and processor architecture.
     pub flags: AssemblyFlags,
+    /// Full public key in #Blob; 0 if the assembly isn't signed.
     pub public_key: BlobStreamOffset,
+    /// Assembly name, without extension, in #Strings.
     pub name: StringsStreamOffset,
+    /// Culture, e.g. `en-US`, in #Strings; empty for neutral.
     pub locale: StringsStreamOffset,
 }
 
@@ -1099,8 +1402,11 @@ impl<'a> ReadData<AssemblyTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the AssemblyProcessor table (ECMA-335 §II.22.4). Unused: the
+/// runtime ignores it.
 #[derive(Debug, Clone)]
 pub struct AssemblyProcessorTableRow {
+    /// Processor id.
     pub processor: u32,
 }
 
@@ -1118,10 +1424,15 @@ impl<'a> ReadData<AssemblyProcessorTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the AssemblyOS table (ECMA-335 §II.22.3). Unused: the runtime
+/// ignores it.
 #[derive(Debug, Clone)]
 pub struct AssemblyOSTableRow {
+    /// Target OS platform id.
     pub os_platform_id: u32,
+    /// Target OS major version.
     pub os_major_version: u32,
+    /// Target OS minor version.
     pub os_minor_version: u32,
 }
 
@@ -1141,16 +1452,27 @@ impl<'a> ReadData<AssemblyOSTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the AssemblyRef table (ECMA-335 §II.22.5): an assembly this module
+/// references.
 #[derive(Debug, Clone)]
 pub struct AssemblyRefTableRow {
+    /// First part of the version.
     pub major_version: u16,
+    /// Second part of the version.
     pub minor_version: u16,
+    /// Third part of the version.
     pub build_number: u16,
+    /// Fourth part of the version.
     pub revision_number: u16,
+    /// `PublicKey` says whether `public_key_or_token` is a full key.
     pub flags: AssemblyFlags,
+    /// Public key or its 8-byte token in #Blob; 0 if unsigned.
     pub public_key_or_token: BlobStreamOffset,
+    /// Assembly name, without extension, in #Strings.
     pub name: StringsStreamOffset,
+    /// Culture, e.g. `en-US`, in #Strings; empty for neutral.
     pub locale: StringsStreamOffset,
+    /// Hash of the referenced assembly in #Blob; usually 0.
     pub hash_value: BlobStreamOffset,
 }
 
@@ -1184,9 +1506,13 @@ impl<'a> ReadData<AssemblyRefTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the AssemblyRefProcessor table (ECMA-335 §II.22.7). Unused: the
+/// runtime ignores it.
 #[derive(Debug, Clone)]
 pub struct AssemblyRefProcessorTableRow {
+    /// Processor id.
     pub processor: u32,
+    /// The reference this applies to.
     pub assembly_ref: AssemblyRefTableOffset,
 }
 
@@ -1206,11 +1532,17 @@ impl<'a> ReadData<AssemblyRefProcessorTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the AssemblyRefOS table (ECMA-335 §II.22.6). Unused: the runtime
+/// ignores it.
 #[derive(Debug, Clone)]
 pub struct AssemblyRefOSTableRow {
+    /// Target OS platform id.
     pub os_platform_id: u32,
+    /// Target OS major version.
     pub os_major_version: u32,
+    /// Target OS minor version.
     pub os_minor_version: u32,
+    /// The reference this applies to.
     pub assembly_ref: AssemblyRefTableOffset,
 }
 
@@ -1235,18 +1567,27 @@ impl<'a> ReadData<AssemblyRefOSTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of a File row (ECMA-335 §II.23.1.6).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct FileFlags: u32 {
-        const ContainsMetaData      =   0x0000;     // This is not a resource file
-        const ContainsNoMetaData    =   0x0001;     // This is a resource file or other non-metadata-containing file                                      // assembly from a different publisher.
+        /// Has metadata (a module). This is 0, so test for `ContainsNoMetaData`
+        /// instead.
+        const ContainsMetaData = 0x0000;
+        /// Has no metadata: a resource or other file.
+        const ContainsNoMetaData = 0x0001;
     }
 }
 
+/// A row of the File table (ECMA-335 §II.22.19): another file of a multi-file
+/// assembly.
 #[derive(Debug, Clone)]
 pub struct FileTableRow {
+    /// Whether the file has metadata.
     pub flags: FileFlags,
+    /// File name in #Strings.
     pub name: StringsStreamOffset,
+    /// Hash of the file's contents in #Blob.
     pub hash_value: BlobStreamOffset,
 }
 
@@ -1268,12 +1609,20 @@ impl<'a> ReadData<FileTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the ExportedType table (ECMA-335 §II.22.14): a type this assembly
+/// exposes from elsewhere, such as a type forwarder or a type in another module.
 #[derive(Debug, Clone)]
 pub struct ExportedTypeTableRow {
+    /// Visibility; `Forwarder` for a type forwarder.
     pub flags: TypeAttributes,
+    /// Hint: the type's TypeDef row in the other module. May be 0.
     pub type_def_id: u32,
+    /// Type name in #Strings.
     pub type_name: StringsStreamOffset,
+    /// Namespace in #Strings.
     pub type_namespace: StringsStreamOffset,
+    /// Where the type is: a File, an AssemblyRef (for a forwarder), or
+    /// for a nested type the enclosing ExportedType.
     pub implementation: CodedToken<ImplementationToken>,
 }
 
@@ -1300,20 +1649,32 @@ impl<'a> ReadData<ExportedTypeTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of a ManifestResource row (ECMA-335 §II.23.1.9).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct ManifestResourceFlags: u32 {
-        const VisibilityMask        =   0x0007;
-        const Public                =   0x0001;     // The Resource is exported from the Assembly.
-        const Private               =   0x0002;     // The Resource is private to the Assembly.
+        /// Mask for the visibility values.
+        const VisibilityMask = 0x0007;
+        /// Exported from the assembly.
+        const Public = 0x0001;
+        /// Private to the assembly.
+        const Private = 0x0002;
     }
 }
 
+/// A row of the ManifestResource table (ECMA-335 §II.22.24): a resource,
+/// embedded in this image or in another file or assembly.
 #[derive(Debug, Clone)]
 pub struct ManifestResourceTableRow {
+    /// Byte offset of the data: in the image's resources directory when
+    /// embedded, otherwise in the file.
     pub offset: u32,
+    /// Public or private.
     pub flags: ManifestResourceFlags,
+    /// Resource name in #Strings.
     pub name: StringsStreamOffset,
+    /// Where the data is: null (row 0) for this image, otherwise a File
+    /// or an AssemblyRef.
     pub implementation: CodedToken<ImplementationToken>,
 }
 
@@ -1337,9 +1698,13 @@ impl<'a> ReadData<ManifestResourceTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the NestedClass table (ECMA-335 §II.22.32): which type a nested type
+/// is declared in.
 #[derive(Debug, Clone)]
 pub struct NestedClassTableRow {
+    /// The nested type.
     pub nested_class: TypeDefTableOffset,
+    /// The type it is declared in.
     pub enclosing_class: TypeDefTableOffset,
 }
 
@@ -1360,32 +1725,46 @@ impl<'a> ReadData<NestedClassTableRow> for TablesStreamReader<'a> {
 }
 
 bitflags! {
+    /// Flags of a GenericParam row (ECMA-335 §II.23.1.7): variance and special
+    /// constraints.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct GenericParamFlags: u16 {
-        // Variance of type parameters; only applicable to generic parameters
-        // for generic interfaces and delegates
-        const VarianceMask          =   0x0003;
-        const NonVariant            =   0x0000;
-        const Covariant             =   0x0001;
-        const Contravariant         =   0x0002;
+        /// Mask for the variance values. Only interface and delegate parameters vary.
+        const VarianceMask = 0x0003;
+        /// Invariant.
+        const NonVariant = 0x0000;
+        /// Covariant (`out T`).
+        const Covariant = 0x0001;
+        /// Contravariant (`in T`).
+        const Contravariant = 0x0002;
 
-        // Special constraints; applicable to any type parameters
-        const SpecialConstraintMask =  0x001C;
-        const NoSpecialConstraint   =   0x0000;
-        const ReferenceTypeConstraint = 0x0004;      // type argument must be a reference type
-        const NotNullableValueTypeConstraint   =   0x0008; // type argument must be a value type but not Nullable
-        const DefaultConstructorConstraint = 0x0010; // type argument must have a public default constructor
+        /// Mask for the special constraints.
+        const SpecialConstraintMask = 0x001C;
+        /// No special constraint.
+        const NoSpecialConstraint = 0x0000;
+        /// Must be a reference type (`where T : class`).
+        const ReferenceTypeConstraint = 0x0004;
+        /// Must be a non-nullable value type (`where T : struct`).
+        const NotNullableValueTypeConstraint = 0x0008;
+        /// Must have a public parameterless constructor (`where T : new()`).
+        const DefaultConstructorConstraint = 0x0010;
     }
 }
 
+/// A row of the GenericParam table (ECMA-335 §II.22.20): a generic parameter of
+/// a type or method.
 #[derive(Debug, Clone)]
 pub struct GenericParamTableRow {
+    /// Position in the owner's parameter list, from 0.
     pub number: u16,
+    /// Variance and special constraints.
     pub flags: GenericParamFlags,
+    /// The generic type or method.
     pub owner: CodedToken<TypeOrMethodDefToken>,
+    /// Parameter name, e.g. `T`, in #Strings.
     pub name: StringsStreamOffset,
-    // Kind is only in assemblies of version 1.1
+    /// An extra column only in version 1.1 tables streams; `None` otherwise.
     pub kind: Option<CodedToken<TypeDefOrRefToken>>,
 }
 
@@ -1417,9 +1796,13 @@ impl<'a> ReadData<GenericParamTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the MethodSpec table (ECMA-335 §II.22.29): a generic method
+/// instance, e.g. `M<int>`.
 #[derive(Debug, Clone)]
 pub struct MethodSpecTableRow {
+    /// The generic method.
     pub method: CodedToken<MethodDefOrRefToken>,
+    /// Type arguments (§II.23.2.15) in #Blob.
     pub instantiation: BlobStreamOffset,
 }
 
@@ -1439,9 +1822,13 @@ impl<'a> ReadData<MethodSpecTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the GenericParamConstraint table (ECMA-335 §II.22.21): a type a
+/// generic parameter must derive from or implement.
 #[derive(Debug, Clone)]
 pub struct GenericParamConstraintTableRow {
+    /// The constrained generic parameter.
     pub owner: GenericParamTableOffset,
+    /// The required base type or interface.
     pub constraint: CodedToken<TypeDefOrRefToken>,
 }
 
@@ -1461,11 +1848,16 @@ impl<'a> ReadData<GenericParamConstraintTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the Portable PDB Document table: a source file.
 #[derive(Debug, Clone)]
 pub struct DocumentTableRow {
+    /// Path of the file, as a document name blob, in #Blob.
     pub name: BlobStreamOffset,
+    /// Hash algorithm of `hash` in #GUID.
     pub hash_algorithm: GuidStreamOffset,
+    /// Hash of the file's contents in #Blob.
     pub hash: BlobStreamOffset,
+    /// Source language (e.g. C#) in #GUID.
     pub language: GuidStreamOffset,
 }
 
@@ -1489,9 +1881,13 @@ impl<'a> ReadData<DocumentTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the Portable PDB MethodDebugInformation table: the sequence points
+/// of the MethodDef with the same row number.
 #[derive(Debug, Clone)]
 pub struct MethodDebugInformationTableRow {
+    /// The source file; 0 when the points span several files.
     pub document: DocumentTableRowOffset,
+    /// Sequence points in #Blob; 0 if there are none.
     pub sequence_points: BlobStreamOffset,
 }
 
@@ -1511,13 +1907,21 @@ impl<'a> ReadData<MethodDebugInformationTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the Portable PDB LocalScope table: a range of a method body where
+/// some locals and constants are in scope.
 #[derive(Debug, Clone)]
 pub struct LocalScopeTableRow {
+    /// The method.
     pub method: MethodTableOffset,
+    /// The namespace imports in effect.
     pub import_scope: ImportScopeTableOffset,
+    /// First of the scope's local variables.
     pub variable_list: LocalVariableTableOffset,
+    /// First of the scope's local constants.
     pub constant_list: LocalConstantTableOffset,
+    /// IL offset where the scope starts.
     pub start_offset: u32,
+    /// Length of the scope in IL bytes.
     pub length: u32,
 }
 
@@ -1544,10 +1948,16 @@ impl<'a> ReadData<LocalScopeTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the Portable PDB LocalVariable table: a local variable's name.
+///
+/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct LocalVariableTableRow {
+    /// Not read yet.
     pub attributes: (),
+    /// Not read yet.
     pub index: (),
+    /// Not read yet.
     pub name: (),
 }
 
@@ -1567,9 +1977,14 @@ impl<'a> ReadData<LocalVariableTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the Portable PDB LocalConstant table: a local constant's name and value.
+///
+/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct LocalConstantTableRow {
+    /// Not read yet.
     pub name: (),
+    /// Not read yet.
     pub signature: (),
 }
 
@@ -1588,9 +2003,14 @@ impl<'a> ReadData<LocalConstantTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the Portable PDB ImportScope table: a set of namespace imports.
+///
+/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct ImportScopeTableRow {
+    /// Not read yet.
     pub parent: (),
+    /// Not read yet.
     pub imports: (),
 }
 
@@ -1609,9 +2029,15 @@ impl<'a> ReadData<ImportScopeTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the Portable PDB StateMachineMethod table: ties an async or iterator `MoveNext` to the
+/// method that starts it.
+///
+/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct StateMachineMethodTableRow {
+    /// Not read yet.
     pub move_next_method: (),
+    /// Not read yet.
     pub kickoff_method: (),
 }
 
@@ -1630,10 +2056,17 @@ impl<'a> ReadData<StateMachineMethodTableRow> for TablesStreamReader<'a> {
     }
 }
 
+/// A row of the Portable PDB CustomDebugInformation table: extra debug data attached to
+/// anything.
+///
+/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct CustomDebugInformationTableRow {
+    /// Not read yet.
     pub parent: (),
+    /// Not read yet.
     pub kind: (),
+    /// Not read yet.
     pub value: (),
 }
 

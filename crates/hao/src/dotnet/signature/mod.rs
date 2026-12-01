@@ -1,4 +1,28 @@
-//! Signature blobs (ECMA-335 II.23.2).
+//! Type and method signatures (ECMA-335 II.23.2).
+//!
+//! A [`TypeSig`] is a type as used by a member: `int`, `string[]`,
+//! `List<T>`, `ref Point`. A [`MethodSig`] is a method's return and parameter
+//! types plus its calling convention, and [`FieldSig`]/[`PropertySig`] the
+//! same for fields and properties. They are decoded from (and encoded back to)
+//! the metadata's signature blobs when a module is loaded and written.
+//!
+//! Built-in types are constants or [`PrimitiveType`]s; named types are
+//! [`TypeDefOrRef`] handles from the module the signature is used in:
+//!
+//! ```
+//! use hao::dotnet::entries::well_known::SystemCollectionsGenericType;
+//! use hao::prelude::*;
+//!
+//! let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//! let list = module.corlib_type(SystemCollectionsGenericType::List_1).unwrap();
+//!
+//! // static List<string> Split(string text, char[] separators)
+//! let sig = MethodSig::new_static(
+//!     TypeSig::generic_class(list, vec![TypeSig::STRING]),
+//!     vec![TypeSig::STRING, TypeSig::sz_array(TypeSig::CHAR)],
+//! );
+//! assert_eq!(sig.params.len(), 2);
+//! ```
 
 mod reader;
 mod writer;
@@ -11,92 +35,150 @@ use strum::{EnumString, FromRepr, IntoStaticStr};
 
 use crate::dotnet::entries::TypeDefOrRef;
 
+/// An `ELEMENT_TYPE_*` byte: the tag at the start of each type in a signature
+/// blob (ECMA-335 II.23.1.16).
+///
+/// This is the raw encoding; parsed signatures use [`TypeSig`] instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u8)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub enum ElementType {
+    /// Marks the end of a list; not a type.
     End = 0x00,
+    /// `void`.
     Void = 0x01,
+    /// `bool`.
     Boolean = 0x02,
+    /// `char`, a UTF-16 code unit.
     Char = 0x03,
+    /// `sbyte`.
     I1 = 0x04,
+    /// `byte`.
     U1 = 0x05,
+    /// `short`.
     I2 = 0x06,
+    /// `ushort`.
     U2 = 0x07,
+    /// `int`.
     I4 = 0x08,
+    /// `uint`.
     U4 = 0x09,
+    /// `long`.
     I8 = 0x0A,
+    /// `ulong`.
     U8 = 0x0B,
+    /// `float`.
     R4 = 0x0C,
+    /// `double`.
     R8 = 0x0D,
+    /// `string`.
     String = 0x0E,
+    /// An unmanaged pointer, `T*`; followed by `T`.
     Ptr = 0x0F,
+    /// A managed reference, `ref T`; followed by `T`.
     ByRef = 0x10,
+    /// A value type; followed by its `TypeDefOrRef` token.
     ValueType = 0x11,
+    /// A reference type; followed by its `TypeDefOrRef` token.
     Class = 0x12,
+    /// A generic parameter of the enclosing type (`!0`); followed by its index.
     Var = 0x13,
+    /// A multi-dimensional or non-zero-based array, `T[,]`; followed by `T` and the shape.
     Array = 0x14,
+    /// A generic instance, `G<A, B>`; followed by `G` and the arguments.
     GenericInst = 0x15,
+    /// `System.TypedReference`.
     TypedByRef = 0x16,
+    /// `nint` (`System.IntPtr`).
     I = 0x18,
+    /// `nuint` (`System.UIntPtr`).
     U = 0x19,
+    /// A function pointer, `delegate*<...>`; followed by a method signature.
     FnPtr = 0x1B,
+    /// `object`.
     Object = 0x1C,
+    /// A single-dimension, zero-based array, `T[]`; followed by `T`.
     SzArray = 0x1D,
+    /// A generic parameter of the enclosing method (`!!0`); followed by its index.
     MVar = 0x1E,
+    /// A required custom modifier, `modreq(M)`; followed by `M` and the modified type.
     CModReqd = 0x1F,
+    /// An optional custom modifier, `modopt(M)`; followed by `M` and the modified type.
     CModOpt = 0x20,
+    /// Runtime-internal type; never in a file.
     Internal = 0x21,
+    /// Marks where the variable arguments start in a vararg call site.
     Sentinel = 0x41,
+    /// Marks a local as `pinned` (`fixed` in C#); followed by its type.
     Pinned = 0x45,
 }
 
-/// Built-in types. `IntoStaticStr`/[`keyword`](Self::keyword) yields the C#
+/// The built-in types that signatures encode with their own element type
+/// rather than a type token. `IntoStaticStr`/[`keyword`](Self::keyword) yields the C#
 /// keyword (`to_string`); the BCL simple name (`Int32`, `IntPtr`, …) is an extra
 /// parse alias so [`from_clr_name`](Self::from_clr_name) maps `System.*` names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr, IntoStaticStr, EnumString)]
 #[repr(u8)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub enum PrimitiveType {
+    /// `void`, `System.Void`.
     #[strum(to_string = "void", serialize = "Void")]
     Void = 0x01,
+    /// `bool`, `System.Boolean`.
     #[strum(to_string = "bool", serialize = "Boolean")]
     Boolean = 0x02,
+    /// `char`, `System.Char`.
     #[strum(to_string = "char", serialize = "Char")]
     Char = 0x03,
+    /// `sbyte`, `System.SByte`.
     #[strum(to_string = "sbyte", serialize = "SByte")]
     I1 = 0x04,
+    /// `byte`, `System.Byte`.
     #[strum(to_string = "byte", serialize = "Byte")]
     U1 = 0x05,
+    /// `short`, `System.Int16`.
     #[strum(to_string = "short", serialize = "Int16")]
     I2 = 0x06,
+    /// `ushort`, `System.UInt16`.
     #[strum(to_string = "ushort", serialize = "UInt16")]
     U2 = 0x07,
+    /// `int`, `System.Int32`.
     #[strum(to_string = "int", serialize = "Int32")]
     I4 = 0x08,
+    /// `uint`, `System.UInt32`.
     #[strum(to_string = "uint", serialize = "UInt32")]
     U4 = 0x09,
+    /// `long`, `System.Int64`.
     #[strum(to_string = "long", serialize = "Int64")]
     I8 = 0x0A,
+    /// `ulong`, `System.UInt64`.
     #[strum(to_string = "ulong", serialize = "UInt64")]
     U8 = 0x0B,
+    /// `float`, `System.Single`.
     #[strum(to_string = "float", serialize = "Single")]
     R4 = 0x0C,
+    /// `double`, `System.Double`.
     #[strum(to_string = "double", serialize = "Double")]
     R8 = 0x0D,
+    /// `string`, `System.String`.
     #[strum(to_string = "string", serialize = "String")]
     String = 0x0E,
+    /// `System.TypedReference`, the type of `__makeref` results.
     #[strum(to_string = "TypedReference")]
     TypedByRef = 0x16,
+    /// `nint`, `System.IntPtr`.
     #[strum(to_string = "nint", serialize = "IntPtr")]
     I = 0x18,
+    /// `nuint`, `System.UIntPtr`.
     #[strum(to_string = "nuint", serialize = "UIntPtr")]
     U = 0x19,
+    /// `object`, `System.Object`.
     #[strum(to_string = "object", serialize = "Object")]
     Object = 0x1C,
 }
 
 impl PrimitiveType {
+    /// The C# keyword, e.g. `"int"` for [`I4`](Self::I4).
     pub fn keyword(self) -> &'static str {
         self.into()
     }
@@ -119,41 +201,94 @@ impl PrimitiveType {
     }
 }
 
+/// The dimensions of a [`TypeSig::Array`]: its rank and, optionally, the size
+/// and lower bound of the leading dimensions.
+///
+/// `int[,]` is rank 2 with no sizes or bounds. Sizes and bounds may cover fewer
+/// dimensions than the rank; the rest are unspecified.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ArrayShape {
+    /// Number of dimensions.
     pub rank: u32,
+    /// Sizes of the first `sizes.len()` dimensions.
     pub sizes: Vec<u32>,
+    /// Lower bounds of the first `lo_bounds.len()` dimensions (C# arrays use 0).
     pub lo_bounds: Vec<i32>,
 }
 
+/// A type as it appears in a signature: a parameter, return, field, local or
+/// generic argument type.
+///
+/// Named types are [`TypeDefOrRef`] handles into a module, so a `TypeSig` built
+/// for one module should not be used in another without importing it.
+///
+/// ```
+/// use hao::dotnet::signature::{PrimitiveType, TypeSig};
+///
+/// // int[]
+/// let ints = TypeSig::sz_array(TypeSig::INT32);
+/// // byte*
+/// let bytes = TypeSig::ptr(TypeSig::Primitive(PrimitiveType::U1));
+/// // ref int
+/// let by_ref = TypeSig::ByRef(Box::new(TypeSig::INT32));
+///
+/// assert_eq!(ints, TypeSig::SzArray(Box::new(TypeSig::INT32)));
+/// assert!(!bytes.is_void() && by_ref.type_def_or_ref().is_none());
+/// ```
+///
+/// Class and value types need a type from the module, e.g. from
+/// [`Module::corlib_type`](crate::Module::corlib_type) or
+/// [`Module::import_type_from`](crate::Module::import_type_from), then
+/// [`TypeSig::class`] or [`TypeSig::generic_class`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum TypeSig {
+    /// A built-in type: `int`, `string`, `object`, ...
     Primitive(PrimitiveType),
+    /// A struct or enum (`valuetype` in ILAsm).
     ValueType(TypeDefOrRef),
+    /// A class, interface or delegate (`class` in ILAsm).
     Class(TypeDefOrRef),
+    /// An unmanaged pointer, `T*`.
     Ptr(Box<TypeSig>),
+    /// A managed reference, `ref T` / `out T` / `in T`.
     ByRef(Box<TypeSig>),
+    /// A pinned local (`fixed` in C#), which the GC will not move. Only valid on
+    /// locals.
     Pinned(Box<TypeSig>),
+    /// A single-dimension, zero-based array, `T[]`.
     SzArray(Box<TypeSig>),
+    /// Any other array, e.g. `T[,]`: see [`ArrayShape`].
     Array {
+        /// The element type.
         element: Box<TypeSig>,
+        /// The rank, sizes and lower bounds.
         shape: ArrayShape,
     },
+    /// A generic type with arguments, e.g. `List<int>`.
     GenericInst {
+        /// The open generic type, a [`Class`](Self::Class) or
+        /// [`ValueType`](Self::ValueType) of e.g. ``List`1``.
         generic: Box<TypeSig>,
+        /// The type arguments, one per generic parameter.
         args: Vec<TypeSig>,
     },
     /// Generic parameter of the enclosing type.
     Var(u32),
     /// Generic parameter of the enclosing method.
     MVar(u32),
+    /// A function pointer, `delegate*<...>`, with its signature.
     FnPtr(Box<MethodSig>),
+    /// A type with a custom modifier, `modreq(M) T` or `modopt(M) T`. C# emits
+    /// these for e.g. `in` parameters, `volatile` fields and `init` setters.
     Modified {
+        /// `true` for `modreq` (callers must understand it), `false` for `modopt`.
         required: bool,
+        /// The modifier type, e.g. `System.Runtime.CompilerServices.IsVolatile`.
         modifier: TypeDefOrRef,
+        /// The modified type.
         ty: Box<TypeSig>,
     },
 }
@@ -165,21 +300,31 @@ impl Default for TypeSig {
 }
 
 impl TypeSig {
+    /// `void`.
     pub const VOID: Self = Self::Primitive(PrimitiveType::Void);
+    /// `bool`.
     pub const BOOL: Self = Self::Primitive(PrimitiveType::Boolean);
+    /// `char`.
     pub const CHAR: Self = Self::Primitive(PrimitiveType::Char);
+    /// `int`.
     pub const INT32: Self = Self::Primitive(PrimitiveType::I4);
+    /// `long`.
     pub const INT64: Self = Self::Primitive(PrimitiveType::I8);
+    /// `double`.
     pub const FLOAT64: Self = Self::Primitive(PrimitiveType::R8);
+    /// `string`.
     pub const STRING: Self = Self::Primitive(PrimitiveType::String);
+    /// `object`.
     pub const OBJECT: Self = Self::Primitive(PrimitiveType::Object);
     /// `nint` / `System.IntPtr`.
     pub const NATIVE_INT: Self = Self::Primitive(PrimitiveType::I);
 
+    /// A reference type: a class, interface or delegate.
     pub fn class(ty: TypeDefOrRef) -> Self {
         Self::Class(ty)
     }
 
+    /// A value type: a struct or enum.
     pub fn value_type(ty: TypeDefOrRef) -> Self {
         Self::ValueType(ty)
     }
@@ -197,10 +342,12 @@ impl TypeSig {
         Self::Ptr(Box::new(element))
     }
 
+    /// A single-dimension, zero-based array, `element[]`.
     pub fn sz_array(element: TypeSig) -> Self {
         Self::SzArray(Box::new(element))
     }
 
+    /// Whether this is `void`, e.g. a method that returns nothing.
     pub fn is_void(&self) -> bool {
         matches!(self, Self::Primitive(PrimitiveType::Void))
     }
@@ -223,52 +370,99 @@ impl TypeSig {
     }
 }
 
+/// The kind of a signature blob, from the low 4 bits of its first byte
+/// (ECMA-335 II.23.2.1-3). For method signatures this is the calling
+/// convention; the other values mark field, local, property and generic
+/// instance signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, FromRepr)]
 #[repr(u8)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub enum CallingConvention {
     #[default]
+    /// A managed method: the normal convention.
     Default = 0x0,
+    /// Native `cdecl`: the caller cleans the stack. Used by `calli` and P/Invoke.
     C = 0x1,
+    /// Native `stdcall`: the callee cleans the stack (the Win32 API convention).
     StdCall = 0x2,
+    /// Native C++ `thiscall`: `this` is passed in a register.
     ThisCall = 0x3,
+    /// Native `fastcall`: the first arguments are passed in registers.
     FastCall = 0x4,
+    /// A managed method with variable arguments (`__arglist`).
     VarArg = 0x5,
+    /// A field signature.
     Field = 0x6,
+    /// A method body's local variable signature.
     LocalSig = 0x7,
+    /// A property signature.
     Property = 0x8,
+    /// A native call whose convention is given by `CallConv*` modifiers on the
+    /// return type (C# `delegate* unmanaged[...]`).
     Unmanaged = 0x9,
+    /// A generic method instantiation (`MethodSpec`) signature.
     GenericInst = 0xA,
+    /// A native vararg call. Rarely used.
     NativeVarArg = 0xB,
 }
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
+    /// The high bits of a signature's first byte.
     pub struct SignatureFlags: u8 {
+        /// The method has generic parameters; see
+        /// [`MethodSig::generic_param_count`].
         const GENERIC = 0x10;
+        /// An instance method or property: it takes a hidden `this`.
         const HAS_THIS = 0x20;
+        /// `this` is listed as the first parameter rather than implied. Used with
+        /// `HAS_THIS`, mostly by function pointers.
         const EXPLICIT_THIS = 0x40;
     }
 }
 
+/// A method's signature: return type, parameter types, and calling convention.
+///
+/// It identifies a method alongside its name, so a reference to another
+/// assembly's method must use the exact signature it was declared with.
+///
+/// ```
+/// use hao::dotnet::signature::{MethodSig, TypeSig};
+///
+/// // static int Add(int, int)
+/// let add = MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]);
+/// assert!(!add.has_this());
+///
+/// // instance string ToString()
+/// let to_string = MethodSig::new_instance(TypeSig::STRING, vec![]);
+/// assert!(to_string.has_this());
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct MethodSig {
+    /// How it is called: [`Default`](CallingConvention::Default) for managed
+    /// methods.
     pub calling_convention: CallingConvention,
+    /// Whether it is an instance method and/or generic.
     pub flags: SignatureFlags,
+    /// Number of generic parameters, used with [`SignatureFlags::GENERIC`].
     pub generic_param_count: u32,
+    /// The return type; [`TypeSig::VOID`] for none.
     pub ret: TypeSig,
+    /// Parameter types, not counting `this`.
     pub params: Vec<TypeSig>,
     /// Parameters after the vararg sentinel (call site signatures only).
     pub varargs: Vec<TypeSig>,
 }
 
 impl MethodSig {
+    /// Whether this is an instance method, taking `this` as argument 0.
     pub fn has_this(&self) -> bool {
         self.flags.contains(SignatureFlags::HAS_THIS)
     }
 
+    /// A static managed method.
     pub fn new_static(ret: TypeSig, params: Vec<TypeSig>) -> Self {
         Self {
             ret,
@@ -320,6 +514,7 @@ impl MethodSig {
         }
     }
 
+    /// An instance managed method (or constructor, with a `void` return).
     pub fn new_instance(ret: TypeSig, params: Vec<TypeSig>) -> Self {
         Self {
             flags: SignatureFlags::HAS_THIS,
@@ -330,17 +525,23 @@ impl MethodSig {
     }
 }
 
+/// A field's signature: just its type.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct FieldSig {
+    /// The field's type.
     pub ty: TypeSig,
 }
 
+/// A property's signature: its type and, for indexers, parameter types.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct PropertySig {
+    /// Whether it is an instance property.
     pub has_this: bool,
+    /// The property's type.
     pub ty: TypeSig,
+    /// Indexer parameter types (`this[int i]`); empty for ordinary properties.
     pub params: Vec<TypeSig>,
 }
 
@@ -349,7 +550,9 @@ pub struct PropertySig {
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum MemberRefSig {
+    /// A reference to a method.
     Method(MethodSig),
+    /// A reference to a field.
     Field(FieldSig),
 }
 

@@ -104,6 +104,7 @@ impl Module {
         Self::from_bytes_with_options(&data, options)
     }
 
+    /// Loads a module from the bytes of a PE image. Dependencies are not resolved.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
         Self::from_bytes_with_options(data, ModuleLoadOptions::default())
     }
@@ -191,6 +192,7 @@ impl Module {
         Ok(())
     }
 
+    /// The module's file name, e.g. `Example.dll`.
     pub fn name(&self) -> String {
         self.module.get().name.clone()
     }
@@ -200,6 +202,7 @@ impl Module {
         self.types.iter().flat_map(|t| t.with_nested()).collect()
     }
 
+    /// Fields of every type, nested ones included.
     pub fn all_fields(&self) -> Vec<Entry<Field>> {
         self.all_types()
             .iter()
@@ -207,6 +210,7 @@ impl Module {
             .collect()
     }
 
+    /// Methods of every type, nested ones included.
     pub fn all_methods(&self) -> Vec<Entry<Method>> {
         self.all_types()
             .iter()

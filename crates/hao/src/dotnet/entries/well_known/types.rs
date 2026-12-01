@@ -5,7 +5,9 @@
 
 use strum::{EnumString, IntoStaticStr};
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemType {
@@ -224,7 +226,9 @@ pub enum SystemType {
     ArithmeticException,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Runtime.CompilerServices` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeCompilerServicesType {
@@ -287,7 +291,9 @@ pub enum SystemRuntimeCompilerServicesType {
     CallConvMemberFunction,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Collections.Generic` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemCollectionsGenericType {
@@ -345,7 +351,9 @@ pub enum SystemCollectionsGenericType {
     IAsyncEnumerator_1,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Collections` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemCollectionsType {
@@ -364,7 +372,9 @@ pub enum SystemCollectionsType {
     ICollection,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Collections.ObjectModel` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemCollectionsObjectModelType {
@@ -374,14 +384,18 @@ pub enum SystemCollectionsObjectModelType {
     ReadOnlyCollection_1,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Collections.Specialized` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemCollectionsSpecializedType {
     INotifyCollectionChanged,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Reflection` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemReflectionType {
@@ -413,7 +427,9 @@ pub enum SystemReflectionType {
     Assembly,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Diagnostics` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemDiagnosticsType {
@@ -436,14 +452,18 @@ pub enum SystemDiagnosticsType {
     DebuggableAttribute,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Runtime.ExceptionServices` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeExceptionServicesType {
     ExceptionDispatchInfo,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Runtime.InteropServices` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeInteropServicesType {
@@ -495,7 +515,9 @@ pub enum SystemRuntimeInteropServicesType {
     ComWrappers,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Threading.Tasks` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemThreadingTasksType {
@@ -516,7 +538,9 @@ pub enum SystemThreadingTasksType {
     ValueTask,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Threading` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemThreadingType {
@@ -540,7 +564,9 @@ pub enum SystemThreadingType {
     EventWaitHandle,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `Microsoft.CSharp.RuntimeBinder` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum MicrosoftCSharpRuntimeBinderType {
@@ -550,7 +576,9 @@ pub enum MicrosoftCSharpRuntimeBinderType {
     CSharpBinderFlags,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `Microsoft.VisualBasic` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum MicrosoftVisualBasicType {
@@ -565,7 +593,9 @@ pub enum MicrosoftVisualBasicType {
     Conversion,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `Microsoft.VisualBasic.CompilerServices` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum MicrosoftVisualBasicCompilerServicesType {
@@ -584,7 +614,9 @@ pub enum MicrosoftVisualBasicCompilerServicesType {
     Versioned,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `Microsoft.VisualBasic.ApplicationServices` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum MicrosoftVisualBasicApplicationServicesType {
@@ -592,7 +624,9 @@ pub enum MicrosoftVisualBasicApplicationServicesType {
     WindowsFormsApplicationBase,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Runtime.InteropServices.WindowsRuntime` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
@@ -603,7 +637,9 @@ pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
     RuntimeClass,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `Windows.Foundation` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum WindowsFoundationType {
@@ -616,7 +652,9 @@ pub enum WindowsFoundationType {
     IAsyncOperationWithProgress_2,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.ComponentModel` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemComponentModelType {
@@ -626,7 +664,9 @@ pub enum SystemComponentModelType {
     EditorBrowsableState,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Linq` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemLinqType {
@@ -639,7 +679,9 @@ pub enum SystemLinqType {
     SystemCore_EnumerableDebugView_1,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Linq.Expressions` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemLinqExpressionsType {
@@ -652,7 +694,9 @@ pub enum SystemLinqExpressionsType {
     ExpressionType,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Xml.Linq` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemXmlLinqType {
@@ -670,14 +714,18 @@ pub enum SystemXmlLinqType {
     XProcessingInstruction,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Security` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemSecurityType {
     UnverifiableCodeAttribute,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Security.Permissions` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemSecurityPermissionsType {
@@ -687,7 +735,9 @@ pub enum SystemSecurityPermissionsType {
     PermissionSetAttribute,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Windows.Forms` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemWindowsFormsType {
@@ -695,14 +745,18 @@ pub enum SystemWindowsFormsType {
     Application,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Runtime` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemRuntimeType {
     GCLatencyMode,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Text` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemTextType {
@@ -715,7 +769,9 @@ pub enum SystemTextType {
     NormalizationForm,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Threading.Tasks.Sources` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemThreadingTasksSourcesType {
@@ -728,7 +784,9 @@ pub enum SystemThreadingTasksSourcesType {
     IValueTaskSource,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.IO` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemIoType {
@@ -755,7 +813,9 @@ pub enum SystemIoType {
     DirectoryNotFoundException,
 }
 
-#[allow(non_camel_case_types)]
+/// Well-known types in the `System.Globalization` namespace. Each variant is the .NET
+/// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
+#[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum SystemGlobalizationType {

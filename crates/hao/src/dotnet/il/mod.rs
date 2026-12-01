@@ -1,4 +1,34 @@
-//! CIL method bodies (ECMA-335 II.25.4, III).
+//! CIL method bodies (ECMA-335 II.25.4, III): reading, editing and building them.
+//!
+//! A method's code is a [`MethodBody`]: a list of [`Instruction`]s (an
+//! [`OpCode`] plus an [`Operand`]), its local variable types and its exception
+//! handlers. Branches target instruction indices ([`Label`]), so a body can be
+//! edited freely; byte offsets, short/long branch forms and `max_stack` are
+//! worked out when the module is written.
+//!
+//! [`Emitter`] builds a body, resolving forward branches and `try` blocks. This
+//! one computes `x * x` through a local:
+//!
+//! ```
+//! use hao::dotnet::{
+//!     il::{Emitter, OpCode},
+//!     signature::TypeSig,
+//! };
+//!
+//! let mut e = Emitter::new();
+//! let square = e.declare_local(TypeSig::INT32);
+//! e.ldarg(0).ldarg(0).op(OpCode::Mul).stloc(square);
+//! e.ldloc(square).ret();
+//! let body = e.finish();
+//!
+//! assert_eq!(body.locals, [TypeSig::INT32]);
+//! let code: Vec<String> = body.instructions.iter().map(|i| i.opcode.to_string()).collect();
+//! assert_eq!(code, ["ldarg.0", "ldarg.0", "mul", "stloc.0", "ldloc.0", "ret"]);
+//! ```
+//!
+//! Set it as a method's [`body`](crate::dotnet::entries::Method::body). The
+//! [`callchain!`](crate::callchain) and [`managed_body!`](crate::managed_body)
+//! macros build common shapes of body declaratively.
 
 pub mod callchain;
 mod emitter;
@@ -90,6 +120,7 @@ impl From<crate::dotnet::entries::MethodDefOrRef> for MemberToken {
 }
 
 impl MemberToken {
+    /// The token as a type, or `None` if it is a field or method.
     pub fn as_type(&self) -> Option<TypeDefOrRef> {
         Some(match self {
             Self::TypeDef(t) => TypeDefOrRef::TypeDef(t.clone()),
@@ -121,21 +152,36 @@ impl MemberToken {
     }
 }
 
+/// An instruction's operand. Which variant an opcode takes is given by its
+/// [`OpCode::operand_type`].
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum Operand {
+    /// No operand (`add`, `ret`, `ldarg.0`, ...).
     None,
+    /// An `int32` immediate: `ldc.i4`, `ldc.i4.s` (which must fit in `i8`).
     Int32(i32),
+    /// An `int64` immediate, for `ldc.i8`.
     Int64(i64),
+    /// A `float32` immediate, for `ldc.r4`.
     Float32(f32),
+    /// A `float64` immediate, for `ldc.r8`.
     Float64(f64),
+    /// A branch target: the instruction the branch jumps to.
     Target(Label),
+    /// The jump table of `switch`, one target per case.
     Switch(Vec<Label>),
+    /// A local variable index (`ldloc.s`, `stloc`, `ldloca`, ...).
     Local(u16),
+    /// An argument index (`ldarg.s`, `starg`, `ldarga`, ...). Index 0 is `this` in
+    /// instance methods.
     Arg(u16),
+    /// A type, field or method (`call`, `newobj`, `ldfld`, `box`, `ldtoken`, ...).
     Token(MemberToken),
+    /// A string literal, for `ldstr`.
     String(String),
+    /// The call-site signature of `calli`.
     Sig(MethodSig),
 }
 
@@ -157,38 +203,55 @@ impl From<MemberToken> for Operand {
     }
 }
 
+/// One IL instruction: an opcode and its operand.
+///
+/// Branch operands are instruction indices ([`Label`]), not byte offsets, so
+/// instructions can be inserted and removed without re-encoding; offsets are
+/// worked out when the body is written. The constructors pick the short form
+/// where there is one.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Instruction {
+    /// What the instruction does.
     pub opcode: OpCode,
+    /// Its operand; [`Operand::None`] for opcodes that take none.
     pub operand: Operand,
 }
 
 impl Instruction {
+    /// An instruction with any operand. Nothing checks that the operand fits the
+    /// opcode.
     pub fn new(opcode: OpCode, operand: Operand) -> Self {
         Self { opcode, operand }
     }
 
+    /// An instruction without an operand, e.g. `add` or `ldnull`.
     pub fn simple(opcode: OpCode) -> Self {
         Self::new(opcode, Operand::None)
     }
 
+    /// `pop`: discards the top of the stack.
     pub fn pop() -> Self {
         Self::simple(OpCode::Pop)
     }
 
+    /// `ret`: returns from the method, with the return value (if any) on the stack.
     pub fn ret() -> Self {
         Self::simple(OpCode::Ret)
     }
 
+    /// `ldstr`: pushes a string literal.
     pub fn ldstr(value: impl Into<String>) -> Self {
         Self::new(OpCode::Ldstr, Operand::String(value.into()))
     }
 
+    /// `call`: calls a method without virtual dispatch (static methods, base
+    /// calls, value-type methods).
     pub fn call(method: impl Into<MemberToken>) -> Self {
         Self::new(OpCode::Call, Operand::Token(method.into()))
     }
 
+    /// `callvirt`: calls an instance method with virtual dispatch and a null check.
     pub fn callvirt(method: impl Into<MemberToken>) -> Self {
         Self::new(OpCode::Callvirt, Operand::Token(method.into()))
     }
@@ -203,6 +266,7 @@ impl Instruction {
         ]
     }
 
+    /// `newobj`: creates an object by calling `constructor` (a `.ctor`) and pushes it.
     pub fn newobj(constructor: impl Into<MemberToken>) -> Self {
         Self::new(OpCode::Newobj, Operand::Token(constructor.into()))
     }
@@ -286,27 +350,41 @@ pub fn instruction_offsets(instructions: &[Instruction]) -> Vec<u32> {
     offsets
 }
 
+/// What kind of exception handler an [`ExceptionHandler`] is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum HandlerKind {
+    /// `catch (T)`: runs when the exception is a `T`.
     Catch(TypeDefOrRef),
+    /// `catch when (...)`: the filter code starts at the label and decides
+    /// whether the handler runs.
     Filter(Label),
+    /// `finally`: always runs when the protected block exits.
     Finally,
+    /// `fault`: runs only when the protected block exits by an exception.
     Fault,
 }
 
+/// A protected region of a method body and its handler. Ranges are
+/// half-open: `try_start..try_end` and `handler_start..handler_end`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ExceptionHandler {
+    /// The kind of handler, with its catch type or filter.
     pub kind: HandlerKind,
+    /// First instruction of the `try` block.
     pub try_start: Label,
+    /// The instruction after the `try` block.
     pub try_end: Label,
+    /// First instruction of the handler.
     pub handler_start: Label,
+    /// The instruction after the handler.
     pub handler_end: Label,
 }
 
 impl ExceptionHandler {
+    /// `"catch"`, `"filter"`, `"finally"` or `"fault"`.
     pub fn kind_name(&self) -> &'static str {
         match self.kind {
             HandlerKind::Catch(_) => "catch",
@@ -317,13 +395,26 @@ impl ExceptionHandler {
     }
 }
 
+/// The IL code of a method: its locals, instructions and exception handlers.
+///
+/// Build one with [`Emitter`], or edit a loaded one in place with
+/// [`insert`](Self::insert), [`prefix`](Self::prefix), [`postfix`](Self::postfix)
+/// and [`remove`](Self::remove), which keep branch targets pointing at the same
+/// instructions.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct MethodBody {
+    /// The deepest the evaluation stack gets. Writing computes it again and uses
+    /// the larger value, so `0` is fine for new bodies.
     pub max_stack: u16,
+    /// Whether locals start zeroed (`localsinit`). Verifiable code needs it if
+    /// there are locals; [`Emitter::declare_local`] sets it.
     pub init_locals: bool,
+    /// Local variable types, indexed by `ldloc`/`stloc`.
     pub locals: Vec<TypeSig>,
+    /// The code. [`Label`]s index into this.
     pub instructions: Vec<Instruction>,
+    /// `try` regions, innermost first.
     pub exception_handlers: Vec<ExceptionHandler>,
 }
 

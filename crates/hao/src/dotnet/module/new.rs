@@ -9,12 +9,17 @@ use crate::dotnet::{
     md::streams::tables_stream::{AssemblyFlags, TypeAttributes},
 };
 
+/// What kind of image [`Module::new`] creates, which sets its file extension
+/// and PE subsystem.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
 pub enum ModuleKind {
+    /// A class library (`.dll`).
     #[default]
     Dll,
+    /// A console application (`.exe`); set [`Module::entry_point`] to its `Main`.
     Console,
+    /// A GUI application (`.exe`) that opens no console window.
     Windows,
 }
 

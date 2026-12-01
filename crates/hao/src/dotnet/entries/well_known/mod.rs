@@ -1,3 +1,24 @@
+//! Common .NET types, assemblies and methods, named by enum instead of string.
+//!
+//! [`WellKnown`] (one variant per namespace, wrapping that namespace's
+//! sub-enum such as [`SystemType`]) names types; [`WellKnownModule`] names
+//! assemblies; [`WellKnownMethod`] names methods along with their signatures.
+//! Anything taking a [`TypeName`] accepts the type enums as well as strings.
+//!
+//! ```
+//! use hao::prelude::*;
+//! use hao::prelude::well_known::{ConsoleMethod, SystemType};
+//!
+//! let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//! let object = module.corlib_type(SystemType::Object)?;
+//! assert!(object.full_name_is(SystemType::Object));
+//!
+//! // Adds `System.Console` and a reference to `Console.WriteLine(string)`.
+//! let _write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
+//! assert!(module.find_assembly_ref("System.Console").is_some());
+//! # Ok::<(), hao::error::HaoError>(())
+//! ```
+
 use std::borrow::Cow;
 
 use bitflags::bitflags;
@@ -26,25 +47,45 @@ bitflags! {
     /// [`SystemReflectionType::BindingFlags`].
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct BindingFlags: i32 {
+        /// No flags.
         const DEFAULT = 0;
+        /// Match member names case-insensitively.
         const IGNORE_CASE = 1;
+        /// Only members declared on the type itself, not inherited ones.
         const DECLARED_ONLY = 2;
+        /// Include instance members.
         const INSTANCE = 4;
+        /// Include static members.
         const STATIC = 8;
+        /// Include public members.
         const PUBLIC = 16;
+        /// Include non-public (private, internal, protected) members.
         const NON_PUBLIC = 32;
+        /// Include public and protected static members of base types.
         const FLATTEN_HIERARCHY = 64;
+        /// `InvokeMember`: invoke a method.
         const INVOKE_METHOD = 0x100;
+        /// `InvokeMember`: call a constructor.
         const CREATE_INSTANCE = 0x200;
+        /// `InvokeMember`: read a field.
         const GET_FIELD = 0x400;
+        /// `InvokeMember`: write a field.
         const SET_FIELD = 0x800;
+        /// `InvokeMember`: read a property.
         const GET_PROPERTY = 0x1000;
+        /// `InvokeMember`: write a property.
         const SET_PROPERTY = 0x2000;
+        /// COM: call a `PROPPUT` member.
         const PUT_DISP_PROPERTY = 0x4000;
+        /// COM: call a `PROPPUTREF` member.
         const PUT_REF_DISP_PROPERTY = 0x8000;
+        /// Argument types must match parameter types exactly, without conversions.
         const EXACT_BINDING = 0x1_0000;
+        /// Not implemented by the runtime.
         const SUPPRESS_CHANGE_TYPE = 0x2_0000;
+        /// Match methods whose parameter count fits once optional parameters are filled with defaults.
         const OPTIONAL_PARAM_BINDING = 0x4_0000;
+        /// COM interop: ignore the member's return value.
         const IGNORE_RETURN = 0x100_0000;
     }
 }

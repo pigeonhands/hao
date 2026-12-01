@@ -19,6 +19,8 @@ struct EntryInner<T> {
 pub struct Entry<T>(Shared<EntryInner<T>>);
 
 impl<T> Entry<T> {
+    /// Wraps `value` in a new handle, with [`rid`](Self::rid) 0 since it wasn't
+    /// loaded from a row.
     pub fn new(value: T) -> Self {
         Self::with_rid(0, value)
     }
@@ -42,11 +44,13 @@ impl<T> Entry<T> {
         sync::write(&self.0.value)
     }
 
+    /// Borrows the value, or `None` if it is currently mutably borrowed.
     #[inline(always)]
     pub fn try_get(&self) -> Option<ReadGuard<'_, T>> {
         sync::try_read(&self.0.value)
     }
 
+    /// Mutably borrows the value, or `None` if it is currently borrowed.
     #[inline(always)]
     pub fn try_get_mut(&self) -> Option<WriteGuard<'_, T>> {
         sync::try_write(&self.0.value)
@@ -63,11 +67,13 @@ impl<T> Entry<T> {
         self.0.rid.get()
     }
 
+    /// Whether both handles point at the same entry (what `==` compares).
     #[inline(always)]
     pub fn ptr_eq(&self, other: &Self) -> bool {
         Shared::ptr_eq(&self.0, &other.0)
     }
 
+    /// A [`WeakEntry`] to this entry, for back references that shouldn't keep it alive.
     pub fn downgrade(&self) -> WeakEntry<T> {
         WeakEntry(Shared::downgrade(&self.0))
     }
@@ -135,6 +141,7 @@ where
 /// Short name used when debug printing an [`Entry`]. Keeps debug output
 /// finite since entries form cycles.
 pub trait EntryName {
+    /// The name to show, e.g. a type's full name or a method's `Type::Method`.
     fn entry_name(&self) -> String;
 }
 
@@ -143,10 +150,12 @@ pub trait EntryName {
 pub struct WeakEntry<T>(WeakShared<EntryInner<T>>);
 
 impl<T> WeakEntry<T> {
+    /// A handle that points at nothing; [`upgrade`](Self::upgrade) returns `None`.
     pub fn new() -> Self {
         Self(WeakShared::new())
     }
 
+    /// The entry, or `None` if it was dropped (or this handle was never set).
     pub fn upgrade(&self) -> Option<Entry<T>> {
         self.0.upgrade().map(Entry)
     }

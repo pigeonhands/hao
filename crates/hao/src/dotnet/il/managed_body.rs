@@ -25,11 +25,17 @@ use crate::dotnet::signature::TypeSig;
 /// is loaded as a call receiver.
 #[derive(Debug, Clone, Copy)]
 pub struct ManagedLocal {
+    /// The local's slot, as passed to `ldloc`/`stloc`.
     pub index: u16,
+    /// Whether the local is a value type, so it is loaded with `ldloca` as a receiver.
     pub is_value_type: bool,
 }
 
 impl ManagedLocal {
+    /// Declares a local of type `sig` on `e`.
+    ///
+    /// Only a [`TypeSig::ValueType`] counts as a value type; primitives and generic
+    /// instances are treated as references.
     pub fn declare(e: &mut Emitter, sig: TypeSig) -> Self {
         let is_value_type = matches!(sig, TypeSig::ValueType(_));
         Self {
@@ -75,11 +81,14 @@ pub enum CallKind {
 /// metadata token plus how to invoke it.
 #[derive(Debug, Clone)]
 pub struct ManagedMethod {
+    /// The method to call.
     pub token: MemberToken,
+    /// How to call it.
     pub kind: CallKind,
 }
 
 impl ManagedMethod {
+    /// A method called with `kind`.
     pub fn new(token: impl Into<MemberToken>, kind: CallKind) -> Self {
         Self {
             token: token.into(),

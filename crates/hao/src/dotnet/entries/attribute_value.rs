@@ -30,45 +30,70 @@ pub enum CAType {
     Type,
     /// `object`, the value carries its own type.
     Object,
+    /// An enum, stored as its underlying integer type.
     Enum {
+        /// Serialized name of the enum type, e.g. `System.AttributeTargets`.
         type_name: String,
+        /// The enum's underlying integer type.
         underlying: PrimitiveType,
     },
+    /// A single-dimension, zero-based array of the element type.
     SzArray(Box<CAType>),
 }
 
+/// A custom attribute argument value.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum CAValue {
+    /// A `bool`.
     Bool(bool),
+    /// A `char` (a UTF-16 code unit).
     Char(u16),
+    /// An `sbyte`.
     I1(i8),
+    /// A `byte`.
     U1(u8),
+    /// A `short`.
     I2(i16),
+    /// A `ushort`.
     U2(u16),
+    /// An `int`.
     I4(i32),
+    /// A `uint`.
     U4(u32),
+    /// A `long`.
     I8(i64),
+    /// A `ulong`.
     U8(u64),
+    /// A `float`.
     R4(f32),
+    /// A `double`.
     R8(f64),
+    /// A `string`; `None` is `null`.
     String(Option<String>),
     /// A serialized type name such as `System.String, System.Runtime`.
     Type(Option<String>),
+    /// An enum value.
     Enum {
+        /// Serialized name of the enum type.
         type_name: String,
+        /// The value as the enum's underlying integer type.
         value: Box<CAValue>,
     },
     /// An `object` argument.
     Boxed(Box<CAValue>),
+    /// An array; `values` is `None` for a `null` array.
     Array {
+        /// The element type.
         element: CAType,
+        /// The elements, or `None` for `null`.
         values: Option<Vec<CAValue>>,
     },
 }
 
 impl CAValue {
+    /// The string, for a string, `Type` or boxed string value.
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(Some(s)) | Self::Type(Some(s)) => Some(s),
@@ -77,6 +102,7 @@ impl CAValue {
         }
     }
 
+    /// The value as a signed integer, for bool/char/integer and enum values (boxed or not).
     pub fn as_i64(&self) -> Option<i64> {
         Some(match self {
             Self::Bool(v) => *v as i64,
@@ -94,6 +120,7 @@ impl CAValue {
         })
     }
 
+    /// The bool, for a bool or boxed bool value.
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(v) => Some(*v),
@@ -151,16 +178,22 @@ impl From<bool> for CAValue {
     }
 }
 
+/// A field or property set by name in an attribute, like `[Obsolete(DiagnosticId = "X")]`.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct CANamedArgument {
+    /// `true` for a field, `false` for a property.
     pub is_field: bool,
+    /// The field or property name.
     pub name: String,
+    /// The field or property type, which the value is encoded as.
     pub ty: CAType,
+    /// The value set.
     pub value: CAValue,
 }
 
 impl CANamedArgument {
+    /// Sets property `name`, typed from `value`.
     pub fn property(name: impl Into<String>, value: CAValue) -> Self {
         Self {
             is_field: false,
@@ -170,6 +203,7 @@ impl CANamedArgument {
         }
     }
 
+    /// Sets field `name`, typed from `value`.
     pub fn field(name: impl Into<String>, value: CAValue) -> Self {
         Self {
             is_field: true,
@@ -178,14 +212,19 @@ impl CANamedArgument {
     }
 }
 
+/// A custom attribute's decoded arguments: what [`CustomAttribute::decode`] returns
+/// and [`CustomAttribute::new`] encodes.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct CustomAttributeValue {
+    /// Constructor arguments, in order.
     pub fixed: Vec<CAValue>,
+    /// Fields and properties set by name.
     pub named: Vec<CANamedArgument>,
 }
 
 impl CustomAttributeValue {
+    /// The value of the named field or property `name`, if set.
     pub fn named(&self, name: &str) -> Option<&CAValue> {
         self.named.iter().find(|n| n.name == name).map(|n| &n.value)
     }
@@ -478,6 +517,8 @@ impl Writer {
 }
 
 impl CustomAttributeValue {
+    /// Encodes to the attribute blob format (II.23.3). Fails only if a string or
+    /// array is too long to encode.
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut w = Writer(PROLOG.to_le_bytes().to_vec());
         for value in &self.fixed {
@@ -499,6 +540,8 @@ impl CustomAttributeValue {
 }
 
 impl CustomAttribute {
+    /// An attribute applied with `constructor` and the arguments in `value`, encoded
+    /// into its blob.
     pub fn new(constructor: CustomAttributeCtor, value: &CustomAttributeValue) -> Result<Self> {
         Ok(Self {
             constructor,

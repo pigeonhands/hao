@@ -1,14 +1,22 @@
 use super::{TableRows, TablesStreamReader, ValueSize};
 use crate::{dotnet::md::MDStreamFlags, error::Result, io::ReadData};
 
+/// An index column into one table, whose width depends on that table's row
+/// count.
 pub trait TableOffsetSize {
+    /// 2 or 4 bytes, given every table's row count.
     fn table_offset_size(rows: &TableRows) -> ValueSize;
 }
 
+/// An offset column into a heap, whose width depends on the tables stream's
+/// heap size flags.
 pub trait StreamsOffsetSize {
+    /// 2 or 4 bytes, given the heap size flags.
     fn streams_offset_size(rows: MDStreamFlags) -> ValueSize;
 }
 
+/// Byte offset of a name in the `#Strings` heap. Read it with
+/// [`StringsStream::read_string`](crate::dotnet::md::streams::StringsStream::read_string).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct StringsStreamOffset(pub u32);
@@ -34,6 +42,8 @@ impl<'a> ReadData<StringsStreamOffset> for TablesStreamReader<'a> {
     }
 }
 
+/// Byte offset of a value in the `#Blob` heap; 0 is the empty blob. Read it
+/// with [`BlobStream::read_blob`](crate::dotnet::md::streams::BlobStream::read_blob).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct BlobStreamOffset(pub u32);
@@ -59,6 +69,7 @@ impl<'a> ReadData<BlobStreamOffset> for TablesStreamReader<'a> {
     }
 }
 
+/// A [`BlobStreamOffset`] typed separately for TypeSpec signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct BlobStreamOffsetTypeSpec(pub u32);
@@ -84,6 +95,8 @@ impl<'a> ReadData<BlobStreamOffsetTypeSpec> for TablesStreamReader<'a> {
     }
 }
 
+/// 1-based index of a GUID in the `#GUID` heap; 0 means none. Read it with
+/// [`GuidStream::read_guid`](crate::dotnet::md::streams::GuidStream::read_guid).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct GuidStreamOffset(pub u32);
@@ -109,6 +122,7 @@ impl<'a> ReadData<GuidStreamOffset> for TablesStreamReader<'a> {
     }
 }
 
+/// 1-based row index into the Module table (this module's name and MVID); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ModuleTableOffset(pub u32);
@@ -126,6 +140,7 @@ impl TableOffsetSize for ModuleTableOffset {
     }
 }
 
+/// 1-based row index into the TypeRef table (types from other modules and assemblies); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct TypeRefTableOffset(pub u32);
@@ -143,6 +158,7 @@ impl TableOffsetSize for TypeRefTableOffset {
     }
 }
 
+/// 1-based row index into the TypeDef table (types defined in this module); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct TypeDefTableOffset(pub u32);
@@ -160,6 +176,7 @@ impl TableOffsetSize for TypeDefTableOffset {
     }
 }
 
+/// 1-based row index into the FieldPtr table (field indirection, in unoptimized `#-` metadata only); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct FieldPtrTableOffset(pub u32);
@@ -177,6 +194,7 @@ impl TableOffsetSize for FieldPtrTableOffset {
     }
 }
 
+/// 1-based row index into the Field table (fields defined in this module); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct FieldTableOffset(pub u32);
@@ -194,6 +212,7 @@ impl TableOffsetSize for FieldTableOffset {
     }
 }
 
+/// 1-based row index into the MethodPtr table (method indirection, in unoptimized `#-` metadata only); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct MethodPtrTableOffset(pub u32);
@@ -211,6 +230,7 @@ impl TableOffsetSize for MethodPtrTableOffset {
     }
 }
 
+/// 1-based row index into the MethodDef table (methods defined in this module); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct MethodTableOffset(pub u32);
@@ -228,6 +248,7 @@ impl TableOffsetSize for MethodTableOffset {
     }
 }
 
+/// 1-based row index into the ParamPtr table (parameter indirection, in unoptimized `#-` metadata only); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ParamPtrTableOffset(pub u32);
@@ -245,6 +266,7 @@ impl TableOffsetSize for ParamPtrTableOffset {
     }
 }
 
+/// 1-based row index into the Param table (parameter names and flags); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ParamTableOffset(pub u32);
@@ -262,6 +284,7 @@ impl TableOffsetSize for ParamTableOffset {
     }
 }
 
+/// 1-based row index into the InterfaceImpl table (the interfaces each type implements); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct InterfaceImplTableOffset(pub u32);
@@ -279,6 +302,7 @@ impl TableOffsetSize for InterfaceImplTableOffset {
     }
 }
 
+/// 1-based row index into the MemberRef table (references to methods and fields of other types); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct MemberRefTableOffset(pub u32);
@@ -296,6 +320,7 @@ impl TableOffsetSize for MemberRefTableOffset {
     }
 }
 
+/// 1-based row index into the Constant table (default values of fields, parameters and properties); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ConstantTableOffset(pub u32);
@@ -313,6 +338,7 @@ impl TableOffsetSize for ConstantTableOffset {
     }
 }
 
+/// 1-based row index into the CustomAttribute table (custom attributes); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct CustomAttributeTableOffset(pub u32);
@@ -330,6 +356,7 @@ impl TableOffsetSize for CustomAttributeTableOffset {
     }
 }
 
+/// 1-based row index into the FieldMarshal table (native marshalling of fields and parameters); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct FieldMarshalTableOffset(pub u32);
@@ -347,6 +374,7 @@ impl TableOffsetSize for FieldMarshalTableOffset {
     }
 }
 
+/// 1-based row index into the DeclSecurity table (declarative security attributes); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct DeclSecurityTableOffset(pub u32);
@@ -364,6 +392,7 @@ impl TableOffsetSize for DeclSecurityTableOffset {
     }
 }
 
+/// 1-based row index into the ClassLayout table (explicit packing and size of types); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ClassLayoutTableOffset(pub u32);
@@ -381,6 +410,7 @@ impl TableOffsetSize for ClassLayoutTableOffset {
     }
 }
 
+/// 1-based row index into the FieldLayout table (explicit field offsets); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct FieldLayoutTableOffset(pub u32);
@@ -398,6 +428,7 @@ impl TableOffsetSize for FieldLayoutTableOffset {
     }
 }
 
+/// 1-based row index into the StandAloneSig table (local variable and `calli` signatures); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct StandAloneSigTableOffset(pub u32);
@@ -415,6 +446,7 @@ impl TableOffsetSize for StandAloneSigTableOffset {
     }
 }
 
+/// 1-based row index into the EventMap table (which events each type owns); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct EventMapTableOffset(pub u32);
@@ -432,6 +464,7 @@ impl TableOffsetSize for EventMapTableOffset {
     }
 }
 
+/// 1-based row index into the EventPtr table (event indirection, in unoptimized `#-` metadata only); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct EventPtrTableOffset(pub u32);
@@ -449,6 +482,7 @@ impl TableOffsetSize for EventPtrTableOffset {
     }
 }
 
+/// 1-based row index into the Event table (events); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct EventTableOffset(pub u32);
@@ -466,6 +500,7 @@ impl TableOffsetSize for EventTableOffset {
     }
 }
 
+/// 1-based row index into the PropertyMap table (which properties each type owns); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct PropertyMapTableOffset(pub u32);
@@ -483,6 +518,7 @@ impl TableOffsetSize for PropertyMapTableOffset {
     }
 }
 
+/// 1-based row index into the PropertyPtr table (property indirection, in unoptimized `#-` metadata only); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct PropertyPtrTableOffset(pub u32);
@@ -500,6 +536,7 @@ impl TableOffsetSize for PropertyPtrTableOffset {
     }
 }
 
+/// 1-based row index into the Property table (properties); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct PropertyTableOffset(pub u32);
@@ -517,6 +554,7 @@ impl TableOffsetSize for PropertyTableOffset {
     }
 }
 
+/// 1-based row index into the MethodSemantics table (property and event accessors); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct MethodSemanticsTableOffset(pub u32);
@@ -534,6 +572,7 @@ impl TableOffsetSize for MethodSemanticsTableOffset {
     }
 }
 
+/// 1-based row index into the MethodImpl table (explicit overrides); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct MethodImplTableOffset(pub u32);
@@ -551,6 +590,7 @@ impl TableOffsetSize for MethodImplTableOffset {
     }
 }
 
+/// 1-based row index into the ModuleRef table (referenced modules and native libraries); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ModuleRefTableOffset(pub u32);
@@ -568,6 +608,7 @@ impl TableOffsetSize for ModuleRefTableOffset {
     }
 }
 
+/// 1-based row index into the TypeSpec table (constructed types: generic instances, arrays, pointers); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct TypeSpecTableOffset(pub u32);
@@ -585,6 +626,7 @@ impl TableOffsetSize for TypeSpecTableOffset {
     }
 }
 
+/// 1-based row index into the ImplMap table (P/Invoke mappings); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ImplMapTableOffset(pub u32);
@@ -602,6 +644,7 @@ impl TableOffsetSize for ImplMapTableOffset {
     }
 }
 
+/// 1-based row index into the FieldRVA table (initial data of fields); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct FieldRVATableOffset(pub u32);
@@ -619,6 +662,7 @@ impl TableOffsetSize for FieldRVATableOffset {
     }
 }
 
+/// 1-based row index into the ENCLog table (the Edit and Continue log); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ENCLogTableOffset(pub u32);
@@ -636,6 +680,7 @@ impl TableOffsetSize for ENCLogTableOffset {
     }
 }
 
+/// 1-based row index into the ENCMap table (the Edit and Continue token map); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ENCMapTableOffset(pub u32);
@@ -653,6 +698,7 @@ impl TableOffsetSize for ENCMapTableOffset {
     }
 }
 
+/// 1-based row index into the Assembly table (this assembly's name, version and key); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct AssemblyTableOffset(pub u32);
@@ -670,6 +716,7 @@ impl TableOffsetSize for AssemblyTableOffset {
     }
 }
 
+/// 1-based row index into the AssemblyProcessor table (unused; ignored by the runtime); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct AssemblyProcessorTableOffset(pub u32);
@@ -687,6 +734,7 @@ impl TableOffsetSize for AssemblyProcessorTableOffset {
     }
 }
 
+/// 1-based row index into the AssemblyOS table (unused; ignored by the runtime); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct AssemblyOSTableOffset(pub u32);
@@ -704,6 +752,7 @@ impl TableOffsetSize for AssemblyOSTableOffset {
     }
 }
 
+/// 1-based row index into the AssemblyRef table (referenced assemblies); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct AssemblyRefTableOffset(pub u32);
@@ -721,6 +770,7 @@ impl TableOffsetSize for AssemblyRefTableOffset {
     }
 }
 
+/// 1-based row index into the AssemblyRefProcessor table (unused; ignored by the runtime); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct AssemblyRefProcessorTableOffset(pub u32);
@@ -738,6 +788,7 @@ impl TableOffsetSize for AssemblyRefProcessorTableOffset {
     }
 }
 
+/// 1-based row index into the AssemblyRefOS table (unused; ignored by the runtime); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct AssemblyRefOSTableOffset(pub u32);
@@ -755,6 +806,7 @@ impl TableOffsetSize for AssemblyRefOSTableOffset {
     }
 }
 
+/// 1-based row index into the File table (the other files of a multi-file assembly); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct FileTableOffset(pub u32);
@@ -772,6 +824,7 @@ impl TableOffsetSize for FileTableOffset {
     }
 }
 
+/// 1-based row index into the ExportedType table (exported and forwarded types); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ExportedTypeTableOffset(pub u32);
@@ -789,6 +842,7 @@ impl TableOffsetSize for ExportedTypeTableOffset {
     }
 }
 
+/// 1-based row index into the ManifestResource table (embedded and linked resources); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ManifestResourceTableOffset(pub u32);
@@ -806,6 +860,7 @@ impl TableOffsetSize for ManifestResourceTableOffset {
     }
 }
 
+/// 1-based row index into the NestedClass table (the enclosing type of each nested type); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct NestedClassTableOffset(pub u32);
@@ -823,6 +878,7 @@ impl TableOffsetSize for NestedClassTableOffset {
     }
 }
 
+/// 1-based row index into the GenericParam table (generic parameters of types and methods); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct GenericParamTableOffset(pub u32);
@@ -840,6 +896,7 @@ impl TableOffsetSize for GenericParamTableOffset {
     }
 }
 
+/// 1-based row index into the MethodSpec table (generic method instances); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct MethodSpecTableOffset(pub u32);
@@ -857,6 +914,7 @@ impl TableOffsetSize for MethodSpecTableOffset {
     }
 }
 
+/// 1-based row index into the GenericParamConstraint table (constraints on generic parameters); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct GenericParamConstraintTableOffset(pub u32);
@@ -874,6 +932,7 @@ impl TableOffsetSize for GenericParamConstraintTableOffset {
     }
 }
 
+/// 1-based row index into the Document table (Portable PDB: source files); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct DocumentTableRowOffset(pub u32);
@@ -891,6 +950,7 @@ impl TableOffsetSize for DocumentTableRowOffset {
     }
 }
 
+/// 1-based row index into the MethodDebugInformation table (Portable PDB: sequence points); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct MethodDebugInformationTableOffset(pub u32);
@@ -908,6 +968,7 @@ impl TableOffsetSize for MethodDebugInformationTableOffset {
     }
 }
 
+/// 1-based row index into the LocalScope table (Portable PDB: local variable scopes); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct LocalScopeTableOffset(pub u32);
@@ -925,6 +986,7 @@ impl TableOffsetSize for LocalScopeTableOffset {
     }
 }
 
+/// 1-based row index into the LocalVariable table (Portable PDB: local variable names); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct LocalVariableTableOffset(pub u32);
@@ -942,6 +1004,7 @@ impl TableOffsetSize for LocalVariableTableOffset {
     }
 }
 
+/// 1-based row index into the LocalConstant table (Portable PDB: local constants); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct LocalConstantTableOffset(pub u32);
@@ -959,6 +1022,7 @@ impl TableOffsetSize for LocalConstantTableOffset {
     }
 }
 
+/// 1-based row index into the ImportScope table (Portable PDB: namespace imports); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct ImportScopeTableOffset(pub u32);
@@ -976,6 +1040,7 @@ impl TableOffsetSize for ImportScopeTableOffset {
     }
 }
 
+/// 1-based row index into the StateMachineMethod table (Portable PDB: async and iterator kickoff methods); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct StateMachineMethodTableOffset(pub u32);
@@ -993,6 +1058,7 @@ impl TableOffsetSize for StateMachineMethodTableOffset {
     }
 }
 
+/// 1-based row index into the CustomDebugInformation table (Portable PDB: custom debug information); 0 means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)]
 pub struct CustomDebugInformationTableOffset(pub u32);

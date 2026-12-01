@@ -44,8 +44,12 @@ use crate::Module;
 /// module being built — either with [`ChainImports::resolve`] or by filling
 /// the fields from handles already imported elsewhere.
 pub struct ChainImports {
+    /// `System.Exception`, the type the chain's error handler catches.
     pub exception: TypeDefOrRef,
+    /// `System.Runtime.CompilerServices.CallConvCdecl`, a `calli` return-type modifier.
     pub callconv_cdecl: TypeDefOrRef,
+    /// `System.Runtime.CompilerServices.CallConvSuppressGCTransition`, a `calli`
+    /// return-type modifier.
     pub callconv_suppress_gc: TypeDefOrRef,
 }
 

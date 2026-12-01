@@ -6,12 +6,17 @@ use crate::{
     io::{DataReader, ReadData},
 };
 
+/// Reads rows and columns of the tables stream, sizing each column from the
+/// header.
 pub struct TablesStreamReader<'a> {
+    /// Cursor over the row data.
     pub reader: DataReader<'a>,
+    /// The header that decides each column's width.
     pub header: &'a TablesStreamsHeader,
 }
 
 impl<'a> TablesStreamReader<'a> {
+    /// Reads `tables_stream_data`, with column widths from `header`.
     pub fn new(tables_stream_data: &'a [u8], header: &'a TablesStreamsHeader) -> Self {
         Self {
             reader: DataReader::new(tables_stream_data),
@@ -19,6 +24,8 @@ impl<'a> TablesStreamReader<'a> {
         }
     }
 
+    /// Reads a row index into the table at `target_table_size`: 2 bytes, or 4 if
+    /// it has more than 65535 rows.
     pub fn read_table_offset(&mut self, target_table_size: TableLocation) -> Result<u32> {
         if target_table_size.rows.is_large() {
             self.read()
@@ -28,6 +35,7 @@ impl<'a> TablesStreamReader<'a> {
         }
     }
 
+    /// Reads all `table_location.rows` rows of a table from the current position.
     pub fn read_rows<T: Debug>(&mut self, table_location: TableLocation) -> Result<Vec<T>>
     where
         Self: ReadData<T>,
@@ -50,6 +58,7 @@ where
     }
 }
 
+/// Iterates a table's rows, reading each one as it is reached.
 pub struct TableRowsIterator<'a, T>
 where
     TablesStreamReader<'a>: ReadData<T>,
@@ -64,6 +73,8 @@ impl<'a, T> TableRowsIterator<'a, T>
 where
     TablesStreamReader<'a>: ReadData<T>,
 {
+    /// Iterates the table at `location` in `heap_data`, the tables stream's row
+    /// data. Errors if the table runs past the end of the data.
     pub fn new(
         heap_data: &'a [u8],
         header: &'a TablesStreamsHeader,

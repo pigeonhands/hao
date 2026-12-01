@@ -1,11 +1,15 @@
 use super::{well_known::TypeName, Entry, MemberRef, Method, ModuleRef};
 use crate::dotnet::{il::MemberToken, md::streams::tables_stream::PInvokeMapFlags};
 
+/// The constructor a [`CustomAttribute`] is applied with; its declaring type is
+/// the attribute type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum CustomAttributeCtor {
+    /// A constructor of an attribute type defined in this module.
     Method(Entry<Method>),
+    /// A constructor of an attribute type from elsewhere.
     MemberRef(Entry<MemberRef>),
 }
 
@@ -13,7 +17,10 @@ pub enum CustomAttributeCtor {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct CustomAttribute {
+    /// The attribute's constructor, which also identifies its type.
     pub constructor: CustomAttributeCtor,
+    /// Constructor arguments and named fields/properties, encoded; see
+    /// [`decode`](Self::decode) to read them.
     pub value: Vec<u8>,
 }
 
@@ -77,8 +84,11 @@ impl CustomAttribute {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct DeclSecurity {
+    /// The `SecurityAction`, e.g. 2 for `Demand`.
     pub action: u16,
+    /// The encoded permission set.
     pub permission_set: Vec<u8>,
+    /// Attributes applied to this row.
     pub custom_attributes: Vec<super::CustomAttribute>,
 }
 
@@ -86,7 +96,10 @@ pub struct DeclSecurity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ImplMap {
+    /// Character set, calling convention, `SetLastError` and name mangling options.
     pub flags: PInvokeMapFlags,
+    /// The native function's name (`EntryPoint`).
     pub import_name: String,
+    /// The native library it's imported from.
     pub scope: Entry<ModuleRef>,
 }

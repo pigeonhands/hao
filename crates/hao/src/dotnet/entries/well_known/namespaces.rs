@@ -3,7 +3,7 @@
 //! another listed after it) and the sub-enum that
 //! lists those types. `well_known_namespaces!` (in `macros.rs`) expands this
 //! into [`WellKnown`] and each sub-enum's `from_type_name`/`name`/[`TypeName`]
-//! impls. The sub-enums themselves are defined in `mod.rs`.
+//! impls. The sub-enums themselves are defined in `types.rs`.
 
 use std::borrow::Cow;
 

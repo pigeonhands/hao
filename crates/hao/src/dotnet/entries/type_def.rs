@@ -18,14 +18,19 @@ use strum::IntoStaticStr;
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(u8))]
 pub enum TypeKind {
+    /// A reference type: `class`.
     #[strum(serialize = "class")]
     Class,
+    /// A value type: `struct`.
     #[strum(serialize = "struct")]
     ValueType,
+    /// An `interface`.
     #[strum(serialize = "interface")]
     Interface,
+    /// An `enum`.
     #[strum(serialize = "enum")]
     Enum,
+    /// A `delegate`, i.e. a class extending `System.MulticastDelegate`.
     #[strum(serialize = "delegate")]
     Delegate,
 }
@@ -37,21 +42,28 @@ impl TypeKind {
     }
 }
 
+/// Explicit size and packing of a type (II.22.8), as set by `[StructLayout]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ClassLayout {
+    /// Field alignment in bytes (`Pack`); 0 means the default.
     pub packing_size: u16,
+    /// Total size in bytes (`Size`); 0 means computed from the fields.
     pub class_size: u32,
 }
 
+/// An interface a type implements (II.22.23).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct InterfaceImpl {
+    /// The implemented interface.
     pub interface: TypeDefOrRef,
+    /// Attributes applied to the implementation.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
 impl InterfaceImpl {
+    /// Implements `interface`, with no attributes.
     pub fn new(interface: TypeDefOrRef) -> Self {
         Self {
             interface,
@@ -64,32 +76,52 @@ impl InterfaceImpl {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct MethodImpl {
+    /// The method providing the implementation.
     pub body: MethodDefOrRef,
+    /// The interface (or base class) method it implements.
     pub declaration: MethodDefOrRef,
 }
 
+/// A type defined in this module (II.22.37), with its members and nested types.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct TypeDef {
+    /// Visibility, layout, `abstract`/`sealed`, class or interface, ...
     pub flags: TypeAttributes,
+    /// Type name, e.g. ``List`1`` (generic types carry their arity).
     pub name: String,
+    /// Namespace; empty for nested and global types.
     pub namespace: String,
+    /// The base type; `None` for interfaces and `System.Object`.
     pub extends: Option<TypeDefOrRef>,
+    /// Fields declared by this type.
     pub fields: Vec<Entry<Field>>,
+    /// Methods declared by this type, including constructors and accessors.
     pub methods: Vec<Entry<Method>>,
+    /// Properties declared by this type.
     pub properties: Vec<Entry<Property>>,
+    /// Events declared by this type.
     pub events: Vec<Entry<Event>>,
+    /// Types declared inside this one.
     pub nested_types: Vec<Entry<TypeDef>>,
+    /// The type's generic parameters, in order.
     pub generic_params: Vec<Entry<GenericParam>>,
+    /// Interfaces this type implements directly.
     pub interfaces: Vec<InterfaceImpl>,
+    /// Explicit interface implementations and overrides.
     pub method_impls: Vec<MethodImpl>,
+    /// Explicit size and packing, if set.
     pub class_layout: Option<ClassLayout>,
+    /// Declarative security on the type.
     pub security: Vec<DeclSecurity>,
+    /// Attributes applied to the type.
     pub custom_attributes: Vec<CustomAttribute>,
+    /// The enclosing type, for nested types; set by [`Entry::add_nested_type`].
     pub declaring_type: WeakEntry<TypeDef>,
 }
 
 impl TypeDef {
+    /// A type with no members. Pass `object` (or another base) as `extends` for a class.
     pub fn new(
         flags: TypeAttributes,
         namespace: impl Into<String>,
@@ -137,6 +169,7 @@ impl TypeDef {
         }
     }
 
+    /// `Namespace.Name`, or `Namespace.Outer/Inner` for nested types.
     pub fn full_name(&self) -> String {
         if let Some(parent) = self.declaring_type.upgrade() {
             format!("{}/{}", parent.get().full_name(), self.name)
@@ -147,6 +180,8 @@ impl TypeDef {
         }
     }
 
+    /// Whether this is the type `ty`, by namespace and name (any [`TypeName`]: a
+    /// [`WellKnown`] type or a `(namespace, name)` pair).
     pub fn full_name_is(&self, ty: impl TypeName) -> bool {
         let (namespace, name) = ty.type_name();
         self.namespace.as_str() == &*namespace && self.name.as_str() == &*name
@@ -157,6 +192,7 @@ impl TypeDef {
         self.extends.as_ref().is_some_and(|e| e.full_name_is(ty))
     }
 
+    /// Whether this type's base type is `System.<system_type>`.
     pub fn extends_system_type(&self, system_type: SystemType) -> bool {
         self.extends_type(WellKnown::System(system_type))
     }
@@ -176,24 +212,29 @@ impl TypeDef {
         }
     }
 
+    /// Whether this is an interface.
     pub fn is_interface(&self) -> bool {
         self.flags & TypeAttributes::ClassSemanticsMask == TypeAttributes::Interface
     }
 
+    /// Whether this is an enum (extends `System.Enum`).
     pub fn is_enum(&self) -> bool {
         self.extends_system_type(SystemType::Enum)
     }
 
+    /// Whether this is a value type: a struct or an enum.
     pub fn is_value_type(&self) -> bool {
         self.is_enum()
             || (self.extends_system_type(SystemType::ValueType)
                 && !self.full_name_is(SystemType::Enum))
     }
 
+    /// Whether this is a delegate (extends `System.MulticastDelegate`).
     pub fn is_delegate(&self) -> bool {
         self.extends_system_type(SystemType::MulticastDelegate)
     }
 
+    /// Whether this is a C# `static class` (abstract and sealed).
     pub fn is_static(&self) -> bool {
         !self.is_interface()
             && self
@@ -201,6 +242,7 @@ impl TypeDef {
                 .contains(TypeAttributes::Abstract | TypeAttributes::Sealed)
     }
 
+    /// Whether this type is declared inside another.
     pub fn is_nested(&self) -> bool {
         self.declaring_type.upgrade().is_some()
     }
@@ -216,22 +258,27 @@ impl TypeDef {
             .cloned()
     }
 
+    /// The first method named `name`; overloads aren't distinguished.
     pub fn find_method(&self, name: &str) -> Option<Entry<Method>> {
         self.methods.iter().find(|m| m.get().name == name).cloned()
     }
 
+    /// The field named `name`.
     pub fn find_field(&self, name: &str) -> Option<Entry<Field>> {
         self.fields.iter().find(|f| f.get().name == name).cloned()
     }
 
+    /// Same as [`Entry::add_field`], for `TypeDef::add_field(&ty, field)` call style.
     pub fn add_field(this: &Entry<TypeDef>, field: Field) -> Entry<Field> {
         this.add_field(field)
     }
 
+    /// Same as [`Entry::add_method`], for `TypeDef::add_method(&ty, method)` call style.
     pub fn add_method(this: &Entry<TypeDef>, method: Method) -> Entry<Method> {
         this.add_method(method)
     }
 
+    /// Same as [`Entry::add_nested_type`].
     pub fn add_nested_type(this: &Entry<TypeDef>, ty: TypeDef) -> Entry<TypeDef> {
         this.add_nested_type(ty)
     }
@@ -246,6 +293,7 @@ impl TypeDef {
 /// `declaring_type` back-reference to its parent), so they live on
 /// `Entry<TypeDef>` rather than `TypeDef`.
 impl Entry<TypeDef> {
+    /// Adds `field` to this type and returns its handle.
     pub fn add_field(&self, mut field: Field) -> Entry<Field> {
         field.declaring_type = self.downgrade();
         let field = Entry::new(field);
@@ -253,6 +301,7 @@ impl Entry<TypeDef> {
         field
     }
 
+    /// Adds `method` to this type and returns its handle.
     pub fn add_method(&self, mut method: Method) -> Entry<Method> {
         method.declaring_type = self.downgrade();
         let method = Entry::new(method);
@@ -260,6 +309,7 @@ impl Entry<TypeDef> {
         method
     }
 
+    /// Nests `ty` inside this type and returns its handle.
     pub fn add_nested_type(&self, mut ty: TypeDef) -> Entry<TypeDef> {
         ty.declaring_type = self.downgrade();
         let ty = Entry::new(ty);
@@ -283,24 +333,34 @@ impl EntryName for TypeDef {
     }
 }
 
+/// A field defined in this module (II.22.15).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Field {
+    /// Visibility, `static`, `readonly` (`InitOnly`), `const` (`Literal`), ...
     pub flags: FieldFlags,
+    /// Field name.
     pub name: String,
+    /// The field's type.
     pub signature: FieldSig,
+    /// The value of a `const` field or enum member.
     pub constant: Option<Constant>,
     /// Explicit offset from `FieldLayout`.
     pub offset: Option<u32>,
+    /// Encoded `[MarshalAs]` descriptor, for interop.
     pub marshal: Option<Vec<u8>>,
     /// Initial data from `FieldRVA`.
     pub initial_value: Option<Vec<u8>>,
+    /// P/Invoke import, for a field imported from a native library.
     pub impl_map: Option<ImplMap>,
+    /// Attributes applied to the field.
     pub custom_attributes: Vec<CustomAttribute>,
+    /// The type declaring this field; set by [`Entry::add_field`].
     pub declaring_type: WeakEntry<TypeDef>,
 }
 
 impl Field {
+    /// A field with no constant, layout or attributes.
     pub fn new(flags: FieldFlags, name: impl Into<String>, signature: FieldSig) -> Self {
         Self {
             flags,
@@ -310,6 +370,7 @@ impl Field {
         }
     }
 
+    /// Whether this is a static field.
     pub fn is_static(&self) -> bool {
         self.flags.contains(FieldFlags::Static)
     }
@@ -321,23 +382,37 @@ impl EntryName for Field {
     }
 }
 
+/// A method defined in this module (II.22.26), with its body if it has one.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Method {
+    /// Visibility, `static`, `virtual`, `abstract`, special name, ...
     pub flags: MethodFlags,
+    /// How the method is implemented: IL or native, `[MethodImpl]` options.
     pub impl_flags: MethodImplFlags,
+    /// Method name; `.ctor` and `.cctor` for constructors.
     pub name: String,
+    /// Return type, parameter types and calling convention.
     pub signature: MethodSig,
+    /// Parameter names and attributes; may skip parameters that have neither.
+    /// Use [`param`](Self::param) to look one up.
     pub params: Vec<Entry<Param>>,
+    /// The IL body; `None` for abstract, extern and runtime methods.
     pub body: Option<MethodBody>,
+    /// The method's generic parameters, in order.
     pub generic_params: Vec<Entry<GenericParam>>,
+    /// P/Invoke import, for an `extern` method.
     pub impl_map: Option<ImplMap>,
+    /// Declarative security on the method.
     pub security: Vec<DeclSecurity>,
+    /// Attributes applied to the method.
     pub custom_attributes: Vec<CustomAttribute>,
+    /// The type declaring this method; set by [`Entry::add_method`].
     pub declaring_type: WeakEntry<TypeDef>,
 }
 
 impl Method {
+    /// A method with no body or parameter names.
     pub fn new(flags: MethodFlags, name: impl Into<String>, signature: MethodSig) -> Self {
         Self {
             flags,
@@ -356,6 +431,7 @@ impl Method {
         )
     }
 
+    /// Sets the IL body.
     pub fn with_body(mut self, body: MethodBody) -> Self {
         self.body = Some(body);
         self
@@ -368,23 +444,27 @@ impl Method {
         self
     }
 
+    /// Whether the method is `public`.
     pub fn is_public(&self) -> bool {
         self.flags & MethodFlags::MemberAccessMask == MethodFlags::Public
     }
 
+    /// Whether the method is `static`.
     pub fn is_static(&self) -> bool {
         self.flags.contains(MethodFlags::Static)
     }
 
+    /// Whether this is an instance constructor (`.ctor`).
     pub fn is_ctor(&self) -> bool {
         self.flags.contains(MethodFlags::RTSpecialName) && self.name == ".ctor"
     }
 
+    /// Whether this is a static constructor (`.cctor`).
     pub fn is_cctor(&self) -> bool {
         self.flags.contains(MethodFlags::RTSpecialName) && self.name == ".cctor"
     }
 
-    /// The `Param` row for parameter `index` (0 is the return value, 1 the first parameter).
+    /// The `Param` row at `sequence` (0 is the return value, 1 the first parameter).
     pub fn param(&self, sequence: u16) -> Option<Entry<Param>> {
         self.params
             .iter()
@@ -409,18 +489,26 @@ impl EntryName for Method {
     }
 }
 
+/// A method parameter's name and attributes (II.22.33). Types live in the method's signature.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Param {
+    /// `in`, `out`, optional, has default.
     pub flags: ParamFlags,
+    /// Position: 0 is the return value, 1 the first parameter.
     pub sequence: u16,
+    /// Parameter name.
     pub name: String,
+    /// Default value of an optional parameter.
     pub constant: Option<Constant>,
+    /// Encoded `[MarshalAs]` descriptor, for interop.
     pub marshal: Option<Vec<u8>>,
+    /// Attributes applied to the parameter.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
 impl Param {
+    /// A parameter row with no flags; `sequence` 1 is the first parameter.
     pub fn new(sequence: u16, name: impl Into<String>) -> Self {
         Self {
             sequence,
@@ -436,16 +524,25 @@ impl EntryName for Param {
     }
 }
 
+/// A property (II.22.34): a name tying together getter and setter methods.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Property {
+    /// Special name and has-default flags.
     pub flags: PropertyFlags,
+    /// Property name.
     pub name: String,
+    /// The property type, plus index parameters for an indexer.
     pub signature: PropertySig,
+    /// Default value; rarely set.
     pub constant: Option<Constant>,
+    /// The `get` accessor.
     pub getter: Option<Entry<Method>>,
+    /// The `set` accessor.
     pub setter: Option<Entry<Method>>,
+    /// Any other associated methods.
     pub other_methods: Vec<Entry<Method>>,
+    /// Attributes applied to the property.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
@@ -455,16 +552,25 @@ impl EntryName for Property {
     }
 }
 
+/// An event (II.22.13): a name tying together add and remove methods.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Event {
+    /// Special name flags.
     pub flags: EventFlags,
+    /// Event name.
     pub name: String,
+    /// The delegate type of the event's handlers.
     pub event_type: Option<TypeDefOrRef>,
+    /// The `add` accessor.
     pub add: Option<Entry<Method>>,
+    /// The `remove` accessor.
     pub remove: Option<Entry<Method>>,
+    /// The `raise` method, which C# never emits.
     pub fire: Option<Entry<Method>>,
+    /// Any other associated methods.
     pub other_methods: Vec<Entry<Method>>,
+    /// Attributes applied to the event.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
@@ -474,20 +580,29 @@ impl EntryName for Event {
     }
 }
 
+/// A constraint on a generic parameter, like `where T : IComparable` (II.22.21).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct GenericParamConstraint {
+    /// The type `T` must derive from or implement.
     pub constraint: TypeDefOrRef,
+    /// Attributes applied to the constraint.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
+/// A generic parameter of a type or method (II.22.20).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct GenericParam {
+    /// Index in the owner's parameter list, from 0.
     pub number: u16,
+    /// Variance (`in`/`out`) and special constraints (`class`, `struct`, `new()`).
     pub flags: GenericParamFlags,
+    /// Parameter name, e.g. `T`.
     pub name: String,
+    /// Type constraints.
     pub constraints: Vec<GenericParamConstraint>,
+    /// Attributes applied to the parameter.
     pub custom_attributes: Vec<CustomAttribute>,
 }
 

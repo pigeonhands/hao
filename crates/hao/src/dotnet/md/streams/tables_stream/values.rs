@@ -1,60 +1,117 @@
+//! Every table read into memory at once: see [`TablesValues`].
+
 use crate::{error::Result, io::ReadData};
 
 use super::{tables::*, TablesStreamReader};
 
+/// Every table's rows, read into memory in stream order through
+/// [`TablesStreamReader`]. The Portable PDB Document table is not included.
 #[derive(Debug, Clone)]
 pub struct TablesValues {
+    /// Module rows: this module's name and MVID.
     pub module: Vec<ModulesTableRow>,
+    /// TypeRef rows: types from other modules and assemblies.
     pub type_ref: Vec<TypeRefTableRow>,
+    /// TypeDef rows: types defined in this module.
     pub type_def: Vec<TypeDefTableRow>,
+    /// FieldPtr rows: field indirection, in unoptimized `#-` metadata only.
     pub field_ptr: Vec<FieldPtrTableRow>,
+    /// Field rows: fields defined in this module.
     pub field: Vec<FieldTableRow>,
+    /// MethodPtr rows: method indirection, in unoptimized `#-` metadata only.
     pub method_ptr: Vec<MethodPtrTableRow>,
+    /// MethodDef rows: methods defined in this module.
     pub method: Vec<MethodTableRow>,
+    /// ParamPtr rows: parameter indirection, in unoptimized `#-` metadata only.
     pub param_ptr: Vec<ParamPtrTableRow>,
+    /// Param rows: parameter names and flags.
     pub param: Vec<ParamTableRow>,
+    /// InterfaceImpl rows: the interfaces each type implements.
     pub interface_impl: Vec<InterfaceImplTableRow>,
+    /// MemberRef rows: references to methods and fields of other types.
     pub member_ref: Vec<MemberRefTableRow>,
+    /// Constant rows: default values of fields, parameters and properties.
     pub constant: Vec<ConstantTableRow>,
+    /// CustomAttribute rows: custom attributes.
     pub custom_attribute: Vec<CustomAttributeTableRow>,
+    /// FieldMarshal rows: native marshalling of fields and parameters.
     pub field_marshal: Vec<FieldMarshalTableRow>,
+    /// DeclSecurity rows: declarative security attributes.
     pub decl_security: Vec<DeclSecurityTableRow>,
+    /// ClassLayout rows: explicit packing and size of types.
     pub class_layout: Vec<ClassLayoutTableRow>,
+    /// FieldLayout rows: explicit field offsets.
     pub field_layout: Vec<FieldLayoutTableRow>,
+    /// StandAloneSig rows: local variable and `calli` signatures.
     pub stand_alone_sig: Vec<StandAloneSigTableRow>,
+    /// EventMap rows: which events each type owns.
     pub event_map: Vec<EventMapTableRow>,
+    /// EventPtr rows: event indirection, in unoptimized `#-` metadata only.
     pub event_ptr: Vec<EventPtrTableRow>,
+    /// Event rows: events.
     pub event: Vec<EventTableRow>,
+    /// PropertyMap rows: which properties each type owns.
     pub property_map: Vec<PropertyMapTableRow>,
+    /// PropertyPtr rows: property indirection, in unoptimized `#-` metadata only.
     pub property_ptr: Vec<PropertyPtrTableRow>,
+    /// Property rows: properties.
     pub property: Vec<PropertyTableRow>,
+    /// MethodSemantics rows: property and event accessors.
     pub method_semantics: Vec<MethodSemanticsTableRow>,
+    /// MethodImpl rows: explicit overrides.
     pub method_impl: Vec<MethodImplTableRow>,
+    /// ModuleRef rows: referenced modules and native libraries.
     pub module_ref: Vec<ModuleRefTableRow>,
+    /// TypeSpec rows: constructed types: generic instances, arrays, pointers.
     pub type_spec: Vec<TypeSpecTableRow>,
+    /// ImplMap rows: P/Invoke mappings.
     pub impl_map: Vec<ImplMapTableRow>,
+    /// FieldRVA rows: initial data of fields.
     pub field_rva: Vec<FieldRVATableRow>,
+    /// ENCLog rows: the Edit and Continue log.
     pub enc_log: Vec<ENCLogTableRow>,
+    /// ENCMap rows: the Edit and Continue token map.
     pub enc_map: Vec<ENCMapTableRow>,
+    /// The Assembly row: this assembly's name, version and key. Exactly one
+    /// row is read, so this doesn't suit a netmodule, which has none.
     pub assembly: AssemblyTableRow,
+    /// AssemblyProcessor rows: unused; ignored by the runtime.
     pub assembly_processor: Vec<AssemblyProcessorTableRow>,
+    /// AssemblyOS rows: unused; ignored by the runtime.
     pub assembly_os: Vec<AssemblyOSTableRow>,
+    /// AssemblyRef rows: referenced assemblies.
     pub assembly_ref: Vec<AssemblyRefTableRow>,
+    /// AssemblyRefProcessor rows: unused; ignored by the runtime.
     pub assembly_ref_processor: Vec<AssemblyRefProcessorTableRow>,
+    /// AssemblyRefOS rows: unused; ignored by the runtime.
     pub assembly_ref_os: Vec<AssemblyRefOSTableRow>,
+    /// File rows: the other files of a multi-file assembly.
     pub file: Vec<FileTableRow>,
+    /// ExportedType rows: exported and forwarded types.
     pub exported_type: Vec<ExportedTypeTableRow>,
+    /// ManifestResource rows: embedded and linked resources.
     pub manifest_resource: Vec<ManifestResourceTableRow>,
+    /// NestedClass rows: the enclosing type of each nested type.
     pub nested_class: Vec<NestedClassTableRow>,
+    /// GenericParam rows: generic parameters of types and methods.
     pub generic_param: Vec<GenericParamTableRow>,
+    /// MethodSpec rows: generic method instances.
     pub method_spec: Vec<MethodSpecTableRow>,
+    /// GenericParamConstraint rows: constraints on generic parameters.
     pub generic_param_constraint: Vec<GenericParamConstraintTableRow>,
+    /// MethodDebugInformation rows: Portable PDB: sequence points.
     pub method_debug_information: Vec<MethodDebugInformationTableRow>,
+    /// LocalScope rows: Portable PDB: local variable scopes.
     pub local_scope: Vec<LocalScopeTableRow>,
+    /// LocalVariable rows: Portable PDB: local variable names.
     pub local_variable: Vec<LocalVariableTableRow>,
+    /// LocalConstant rows: Portable PDB: local constants.
     pub local_constant: Vec<LocalConstantTableRow>,
+    /// ImportScope rows: Portable PDB: namespace imports.
     pub import_scope: Vec<ImportScopeTableRow>,
+    /// StateMachineMethod rows: Portable PDB: async and iterator kickoff methods.
     pub state_machine_method: Vec<StateMachineMethodTableRow>,
+    /// CustomDebugInformation rows: Portable PDB: custom debug information.
     pub custom_debug_information: Vec<CustomDebugInformationTableRow>,
 }
 

@@ -1,3 +1,19 @@
+//! The `#~` tables stream (ECMA-335 §II.24.2.6): its header, where each table
+//! is, and the row types.
+//!
+//! A row is a `<Table>TableRow` struct, e.g. [`TypeDefTableRow`]. Its columns
+//! are typed by what they point at:
+//!
+//! - heap offsets: [`StringsStreamOffset`], [`BlobStreamOffset`],
+//!   [`GuidStreamOffset`];
+//! - row indexes into one table, 1-based with 0 for none: `<Table>TableOffset`,
+//!   e.g. [`FieldTableOffset`];
+//! - [coded indexes](coded_tokens) into one of several tables:
+//!   [`CodedToken`](coded_tokens::CodedToken).
+//!
+//! Each column is 2 or 4 bytes depending on heap and table sizes, which the
+//! [`TablesStreamsHeader`] works out.
+
 pub mod coded_tokens;
 pub mod metadata;
 mod reader;
@@ -19,20 +35,28 @@ pub use reader::*;
 pub use streams_offsets::*;
 pub use tables::*;
 
+/// Where one table's rows are in the tables stream.
 #[derive(Debug, Clone, Copy)]
 pub struct TableLocation {
+    /// Byte offset of the first row, from the end of the stream header.
     pub start_offset: usize,
+    /// Number of rows.
     pub rows: TableRowCount,
+    /// Size of one row in bytes, which depends on the column widths.
     pub row_size: usize,
 }
 
+/// Width of an index column: 2 or 4 bytes, depending on heap or table sizes.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum ValueSize {
+    /// 2 bytes.
     Small,
+    /// 4 bytes.
     Big,
 }
 
 impl ValueSize {
+    /// The width in bytes: 2 or 4.
     #[inline(always)]
     pub fn byte_size(&self) -> usize {
         match self {
@@ -42,13 +66,21 @@ impl ValueSize {
     }
 }
 
+/// The tables stream header, plus the column widths and table layout worked
+/// out from it.
 #[derive(Debug, Clone)]
 pub struct TablesStreamsHeader {
+    /// Which tables are present (the `Valid` mask).
     pub valid_tables: TableExistsFlags,
+    /// Row count, position and row size of every table.
     pub table_locations: TableLocations,
+    /// Heap index widths and other flags (the `HeapSizes` byte).
     pub flags: MDStreamFlags,
+    /// Schema version, usually 2.0.
     pub version: Version,
+    /// Which tables are sorted (the `Sorted` mask).
     pub sorted_tables: TableExistsFlags,
+    /// Width of each kind of coded index.
     pub coded_token_sizes: CodedTokenSizes,
 }
 
@@ -83,14 +115,20 @@ impl Readable for TablesStreamsHeader {
     }
 }
 
+/// The `#~` (or `#-`) stream: its header and the row data.
+///
+/// Only the Module table has a public row iterator ([`modules`](Self::modules));
+/// [`Module`](crate::Module) reads the rest.
 #[derive(Debug, Clone)]
 pub struct TablesStreams<'a> {
+    /// The header and the table layout worked out from it.
     pub header: TablesStreamsHeader,
     //pub values: TablesValues,
     heap_data: &'a [u8],
 }
 
 impl<'a> TablesStreams<'a> {
+    /// Parses the header; the rest of `reader` is the row data.
     pub fn from_reader(mut reader: DataReader<'a>) -> Result<Self> {
         let header = reader.read()?;
 
@@ -106,6 +144,8 @@ impl<'a> TablesStreams<'a> {
         TableRowsIterator::new(self.heap_data, &self.header, location)
     }
 
+    /// Iterates the Module table's rows. Errors if the table runs past the end of
+    /// the stream; each row errors unless the table has exactly one row.
     pub fn modules(&'a self) -> Result<impl Iterator<Item = Result<ModulesTableRow>> + 'a> {
         self.row_iter(self.header.table_locations.module)
     }

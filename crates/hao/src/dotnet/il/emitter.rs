@@ -14,6 +14,23 @@ use super::*;
 /// let body = e.finish();
 /// assert_eq!(body.instructions.len(), 5);
 /// ```
+///
+/// Structured helpers emit the branches for you. This returns the larger of
+/// two `int` arguments:
+///
+/// ```
+/// use hao::dotnet::il::{Emitter, OpCode};
+///
+/// let body = Emitter::build(|e| {
+///     e.ldarg(0).ldarg(1).op(OpCode::Cgt);
+///     e.if_else(|e| { e.ldarg(0); }, |e| { e.ldarg(1); });
+///     e.ret();
+/// });
+/// assert_eq!(body.instructions.last().unwrap().opcode, OpCode::Ret);
+/// ```
+///
+/// Add the result to a method as its
+/// [`body`](crate::dotnet::entries::Method::body).
 #[derive(Debug, Default)]
 pub struct Emitter {
     body: MethodBody,
@@ -42,6 +59,7 @@ struct PendingHandler {
 }
 
 impl Emitter {
+    /// An empty body.
     pub fn new() -> Self {
         Self::default()
     }
@@ -54,6 +72,7 @@ impl Emitter {
         e.finish()
     }
 
+    /// A new label, to branch to now and [`mark`](Self::mark) later (or earlier).
     pub fn label(&mut self) -> EmitLabel {
         self.labels.push(None);
         EmitLabel(self.labels.len() - 1)
@@ -64,19 +83,24 @@ impl Emitter {
         self.labels[label.0] = Some(self.body.instructions.len());
     }
 
+    /// Appends any instruction. For branches use [`branch`](Self::branch), which
+    /// takes a label.
     pub fn emit(&mut self, instruction: Instruction) -> &mut Self {
         self.body.instructions.push(instruction);
         self
     }
 
+    /// Appends an instruction without an operand, e.g. `OpCode::Add`.
     pub fn op(&mut self, opcode: OpCode) -> &mut Self {
         self.emit(Instruction::simple(opcode))
     }
 
+    /// Pushes argument `index` (0 is `this` in an instance method).
     pub fn ldarg(&mut self, index: u16) -> &mut Self {
         self.emit(Instruction::ldarg(index))
     }
 
+    /// Pops into argument `index`.
     pub fn starg(&mut self, index: u16) -> &mut Self {
         let opcode = if index <= u8::MAX as u16 {
             OpCode::Starg_S
@@ -86,10 +110,12 @@ impl Emitter {
         self.emit(Instruction::new(opcode, Operand::Arg(index)))
     }
 
+    /// Pushes local `index`, as returned by [`declare_local`](Self::declare_local).
     pub fn ldloc(&mut self, index: u16) -> &mut Self {
         self.emit(Instruction::ldloc(index))
     }
 
+    /// Pops into local `index`, as returned by [`declare_local`](Self::declare_local).
     pub fn stloc(&mut self, index: u16) -> &mut Self {
         self.emit(Instruction::stloc(index))
     }
@@ -104,38 +130,49 @@ impl Emitter {
         self.emit(Instruction::new(opcode, Operand::Local(index)))
     }
 
+    /// Pushes an `int32` constant, using the shortest encoding.
     pub fn ldc_i4(&mut self, value: i32) -> &mut Self {
         self.emit(Instruction::ldc_i4(value))
     }
 
+    /// Pushes a string literal.
     pub fn ldstr(&mut self, value: impl Into<String>) -> &mut Self {
         self.emit(Instruction::ldstr(value))
     }
 
+    /// Pushes `null`.
     pub fn ldnull(&mut self) -> &mut Self {
         self.op(OpCode::Ldnull)
     }
 
+    /// Duplicates the top of the stack.
     pub fn dup(&mut self) -> &mut Self {
         self.op(OpCode::Dup)
     }
 
+    /// Discards the top of the stack.
     pub fn pop(&mut self) -> &mut Self {
         self.op(OpCode::Pop)
     }
 
+    /// Calls `method` without virtual dispatch: static methods, base calls,
+    /// value-type methods.
     pub fn call(&mut self, method: impl Into<MemberToken>) -> &mut Self {
         self.emit(Instruction::call(method))
     }
 
+    /// Calls instance `method` with virtual dispatch.
     pub fn callvirt(&mut self, method: impl Into<MemberToken>) -> &mut Self {
         self.emit(Instruction::callvirt(method))
     }
 
+    /// Creates an object with `constructor` (a `.ctor`) and pushes it.
     pub fn newobj(&mut self, constructor: impl Into<MemberToken>) -> &mut Self {
         self.emit(Instruction::newobj(constructor))
     }
 
+    /// Casts the reference on the stack to `ty`, throwing `InvalidCastException`
+    /// if it isn't one.
     pub fn castclass(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
         self.emit(Instruction::new(
             OpCode::Castclass,
@@ -159,10 +196,12 @@ impl Emitter {
         self.emit(Instruction::new(OpCode::Calli, Operand::Sig(signature)))
     }
 
+    /// Pushes an `int64` constant.
     pub fn ldc_i8(&mut self, value: i64) -> &mut Self {
         self.emit(Instruction::new(OpCode::Ldc_I8, Operand::Int64(value)))
     }
 
+    /// Returns, with the return value (if any) on the stack.
     pub fn ret(&mut self) -> &mut Self {
         self.emit(Instruction::ret())
     }
@@ -235,12 +274,19 @@ impl Emitter {
         self
     }
 
+    /// Appends a branch (`br`, `brtrue`, `beq`, `leave`, ...) to `target`, which
+    /// may be marked later.
+    ///
+    /// Short forms such as `br.s` are widened when the body is written if the
+    /// target is out of range, so either form is fine.
     pub fn branch(&mut self, opcode: OpCode, target: EmitLabel) -> &mut Self {
         self.pending
             .push((self.body.instructions.len(), PendingTarget::Single(target)));
         self.emit(Instruction::new(opcode, Operand::Target(Label(0))))
     }
 
+    /// Appends a `switch`: pops an index and jumps to `targets[index]`, or falls
+    /// through if it is out of range.
     pub fn switch(&mut self, targets: Vec<EmitLabel>) -> &mut Self {
         self.pending
             .push((self.body.instructions.len(), PendingTarget::Switch(targets)));

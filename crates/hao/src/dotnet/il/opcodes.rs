@@ -1,29 +1,50 @@
 use strum::{EnumIter, FromRepr, IntoStaticStr};
 
+/// The kind of inline operand an opcode takes, which decides its encoded size
+/// and which [`Operand`](super::Operand) variant it carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum OperandType {
+    /// No operand.
     None,
+    /// An 8-bit integer (`ldc.i4.s`, `unaligned.`).
     ShortI,
+    /// A 32-bit integer (`ldc.i4`).
     I,
+    /// A 64-bit integer (`ldc.i8`).
     I8,
+    /// A 32-bit float (`ldc.r4`).
     ShortR,
+    /// A 64-bit float (`ldc.r8`).
     R,
+    /// An 8-bit branch offset (`br.s` and the other `.s` branches).
     ShortBranch,
+    /// A 32-bit branch offset (`br`, `leave`, ...).
     Branch,
+    /// A `switch` jump table: a count, then that many 32-bit offsets.
     Switch,
+    /// An 8-bit local or argument index (`ldloc.s`, `ldarg.s`, ...).
     ShortVar,
+    /// A 16-bit local or argument index (`ldloc`, `ldarg`, ...).
     Var,
+    /// A method token (`call`, `newobj`, `ldftn`, ...).
     Method,
+    /// A field token (`ldfld`, `stsfld`, ...).
     Field,
+    /// A type token (`box`, `newarr`, `castclass`, ...).
     Type,
+    /// A type, field or method token (`ldtoken`).
     Tok,
+    /// A user string token (`ldstr`).
     String,
+    /// A standalone signature token (`calli`).
     Sig,
 }
 
 impl OperandType {
+    /// Encoded size of the operand in bytes. For [`Switch`](Self::Switch) this is
+    /// only the count; the targets add 4 bytes each.
     pub fn size(self) -> usize {
         match self {
             Self::None => 0,
@@ -36,17 +57,28 @@ impl OperandType {
     }
 }
 
+/// How an opcode affects control flow, e.g. for splitting code into basic
+/// blocks or computing stack depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum FlowControl {
+    /// Continues with the next instruction.
     Next,
+    /// Always jumps (`br`, `leave`).
     Branch,
+    /// May jump or fall through (`brtrue`, `beq`, `switch`, ...).
     CondBranch,
+    /// Leaves the method or handler (`ret`, `endfinally`, `endfilter`).
     Return,
+    /// Throws (`throw`, `rethrow`).
     Throw,
+    /// Calls a method, then continues (`call`, `callvirt`, `newobj`, ...).
     Call,
+    /// Breaks into the debugger (`break`), then continues.
     Break,
+    /// A prefix that modifies the next instruction (`tail.`, `volatile.`,
+    /// `constrained.`, ...).
     Meta,
 }
 
@@ -54,7 +86,9 @@ pub enum FlowControl {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct StackBehaviour {
+    /// Values popped.
     pub pop: Option<u8>,
+    /// Values pushed.
     pub push: Option<u8>,
 }
 
@@ -73,26 +107,35 @@ macro_rules! opcodes {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr, IntoStaticStr, EnumIter)]
         #[repr(u16)]
         #[cfg_attr(feature = "reflect", derive(facet::Facet))]
+        /// An IL opcode (ECMA-335 III). Two-byte opcodes have values `0xFExx`.
+        ///
+        /// The [`Display`](std::fmt::Display) form and [`name`](Self::name) are the
+        /// ILAsm mnemonic (`ldc.i4.s`); `OpCode::from_repr` maps an encoded value
+        /// back to the opcode.
         pub enum OpCode {
             $(
+                #[doc = concat!("`", $name, "` (`", stringify!($value), "`); operand: [`", stringify!($operand), "`](OperandType::", stringify!($operand), ").")]
                 #[strum(serialize = $name)]
                 $variant = $value,
             )*
         }
 
         impl OpCode {
+            /// The kind of inline operand this opcode takes.
             pub fn operand_type(self) -> OperandType {
                 match self {
                     $(Self::$variant => OperandType::$operand,)*
                 }
             }
 
+            /// How many values this opcode pops and pushes.
             pub fn stack_behaviour(self) -> StackBehaviour {
                 match self {
                     $(Self::$variant => StackBehaviour { pop: stack!($pop), push: stack!($push) },)*
                 }
             }
 
+            /// How this opcode affects control flow.
             pub fn flow_control(self) -> FlowControl {
                 match self {
                     $(Self::$variant => FlowControl::$flow,)*
@@ -103,14 +146,17 @@ macro_rules! opcodes {
 }
 
 impl OpCode {
+    /// The ILAsm mnemonic, e.g. `"ldc.i4.s"`.
     pub fn name(self) -> &'static str {
         self.into()
     }
 
+    /// The encoded value: `0x00..=0xFF`, or `0xFE00..` for two-byte opcodes.
     pub fn value(self) -> u16 {
         self as u16
     }
 
+    /// Whether the opcode is encoded with the `0xFE` prefix byte.
     pub fn is_two_byte(self) -> bool {
         (self as u16) >= 0xFE00
     }

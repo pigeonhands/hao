@@ -37,6 +37,7 @@ impl Module {
             .find_field(name)
     }
 
+    /// The existing reference to assembly `name`, compared case-insensitively.
     pub fn find_assembly_ref(&self, name: &str) -> Option<Entry<AssemblyRef>> {
         self.assembly_refs
             .iter()
@@ -469,6 +470,8 @@ impl Module {
         })
     }
 
+    /// Imports every type in a method signature from `source` (return, parameters
+    /// and varargs).
     pub fn import_foreign_method_sig(
         &mut self,
         sig: &MethodSig,

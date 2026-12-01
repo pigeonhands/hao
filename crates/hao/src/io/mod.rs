@@ -1,3 +1,7 @@
+//! Low-level reading of PE images: [`PEImage`] finds the .NET metadata in a PE
+//! file and [`DataReader`] parses bytes from it. Only needed to work below
+//! [`Module`](crate::Module).
+
 mod data_reader;
 mod peimage;
 

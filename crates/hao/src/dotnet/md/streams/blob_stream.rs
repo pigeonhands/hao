@@ -4,12 +4,16 @@ use crate::{
     io::DataReader,
 };
 
+/// The `#Blob` heap (ECMA-335 §II.24.2.4): length-prefixed binary values such
+/// as signatures, constants and custom attribute arguments.
 #[derive(Debug, Clone)]
 pub struct BlobStream<'a> {
+    /// The heap's bytes.
     pub heap_data: &'a [u8],
 }
 
 impl<'a> BlobStream<'a> {
+    /// Uses the rest of `reader` as the heap.
     pub fn from_reader(reader: DataReader<'a>) -> Result<Self> {
         Ok(Self {
             heap_data: reader.remaning_slice(),
@@ -22,19 +26,24 @@ impl<'a> BlobStream<'a> {
     }
 }
 
-/// Heap with UTF-16 strings used by `ldstr`.
+/// The `#US` heap (ECMA-335 §II.24.2.4): length-prefixed UTF-16 string literals,
+/// loaded by `ldstr`.
 #[derive(Debug, Clone)]
 pub struct UserStringsStream<'a> {
+    /// The heap's bytes.
     pub heap_data: &'a [u8],
 }
 
 impl<'a> UserStringsStream<'a> {
+    /// Uses the rest of `reader` as the heap.
     pub fn from_reader(reader: DataReader<'a>) -> Result<Self> {
         Ok(Self {
             heap_data: reader.remaning_slice(),
         })
     }
 
+    /// Reads the string at `offset`, the low 24 bits of an `ldstr` token. Invalid
+    /// UTF-16 is replaced with U+FFFD.
     pub fn read_string(&self, offset: u32) -> Result<String> {
         let data = read_length_prefixed(self.heap_data, offset, "#US")?;
         let units: Vec<u16> = data

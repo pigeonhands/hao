@@ -1,5 +1,26 @@
 //! Writes entries as C#-like source. Only declarations are produced; method
 //! bodies can optionally be listed as IL comments.
+//!
+//! Anything implementing [`WriteCSharp`] (types, members, signatures, a whole
+//! [`Module`]) has [`to_csharp`](WriteCSharp::to_csharp) and a
+//! [`csharp`](WriteCSharp::csharp) `Display` adapter:
+//!
+//! ```
+//! use hao::dotnet::csharp::WriteCSharp;
+//! use hao::prelude::{well_known::SystemType, *};
+//!
+//! let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//! let object = module.corlib_type(SystemType::Object).unwrap();
+//! let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Point", Some(object)));
+//! ty.add_field(Field::new(FieldFlags::Public, "X", FieldSig { ty: TypeSig::INT32 }));
+//!
+//! assert_eq!(TypeSig::sz_array(TypeSig::INT32).to_csharp(), "int[]");
+//! println!("{}", ty.csharp());
+//! assert!(module.to_csharp().contains("public int X;"));
+//! ```
+//!
+//! For a loaded assembly, [`Module::to_csharp_with`] with
+//! [`CSharpOptions::il_bodies`] also lists every method's IL.
 
 mod il;
 
@@ -16,6 +37,8 @@ use crate::{
     Module,
 };
 
+/// What [`CSharpWriter`] includes. The default is short type names and no
+/// method bodies.
 #[derive(Debug, Clone, Default)]
 pub struct CSharpOptions {
     /// Write type names with their namespace.
@@ -24,20 +47,29 @@ pub struct CSharpOptions {
     pub il_bodies: bool,
 }
 
+/// Writes C# to any [`fmt::Write`] (a `String`, a `Formatter`), keeping track of
+/// indentation and the generic parameter names in scope.
+///
+/// Usually reached through [`WriteCSharp::to_csharp`] or
+/// [`Module::to_csharp`]; use it directly to write several items into one
+/// output or to set [`CSharpOptions`].
 pub struct CSharpWriter<W: Write> {
     out: W,
     indent: usize,
     at_line_start: bool,
+    /// What to include.
     pub options: CSharpOptions,
     type_generics: Vec<String>,
     method_generics: Vec<String>,
 }
 
 impl<W: Write> CSharpWriter<W> {
+    /// Writes to `out` with default options.
     pub fn new(out: W) -> Self {
         Self::with_options(out, CSharpOptions::default())
     }
 
+    /// Writes to `out` with `options`.
     pub fn with_options(out: W, options: CSharpOptions) -> Self {
         Self {
             out,
@@ -49,33 +81,40 @@ impl<W: Write> CSharpWriter<W> {
         }
     }
 
+    /// Returns the output, e.g. the finished `String`.
     pub fn into_inner(self) -> W {
         self.out
     }
 
+    /// Indents the following lines one more level (four spaces).
     pub fn indent(&mut self) {
         self.indent += 1;
     }
 
+    /// Undoes one [`indent`](Self::indent).
     pub fn dedent(&mut self) {
         self.indent = self.indent.saturating_sub(1);
     }
 
+    /// Ends the current line.
     pub fn newline(&mut self) -> fmt::Result {
         self.write_str("\n")
     }
 
+    /// Starts a `{ }` block on a new line and indents.
     pub fn open_block(&mut self) -> fmt::Result {
         self.write_str("\n{\n")?;
         self.indent();
         Ok(())
     }
 
+    /// Dedents and closes the block opened by [`open_block`](Self::open_block).
     pub fn close_block(&mut self) -> fmt::Result {
         self.dedent();
         self.write_str("}\n")
     }
 
+    /// Writes `value` as C#.
     pub fn write<T: WriteCSharp + ?Sized>(&mut self, value: &T) -> fmt::Result {
         value.write_csharp(self)
     }
@@ -139,9 +178,15 @@ impl<W: Write> Write for CSharpWriter<W> {
     }
 }
 
+/// Something that can be written as C#: types, methods, fields, properties,
+/// events, signatures, method bodies (as IL comments) and whole modules.
+///
+/// Implemented for the entries themselves and for [`Entry`] handles to them.
 pub trait WriteCSharp {
+    /// Writes `self` to `w`, using its options and generic context.
     fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result;
 
+    /// `self` as C#, with default options.
     fn to_csharp(&self) -> String {
         let mut w = CSharpWriter::new(String::new());
         let _ = self.write_csharp(&mut w);
@@ -154,6 +199,7 @@ pub trait WriteCSharp {
     }
 }
 
+/// Displays a value as C#; returned by [`WriteCSharp::csharp`].
 pub struct CSharp<'a, T: ?Sized>(&'a T);
 
 impl<T: WriteCSharp + ?Sized> fmt::Display for CSharp<'_, T> {
@@ -799,10 +845,12 @@ impl WriteCSharp for Module {
 }
 
 impl Module {
+    /// Every type in the module as C#, grouped by namespace.
     pub fn to_csharp(&self) -> String {
         WriteCSharp::to_csharp(self)
     }
 
+    /// [`to_csharp`](Self::to_csharp) with `options`, e.g. to include IL.
     pub fn to_csharp_with(&self, options: CSharpOptions) -> String {
         let mut w = CSharpWriter::with_options(String::new(), options);
         let _ = self.write_csharp(&mut w);

@@ -1,3 +1,6 @@
+//! The metadata root (ECMA-335 §II.24.2.1) and the stream headers that follow
+//! it.
+
 use std::borrow::Cow;
 
 use crate::{
@@ -5,21 +8,35 @@ use crate::{
     io::{DataReader, ReadData},
 };
 
+/// How the tables are stored, going by the tables stream's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetadataType {
+    /// `#-`: the unoptimized layout, as written for Edit and Continue. It can
+    /// have pointer tables and unsorted tables.
     Enc,
+    /// `#~`: the optimized layout ECMA-335 describes.
     Compressed,
 }
+/// The metadata root (ECMA-335 §II.24.2.1): the runtime version, and headers
+/// locating each stream.
 pub struct MetadataHeader<'a> {
+    /// Magic number `0x424A5342` (`BSJB`).
     pub signature: u32,
+    /// Format major version, 1.
     pub major_version: u16,
+    /// Format minor version, 1.
     pub minor_version: u16,
+    /// Runtime version the module targets, e.g. `v4.0.30319`.
     pub version: Cow<'a, str>,
+    /// Reserved, 0.
     pub flags: u8,
+    /// Where each stream (`#~`, `#Strings`, ...) is.
     pub streams: Vec<StreamHeader<'a>>,
 }
 
 impl<'a> MetadataHeader<'a> {
+    /// Reads the root at the reader's position. Errors if the signature isn't
+    /// `BSJB`.
     pub fn from_reader(r: &mut DataReader<'a>) -> Result<Self> {
         let signature = r.read()?;
 
@@ -65,6 +82,7 @@ impl<'a> MetadataHeader<'a> {
         })
     }
 
+    /// Whether the tables are in a `#~` or `#-` stream. Errors if there is neither.
     pub fn metadata_type(&self) -> Result<MetadataType> {
         self.streams
             .iter()
@@ -78,14 +96,19 @@ impl<'a> MetadataHeader<'a> {
     }
 }
 
+/// Locates one metadata stream (ECMA-335 §II.24.2.2).
 #[derive(Debug, Clone)]
 pub struct StreamHeader<'a> {
+    /// Offset of the stream from the start of the metadata root.
     pub offset: u32,
+    /// Size of the stream in bytes.
     pub stream_size: u32,
+    /// Stream name, e.g. `#Strings`.
     pub name: Cow<'a, str>,
 }
 
 impl<'a> StreamHeader<'a> {
+    /// Reads one stream header, including the name's padding to 4 bytes.
     pub fn from_reader(r: &mut DataReader<'a>) -> Result<Self> {
         let offset: u32 = r.read()?;
         let stream_size: u32 = r.read()?;

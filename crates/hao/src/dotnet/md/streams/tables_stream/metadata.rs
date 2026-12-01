@@ -1,3 +1,6 @@
+//! Which tables a tables stream has, how many rows each has, and where each
+//! one's rows are.
+
 use super::coded_tokens::CodedTokenSizes;
 use super::{tables::*, TableLocation, ValueSize};
 use crate::dotnet::md::calculator::{SizeCalculator, TablePositionCalculator};
@@ -8,74 +11,133 @@ use crate::{error::Result, io::DataReader};
 use bitflags::bitflags;
 
 bitflags! {
+    /// One bit per table, in table number order: the tables stream header's
+    /// `Valid` (which tables are present) and `Sorted` (which are sorted) masks
+    /// (ECMA-335 §II.24.2.6).
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct TableExistsFlags: u64 {
-        const Module	= 1<<0;
-        const TypeRef	= 1<<1;
-        const TypeDef	= 1<<2;
-        const FieldPtr	= 1<<3;
-        const Field	    = 1<<4;
-        const MethodPtr	= 1<<5;
-        const Method	= 1<<6;
-        const ParamPtr	= 1<<7;
-        const Param	    = 1<<8;
-        const InterfaceImpl	= 1<<9;
-        const MemberRef	    = 1<<10;
-        const Constant	    = 1<<11;
-        const CustomAttribute	= 1<<12;
-        const FieldMarshal	= 1<<13;
-        const DeclSecurity	= 1<<14;
-        const ClassLayout	= 1<<15;
-        const FieldLayout	= 1<<16;
-        const StandAloneSig	= 1<<17;
-        const EventMap	= 1<<18;
-        const EventPtr	= 1<<19;
-        const Event	= 1<<20;
-        const PropertyMap	= 1<<21;
-        const PropertyPtr	= 1<<22;
-        const Property	= 1<<23;
-        const MethodSemantics	= 1<<24;
-        const MethodImpl	= 1<<25;
-        const ModuleRef	= 1<<26;
-        const TypeSpec	= 1<<27;
-        const ImplMap	= 1<<28;
-        const FieldRva	= 1<<29;
-        const EncLog	= 1<<30;
-        const EncMap	= 1<<31;
-        const Assembly	= 1<<32;
-        const AssemblyProcessor	= 1<<33;
-        const AssemblyOs	= 1<<34;
-        const AssemblyRef	= 1<<35;
-        const AssemblyRefProcessor	= 1<<36;
-        const AssemblyRefOs	= 1<<37;
-        const File	= 1<<38;
-        const ExportedType	= 1<<39;
-        const ManifestResource	= 1<<40;
-        const NestedClass	= 1<<41;
-        const GenericParam	= 1<<42;
-        const MethodSpec	= 1<<43;
-        const GenericParamConstraint	= 1<<44;
-        const Document	= 1<<45;
-        const MethodDebugInformation	= 1<<46;
-        const LocalScope	= 1<<47;
-        const LocalVariable	= 1<<48;
-        const LocalConstant	= 1<<49;
-        const ImportScope	= 1<<50;
-        const StateMachineMethod	= 1<<51;
-        const CustomDebugInformation	= 1<<52;
-
+        /// Module: this module's name and MVID.
+        const Module = 1<<0;
+        /// TypeRef: types from other modules and assemblies.
+        const TypeRef = 1<<1;
+        /// TypeDef: types defined in this module.
+        const TypeDef = 1<<2;
+        /// FieldPtr: field indirection, in unoptimized `#-` metadata only.
+        const FieldPtr = 1<<3;
+        /// Field: fields defined in this module.
+        const Field = 1<<4;
+        /// MethodPtr: method indirection, in unoptimized `#-` metadata only.
+        const MethodPtr = 1<<5;
+        /// MethodDef: methods defined in this module.
+        const Method = 1<<6;
+        /// ParamPtr: parameter indirection, in unoptimized `#-` metadata only.
+        const ParamPtr = 1<<7;
+        /// Param: parameter names and flags.
+        const Param = 1<<8;
+        /// InterfaceImpl: the interfaces each type implements.
+        const InterfaceImpl = 1<<9;
+        /// MemberRef: references to methods and fields of other types.
+        const MemberRef = 1<<10;
+        /// Constant: default values of fields, parameters and properties.
+        const Constant = 1<<11;
+        /// CustomAttribute: custom attributes.
+        const CustomAttribute = 1<<12;
+        /// FieldMarshal: native marshalling of fields and parameters.
+        const FieldMarshal = 1<<13;
+        /// DeclSecurity: declarative security attributes.
+        const DeclSecurity = 1<<14;
+        /// ClassLayout: explicit packing and size of types.
+        const ClassLayout = 1<<15;
+        /// FieldLayout: explicit field offsets.
+        const FieldLayout = 1<<16;
+        /// StandAloneSig: local variable and `calli` signatures.
+        const StandAloneSig = 1<<17;
+        /// EventMap: which events each type owns.
+        const EventMap = 1<<18;
+        /// EventPtr: event indirection, in unoptimized `#-` metadata only.
+        const EventPtr = 1<<19;
+        /// Event: events.
+        const Event = 1<<20;
+        /// PropertyMap: which properties each type owns.
+        const PropertyMap = 1<<21;
+        /// PropertyPtr: property indirection, in unoptimized `#-` metadata only.
+        const PropertyPtr = 1<<22;
+        /// Property: properties.
+        const Property = 1<<23;
+        /// MethodSemantics: property and event accessors.
+        const MethodSemantics = 1<<24;
+        /// MethodImpl: explicit overrides.
+        const MethodImpl = 1<<25;
+        /// ModuleRef: referenced modules and native libraries.
+        const ModuleRef = 1<<26;
+        /// TypeSpec: constructed types: generic instances, arrays, pointers.
+        const TypeSpec = 1<<27;
+        /// ImplMap: P/Invoke mappings.
+        const ImplMap = 1<<28;
+        /// FieldRVA: initial data of fields.
+        const FieldRva = 1<<29;
+        /// ENCLog: the Edit and Continue log.
+        const EncLog = 1<<30;
+        /// ENCMap: the Edit and Continue token map.
+        const EncMap = 1<<31;
+        /// Assembly: this assembly's name, version and key.
+        const Assembly = 1<<32;
+        /// AssemblyProcessor: unused; ignored by the runtime.
+        const AssemblyProcessor = 1<<33;
+        /// AssemblyOS: unused; ignored by the runtime.
+        const AssemblyOs = 1<<34;
+        /// AssemblyRef: referenced assemblies.
+        const AssemblyRef = 1<<35;
+        /// AssemblyRefProcessor: unused; ignored by the runtime.
+        const AssemblyRefProcessor = 1<<36;
+        /// AssemblyRefOS: unused; ignored by the runtime.
+        const AssemblyRefOs = 1<<37;
+        /// File: the other files of a multi-file assembly.
+        const File = 1<<38;
+        /// ExportedType: exported and forwarded types.
+        const ExportedType = 1<<39;
+        /// ManifestResource: embedded and linked resources.
+        const ManifestResource = 1<<40;
+        /// NestedClass: the enclosing type of each nested type.
+        const NestedClass = 1<<41;
+        /// GenericParam: generic parameters of types and methods.
+        const GenericParam = 1<<42;
+        /// MethodSpec: generic method instances.
+        const MethodSpec = 1<<43;
+        /// GenericParamConstraint: constraints on generic parameters.
+        const GenericParamConstraint = 1<<44;
+        /// Document: Portable PDB: source files.
+        const Document = 1<<45;
+        /// MethodDebugInformation: Portable PDB: sequence points.
+        const MethodDebugInformation = 1<<46;
+        /// LocalScope: Portable PDB: local variable scopes.
+        const LocalScope = 1<<47;
+        /// LocalVariable: Portable PDB: local variable names.
+        const LocalVariable = 1<<48;
+        /// LocalConstant: Portable PDB: local constants.
+        const LocalConstant = 1<<49;
+        /// ImportScope: Portable PDB: namespace imports.
+        const ImportScope = 1<<50;
+        /// StateMachineMethod: Portable PDB: async and iterator kickoff methods.
+        const StateMachineMethod = 1<<51;
+        /// CustomDebugInformation: Portable PDB: custom debug information.
+        const CustomDebugInformation = 1<<52;
     }
 }
 
+/// Number of rows in a table. It decides whether indexes into that table are
+/// 2 or 4 bytes wide.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Default)]
 pub struct TableRowCount(pub u32);
 
 impl TableRowCount {
+    /// Whether indexes into the table take 4 bytes: it has more than 65535 rows.
     pub fn is_large(&self) -> bool {
         self.0 > u16::MAX as u32
     }
 
+    /// Width of a simple index into the table (not the size of a row).
     pub fn row_size(&self) -> ValueSize {
         if self.is_large() {
             ValueSize::Big
@@ -91,64 +153,121 @@ impl PartialEq<usize> for TableRowCount {
     }
 }
 
+/// Row count of every table, read from the tables stream header. Absent
+/// tables have 0 rows.
 #[derive(Debug, Clone, Default)]
 pub struct TableRows {
+    /// Rows in Module: this module's name and MVID.
     pub module: TableRowCount,
+    /// Rows in TypeRef: types from other modules and assemblies.
     pub type_ref: TableRowCount,
+    /// Rows in TypeDef: types defined in this module.
     pub type_def: TableRowCount,
+    /// Rows in FieldPtr: field indirection, in unoptimized `#-` metadata only.
     pub field_ptr: TableRowCount,
+    /// Rows in Field: fields defined in this module.
     pub field: TableRowCount,
+    /// Rows in MethodPtr: method indirection, in unoptimized `#-` metadata only.
     pub method_ptr: TableRowCount,
+    /// Rows in MethodDef: methods defined in this module.
     pub method: TableRowCount,
+    /// Rows in ParamPtr: parameter indirection, in unoptimized `#-` metadata only.
     pub param_ptr: TableRowCount,
+    /// Rows in Param: parameter names and flags.
     pub param: TableRowCount,
+    /// Rows in InterfaceImpl: the interfaces each type implements.
     pub interface_impl: TableRowCount,
+    /// Rows in MemberRef: references to methods and fields of other types.
     pub member_ref: TableRowCount,
+    /// Rows in Constant: default values of fields, parameters and properties.
     pub constant: TableRowCount,
+    /// Rows in CustomAttribute: custom attributes.
     pub custom_attribute: TableRowCount,
+    /// Rows in FieldMarshal: native marshalling of fields and parameters.
     pub field_marshal: TableRowCount,
+    /// Rows in DeclSecurity: declarative security attributes.
     pub decl_security: TableRowCount,
+    /// Rows in ClassLayout: explicit packing and size of types.
     pub class_layout: TableRowCount,
+    /// Rows in FieldLayout: explicit field offsets.
     pub field_layout: TableRowCount,
+    /// Rows in StandAloneSig: local variable and `calli` signatures.
     pub stand_alone_sig: TableRowCount,
+    /// Rows in EventMap: which events each type owns.
     pub event_map: TableRowCount,
+    /// Rows in EventPtr: event indirection, in unoptimized `#-` metadata only.
     pub event_ptr: TableRowCount,
+    /// Rows in Event: events.
     pub event: TableRowCount,
+    /// Rows in PropertyMap: which properties each type owns.
     pub property_map: TableRowCount,
+    /// Rows in PropertyPtr: property indirection, in unoptimized `#-` metadata only.
     pub property_ptr: TableRowCount,
+    /// Rows in Property: properties.
     pub property: TableRowCount,
+    /// Rows in MethodSemantics: property and event accessors.
     pub method_semantics: TableRowCount,
+    /// Rows in MethodImpl: explicit overrides.
     pub method_impl: TableRowCount,
+    /// Rows in ModuleRef: referenced modules and native libraries.
     pub module_ref: TableRowCount,
+    /// Rows in TypeSpec: constructed types: generic instances, arrays, pointers.
     pub type_spec: TableRowCount,
+    /// Rows in ImplMap: P/Invoke mappings.
     pub impl_map: TableRowCount,
+    /// Rows in FieldRVA: initial data of fields.
     pub field_rva: TableRowCount,
+    /// Rows in ENCLog: the Edit and Continue log.
     pub enc_log: TableRowCount,
+    /// Rows in ENCMap: the Edit and Continue token map.
     pub enc_map: TableRowCount,
+    /// Rows in Assembly: this assembly's name, version and key.
     pub assembly: TableRowCount,
+    /// Rows in AssemblyProcessor: unused; ignored by the runtime.
     pub assembly_processor: TableRowCount,
+    /// Rows in AssemblyOS: unused; ignored by the runtime.
     pub assembly_os: TableRowCount,
+    /// Rows in AssemblyRef: referenced assemblies.
     pub assembly_ref: TableRowCount,
+    /// Rows in AssemblyRefProcessor: unused; ignored by the runtime.
     pub assembly_ref_processor: TableRowCount,
+    /// Rows in AssemblyRefOS: unused; ignored by the runtime.
     pub assembly_ref_os: TableRowCount,
+    /// Rows in File: the other files of a multi-file assembly.
     pub file: TableRowCount,
+    /// Rows in ExportedType: exported and forwarded types.
     pub exported_type: TableRowCount,
+    /// Rows in ManifestResource: embedded and linked resources.
     pub manifest_resource: TableRowCount,
+    /// Rows in NestedClass: the enclosing type of each nested type.
     pub nested_class: TableRowCount,
+    /// Rows in GenericParam: generic parameters of types and methods.
     pub generic_param: TableRowCount,
+    /// Rows in MethodSpec: generic method instances.
     pub method_spec: TableRowCount,
+    /// Rows in GenericParamConstraint: constraints on generic parameters.
     pub generic_param_constraint: TableRowCount,
+    /// Rows in Document: Portable PDB: source files.
     pub document: TableRowCount,
+    /// Rows in MethodDebugInformation: Portable PDB: sequence points.
     pub method_debug_information: TableRowCount,
+    /// Rows in LocalScope: Portable PDB: local variable scopes.
     pub local_scope: TableRowCount,
+    /// Rows in LocalVariable: Portable PDB: local variable names.
     pub local_variable: TableRowCount,
+    /// Rows in LocalConstant: Portable PDB: local constants.
     pub local_constant: TableRowCount,
+    /// Rows in ImportScope: Portable PDB: namespace imports.
     pub import_scope: TableRowCount,
+    /// Rows in StateMachineMethod: Portable PDB: async and iterator kickoff methods.
     pub state_machine_method: TableRowCount,
+    /// Rows in CustomDebugInformation: Portable PDB: custom debug information.
     pub custom_debug_information: TableRowCount,
 }
 
 impl TableRows {
+    /// Reads the row counts that follow the header: one `u32` for each table set in
+    /// `valid_rows`, in table order.
     pub fn from_reader(reader: &mut DataReader, valid_rows: TableExistsFlags) -> Result<Self> {
         fn read_if_flag(
             reader: &mut DataReader,
@@ -248,64 +367,121 @@ impl TableRows {
     }
 }
 
+/// Where every table's rows are in the tables stream, computed from the row
+/// counts and column widths.
 #[derive(Debug, Clone)]
 pub struct TableLocations {
+    /// Module: this module's name and MVID.
     pub module: TableLocation,
+    /// TypeRef: types from other modules and assemblies.
     pub type_ref: TableLocation,
+    /// TypeDef: types defined in this module.
     pub type_def: TableLocation,
+    /// FieldPtr: field indirection, in unoptimized `#-` metadata only.
     pub field_ptr: TableLocation,
+    /// Field: fields defined in this module.
     pub field: TableLocation,
+    /// MethodPtr: method indirection, in unoptimized `#-` metadata only.
     pub method_ptr: TableLocation,
+    /// MethodDef: methods defined in this module.
     pub method: TableLocation,
+    /// ParamPtr: parameter indirection, in unoptimized `#-` metadata only.
     pub param_ptr: TableLocation,
+    /// Param: parameter names and flags.
     pub param: TableLocation,
+    /// InterfaceImpl: the interfaces each type implements.
     pub interface_impl: TableLocation,
+    /// MemberRef: references to methods and fields of other types.
     pub member_ref: TableLocation,
+    /// Constant: default values of fields, parameters and properties.
     pub constant: TableLocation,
+    /// CustomAttribute: custom attributes.
     pub custom_attribute: TableLocation,
+    /// FieldMarshal: native marshalling of fields and parameters.
     pub field_marshal: TableLocation,
+    /// DeclSecurity: declarative security attributes.
     pub decl_security: TableLocation,
+    /// ClassLayout: explicit packing and size of types.
     pub class_layout: TableLocation,
+    /// FieldLayout: explicit field offsets.
     pub field_layout: TableLocation,
+    /// StandAloneSig: local variable and `calli` signatures.
     pub stand_alone_sig: TableLocation,
+    /// EventMap: which events each type owns.
     pub event_map: TableLocation,
+    /// EventPtr: event indirection, in unoptimized `#-` metadata only.
     pub event_ptr: TableLocation,
+    /// Event: events.
     pub event: TableLocation,
+    /// PropertyMap: which properties each type owns.
     pub property_map: TableLocation,
+    /// PropertyPtr: property indirection, in unoptimized `#-` metadata only.
     pub property_ptr: TableLocation,
+    /// Property: properties.
     pub property: TableLocation,
+    /// MethodSemantics: property and event accessors.
     pub method_semantics: TableLocation,
+    /// MethodImpl: explicit overrides.
     pub method_impl: TableLocation,
+    /// ModuleRef: referenced modules and native libraries.
     pub module_ref: TableLocation,
+    /// TypeSpec: constructed types: generic instances, arrays, pointers.
     pub type_spec: TableLocation,
+    /// ImplMap: P/Invoke mappings.
     pub impl_map: TableLocation,
+    /// FieldRVA: initial data of fields.
     pub field_rva: TableLocation,
+    /// ENCLog: the Edit and Continue log.
     pub enc_log: TableLocation,
+    /// ENCMap: the Edit and Continue token map.
     pub enc_map: TableLocation,
+    /// Assembly: this assembly's name, version and key.
     pub assembly: TableLocation,
+    /// AssemblyProcessor: unused; ignored by the runtime.
     pub assembly_processor: TableLocation,
+    /// AssemblyOS: unused; ignored by the runtime.
     pub assembly_os: TableLocation,
+    /// AssemblyRef: referenced assemblies.
     pub assembly_ref: TableLocation,
+    /// AssemblyRefProcessor: unused; ignored by the runtime.
     pub assembly_ref_processor: TableLocation,
+    /// AssemblyRefOS: unused; ignored by the runtime.
     pub assembly_ref_os: TableLocation,
+    /// File: the other files of a multi-file assembly.
     pub file: TableLocation,
+    /// ExportedType: exported and forwarded types.
     pub exported_type: TableLocation,
+    /// ManifestResource: embedded and linked resources.
     pub manifest_resource: TableLocation,
+    /// NestedClass: the enclosing type of each nested type.
     pub nested_class: TableLocation,
+    /// GenericParam: generic parameters of types and methods.
     pub generic_param: TableLocation,
+    /// MethodSpec: generic method instances.
     pub method_spec: TableLocation,
+    /// GenericParamConstraint: constraints on generic parameters.
     pub generic_param_constraint: TableLocation,
+    /// Document: Portable PDB: source files.
     pub document: TableLocation,
+    /// MethodDebugInformation: Portable PDB: sequence points.
     pub method_debug_information: TableLocation,
+    /// LocalScope: Portable PDB: local variable scopes.
     pub local_scope: TableLocation,
+    /// LocalVariable: Portable PDB: local variable names.
     pub local_variable: TableLocation,
+    /// LocalConstant: Portable PDB: local constants.
     pub local_constant: TableLocation,
+    /// ImportScope: Portable PDB: namespace imports.
     pub import_scope: TableLocation,
+    /// StateMachineMethod: Portable PDB: async and iterator kickoff methods.
     pub state_machine_method: TableLocation,
+    /// CustomDebugInformation: Portable PDB: custom debug information.
     pub custom_debug_information: TableLocation,
 }
 
 impl TableLocations {
+    /// Lays the tables out back to back in table order, sizing each row from the
+    /// row counts, coded index widths, heap index flags and schema version.
     pub fn from_metadata(
         rows: &TableRows,
         coded_tokens_sizes: &CodedTokenSizes,
