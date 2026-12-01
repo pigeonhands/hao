@@ -11,10 +11,12 @@ crate::bindings! {
     SET_SIZE:  "Godot.Window" "set_Size"  1;
 }
 
+/// The window title, as a managed `string`.
 pub fn get_title(rt: &Runtime, instance: usize) -> Result<*const c_void> {
     GET_TITLE.call_ptr(rt, &[instance as u64])
 }
 
+/// Set the window title; `title` is a managed `string`.
 pub fn set_title(rt: &Runtime, instance: usize, title: usize) -> Result<()> {
     SET_TITLE.call2(rt, instance as u64, title as u64)?;
     Ok(())

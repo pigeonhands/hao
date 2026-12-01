@@ -44,6 +44,7 @@
 //! CoreCLR profiler, and rewriting the game assembly's IL.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
 
 pub mod binding;
 pub mod dispatch;

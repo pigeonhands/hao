@@ -42,14 +42,21 @@ use std::sync::OnceLock;
 
 use hao_runtime::{Result, Runtime};
 
+/// One GodotSharp method, found by type, name and parameter count the first
+/// time it is called and cached after that. Declare these with
+/// [`bindings!`](crate::bindings).
 pub struct Binding {
+    /// Full name of the declaring C# type, e.g. `"Godot.Node2D"`.
     pub type_name: &'static str,
+    /// C# method name; property accessors are `get_X`/`set_X`.
     pub method: &'static str,
+    /// Number of parameters, not counting `this`; picks the overload.
     pub param_count: i32,
     cache: OnceLock<usize>,
 }
 
 impl Binding {
+    /// A binding that isn't resolved yet; usable in a `static`.
     pub const fn new(type_name: &'static str, method: &'static str, param_count: i32) -> Self {
         Self {
             type_name,
@@ -59,6 +66,9 @@ impl Binding {
         }
     }
 
+    /// The method's native entry point, looked up in the loaded `GodotSharp`
+    /// assembly on the first call and cached after that. Fails if the method
+    /// isn't found.
     pub fn resolve(&self, rt: &Runtime) -> Result<usize> {
         if let Some(&ptr) = self.cache.get() {
             return Ok(ptr);
@@ -82,26 +92,34 @@ impl Binding {
         Ok(ptr)
     }
 
+    /// Call a method with no arguments (a static method) and return the raw
+    /// integer return register.
     pub fn call0(&self, rt: &Runtime) -> Result<u64> {
         let ptr = self.resolve(rt)?;
         Ok(unsafe { hao_runtime::jit::call_native(ptr, &[]) })
     }
 
+    /// Call with one argument, usually `this` for an instance method, and
+    /// return the raw integer return register.
     pub fn call1(&self, rt: &Runtime, a: u64) -> Result<u64> {
         let ptr = self.resolve(rt)?;
         Ok(unsafe { hao_runtime::jit::call_native(ptr, &[a]) })
     }
 
+    /// Call with two arguments, usually `this` and one parameter.
     pub fn call2(&self, rt: &Runtime, a: u64, b: u64) -> Result<u64> {
         let ptr = self.resolve(rt)?;
         Ok(unsafe { hao_runtime::jit::call_native(ptr, &[a, b]) })
     }
 
+    /// Call with three arguments, usually `this` and two parameters.
     pub fn call3(&self, rt: &Runtime, a: u64, b: u64, c: u64) -> Result<u64> {
         let ptr = self.resolve(rt)?;
         Ok(unsafe { hao_runtime::jit::call_native(ptr, &[a, b, c]) })
     }
 
+    /// Call with up to six integer/pointer arguments and return the result as
+    /// a pointer, for methods returning a managed object.
     pub fn call_ptr(&self, rt: &Runtime, args: &[u64]) -> Result<*const c_void> {
         let ptr = self.resolve(rt)?;
         Ok(unsafe { hao_runtime::jit::call_native(ptr, args) } as *const c_void)
@@ -129,7 +147,8 @@ impl Binding {
 #[macro_export]
 macro_rules! bindings {
     ($($name:ident: $type_name:literal $method:literal $param_count:literal;)*) => {
-        $(pub static $name: $crate::binding::Binding =
+        $(#[doc = concat!("`", $type_name, ".", $method, "`, taking ", stringify!($param_count), " parameter(s).")]
+        pub static $name: $crate::binding::Binding =
             $crate::binding::Binding::new($type_name, $method, $param_count);)*
     };
 }

@@ -26,66 +26,83 @@ crate::bindings! {
     PRINT_TREE_PRETTY: "Godot.Node" "PrintTreePretty" 0;
 }
 
+/// The node's name, as a managed `StringName` object.
 pub fn get_name(rt: &Runtime, instance: usize) -> Result<*const c_void> {
     GET_NAME.call_ptr(rt, &[instance as u64])
 }
 
+/// The parent node, or null for the root or a node outside the tree.
 pub fn get_parent(rt: &Runtime, instance: usize) -> Result<*const c_void> {
     GET_PARENT.call_ptr(rt, &[instance as u64])
 }
 
+/// The child at `idx`; negative indexes count from the end.
 pub fn get_child(rt: &Runtime, instance: usize, idx: i32) -> Result<*const c_void> {
     GET_CHILD.call_ptr(rt, &[instance as u64, idx as u64])
 }
 
+/// How many children the node has.
 pub fn get_child_count(rt: &Runtime, instance: usize) -> Result<i32> {
     Ok(GET_CHILD_COUNT.call1(rt, instance as u64)? as i32)
 }
 
+/// Add the node `child` as the last child.
 pub fn add_child(rt: &Runtime, instance: usize, child: usize) -> Result<()> {
     ADD_CHILD.call2(rt, instance as u64, child as u64)?;
     Ok(())
 }
 
+/// Detach `child` from this node without freeing it.
 pub fn remove_child(rt: &Runtime, instance: usize, child: usize) -> Result<()> {
     REMOVE_CHILD.call2(rt, instance as u64, child as u64)?;
     Ok(())
 }
 
+/// Free the node (and its children) at the end of the current frame.
 pub fn queue_free(rt: &Runtime, instance: usize) -> Result<()> {
     QUEUE_FREE.call1(rt, instance as u64)?;
     Ok(())
 }
 
+/// The node's absolute path in the tree, as a managed `NodePath` object.
 pub fn get_path(rt: &Runtime, instance: usize) -> Result<*const c_void> {
     GET_PATH.call_ptr(rt, &[instance as u64])
 }
 
+/// The `SceneTree` the node is in, or null when it isn't in one.
 pub fn get_tree(rt: &Runtime, instance: usize) -> Result<*const c_void> {
     GET_TREE.call_ptr(rt, &[instance as u64])
 }
 
+/// Whether the node is currently in a scene tree.
 pub fn is_inside_tree(rt: &Runtime, instance: usize) -> Result<bool> {
     Ok(IS_INSIDE_TREE.call1(rt, instance as u64)? != 0)
 }
 
+/// The node's position among its parent's children.
 pub fn get_index(rt: &Runtime, instance: usize) -> Result<i32> {
     Ok(GET_INDEX.call1(rt, instance as u64)? as i32)
 }
 
+/// The first descendant whose name matches `pattern` (a managed `string`,
+/// `*` and `?` wildcards allowed), or null.
 pub fn find_child(rt: &Runtime, instance: usize, pattern: usize) -> Result<*const c_void> {
     FIND_CHILD.call_ptr(rt, &[instance as u64, pattern as u64])
 }
 
+/// The node at `path` (a managed `NodePath`), relative to this node, or
+/// null when there is none.
 pub fn get_node_or_null(rt: &Runtime, instance: usize, path: usize) -> Result<*const c_void> {
     GET_NODE_OR_NULL.call_ptr(rt, &[instance as u64, path as u64])
 }
 
+/// Turn the node's per-frame `_Process` callback on or off.
 pub fn set_process(rt: &Runtime, instance: usize, enable: bool) -> Result<()> {
     SET_PROCESS.call2(rt, instance as u64, enable as u64)?;
     Ok(())
 }
 
+/// Print the node's subtree to Godot's output, drawn as a tree.
 pub fn print_tree_pretty(rt: &Runtime, instance: usize) -> Result<()> {
     PRINT_TREE_PRETTY.call1(rt, instance as u64)?;
     Ok(())

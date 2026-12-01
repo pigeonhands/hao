@@ -9,6 +9,8 @@ crate::bindings! {
     GET_REGION: "Godot.AtlasTexture" "get_Region" 0;
 }
 
+/// Resolve this module's bindings now, so later calls don't do the lookup
+/// (which must not run on the game thread).
 pub fn resolve_all(rt: &Runtime) -> Result<()> {
     GET_ATLAS.resolve(rt)?;
     GET_REGION.resolve(rt)?;

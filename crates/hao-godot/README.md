@@ -53,6 +53,20 @@ cargo build --release -p hao-godot --example capture
 - [`rewrite`](examples/rewrite.rs): rewrites the game assembly's IL before CoreCLR JITs it, so one
   of the game's own methods calls back into Rust, with no injected assembly.
 
+## Documentation
+
+The API docs are on [docs.rs](https://docs.rs/hao-godot/latest/hao_godot/):
+
+| | |
+| --- | --- |
+| [`engine`](https://docs.rs/hao-godot/latest/hao_godot/engine/index.html) | typed bindings to GodotSharp engine types |
+| [`scene`](https://docs.rs/hao-godot/latest/hao_godot/scene/index.html) | scene tree access |
+| [`lifecycle`](https://docs.rs/hao-godot/latest/hao_godot/lifecycle/index.html) | per-frame callbacks on Godot's main thread |
+| [`dispatch`](https://docs.rs/hao-godot/latest/hao_godot/dispatch/index.html) | run code on the main thread |
+| [`binding`](https://docs.rs/hao-godot/latest/hao_godot/binding/index.html) | bind any GodotSharp method by name |
+
+The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).
+
 ## Logging
 
 Logs go through [`tracing`](https://crates.io/crates/tracing). `init_logging` installs a subscriber

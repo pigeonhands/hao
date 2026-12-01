@@ -14,24 +14,29 @@ crate::bindings! {
     SET_FAR:      "Godot.Camera3D" "set_Far"     1;
 }
 
+/// Make this the active camera of its viewport.
 pub fn make_current(rt: &Runtime, instance: usize) -> Result<()> {
     MAKE_CURRENT.call1(rt, instance as u64)?;
     Ok(())
 }
 
+/// Whether this is the active camera of its viewport.
 pub fn get_current(rt: &Runtime, instance: usize) -> Result<bool> {
     Ok(GET_CURRENT.call1(rt, instance as u64)? != 0)
 }
 
+/// Make this camera active (`true`) or give up being active (`false`).
 pub fn set_current(rt: &Runtime, instance: usize, current: bool) -> Result<()> {
     SET_CURRENT.call2(rt, instance as u64, current as u64)?;
     Ok(())
 }
 
+/// Vertical field of view in degrees.
 pub fn get_fov(rt: &Runtime, instance: usize) -> Result<f32> {
     Ok(f32::from_bits(GET_FOV.call1(rt, instance as u64)? as u32))
 }
 
+/// Set the vertical field of view in degrees.
 pub fn set_fov(rt: &Runtime, instance: usize, fov: f32) -> Result<()> {
     SET_FOV.call2(rt, instance as u64, fov.to_bits() as u64)?;
     Ok(())

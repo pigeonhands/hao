@@ -16,9 +16,12 @@ crate::bindings! {
 
 /// Godot Image.Format enum values.
 pub mod format {
+    /// `FORMAT_RGBA8`: four 8-bit channels per pixel.
     pub const RGBA8: i64 = 5;
 }
 
+/// Decompress a compressed (e.g. VRAM or BasisU) image in place; an
+/// uncompressed one is left alone. Fails with Godot's error code.
 pub fn decompress(rt: &Runtime, instance: usize) -> Result<()> {
     let err = DECOMPRESS.call1(rt, instance as u64)?;
     if err != 0 {
@@ -29,6 +32,8 @@ pub fn decompress(rt: &Runtime, instance: usize) -> Result<()> {
     Ok(())
 }
 
+/// Convert the image in place to `format` (one of [`format`](mod@format)'s values).
+/// Fails with Godot's error code.
 pub fn convert(rt: &Runtime, instance: usize, format: i64) -> Result<()> {
     let err = CONVERT.call2(rt, instance as u64, format as u64)?;
     if err != 0 {
@@ -39,18 +44,22 @@ pub fn convert(rt: &Runtime, instance: usize, format: i64) -> Result<()> {
     Ok(())
 }
 
+/// The image's pixel format, an `Image.Format` value (see [`format`](mod@format)).
 pub fn get_format(rt: &Runtime, instance: usize) -> Result<u64> {
     GET_FORMAT.call1(rt, instance as u64)
 }
 
+/// Width in pixels.
 pub fn get_width(rt: &Runtime, instance: usize) -> Result<u64> {
     GET_WIDTH.call1(rt, instance as u64)
 }
 
+/// Height in pixels.
 pub fn get_height(rt: &Runtime, instance: usize) -> Result<u64> {
     GET_HEIGHT.call1(rt, instance as u64)
 }
 
+/// Nonzero when the image has no data.
 pub fn is_empty(rt: &Runtime, instance: usize) -> Result<u64> {
     IS_EMPTY.call1(rt, instance as u64)
 }

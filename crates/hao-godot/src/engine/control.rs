@@ -18,24 +18,30 @@ crate::bindings! {
     HAS_FOCUS:             "Godot.Control" "HasFocus"              0;
 }
 
+/// Whether the control is set visible (its own flag, ignoring parents).
 pub fn get_visible(rt: &Runtime, instance: usize) -> Result<bool> {
     Ok(GET_VISIBLE.call1(rt, instance as u64)? != 0)
 }
 
+/// Show or hide the control and its children.
 pub fn set_visible(rt: &Runtime, instance: usize, visible: bool) -> Result<()> {
     SET_VISIBLE.call2(rt, instance as u64, visible as u64)?;
     Ok(())
 }
 
+/// Whether the control is actually drawn: visible itself, with every parent
+/// visible, and in the tree.
 pub fn is_visible_in_tree(rt: &Runtime, instance: usize) -> Result<bool> {
     Ok(IS_VISIBLE_IN_TREE.call1(rt, instance as u64)? != 0)
 }
 
+/// Give the control keyboard focus.
 pub fn grab_focus(rt: &Runtime, instance: usize) -> Result<()> {
     GRAB_FOCUS.call1(rt, instance as u64)?;
     Ok(())
 }
 
+/// Whether the control has keyboard focus.
 pub fn has_focus(rt: &Runtime, instance: usize) -> Result<bool> {
     Ok(HAS_FOCUS.call1(rt, instance as u64)? != 0)
 }

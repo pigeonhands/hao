@@ -33,6 +33,16 @@
 //! }
 //! ```
 //!
+//! # Conventions
+//!
+//! Functions on an instance take `instance`, the address of the managed
+//! object (as returned by another binding, cast to `usize`), and return
+//! managed objects as `*const c_void` (null for C# `null`). `bool` and
+//! integer results are read from the return register; `Vector2` values are
+//! passed as a `u64` holding the two `f32`s (`x` low, `y` high). Each
+//! module's `static`s are the raw [`Binding`](crate::binding::Binding)s,
+//! including some with no wrapper function, for calling directly.
+//!
 //! # Modules
 //!
 //! | Module | GodotSharp type | Highlights |

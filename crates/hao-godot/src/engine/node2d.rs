@@ -15,30 +15,39 @@ crate::bindings! {
     SET_GLOBAL_ROTATION: "Godot.Node2D" "set_GlobalRotation" 1;
 }
 
+/// Position relative to the parent, as a `Vector2` packed into a `u64` (`x`
+/// in the low 32 bits, `y` in the high 32 bits, both `f32`).
 pub fn get_position(rt: &Runtime, instance: usize) -> Result<u64> {
     GET_POSITION.call1(rt, instance as u64)
 }
 
+/// Set the position relative to the parent; `pos` is packed like
+/// [`get_position`]'s result.
 pub fn set_position(rt: &Runtime, instance: usize, pos: u64) -> Result<()> {
     SET_POSITION.call2(rt, instance as u64, pos)?;
     Ok(())
 }
 
+/// Rotation relative to the parent, in radians.
 pub fn get_rotation(rt: &Runtime, instance: usize) -> Result<f32> {
     Ok(f32::from_bits(
         GET_ROTATION.call1(rt, instance as u64)? as u32
     ))
 }
 
+/// Set the rotation relative to the parent, in radians.
 pub fn set_rotation(rt: &Runtime, instance: usize, radians: f32) -> Result<()> {
     SET_ROTATION.call2(rt, instance as u64, radians.to_bits() as u64)?;
     Ok(())
 }
 
+/// Position in the canvas, packed like [`get_position`]'s result.
 pub fn get_global_position(rt: &Runtime, instance: usize) -> Result<u64> {
     GET_GLOBAL_POSITION.call1(rt, instance as u64)
 }
 
+/// Set the position in the canvas; `pos` is packed like [`get_position`]'s
+/// result.
 pub fn set_global_position(rt: &Runtime, instance: usize, pos: u64) -> Result<()> {
     SET_GLOBAL_POSITION.call2(rt, instance as u64, pos)?;
     Ok(())
