@@ -44,6 +44,15 @@ pub fn exercise(runtime: &Runtime) {
         other => panic!("expected a managed exception, got {:?}", other),
     }
 
+    // A helper that throws (here `string_length` on a non-string) reports the
+    // exception, not a generic error.
+    match test_lib::__HAO_ASSEMBLY.take_string(runtime, calculator.object().handle()) {
+        Err(Error::Managed(message)) => {
+            assert!(message.contains("InvalidCastException"), "{}", message)
+        }
+        other => panic!("expected a managed exception, got {:?}", other),
+    }
+
     assert_eq!(
         Strings::reverse(runtime, "hello, 世界").unwrap().as_deref(),
         Some("界世 ,olleh")

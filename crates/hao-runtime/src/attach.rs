@@ -124,21 +124,17 @@ impl ClrHost {
 
 type Callback = Box<dyn FnOnce(ClrHost) + Send>;
 
-/// Appends a line to `/tmp/hao-diag.log` — early-attach diagnostics that
-/// work before any tracing subscriber exists (and from signal-unsafe spots
-/// where stdout may be redirected by the host process).
+/// Logs an early-attach diagnostic at `debug` level (target
+/// `hao_runtime::attach`), for tracing a mod's startup.
 pub fn diag(msg: &str) {
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/tmp/hao-diag.log")
-    {
-        let _ = writeln!(f, "[hao-diag] {msg}");
-    }
+    tracing::debug!("{msg}");
 }
 
 static CALLBACKS: Mutex<Vec<Callback>> = Mutex::new(Vec::new());
+/// The game's CoreCLR, opened once it is loaded. Holding it here keeps the
+/// library (and the function pointers taken from it) alive: the runtime is
+/// never unloaded, so it is never closed.
+static CORECLR_LIBRARY: OnceLock<libloading::Library> = OnceLock::new();
 static HOST: OnceLock<ClrHost> = OnceLock::new();
 static CREATE_DELEGATE: AtomicUsize = AtomicUsize::new(0);
 static LOADER_HOOKED: AtomicBool = AtomicBool::new(false);
@@ -165,7 +161,7 @@ pub fn ensure_loader_hook() {
 /// main-thread-only API until it has a main-thread callback to run on.
 pub fn on_clr_init(callback: impl FnOnce(ClrHost) + Send + 'static) {
     if let Some(host) = HOST.get() {
-        diag("on_clr_init: HOST already set, fast path");
+        tracing::debug!("on_clr_init: host already captured");
         let host = *host;
         std::thread::spawn(move || callback(host));
         return;
@@ -176,13 +172,13 @@ pub fn on_clr_init(callback: impl FnOnce(ClrHost) + Send + 'static) {
     // the callback now (the runtime is fully started, so managed code is safe).
     #[cfg(target_arch = "x86_64")]
     if let Some(host) = try_capture_running_host() {
-        diag("on_clr_init: captured already-running CLR via GetCLRRuntimeHost");
+        tracing::debug!("on_clr_init: captured the running CLR via GetCLRRuntimeHost");
         let host = *HOST.get_or_init(|| host);
         std::thread::spawn(move || callback(host));
         return;
     }
 
-    diag("on_clr_init: HOST not set, registering callback + loader hook");
+    tracing::debug!("on_clr_init: CLR not started, waiting for coreclr_initialize");
     CALLBACKS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -204,16 +200,13 @@ fn try_capture_running_host() -> Option<ClrHost> {
     const IID_IUNKNOWN: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46];
     type GetClrRuntimeHost = unsafe extern "C" fn(*const u8, *mut *mut c_void) -> c_int;
 
-    // CoreCLR is loaded by full path; dlopen by soname returns the same handle
-    // (no second copy). If it isn't loaded, this fails → fall back.
-    let lib = unsafe { libloading::Library::new(CORECLR) }.ok()?;
+    let lib = loaded_coreclr()?;
     let get_host = unsafe { lib.get::<GetClrRuntimeHost>(b"GetCLRRuntimeHost\0") }.ok()?;
     let create = unsafe { lib.get::<CoreclrCreateDelegate>(b"coreclr_create_delegate\0") }.ok()?;
     let create_delegate: CoreclrCreateDelegate = *create;
 
     let mut host: *mut c_void = std::ptr::null_mut();
     let code = unsafe { (*get_host)(IID_IUNKNOWN.as_ptr(), &mut host) };
-    std::mem::forget(lib); // keep CoreCLR mapped for the life of the process
 
     if code != 0 || host.is_null() {
         return None; // not initialized yet → hook coreclr_initialize instead
@@ -223,6 +216,49 @@ fn try_capture_running_host() -> Option<ClrHost> {
         domain: 1,
         create_delegate,
     })
+}
+
+/// The game's CoreCLR if it is already loaded, kept open for the life of the
+/// process. Never loads it: opening `libcoreclr.so` / `coreclr.dll` by name
+/// could otherwise load a different (system) copy before the game loads its own.
+fn loaded_coreclr() -> Option<&'static libloading::Library> {
+    if let Some(lib) = CORECLR_LIBRARY.get() {
+        return Some(lib);
+    }
+    // Opened outside `get_or_init`: on Unix the open goes through the `dlopen`
+    // hook, which may re-enter here. If both set it, the spare handle is closed
+    // and the library stays loaded through the other.
+    let lib = match open_already_loaded(CORECLR) {
+        Ok(lib) => lib,
+        Err(e) => {
+            tracing::debug!("{CORECLR} is not loaded yet: {e}");
+            return None;
+        }
+    };
+    let _ = CORECLR_LIBRARY.set(lib);
+    CORECLR_LIBRARY.get()
+}
+
+/// Opens the library `name` only if it is already loaded in the process
+/// (`dlopen` with `RTLD_NOLOAD` / `GetModuleHandleExW`).
+#[cfg(unix)]
+fn open_already_loaded(name: &str) -> std::result::Result<libloading::Library, libloading::Error> {
+    use libloading::os::unix::{Library, RTLD_NOW};
+    // Not exported by libloading.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const RTLD_NOLOAD: c_int = 0x4;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const RTLD_NOLOAD: c_int = 0x10;
+    #[cfg(target_os = "freebsd")]
+    const RTLD_NOLOAD: c_int = 0x2000;
+    unsafe { Library::open(Some(name), RTLD_NOLOAD | RTLD_NOW) }.map(Into::into)
+}
+
+/// Opens the library `name` only if it is already loaded in the process
+/// (`dlopen` with `RTLD_NOLOAD` / `GetModuleHandleExW`).
+#[cfg(windows)]
+fn open_already_loaded(name: &str) -> std::result::Result<libloading::Library, libloading::Error> {
+    libloading::os::windows::Library::open_already_loaded(name).map(Into::into)
 }
 
 /// Runs the queued callbacks on a background thread, off the init thread.
@@ -239,12 +275,10 @@ fn hook_coreclr_init() {
     if INIT_HOOKED.swap(true, Ordering::SeqCst) {
         return;
     }
-    let lib = match unsafe { libloading::Library::new(CORECLR) } {
-        Ok(lib) => lib,
-        Err(e) => {
-            tracing::error!("could not open {CORECLR}: {e}");
-            return;
-        }
+    let Some(lib) = loaded_coreclr() else {
+        tracing::error!("{CORECLR} is not loaded, not hooking coreclr_initialize");
+        INIT_HOOKED.store(false, Ordering::SeqCst);
+        return;
     };
     let init = unsafe { lib.get::<CoreclrInitialize>(b"coreclr_initialize\0") };
     let create = unsafe { lib.get::<CoreclrCreateDelegate>(b"coreclr_create_delegate\0") };
@@ -254,7 +288,6 @@ fn hook_coreclr_init() {
     };
     let init_addr = (*init) as usize as *mut u8;
     CREATE_DELEGATE.store((*create) as usize, Ordering::SeqCst);
-    std::mem::forget(lib); // keep CoreCLR loaded for the life of the process
 
     tracing::info!("hooking coreclr_initialize");
     match unsafe { hooking::Hook::create(init_addr, coreclr_init_detour as *mut u8) } {
@@ -286,13 +319,11 @@ extern "C" fn coreclr_init_detour(
     // the open/openat hooks must be in place before the first assembly load.
     // The redirect() function only intercepts registered target basenames —
     // all other file opens pass through, so this is safe.
-    diag("coreclr_init_detour entered, arming interception");
+    tracing::debug!("coreclr_initialize called, arming assembly interception");
     #[cfg(all(unix, target_arch = "x86_64"))]
     crate::rewrite::arm_interception();
-    diag("arm_interception done, calling original");
 
     let result = unsafe { original(exe, name, count, keys, values, host_handle, domain_id) };
-    diag(&format!("coreclr_initialize returned 0x{result:x}"));
     tracing::info!("coreclr_initialize returned 0x{result:x}");
 
     if result == 0 && !host_handle.is_null() && !domain_id.is_null() {
@@ -322,23 +353,15 @@ fn install_loader_hook() {
     if LOADER_HOOKED.swap(true, Ordering::SeqCst) {
         return;
     }
-    // Check whether CoreCLR is already loaded (the game's init may have
-    // loaded it before our thread started).  RTLD_DEFAULT searches all
-    // loaded shared objects — if coreclr_initialize is resolvable, the
-    // runtime is already in the process and we hook it directly.
-    unsafe extern "C" {
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-    }
-    const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
-    let probe = unsafe { dlsym(RTLD_DEFAULT, c"coreclr_initialize".as_ptr()) };
-    if !probe.is_null() {
-        diag("coreclr already loaded, hooking directly");
+    // The game's init may have loaded CoreCLR before this ran; if so, hook it
+    // directly. (Not `dlsym(RTLD_DEFAULT, ..)`: the host loads CoreCLR
+    // `RTLD_LOCAL`, so its symbols aren't in the global scope.)
+    if loaded_coreclr().is_some() {
         tracing::info!("{CORECLR} is already loaded, hooking coreclr_initialize directly");
         hook_coreclr_init();
         return;
     }
 
-    diag("hooking dlopen to wait for coreclr");
     tracing::info!("hooking dlopen to wait for {CORECLR}");
     match unsafe { hooking::Hook::by_name(None, c"dlopen", dlopen_detour as *mut u8) } {
         Ok(mut hook) => {
@@ -428,4 +451,33 @@ extern "C" fn loadlibrary_detour(
         }
     }
     handle
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::open_already_loaded;
+
+    fn mapped(name: &str) -> bool {
+        std::fs::read_to_string("/proc/self/maps").is_ok_and(|maps| maps.contains(name))
+    }
+
+    #[test]
+    fn opens_only_loaded_libraries() {
+        // A library a Rust test binary doesn't link; skip if it isn't
+        // installed or something already loaded it.
+        const NAME: &str = "libbz2.so.1";
+        if mapped("libbz2") {
+            eprintln!("skipping: {NAME} is already loaded");
+            return;
+        }
+        assert!(open_already_loaded(NAME).is_err(), "must not load {NAME}");
+        assert!(!mapped("libbz2"), "opening {NAME} loaded it");
+
+        let Ok(loaded) = (unsafe { libloading::Library::new(NAME) }) else {
+            eprintln!("skipping: {NAME} is not installed");
+            return;
+        };
+        assert!(open_already_loaded(NAME).is_ok(), "{NAME} is loaded");
+        drop(loaded);
+    }
 }

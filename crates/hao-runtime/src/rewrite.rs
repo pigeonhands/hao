@@ -198,8 +198,8 @@ mod intercept {
             .into_owned();
         let name = path.rsplit('/').next().unwrap_or(&path);
         // Lock scope: find target and get/build cached result, then drop lock
-        // before any I/O (diag opens files → open_detour → redirect → deadlock
-        // if the lock is still held).
+        // before any I/O (a log write opens files → open_detour → redirect →
+        // deadlock if the lock is still held).
         let result = {
             let targets = TARGETS.lock().unwrap_or_else(|e| e.into_inner());
             let target = targets.iter().find(|t| t.basename == name)?;

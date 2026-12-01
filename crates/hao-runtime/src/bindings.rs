@@ -162,13 +162,15 @@ impl BoundAssembly {
         Ok(functions[index] as *const c_void)
     }
 
-    fn call_helper(
+    /// Calls helper `index` on `handle`, returning a handle to the exception it
+    /// threw (`0` if none) without interpreting it.
+    fn call_helper_raw(
         &self,
         runtime: &Runtime,
         index: usize,
         handle: isize,
         out: *mut c_void,
-    ) -> Result<()> {
+    ) -> Result<isize> {
         let f = self.function(runtime, index)?;
         let mut exception: isize = 0;
         if index == helper::FREE {
@@ -176,11 +178,61 @@ impl BoundAssembly {
         } else {
             __call_thunk!(runtime, f, (isize = handle, *mut c_void = out, *mut isize = &mut exception));
         }
-        if exception != 0 {
-            let _ = self.free(runtime, exception);
-            return Err(Error::Managed("exception in a binding helper".into()));
+        Ok(exception)
+    }
+
+    fn call_helper(
+        &self,
+        runtime: &Runtime,
+        index: usize,
+        handle: isize,
+        out: *mut c_void,
+    ) -> Result<()> {
+        match self.call_helper_raw(runtime, index, handle, out)? {
+            0 => Ok(()),
+            exception => Err(self.take_exception(runtime, exception)),
         }
-        Ok(())
+    }
+
+    /// The exception's `ToString()` (type name, message and stack trace).
+    /// Uses the raw helpers so an exception thrown while reading it can't
+    /// recurse; it frees any such exception but not `handle`.
+    fn describe_exception(&self, runtime: &Runtime, handle: isize) -> Result<String> {
+        let mut nested: Option<isize> = None;
+        let mut raw = |index, handle, out: *mut c_void| -> Result<bool> {
+            match self.call_helper_raw(runtime, index, handle, out)? {
+                0 => Ok(true),
+                exception => {
+                    nested = Some(exception);
+                    Ok(false)
+                }
+            }
+        };
+        let mut string: isize = 0;
+        let mut text = None;
+        if raw(
+            helper::TO_STRING,
+            handle,
+            (&mut string as *mut isize).cast(),
+        )? && string != 0
+        {
+            let mut length: i32 = 0;
+            if raw(
+                helper::STRING_LENGTH,
+                string,
+                (&mut length as *mut i32).cast(),
+            )? {
+                let mut buffer = vec![0u16; length.max(0) as usize];
+                if raw(helper::STRING_COPY, string, buffer.as_mut_ptr().cast())? {
+                    text = Some(String::from_utf16_lossy(&buffer));
+                }
+            }
+            let _ = self.call_helper_raw(runtime, helper::FREE, string, std::ptr::null_mut());
+        }
+        if let Some(exception) = nested {
+            let _ = self.call_helper_raw(runtime, helper::FREE, exception, std::ptr::null_mut());
+        }
+        text.ok_or_else(|| Error::Other("reading the exception threw".into()))
     }
 
     /// Frees a `GCHandle` a thunk returned, letting the object be collected.
@@ -226,9 +278,9 @@ impl BoundAssembly {
     /// Turns a handle to a thrown exception into an [`Error::Managed`], freeing it.
     pub fn take_exception(&self, runtime: &Runtime, handle: isize) -> Error {
         let message = self
-            .object_to_string(runtime, handle)
+            .describe_exception(runtime, handle)
             .unwrap_or_else(|e| format!("<could not read exception: {}>", e));
-        let _ = self.free(runtime, handle);
+        let _ = self.call_helper_raw(runtime, helper::FREE, handle, std::ptr::null_mut());
         Error::Managed(message)
     }
 }
