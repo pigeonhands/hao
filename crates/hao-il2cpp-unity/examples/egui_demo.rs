@@ -42,7 +42,7 @@ extern "C" fn load() {
             let frames = FRAMES.fetch_add(1, Ordering::Relaxed);
             // egui's default window frame is translucent; force an opaque fill so
             // the overlay reads clearly over the game.
-            let frame = egui::Frame::window(&ctx.style()).fill(egui::Color32::from_rgb(24, 24, 28));
+            let frame = egui::Frame::window(&ctx.style_of(ctx.theme())).fill(egui::Color32::from_rgb(24, 24, 28));
             egui::Window::new("hao + egui")
                 .frame(frame)
                 .default_pos([24.0, 24.0])
