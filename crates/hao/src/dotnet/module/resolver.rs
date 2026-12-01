@@ -147,9 +147,9 @@ impl AssemblyResolver for PathAssemblyResolver {
                 Ok(AssemblyLoadResult::Loaded(module))
             }
             None if self.ignore_missing => Ok(AssemblyLoadResult::Ignore),
-            None => Err(HaoError::IoError(std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                format!("Could not resolve assembly {:?}", assembly_name),
+            None => Err(HaoError::NotFound(format!(
+                "Could not resolve assembly {:?}",
+                assembly_name
             ))),
         }
     }

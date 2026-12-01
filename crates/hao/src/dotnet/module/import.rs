@@ -19,7 +19,7 @@ fn display_name(namespace: &str, name: &str) -> String {
 }
 
 fn not_found(what: String) -> HaoError {
-    HaoError::IoError(std::io::Error::new(std::io::ErrorKind::NotFound, what))
+    HaoError::NotFound(what)
 }
 
 impl Module {
@@ -222,7 +222,11 @@ impl Module {
                 .cloned()
                 .map(MemberToken::Method)
                 .ok_or_else(|| {
-                    not_found(format!("{}::{} with that signature", ty.full_name(), name))
+                    not_found(format!(
+                        "no {}::{} with that signature",
+                        ty.full_name(),
+                        name
+                    ))
                 }),
             parent => Ok(MemberToken::MemberRef(self.import_member_ref(
                 parent.clone(),
@@ -257,7 +261,11 @@ impl Module {
                 .find_field(name)
                 .map(MemberToken::Field)
                 .ok_or_else(|| {
-                    not_found(format!("{}::{}", display_name(namespace, type_name), name))
+                    not_found(format!(
+                        "no {}::{}",
+                        display_name(namespace, type_name),
+                        name
+                    ))
                 }),
             parent => Ok(MemberToken::MemberRef(self.import_member_ref(
                 parent,
@@ -306,19 +314,8 @@ impl Entry<Method> {
 }
 
 impl Module {
-    fn import_assembly_ref(&mut self, assembly: &Entry<AssemblyRef>) -> Entry<AssemblyRef> {
-        let name = assembly.get().name.clone();
-        if let Some(existing) = self.find_assembly_ref(&name) {
-            return existing;
-        }
-        let copy = Entry::new(AssemblyRef {
-            custom_attributes: Vec::new(),
-            ..assembly.get().clone()
-        });
-        self.assembly_refs.push(copy.clone());
-        copy
-    }
-
+    /// The type reference to `namespace.name` in `scope`, adding it if this
+    /// module has none.
     fn find_or_add_type_ref(
         &mut self,
         scope: ResolutionScope,
@@ -336,52 +333,78 @@ impl Module {
         type_ref
     }
 
+    /// A reference in this module to `ty`, a type defined or referenced in
+    /// `source`, reusing an equal reference already here.
+    ///
+    /// Fails for a type spec (see [`Module::import_foreign_type`], which
+    /// imports its signature instead).
     fn import_foreign_type_ref(
         &mut self,
         ty: &TypeDefOrRef,
         source: &Module,
     ) -> Result<Entry<TypeRef>> {
-        let unsupported = || HaoError::WriteError(format!("can't import {}", ty.full_name()));
-        let (scope, namespace, name) = match ty {
-            TypeDefOrRef::TypeDef(def) => {
-                let (parent, namespace, name) = {
-                    let d = def.get();
-                    (
-                        d.declaring_type.upgrade(),
-                        d.namespace.clone(),
-                        d.name.clone(),
-                    )
-                };
-                let scope = match parent {
-                    Some(parent) => ResolutionScope::TypeRef(
-                        self.import_foreign_type_ref(&TypeDefOrRef::TypeDef(parent), source)?,
-                    ),
-                    None => ResolutionScope::AssemblyRef(self.add_reference_to(source)?),
-                };
-                (scope, namespace, name)
+        match ty {
+            TypeDefOrRef::TypeDef(def) => self.import_foreign_def(def, source),
+            TypeDefOrRef::TypeRef(r) => self.import_foreign_ref(r, source),
+            TypeDefOrRef::TypeSpec(_) => Err(HaoError::Import(format!(
+                "{}: a type spec isn't a type reference; use import_foreign_type",
+                ty.full_name()
+            ))),
+        }
+    }
+
+    /// A reference to `def`, a type `source` defines: from `source`'s
+    /// assembly, or through its declaring type when nested.
+    fn import_foreign_def(
+        &mut self,
+        def: &Entry<TypeDef>,
+        source: &Module,
+    ) -> Result<Entry<TypeRef>> {
+        // Reading `source`'s entries while importing is fine: nothing here
+        // writes to them.
+        let def = def.get();
+        let scope = match def.declaring_type.upgrade() {
+            Some(declaring) => {
+                ResolutionScope::TypeRef(self.import_foreign_def(&declaring, source)?)
             }
-            TypeDefOrRef::TypeRef(r) => {
-                let (scope, namespace, name) = {
-                    let r = r.get();
-                    (r.scope.clone(), r.namespace.clone(), r.name.clone())
-                };
-                let scope = match scope.ok_or_else(unsupported)? {
-                    ResolutionScope::AssemblyRef(a) => {
-                        ResolutionScope::AssemblyRef(self.import_assembly_ref(&a))
-                    }
-                    ResolutionScope::TypeRef(parent) => ResolutionScope::TypeRef(
-                        self.import_foreign_type_ref(&TypeDefOrRef::TypeRef(parent), source)?,
-                    ),
-                    ResolutionScope::Module(_) => {
-                        ResolutionScope::AssemblyRef(self.add_reference_to(source)?)
-                    }
-                    ResolutionScope::ModuleRef(_) => return Err(unsupported()),
-                };
-                (scope, namespace, name)
-            }
-            TypeDefOrRef::TypeSpec(_) => return Err(unsupported()),
+            None => ResolutionScope::AssemblyRef(self.add_reference_to(source)?),
         };
-        Ok(self.find_or_add_type_ref(scope, &namespace, &name))
+        Ok(self.find_or_add_type_ref(scope, &def.namespace, &def.name))
+    }
+
+    /// A reference to the type `r` refers to in `source`, with the same scope:
+    /// its assembly reference copied here, its declaring type imported the
+    /// same way, or `source`'s assembly when `r` is scoped to `source` itself.
+    ///
+    /// Fails when `r` has no scope, or is scoped to another module of its
+    /// assembly (a module ref), which this module can't refer to.
+    fn import_foreign_ref(
+        &mut self,
+        r: &Entry<TypeRef>,
+        source: &Module,
+    ) -> Result<Entry<TypeRef>> {
+        let r = r.get();
+        let cant =
+            |why: &str| HaoError::Import(format!("{}: {why}", display_name(&r.namespace, &r.name)));
+        let scope = match r
+            .scope
+            .as_ref()
+            .ok_or_else(|| cant("it has no resolution scope"))?
+        {
+            ResolutionScope::AssemblyRef(assembly) => {
+                ResolutionScope::AssemblyRef(self.add_assembly_ref(&*assembly.get()))
+            }
+            ResolutionScope::TypeRef(declaring) => {
+                ResolutionScope::TypeRef(self.import_foreign_ref(declaring, source)?)
+            }
+            ResolutionScope::Module(_) => {
+                ResolutionScope::AssemblyRef(self.add_reference_to(source)?)
+            }
+            ResolutionScope::ModuleRef(_) => {
+                return Err(cant("it is scoped to another module of its assembly"));
+            }
+        };
+        Ok(self.find_or_add_type_ref(scope, &r.namespace, &r.name))
     }
 
     /// Imports a type that belongs to `source` so it can be used in this module.
@@ -481,11 +504,11 @@ impl Module {
                 m.signature.clone(),
             )
         };
-        let declaring = declaring
-            .ok_or_else(|| HaoError::WriteError(format!("{} has no declaring type", name)))?;
+        let declaring =
+            declaring.ok_or_else(|| HaoError::Import(format!("{} has no declaring type", name)))?;
         if !declaring.get().generic_params.is_empty() {
-            return Err(HaoError::WriteError(format!(
-                "importing methods of generic types is not supported ({})",
+            return Err(HaoError::Import(format!(
+                "methods of generic types aren't supported ({})",
                 declaring.get().full_name()
             )));
         }
@@ -508,8 +531,8 @@ impl Module {
                 f.signature.clone(),
             )
         };
-        let declaring = declaring
-            .ok_or_else(|| HaoError::WriteError(format!("{} has no declaring type", name)))?;
+        let declaring =
+            declaring.ok_or_else(|| HaoError::Import(format!("{} has no declaring type", name)))?;
         let parent = self.import_foreign_type(&TypeDefOrRef::TypeDef(declaring), source)?;
         let ty = self.import_foreign_signature(&signature.ty, source)?;
         Ok(MemberToken::MemberRef(self.import_member_ref(

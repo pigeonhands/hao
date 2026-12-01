@@ -46,6 +46,13 @@ pub enum HaoError {
     ValueTooLarge(&'static str),
     #[error("Could not write module: {0}")]
     WriteError(String),
+    /// Something couldn't be imported into a module (a type, method or
+    /// field from another module, say).
+    #[error("Could not import: {0}")]
+    Import(String),
+    /// A lookup found nothing: a type, member or assembly.
+    #[error("{0}")]
+    NotFound(String),
     #[error("The provided signature does not match what is expected for the entry.")]
     InvalidSignatureForEntry(&'static str),
     #[error("Recursion limit reached.")]

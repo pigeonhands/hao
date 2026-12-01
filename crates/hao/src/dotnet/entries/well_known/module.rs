@@ -103,9 +103,20 @@ impl AssemblyName for (WellKnownModule, Version) {
     }
 }
 
+/// Another module's reference, copied: its custom attributes stay behind,
+/// since they're rows of that module.
+impl AssemblyName for &AssemblyRef {
+    fn assembly_ref(&self) -> AssemblyRef {
+        AssemblyRef {
+            custom_attributes: Vec::new(),
+            ..(*self).clone()
+        }
+    }
+}
+
 impl AssemblyName for AssemblyRef {
     fn assembly_ref(&self) -> AssemblyRef {
-        self.clone()
+        (&self).assembly_ref()
     }
 }
 
