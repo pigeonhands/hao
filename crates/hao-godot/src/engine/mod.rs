@@ -69,6 +69,7 @@ pub mod camera3d;
 pub mod canvas_item;
 pub mod control;
 pub mod display_server;
+#[allow(clippy::module_inception)]
 pub mod engine;
 pub mod gd;
 pub mod godot_object;

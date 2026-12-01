@@ -13,7 +13,7 @@ use std::{
 
 use hao::{
     dotnet::{
-        entries::{Method, TypeDef},
+        entries::Method,
         il::{Emitter, OpCode},
         module::{ModuleKind, TargetRuntime},
         signature::{MethodSig, TypeSig},

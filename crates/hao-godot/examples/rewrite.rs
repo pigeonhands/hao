@@ -70,7 +70,7 @@ fn lib_path() -> String {
 #[no_mangle]
 pub extern "C" fn hao_tick() {
     let frame = FRAMES.fetch_add(1, Ordering::Relaxed);
-    if frame == 0 || frame % 300 == 0 {
+    if frame == 0 || frame.is_multiple_of(300) {
         tracing::info!("hao_tick: the game's patched method called us (frame {frame})");
     }
 }
