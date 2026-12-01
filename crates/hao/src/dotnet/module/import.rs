@@ -133,9 +133,17 @@ impl Module {
     }
 
     /// Gets a reference to a type in the referenced assembly `assembly`.
-    pub fn import_type_from(&mut self, assembly: &str, ty: impl TypeName) -> Result<TypeDefOrRef> {
+    ///
+    /// `assembly` is anything implementing [`AssemblyName`]: a plain name
+    /// (`"System.Console"`) or a [`WellKnownModule`](crate::dotnet::entries::WellKnownModule).
+    /// The assembly must already be referenced (see [`add_assembly_ref`](Self::add_assembly_ref)).
+    pub fn import_type_from(
+        &mut self,
+        assembly: impl AssemblyName,
+        ty: impl TypeName,
+    ) -> Result<TypeDefOrRef> {
         let (namespace, name) = ty.type_name();
-        self.import_type_from_named(assembly, &namespace, &name)
+        self.import_type_from_named(&assembly.assembly_ref().name, &namespace, &name)
     }
 
     /// Non-generic core of [`Module::import_type_from`]. `pub(super)` so the
