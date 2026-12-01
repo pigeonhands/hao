@@ -12,6 +12,22 @@
 //! A waker ([`set_waker`]) lets the dispatch module notify sleeping main-
 //! thread code (like a condvar wait) that work has been queued, so it can
 //! wake up and call [`drain_pending`] without polling.
+//!
+//! ```no_run
+//! use hao_il2cpp_unity::{dispatch, screen};
+//!
+//! std::thread::spawn(|| {
+//!     // Runs on Unity's main thread on the next frame; this thread waits.
+//!     // (The runtime's `Error` isn't `Send`, so convert it inside the closure.)
+//!     if let Ok(size) = dispatch::call(|| screen::size().ok()) {
+//!         println!("screen is {size:?}");
+//!     }
+//!     // Fire and forget.
+//!     let _ = dispatch::queue(|| {
+//!         let _ = hao_il2cpp_unity::log("hello from a background thread");
+//!     });
+//! });
+//! ```
 
 use std::sync::{Mutex, OnceLock};
 

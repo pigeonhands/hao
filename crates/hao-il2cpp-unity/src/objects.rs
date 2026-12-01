@@ -26,23 +26,31 @@ macro_rules! object_type {
         }
 
         impl $name {
+            /// The assembly (`.dll` name without the extension) that defines the class.
             pub const ASSEMBLY: &'static str = $assembly;
+            /// The class's namespace.
             pub const NAMESPACE: &'static str = $namespace;
+            /// The class's name, without its namespace.
             pub const NAME: &'static str = $class;
 
+            /// The untyped managed object, for the [`runtime`](crate::runtime) API.
             pub fn object(&self) -> Object {
                 self.0
             }
 
+            /// Whether this is a null reference. A destroyed object isn't null;
+            /// check [`is_alive`](Self::is_alive) for that.
             pub fn is_null(&self) -> bool {
                 self.0.is_null()
             }
 
+            /// `Object.name`: the name shown in Unity's hierarchy.
             pub fn name(&self) -> Result<String> {
                 let name = OBJECT_GET_NAME.call((UnityObject(self.0),))?;
                 Ok(name.to_rust().unwrap_or_default())
             }
 
+            /// Sets `Object.name`.
             pub fn set_name(&self, name: &str) -> Result<()> {
                 OBJECT_SET_NAME.call((UnityObject(self.0), il2cpp()?.string(name)?))
             }
@@ -74,18 +82,28 @@ macro_rules! object_type {
 }
 
 /// A component type, for [`GameObject::add_component`].
+///
+/// Every component wrapper in this crate implements it. A mod can wrap its
+/// own (or the game's) `MonoBehaviour` the same way by naming the class.
 pub trait ComponentType: Il2CppValue {
+    /// The assembly (`.dll` name without the extension) that defines the class.
     const ASSEMBLY: &'static str;
+    /// The class's namespace.
     const NAMESPACE: &'static str;
+    /// The class's name, without its namespace.
     const NAME: &'static str;
 
+    /// Wraps a managed object known to be of this class.
     fn from_object(object: Object) -> Self;
+    /// The untyped managed object.
     fn object(&self) -> Object;
 
+    /// `Component.gameObject`: the game object this component is attached to.
     fn game_object(&self) -> Result<GameObject> {
         COMPONENT_GAME_OBJECT.call((Component(self.object()),))
     }
 
+    /// `Component.transform`: the transform of this component's game object.
     fn transform(&self) -> Result<Transform> {
         COMPONENT_TRANSFORM.call((Component(self.object()),))
     }
@@ -103,6 +121,8 @@ pub trait ComponentType: Il2CppValue {
         BEHAVIOUR_GET_ENABLED.call((Component(self.object()),))
     }
 
+    /// Enables or disables the component (`Behaviour.enabled`); a disabled
+    /// `MonoBehaviour` gets no `Update` calls.
     fn set_enabled(&self, enabled: bool) -> Result<()> {
         BEHAVIOUR_SET_ENABLED.call((Component(self.object()), enabled))
     }
@@ -174,7 +194,21 @@ object_type!(
     UnityObject = "UnityEngine.CoreModule" "UnityEngine" "Object"
 );
 object_type!(
-    /// `UnityEngine.GameObject`.
+    /// `UnityEngine.GameObject`: an object in the scene, which holds components.
+    ///
+    /// ```no_run
+    /// use hao_il2cpp_unity::{ComponentType, GameObject, Transform, Vector3};
+    ///
+    /// // A new object, parented under the game's player.
+    /// let marker = GameObject::new("marker")?;
+    /// if let Some(player) = GameObject::find("Player")? {
+    ///     marker.transform()?.set_parent(player.transform()?, false)?;
+    ///     marker.transform()?.set_local_position(Vector3::UP * 2.0)?;
+    ///     let tf: Option<Transform> = player.get_component()?;
+    ///     println!("player at {:?}", tf.unwrap().position()?);
+    /// }
+    /// # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
+    /// ```
     GameObject = "UnityEngine.CoreModule" "UnityEngine" "GameObject"
 );
 component_type!(
@@ -236,10 +270,12 @@ impl Material {
         MATERIAL_SET_PASS.call((*self, pass))
     }
 
+    /// `Material.color`: the shader's main colour (`_Color`), which tints what it draws.
     pub fn set_color(&self, color: Color) -> Result<()> {
         MATERIAL_SET_COLOR.call((*self, color))
     }
 
+    /// `Material.mainTexture`: the shader's main texture (`_MainTex`).
     pub fn set_main_texture(&self, texture: Texture2D) -> Result<()> {
         MATERIAL_SET_MAIN_TEXTURE.call((*self, texture.0))
     }
@@ -354,6 +390,7 @@ impl GameObject {
         Ok((!found.is_null()).then(|| T::from_object(found.0)))
     }
 
+    /// The object's transform, which every game object has.
     pub fn transform(&self) -> Result<Transform> {
         GAME_OBJECT_TRANSFORM.call((*self,))
     }
@@ -365,6 +402,8 @@ impl GameObject {
         Ok((class.name() == RectTransform::NAME).then_some(RectTransform(transform.0)))
     }
 
+    /// `SetActive`: shows or hides the object and its children; inactive
+    /// objects aren't updated or drawn.
     pub fn set_active(&self, active: bool) -> Result<()> {
         GAME_OBJECT_SET_ACTIVE.call((*self, active))
     }
@@ -379,6 +418,7 @@ impl GameObject {
         GAME_OBJECT_ACTIVE_IN_HIERARCHY.call((*self,))
     }
 
+    /// The object's tag, which games use to label kinds of objects (`"Player"`).
     pub fn tag(&self) -> Result<String> {
         Ok(GAME_OBJECT_GET_TAG
             .call((*self,))?
@@ -386,28 +426,36 @@ impl GameObject {
             .unwrap_or_default())
     }
 
+    /// Sets the tag; it must be one defined in the game's tag manager.
     pub fn set_tag(&self, tag: &str) -> Result<()> {
         GAME_OBJECT_SET_TAG.call((*self, il2cpp()?.string(tag)?))
     }
 
+    /// Whether the object has tag `tag` (`CompareTag`).
     pub fn compare_tag(&self, tag: &str) -> Result<bool> {
         GAME_OBJECT_COMPARE_TAG.call((*self, il2cpp()?.string(tag)?))
     }
 
+    /// The object's layer (0 to 31), which cameras and physics filter on.
     pub fn layer(&self) -> Result<i32> {
         GAME_OBJECT_GET_LAYER.call((*self,))
     }
 
+    /// Moves the object to layer `layer` (0 to 31).
     pub fn set_layer(&self, layer: i32) -> Result<()> {
         GAME_OBJECT_SET_LAYER.call((*self, layer))
     }
 }
 
 impl Transform {
+    /// Re-parents this transform under `parent`. With `world_position_stays`
+    /// the object keeps its place in the world; without, its local position,
+    /// rotation and scale are kept relative to the new parent.
     pub fn set_parent(&self, parent: Transform, world_position_stays: bool) -> Result<()> {
         TRANSFORM_SET_PARENT.call((*self, parent, world_position_stays))
     }
 
+    /// Scale relative to the parent.
     pub fn set_local_scale(&self, scale: Vector3) -> Result<()> {
         TRANSFORM_SET_LOCAL_SCALE.call((*self, scale))
     }
@@ -417,6 +465,7 @@ impl Transform {
         TRANSFORM_GET_POSITION.call((*self,))
     }
 
+    /// Moves the transform to a world-space position.
     pub fn set_position(&self, position: Vector3) -> Result<()> {
         TRANSFORM_SET_POSITION.call((*self, position))
     }
@@ -426,6 +475,7 @@ impl Transform {
         TRANSFORM_GET_LOCAL_POSITION.call((*self,))
     }
 
+    /// Moves the transform to a position relative to its parent.
     pub fn set_local_position(&self, position: Vector3) -> Result<()> {
         TRANSFORM_SET_LOCAL_POSITION.call((*self, position))
     }
@@ -435,10 +485,12 @@ impl Transform {
         TRANSFORM_GET_EULER_ANGLES.call((*self,))
     }
 
+    /// World-space rotation.
     pub fn rotation(&self) -> Result<Quaternion> {
         TRANSFORM_GET_ROTATION.call((*self,))
     }
 
+    /// Sets the world-space rotation; see [`Quaternion::euler`].
     pub fn set_rotation(&self, rotation: Quaternion) -> Result<()> {
         TRANSFORM_SET_ROTATION.call((*self, rotation))
     }
@@ -449,10 +501,12 @@ impl Transform {
         Ok((!parent.is_null()).then_some(parent))
     }
 
+    /// The number of direct children.
     pub fn child_count(&self) -> Result<i32> {
         TRANSFORM_GET_CHILD_COUNT.call((*self,))
     }
 
+    /// The direct child at `index`, from 0 to [`child_count`](Self::child_count).
     pub fn child(&self, index: i32) -> Result<Transform> {
         TRANSFORM_GET_CHILD.call((*self, index))
     }
@@ -465,6 +519,8 @@ impl Transform {
 }
 
 impl RectTransform {
+    /// This as a plain [`Transform`] (a `RectTransform` is one), for parenting
+    /// and hierarchy queries.
     pub fn as_transform(&self) -> Transform {
         Transform(self.0)
     }
@@ -481,12 +537,15 @@ impl RectTransform {
         RECT_SET_ANCHORED_POSITION.call((*self, position))
     }
 
+    /// Sets `sizeDelta`: the element's size in pixels when its anchors meet,
+    /// otherwise how much bigger it is than the area between them.
     pub fn set_size(&self, size: Vector2) -> Result<()> {
         RECT_SET_SIZE_DELTA.call((*self, size))
     }
 }
 
 impl Canvas {
+    /// Whether the canvas draws over the screen, through a camera, or in the world.
     pub fn set_render_mode(&self, mode: RenderMode) -> Result<()> {
         CANVAS_SET_RENDER_MODE.call((*self, mode))
     }
@@ -498,14 +557,17 @@ impl Canvas {
 }
 
 impl TextMeshPro {
+    /// Replaces the displayed text (TextMeshPro rich-text tags are honoured).
     pub fn set_text(&self, text: &str) -> Result<()> {
         TMP_SET_TEXT.call((*self, il2cpp()?.string(text)?))
     }
 
+    /// The font size in points.
     pub fn set_font_size(&self, size: f32) -> Result<()> {
         TMP_SET_FONT_SIZE.call((*self, size))
     }
 
+    /// The text's colour.
     pub fn set_color(&self, color: Color) -> Result<()> {
         TMP_SET_COLOR.call((*self, color))
     }

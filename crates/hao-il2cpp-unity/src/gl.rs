@@ -35,10 +35,16 @@ use crate::{
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum Mode {
+    /// Each pair of vertices is a separate line (`GL.LINES`).
     Lines = 1,
+    /// A connected line through every vertex (`GL.LINE_STRIP`).
     LineStrip = 2,
+    /// Each three vertices are a separate triangle (`GL.TRIANGLES`).
     Triangles = 4,
+    /// Each vertex after the first two adds a triangle with the previous two
+    /// (`GL.TRIANGLE_STRIP`).
     TriangleStrip = 5,
+    /// Each four vertices are a separate quad (`GL.QUADS`).
     Quads = 7,
 }
 
@@ -47,6 +53,7 @@ pub fn begin(mode: Mode) -> Result<()> {
     GL_BEGIN.call((mode as i32,))
 }
 
+/// Ends the primitive started by [`begin`].
 pub fn end() -> Result<()> {
     GL_END.call(())
 }
@@ -99,6 +106,7 @@ pub fn push_matrix() -> Result<()> {
     GL_PUSH_MATRIX.call(())
 }
 
+/// Restores the matrices saved by [`push_matrix`].
 pub fn pop_matrix() -> Result<()> {
     GL_POP_MATRIX.call(())
 }

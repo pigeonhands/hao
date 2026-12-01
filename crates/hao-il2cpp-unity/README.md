@@ -106,6 +106,23 @@ let _ = tracing_subscriber::fmt().with_env_filter(filter).with_writer(std::io::s
 
 Then `RUST_LOG=hao_il2cpp_runtime=debug` in the game's launch options shows what hao is doing.
 
+## Documentation
+
+The API docs are on [docs.rs](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/). The crate page lists the wrapped Unity
+types; the modules are:
+
+| | |
+| --- | --- |
+| [`time`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/time/index.html), [`screen`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/screen/index.html), [`input`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/input/index.html), [`application`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/application/index.html) | Unity's static classes |
+| [`gl`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/gl/index.html) | immediate-mode drawing with `UnityEngine.GL` |
+| [`egui`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/egui/index.html) | an egui overlay (the `egui` feature) |
+| [`dispatch`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/dispatch/index.html) | run code on the main thread |
+
+| Feature | |
+| --- | --- |
+| `egui` | the egui overlay |
+| `reflect` | facet reflection roots, as in [hao](../hao#reflection) |
+
 ## Tests
 
 `HAO_IL2CPP_GAME=/path/to/game cargo test -p hao-il2cpp-unity` starts the game's Il2Cpp runtime

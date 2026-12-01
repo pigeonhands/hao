@@ -14,6 +14,7 @@ use crate::{bindings::*, values::LoadSceneMode};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Scene {
+    /// Unity's handle for the loaded scene; equal handles are the same scene.
     pub handle: i32,
 }
 
@@ -29,6 +30,7 @@ impl Scene {
         SCENE_MANAGER_ACTIVE.call(())
     }
 
+    /// The scene's name, as listed in the game's build settings.
     pub fn name(&self) -> Result<String> {
         // Instance methods of structs take a pointer to the struct.
         let mut scene = *self;

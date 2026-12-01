@@ -26,6 +26,7 @@
 //! the game calls on it, such as [`on_scene_loaded`]'s callbacks.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
 
 mod binding;
 mod bindings;
@@ -33,6 +34,17 @@ pub mod dispatch;
 #[cfg(feature = "egui")]
 pub mod egui {
     //! egui integration (requires the `egui` feature). See [`on_egui`].
+    //!
+    //! ```no_run
+    //! use hao_il2cpp_unity::egui;
+    //!
+    //! egui::on_egui(|ctx| {
+    //!     egui::Window::new("my mod").show(ctx, |ui| {
+    //!         ui.label("hello from Rust");
+    //!     });
+    //! })?;
+    //! # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
+    //! ```
     pub use crate::egui_backend::{
         on_egui, register_user_texture, set_ui_scale, unregister_user_texture,
     };
@@ -113,6 +125,7 @@ pub mod time {
         TIME_GET_SCALE.call(())
     }
 
+    /// Sets [`scale`]: 1 is normal speed, 0.5 half speed, 0 pauses.
     pub fn set_scale(scale: f32) -> Result<()> {
         TIME_SET_SCALE.call((scale,))
     }
@@ -132,10 +145,12 @@ pub mod time {
 pub mod screen {
     use super::*;
 
+    /// The window's width in pixels.
     pub fn width() -> Result<i32> {
         SCREEN_WIDTH.call(())
     }
 
+    /// The window's height in pixels.
     pub fn height() -> Result<i32> {
         SCREEN_HEIGHT.call(())
     }
@@ -147,6 +162,21 @@ pub mod screen {
 }
 
 /// `UnityEngine.Input` (the legacy input manager).
+///
+/// Poll it from [`on_update`], once per frame:
+///
+/// ```no_run
+/// use hao_il2cpp_unity::{input, on_update, time, KeyCode};
+///
+/// on_update(|| {
+///     // F2 toggles slow motion.
+///     if input::key_down(KeyCode::F2).unwrap_or(false) {
+///         let scale = time::scale().unwrap_or(1.0);
+///         let _ = time::set_scale(if scale < 1.0 { 1.0 } else { 0.25 });
+///     }
+/// })?;
+/// # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
+/// ```
 pub mod input {
     use super::*;
 
@@ -191,6 +221,8 @@ pub mod input {
 pub mod application {
     use super::*;
 
+    /// Whether the game is running (always true in a built game; false in
+    /// the editor outside play mode).
     pub fn is_playing() -> Result<bool> {
         APPLICATION_IS_PLAYING.call(())
     }

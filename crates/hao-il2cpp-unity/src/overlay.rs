@@ -18,6 +18,7 @@ pub struct OverlayCanvas {
 }
 
 impl OverlayCanvas {
+    /// Creates the canvas on a new game object called `name`.
     pub fn new(name: &str) -> Result<Self> {
         let go = GameObject::new(name)?;
         go.dont_destroy_on_load()?;
@@ -30,6 +31,7 @@ impl OverlayCanvas {
         })
     }
 
+    /// The canvas's game object, to parent UI elements under.
     pub fn game_object(&self) -> GameObject {
         GameObject(self.object.target())
     }
@@ -172,6 +174,8 @@ pub struct TextOverlay {
 }
 
 impl TextOverlay {
+    /// Creates the overlay on a canvas called `name`: empty, 28pt, 16 pixels
+    /// from the top left.
     pub fn new(name: &str) -> Result<Self> {
         let canvas = OverlayCanvas::new(name)?;
 
@@ -195,14 +199,17 @@ impl TextOverlay {
         Ok(overlay)
     }
 
+    /// The overlay's canvas game object; destroying it removes the overlay.
     pub fn game_object(&self) -> GameObject {
         self.canvas.game_object()
     }
 
+    /// The text component, for styling this wrapper doesn't cover.
     pub fn text(&self) -> TextMeshPro {
         TextMeshPro(self.text.target())
     }
 
+    /// Replaces the displayed text (TextMeshPro rich-text tags are honoured).
     pub fn set_text(&self, text: &str) -> Result<()> {
         self.text().set_text(text)
     }
@@ -213,14 +220,17 @@ impl TextOverlay {
         crate::RectTransform(transform.0).set_anchored_position(Vector2::new(x, -y))
     }
 
+    /// The font size in points.
     pub fn set_font_size(&self, size: f32) -> Result<()> {
         self.text().set_font_size(size)
     }
 
+    /// The text's colour.
     pub fn set_color(&self, color: Color) -> Result<()> {
         self.text().set_color(color)
     }
 
+    /// Shows or hides the overlay without destroying it.
     pub fn set_visible(&self, visible: bool) -> Result<()> {
         self.game_object().set_active(visible)
     }

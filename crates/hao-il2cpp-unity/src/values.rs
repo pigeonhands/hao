@@ -3,12 +3,12 @@
 use hao_il2cpp_runtime::{element, Il2CppValue, TypeInfo};
 
 macro_rules! value_type {
-    ($(#[$doc:meta])* $name:ident = $namespace:literal $class:literal { $($field:ident: $t:ty),* }) => {
+    ($(#[$doc:meta])* $name:ident = $namespace:literal $class:literal { $($(#[$field_doc:meta])* $field:ident: $t:ty),* }) => {
         $(#[$doc])*
         #[repr(C)]
         #[derive(Debug, Clone, Copy, PartialEq, Default)]
         pub struct $name {
-            $(pub $field: $t,)*
+            $($(#[$field_doc])* pub $field: $t,)*
         }
 
         unsafe impl Il2CppValue for $name {
@@ -21,33 +21,68 @@ macro_rules! value_type {
 
 value_type!(
     /// `UnityEngine.Vector2`.
-    Vector2 = "UnityEngine" "Vector2" { x: f32, y: f32 }
+    Vector2 = "UnityEngine" "Vector2" {
+        /// Horizontal; increases to the right.
+        x: f32,
+        /// Vertical; increases upwards.
+        y: f32
+    }
 );
 value_type!(
     /// `UnityEngine.Vector3`.
-    Vector3 = "UnityEngine" "Vector3" { x: f32, y: f32, z: f32 }
+    Vector3 = "UnityEngine" "Vector3" {
+        /// Right (positive) and left.
+        x: f32,
+        /// Up (positive) and down.
+        y: f32,
+        /// Forward (positive) and back; Unity is left-handed.
+        z: f32
+    }
 );
 value_type!(
     /// `UnityEngine.Color`, with components from 0 to 1.
-    Color = "UnityEngine" "Color" { r: f32, g: f32, b: f32, a: f32 }
+    Color = "UnityEngine" "Color" {
+        /// Red.
+        r: f32,
+        /// Green.
+        g: f32,
+        /// Blue.
+        b: f32,
+        /// Opacity: 0 is transparent, 1 opaque.
+        a: f32
+    }
 );
 value_type!(
     /// `UnityEngine.Quaternion`, a rotation. Use [`Quaternion::euler`] to build one.
-    Quaternion = "UnityEngine" "Quaternion" { x: f32, y: f32, z: f32, w: f32 }
+    Quaternion = "UnityEngine" "Quaternion" {
+        /// X of the vector part (the rotation axis scaled by `sin(angle / 2)`).
+        x: f32,
+        /// Y of the vector part.
+        y: f32,
+        /// Z of the vector part.
+        z: f32,
+        /// The scalar part, `cos(angle / 2)`; 1 with a zero vector part is no rotation.
+        w: f32
+    }
 );
 
 impl Vector2 {
+    /// `(0, 0)`.
     pub const ZERO: Self = Self::new(0.0, 0.0);
+    /// `(1, 1)`.
     pub const ONE: Self = Self::new(1.0, 1.0);
 
+    /// A vector from its components (usable in `const`s).
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
 
+    /// The vector's length.
     pub fn magnitude(self) -> f32 {
         (self.x * self.x + self.y * self.y).sqrt()
     }
 
+    /// The same direction with length 1, or [`ZERO`](Self::ZERO) for a zero vector.
     pub fn normalized(self) -> Self {
         let m = self.magnitude();
         if m > 0.0 {
@@ -80,23 +115,31 @@ impl std::ops::Mul<f32> for Vector2 {
 }
 
 impl Vector3 {
+    /// `(0, 0, 0)`.
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0);
+    /// `(1, 1, 1)`, e.g. the default scale.
     pub const ONE: Self = Self::new(1.0, 1.0, 1.0);
+    /// `(0, 1, 0)`, world up.
     pub const UP: Self = Self::new(0.0, 1.0, 0.0);
+    /// `(0, 0, 1)`, world forward.
     pub const FORWARD: Self = Self::new(0.0, 0.0, 1.0);
 
+    /// A vector from its components (usable in `const`s).
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
     }
 
+    /// The dot product: the cosine of the angle between two unit vectors.
     pub fn dot(self, o: Self) -> f32 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
 
+    /// The vector's length.
     pub fn magnitude(self) -> f32 {
         self.dot(self).sqrt()
     }
 
+    /// The same direction with length 1, or [`ZERO`](Self::ZERO) for a zero vector.
     pub fn normalized(self) -> Self {
         let m = self.magnitude();
         if m > 0.0 {
@@ -106,6 +149,7 @@ impl Vector3 {
         }
     }
 
+    /// The distance between two points.
     pub fn distance(self, o: Self) -> f32 {
         (self - o).magnitude()
     }
@@ -133,18 +177,27 @@ impl std::ops::Mul<f32> for Vector3 {
 }
 
 impl Color {
+    /// Opaque white.
     pub const WHITE: Self = Self::rgb(1.0, 1.0, 1.0);
+    /// Opaque black.
     pub const BLACK: Self = Self::rgb(0.0, 0.0, 0.0);
+    /// Opaque red.
     pub const RED: Self = Self::rgb(1.0, 0.0, 0.0);
+    /// Opaque green.
     pub const GREEN: Self = Self::rgb(0.0, 1.0, 0.0);
+    /// Opaque blue.
     pub const BLUE: Self = Self::rgb(0.0, 0.0, 1.0);
+    /// Unity's `Color.yellow`, which is slightly orange: `(1, 0.92, 0.016)`.
     pub const YELLOW: Self = Self::rgb(1.0, 0.92, 0.016);
+    /// Fully transparent, e.g. to clear an overlay.
     pub const CLEAR: Self = Self::rgba(0.0, 0.0, 0.0, 0.0);
 
+    /// An opaque colour, each component from 0 to 1.
     pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
         Self::rgba(r, g, b, 1.0)
     }
 
+    /// A colour with opacity `a` (0 transparent, 1 opaque).
     pub const fn rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
         Self { r, g, b, a }
     }
@@ -161,14 +214,22 @@ impl Color {
 }
 
 macro_rules! int_enum {
-    ($(#[$doc:meta])* $name:ident = $namespace:literal $class:literal { $($variant:ident = $value:literal),* }) => {
+    ($(#[$doc:meta])* $name:ident = $namespace:literal $class:literal { $($(#[$variant_doc:meta])* $variant:ident = $value:literal),* }) => {
         $(#[$doc])*
         #[repr(transparent)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-        pub struct $name(pub i32);
+        pub struct $name(
+            #[doc = concat!("The raw `", $class, "` value.")]
+            pub i32,
+        );
 
         impl $name {
-            $(pub const $variant: Self = Self($value);)*
+            $(
+                $(#[$variant_doc])*
+                #[doc = ""]
+                #[doc = concat!("`", $class, "` value `", stringify!($value), "`.")]
+                pub const $variant: Self = Self($value);
+            )*
         }
 
         unsafe impl Il2CppValue for $name {
@@ -181,25 +242,60 @@ macro_rules! int_enum {
 
 int_enum!(
     /// `UnityEngine.SceneManagement.LoadSceneMode`.
-    LoadSceneMode = "UnityEngine.SceneManagement" "LoadSceneMode" { SINGLE = 0, ADDITIVE = 1 }
+    LoadSceneMode = "UnityEngine.SceneManagement" "LoadSceneMode" {
+        /// The scene replaced every loaded scene.
+        SINGLE = 0,
+        /// The scene was loaded alongside the ones already loaded.
+        ADDITIVE = 1
+    }
 );
 int_enum!(
     /// `UnityEngine.RenderMode`, how a [`Canvas`](crate::Canvas) is drawn.
-    RenderMode = "UnityEngine" "RenderMode" { SCREEN_SPACE_OVERLAY = 0, SCREEN_SPACE_CAMERA = 1, WORLD_SPACE = 2 }
+    RenderMode = "UnityEngine" "RenderMode" {
+        /// Drawn over the whole screen, on top of every camera.
+        SCREEN_SPACE_OVERLAY = 0,
+        /// Drawn over the screen by a chosen camera, at a distance in front of it.
+        SCREEN_SPACE_CAMERA = 1,
+        /// A flat object placed in the scene like any other.
+        WORLD_SPACE = 2
+    }
 );
 int_enum!(
     /// `UnityEngine.TextureFormat`.
-    TextureFormat = "UnityEngine" "TextureFormat" { ALPHA8 = 1, RGBA32 = 4, ARGB32 = 5, RGB24 = 3 }
+    TextureFormat = "UnityEngine" "TextureFormat" {
+        /// One byte per pixel: alpha only.
+        ALPHA8 = 1,
+        /// Four bytes per pixel in R, G, B, A order; the usual choice for raw pixels.
+        RGBA32 = 4,
+        /// Four bytes per pixel in A, R, G, B order.
+        ARGB32 = 5,
+        /// Three bytes per pixel, no alpha.
+        RGB24 = 3
+    }
 );
 int_enum!(
     /// `UnityEngine.FilterMode`, how a texture is sampled. `POINT` samples the
     /// nearest texel exactly (no blending with neighbours).
-    FilterMode = "UnityEngine" "FilterMode" { POINT = 0, BILINEAR = 1, TRILINEAR = 2 }
+    FilterMode = "UnityEngine" "FilterMode" {
+        /// Nearest texel, for crisp pixel art and glyph atlases.
+        POINT = 0,
+        /// Blends the four nearest texels.
+        BILINEAR = 1,
+        /// Bilinear, also blended between mipmap levels.
+        TRILINEAR = 2
+    }
 );
 int_enum!(
     /// `UnityEngine.HideFlags`. `HIDE_AND_DONT_SAVE` keeps a runtime-created
     /// object (e.g. a `Material`) from being destroyed on scene load.
-    HideFlags = "UnityEngine" "HideFlags" { NONE = 0, DONT_UNLOAD_UNUSED_ASSET = 32, HIDE_AND_DONT_SAVE = 61 }
+    HideFlags = "UnityEngine" "HideFlags" {
+        /// Normal: visible, saved, and unloaded with its scene.
+        NONE = 0,
+        /// Not unloaded by `Resources.UnloadUnusedAssets`.
+        DONT_UNLOAD_UNUSED_ASSET = 32,
+        /// Hidden, never saved, and not unloaded on scene load; the owner must destroy it.
+        HIDE_AND_DONT_SAVE = 61
+    }
 );
 int_enum!(
     /// `UnityEngine.KeyCode`, for [`input`](crate::input). A few common keys are
