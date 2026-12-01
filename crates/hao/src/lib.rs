@@ -35,6 +35,7 @@
 pub mod dotnet;
 pub mod error;
 pub mod io;
+pub mod prelude;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 pub mod sync;
