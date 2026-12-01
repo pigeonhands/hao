@@ -410,6 +410,14 @@ fn install_loader_hook() {
     if LOADER_HOOKED.swap(true, Ordering::SeqCst) {
         return;
     }
+    // The game's init may have loaded CoreCLR before this ran; if so, hook it
+    // directly, as LoadLibraryExW won't be called for it again.
+    if loaded_coreclr().is_some() {
+        tracing::info!("{CORECLR} is already loaded, hooking coreclr_initialize directly");
+        hook_coreclr_init();
+        return;
+    }
+
     tracing::info!("hooking LoadLibraryExW to wait for {CORECLR}");
     match unsafe {
         hooking::Hook::by_name(
