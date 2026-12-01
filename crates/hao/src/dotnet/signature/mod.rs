@@ -7,7 +7,7 @@ pub(crate) use reader::{decode_compressed_u32, SignatureReader, StandAloneSig, T
 pub(crate) use writer::{encode_compressed_u32, SignatureWriter, TokenEncoder};
 
 use bitflags::bitflags;
-use strum::{FromRepr, IntoStaticStr};
+use strum::{EnumString, FromRepr, IntoStaticStr};
 
 use crate::dotnet::entries::TypeDefOrRef;
 
@@ -51,52 +51,60 @@ pub enum ElementType {
     Pinned = 0x45,
 }
 
-/// Built-in types, named with their C# keyword.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr, IntoStaticStr)]
+/// Built-in types. `IntoStaticStr`/[`keyword`](Self::keyword) yields the C#
+/// keyword (`to_string`); the BCL simple name (`Int32`, `IntPtr`, …) is an extra
+/// parse alias so [`from_clr_name`](Self::from_clr_name) maps `System.*` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr, IntoStaticStr, EnumString)]
 #[repr(u8)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub enum PrimitiveType {
-    #[strum(serialize = "void")]
+    #[strum(to_string = "void", serialize = "Void")]
     Void = 0x01,
-    #[strum(serialize = "bool")]
+    #[strum(to_string = "bool", serialize = "Boolean")]
     Boolean = 0x02,
-    #[strum(serialize = "char")]
+    #[strum(to_string = "char", serialize = "Char")]
     Char = 0x03,
-    #[strum(serialize = "sbyte")]
+    #[strum(to_string = "sbyte", serialize = "SByte")]
     I1 = 0x04,
-    #[strum(serialize = "byte")]
+    #[strum(to_string = "byte", serialize = "Byte")]
     U1 = 0x05,
-    #[strum(serialize = "short")]
+    #[strum(to_string = "short", serialize = "Int16")]
     I2 = 0x06,
-    #[strum(serialize = "ushort")]
+    #[strum(to_string = "ushort", serialize = "UInt16")]
     U2 = 0x07,
-    #[strum(serialize = "int")]
+    #[strum(to_string = "int", serialize = "Int32")]
     I4 = 0x08,
-    #[strum(serialize = "uint")]
+    #[strum(to_string = "uint", serialize = "UInt32")]
     U4 = 0x09,
-    #[strum(serialize = "long")]
+    #[strum(to_string = "long", serialize = "Int64")]
     I8 = 0x0A,
-    #[strum(serialize = "ulong")]
+    #[strum(to_string = "ulong", serialize = "UInt64")]
     U8 = 0x0B,
-    #[strum(serialize = "float")]
+    #[strum(to_string = "float", serialize = "Single")]
     R4 = 0x0C,
-    #[strum(serialize = "double")]
+    #[strum(to_string = "double", serialize = "Double")]
     R8 = 0x0D,
-    #[strum(serialize = "string")]
+    #[strum(to_string = "string", serialize = "String")]
     String = 0x0E,
-    #[strum(serialize = "TypedReference")]
+    #[strum(to_string = "TypedReference")]
     TypedByRef = 0x16,
-    #[strum(serialize = "nint")]
+    #[strum(to_string = "nint", serialize = "IntPtr")]
     I = 0x18,
-    #[strum(serialize = "nuint")]
+    #[strum(to_string = "nuint", serialize = "UIntPtr")]
     U = 0x19,
-    #[strum(serialize = "object")]
+    #[strum(to_string = "object", serialize = "Object")]
     Object = 0x1C,
 }
 
 impl PrimitiveType {
     pub fn keyword(self) -> &'static str {
         self.into()
+    }
+
+    /// Resolves a BCL simple type name (`Int32`, `IntPtr`, `Object`, …) to its
+    /// primitive. The C# keyword (`int`) also parses.
+    pub fn from_clr_name(name: &str) -> Option<Self> {
+        name.parse().ok()
     }
 
     /// Size in bytes for fixed size value types.
@@ -360,6 +368,34 @@ mod tests {
         dotnet::entries::{Entry, TypeRef},
         error::Result,
     };
+
+    #[test]
+    fn primitive_type_names() {
+        // keyword() stays the C# keyword even though a BCL alias was added.
+        assert_eq!(PrimitiveType::I4.keyword(), "int");
+        assert_eq!(PrimitiveType::Object.keyword(), "object");
+        assert_eq!(PrimitiveType::I.keyword(), "nint");
+        // from_clr_name resolves the BCL simple name...
+        assert_eq!(
+            PrimitiveType::from_clr_name("Int32"),
+            Some(PrimitiveType::I4)
+        );
+        assert_eq!(
+            PrimitiveType::from_clr_name("IntPtr"),
+            Some(PrimitiveType::I)
+        );
+        assert_eq!(
+            PrimitiveType::from_clr_name("Object"),
+            Some(PrimitiveType::Object)
+        );
+        assert_eq!(
+            PrimitiveType::from_clr_name("TypedReference"),
+            Some(PrimitiveType::TypedByRef)
+        );
+        // ...and the keyword also parses, but unknown names do not.
+        assert_eq!(PrimitiveType::from_clr_name("int"), Some(PrimitiveType::I4));
+        assert_eq!(PrimitiveType::from_clr_name("Nope"), None);
+    }
 
     #[derive(Default)]
     struct Tokens(RefCell<HashMap<u32, Entry<TypeRef>>>);
