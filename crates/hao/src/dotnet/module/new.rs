@@ -209,9 +209,9 @@ impl Module {
     /// `WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`.
     pub fn import_well_known_method(
         &mut self,
-        method: WellKnownMethod,
+        method: impl Into<WellKnownMethod>,
     ) -> crate::error::Result<crate::dotnet::il::MemberToken> {
-        let (ty, name, signature) = method.resolve(self)?;
+        let (ty, name, signature) = method.into().resolve(self)?;
         self.import_method_on(&ty, name, signature)
     }
 

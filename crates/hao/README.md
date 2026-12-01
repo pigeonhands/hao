@@ -40,15 +40,13 @@ avoids re-parsing the PE.
 
 ```rust
 use hao::prelude::*;
-use hao::prelude::well_known::{ConsoleMethod, WellKnownMethod};
+use hao::prelude::well_known::ConsoleMethod;
 
 let mut module = Module::from_path_no_resolve("Sample.dll")?;
 
 // Import Console.WriteLine(string) by its well-known identity — no assembly,
 // type or signature to spell out.
-let write_line = module.import_well_known_method(
-    WellKnownMethod::Console(ConsoleMethod::WriteLineStr),
-)?;
+let write_line = module.import_well_known_method(ConsoleMethod::WriteLineStr)?;
 
 let add = module.find_method("Sample.Calc", "Add").unwrap();
 add.edit_body(|body| {
@@ -68,12 +66,12 @@ same instructions. See [`examples/patch_method.rs`](examples/patch_method.rs).
 
 ```rust
 use hao::prelude::*;
-use hao::prelude::well_known::{MathMethod, WellKnownMethod};
+use hao::prelude::well_known::MathMethod;
 
 let mut module = Module::new("Generated", ModuleKind::Dll, TargetRuntime::NetCore(9));
 let answer = module.add_static_class("Generated", "Answer")?;
 // Math.Max(int, int) is a well-known method — import it by identity.
-let max = module.import_well_known_method(WellKnownMethod::Math(MathMethod::MaxI32))?;
+let max = module.import_well_known_method(MathMethod::MaxI32)?;
 
 // public static int Get(int a) => a > 0 ? Math.Max(a, 42) : 0;
 let body = Emitter::build(|e| {

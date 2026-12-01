@@ -246,6 +246,17 @@ macro_rules! well_known_methods {
             }
         }
 
+        // A bare method sub-enum coerces to its `WellKnownMethod`, so
+        // `import_well_known_method(MathMethod::MaxI32)` works without spelling
+        // out the group (mirroring how a `SystemType` is a `TypeName`).
+        $(
+            impl From<$sub> for WellKnownMethod {
+                fn from(method: $sub) -> Self {
+                    WellKnownMethod::$group(method)
+                }
+            }
+        )+
+
         $(
             #[derive(Debug, Copy, Clone, PartialEq, Eq)]
             #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
