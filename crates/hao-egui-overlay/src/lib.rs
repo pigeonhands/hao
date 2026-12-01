@@ -13,6 +13,7 @@
 //! ```
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
 
 pub use egui;
 
@@ -39,6 +40,7 @@ pub fn set_scale(scale: f32) {
     }
 }
 
+/// The current overlay scale set by [`set_scale`]; 1.0 when unset.
 pub fn ui_scale() -> f32 {
     let bits = UI_SCALE.load(Ordering::Relaxed);
     if bits == 0 {
@@ -65,12 +67,16 @@ pub fn on_frame(draw: impl Fn(&egui::Context) + Send + Sync + 'static) {
     });
 }
 
+/// Show or hide the overlay. While hidden, the [`on_frame`] callback is not
+/// run. Does nothing before a callback is registered.
 pub fn set_visible(visible: bool) {
     if let Some(b) = BRIDGE.lock().unwrap().as_ref() {
         b.visible.store(visible, Ordering::Relaxed);
     }
 }
 
+/// Whether the overlay is drawing: a callback is registered and it hasn't been
+/// hidden with [`set_visible`].
 pub fn is_visible() -> bool {
     BRIDGE
         .lock()

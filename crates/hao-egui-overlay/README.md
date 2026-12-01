@@ -1,5 +1,7 @@
 # hao-egui-overlay
 
+[![crates.io](https://img.shields.io/crates/v/hao-egui-overlay.svg)](https://crates.io/crates/hao-egui-overlay) [![docs.rs](https://img.shields.io/docsrs/hao-egui-overlay)](https://docs.rs/hao-egui-overlay) [![license](https://img.shields.io/crates/l/hao-egui-overlay.svg)](https://github.com/pigeonhands/hao)
+
 Engine-agnostic [egui](https://github.com/emilk/egui) overlay for games, via
 OpenGL/Vulkan swapchain hooks. Inject as an `LD_PRELOAD` library and draw an
 egui UI on top of any game — no engine bindings required.
@@ -13,6 +15,7 @@ is used; the draw callback is the same either way.
 |-----------|---------|-------------|
 | `opengl`  | yes     | Hook `glXSwapBuffers`, render via `egui_glow` |
 | `vulkan`  | yes     | Hook `vkQueuePresentKHR`, render via `ash` + custom pipeline |
+| `hooking` | no      | Inline-hook `dlsym` and the live Vulkan functions, for games that `dlopen` their renderer or are attached to after start |
 
 ## Quick start
 
@@ -54,6 +57,13 @@ Build as a cdylib and inject:
 cargo build --release --example overlay_demo
 LD_PRELOAD=target/release/examples/liboverlay_demo.so ./my_game
 ```
+
+## Documentation
+
+The API docs are on [docs.rs](https://docs.rs/hao-egui-overlay/latest/hao_egui_overlay/): [`on_frame`](https://docs.rs/hao-egui-overlay/latest/hao_egui_overlay/fn.on_frame.html)
+and [`init`](https://docs.rs/hao-egui-overlay/latest/hao_egui_overlay/fn.init.html) on the crate page, with
+[`gl_backend`](https://docs.rs/hao-egui-overlay/latest/hao_egui_overlay/gl_backend/index.html), [`vk_backend`](https://docs.rs/hao-egui-overlay/latest/hao_egui_overlay/vk_backend/index.html) and
+[`input`](https://docs.rs/hao-egui-overlay/latest/hao_egui_overlay/input/index.html) for the details.
 
 ## How it works
 

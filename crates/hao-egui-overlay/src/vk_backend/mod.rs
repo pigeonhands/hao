@@ -110,6 +110,9 @@ struct VkBuffer {
     size: vk::DeviceSize,
 }
 
+/// Log that the Vulkan path is ready. The hooks themselves are the exported
+/// `vkGetInstanceProcAddr`/`vkGetDeviceProcAddr` symbols, so there is nothing
+/// to patch at runtime; [`init`](crate::init) calls this.
 pub fn install() {
     tracing::info!("hao-egui-overlay: Vulkan hooks ready (via symbol export)");
 }
@@ -1316,6 +1319,8 @@ unsafe extern "C" fn hooked_queue_present(
     result
 }
 
+/// Empty placeholder; the Vulkan entry points are exported from
+/// [`vk_backend`](super) itself.
 pub mod hooks {
     // vkGetInstanceProcAddr is exported from the parent module.
 }

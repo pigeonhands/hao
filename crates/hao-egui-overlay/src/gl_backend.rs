@@ -23,6 +23,9 @@ struct GlState {
 
 static STATE: Mutex<Option<GlState>> = Mutex::new(None);
 
+/// Log that the OpenGL path is ready. The hook itself is the exported
+/// `glXSwapBuffers` symbol, so there is nothing to patch at runtime; [`init`](crate::init)
+/// calls this.
 pub fn install() {
     tracing::info!("hao-egui-overlay: OpenGL hooks ready (via symbol export)");
 }

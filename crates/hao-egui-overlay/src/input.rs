@@ -3,6 +3,8 @@
 
 use std::sync::OnceLock;
 
+/// How many keyboard keys the overlay tracks; the size of the per-key
+/// pressed-state arrays the backends keep between frames.
 pub const KEY_COUNT: usize = KEYS.len();
 
 pub(crate) fn gather(
