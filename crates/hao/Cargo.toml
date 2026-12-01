@@ -4,7 +4,7 @@ authors = ["Sam M."]
 categories = ["parsing"]
 keywords = ["dotnet", "managed", "csharp", "netcore",  "dnlib"]
 
-version = "0.0.15"
+version = "0.0.16"
 edition = "2021"
 description = "Read, edit, create and write .net assemblies"
 license = "MIT"
@@ -16,7 +16,7 @@ readme = "README.md"
 
 [dependencies]
 thiserror = "2"
-pewter = "0.0.10"
+pewter = "0.0.12"
 strum = { version = "0.28", features = ["derive"] }
 bitflags = "2.13"
 uuid = "1.29"
