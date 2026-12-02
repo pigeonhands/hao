@@ -43,6 +43,23 @@ fn build_framework() -> Option<Sample> {
     build_target("sample-net472", "net472", "Sample.exe", runner)
 }
 
+/// Whether `built` is missing or older than a file in `source`.
+fn is_stale(built: &std::path::Path, source: &std::path::Path) -> bool {
+    let Ok(built) = std::fs::metadata(built).and_then(|m| m.modified()) else {
+        return true;
+    };
+    std::fs::read_dir(source)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|modified| modified > built)
+        })
+}
+
 fn build_target(
     name: &str,
     framework: &str,
@@ -55,7 +72,7 @@ fn build_target(
     let dir = root.join("bin");
     let dll = dir.join(file_name);
 
-    if !dll.exists() {
+    if is_stale(&dll, &source) {
         std::fs::create_dir_all(&src_copy).ok()?;
         for entry in std::fs::read_dir(&source).ok()? {
             let path = entry.ok()?.path();

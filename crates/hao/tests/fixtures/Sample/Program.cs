@@ -129,6 +129,95 @@ namespace Sample
         public static int[,] Grid() => new int[2, 3];
     }
 
+    /// Shapes for the decompiler tests; nothing runs these.
+    public class Decomp
+    {
+        private int total;
+        public int Total { get { return total; } set { total = value; } }
+        public event EventHandler Changed;
+
+        public static int Arith(int a, int b) { return (a + b) * (a - b) / 2 % 7; }
+
+        public static string Grade(int score)
+        {
+            if (score >= 90) return "A";
+            else if (score >= 80) return "B";
+            else if (score >= 70) return "C";
+            return "F";
+        }
+
+        public static int SumTo(int n)
+        {
+            int sum = 0;
+            for (int i = 0; i < n; i++) sum += i;
+            return sum;
+        }
+
+        public static int CountDown(int n)
+        {
+            int steps = 0;
+            while (n > 0) { n -= 2; steps++; }
+            return steps;
+        }
+
+        public static int Digits(int n)
+        {
+            int count = 0;
+            do { n /= 10; count++; } while (n != 0);
+            return count;
+        }
+
+        public static int SumArray(int[] values)
+        {
+            int sum = 0;
+            foreach (int v in values) sum += v;
+            return sum;
+        }
+
+        public static string DayName(int day)
+        {
+            switch (day)
+            {
+                case 0: return "Sun";
+                case 1: return "Mon";
+                case 2: return "Tue";
+                case 3: return "Wed";
+                default: return "?";
+            }
+        }
+
+        public static int Parse(string text)
+        {
+            try { return int.Parse(text); }
+            catch (FormatException) { return -1; }
+            finally { Console.WriteLine("parsed " + text); }
+        }
+
+        public static string ReadFirst(string path)
+        {
+            using (StreamReader reader = new StreamReader(path)) { return reader.ReadLine(); }
+        }
+
+        public static string Greet(string name, string place) { return "Hello, " + name + " from " + place; }
+
+        public void Add(int amount)
+        {
+            Total = Total + amount;
+            if (Changed != null) Changed(this, EventArgs.Empty);
+        }
+
+        public static T Largest<T>(List<T> items) where T : IComparable<T>
+        {
+            T best = items[0];
+            foreach (T item in items) if (item.CompareTo(best) > 0) best = item;
+            return best;
+        }
+
+        public static int Calls(Decomp d) { d.Add(1); return Math.Max(d.Total, Arith(3, 4)); }
+        public static bool Both(string s, int n) { return s != null && s.Length > n; }
+        public static int Pick(bool c) { return c ? 10 : 20; }
+    }
+
     public static class Program
     {
         public static int Main(string[] args)

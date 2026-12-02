@@ -20,16 +20,27 @@
 //! ```
 //!
 //! For a loaded assembly, [`Module::to_csharp_with`] with
-//! [`CSharpOptions::il_bodies`] also lists every method's IL.
+//! [`CSharpOptions::bodies`] decompiles every method body to pseudo-C#
+//! (see [`Method::decompile`](crate::dotnet::entries::Method::decompile)),
+//! and [`CSharpOptions::il_bodies`] lists their IL instead.
+//! [`CSharpWriter::spanned`] also records what each name and keyword is, for
+//! highlighting and navigation.
 
 mod decompile;
 mod il;
+mod spans;
+
+pub use decompile::DecompileError;
+pub use spans::{to_spanned, Decompiled, Span, SpanKind, SpanTarget, StatementMap};
+
+use spans::Recorder;
 
 use std::fmt::{self, Write};
 
 use crate::{
     dotnet::{
         entries::*,
+        il::MemberToken,
         md::streams::tables_stream::{
             FieldFlags, GenericParamFlags, MethodFlags, ParamFlags, TypeAttributes,
         },
@@ -46,6 +57,11 @@ pub struct CSharpOptions {
     pub full_names: bool,
     /// List method bodies as IL comments.
     pub il_bodies: bool,
+    /// Decompile method bodies to pseudo-C# (off by default: only
+    /// declarations, or IL with [`il_bodies`](Self::il_bodies)). A body that
+    /// can't be decompiled is written as a comment saying why, followed by its
+    /// IL when `il_bodies` is also set.
+    pub bodies: bool,
 }
 
 /// Writes C# to any [`fmt::Write`] (a `String`, a `Formatter`), keeping track of
@@ -62,6 +78,11 @@ pub struct CSharpWriter<W: Write> {
     pub options: CSharpOptions,
     type_generics: Vec<String>,
     method_generics: Vec<String>,
+    /// Bytes written so far.
+    pos: usize,
+    recorder: Option<Recorder>,
+    /// The entry being written, for the target of its declared name.
+    member: Option<MemberToken>,
 }
 
 impl<W: Write> CSharpWriter<W> {
@@ -79,6 +100,9 @@ impl<W: Write> CSharpWriter<W> {
             options,
             type_generics: Vec::new(),
             method_generics: Vec::new(),
+            pos: 0,
+            recorder: None,
+            member: None,
         }
     }
 
@@ -120,6 +144,80 @@ impl<W: Write> CSharpWriter<W> {
         value.write_csharp(self)
     }
 
+    /// Writes any indentation due at the start of a line, so a span starts
+    /// at its text.
+    fn flush_indent(&mut self) -> fmt::Result {
+        if self.at_line_start {
+            for _ in 0..self.indent {
+                self.out.write_str("    ")?;
+                self.pos += 4;
+            }
+            self.at_line_start = false;
+        }
+        Ok(())
+    }
+
+    /// Writes what `f` writes as one span of `kind`.
+    pub(crate) fn span_with(
+        &mut self,
+        kind: SpanKind,
+        target: Option<SpanTarget>,
+        f: impl FnOnce(&mut Self) -> fmt::Result,
+    ) -> fmt::Result {
+        if self.recorder.is_none() {
+            return f(self);
+        }
+        self.flush_indent()?;
+        let start = self.pos;
+        let before = self.recorder.as_ref().map_or(0, |r| r.spans.len());
+        f(self)?;
+        let end = self.pos;
+        if let Some(r) = &mut self.recorder {
+            // Keep the innermost spans when they nest.
+            if r.spans.len() == before && end > start {
+                r.spans.push(Span {
+                    range: start..end,
+                    kind,
+                    target,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `text` as one span.
+    pub(crate) fn span(
+        &mut self,
+        kind: SpanKind,
+        target: Option<SpanTarget>,
+        text: &str,
+    ) -> fmt::Result {
+        self.span_with(kind, target, |w| w.write_str(text))
+    }
+
+    /// Writes a keyword.
+    pub(crate) fn kw(&mut self, text: &str) -> fmt::Result {
+        self.span(SpanKind::Keyword, None, text)
+    }
+
+    /// Writes a comment.
+    pub(crate) fn comment(&mut self, text: &str) -> fmt::Result {
+        self.span(SpanKind::Comment, None, text)
+    }
+
+    /// The position the next text starts at.
+    pub(crate) fn position(&mut self) -> usize {
+        let _ = self.flush_indent();
+        self.pos
+    }
+
+    /// Records that `range` of the output came from `il`.
+    pub(crate) fn statement(&mut self, range: std::ops::Range<usize>, il: std::ops::Range<u32>) {
+        if let Some(r) = &mut self.recorder {
+            r.statements.push(StatementMap { range, il });
+        }
+    }
+
     fn separated<T>(
         &mut self,
         items: impl IntoIterator<Item = T>,
@@ -147,14 +245,28 @@ impl<W: Write> CSharpWriter<W> {
             .unwrap_or_else(|| format!("{}{}", if method { "M" } else { "T" }, index))
     }
 
-    fn type_name(&mut self, namespace: &str, name: &str) -> fmt::Result {
+    fn type_name(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        target: Option<MemberToken>,
+    ) -> fmt::Result {
         if let Some(alias) = keyword_alias(namespace, name) {
-            return self.write_str(alias);
+            return self.kw(alias);
         }
-        if self.options.full_names && !namespace.is_empty() {
-            write!(self, "{}.", namespace)?;
-        }
-        self.write_str(strip_arity(name))
+        let target = target.map(SpanTarget::Member);
+        self.span_with(SpanKind::Type, target, |w| {
+            if w.options.full_names && !namespace.is_empty() {
+                write!(w, "{}.", namespace)?;
+            }
+            w.write_str(strip_arity(name))
+        })
+    }
+
+    /// Writes a declared name, targeting the entry being written.
+    fn decl_name(&mut self, kind: SpanKind, name: &str) -> fmt::Result {
+        let target = self.member.take().map(SpanTarget::Member);
+        self.span(kind, target, name)
     }
 }
 
@@ -163,16 +275,13 @@ impl<W: Write> Write for CSharpWriter<W> {
         for (i, line) in s.split('\n').enumerate() {
             if i > 0 {
                 self.out.write_char('\n')?;
+                self.pos += 1;
                 self.at_line_start = true;
             }
             if !line.is_empty() {
-                if self.at_line_start {
-                    for _ in 0..self.indent {
-                        self.out.write_str("    ")?;
-                    }
-                    self.at_line_start = false;
-                }
+                self.flush_indent()?;
                 self.out.write_str(line)?;
+                self.pos += line.len();
             }
         }
         Ok(())
@@ -250,12 +359,14 @@ impl WriteCSharp for TypeDefOrRef {
     fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
         match self {
             Self::TypeDef(t) => {
+                let target = MemberToken::TypeDef(t.clone());
                 let t = t.get();
-                w.type_name(&t.namespace, &t.name)
+                w.type_name(&t.namespace, &t.name, Some(target))
             }
             Self::TypeRef(t) => {
+                let target = MemberToken::TypeRef(t.clone());
                 let t = t.get();
-                w.type_name(&t.namespace, &t.name)
+                w.type_name(&t.namespace, &t.name, Some(target))
             }
             Self::TypeSpec(t) => t.get().signature.write_csharp(w),
         }
@@ -265,14 +376,15 @@ impl WriteCSharp for TypeDefOrRef {
 impl WriteCSharp for TypeSig {
     fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
         match self {
-            Self::Primitive(p) => w.write_str(p.keyword()),
+            Self::Primitive(p) => w.kw(p.keyword()),
             Self::ValueType(t) | Self::Class(t) => t.write_csharp(w),
             Self::Ptr(t) => {
                 t.write_csharp(w)?;
                 w.write_str("*")
             }
             Self::ByRef(t) => {
-                w.write_str("ref ")?;
+                w.kw("ref")?;
+                w.write_str(" ")?;
                 t.write_csharp(w)
             }
             Self::Pinned(t) => t.write_csharp(w),
@@ -301,14 +413,15 @@ impl WriteCSharp for TypeSig {
             }
             Self::Var(i) => {
                 let name = w.generic_name(false, *i);
-                w.write_str(&name)
+                w.span(SpanKind::Type, None, &name)
             }
             Self::MVar(i) => {
                 let name = w.generic_name(true, *i);
-                w.write_str(&name)
+                w.span(SpanKind::Type, None, &name)
             }
             Self::FnPtr(sig) => {
-                w.write_str("delegate*<")?;
+                w.kw("delegate")?;
+                w.write_str("*<")?;
                 for p in &sig.params {
                     p.write_csharp(w)?;
                     w.write_str(", ")?;
@@ -373,26 +486,32 @@ fn write_attributes<W: Write>(
         ) {
             continue;
         }
-        writeln!(w, "[{}]", short)?;
+        w.write_str("[")?;
+        w.span(SpanKind::Type, None, short)?;
+        w.write_str("]\n")?;
     }
     Ok(())
 }
 
 fn write_constant<W: Write>(w: &mut CSharpWriter<W>, constant: &Constant) -> fmt::Result {
-    match constant.decode() {
-        Some(ConstantValue::String(s)) => write!(w, "{:?}", s),
-        Some(ConstantValue::Bool(b)) => w.write_str(if b { "true" } else { "false" }),
+    let (kind, text) = match constant.decode() {
+        Some(ConstantValue::String(s)) => (SpanKind::String, format!("{:?}", s)),
+        Some(ConstantValue::Bool(b)) => (SpanKind::Keyword, b.to_string()),
         Some(ConstantValue::Char(c)) => match char::from_u32(c as u32) {
-            Some(c) => write!(w, "{:?}", c),
-            None => w.write_str("'\\0'"),
+            Some(c) => (SpanKind::String, format!("{:?}", c)),
+            None => (SpanKind::String, "'\\0'".into()),
         },
-        Some(ConstantValue::R4(v)) => write!(w, "{v}f"),
-        Some(ConstantValue::R8(v)) => write!(w, "{v}"),
-        Some(ConstantValue::U8(v)) => write!(w, "{v}"),
-        Some(ConstantValue::Null) => w.write_str("null"),
-        Some(other) => write!(w, "{}", other.as_i64().unwrap_or_default()),
-        None => w.write_str("0"),
-    }
+        Some(ConstantValue::R4(v)) => (SpanKind::Number, format!("{v}f")),
+        Some(ConstantValue::R8(v)) => (SpanKind::Number, format!("{v}")),
+        Some(ConstantValue::U8(v)) => (SpanKind::Number, format!("{v}")),
+        Some(ConstantValue::Null) => (SpanKind::Keyword, "null".into()),
+        Some(other) => (
+            SpanKind::Number,
+            other.as_i64().unwrap_or_default().to_string(),
+        ),
+        None => (SpanKind::Number, "0".into()),
+    };
+    w.span(kind, None, &text)
 }
 
 fn write_generic_params<W: Write>(
@@ -407,11 +526,13 @@ fn write_generic_params<W: Write>(
         let p = p.get();
         let variance = p.flags & GenericParamFlags::VarianceMask;
         if variance == GenericParamFlags::Covariant {
-            w.write_str("out ")?;
+            w.kw("out")?;
+            w.write_str(" ")?;
         } else if variance == GenericParamFlags::Contravariant {
-            w.write_str("in ")?;
+            w.kw("in")?;
+            w.write_str(" ")?;
         }
-        w.write_str(&p.name)
+        w.span(SpanKind::Type, None, &p.name)
     })?;
     w.write_str(">")
 }
@@ -422,13 +543,14 @@ fn write_constraints<W: Write>(
 ) -> fmt::Result {
     for p in params {
         let p = p.get();
-        let mut parts = Vec::new();
-        if p.flags
-            .contains(GenericParamFlags::NotNullableValueTypeConstraint)
-        {
-            parts.push("struct".to_owned());
+        let value_type = p
+            .flags
+            .contains(GenericParamFlags::NotNullableValueTypeConstraint);
+        let mut parts: Vec<Constraint> = Vec::new();
+        if value_type {
+            parts.push(Constraint::Keyword("struct"));
         } else if p.flags.contains(GenericParamFlags::ReferenceTypeConstraint) {
-            parts.push("class".to_owned());
+            parts.push(Constraint::Keyword("class"));
         }
         for c in &p.constraints {
             if c.constraint
@@ -436,21 +558,38 @@ fn write_constraints<W: Write>(
             {
                 continue;
             }
-            parts.push(c.constraint.to_csharp_with(w));
+            parts.push(Constraint::Type(&c.constraint));
         }
         if p.flags
             .contains(GenericParamFlags::DefaultConstructorConstraint)
-            && !p
-                .flags
-                .contains(GenericParamFlags::NotNullableValueTypeConstraint)
+            && !value_type
         {
-            parts.push("new()".to_owned());
+            parts.push(Constraint::New);
         }
-        if !parts.is_empty() {
-            write!(w, " where {} : {}", p.name, parts.join(", "))?;
+        if parts.is_empty() {
+            continue;
         }
+        w.write_str(" ")?;
+        w.kw("where")?;
+        w.write_str(" ")?;
+        w.span(SpanKind::Type, None, &p.name)?;
+        w.write_str(" : ")?;
+        w.separated(parts, ", ", |w, part| match part {
+            Constraint::Keyword(k) => w.kw(k),
+            Constraint::Type(t) => t.write_csharp(w),
+            Constraint::New => {
+                w.kw("new")?;
+                w.write_str("()")
+            }
+        })?;
     }
     Ok(())
+}
+
+enum Constraint<'a> {
+    Keyword(&'static str),
+    Type(&'a TypeDefOrRef),
+    New,
 }
 
 trait ToCSharpWith {
@@ -468,23 +607,32 @@ impl<T: WriteCSharp> ToCSharpWith for T {
     }
 }
 
+/// Writes space-separated keywords, each followed by a space.
+fn keywords<W: Write>(w: &mut CSharpWriter<W>, words: &str) -> fmt::Result {
+    for word in words.split(' ').filter(|s| !s.is_empty()) {
+        w.kw(word)?;
+        w.write_str(" ")?;
+    }
+    Ok(())
+}
+
 impl WriteCSharp for Field {
     fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
         write_attributes(w, &self.custom_attributes)?;
-        w.write_str(member_visibility(self.flags.bits()))?;
+        keywords(w, member_visibility(self.flags.bits()))?;
         if self.flags.contains(FieldFlags::Literal) {
-            w.write_str(" const")?;
+            keywords(w, "const")?;
         } else {
             if self.is_static() {
-                w.write_str(" static")?;
+                keywords(w, "static")?;
             }
             if self.flags.contains(FieldFlags::InitOnly) {
-                w.write_str(" readonly")?;
+                keywords(w, "readonly")?;
             }
         }
-        w.write_str(" ")?;
         self.signature.ty.write_csharp(w)?;
-        write!(w, " {}", self.name)?;
+        w.write_str(" ")?;
+        w.decl_name(SpanKind::Field, &self.name)?;
         if let Some(constant) = &self.constant {
             w.write_str(" = ")?;
             write_constant(w, constant)?;
@@ -500,56 +648,69 @@ impl WriteCSharp for Method {
             .iter()
             .map(|g| g.get().name.clone())
             .collect();
-        let result = write_method(w, self);
+        let result = write_method(w, self, None);
         w.method_generics.clear();
         result
     }
 }
 
-fn write_method<W: Write>(w: &mut CSharpWriter<W>, m: &Method) -> fmt::Result {
+/// Writes a method's declaration, then its body as `options` ask; `body`
+/// is an already decompiled body to use.
+fn write_method<W: Write>(
+    w: &mut CSharpWriter<W>,
+    m: &Method,
+    body: Option<&decompile::Body>,
+) -> fmt::Result {
     let declaring = m.declaring_type.upgrade();
     let in_interface = declaring.as_ref().is_some_and(|t| t.get().is_interface());
     write_attributes(w, &m.custom_attributes)?;
 
     if m.is_cctor() {
-        w.write_str("static ")?;
+        keywords(w, "static")?;
     } else if !in_interface {
-        w.write_str(member_visibility(m.flags.bits()))?;
-        w.write_str(" ")?;
+        keywords(w, member_visibility(m.flags.bits()))?;
         if m.is_static() {
-            w.write_str("static ")?;
+            keywords(w, "static")?;
         }
         if m.impl_map.is_some() || m.flags.contains(MethodFlags::PinvokeImpl) {
-            w.write_str("extern ")?;
+            keywords(w, "extern")?;
         }
         let virt = m.flags.contains(MethodFlags::Virtual);
         let new_slot = m.flags.contains(MethodFlags::NewSlot);
         let is_final = m.flags.contains(MethodFlags::Final);
         if m.flags.contains(MethodFlags::Abstract) {
-            w.write_str(if new_slot {
-                "abstract "
-            } else {
-                "abstract override "
-            })?;
+            keywords(
+                w,
+                if new_slot {
+                    "abstract"
+                } else {
+                    "abstract override"
+                },
+            )?;
         } else if virt && !new_slot {
-            w.write_str(if is_final {
-                "sealed override "
-            } else {
-                "override "
-            })?;
+            keywords(
+                w,
+                if is_final {
+                    "sealed override"
+                } else {
+                    "override"
+                },
+            )?;
         } else if virt && !is_final {
-            w.write_str("virtual ")?;
+            keywords(w, "virtual")?;
         }
     }
 
     if m.is_ctor() || m.is_cctor() {
         let name = declaring.map(|t| t.get().name.clone()).unwrap_or_default();
-        w.write_str(strip_arity(&name))?;
+        w.decl_name(SpanKind::Method, strip_arity(&name))?;
     } else {
         m.signature.ret.write_csharp(w)?;
-        write!(w, " {}", m.name)?;
+        w.write_str(" ")?;
+        w.decl_name(SpanKind::Method, &m.name)?;
         write_generic_params(w, &m.generic_params)?;
     }
+    w.member = None;
 
     w.write_str("(")?;
     w.separated(m.signature.params.iter().enumerate(), ", ", |w, (i, ty)| {
@@ -559,27 +720,45 @@ fn write_method<W: Write>(w: &mut CSharpWriter<W>, m: &Method) -> fmt::Result {
             .unwrap_or_default();
         match ty {
             TypeSig::ByRef(inner) => {
-                w.write_str(if flags.contains(ParamFlags::Out) {
-                    "out "
-                } else if flags.contains(ParamFlags::In) {
-                    "in "
-                } else {
-                    "ref "
-                })?;
+                keywords(
+                    w,
+                    if flags.contains(ParamFlags::Out) {
+                        "out"
+                    } else if flags.contains(ParamFlags::In) {
+                        "in"
+                    } else {
+                        "ref"
+                    },
+                )?;
                 inner.write_csharp(w)?;
             }
             ty => ty.write_csharp(w)?,
         }
-        write!(w, " {}", m.param_name(i))
+        w.write_str(" ")?;
+        w.span(SpanKind::Param, None, &m.param_name(i))
     })?;
     if !m.signature.varargs.is_empty() {
-        w.write_str(", __arglist")?;
+        w.write_str(", ")?;
+        w.kw("__arglist")?;
     }
     w.write_str(")")?;
     write_constraints(w, &m.generic_params)?;
 
-    match &m.body {
-        Some(body) if w.options.il_bodies => {
+    match (&m.body, body) {
+        (Some(_), Some(body)) => decompile::write_body(w, m, body),
+        (Some(_), None) if w.options.bodies => match decompile::decompile_body(m) {
+            Ok(body) => decompile::write_body(w, m, &body),
+            Err(e) => {
+                w.open_block()?;
+                w.comment(&format!("/* could not decompile: {e} */"))?;
+                w.newline()?;
+                if let (Some(body), true) = (&m.body, w.options.il_bodies) {
+                    body.write_csharp(w)?;
+                }
+                w.close_block()
+            }
+        },
+        (Some(body), _) if w.options.il_bodies => {
             w.open_block()?;
             body.write_csharp(w)?;
             w.close_block()
@@ -599,25 +778,37 @@ impl WriteCSharp for Property {
                 .upgrade()
                 .is_some_and(|t| t.get().is_interface());
             if !in_interface {
-                write!(w, "{} ", member_visibility(accessor.flags.bits()))?;
+                keywords(w, member_visibility(accessor.flags.bits()))?;
             }
             if accessor.is_static() {
-                w.write_str("static ")?;
+                keywords(w, "static")?;
             }
         }
         self.signature.ty.write_csharp(w)?;
+        w.write_str(" ")?;
+        let target = self
+            .getter
+            .as_ref()
+            .or(self.setter.as_ref())
+            .map(|m| SpanTarget::Member(MemberToken::Method(m.clone())));
         if self.signature.params.is_empty() {
-            write!(w, " {} {{", self.name)?;
+            w.span(SpanKind::Property, target, &self.name)?;
+            w.write_str(" {")?;
         } else {
-            w.write_str(" this[")?;
+            w.span(SpanKind::Keyword, target, "this")?;
+            w.write_str("[")?;
             w.separated(&self.signature.params, ", ", |w, p| p.write_csharp(w))?;
             w.write_str("] {")?;
         }
         if self.getter.is_some() {
-            w.write_str(" get;")?;
+            w.write_str(" ")?;
+            w.kw("get")?;
+            w.write_str(";")?;
         }
         if self.setter.is_some() {
-            w.write_str(" set;")?;
+            w.write_str(" ")?;
+            w.kw("set")?;
+            w.write_str(";")?;
         }
         w.write_str(" }")
     }
@@ -628,16 +819,22 @@ impl WriteCSharp for Event {
         write_attributes(w, &self.custom_attributes)?;
         if let Some(add) = &self.add {
             let add = add.get();
-            write!(w, "{} ", member_visibility(add.flags.bits()))?;
+            keywords(w, member_visibility(add.flags.bits()))?;
             if add.is_static() {
-                w.write_str("static ")?;
+                keywords(w, "static")?;
             }
         }
-        w.write_str("event ")?;
+        keywords(w, "event")?;
         if let Some(ty) = &self.event_type {
             ty.write_csharp(w)?;
         }
-        write!(w, " {};", self.name)
+        w.write_str(" ")?;
+        let target = self
+            .add
+            .as_ref()
+            .map(|m| SpanTarget::Member(MemberToken::Method(m.clone())));
+        w.span(SpanKind::Event, target, &self.name)?;
+        w.write_str(";")
     }
 }
 
@@ -674,16 +871,27 @@ impl WriteCSharp for TypeDef {
     }
 }
 
+/// Writes a method, accessor bodies included when `options.bodies` is set.
+fn write_member_method<W: Write>(w: &mut CSharpWriter<W>, method: &Entry<Method>) -> fmt::Result {
+    w.member = Some(MemberToken::Method(method.clone()));
+    let result = method.write_csharp(w);
+    w.member = None;
+    result
+}
+
 fn write_type<W: Write>(w: &mut CSharpWriter<W>, t: &TypeDef) -> fmt::Result {
     write_attributes(w, &t.custom_attributes)?;
-    write!(w, "{} ", type_visibility(t.flags))?;
+    keywords(w, type_visibility(t.flags))?;
+    let own = w.member.take();
 
     if t.is_delegate() {
         if let Some(invoke) = t.find_method("Invoke") {
             let invoke = invoke.get();
-            w.write_str("delegate ")?;
+            keywords(w, "delegate")?;
             invoke.signature.ret.write_csharp(w)?;
-            write!(w, " {}", strip_arity(&t.name))?;
+            w.write_str(" ")?;
+            w.member = own;
+            w.decl_name(SpanKind::Type, strip_arity(&t.name))?;
             write_generic_params(w, &t.generic_params)?;
             w.write_str("(")?;
             w.separated(
@@ -691,7 +899,8 @@ fn write_type<W: Write>(w: &mut CSharpWriter<W>, t: &TypeDef) -> fmt::Result {
                 ", ",
                 |w, (i, p)| {
                     p.write_csharp(w)?;
-                    write!(w, " {}", invoke.param_name(i))
+                    w.write_str(" ")?;
+                    w.span(SpanKind::Param, None, &invoke.param_name(i))
                 },
             )?;
             return w.write_str(");\n");
@@ -726,7 +935,9 @@ fn write_type<W: Write>(w: &mut CSharpWriter<W>, t: &TypeDef) -> fmt::Result {
             }
         }
     };
-    write!(w, "{} {}", kind, strip_arity(&t.name))?;
+    keywords(w, kind)?;
+    w.member = own;
+    w.decl_name(SpanKind::Type, strip_arity(&t.name))?;
     let inherited = t
         .declaring_type
         .upgrade()
@@ -734,12 +945,12 @@ fn write_type<W: Write>(w: &mut CSharpWriter<W>, t: &TypeDef) -> fmt::Result {
     let own_generics = t.generic_params.get(inherited..).unwrap_or_default();
     write_generic_params(w, own_generics)?;
 
-    let mut bases = Vec::new();
+    let mut bases: Vec<Base> = Vec::new();
     if t.is_enum() {
         if let Some(field) = t.enum_underlying_field() {
             let ty = field.get().signature.ty.clone();
             if ty != TypeSig::Primitive(crate::dotnet::signature::PrimitiveType::I4) {
-                bases.push(ty.to_csharp_with(w));
+                bases.push(Base::Sig(ty));
             }
         }
     } else if let Some(extends) = &t.extends {
@@ -750,23 +961,29 @@ fn write_type<W: Write>(w: &mut CSharpWriter<W>, t: &TypeDef) -> fmt::Result {
         .into_iter()
         .any(|s| extends.is_system_type(s));
         if !implicit {
-            bases.push(extends.to_csharp_with(w));
+            bases.push(Base::Type(extends.clone()));
         }
     }
-    bases.extend(t.interfaces.iter().map(|i| i.interface.to_csharp_with(w)));
+    bases.extend(t.interfaces.iter().map(|i| Base::Type(i.interface.clone())));
     if !bases.is_empty() {
-        write!(w, " : {}", bases.join(", "))?;
+        w.write_str(" : ")?;
+        w.separated(bases, ", ", |w, b| match b {
+            Base::Sig(s) => s.write_csharp(w),
+            Base::Type(t) => t.write_csharp(w),
+        })?;
     }
     write_constraints(w, own_generics)?;
     w.open_block()?;
 
     if t.is_enum() {
         for field in &t.fields {
+            let entry = field.clone();
             let field = field.get();
             if !field.is_static() {
                 continue;
             }
-            w.write_str(&field.name)?;
+            w.member = Some(MemberToken::Field(entry));
+            w.decl_name(SpanKind::Field, &field.name)?;
             if let Some(constant) = &field.constant {
                 w.write_str(" = ")?;
                 write_constant(w, constant)?;
@@ -782,7 +999,9 @@ fn write_type<W: Write>(w: &mut CSharpWriter<W>, t: &TypeDef) -> fmt::Result {
         if name.contains('<') || event_names.contains(name) {
             continue;
         }
+        w.member = Some(MemberToken::Field(field.clone()));
         field.write_csharp(w)?;
+        w.member = None;
         w.newline()?;
     }
     for property in &t.properties {
@@ -795,19 +1014,29 @@ fn write_type<W: Write>(w: &mut CSharpWriter<W>, t: &TypeDef) -> fmt::Result {
     }
     let accessors = accessor_methods(t);
     for method in &t.methods {
-        if accessors.contains(method) {
+        if accessors.contains(method) && !w.options.bodies {
             continue;
         }
-        method.write_csharp(w)?;
+        if w.options.bodies && t.methods.first() != Some(method) {
+            w.newline()?;
+        }
+        write_member_method(w, method)?;
     }
     for nested in &t.nested_types {
         if nested.get().name.starts_with('<') {
             continue;
         }
         w.newline()?;
+        w.member = Some(MemberToken::TypeDef(nested.clone()));
         nested.write_csharp(w)?;
+        w.member = None;
     }
     w.close_block()
+}
+
+enum Base {
+    Sig(TypeSig),
+    Type(TypeDefOrRef),
 }
 
 impl WriteCSharp for Module {
@@ -824,18 +1053,22 @@ impl WriteCSharp for Module {
             }
         }
 
-        writeln!(w, "// {}", self.name())?;
+        w.comment(&format!("// {}", self.name()))?;
+        w.newline()?;
         for (ns, types) in namespaces {
             w.newline()?;
             if !ns.is_empty() {
-                write!(w, "namespace {}", ns)?;
+                w.kw("namespace")?;
+                write!(w, " {}", ns)?;
                 w.open_block()?;
             }
             for (i, ty) in types.iter().enumerate() {
                 if i > 0 {
                     w.newline()?;
                 }
+                w.member = Some(MemberToken::TypeDef(ty.clone()));
                 ty.write_csharp(w)?;
+                w.member = None;
             }
             if !ns.is_empty() {
                 w.close_block()?;
@@ -851,7 +1084,17 @@ impl Module {
         WriteCSharp::to_csharp(self)
     }
 
-    /// [`to_csharp`](Self::to_csharp) with `options`, e.g. to include IL.
+    /// [`to_csharp`](Self::to_csharp) with `options`, e.g. to include IL or
+    /// decompiled bodies.
+    pub fn to_csharp_with(&self, options: CSharpOptions) -> String {
+        let mut w = CSharpWriter::with_options(String::new(), options);
+        let _ = self.write_csharp(&mut w);
+        w.into_inner()
+    }
+}
+
+impl TypeDef {
+    /// The type as C# with `options`, e.g. with decompiled method bodies.
     pub fn to_csharp_with(&self, options: CSharpOptions) -> String {
         let mut w = CSharpWriter::with_options(String::new(), options);
         let _ = self.write_csharp(&mut w);

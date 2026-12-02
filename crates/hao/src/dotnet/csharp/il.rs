@@ -15,46 +15,46 @@ impl WriteCSharp for MethodBody {
 
 fn write_il<W: Write>(w: &mut CSharpWriter<W>, body: &MethodBody) -> fmt::Result {
     let offsets = instruction_offsets(&body.instructions);
-    let label = |index: usize| format!("IL_{:04x}", offsets[index]);
+    let label = |index: usize| format!("IL_{:04x}", offsets.get(index).copied().unwrap_or(0));
 
-    writeln!(w, "// maxstack {}", body.max_stack)?;
+    let mut lines = vec![format!("// maxstack {}", body.max_stack)];
     for (i, local) in body.locals.iter().enumerate() {
-        writeln!(w, "// local {}: {}", i, local.to_csharp_with(w))?;
+        lines.push(format!("// local {}: {}", i, local.to_csharp_with(w)));
     }
     for (index, instruction) in body.instructions.iter().enumerate() {
-        write!(w, "// {}: {}", label(index), instruction.opcode)?;
+        let mut line = format!("// {}: {}", label(index), instruction.opcode);
         match &instruction.operand {
             Operand::None => {}
-            Operand::Int32(v) => write!(w, " {}", v)?,
-            Operand::Int64(v) => write!(w, " {}", v)?,
-            Operand::Float32(v) => write!(w, " {}", v)?,
-            Operand::Float64(v) => write!(w, " {}", v)?,
-            Operand::Target(t) => write!(w, " {}", label(t.0))?,
+            Operand::Int32(v) => write!(line, " {}", v)?,
+            Operand::Int64(v) => write!(line, " {}", v)?,
+            Operand::Float32(v) => write!(line, " {}", v)?,
+            Operand::Float64(v) => write!(line, " {}", v)?,
+            Operand::Target(t) => write!(line, " {}", label(t.0))?,
             Operand::Switch(targets) => {
                 let targets: Vec<String> = targets.iter().map(|t| label(t.0)).collect();
-                write!(w, " ({})", targets.join(", "))?;
+                write!(line, " ({})", targets.join(", "))?;
             }
-            Operand::Local(i) => write!(w, " V_{}", i)?,
-            Operand::Arg(i) => write!(w, " A_{}", i)?,
-            Operand::String(s) => write!(w, " {:?}", s)?,
-            Operand::Sig(sig) => write!(w, " {}", sig.to_csharp_with(w))?,
-            Operand::Token(token) => {
-                let name = token_name(w, token);
-                write!(w, " {}", name)?
-            }
+            Operand::Local(i) => write!(line, " V_{}", i)?,
+            Operand::Arg(i) => write!(line, " A_{}", i)?,
+            Operand::String(s) => write!(line, " {:?}", s)?,
+            Operand::Sig(sig) => write!(line, " {}", sig.to_csharp_with(w))?,
+            Operand::Token(token) => write!(line, " {}", token_name(w, token))?,
         }
-        w.newline()?;
+        lines.push(line);
     }
     for handler in &body.exception_handlers {
-        writeln!(
-            w,
+        lines.push(format!(
             "// .try {} to {} {} handler {} to {}",
             label(handler.try_start.0),
             label(handler.try_end.0),
             handler.kind_name(),
             label(handler.handler_start.0),
             label(handler.handler_end.0),
-        )?;
+        ));
+    }
+    for line in lines {
+        w.comment(&line)?;
+        w.newline()?;
     }
     Ok(())
 }
