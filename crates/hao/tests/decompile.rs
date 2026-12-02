@@ -221,5 +221,9 @@ fn compact_braces() {
     );
     assert!(!text.contains("\n{"), "a brace on its own line:\n{text}");
     // Spans line up with the compact text too.
-    assert_eq!(to_spanned(&*ty.get(), compact).text, text);
+    assert_eq!(to_spanned(&*ty.get(), compact.clone()).text, text);
+    // One method on its own, compact.
+    let grade = ty.get().find_method("Grade").unwrap();
+    let one = grade.decompile_with(compact).unwrap().text;
+    assert!(one.contains("if (score >= 90) {"), "{one}");
 }

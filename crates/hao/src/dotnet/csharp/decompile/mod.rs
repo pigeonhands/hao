@@ -162,12 +162,16 @@ pub(crate) fn write_body<W: Write>(
     e.w.close_block()
 }
 
-fn decompile(method: &Method, own: Option<MemberToken>) -> Result<Decompiled, DecompileError> {
+fn decompile(
+    method: &Method,
+    own: Option<MemberToken>,
+    options: CSharpOptions,
+) -> Result<Decompiled, DecompileError> {
     let body = match &method.body {
         Some(_) => Some(decompile_body(method)?),
         None => None,
     };
-    let mut w = CSharpWriter::spanned(CSharpOptions::default());
+    let mut w = CSharpWriter::spanned(options);
     if let Some(t) = method.declaring_type.upgrade() {
         w.type_generics = t
             .get()
@@ -195,13 +199,28 @@ impl Method {
     /// The output reads like C# but isn't always valid C#: compiler-generated
     /// state machines, lambdas and some control flow show as they're compiled.
     pub fn decompile(&self) -> Result<Decompiled, DecompileError> {
-        decompile(self, None)
+        decompile(self, None, CSharpOptions::default())
+    }
+
+    /// [`decompile`](Self::decompile) with `options` (such as
+    /// [`compact`](CSharpOptions::compact)).
+    pub fn decompile_with(&self, options: CSharpOptions) -> Result<Decompiled, DecompileError> {
+        decompile(self, None, options)
     }
 }
 
 impl Entry<Method> {
     /// [`Method::decompile`], with the method's name targeting this entry.
     pub fn decompile(&self) -> Result<Decompiled, DecompileError> {
-        decompile(&self.get(), Some(MemberToken::Method(self.clone())))
+        self.decompile_with(CSharpOptions::default())
+    }
+
+    /// [`decompile`](Self::decompile) with `options`.
+    pub fn decompile_with(&self, options: CSharpOptions) -> Result<Decompiled, DecompileError> {
+        decompile(
+            &self.get(),
+            Some(MemberToken::Method(self.clone())),
+            options,
+        )
     }
 }
