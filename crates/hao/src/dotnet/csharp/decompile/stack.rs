@@ -136,18 +136,26 @@ fn entry_depths(
     let mut work = vec![(0usize, 0usize)];
     for h in &body.exception_handlers {
         let start = cfg.block_of.get(h.handler_start.0).copied();
-        let Some(start) = start else { continue };
+        let Some(start) = start.filter(|&s| s < cfg.blocks.len()) else {
+            continue;
+        };
         let catches = matches!(h.kind, HandlerKind::Catch(_) | HandlerKind::Filter(_));
         work.push((start, catches as usize));
         exception_entry[start] |= catches;
         if let HandlerKind::Filter(f) = h.kind {
-            if let Some(&f) = cfg.block_of.get(f.0) {
+            if let Some(&f) = cfg.block_of.get(f.0).filter(|&&f| f < cfg.blocks.len()) {
                 work.push((f, 1));
                 exception_entry[f] = true;
             }
         }
     }
     while let Some((b, d)) = work.pop() {
+        // A corrupt body can name a block that isn't there.
+        if b >= cfg.blocks.len() {
+            return Err(format!(
+                "no block {b} (a branch or handler outside the body)"
+            ));
+        }
         match depth[b] {
             Some(old) if old == d => continue,
             Some(old) => {
