@@ -7,6 +7,9 @@
 
 mod ast;
 mod blocks;
+mod inline;
+mod names;
 mod normalize;
 mod stack;
+mod structure;
 mod types;

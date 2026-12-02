@@ -116,6 +116,7 @@ impl Cfg {
     }
 
     /// The predecessors of every block.
+    #[cfg(test)]
     pub fn preds(&self) -> Vec<Vec<usize>> {
         let mut preds = vec![Vec::new(); self.blocks.len()];
         for (b, block) in self.blocks.iter().enumerate() {
