@@ -1,7 +1,7 @@
 [package]
 name = "hao-egui-overlay"
 authors = ["Sam M."]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Engine-agnostic egui overlay via OpenGL/Vulkan swapchain hooks"
 license = "MIT"
@@ -18,7 +18,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 egui = "0.37"
 tracing = "0.1"
 libc = "0.2"
-hooking = { version = "0.7", optional = true }
+hooking = { version = "0.8", optional = true }
 
 [features]
 default = ["opengl", "vulkan"]
