@@ -892,7 +892,7 @@ pub struct GenericHookMeta {
 
 #[cfg(target_arch = "x86_64")]
 type GenericHookCallback = Box<
-    dyn Fn(usize, &GenericHookMeta, &mut hooking::SavedRegs) -> hooking::HookAction + Send + Sync,
+    dyn Fn(usize, &GenericHookMeta, &hooking::SavedRegs) -> hooking::DispatchResult + Send + Sync,
 >;
 
 struct GenericHookEntry {
@@ -905,7 +905,7 @@ impl Method {
     /// Hooks this method with a generic callback that receives the saved
     /// argument registers and metadata about each parameter's type and ABI
     /// slot. The callback inspects or modifies arguments through
-    /// [`hooking::SavedRegs`] and returns a [`hooking::HookAction`] to pass
+    /// [`hooking::SavedRegs`] and returns a [`hooking::DispatchResult`] to pass
     /// through to the original or override the return value.
     ///
     /// Unlike [`Method::hook`], the callback doesn't need to declare the
@@ -924,13 +924,13 @@ impl Method {
     ///     let amount = regs.read_int(1);
     ///     // Double it and pass through to the original.
     ///     regs.write_int(1, amount * 2);
-    ///     hooking::HookAction::Passthrough
+    ///     hooking::DispatchResult::Passthrough
     /// })?;
     /// # Ok(()) }
     /// ```
     pub fn hook_generic(
         &self,
-        callback: impl Fn(usize, &GenericHookMeta, &mut hooking::SavedRegs) -> hooking::HookAction
+        callback: impl Fn(usize, &GenericHookMeta, &hooking::SavedRegs) -> hooking::DispatchResult
             + Send
             + Sync
             + 'static,
@@ -1024,24 +1024,21 @@ extern "C" fn generic_hook_dispatch(
     original: usize,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
-    result: *mut hooking::DispatchResult,
-) {
+) -> hooking::DispatchResult {
     let entry = callback::<GenericHookEntry>(original);
-    let mut regs = hooking::SavedRegs { int_regs, sse_regs };
+    let regs = hooking::SavedRegs { int_regs, sse_regs };
 
     let action = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        (entry.callback)(original, &entry.meta, &mut regs)
+        (entry.callback)(original, &entry.meta, &regs)
     }));
 
-    let action = match action {
+    match action {
         Ok(a) => a,
         Err(_) => {
             tracing::error!("generic hook callback panicked, calling original");
-            hooking::HookAction::Passthrough
+            hooking::DispatchResult::Passthrough
         }
-    };
-
-    unsafe { *result = hooking::DispatchResult::from(action) };
+    }
 }
 
 /// Looks up the block flag for the hook whose original function stub is at

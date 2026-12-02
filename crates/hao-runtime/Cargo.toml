@@ -20,7 +20,7 @@ hao = { version = "0.0.18", path = "../hao", optional = true }
 # `attach` captures a running host by inline-hooking the loader; the hooking
 # crate's trampoline is x86_64-only (Linux and Windows).
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-hooking = "0.6"
+hooking = "0.7"
 iced-x86 = "1.21"
 
 # `alloc_console` gives a windowed game (no console) somewhere for logs to go.
