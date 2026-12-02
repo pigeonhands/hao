@@ -256,7 +256,8 @@ fn fix_operand_forms(instructions: &[Instruction]) -> Result<Vec<Instruction>> {
     }
 }
 
-fn stack_effect(instruction: &Instruction, returns_value: bool) -> (i32, i32) {
+/// How many values `instruction` pops and pushes; `ret` pops one when `returns_value`.
+pub(crate) fn stack_effect(instruction: &Instruction, returns_value: bool) -> (i32, i32) {
     let behaviour = instruction.opcode.stack_behaviour();
     let sig = match &instruction.operand {
         Operand::Token(t) => t.method_sig(),

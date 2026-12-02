@@ -45,7 +45,7 @@ pub use managed_body::{CallKind, ManagedLocal, ManagedMethod};
 pub use opcodes::*;
 pub(crate) use reader::{BodyReader, BodyResolver};
 pub use writer::compute_max_stack;
-pub(crate) use writer::{encode_body, BodyEncoder};
+pub(crate) use writer::{encode_body, stack_effect, BodyEncoder};
 
 use crate::dotnet::{
     entries::{

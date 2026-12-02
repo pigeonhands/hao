@@ -22,6 +22,7 @@
 //! For a loaded assembly, [`Module::to_csharp_with`] with
 //! [`CSharpOptions::il_bodies`] also lists every method's IL.
 
+mod decompile;
 mod il;
 
 use std::fmt::{self, Write};
