@@ -56,10 +56,9 @@ impl<'a> PEImage<'a> {
             .find_rva_data(rva as usize)
             .ok_or(HaoError::BadRva(rva))?;
 
-        let data = if let Some(size) = size {
-            &data[..size]
-        } else {
-            data
+        let data = match size {
+            Some(size) => data.get(..size).ok_or(HaoError::BadRva(rva))?,
+            None => data,
         };
 
         Ok(DataReader::new(data))
@@ -77,5 +76,25 @@ impl<'a> PEImage<'a> {
         let header = clr.ok_or(HaoError::NotDotNetBinary)?;
 
         Ok(header)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prelude::*;
+
+    #[test]
+    fn create_reader_rejects_sizes_past_the_section() {
+        let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let bytes = module.write().unwrap();
+        let image = PEImage::load_bytes(&bytes).unwrap();
+        let clr = image.read_clr_rt_header().unwrap();
+        let rva = clr.metadata.virtual_address;
+        assert!(image.create_reader(rva, Some(4)).is_ok());
+        assert!(matches!(
+            image.create_reader(rva, Some(usize::MAX)),
+            Err(HaoError::BadRva(_))
+        ));
     }
 }
