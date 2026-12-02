@@ -539,6 +539,13 @@ impl<W: Write> Emitter<'_, '_, W> {
         self.w.close_block()
     }
 
+    /// A block more of the statement follows (`} else`, `} catch`).
+    fn block_then(&mut self, stmts: &[Stmt]) -> fmt::Result {
+        self.w.open_block()?;
+        self.stmts(stmts)?;
+        self.w.close_block_then()
+    }
+
     pub fn stmts(&mut self, stmts: &[Stmt]) -> fmt::Result {
         for s in stmts {
             self.stmt(s)?;
@@ -629,7 +636,7 @@ impl<W: Write> Emitter<'_, '_, W> {
             }
             StmtKind::DoWhile(body, c) => {
                 self.kw("do")?;
-                self.block(body)?;
+                self.block_then(body)?;
                 self.kw("while")?;
                 self.text(" (")?;
                 self.expr(c, 0)?;
@@ -689,13 +696,22 @@ impl<W: Write> Emitter<'_, '_, W> {
                 fault,
             } => {
                 self.kw("try")?;
-                self.block(body)?;
-                for c in catches {
-                    self.catch(c)?;
+                if catches.is_empty() && finally.is_none() && fault.is_none() {
+                    self.block(body)?;
+                } else {
+                    self.block_then(body)?;
+                }
+                for (i, c) in catches.iter().enumerate() {
+                    let more = i + 1 < catches.len() || finally.is_some() || fault.is_some();
+                    self.catch(c, more)?;
                 }
                 if let Some(f) = finally {
                     self.kw("finally")?;
-                    self.block(f)?;
+                    if fault.is_some() {
+                        self.block_then(f)?;
+                    } else {
+                        self.block(f)?;
+                    }
                 }
                 if let Some(f) = fault {
                     self.kw("fault")?;
@@ -746,10 +762,10 @@ impl<W: Write> Emitter<'_, '_, W> {
         self.expr(c, 0)?;
         self.text(")")?;
         self.record(start, s);
-        self.block(then)?;
         if els.is_empty() {
-            return Ok(());
+            return self.block(then);
         }
+        self.block_then(then)?;
         self.kw("else")?;
         if let [inner @ Stmt {
             kind: StmtKind::If(..),
@@ -794,7 +810,8 @@ impl<W: Write> Emitter<'_, '_, W> {
         self.w.close_block()
     }
 
-    fn catch(&mut self, c: &Catch) -> fmt::Result {
+    /// A `catch` clause; `more` when another clause follows it.
+    fn catch(&mut self, c: &Catch, more: bool) -> fmt::Result {
         self.kw("catch")?;
         if c.ty.is_some() || c.var.is_some() {
             self.text(" (")?;
@@ -827,8 +844,16 @@ impl<W: Write> Emitter<'_, '_, W> {
             self.w.comment("// handler:")?;
             self.w.newline()?;
             self.stmts(&c.body)?;
-            return self.w.close_block();
+            return if more {
+                self.w.close_block_then()
+            } else {
+                self.w.close_block()
+            };
         }
-        self.block(&c.body)
+        if more {
+            self.block_then(&c.body)
+        } else {
+            self.block(&c.body)
+        }
     }
 }

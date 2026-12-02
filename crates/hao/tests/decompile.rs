@@ -197,3 +197,29 @@ fn whole_types_with_bodies() {
     assert!(all.contains("namespace Sample"));
     assert_eq!(all.matches("could not decompile").count(), 0, "{all}");
 }
+
+#[test]
+fn compact_braces() {
+    let module = Module::from_bytes(&sample!().bytes).unwrap();
+    let ty = module.find_type("Sample", "Decomp").unwrap();
+    let compact = CSharpOptions {
+        bodies: true,
+        compact: true,
+        ..Default::default()
+    };
+    let text = ty.get().to_csharp_with(compact.clone());
+    println!("{text}");
+    assert_has(
+        &text,
+        &[
+            "public class Decomp {",
+            "public static int Arith(int a, int b) {",
+            "if (score >= 90) {",
+            "} catch (FormatException) {",
+            "} finally {",
+        ],
+    );
+    assert!(!text.contains("\n{"), "a brace on its own line:\n{text}");
+    // Spans line up with the compact text too.
+    assert_eq!(to_spanned(&*ty.get(), compact).text, text);
+}

@@ -62,6 +62,9 @@ pub struct CSharpOptions {
     /// can't be decompiled is written as a comment saying why, followed by its
     /// IL when `il_bodies` is also set.
     pub bodies: bool,
+    /// Opening braces at the end of the line (`if (x) {`) and closing ones
+    /// joined to what follows (`} else {`), rather than each on its own line.
+    pub compact: bool,
 }
 
 /// Writes C# to any [`fmt::Write`] (a `String`, a `Formatter`), keeping track of
@@ -126,9 +129,14 @@ impl<W: Write> CSharpWriter<W> {
         self.write_str("\n")
     }
 
-    /// Starts a `{ }` block on a new line and indents.
+    /// Starts a `{ }` block (on a new line, or at the end of this one when
+    /// [`compact`](CSharpOptions::compact)) and indents.
     pub fn open_block(&mut self) -> fmt::Result {
-        self.write_str("\n{\n")?;
+        self.write_str(if self.options.compact {
+            " {\n"
+        } else {
+            "\n{\n"
+        })?;
         self.indent();
         Ok(())
     }
@@ -137,6 +145,14 @@ impl<W: Write> CSharpWriter<W> {
     pub fn close_block(&mut self) -> fmt::Result {
         self.dedent();
         self.write_str("}\n")
+    }
+
+    /// Closes a block that more of the statement follows (`else`, `catch`,
+    /// `finally`, a `do`'s `while`): on the same line when
+    /// [`compact`](CSharpOptions::compact) (`} else`), else on the next.
+    pub fn close_block_then(&mut self) -> fmt::Result {
+        self.dedent();
+        self.write_str(if self.options.compact { "} " } else { "}\n" })
     }
 
     /// Writes `value` as C#.
