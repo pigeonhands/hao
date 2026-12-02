@@ -67,6 +67,14 @@ impl<T> Entry<T> {
         self.0.rid.get()
     }
 
+    /// Gives an entry created after loading a row id of the caller's
+    /// choosing, so a tool that names entries by token can tell new ones
+    /// apart. Writing ignores it: [`Module::write`](crate::Module::write)
+    /// numbers the rows itself.
+    pub fn set_rid(&self, rid: u32) {
+        self.0.rid.set(rid)
+    }
+
     /// Whether both handles point at the same entry (what `==` compares).
     #[inline(always)]
     pub fn ptr_eq(&self, other: &Self) -> bool {

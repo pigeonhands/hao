@@ -355,3 +355,22 @@ fn field_rva_external_value_type_is_lenient() {
         "expected a FieldRVA size error, got: {err:?}",
     );
 }
+
+/// A created entry's rid is the caller's to set; writing numbers rows itself.
+#[test]
+fn set_rid_on_created_entries() {
+    let mut module = Module::new("Rids", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let ty = module.add_static_class("Rids", "Holder").unwrap();
+    let method = ty.add_method(
+        Method::public_static("Run", MethodSig::new_static(TypeSig::VOID, vec![]))
+            .with_body(body(vec![Instruction::new(OpCode::Ret, Operand::None)]).unwrap()),
+    );
+    assert_eq!(method.rid(), 0);
+    method.set_rid(42);
+    ty.set_rid(7);
+    assert_eq!((ty.rid(), method.rid()), (7, 42));
+
+    let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
+    let run = reloaded.find_method("Rids.Holder", "Run").unwrap();
+    assert_eq!(run.rid(), 1);
+}
