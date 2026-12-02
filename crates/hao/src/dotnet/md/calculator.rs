@@ -53,7 +53,11 @@ impl<'a> TablePositionCalculator<'a> {
     {
         let start_offset = self.index;
         let row_size = self.size_calculator.size_of::<T>();
-        self.index += row_size * rows.0 as usize;
+        // Saturating, so absurd row counts in a corrupt header can't overflow;
+        // the tables stream rejects layouts that run past its end.
+        self.index = self
+            .index
+            .saturating_add(row_size.saturating_mul(rows.0 as usize));
 
         TableLocation {
             start_offset,

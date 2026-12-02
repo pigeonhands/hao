@@ -28,7 +28,7 @@ use self::{
 use super::Version;
 use crate::{
     dotnet::md::MDStreamFlags,
-    error::Result,
+    error::{HaoError, Result},
     io::{DataReader, ReadData, Readable},
 };
 pub use reader::*;
@@ -130,9 +130,19 @@ pub struct TablesStreams<'a> {
 impl<'a> TablesStreams<'a> {
     /// Parses the header; the rest of `reader` is the row data.
     pub fn from_reader(mut reader: DataReader<'a>) -> Result<Self> {
-        let header = reader.read()?;
+        let header: TablesStreamsHeader = reader.read()?;
 
         let heap_data = reader.remaining_slice();
+        // Tables are laid out back to back, so the last one ends where they all do.
+        let last = header.table_locations.custom_debug_information;
+        let end = last
+            .start_offset
+            .saturating_add(last.row_size.saturating_mul(last.rows.0 as usize));
+        if end > heap_data.len() {
+            return Err(HaoError::BadImageFormat(
+                "metadata tables run past the end of the tables stream",
+            ));
+        }
 
         Ok(Self { header, heap_data })
     }
@@ -165,6 +175,15 @@ mod tests {
         }
         data.extend_from_slice(rows);
         data
+    }
+
+    #[test]
+    fn rejects_row_counts_past_the_stream() {
+        // Two LocalScope rows claimed, one row of data.
+        let data = stream(TableExistsFlags::LocalScope, &[2], &[0; 16]);
+        assert!(TablesStreams::from_reader(DataReader::new(&data)).is_err());
+        let data = stream(TableExistsFlags::LocalScope, &[u32::MAX], &[0; 16]);
+        assert!(TablesStreams::from_reader(DataReader::new(&data)).is_err());
     }
 
     #[test]
