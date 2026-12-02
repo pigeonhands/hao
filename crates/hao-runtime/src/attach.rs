@@ -447,15 +447,31 @@ extern "C" fn loadlibrary_detour(
     let original: unsafe extern "C" fn(*const u16, *mut c_void, u32) -> *mut c_void =
         unsafe { std::mem::transmute(original.as_ptr()) };
     let handle = unsafe { original(filename, file, flags) };
-    if !handle.is_null() && !filename.is_null() && !INIT_HOOKED.load(Ordering::SeqCst) {
-        let mut len = 0;
-        while unsafe { *filename.add(len) } != 0 {
-            len += 1;
+    if !handle.is_null() && !INIT_HOOKED.load(Ordering::SeqCst) {
+        if !filename.is_null() {
+            let mut len = 0;
+            while unsafe { *filename.add(len) } != 0 {
+                len += 1;
+            }
+            let name =
+                String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(filename, len) });
+            if name.to_ascii_lowercase().contains(CORECLR) {
+                tracing::info!("{CORECLR} loaded: {name}");
+                hook_coreclr_init();
+            }
         }
-        let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(filename, len) });
-        if name.to_ascii_lowercase().contains(CORECLR) {
-            tracing::info!("{CORECLR} loaded: {name}");
-            hook_coreclr_init();
+        // CoreCLR may arrive through a chain (hostfxr -> hostpolicy -> coreclr)
+        // whose module name doesn't contain "coreclr", so the filename check
+        // above misses it. Probe the just-loaded module for coreclr_initialize,
+        // mirroring the dlopen hook's fallback on Unix.
+        if !INIT_HOOKED.load(Ordering::SeqCst) {
+            unsafe extern "system" {
+                fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+            }
+            let sym = unsafe { GetProcAddress(handle, c"coreclr_initialize".as_ptr().cast()) };
+            if !sym.is_null() {
+                hook_coreclr_init();
+            }
         }
     }
     handle
