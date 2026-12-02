@@ -10,13 +10,15 @@
 //!   bytes larger). The section list, header-entry size and all other record
 //!   layouts match v29. Implemented from the Il2CppDumper/Il2CppInspector
 //!   reference layouts; **unverified against a real v31 game** (none available).
-//! - **v39** (Unity 6): each header entry also carries a record count, so the
-//!   entries are 12 bytes. Several records shrank: `type_definitions` dropped
-//!   `element_type_index` and narrowed `generic_container_index`; `methods`
-//!   narrowed its middle index fields (moving `parameter_start`); `images` and
-//!   `assemblies` were reordered; `generic_parameters` narrowed `owner_index`.
-//!   The v39 layout was reverse-engineered and validated against real Unity 6
-//!   games (which ship Windows PE binaries, read via pewter's PE support).
+//! - **v38 / v39** (Unity 6): each header entry carries a record count (12-byte
+//!   entries), and index fields are **variable-width** — as narrow as their
+//!   target table's count allows (Il2CppDumper's `GetIndexSize`: ≤255→1 byte,
+//!   ≤65535→2, else 4). So "v39" is not one fixed layout; record sizes depend on
+//!   the game's table sizes, and the counts are the ground truth. `read_tables`
+//!   derives the widths from them (see `index_size`); `TypeIndex` is inferred
+//!   from the parameter record's stride since the Il2CppType table is in the
+//!   binary. v39 additionally drops `element_type_index`. Validated end-to-end
+//!   against real Unity 6 games; v38 shares the reader but is unverified.
 //!
 //! ```no_run
 //! use hao_il2cpp::Metadata;
@@ -80,7 +82,7 @@ fn section_names(version: u32) -> Option<&'static [&'static str]> {
     // widens the method record (see `read_tables`); v39 additionally changes the
     // per-entry header size and several record layouts.
     match version {
-        29 | 31 | 39 => Some(V29),
+        29 | 31 | 38 | 39 => Some(V29),
         _ => None,
     }
 }
@@ -88,7 +90,7 @@ fn section_names(version: u32) -> Option<&'static [&'static str]> {
 /// Bytes per header section entry: `(offset, size)` for v29, plus a record-count
 /// `u32` for v39.
 fn header_entry_size(version: u32) -> usize {
-    if version >= 39 {
+    if version >= 38 {
         12
     } else {
         8
@@ -119,6 +121,39 @@ impl Cursor<'_> {
     }
     fn i32(&mut self) -> i32 {
         i32::from_le_bytes(self.bytes())
+    }
+    fn u8(&mut self) -> u8 {
+        let v = self.data[self.position];
+        self.position += 1;
+        v
+    }
+    /// Reads a variable-width metadata index (`width` of 1/2/4 bytes) as an
+    /// unsigned value, widened to `i32`; the all-ones value is the `-1` sentinel.
+    /// See [`index_size`]. v29/v31 pass `width == 4` (plain `i32`).
+    fn idx(&mut self, width: usize) -> i32 {
+        match width {
+            1 => match self.u8() {
+                0xFF => -1,
+                v => v as i32,
+            },
+            2 => match self.u16() {
+                0xFFFF => -1,
+                v => v as i32,
+            },
+            _ => self.i32(),
+        }
+    }
+}
+
+/// Il2CppDumper's `GetIndexSize`: in v38+, index fields are as narrow as their
+/// target table's record count allows — 1 byte for ≤255, 2 for ≤65535, else 4.
+fn index_size(count: usize) -> usize {
+    if count <= 0xFF {
+        1
+    } else if count <= 0xFFFF {
+        2
+    } else {
+        4
     }
 }
 
@@ -378,10 +413,12 @@ pub struct GenericParameter {
 /// vectors.
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Metadata {
-    /// The metadata version: 29, 31 or 39.
+    /// The metadata version: 29, 31, 38 or 39.
     pub version: u32,
     data: Vec<u8>,
     sections: HashMap<&'static str, (usize, usize)>,
+    /// Per-section record counts, stored by the v38+ header (empty otherwise).
+    counts: HashMap<&'static str, usize>,
     /// Every image (module), e.g. `Assembly-CSharp.dll`.
     pub images: Vec<ImageDefinition>,
     /// Every assembly, one per image.
@@ -457,11 +494,16 @@ impl Metadata {
             return Err(Error::BadSection("header"));
         }
         let mut sections = HashMap::new();
+        let mut counts = HashMap::new();
         for name in names {
             let offset = c.u32() as usize;
             let size = c.i32().max(0) as usize;
-            // v39 stores a record count after each (offset, size); skip it.
-            c.position += entry - 8;
+            // v38+ stores a record count after each (offset, size); it drives the
+            // variable index widths (see `read_tables`).
+            if entry >= 12 {
+                counts.insert(*name, c.u32() as usize);
+                c.position += entry - 12;
+            }
             if offset < header_end && size != 0 || offset + size > data.len() {
                 return Err(Error::BadSection(name));
             }
@@ -471,6 +513,7 @@ impl Metadata {
         let mut metadata = Self {
             version,
             sections,
+            counts,
             images: Vec::new(),
             assemblies: Vec::new(),
             type_definitions: Vec::new(),
@@ -512,7 +555,25 @@ impl Metadata {
 
     fn read_tables(&mut self) -> Result<()> {
         let v39 = self.version >= 39;
-        if v39 {
+        // v38+ narrows index fields to the width their target table's count needs
+        // (Il2CppDumper's `GetIndexSize`). `TypeIndex` can't be sized from a count
+        // here (the Il2CppType table lives in the binary), so it's inferred from
+        // the parameter record's stride: a parameter is `name(u32) token(u32)
+        // typeIndex`, so `typeIndex = stride - 8`. Older versions use 4-byte indices.
+        let count_driven = self.version >= 38;
+        let (type_index, type_def_index, gc_index, param_index) = if count_driven {
+            let (_, psize) = self.sections["parameters"];
+            let pcount = self.counts["parameters"];
+            (
+                (psize / pcount).saturating_sub(8),
+                index_size(self.counts["type_definitions"]),
+                index_size(self.counts["generic_containers"]),
+                index_size(pcount),
+            )
+        } else {
+            (4, 4, 4, 4)
+        };
+        if count_driven {
             // Unity 6 packs the image record unaligned and no longer stores
             // type_start; type_count is at offset 10 and types are laid out in
             // image order, so type_start is filled in as a running total below.
@@ -589,39 +650,58 @@ impl Metadata {
                 public_key_token: c.bytes(),
             })?;
         }
-        // v39 dropped `element_type_index` and shrank `generic_container_index`
-        // to 16-bit; everything from `field_start` on is the same, 6 bytes earlier.
-        let (type_size, read_type): (usize, fn(&mut Cursor) -> TypeDefinition) = if v39 {
-            (82, |c| TypeDefinition {
-                name_index: c.u32(),
-                namespace_index: c.u32(),
-                byval_type_index: c.i32(),
-                declaring_type_index: c.i32(),
-                parent_index: c.i32(),
-                element_type_index: -1,
-                generic_container_index: c.i16() as i32,
-                flags: c.u32(),
-                field_start: c.i32(),
-                method_start: c.i32(),
-                event_start: c.i32(),
-                property_start: c.i32(),
-                nested_types_start: c.i32(),
-                interfaces_start: c.i32(),
-                vtable_start: c.i32(),
-                interface_offsets_start: c.i32(),
-                method_count: c.u16(),
-                property_count: c.u16(),
-                field_count: c.u16(),
-                event_count: c.u16(),
-                nested_type_count: c.u16(),
-                vtable_count: c.u16(),
-                interfaces_count: c.u16(),
-                interface_offsets_count: c.u16(),
-                bitfield: c.u32(),
-                token: c.u32(),
-            })
+        // v38+: byval/declaring/parent are `TypeIndex` and generic_container is a
+        // `GenericContainerIndex`, each narrowed per table size; v39 also drops
+        // `element_type_index` (rebuilt for enums from their `value__` field).
+        // v29/v31 read every index as a 4-byte int.
+        self.type_definitions = if count_driven {
+            let size = 8
+                + 3 * type_index
+                + if v39 { 0 } else { type_index }
+                + gc_index
+                + 4
+                + 8 * 4
+                + 8 * 2
+                + 8;
+            self.table("type_definitions", size, |c| {
+                let name_index = c.u32();
+                let namespace_index = c.u32();
+                let byval_type_index = c.idx(type_index);
+                let declaring_type_index = c.idx(type_index);
+                let parent_index = c.idx(type_index);
+                let element_type_index = if v39 { -1 } else { c.idx(type_index) };
+                let generic_container_index = c.idx(gc_index);
+                TypeDefinition {
+                    name_index,
+                    namespace_index,
+                    byval_type_index,
+                    declaring_type_index,
+                    parent_index,
+                    element_type_index,
+                    generic_container_index,
+                    flags: c.u32(),
+                    field_start: c.i32(),
+                    method_start: c.i32(),
+                    event_start: c.i32(),
+                    property_start: c.i32(),
+                    nested_types_start: c.i32(),
+                    interfaces_start: c.i32(),
+                    vtable_start: c.i32(),
+                    interface_offsets_start: c.i32(),
+                    method_count: c.u16(),
+                    property_count: c.u16(),
+                    field_count: c.u16(),
+                    event_count: c.u16(),
+                    nested_type_count: c.u16(),
+                    vtable_count: c.u16(),
+                    interfaces_count: c.u16(),
+                    interface_offsets_count: c.u16(),
+                    bitfield: c.u32(),
+                    token: c.u32(),
+                }
+            })?
         } else {
-            (88, |c| TypeDefinition {
+            self.table("type_definitions", 88, |c| TypeDefinition {
                 name_index: c.u32(),
                 namespace_index: c.u32(),
                 byval_type_index: c.i32(),
@@ -648,20 +728,20 @@ impl Metadata {
                 interface_offsets_count: c.u16(),
                 bitfield: c.u32(),
                 token: c.u32(),
-            })
+            })?
         };
-        self.type_definitions = self.table("type_definitions", type_size, read_type)?;
-        // v39 packs the 32-byte method record unaligned: declaring_type is 16-bit,
-        // return_type sits at offset 6, and parameter_start at offset 14. token and
-        // the trailing flags/slot/count u16s stay where v29 had them.
-        self.methods = if v39 {
-            self.table("methods", 32, |c| {
+        // v38+: declaring_type is a TypeDefinitionIndex, return_type a TypeIndex,
+        // parameter_start a ParameterIndex (each narrowed per table size), and the
+        // v31 return_parameter_token is still present (read and discarded).
+        self.methods = if count_driven {
+            let size = 4 + type_def_index + type_index + 4 + param_index + gc_index + 4 + 2 * 4;
+            self.table("methods", size, |c| {
                 let name_index = c.u32();
-                let declaring_type = c.u16() as i32;
-                let return_type = c.i32();
-                let generic_container_index = c.i32();
-                let parameter_start = c.i32();
-                let _pad = c.u16();
+                let declaring_type = c.idx(type_def_index);
+                let return_type = c.idx(type_index);
+                let _return_parameter_token = c.u32();
+                let parameter_start = c.idx(param_index);
+                let generic_container_index = c.idx(gc_index);
                 MethodDefinition {
                     name_index,
                     declaring_type,
@@ -712,15 +792,15 @@ impl Metadata {
                 parameter_count: c.u16(),
             })?
         };
-        self.fields = self.table("fields", 12, |c| FieldDefinition {
+        self.fields = self.table("fields", 8 + type_index, |c| FieldDefinition {
             name_index: c.u32(),
-            type_index: c.i32(),
+            type_index: c.idx(type_index),
             token: c.u32(),
         })?;
-        self.parameters = self.table("parameters", 12, |c| ParameterDefinition {
+        self.parameters = self.table("parameters", 8 + type_index, |c| ParameterDefinition {
             name_index: c.u32(),
             token: c.u32(),
-            type_index: c.i32(),
+            type_index: c.idx(type_index),
         })?;
         self.properties = self.table("properties", 20, |c| PropertyDefinition {
             name_index: c.u32(),
@@ -729,9 +809,9 @@ impl Metadata {
             attrs: c.u32(),
             token: c.u32(),
         })?;
-        self.events = self.table("events", 24, |c| EventDefinition {
+        self.events = self.table("events", 20 + type_index, |c| EventDefinition {
             name_index: c.u32(),
-            type_index: c.i32(),
+            type_index: c.idx(type_index),
             add: c.i32(),
             remove: c.i32(),
             raise: c.i32(),
@@ -743,37 +823,31 @@ impl Metadata {
             is_method: c.i32() != 0,
             generic_parameter_start: c.i32(),
         })?;
-        // v39 shrank owner_index to 16-bit (name_index then sits at offset 2).
-        let (gp_size, read_gp): (usize, fn(&mut Cursor) -> GenericParameter) = if v39 {
-            (14, |c| GenericParameter {
-                owner_index: c.u16() as i32,
+        // owner_index is a GenericContainerIndex (v38+ narrows it per table size),
+        // so name_index then sits right after it.
+        self.generic_parameters =
+            self.table("generic_parameters", gc_index + 12, |c| GenericParameter {
+                owner_index: c.idx(gc_index),
                 name_index: c.u32(),
                 constraints_start: c.i16(),
                 constraints_count: c.i16(),
                 num: c.u16(),
                 flags: c.u16(),
-            })
-        } else {
-            (16, |c| GenericParameter {
-                owner_index: c.i32(),
-                name_index: c.u32(),
-                constraints_start: c.i16(),
-                constraints_count: c.i16(),
-                num: c.u16(),
-                flags: c.u16(),
-            })
-        };
-        self.generic_parameters = self.table("generic_parameters", gp_size, read_gp)?;
-        self.nested_types = self.table("nested_types", 4, |c| c.i32())?;
-        self.interfaces = self.table("interfaces", 4, |c| c.i32())?;
-        self.generic_parameter_constraints =
-            self.table("generic_parameter_constraints", 4, |c| c.i32())?;
-        self.field_default_values =
-            self.table("field_default_values", 12, |c| FieldDefaultValue {
-                field_index: c.i32(),
-                type_index: c.i32(),
-                data_index: c.i32(),
             })?;
+        self.nested_types = self.table("nested_types", 4, |c| c.i32())?;
+        // Interface and constraint lists hold `TypeIndex` entries (v38+ narrows them).
+        self.interfaces = self.table("interfaces", type_index, |c| c.idx(type_index))?;
+        self.generic_parameter_constraints =
+            self.table("generic_parameter_constraints", type_index, |c| {
+                c.idx(type_index)
+            })?;
+        self.field_default_values = self.table("field_default_values", 8 + type_index, |c| {
+            FieldDefaultValue {
+                field_index: c.i32(),
+                type_index: c.idx(type_index),
+                data_index: c.i32(),
+            }
+        })?;
         self.declaring_types = vec![None; self.type_definitions.len()];
         for (i, t) in self.type_definitions.iter().enumerate() {
             let start = t.nested_types_start.max(0) as usize;
