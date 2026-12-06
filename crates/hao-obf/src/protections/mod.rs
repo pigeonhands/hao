@@ -9,6 +9,8 @@ pub mod anti_ildasm;
 pub mod anti_tamper;
 pub mod constants;
 pub mod controlflow;
+#[cfg(feature = "integrity")]
+pub mod integrity;
 pub mod reference_proxy;
 pub mod rename;
 pub mod resources;

@@ -22,6 +22,8 @@ use std::process::ExitCode;
 
 use hao::Module;
 use hao_obf::pipeline::ProgressEvent;
+#[cfg(feature = "integrity")]
+use hao_obf::protections::integrity::Integrity;
 use hao_obf::protections::{
     anti_debug::AntiDebug,
     anti_ildasm::AntiIlDasm,
@@ -45,6 +47,8 @@ const PROTECTIONS: &[&str] = &[
     "typescramble",
     "resources",
     "anti-tamper",
+    #[cfg(feature = "integrity")]
+    "integrity",
     "anti-ildasm",
 ];
 
@@ -78,7 +82,8 @@ OPTIONS:
     -h, --help             Show this help
 
 PROTECTIONS: constants, reference-proxy, rename, anti-debug, control-flow,
-             typescramble, anti-ildasm";
+             typescramble, anti-ildasm
+OPT-IN (use --only): resources, anti-tamper, integrity";
 
 struct Args {
     input: PathBuf,
@@ -240,6 +245,8 @@ fn build(args: &Args, selected: &[&str]) -> Obfuscator {
             "typescramble" => obfuscator.add_protection(TypeScramble::new()),
             "resources" => obfuscator.add_protection(Resources::new()),
             "anti-tamper" => obfuscator.add_protection(AntiTamper::new()),
+            #[cfg(feature = "integrity")]
+            "integrity" => obfuscator.add_protection(Integrity::new()),
             "anti-ildasm" => obfuscator.add_protection(AntiIlDasm::new()),
             _ => obfuscator,
         };

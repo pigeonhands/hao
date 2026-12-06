@@ -13,7 +13,9 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
 ## Protections
 
 All are in [`hao_obf::protections`](https://docs.rs/hao-obf/latest/hao_obf/protections/index.html);
-each has a `::new()` / `::default()` and is included in `Obfuscator::all()`.
+each has a `::new()` / `::default()`. `Obfuscator::all()` enables the always-on
+set; the opt-in protections (Resources, Anti-tamper, Integrity) run only when
+added explicitly (they rely on `Obfuscator::write` applying their writer hooks).
 
 | Protection | Struct (under `hao_obf::`) | What it does |
 | --- | --- | --- |
@@ -25,14 +27,16 @@ each has a `::new()` / `::default()` and is included in `Obfuscator::all()`.
 | TypeScramble | `protections::typescramble::TypeScramble` | Rewrites a static method's class-typed parameters/return into method generic parameters, re-supplying the original types at each call site (signature-opaquing, runs on CoreCLR). |
 | Resources (opt-in) | `protections::resources::Resources` | Encrypts embedded manifest resources and wraps `GetManifestResourceStream(string)` calls to decrypt on read. Not in `all()` (apps reading via `ResourceManager` aren't covered). |
 | Anti-ILDasm | `protections::anti_ildasm::AntiIlDasm` | Stamps `SuppressIldasmAttribute` so `ildasm` refuses to disassemble (pure metadata, execution-neutral). |
+| Anti-tamper (opt-in) | `protections::anti_tamper::AntiTamper` | Appends an FNV-1a-64 hash trailer (via a writer hook) and injects a `<Module>` check that re-hashes the on-disk image and exits on mismatch. Requires `Obfuscator::write`. |
+| Integrity (opt-in) | `protections::integrity::Integrity` | Signs the image with an ephemeral RSA-2048 key (SHA-256 / PKCS#1 v1.5), appends the signature trailer (writer hook), and injects an RSA verify against the embedded public key: fail-closed, and unforgeable without the discarded private key. Behind the default-on `integrity` feature; requires `Obfuscator::write`. |
 
 The marker attribute `ObfuscatedByHaoAttribute` is always stamped (not a selectable protection).
 
 `obfuscate_with` returns a `Report` whose `symbols_map()` gives the `old\tnew` name map (a `symbols.map`) for the rename pass.
 
-**Planned / out of scope:** control-flow exception-handler support,
-vtable-aware rename, anti-dump (pure-IL, on the roadmap); invalid-metadata and anti-tamper (need a hao
-PE-writer hook, planned); x86/native modes, the packer and integrity (out of scope).
+**Planned / out of scope:** control-flow exception-handler support, broader
+vtable-aware rename, anti-dump and invalid-metadata (on the roadmap); x86/native
+modes and the whole-assembly packer (out of scope).
 
 ```rust
 use hao::prelude::*;
@@ -121,7 +125,8 @@ independent of the other passes.
 ## Command line
 
 The crate is also a binary. With no `--only`, it runs the default set
-(`Obfuscator::all`); the opt-in protections (`resources`, `anti-tamper`) are run
+(`Obfuscator::all`); the opt-in protections (`resources`, `anti-tamper`,
+`integrity`) are run
 only when named. Output goes through `Obfuscator::write`, so write-side
 protections (anti-tamper's trailer) are applied.
 
@@ -136,6 +141,7 @@ Options: `-o/--output`, `--seed <n>`, `--only <list>`, `--without <list>`,
 `--rename-public`, `--cf-mode switch|jump`, `--symbols <path>`, `-v/--verbose`,
 `-h/--help`. Protection names: `constants`, `reference-proxy`, `rename`,
 `anti-debug`, `control-flow`, `typescramble`, `resources`, `anti-tamper`,
+`integrity`,
 `anti-ildasm`.
 
 ## Documentation
@@ -144,5 +150,9 @@ The API docs are on [docs.rs](https://docs.rs/hao-obf/latest/hao_obf/). Start wi
 [`Obfuscator`](https://docs.rs/hao-obf/latest/hao_obf/struct.Obfuscator.html), then
 [`protections`](https://docs.rs/hao-obf/latest/hao_obf/protections/index.html) and
 [`pipeline`](https://docs.rs/hao-obf/latest/hao_obf/pipeline/index.html).
+
+The `integrity` feature (on by default) enables the Integrity protection; it
+pulls in `rsa`/`sha2`/`rand` for build-time signing (the runtime check is
+BCL-only). Disable it with `--no-default-features` for a dependency-light build.
 
 The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).
