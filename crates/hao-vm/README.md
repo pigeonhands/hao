@@ -19,8 +19,9 @@ Two layers share one [`Value`] model:
   follows control flow.
 - **`interp`** — a *bounded concrete* interpreter that **does** follow branches and loops
   (under a step budget, so it always terminates) and can execute in-module static/generic
-  calls, static fields, `RuntimeHelpers.InitializeArray` (FieldRVA blobs), a modeled
-  `MemoryStream`, and the pure `Encoding`/`Buffer` helpers.
+  calls, **in-module object construction (`newobj`), instance-field access (`ldfld`/`stfld`)
+  and instance-method dispatch**, static fields, `RuntimeHelpers.InitializeArray` (FieldRVA
+  blobs), a modeled `MemoryStream`, and the pure `Encoding`/`Buffer` helpers.
 
 This is a *static-analysis* evaluator, not a conformant CLR: no GC, threading, reflection or
 exception semantics, and it models only the BCL surface analysis needs.
@@ -113,13 +114,38 @@ let body = Emitter::build(|e| {
 assert_eq!(eval(&body, &[Value::I32(5)]), Some(Value::I32(10))); // 0+1+2+3+4
 ```
 
+## Objects
+
+The interpreter models in-module reference types: `newobj` allocates an instance and runs
+its constructor, `ldfld`/`stfld` read and write instance fields, and `call`/`callvirt`
+dispatch instance methods with the receiver as argument 0. Instances share storage (`Rc`),
+so mutating a field through one reference is visible through every alias — a decoder's
+object state survives across the calls that build and then read it.
+
+```rust
+use hao_vm::{eval_with_statics, StaticStore, Value};
+
+// `caller` interprets `Counter c = new Counter(40); c.Inc(); c.Inc(); return c.Get();`
+// over an in-module class — see examples/objects.rs for the full module build.
+let result = eval_with_statics(&caller, &[], &mut StaticStore::new());
+assert_eq!(result, Some(Value::I32(42)));
+```
+
 ## Running a decoder with shared static state
 
 [`eval_with_statics`] runs a method against a persistent static-field store, so a type's
 `.cctor` can populate a buffer that a later call reads back. That is what cracks an
 obfuscator's string decryption: run the cctor to fill the backing array, then interpret
-`Decrypt(id)` — including its `InitializeArray`, `MemoryStream` and `Encoding.GetString`
-calls — to recover each literal. See [`StaticStore`] and [`is_interpretable`].
+`Decrypt(id)` — including its `InitializeArray`, `MemoryStream`, `Encoding.GetString` and
+the in-module decompressor object it drives — to recover each literal. See [`StaticStore`]
+and [`is_interpretable`].
+
+## Examples
+
+Runnable, each building its module in memory with `hao`:
+
+- `cargo run -p hao-vm --example evaluate` — abstract emulation and concrete interpretation.
+- `cargo run -p hao-vm --example objects` — construct, mutate and read an in-module object.
 
 ## Layout
 

@@ -5,6 +5,7 @@
 //! [`Value::Unknown`]. Reference-like values (arrays, element pointers, streams)
 //! share their storage so aliasing and in-place mutation behave as on the CLR.
 
+use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 
 /// A shared, mutable single-dimension array of [`Value`]s. Shared (`Rc`) so that
@@ -39,6 +40,51 @@ pub enum Value {
     /// A `MemoryStream` over a known byte buffer, with a read position. Shared,
     /// so reads advance the position seen through every alias.
     Stream(std::rc::Rc<std::cell::RefCell<ByteStream>>),
+    /// An instance of an in-module reference type, created by `newobj`. Shared
+    /// (`Rc`) so passing it as `this` mutates the caller's instance, as the CLR
+    /// does for reference types.
+    Object(Object),
+}
+
+/// A heap object instance: its concrete type plus its instance-field slots.
+pub type Object = std::rc::Rc<std::cell::RefCell<ObjectState>>;
+
+/// The state of a modeled [`Object`](Value::Object): the concrete type it was
+/// constructed as, and its instance fields (those written so far).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObjectState {
+    /// The instance's concrete type — drives field identity and virtual dispatch.
+    pub ty: Entry<TypeDef>,
+    /// Instance-field slots, keyed by field identity (`ptr_eq`); a field never
+    /// stored is [`Value::Unknown`] when read (its default is not modeled).
+    pub fields: Vec<(Entry<Field>, Value)>,
+}
+
+impl ObjectState {
+    /// A freshly-allocated instance of `ty` with no fields set yet.
+    pub fn new(ty: Entry<TypeDef>) -> Self {
+        Self {
+            ty,
+            fields: Vec::new(),
+        }
+    }
+
+    /// Reads an instance field (`Unknown` if never written).
+    pub fn load(&self, field: &Entry<Field>) -> Value {
+        self.fields
+            .iter()
+            .find(|(f, _)| f.ptr_eq(field))
+            .map(|(_, v)| v.clone())
+            .unwrap_or(Value::Unknown)
+    }
+
+    /// Writes an instance field.
+    pub fn store(&mut self, field: &Entry<Field>, value: Value) {
+        match self.fields.iter_mut().find(|(f, _)| f.ptr_eq(field)) {
+            Some(slot) => slot.1 = value,
+            None => self.fields.push((field.clone(), value)),
+        }
+    }
 }
 
 /// The state of a modeled [`MemoryStream`](Value::Stream): its bytes and read
@@ -108,13 +154,14 @@ impl Value {
         !matches!(self, Value::Unknown)
     }
 
-    /// Truthiness for a conditional branch, if statically known.
+    /// Truthiness for a conditional branch, if statically known. A known
+    /// reference (string, array, stream, object) is non-null, hence `true`.
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             Value::I32(v) => Some(*v != 0),
             Value::I64(v) => Some(*v != 0),
             Value::Null => Some(false),
-            Value::Str(_) => Some(true),
+            Value::Str(_) | Value::Array(_) | Value::Stream(_) | Value::Object(_) => Some(true),
             _ => None,
         }
     }
@@ -132,6 +179,7 @@ impl Value {
             | Value::Encoding(_)
             | Value::ElemRef(..)
             | Value::Stream(_)
+            | Value::Object(_)
             | Value::Unknown => return None,
         })
     }

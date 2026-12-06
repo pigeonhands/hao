@@ -12,10 +12,14 @@
 //! numeric constant decoders obfuscators emit (pure integer math, often with a
 //! loop) reduce to.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::emul::Emulator;
-use crate::value::Value;
+use crate::value::{ObjectState, Value};
 use crate::{intrinsics, opcodes};
 
 /// Instructions executed before giving up — guards loops and non-termination.
@@ -152,6 +156,24 @@ fn run(
                 static_set(statics, field_operand(insn)?, value);
                 pc + 1
             }
+            // Instance-field read/write on a modeled object.
+            OpCode::Ldfld => {
+                let field = field_operand(insn)?;
+                match emu.pop() {
+                    Value::Object(o) => emu.push(o.borrow().load(field)),
+                    _ => return None,
+                }
+                pc + 1
+            }
+            OpCode::Stfld => {
+                let field = field_operand(insn)?;
+                let value = emu.pop();
+                match emu.pop() {
+                    Value::Object(o) => o.borrow_mut().store(field, value),
+                    _ => return None,
+                }
+                pc + 1
+            }
             // `box`/`unbox.any` are identity in our (already-unboxed) value model.
             OpCode::Box | OpCode::Unbox_Any => pc + 1,
             // `sizeof` of a generic/unmodeled type: unknown (used only on paths
@@ -163,6 +185,13 @@ fn run(
             // `newobj MemoryStream(byte[])`: wrap the byte buffer in a stream.
             OpCode::Newobj if intrinsics::is_memorystream_ctor(insn) => {
                 intrinsics::newobj_stream(insn, &mut emu)?;
+                pc + 1
+            }
+            // `newobj` of an in-module type: allocate the instance and run its
+            // constructor over it (a BCL `newobj` we don't model is rejected by
+            // `is_interpretable`, so this only sees in-module ctors).
+            OpCode::Newobj => {
+                construct(insn, &mut emu, budget, statics, depth)?;
                 pc + 1
             }
             OpCode::Call | OpCode::Callvirt => {
@@ -298,6 +327,9 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                         | OpCode::Ldloca_S
                         | OpCode::Initobj
                         | OpCode::Sizeof
+                        // Instance-field access on a modeled object.
+                        | OpCode::Ldfld
+                        | OpCode::Stfld
                 )
                 || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt)
                     && intrinsics::recognize(i).is_some())
@@ -306,11 +338,14 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 || (allow_statics
                     && (matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)
                         || opcodes::is_pointer_write(i.opcode)))
-                // An in-module static call (incl. a generic instantiation); its
-                // interpretability is checked when executed (failure abandons
-                // the whole evaluation).
+                // An in-module call or `newobj` (static, instance, or a generic
+                // instantiation); interpretability of the callee is checked when
+                // executed (failure abandons the whole evaluation).
                 || (allow_statics
-                    && i.opcode == OpCode::Call
+                    && matches!(
+                        i.opcode,
+                        OpCode::Call | OpCode::Callvirt | OpCode::Newobj
+                    )
                     && matches!(&i.operand, Operand::Token(t) if callee_method(t).is_some()))
         })
 }
@@ -376,10 +411,34 @@ enum CallEval {
     Unevaluable,
 }
 
-/// Interprets a `call` to an in-module static method: pops its arguments, runs
-/// its body recursively against the shared static store, and reports the result.
+/// Interprets a `call`/`callvirt` to an in-module method (static or instance):
+/// resolves the callee and runs it via [`invoke`].
+///
+/// A `callvirt` is dispatched to the method the token names, not re-resolved
+/// against the receiver's concrete type — true virtual override resolution is a
+/// later refinement, unneeded for the non-polymorphic calls obfuscators emit.
 fn execute_call(
     insn: &Instruction,
+    emu: &mut Emulator,
+    budget: usize,
+    statics: &mut StaticStore,
+    depth: usize,
+) -> CallEval {
+    let Operand::Token(token) = &insn.operand else {
+        return CallEval::Unevaluable;
+    };
+    match callee_method(token) {
+        Some(method) => invoke(&method, emu, budget, statics, depth),
+        None => CallEval::Unevaluable,
+    }
+}
+
+/// Runs an in-module `method` recursively: pops its arguments (and receiver, for
+/// an instance method) off the stack, runs its body against the shared static
+/// store, and reports the result. An instance method receives its receiver as
+/// argument 0, per ECMA-335.
+fn invoke(
+    method: &Entry<Method>,
     emu: &mut Emulator,
     budget: usize,
     statics: &mut StaticStore,
@@ -388,28 +447,16 @@ fn execute_call(
     if depth >= MAX_CALL_DEPTH {
         return CallEval::Unevaluable;
     }
-    let token = match &insn.operand {
-        Operand::Token(t) => t,
-        _ => return CallEval::Unevaluable,
+    let m = method.get();
+    let Some(body) = m.body.clone() else {
+        return CallEval::Unevaluable;
     };
-    let (body, argc, returns_value) = match callee_method(token) {
-        Some(method_entry) => {
-            let method = method_entry.get();
-            if !method.is_static() {
-                return CallEval::Unevaluable;
-            }
-            let body = match &method.body {
-                Some(b) => b.clone(),
-                None => return CallEval::Unevaluable,
-            };
-            (
-                body,
-                method.signature.params.len(),
-                !method.signature.ret.is_void(),
-            )
-        }
-        None => return CallEval::Unevaluable,
-    };
+    let argc = m.signature.params.len() + usize::from(!m.is_static());
+    let returns_value = !m.signature.ret.is_void();
+    drop(m);
+
+    // The arguments sit on top of the stack and the receiver beneath them, so a
+    // single reverse-order pop fills `[this, params..]` (the receiver last).
     let mut call_args = vec![Value::Unknown; argc];
     for slot in call_args.iter_mut().rev() {
         *slot = emu.pop();
@@ -419,6 +466,48 @@ fn execute_call(
         None if returns_value => CallEval::Unevaluable,
         _ => CallEval::Void,
     }
+}
+
+/// Executes `newobj <ctor>` of an in-module type: allocates the instance, runs
+/// its constructor over it (an instance method with the new object as `this`),
+/// and pushes the constructed object. Returns `None` to abandon evaluation.
+fn construct(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    budget: usize,
+    statics: &mut StaticStore,
+    depth: usize,
+) -> Option<()> {
+    if depth >= MAX_CALL_DEPTH {
+        return None;
+    }
+    let Operand::Token(token) = &insn.operand else {
+        return None;
+    };
+    let ctor = callee_method(token)?;
+    let m = ctor.get();
+    if m.is_static() {
+        return None; // a constructor is an instance method
+    }
+    let body = m.body.clone()?;
+    let nparams = m.signature.params.len();
+    let ty = m.declaring_type.upgrade()?;
+    drop(m);
+
+    let obj = Rc::new(RefCell::new(ObjectState::new(ty)));
+    // The receiver is the freshly-made object (argument 0); only the declared
+    // parameters are on the stack, so pop them into `call_args[1..]`.
+    let mut call_args = vec![Value::Unknown; nparams + 1];
+    for slot in call_args[1..].iter_mut().rev() {
+        *slot = emu.pop();
+    }
+    call_args[0] = Value::Object(obj.clone());
+    // Run the ctor for its effect on `this`'s fields. It returns void, so a bail
+    // isn't observable here: it leaves fields `Unknown`, and the evaluation then
+    // fails downstream when a known value is required.
+    let _ = run(&body, &call_args, budget, statics, depth + 1);
+    emu.push(Value::Object(obj));
+    Some(())
 }
 
 #[cfg(test)]
@@ -729,5 +818,158 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(eval(&body, &[]), Some(Value::I32(7)));
+    }
+
+    /// Builds a `public class Box` with one `int` field, a `.ctor(int)` that
+    /// stores it, and an instance `Get()` that returns it. Returns the module
+    /// (kept alive) plus the ctor and getter entries.
+    #[cfg(test)]
+    fn make_box_class() -> (
+        hao::prelude::Module,
+        hao::dotnet::entries::Entry<hao::dotnet::entries::Method>,
+        hao::dotnet::entries::Entry<hao::dotnet::entries::Method>,
+    ) {
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+        use hao::prelude::well_known::SystemType;
+        use hao::prelude::*;
+
+        let mut module = Module::new("Obj", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let class = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Obj",
+            "Box",
+            Some(object),
+        ));
+        let field = class.add_field(Field::new(
+            FieldFlags::Public,
+            "V",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let fld = || Operand::Token(field.clone().into());
+
+        // .ctor(int x) { this.V = x; }
+        let ctor = class.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::RTSpecialName | MethodFlags::HideBySig,
+                ".ctor",
+                MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32]),
+            )
+            .with_body(MethodBody {
+                instructions: vec![
+                    Instruction::simple(OpCode::Ldarg_0), // this
+                    Instruction::simple(OpCode::Ldarg_1), // x
+                    Instruction::new(OpCode::Stfld, fld()),
+                    Instruction::simple(OpCode::Ret),
+                ],
+                ..Default::default()
+            }),
+        );
+        // int Get() { return this.V; }
+        let get = class.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::HideBySig,
+                "Get",
+                MethodSig::new_instance(TypeSig::INT32, vec![]),
+            )
+            .with_body(MethodBody {
+                instructions: vec![
+                    Instruction::simple(OpCode::Ldarg_0),
+                    Instruction::new(OpCode::Ldfld, fld()),
+                    Instruction::simple(OpCode::Ret),
+                ],
+                ..Default::default()
+            }),
+        );
+        (module, ctor, get)
+    }
+
+    #[test]
+    fn constructs_object_and_reads_field() {
+        // return new Box(42).Get();  — newobj runs the ctor (stfld), callvirt
+        // reads the field back.
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode};
+
+        let (_module, ctor, get) = make_box_class();
+        let caller = MethodBody {
+            instructions: vec![
+                Instruction::ldc_i4(42),
+                Instruction::newobj(ctor),  // [Box]
+                Instruction::callvirt(get), // [42]
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        // Object construction is an in-module call, so only the stateful mode
+        // follows it; stateless `eval` declines.
+        assert_eq!(eval(&caller, &[]), None);
+        assert_eq!(
+            eval_with_statics(&caller, &[], &mut StaticStore::new()),
+            Some(Value::I32(42))
+        );
+    }
+
+    #[test]
+    fn object_mutation_visible_through_this() {
+        // A mutating instance method: Box has an Inc() that does this.V = this.V+1.
+        // Box b = new Box(40); b.Inc(); b.Inc(); return b.Get();  => 42
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+        use hao::prelude::*;
+
+        let (module, ctor, get) = make_box_class();
+        // Re-open the class to add Inc(); it is the first (only) type we added.
+        let class = module
+            .all_types()
+            .into_iter()
+            .find(|t| t.get().name == "Box")
+            .unwrap();
+        let field = class
+            .get()
+            .fields
+            .iter()
+            .find(|f| f.get().name == "V")
+            .unwrap()
+            .clone();
+        let fld = || Operand::Token(field.clone().into());
+        let inc = class.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::HideBySig,
+                "Inc",
+                MethodSig::new_instance(TypeSig::VOID, vec![]),
+            )
+            .with_body(MethodBody {
+                instructions: vec![
+                    Instruction::simple(OpCode::Ldarg_0),
+                    Instruction::simple(OpCode::Ldarg_0),
+                    Instruction::new(OpCode::Ldfld, fld()),
+                    Instruction::ldc_i4(1),
+                    Instruction::simple(OpCode::Add),
+                    Instruction::new(OpCode::Stfld, fld()),
+                    Instruction::simple(OpCode::Ret),
+                ],
+                ..Default::default()
+            }),
+        );
+
+        let caller = MethodBody {
+            instructions: vec![
+                Instruction::ldc_i4(40),
+                Instruction::newobj(ctor),
+                Instruction::simple(OpCode::Stloc_0),
+                Instruction::simple(OpCode::Ldloc_0),
+                Instruction::callvirt(inc.clone()),
+                Instruction::simple(OpCode::Ldloc_0),
+                Instruction::callvirt(inc),
+                Instruction::simple(OpCode::Ldloc_0),
+                Instruction::callvirt(get),
+                Instruction::simple(OpCode::Ret),
+            ],
+            locals: vec![TypeSig::OBJECT],
+            ..Default::default()
+        };
+        assert_eq!(
+            eval_with_statics(&caller, &[], &mut StaticStore::new()),
+            Some(Value::I32(42))
+        );
     }
 }
