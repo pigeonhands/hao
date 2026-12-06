@@ -176,6 +176,24 @@ impl Emitter {
         self.emit(Instruction::newarr(element_type))
     }
 
+    /// Pushes one constant (see [`Instruction::load_constant`]).
+    pub fn load_constant(&mut self, value: &crate::dotnet::entries::ConstantValue) -> &mut Self {
+        self.emit(Instruction::load_constant(value))
+    }
+
+    /// Pushes each constant in `values`, in order — one load instruction per
+    /// value, so afterwards they sit on the stack left-to-right (the first
+    /// deepest).
+    pub fn load_constants(
+        &mut self,
+        values: &[crate::dotnet::entries::ConstantValue],
+    ) -> &mut Self {
+        for value in values {
+            self.load_constant(value);
+        }
+        self
+    }
+
     /// Casts the reference on the stack to `ty`, throwing `InvalidCastException`
     /// if it isn't one.
     pub fn castclass(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
@@ -349,5 +367,28 @@ impl Emitter {
             });
         }
         self.body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dotnet::entries::ConstantValue;
+
+    #[test]
+    fn load_constants_emits_one_load_each() {
+        let body = Emitter::build(|e| {
+            e.load_constants(&[
+                ConstantValue::I4(7),
+                ConstantValue::String("hi".into()),
+                ConstantValue::Null,
+            ])
+            .ret();
+        });
+        let opcodes: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+        assert_eq!(
+            opcodes,
+            [OpCode::Ldc_I4_7, OpCode::Ldstr, OpCode::Ldnull, OpCode::Ret]
+        );
     }
 }

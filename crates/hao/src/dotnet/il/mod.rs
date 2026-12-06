@@ -277,6 +277,29 @@ impl Instruction {
         Self::new(OpCode::Newarr, Operand::Token(element_type.into()))
     }
 
+    /// The single instruction that loads `value` onto the stack: an `ldc.i4`/
+    /// `ldc.i8`/`ldc.r4`/`ldc.r8` for a numeric or boolean/char constant,
+    /// `ldstr` for a string, or `ldnull` for [`ConstantValue::Null`].
+    pub fn load_constant(value: &crate::dotnet::entries::ConstantValue) -> Self {
+        use crate::dotnet::entries::ConstantValue as C;
+        match value {
+            C::Bool(v) => Self::ldc_i4(i32::from(*v)),
+            C::Char(v) => Self::ldc_i4(i32::from(*v)),
+            C::I1(v) => Self::ldc_i4(i32::from(*v)),
+            C::U1(v) => Self::ldc_i4(i32::from(*v)),
+            C::I2(v) => Self::ldc_i4(i32::from(*v)),
+            C::U2(v) => Self::ldc_i4(i32::from(*v)),
+            C::I4(v) => Self::ldc_i4(*v),
+            C::U4(v) => Self::ldc_i4(*v as i32),
+            C::I8(v) => Self::new(OpCode::Ldc_I8, Operand::Int64(*v)),
+            C::U8(v) => Self::new(OpCode::Ldc_I8, Operand::Int64(*v as i64)),
+            C::R4(v) => Self::new(OpCode::Ldc_R4, Operand::Float32(*v)),
+            C::R8(v) => Self::new(OpCode::Ldc_R8, Operand::Float64(*v)),
+            C::String(s) => Self::ldstr(s.clone()),
+            C::Null => Self::simple(OpCode::Ldnull),
+        }
+    }
+
     /// `ldc.i4` using the shortest encoding for `value`.
     pub fn ldc_i4(value: i32) -> Self {
         const SHORT: [OpCode; 10] = [
