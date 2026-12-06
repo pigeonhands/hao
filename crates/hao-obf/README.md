@@ -27,7 +27,9 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
 - [x] **Reference proxy** (mild) — static `call`s are redirected through generated forwarder
       methods, so call sites no longer reference the target directly. (Instance/virtual calls,
       delegate/field proxies and token encoding are follow-ups.)
-- [ ] Resource encryption, number/array encryption, anti-debug/tamper
+- [x] **Anti-debug** — injects a `<Module>` cctor that exits if a managed debugger is attached
+      (`Debugger.IsAttached`), using BCL calls only (no P/Invoke)
+- [ ] Resource encryption, number/array encryption, anti-tamper
 
 ```rust
 use hao::prelude::*;
@@ -41,7 +43,7 @@ module.write_to_path("protected.dll")?;
 ## Choosing which protections to run
 
 The pipeline is an ordered list of protections. `Obfuscator::all()` starts with every built-in
-(constants → reference-proxy → rename → control-flow → anti-ILDasm); `Obfuscator::new()` starts empty. Add passes with
+(constants → reference-proxy → rename → anti-debug → control-flow → anti-ILDasm); `Obfuscator::new()` starts empty. Add passes with
 `add_protection` and drop them by type with `remove_protection::<T>()`.
 
 ```rust
