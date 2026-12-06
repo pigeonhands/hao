@@ -34,6 +34,38 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
     if !is_interpretable(body) {
         return None;
     }
+    run(body, args, budget, &mut StaticStore::new())
+}
+
+/// A shared static-field store: `(field, value)` pairs, matched by identity.
+/// Threaded across runs so one method's `stsfld` is visible to another's
+/// `ldsfld` (a decoder populating a buffer that a decrypter later reads).
+pub type StaticStore = Vec<(
+    hao::dotnet::entries::Entry<hao::dotnet::entries::Field>,
+    Value,
+)>;
+
+/// Like [`eval`], but sharing `statics` across calls and permitting `ldsfld`/
+/// `stsfld` (which stateless [`eval`] rejects, since inlining a method that
+/// writes a global would drop the write). Used by the ConfuserEx constants
+/// strategy to run a decoder, then its decrypter, against one static store.
+pub fn eval_with_statics(
+    body: &MethodBody,
+    args: &[Value],
+    statics: &mut StaticStore,
+) -> Option<Value> {
+    if !is_interpretable_stateful(body) {
+        return None;
+    }
+    run(body, args, DEFAULT_BUDGET, statics)
+}
+
+fn run(
+    body: &MethodBody,
+    args: &[Value],
+    budget: usize,
+    statics: &mut StaticStore,
+) -> Option<Value> {
     let code = &body.instructions;
     let mut emu = Emulator::new(args.len(), body.locals.len());
     for (i, a) in args.iter().enumerate() {
@@ -94,6 +126,16 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
             // is `InitializeArray`, which reads the field via the preceding ldtoken.
             OpCode::Ldtoken => {
                 emu.push(Value::Unknown);
+                pc + 1
+            }
+            OpCode::Ldsfld => {
+                let value = static_get(statics, field_operand(insn)?);
+                emu.push(value);
+                pc + 1
+            }
+            OpCode::Stsfld => {
+                let value = emu.pop();
+                static_set(statics, field_operand(insn)?, value);
                 pc + 1
             }
             // `box`/`unbox.any` are identity in our (already-unboxed) value model.
@@ -207,10 +249,20 @@ fn target(insn: &Instruction) -> Option<usize> {
     }
 }
 
-/// Whether `body` contains only opcodes this interpreter can execute with no
-/// observable side effects: value computation, local arrays, control flow,
-/// `ret`, `ldtoken`, and calls to recognized pure [intrinsics](Intrinsic).
+/// Whether `body` contains only opcodes the stateless interpreter can execute
+/// with no observable side effects: value computation, local arrays, control
+/// flow, `ret`, `ldtoken`, and calls to recognized pure [intrinsics](Intrinsic).
 pub fn is_interpretable(body: &MethodBody) -> bool {
+    interpretable(body, false)
+}
+
+/// Like [`is_interpretable`] but also admitting static-field reads/writes
+/// (`ldsfld`/`stsfld`), for [`eval_with_statics`].
+fn is_interpretable_stateful(body: &MethodBody) -> bool {
+    interpretable(body, true)
+}
+
+fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
     body.exception_handlers.is_empty()
         && body.instructions.iter().all(|i| {
             is_value_opcode(i.opcode)
@@ -220,7 +272,42 @@ pub fn is_interpretable(body: &MethodBody) -> bool {
                 || i.opcode == OpCode::Ldtoken
                 || matches!(i.opcode, OpCode::Box | OpCode::Unbox_Any)
                 || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt) && intrinsic(i).is_some())
+                || (allow_statics && matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld))
         })
+}
+
+/// The field a `ldsfld`/`stsfld` operand refers to.
+fn field_operand(
+    insn: &Instruction,
+) -> Option<&hao::dotnet::entries::Entry<hao::dotnet::entries::Field>> {
+    match &insn.operand {
+        Operand::Token(MemberToken::Field(f)) => Some(f),
+        _ => None,
+    }
+}
+
+/// Reads a static's value from the store (`Unknown` if never written).
+fn static_get(
+    statics: &StaticStore,
+    field: &hao::dotnet::entries::Entry<hao::dotnet::entries::Field>,
+) -> Value {
+    statics
+        .iter()
+        .find(|(f, _)| f.ptr_eq(field))
+        .map(|(_, v)| v.clone())
+        .unwrap_or(Value::Unknown)
+}
+
+/// Writes a static's value into the store.
+fn static_set(
+    statics: &mut StaticStore,
+    field: &hao::dotnet::entries::Entry<hao::dotnet::entries::Field>,
+    value: Value,
+) {
+    match statics.iter_mut().find(|(f, _)| f.ptr_eq(field)) {
+        Some(slot) => slot.1 = value,
+        None => statics.push((field.clone(), value)),
+    }
 }
 
 /// A BCL call the interpreter models directly (rather than executing its body).
@@ -686,5 +773,52 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(eval(&body, &[]), Some(Value::Str("hi".into())));
+    }
+
+    #[test]
+    fn static_fields_shared_across_runs() {
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+        use hao::prelude::*;
+
+        let mut module = Module::new("St", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("St", "Holder").unwrap();
+        let field = holder.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "S",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let tok = || Operand::Token(field.clone().into());
+
+        // writer: S = 42;
+        let writer = MethodBody {
+            instructions: vec![
+                Instruction::ldc_i4(42),
+                Instruction::new(OpCode::Stsfld, tok()),
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        // reader: return S + 1;
+        let reader = MethodBody {
+            instructions: vec![
+                Instruction::new(OpCode::Ldsfld, tok()),
+                Instruction::ldc_i4(1),
+                Instruction::simple(OpCode::Add),
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+
+        let mut statics = StaticStore::new();
+        // The general (stateless) path rejects a body touching statics.
+        assert_eq!(eval(&reader, &[]), None);
+        // Before the writer runs, the static is unknown.
+        assert_eq!(eval_with_statics(&reader, &[], &mut statics), None);
+        // Run the writer, then the reader sees 42 and folds to 43.
+        eval_with_statics(&writer, &[], &mut statics);
+        assert_eq!(
+            eval_with_statics(&reader, &[], &mut statics),
+            Some(Value::I32(43))
+        );
     }
 }
