@@ -50,9 +50,20 @@ pub fn simplify_methods(module: &Module) {
     for method in module.all_methods() {
         method.edit_body(|body| {
             let mut blocks = Blocks::from_body(body);
-            let inlined = crate::inline::inline_calls(&mut blocks, &resolver);
-            let simplified = cflow::simplify(&mut blocks);
-            if inlined || simplified {
+            let mut changed = false;
+            // Inlining exposes new constants for simplification, whose dead code
+            // the cleanup then removes, which can expose more — so iterate.
+            loop {
+                let inlined = crate::inline::inline_calls(&mut blocks, &resolver);
+                let simplified = cflow::simplify(&mut blocks);
+                let cleaned = crate::cleanup::cleanup(&mut blocks);
+                if inlined || simplified || cleaned {
+                    changed = true;
+                } else {
+                    break;
+                }
+            }
+            if changed {
                 *body = blocks.to_body();
             }
         });

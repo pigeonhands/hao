@@ -15,6 +15,7 @@ mod error;
 
 pub mod blocks;
 pub mod cflow;
+pub mod cleanup;
 pub mod confuserex;
 pub mod emul;
 pub mod inline;
