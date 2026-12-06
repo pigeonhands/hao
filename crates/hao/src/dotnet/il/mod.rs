@@ -271,6 +271,12 @@ impl Instruction {
         Self::new(OpCode::Newobj, Operand::Token(constructor.into()))
     }
 
+    /// `newarr`: pops a length and pushes a new single-dimension array whose
+    /// elements have type `element_type`.
+    pub fn newarr(element_type: impl Into<MemberToken>) -> Self {
+        Self::new(OpCode::Newarr, Operand::Token(element_type.into()))
+    }
+
     /// `ldc.i4` using the shortest encoding for `value`.
     pub fn ldc_i4(value: i32) -> Self {
         const SHORT: [OpCode; 10] = [

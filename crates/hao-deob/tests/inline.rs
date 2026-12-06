@@ -29,37 +29,34 @@ fn program_with_pure_call() -> Module {
         )
         .unwrap();
 
+    let int32 = module.corlib_type(SystemType::Int32).unwrap();
     let program = module.add_static_class("Inl", "Program").unwrap();
 
-    // static int Secret() { int s=0; for (int i=0;i<7;i++) s+=6; return s; } == 42.
-    // A loop, so only the bounded interpreter (not straight-line emulation) can
-    // fold it — proving branch/loop inlining end to end.
+    // static int Secret() { int[] a = new int[2]; a[0]=40; a[1]=2; return a[0]+a[1]; } == 42.
+    // Uses an array (via the `newarr` emitter helper), so the bounded interpreter
+    // must model array storage to fold it — proving array inlining end to end.
     let secret = program.add_method(
         Method::public_static("Secret", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
             Emitter::build(|e| {
-                let s = e.declare_local(TypeSig::INT32);
-                let i = e.declare_local(TypeSig::INT32);
-                let head = e.label();
-                let body = e.label();
+                let a = e.declare_local(TypeSig::SzArray(Box::new(TypeSig::INT32)));
+                e.ldc_i4(2);
+                e.newarr(int32.clone());
+                e.stloc(a);
+                e.ldloc(a);
                 e.ldc_i4(0);
-                e.stloc(s);
-                e.ldc_i4(0);
-                e.stloc(i);
-                e.branch(OpCode::Br, head);
-                e.mark(body);
-                e.ldloc(s);
-                e.ldc_i4(6);
-                e.op(OpCode::Add);
-                e.stloc(s);
-                e.ldloc(i);
+                e.ldc_i4(40);
+                e.op(OpCode::Stelem_I4);
+                e.ldloc(a);
                 e.ldc_i4(1);
+                e.ldc_i4(2);
+                e.op(OpCode::Stelem_I4);
+                e.ldloc(a);
+                e.ldc_i4(0);
+                e.op(OpCode::Ldelem_I4);
+                e.ldloc(a);
+                e.ldc_i4(1);
+                e.op(OpCode::Ldelem_I4);
                 e.op(OpCode::Add);
-                e.stloc(i);
-                e.mark(head);
-                e.ldloc(i);
-                e.ldc_i4(7);
-                e.branch(OpCode::Blt, body);
-                e.ldloc(s);
                 e.ret();
             }),
         ),

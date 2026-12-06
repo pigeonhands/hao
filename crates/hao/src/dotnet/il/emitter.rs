@@ -171,6 +171,11 @@ impl Emitter {
         self.emit(Instruction::newobj(constructor))
     }
 
+    /// Pops a length and pushes a new single-dimension array of `element_type`.
+    pub fn newarr(&mut self, element_type: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::newarr(element_type))
+    }
+
     /// Casts the reference on the stack to `ty`, throwing `InvalidCastException`
     /// if it isn't one.
     pub fn castclass(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
