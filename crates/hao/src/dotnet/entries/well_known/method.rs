@@ -262,6 +262,7 @@ well_known_methods! {
     }
     File(FileMethod) = WellKnown::SystemIo(SystemIoType::File) => {
         ReadAllBytes = Static "ReadAllBytes" (string) -> [u8];
+        ReadAllText = Static "ReadAllText" (string) -> string;
     }
     AppDomain(AppDomainMethod) = WellKnown::System(SystemType::AppDomain) => {
         GetCurrentDomain = Static   "get_CurrentDomain" () -> { WellKnown::System(SystemType::AppDomain) };
