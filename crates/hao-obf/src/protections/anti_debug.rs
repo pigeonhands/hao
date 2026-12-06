@@ -53,14 +53,16 @@ impl Protection for AntiDebug {
         match cctor {
             Some(cctor) => prepend_check(&cctor, is_attached, exit),
             None => {
-                let body = Emitter::build(|e| {
-                    let skip = e.label();
-                    e.emit(Instruction::call(is_attached));
-                    e.branch(OpCode::Brfalse, skip);
-                    e.ldc_i4(0).emit(Instruction::call(exit));
-                    e.mark(skip);
-                    e.ret();
-                });
+                let body = hao::managed_body! {
+                    methods {
+                        is_attached: static is_attached,
+                        exit: static exit,
+                    },
+                    result: (),
+                    body {
+                        if is_attached() { exit(const 0); }
+                    },
+                };
                 global.add_method(
                     Method::new(
                         MethodFlags::Static
