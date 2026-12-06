@@ -43,7 +43,9 @@ use hao::Module;
 use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection};
-use protections::{anti_debug, anti_ildasm, constants, controlflow, reference_proxy, rename};
+use protections::{
+    anti_debug, anti_ildasm, constants, controlflow, reference_proxy, rename, typescramble,
+};
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
 /// reproducible; override it with [`Obfuscator::with_seed`].
@@ -86,6 +88,7 @@ impl Obfuscator {
             .add_protection(rename::Rename::default())
             .add_protection(anti_debug::AntiDebug::default())
             .add_protection(controlflow::ControlFlow::default())
+            .add_protection(typescramble::TypeScramble::default())
             .add_protection(anti_ildasm::AntiIlDasm::default())
     }
 
