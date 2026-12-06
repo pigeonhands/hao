@@ -43,23 +43,7 @@ impl Module {
     /// `System.Private.CoreLib` has); types in `System.Runtime`, and every type
     /// on .NET Framework, come from corlib.
     fn import_declaring_type(&mut self, method: WellKnownMethod) -> Result<TypeDefOrRef> {
-        let ty = method.declaring();
-        if let Ok(existing) = self.import_type(ty) {
-            return Ok(existing);
-        }
-        let assembly = ty.module();
-        let net_core = self.corlib().is_some_and(|corlib| {
-            matches!(
-                WellKnownModule::from_assembly_name(&corlib.get().name),
-                Some(WellKnownModule::SystemRuntime | WellKnownModule::SystemPrivateCoreLib)
-            )
-        });
-        if net_core && assembly != WellKnownModule::SystemRuntime {
-            self.add_assembly_ref(assembly);
-            self.import_type_from(assembly, ty)
-        } else {
-            self.corlib_type(ty)
-        }
+        self.import_type_or_corlib(method.declaring())
     }
 
     /// A signature type, importing the type it names (an existing reference
@@ -84,10 +68,26 @@ impl Module {
         })
     }
 
+    /// Imports a well-known type: an already-referenced type if present, else
+    /// from the assembly it lives in ([`WellKnown::module`]) for a .NET (Core)
+    /// module, else from corlib (every type on .NET Framework, and anything in
+    /// `System.Runtime`).
     fn import_type_or_corlib(&mut self, ty: WellKnown) -> Result<TypeDefOrRef> {
-        match self.import_type(ty) {
-            Ok(existing) => Ok(existing),
-            Err(_) => self.corlib_type(ty),
+        if let Ok(existing) = self.import_type(ty) {
+            return Ok(existing);
+        }
+        let assembly = ty.module();
+        let net_core = self.corlib().is_some_and(|corlib| {
+            matches!(
+                WellKnownModule::from_assembly_name(&corlib.get().name),
+                Some(WellKnownModule::SystemRuntime | WellKnownModule::SystemPrivateCoreLib)
+            )
+        });
+        if net_core && assembly != WellKnownModule::SystemRuntime {
+            self.add_assembly_ref(assembly);
+            self.import_type_from(assembly, ty)
+        } else {
+            self.corlib_type(ty)
         }
     }
 }

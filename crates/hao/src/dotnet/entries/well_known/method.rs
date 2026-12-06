@@ -17,8 +17,8 @@
 
 use super::{
     SystemCollectionsType, SystemDiagnosticsType, SystemIoType, SystemReflectionType,
-    SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType, SystemTextType,
-    SystemType, WellKnown,
+    SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
+    SystemSecurityCryptographyType, SystemTextType, SystemType, WellKnown,
 };
 /// A type in a well-known method's signature, as static metadata. Importing
 /// the method ([`Module::import_well_known_method`](crate::Module::import_well_known_method))
@@ -180,10 +180,25 @@ well_known_methods! {
         ByteLength = Static "ByteLength" ({ WellKnown::System(SystemType::Array) })           -> i32;
         GetByte    = Static "GetByte"    ({ WellKnown::System(SystemType::Array) }, i32)      -> u8;
         SetByte    = Static "SetByte"    ({ WellKnown::System(SystemType::Array) }, i32, u8)  -> void;
+        BlockCopy  = Static "BlockCopy"  ({ WellKnown::System(SystemType::Array) }, i32, { WellKnown::System(SystemType::Array) }, i32, i32) -> void;
     }
     Encoding(EncodingMethod) = WellKnown::SystemText(SystemTextType::Encoding) => {
         GetUtf8   = Static   "get_UTF8"  ()     -> { WellKnown::SystemText(SystemTextType::Encoding) };
         GetString = Instance "GetString" ([u8]) -> string;
+    }
+    Sha256(Sha256Method) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::SHA256) => {
+        HashData = Static "HashData" ([u8]) -> [u8];
+    }
+    HashAlgorithmName(HashAlgorithmNameMethod) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::HashAlgorithmName) => {
+        GetSha256 = Static "get_SHA256" () -> (valuetype { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::HashAlgorithmName) });
+    }
+    RsaSignaturePadding(RsaSignaturePaddingMethod) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSASignaturePadding) => {
+        GetPkcs1 = Static "get_Pkcs1" () -> { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSASignaturePadding) };
+    }
+    Rsa(RsaMethod) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSA) => {
+        Create             = Static   "Create"             ()                                       -> { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSA) };
+        FromXmlString      = Instance "FromXmlString"      (string)                                 -> void;
+        VerifyHash         = Instance "VerifyHash"         ([u8], [u8], (valuetype { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::HashAlgorithmName) }), { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSASignaturePadding) }) -> bool;
     }
     Debugger(DebuggerMethod) = WellKnown::SystemDiagnostics(SystemDiagnosticsType::Debugger) => {
         GetIsAttached = Static "get_IsAttached" () -> bool;

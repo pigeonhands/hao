@@ -30,6 +30,7 @@ well_known_namespaces! {
     "System.Collections.Specialized" in SystemCollections => SystemCollectionsSpecialized(SystemCollectionsSpecializedType),
     "System.Reflection" in SystemRuntime => SystemReflection(SystemReflectionType),
     "System.Diagnostics" in SystemRuntime => SystemDiagnostics(SystemDiagnosticsType),
+    "System.Security.Cryptography" in SystemSecurityCryptography => SystemSecurityCryptography(SystemSecurityCryptographyType),
     "System.Runtime.ExceptionServices" in SystemRuntime => SystemRuntimeExceptionServices(SystemRuntimeExceptionServicesType),
     "System.Runtime.InteropServices" in SystemRuntimeInteropServices => SystemRuntimeInteropServices(SystemRuntimeInteropServicesType),
     "System.Threading.Tasks" in SystemThreadingTasks => SystemThreadingTasks(SystemThreadingTasksType),
