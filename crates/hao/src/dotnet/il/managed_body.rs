@@ -244,6 +244,24 @@ macro_rules! managed_body {
         )
     };
 
+    // ── public entry, no exception handler (no try/catch) ───────────
+    (
+        $( types { $($tname:ident : $tkind:ident ( $texpr:expr )),+ $(,)? }, )?
+        $( methods { $($mname:ident : $mkind:tt $mexpr:expr),+ $(,)? }, )?
+        $( params( $($pname:ident : $pkind:ident),+ $(,)? ), )?
+        result: $rty:tt $( = $rdefault:literal )?,
+        body { $($stmts:tt)* }
+        $(,)?
+    ) => {
+        $crate::managed_body!(@build_plain
+            types( $($( $tname : $tkind ( $texpr ), )+)? ),
+            methods( $($( $mname : $mkind $mexpr, )+)? ),
+            params( $($( $pname : $pkind, )+)? ),
+            result( $rty $( = $rdefault )? ),
+            body( $($stmts)* )
+        )
+    };
+
     // ── entry used by `dotnet_class!`: params come from the declaration ──
     (@from_class params( $($pname:ident : $pkind:ident),* $(,)? ),
         exception: $exc:expr,
@@ -261,6 +279,23 @@ macro_rules! managed_body {
             result( $rty $( = $rdefault )? ),
             body( $($stmts)* ),
             catch( $( | $ce $(, $cr)? | $cbody )? )
+        )
+    };
+
+    // @from_class, no exception handler.
+    (@from_class params( $($pname:ident : $pkind:ident),* $(,)? ),
+        $( types { $($tname:ident : $tkind:ident ( $texpr:expr )),+ $(,)? }, )?
+        $( methods { $($mname:ident : $mkind:tt $mexpr:expr),+ $(,)? }, )?
+        result: $rty:tt $( = $rdefault:literal )?,
+        body { $($stmts:tt)* }
+        $(,)?
+    ) => {
+        $crate::managed_body!(@build_plain
+            types( $($( $tname : $tkind ( $texpr ), )+)? ),
+            methods( $($( $mname : $mkind $mexpr, )+)? ),
+            params( $( $pname : $pkind, )* ),
+            result( $rty $( = $rdefault )? ),
+            body( $($stmts)* )
         )
     };
 
@@ -296,13 +331,47 @@ macro_rules! managed_body {
             __e.try_catch(
                 __exc,
                 |__e| {
-                    $crate::managed_body!(@stmts __e, __result, $rty, __done, $($stmts)*);
+                    $crate::managed_body!(@stmts __e, __result, $rty, __done,
+                        ($crate::dotnet::il::OpCode::Leave), $($stmts)*);
                 },
                 |__e| {
                     $crate::managed_body!(@catch __e, __result,
                         $( | $ce $(, $cr)? | $cbody )?);
                 },
             );
+            __e.mark(__done);
+            $crate::managed_body!(@result_ret __e, __result, $rty);
+        })
+    }};
+
+    // ── expansion with no exception handler (no try/catch) ──────────
+    (@build_plain
+        types( $($tname:ident : $tkind:ident ( $texpr:expr ),)* ),
+        methods( $($mname:ident : $mkind:tt $mexpr:expr,)* ),
+        params( $($pname:ident : $pkind:ident,)* ),
+        result( $rty:tt $( = $rdefault:literal )? ),
+        body( $($stmts:tt)* )
+    ) => {{
+        $(
+            #[allow(non_snake_case)]
+            let $tname: $crate::dotnet::signature::TypeSig =
+                $crate::managed_body!(@type_sig $tkind, $texpr);
+        )*
+        $(
+            #[allow(non_snake_case)]
+            let $mname: $crate::dotnet::il::ManagedMethod =
+                $crate::dotnet::il::ManagedMethod::new(
+                    $mexpr,
+                    $crate::managed_body!(@call_kind $mkind),
+                );
+        )*
+        $crate::dotnet::il::Emitter::build(|__e| {
+            $crate::managed_body!(@params __e, 0u16, $($pname : $pkind,)*);
+            $crate::managed_body!(@result_decl __e, __result, $rty $( = $rdefault )?);
+            let __done = __e.label();
+            // No try region: `return;` is an ordinary `br` to the epilogue.
+            $crate::managed_body!(@stmts __e, __result, $rty, __done,
+                ($crate::dotnet::il::OpCode::Br), $($stmts)*);
             __e.mark(__done);
             $crate::managed_body!(@result_ret __e, __result, $rty);
         })
@@ -322,7 +391,7 @@ macro_rules! managed_body {
         let $pname: $crate::dotnet::il::ManagedLocal = {
             let __local = $crate::dotnet::il::ManagedLocal::declare(
                 $e,
-                $crate::managed_body!(@prim_sig $pkind),
+                $crate::managed_body!(@local_sig $pkind),
             );
             $e.ldarg($idx);
             __local.store($e);
@@ -347,6 +416,17 @@ macro_rules! managed_body {
         $crate::managed_body!(@result_conv $e, $rty);
         $r.store($e);
     };
+    // No default: any return type; the local is zero/null-initialised and the
+    // body assigns it (`result = ...`). Used by the no-exception form, where
+    // there is no throwing path that needs a fallback value.
+    (@result_decl $e:ident, $r:ident, $rty:tt) => {
+        #[allow(unused_variables)]
+        let $r: $crate::dotnet::il::ManagedLocal =
+            $crate::dotnet::il::ManagedLocal::declare(
+                $e,
+                $crate::managed_body!(@local_sig $rty),
+            );
+    };
     (@result_ret $e:ident, $r:ident, ()) => {
         $e.ret();
     };
@@ -361,6 +441,9 @@ macro_rules! managed_body {
     (@result_conv $e:ident, nint) => {
         $e.op($crate::dotnet::il::OpCode::Conv_I);
     };
+    // Any other result type (string, f64, a class, ...): the producing call
+    // already yields that type, so no conversion.
+    (@result_conv $e:ident, $other:tt) => {};
 
     (@catch $e:ident, $r:ident,) => {
         $e.pop(); // discard the exception
@@ -380,9 +463,9 @@ macro_rules! managed_body {
     };
 
     // ── body statements (muncher; arm order matters) ─────────────────
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,) => {};
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,) => {};
     // let x: Ty = str "lit";
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         let $dst:ident : $ty:tt = str $s:expr ; $($rest:tt)*
     ) => {
         let $dst: $crate::dotnet::il::ManagedLocal =
@@ -392,10 +475,10 @@ macro_rules! managed_body {
             );
         $e.ldstr($s);
         $dst.store($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
     // let n: i32 = len(arr);
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         let $dst:ident : i32 = len ( $arr:ident ) ; $($rest:tt)*
     ) => {
         let $dst: $crate::dotnet::il::ManagedLocal =
@@ -407,9 +490,9 @@ macro_rules! managed_body {
         $e.op($crate::dotnet::il::OpCode::Ldlen)
             .op($crate::dotnet::il::OpCode::Conv_I4);
         $dst.store($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         let $dst:ident : $ty:tt = $recv:ident . $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         let $dst: $crate::dotnet::il::ManagedLocal =
@@ -421,9 +504,9 @@ macro_rules! managed_body {
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
         $dst.store($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         let $dst:ident : $ty:tt = $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         let $dst: $crate::dotnet::il::ManagedLocal =
@@ -434,18 +517,18 @@ macro_rules! managed_body {
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
         $dst.store($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
     // result = const <expr>;
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         result = const $c:expr ; $($rest:tt)*
     ) => {
         $e.ldc_i4($c);
         $crate::managed_body!(@result_conv $e, $rty);
         $r.store($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         result = $recv:ident . $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         $recv.load_receiver($e);
@@ -453,43 +536,43 @@ macro_rules! managed_body {
         $m.emit_call($e);
         $crate::managed_body!(@result_conv $e, $rty);
         $r.store($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         result = $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
         $crate::managed_body!(@result_conv $e, $rty);
         $r.store($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         _ = $recv:ident . $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         $recv.load_receiver($e);
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
         $e.pop();
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         _ = $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
         $e.pop();
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
     // return; — leave the try region for the function epilogue.
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         return ; $($rest:tt)*
     ) => {
-        $e.branch($crate::dotnet::il::OpCode::Leave, $d);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $e.branch($lv, $d);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
     // for x: Ty in arr { ... }
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         for $x:ident : $ty:tt in $arr:ident { $($body:tt)* } $($rest:tt)*
     ) => {
         let __idx = $crate::dotnet::il::ManagedLocal::declare(
@@ -516,103 +599,103 @@ macro_rules! managed_body {
                 __idx.load(__e);
                 __e.op($crate::dotnet::il::OpCode::Ldelem_Ref);
                 $x.store(__e);
-                $crate::managed_body!(@stmts __e, $r, $rty, $d, $($body)*);
+                $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($body)*);
                 __idx.load(__e);
                 __e.ldc_i4(1).op($crate::dotnet::il::OpCode::Add);
                 __idx.store(__e);
             },
         );
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
     // if <cond> { ... } [else { ... }]
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         if $a:ident == $b:ident { $($then:tt)* } else { $($else:tt)* } $($rest:tt)*
     ) => {
         $a.load($e);
         $b.load($e);
         $e.op($crate::dotnet::il::OpCode::Ceq);
         $e.if_else(
-            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($then)*); },
-            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($else)*); },
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); },
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($else)*); },
         );
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         if $a:ident == $b:ident { $($then:tt)* } $($rest:tt)*
     ) => {
         $a.load($e);
         $b.load($e);
         $e.op($crate::dotnet::il::OpCode::Ceq);
-        $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($then)*); });
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); });
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         if $recv:ident . $m:ident ( $($args:tt)* ) { $($then:tt)* } else { $($else:tt)* } $($rest:tt)*
     ) => {
         $recv.load_receiver($e);
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
         $e.if_else(
-            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($then)*); },
-            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($else)*); },
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); },
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($else)*); },
         );
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         if $recv:ident . $m:ident ( $($args:tt)* ) { $($then:tt)* } $($rest:tt)*
     ) => {
         $recv.load_receiver($e);
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
-        $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($then)*); });
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); });
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         if $m:ident ( $($args:tt)* ) { $($then:tt)* } else { $($else:tt)* } $($rest:tt)*
     ) => {
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
         $e.if_else(
-            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($then)*); },
-            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($else)*); },
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); },
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($else)*); },
         );
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         if $m:ident ( $($args:tt)* ) { $($then:tt)* } $($rest:tt)*
     ) => {
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
-        $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($then)*); });
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); });
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         if $x:ident { $($then:tt)* } else { $($else:tt)* } $($rest:tt)*
     ) => {
         $x.load($e);
         $e.if_else(
-            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($then)*); },
-            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($else)*); },
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); },
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($else)*); },
         );
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         if $x:ident { $($then:tt)* } $($rest:tt)*
     ) => {
         $x.load($e);
-        $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $($then)*); });
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); });
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         raw | $re:ident | $body:block $($rest:tt)*
     ) => {
         {
             let $re: &mut $crate::dotnet::il::Emitter = &mut *$e;
             $body
         }
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         raw | $re:ident , $rr:ident | $body:block $($rest:tt)*
     ) => {
         {
@@ -620,40 +703,40 @@ macro_rules! managed_body {
             let $re: &mut $crate::dotnet::il::Emitter = &mut *$e;
             $body
         }
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
     // x = [recv.]m(...); — assign to an existing local.
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         $x:ident = $recv:ident . $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         $recv.load_receiver($e);
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
         $x.store($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         $x:ident = $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
         $x.store($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         $recv:ident . $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         $recv.load_receiver($e);
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
-    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         $m:ident ( $($args:tt)* ) ; $($rest:tt)*
     ) => {
         $crate::managed_body!(@args $e, $($args)*);
         $m.emit_call($e);
-        $crate::managed_body!(@stmts $e, $r, $rty, $d, $($rest)*);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
 
     // ── call arguments: locals, `const <i32 expr>`, or `str "lit"` ───
@@ -690,6 +773,7 @@ macro_rules! managed_body {
     (@local_sig i32) => { $crate::dotnet::signature::TypeSig::INT32 };
     (@local_sig i64) => { $crate::dotnet::signature::TypeSig::INT64 };
     (@local_sig nint) => { $crate::dotnet::signature::TypeSig::NATIVE_INT };
+    (@local_sig f32) => { $crate::dotnet::signature::TypeSig::Primitive($crate::dotnet::signature::PrimitiveType::R4) };
     (@local_sig f64) => { $crate::dotnet::signature::TypeSig::FLOAT64 };
     (@local_sig bool) => { $crate::dotnet::signature::TypeSig::BOOL };
     (@local_sig $t:ident) => { $t.clone() };
