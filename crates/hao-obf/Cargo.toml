@@ -1,0 +1,30 @@
+[package]
+name = "hao-obf"
+authors = ["Sam M."]
+version = "0.0.1"
+edition = "2021"
+description = "Obfuscate .NET assemblies with hao (renaming, control-flow, string/constant encryption)"
+license = "MIT"
+repository = "https://github.com/pigeonhands/hao"
+documentation = "https://docs.rs/hao-obf"
+readme = "README.md"
+keywords = ["dotnet", "obfuscation", "il", "metadata", "modding"]
+
+[dependencies]
+hao = { version = "0.0.20", path = "../hao" }
+thiserror = "2"
+facet = { version = "0.50.0-rc.7", optional = true }
+rsa = { version = "0.9", optional = true }
+sha2 = { version = "0.10", optional = true, features = ["oid"] }
+rand = { version = "0.8", optional = true }
+
+[features]
+default = ["integrity"]
+reflect = ["dep:facet", "hao/reflect"]
+# RSA-signed anti-tamper (Integrity). On by default; disable with
+# --no-default-features to drop the crypto deps.
+integrity = ["dep:rsa", "dep:sha2", "dep:rand"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

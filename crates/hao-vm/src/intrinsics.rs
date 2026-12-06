@@ -172,31 +172,49 @@ pub(crate) fn apply(
 
 /// Whether `insn` is a modeled `MemoryStream` constructor (`MemoryStream(byte[])`
 /// or the writable `MemoryStream(byte[], bool)`).
+///
+/// [`MemberToken::well_known_method`] resolves overloads by name only, so every
+/// `MemoryStream` `.ctor` collapses to the first-declared one; matching all three
+/// ctor variants recognizes any of them regardless of declaration order. The
+/// read/write split is decided later from the actual argument count, which is
+/// signature-accurate.
 pub(crate) fn is_memorystream_ctor(insn: &Instruction) -> bool {
     matches!(
         &insn.operand,
         Operand::Token(t) if matches!(
             t.well_known_method(),
             Some(WellKnownMethod::MemoryStream(
-                MemoryStreamMethod::NewFromBytes | MemoryStreamMethod::NewFromArrayWritable
+                MemoryStreamMethod::New
+                    | MemoryStreamMethod::NewBytes
+                    | MemoryStreamMethod::NewFromArrayWritable
             ))
         )
     )
 }
 
-/// Handles a modeled `MemoryStream` ctor: wrap the backing `byte[]` in a stream,
-/// sharing its storage so writes land in that array. `MemoryStream(byte[], bool)`
-/// supplies the writable flag; `MemoryStream(byte[])` is read-only.
+/// Handles a modeled `MemoryStream` ctor, distinguished by argument count (the
+/// overloads are name-collapsed, so [`is_memorystream_ctor`] can't tell them
+/// apart): `MemoryStream()` is an empty growable writable stream;
+/// `MemoryStream(byte[])` is read-only over the array; `MemoryStream(byte[], bool)`
+/// takes its writable flag. The backing storage is shared, so writes land in the
+/// `byte[]` the caller keeps.
 pub(crate) fn newobj_stream(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
-    // `MemoryStream(byte[], bool)` carries the writable flag on top of the array.
-    let writable = if member_param_count(insn) >= 2 {
-        emu.pop().as_i32()? != 0
-    } else {
-        false
-    };
-    let buf = match emu.pop() {
-        Value::Array(a) => a,
-        _ => return None,
+    let (buf, writable) = match member_param_count(insn) {
+        // `MemoryStream()` — empty, growable, writable.
+        0 => (Rc::new(RefCell::new(Vec::new())), true),
+        // `MemoryStream(byte[])` / `MemoryStream(byte[], bool)` — the optional
+        // trailing `bool` (on top of the array) is the writable flag.
+        n => {
+            let writable = if n >= 2 {
+                emu.pop().as_i32()? != 0
+            } else {
+                false
+            };
+            match emu.pop() {
+                Value::Array(a) => (a, writable),
+                _ => return None,
+            }
+        }
     };
     emu.push(Value::Stream(Rc::new(RefCell::new(ByteStream::new(
         buf, writable,

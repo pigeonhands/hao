@@ -248,6 +248,7 @@ pub enum SystemRuntimeCompilerServicesType {
     IsVolatile,
     FormattableStringFactory,
     RuntimeHelpers,
+    SuppressIldasmAttribute,
     DateTimeConstantAttribute,
     DecimalConstantAttribute,
     IUnknownConstantAttribute,
@@ -828,4 +829,15 @@ pub enum SystemGlobalizationType {
     RegionInfo,
     TextInfo,
     Calendar,
+}
+
+/// Well-known types in the `System.Security.Cryptography` namespace.
+#[allow(non_camel_case_types, missing_docs)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+pub enum SystemSecurityCryptographyType {
+    RSA,
+    SHA256,
+    HashAlgorithmName,
+    RSASignaturePadding,
 }

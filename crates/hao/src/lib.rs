@@ -73,4 +73,7 @@ pub mod prelude;
 pub mod reflect;
 pub mod sync;
 
-pub use dotnet::{module::resolver, Module};
+pub use dotnet::{
+    module::{resolver, ModulePe},
+    Module,
+};

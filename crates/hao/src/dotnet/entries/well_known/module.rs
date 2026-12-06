@@ -16,6 +16,7 @@ well_known_modules! {
     SystemRuntime                  => "System.Runtime"                : Microsoft,
     NetStandard                    => "netstandard"                   : NetStandard,
     SystemConsole                  => "System.Console"                : Microsoft,
+    SystemSecurityCryptography     => "System.Security.Cryptography"   : Microsoft,
     SystemRuntimeExtensions        => "System.Runtime.Extensions"     : Microsoft,
     SystemCollections              => "System.Collections"            : Microsoft,
     SystemObjectModel              => "System.ObjectModel"            : Microsoft,

@@ -6,7 +6,7 @@ use super::Module;
 use crate::dotnet::entries::well_known::WellKnown;
 use crate::dotnet::entries::{TypeDefOrRef, WellKnownMethod, WellKnownModule, WellKnownSigType};
 use crate::dotnet::il::MemberToken;
-use crate::dotnet::signature::{MethodSig, TypeSig};
+use crate::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
 use crate::error::Result;
 
 impl Module {
@@ -43,7 +43,36 @@ impl Module {
     /// `System.Private.CoreLib` has); types in `System.Runtime`, and every type
     /// on .NET Framework, come from corlib.
     fn import_declaring_type(&mut self, method: WellKnownMethod) -> Result<TypeDefOrRef> {
-        let ty = method.declaring();
+        self.import_type_or_corlib(method.declaring())
+    }
+
+    /// A signature type, importing the type it names (an existing reference
+    /// or loaded dependency first, otherwise from corlib).
+    fn import_sig_type(&mut self, ty: WellKnownSigType) -> Result<TypeSig> {
+        Ok(match ty {
+            WellKnownSigType::Void => TypeSig::VOID,
+            WellKnownSigType::Bool => TypeSig::BOOL,
+            WellKnownSigType::Char => TypeSig::CHAR,
+            WellKnownSigType::I32 => TypeSig::INT32,
+            WellKnownSigType::I64 => TypeSig::INT64,
+            WellKnownSigType::F64 => TypeSig::FLOAT64,
+            WellKnownSigType::F32 => TypeSig::Primitive(PrimitiveType::R4),
+            WellKnownSigType::U1 => TypeSig::Primitive(PrimitiveType::U1),
+            WellKnownSigType::U8 => TypeSig::Primitive(PrimitiveType::U8),
+            WellKnownSigType::NInt => TypeSig::NATIVE_INT,
+            WellKnownSigType::String => TypeSig::STRING,
+            WellKnownSigType::Object => TypeSig::OBJECT,
+            WellKnownSigType::Class(wk) => TypeSig::Class(self.import_type_or_corlib(wk)?),
+            WellKnownSigType::ValueType(wk) => TypeSig::value_type(self.import_type_or_corlib(wk)?),
+            WellKnownSigType::Array(inner) => TypeSig::sz_array(self.import_sig_type(*inner)?),
+        })
+    }
+
+    /// Imports a well-known type: an already-referenced type if present, else
+    /// from the assembly it lives in ([`WellKnown::module`]) for a .NET (Core)
+    /// module, else from corlib (every type on .NET Framework, and anything in
+    /// `System.Runtime`).
+    fn import_type_or_corlib(&mut self, ty: WellKnown) -> Result<TypeDefOrRef> {
         if let Ok(existing) = self.import_type(ty) {
             return Ok(existing);
         }
@@ -59,32 +88,6 @@ impl Module {
             self.import_type_from(assembly, ty)
         } else {
             self.corlib_type(ty)
-        }
-    }
-
-    /// A signature type, importing the type it names (an existing reference
-    /// or loaded dependency first, otherwise from corlib).
-    fn import_sig_type(&mut self, ty: WellKnownSigType) -> Result<TypeSig> {
-        Ok(match ty {
-            WellKnownSigType::Void => TypeSig::VOID,
-            WellKnownSigType::Bool => TypeSig::BOOL,
-            WellKnownSigType::Char => TypeSig::CHAR,
-            WellKnownSigType::I32 => TypeSig::INT32,
-            WellKnownSigType::I64 => TypeSig::INT64,
-            WellKnownSigType::F64 => TypeSig::FLOAT64,
-            WellKnownSigType::NInt => TypeSig::NATIVE_INT,
-            WellKnownSigType::String => TypeSig::STRING,
-            WellKnownSigType::Object => TypeSig::OBJECT,
-            WellKnownSigType::Class(wk) => TypeSig::Class(self.import_type_or_corlib(wk)?),
-            WellKnownSigType::ValueType(wk) => TypeSig::value_type(self.import_type_or_corlib(wk)?),
-            WellKnownSigType::Array(inner) => TypeSig::sz_array(self.import_sig_type(*inner)?),
-        })
-    }
-
-    fn import_type_or_corlib(&mut self, ty: WellKnown) -> Result<TypeDefOrRef> {
-        match self.import_type(ty) {
-            Ok(existing) => Ok(existing),
-            Err(_) => self.corlib_type(ty),
         }
     }
 }

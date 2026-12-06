@@ -567,3 +567,22 @@ fn roundtrip_entry_point_valid() {
         bytes[1]
     );
 }
+
+#[test]
+fn modulepe_carries_pe_and_round_trips() {
+    let sample = sample!();
+    // ModulePe keeps the parsed PE and reuses it on write (no re-parse).
+    let mpe = hao::ModulePe::from_bytes(&sample.bytes).unwrap();
+    assert!(!mpe.pe().sections.is_empty(), "carries PE sections");
+    // Deref exposes the Module API directly.
+    let types = mpe.all_types().len();
+    assert!(types > 1);
+
+    let written = mpe.write().unwrap();
+    let reloaded = Module::from_bytes(&written).unwrap();
+    assert_eq!(reloaded.all_types().len(), types);
+
+    let dir = out_dir(sample, "modulepe");
+    std::fs::write(dir.join("Sample.dll"), &written).unwrap();
+    assert_eq!(run(&dir), sample.expected_output);
+}

@@ -13,3 +13,4 @@ mod writer;
 
 pub use metadata::Metadata;
 pub use module::Module;
+pub use writer::{NoHook, WriterHook};

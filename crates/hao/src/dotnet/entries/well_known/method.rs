@@ -16,8 +16,9 @@
 //! `(valuetype { <WellKnown> })` or an array `[..]`.
 
 use super::{
-    SystemCollectionsType, SystemIoType, SystemReflectionType, SystemRuntimeCompilerServicesType,
-    SystemRuntimeInteropServicesType, SystemTextType, SystemType, WellKnown,
+    SystemCollectionsType, SystemDiagnosticsType, SystemIoType, SystemReflectionType,
+    SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
+    SystemSecurityCryptographyType, SystemTextType, SystemType, WellKnown,
 };
 /// A type in a well-known method's signature, as static metadata. Importing
 /// the method ([`Module::import_well_known_method`](crate::Module::import_well_known_method))
@@ -36,6 +37,12 @@ pub enum WellKnownSigType {
     I64,
     /// `double`.
     F64,
+    /// `float`.
+    F32,
+    /// `byte`.
+    U1,
+    /// `ulong`.
+    U8,
     /// `nint` (`IntPtr`).
     NInt,
     /// `string`.
@@ -84,6 +91,7 @@ well_known_methods! {
         IsNullOrEmpty = Static   "IsNullOrEmpty" (string)         -> bool;
         EqualsStr     = Instance "Equals"        (string)         -> bool;
         GetLength     = Instance "get_Length"    ()               -> i32;
+        GetChars      = Instance "get_Chars"     (i32)            -> char;
         SubstringI32  = Instance "Substring"     (i32)            -> string;
         ToUpper       = Instance "ToUpper"       ()               -> string;
         ToLower       = Instance "ToLower"       ()               -> string;
@@ -91,21 +99,28 @@ well_known_methods! {
         ReplaceStr    = Instance "Replace"       (string, string) -> string;
         Intern        = Static   "Intern"        (string)         -> string;
     }
-    Buffer(BufferMethod) = WellKnown::System(SystemType::Buffer) => {
-        BlockCopy = Static "BlockCopy" ({ WellKnown::System(SystemType::Array) }, i32, { WellKnown::System(SystemType::Array) }, i32, i32) -> void;
-    }
     ArrayType(ArrayTypeMethod) = WellKnown::System(SystemType::Array) => {
         CreateInstance = Static "CreateInstance" ({ WellKnown::System(SystemType::Type) }, i32) -> { WellKnown::System(SystemType::Array) };
     }
     Stream(StreamMethod) = WellKnown::SystemIo(SystemIoType::Stream) => {
-        GetLength = Instance "get_Length" ()                                                        -> i64;
-        ReadByte  = Instance "ReadByte"   ()                                                        -> i32;
-        Read      = Instance "Read"       ([(valuetype { WellKnown::System(SystemType::Byte) })], i32, i32) -> i32;
-        Write     = Instance "Write"      ([(valuetype { WellKnown::System(SystemType::Byte) })], i32, i32) -> void;
+        GetLength = Instance "get_Length" ()            -> i64;
+        ReadByte  = Instance "ReadByte"   ()            -> i32;
+        Read      = Instance "Read"       ([u8], i32, i32) -> i32;
+        Write     = Instance "Write"      ([u8], i32, i32) -> void;
+        CopyTo    = Instance "CopyTo"     ({ WellKnown::SystemIo(SystemIoType::Stream) }) -> void;
     }
     MemoryStream(MemoryStreamMethod) = WellKnown::SystemIo(SystemIoType::MemoryStream) => {
-        NewFromBytes         = Instance ".ctor" ([(valuetype { WellKnown::System(SystemType::Byte) })])       -> void;
-        NewFromArrayWritable = Instance ".ctor" ([(valuetype { WellKnown::System(SystemType::Byte) })], bool) -> void;
+        New                  = Instance ".ctor"   ()           -> void;
+        NewBytes             = Instance ".ctor"   ([u8])       -> void;
+        NewFromArrayWritable = Instance ".ctor"   ([u8], bool) -> void;
+        ToArray              = Instance "ToArray" ()           -> [u8];
+    }
+    BitConverter(BitConverterMethod) = WellKnown::System(SystemType::BitConverter) => {
+        ToInt32  = Static "ToInt32"  ([u8], i32) -> i32;
+        ToInt64  = Static "ToInt64"  ([u8], i32) -> i64;
+        ToSingle = Static "ToSingle" ([u8], i32) -> f32;
+        ToDouble = Static "ToDouble" ([u8], i32) -> f64;
+        ToUInt64 = Static "ToUInt64" ([u8], i32) -> u64;
     }
     StringBuilder(StringBuilderMethod) = WellKnown::SystemText(SystemTextType::StringBuilder) => {
         New           = Instance ".ctor"      ()       -> void;
@@ -122,8 +137,8 @@ well_known_methods! {
         GetUtf8       = Static   "get_UTF8"    ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
         GetUnicode    = Static   "get_Unicode" ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
         GetAscii      = Static   "get_ASCII"   ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
-        GetString     = Instance "GetString"   ([(valuetype { WellKnown::System(SystemType::Byte) })]) -> string;
-        GetStringPart = Instance "GetString"   ([(valuetype { WellKnown::System(SystemType::Byte) })], i32, i32) -> string;
+        GetString     = Instance "GetString"   ([u8]) -> string;
+        GetStringPart = Instance "GetString"   ([u8], i32, i32) -> string;
     }
     Math(MathMethod) = WellKnown::System(SystemType::Math) => {
         MaxI32 = Static "Max" (i32, i32) -> i32;
@@ -162,6 +177,8 @@ well_known_methods! {
         GetHResult = Instance "get_HResult" () -> i32;
     }
     Assembly(AssemblyMethod) = WellKnown::SystemReflection(SystemReflectionType::Assembly) => {
+        GetExecutingAssembly = Static "GetExecutingAssembly" () -> { WellKnown::SystemReflection(SystemReflectionType::Assembly) };
+        GetLocation          = Instance "get_Location"       () -> string;
         LoadFrom   = Static   "LoadFrom" (string) -> { WellKnown::SystemReflection(SystemReflectionType::Assembly) };
         GetName    = Instance "GetName"  ()       -> { WellKnown::SystemReflection(SystemReflectionType::AssemblyName) };
         GetTypeStr = Instance "GetType"  (string) -> { WellKnown::System(SystemType::Type) };
@@ -186,6 +203,36 @@ well_known_methods! {
     RuntimeHelpers(RuntimeHelpersMethod) = WellKnown::SystemRuntimeCompilerServices(SystemRuntimeCompilerServicesType::RuntimeHelpers) => {
         PrepareMethod   = Static "PrepareMethod"   ((valuetype { WellKnown::System(SystemType::RuntimeMethodHandle) })) -> void;
         InitializeArray = Static "InitializeArray" ({ WellKnown::System(SystemType::Array) }, (valuetype { WellKnown::System(SystemType::RuntimeFieldHandle) })) -> void;
+    }
+    Buffer(BufferMethod) = WellKnown::System(SystemType::Buffer) => {
+        ByteLength = Static "ByteLength" ({ WellKnown::System(SystemType::Array) })           -> i32;
+        GetByte    = Static "GetByte"    ({ WellKnown::System(SystemType::Array) }, i32)      -> u8;
+        SetByte    = Static "SetByte"    ({ WellKnown::System(SystemType::Array) }, i32, u8)  -> void;
+        BlockCopy  = Static "BlockCopy"  ({ WellKnown::System(SystemType::Array) }, i32, { WellKnown::System(SystemType::Array) }, i32, i32) -> void;
+    }
+    Sha256(Sha256Method) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::SHA256) => {
+        HashData = Static "HashData" ([u8]) -> [u8];
+    }
+    HashAlgorithmName(HashAlgorithmNameMethod) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::HashAlgorithmName) => {
+        GetSha256 = Static "get_SHA256" () -> (valuetype { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::HashAlgorithmName) });
+    }
+    RsaSignaturePadding(RsaSignaturePaddingMethod) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSASignaturePadding) => {
+        GetPkcs1 = Static "get_Pkcs1" () -> { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSASignaturePadding) };
+    }
+    Rsa(RsaMethod) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSA) => {
+        Create             = Static   "Create"             ()                                       -> { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSA) };
+        FromXmlString      = Instance "FromXmlString"      (string)                                 -> void;
+        VerifyHash         = Instance "VerifyHash"         ([u8], [u8], (valuetype { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::HashAlgorithmName) }), { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSASignaturePadding) }) -> bool;
+    }
+    Debugger(DebuggerMethod) = WellKnown::SystemDiagnostics(SystemDiagnosticsType::Debugger) => {
+        GetIsAttached = Static "get_IsAttached" () -> bool;
+    }
+    StreamReader(StreamReaderMethod) = WellKnown::SystemIo(SystemIoType::StreamReader) => {
+        NewStream = Instance ".ctor"     ({ WellKnown::SystemIo(SystemIoType::Stream) }) -> void;
+        ReadToEnd = Instance "ReadToEnd" ()                                               -> string;
+    }
+    File(FileMethod) = WellKnown::SystemIo(SystemIoType::File) => {
+        ReadAllBytes = Static "ReadAllBytes" (string) -> [u8];
     }
     AppDomain(AppDomainMethod) = WellKnown::System(SystemType::AppDomain) => {
         GetCurrentDomain = Static   "get_CurrentDomain" () -> { WellKnown::System(SystemType::AppDomain) };

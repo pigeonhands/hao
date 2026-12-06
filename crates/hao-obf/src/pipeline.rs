@@ -1,0 +1,125 @@
+//! The protection pipeline: the [`Protection`] trait, the [`Context`] passed to
+//! each one, and progress reporting.
+//!
+//! A run builds a [`Context`] around the module and a seeded
+//! [`Random`](crate::rng::Random), then applies each protection in turn. Each
+//! protection draws from its own named RNG stream, so adding or reordering
+//! protections does not disturb another's choices.
+
+use crate::rng::Random;
+use crate::Result;
+use hao::Module;
+
+/// Something that happens during a run, reported to a [`Progress`] sink.
+#[derive(Debug, Clone)]
+pub enum ProgressEvent<'a> {
+    /// The run is starting, with the number of protections to apply.
+    Begin {
+        /// How many protections will run.
+        protections: usize,
+    },
+    /// A protection is starting.
+    ProtectionBegin {
+        /// The protection's name.
+        name: &'a str,
+    },
+    /// A protection has finished.
+    ProtectionEnd {
+        /// The protection's name.
+        name: &'a str,
+    },
+    /// A free-form message from a protection.
+    Message(&'a str),
+    /// The run has finished.
+    End,
+}
+
+/// A receiver of [`ProgressEvent`]s. Attach one to observe a run; the default
+/// run is silent.
+pub trait Progress {
+    /// Called for each event, in order.
+    fn event(&mut self, event: &ProgressEvent<'_>);
+}
+
+/// A [`Progress`] sink that ignores everything.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoProgress;
+
+impl Progress for NoProgress {
+    fn event(&mut self, _event: &ProgressEvent<'_>) {}
+}
+
+/// A [`Progress`] sink that calls a closure for each event.
+impl<F: FnMut(&ProgressEvent<'_>)> Progress for F {
+    fn event(&mut self, event: &ProgressEvent<'_>) {
+        self(event)
+    }
+}
+
+/// A recorded name change (e.g. from the rename protection), old to new.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Symbol {
+    /// The original name (a type's full name, or a member's simple name).
+    pub old: String,
+    /// The generated name.
+    pub new: String,
+}
+
+/// The state a protection operates on: the module being obfuscated, the run's
+/// random generator, and a place to record name changes.
+pub struct Context<'a> {
+    /// The module being obfuscated, mutated in place.
+    pub module: &'a mut Module,
+    /// The run's root generator. Call [`Random::stream`] with a protection id
+    /// for an independent, reproducible sub-stream.
+    pub rng: Random,
+    /// Name changes recorded during the run (see [`Symbol`]).
+    pub symbols: Vec<Symbol>,
+}
+
+impl<'a> Context<'a> {
+    /// A context over `module`, seeded with `seed`.
+    pub fn new(module: &'a mut Module, seed: u64) -> Self {
+        Self {
+            module,
+            rng: Random::new(seed),
+            symbols: Vec::new(),
+        }
+    }
+}
+
+/// One obfuscation pass. Implement this and register it with
+/// [`Obfuscator::add_protection`](crate::Obfuscator::add_protection) to add a
+/// pass of your own.
+pub trait Protection: std::any::Any + std::fmt::Debug {
+    /// A short, stable name, also used as the RNG stream id.
+    fn name(&self) -> &str;
+
+    /// Applies the protection to the module in `cx`.
+    fn run(&self, cx: &mut Context<'_>) -> Result<()>;
+
+    /// An optional hook to transform the final written bytes (e.g. append a
+    /// tamper-detection trailer). Applied by [`Obfuscator::write`](crate::Obfuscator::write).
+    fn writer_hook(&self) -> Option<Box<dyn hao::dotnet::WriterHook>> {
+        None
+    }
+}
+
+/// Applies `protections` to `cx`, reporting to `progress`.
+pub fn run_all(
+    cx: &mut Context<'_>,
+    protections: &[&dyn Protection],
+    progress: &mut dyn Progress,
+) -> Result<()> {
+    progress.event(&ProgressEvent::Begin {
+        protections: protections.len(),
+    });
+    for &protection in protections {
+        let name = protection.name();
+        progress.event(&ProgressEvent::ProtectionBegin { name });
+        protection.run(cx)?;
+        progress.event(&ProgressEvent::ProtectionEnd { name });
+    }
+    progress.event(&ProgressEvent::End);
+    Ok(())
+}

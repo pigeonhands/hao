@@ -29,13 +29,20 @@
 /// Parameter and return types are Rust tokens mapped to
 /// [`TypeSig`](crate::dotnet::signature::TypeSig): `i64`, `i32`, `nint`,
 /// `f64`, `bool`, `object`, `string`, a single-dimension array `[T]`
-/// (e.g. `[object]`), and `()` (return only).  `#[unmanaged_callers_only]`
+/// (e.g. `[object]`), and `()` (return only); a braced `{ expr }` passes an
+/// arbitrary [`TypeSig`](crate::dotnet::signature::TypeSig) for types the tokens
+/// don't cover (a class, `byte[]`, ...).  `#[unmanaged_callers_only]`
 /// resolves and attaches the corlib `UnmanagedCallersOnlyAttribute`.
 ///
 /// Body expressions are evaluated first, in the caller's context — so `?`
 /// inside them propagates to the enclosing function with the caller's error
 /// type — and the metadata registration then runs in its own
 /// `hao::error::Result` scope, returned from the macro.
+///
+/// A `managed { }` body is built during registration, after the methods
+/// declared before it — so its `methods { }` section may name an earlier
+/// sibling (bound under that method's own name as its `MemberToken`). Naming a
+/// method declared later is a compile error.
 ///
 /// # Example
 ///
@@ -111,13 +118,13 @@ macro_rules! dotnet_class {
         let $mname = $crate::callchain!(@from_class params( $($p : $pk),* ), $($cc)*);
         $crate::dotnet_class!(@bind $($rest)*);
     };
+    // `managed {}` bodies build in phase 2 (see `@register`), so they can name
+    // sibling methods declared before them. Nothing to pre-bind here.
     (@bind
         $( #[$attr:ident] )?
         fn $mname:ident ( $($p:ident : $pk:tt),* $(,)? ) -> $ret:tt
             = managed { $($mb:tt)* } ; $($rest:tt)*
     ) => {
-        #[allow(non_snake_case)]
-        let $mname = $crate::managed_body!(@from_class params( $($p : $pk),* ), $($mb)*);
         $crate::dotnet_class!(@bind $($rest)*);
     };
     (@bind
@@ -130,14 +137,16 @@ macro_rules! dotnet_class {
         $crate::dotnet_class!(@bind $($rest)*);
     };
 
-    // ── phase 2: build the sig and register each method ──────────────
+    // ── phase 2: register each method in declaration order, binding its
+    //    token (`let <Name> = MemberToken::Method(entry)`) so a later
+    //    `managed {}` body can call a sibling declared before it ──
     (@register $module:ident, $class:ident,) => {};
     (@register $module:ident, $class:ident,
         $( #[$attr:ident] )?
         fn $mname:ident ( $($p:ident : $pk:tt),* $(,)? ) -> $ret:tt
             = chain { $($cc:tt)* } ; $($rest:tt)*
     ) => {
-        $crate::dotnet_class!(@add $module, $class,
+        $crate::dotnet_class!(@add $module, $class, body = $mname,
             $( #[$attr] )? fn $mname ( $($p : $pk),* ) -> $ret);
         $crate::dotnet_class!(@register $module, $class, $($rest)*);
     };
@@ -146,7 +155,9 @@ macro_rules! dotnet_class {
         fn $mname:ident ( $($p:ident : $pk:tt),* $(,)? ) -> $ret:tt
             = managed { $($mb:tt)* } ; $($rest:tt)*
     ) => {
+        // Built here (not phase 1): earlier siblings' tokens are in scope.
         $crate::dotnet_class!(@add $module, $class,
+            body = $crate::managed_body!(@from_class params( $($p : $pk),* ), $($mb)*),
             $( #[$attr] )? fn $mname ( $($p : $pk),* ) -> $ret);
         $crate::dotnet_class!(@register $module, $class, $($rest)*);
     };
@@ -155,11 +166,11 @@ macro_rules! dotnet_class {
         fn $mname:ident ( $($p:ident : $pk:tt),* $(,)? ) -> $ret:tt
             = $body:expr ; $($rest:tt)*
     ) => {
-        $crate::dotnet_class!(@add $module, $class,
+        $crate::dotnet_class!(@add $module, $class, body = $mname,
             $( #[$attr] )? fn $mname ( $($p : $pk),* ) -> $ret);
         $crate::dotnet_class!(@register $module, $class, $($rest)*);
     };
-    (@add $module:ident, $class:ident,
+    (@add $module:ident, $class:ident, body = $body:expr,
         $( #[$attr:ident] )?
         fn $mname:ident ( $($p:ident : $pk:tt),* ) -> $ret:tt
     ) => {
@@ -171,9 +182,12 @@ macro_rules! dotnet_class {
                 ::std::vec![ $( $crate::dotnet_class!(@ty $pk) ),* ],
             ),
         )
-        .with_body($mname);
+        .with_body($body);
         $( __method = __method.with_attribute($crate::dotnet_class!(@attr $module, $attr)); )?
-        $class.add_method(__method);
+        // Bind the method's token under its own name for later sibling bodies.
+        #[allow(non_snake_case, unused_variables)]
+        let $mname =
+            $crate::dotnet::il::MemberToken::Method($class.add_method(__method));
     };
 
     // ── attributes ───────────────────────────────────────────────────
@@ -196,5 +210,8 @@ macro_rules! dotnet_class {
     (@ty [ $elem:tt ]) => {
         $crate::dotnet::signature::TypeSig::sz_array($crate::dotnet_class!(@ty $elem))
     };
+    // Escape hatch: a braced expression is used verbatim as the `TypeSig`,
+    // for types the tokens above don't cover (a class, `byte[]`, ...).
+    (@ty { $e:expr }) => { $e };
     (@ty ()) => { $crate::dotnet::signature::TypeSig::VOID };
 }

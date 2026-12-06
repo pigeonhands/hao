@@ -129,6 +129,12 @@ macro_rules! well_known_namespaces {
                     (Cow::Borrowed(namespace), Cow::Borrowed(name))
                 }
             }
+
+            impl From<$sub> for WellKnown {
+                fn from(ty: $sub) -> Self {
+                    WellKnown::$variant(ty)
+                }
+            }
         )+
     };
 }
@@ -208,6 +214,9 @@ macro_rules! wk_sig_type {
     (i32) => { WellKnownSigType::I32 };
     (i64) => { WellKnownSigType::I64 };
     (f64) => { WellKnownSigType::F64 };
+    (f32) => { WellKnownSigType::F32 };
+    (u8) => { WellKnownSigType::U1 };
+    (u64) => { WellKnownSigType::U8 };
     (nint) => { WellKnownSigType::NInt };
     (string) => { WellKnownSigType::String };
     (object) => { WellKnownSigType::Object };

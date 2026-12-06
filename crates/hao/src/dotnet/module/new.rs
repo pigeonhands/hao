@@ -218,7 +218,11 @@ impl Module {
     /// [`WellKnown::module`] and adding the reference automatically — so no
     /// assembly name is needed, e.g.
     /// `import_well_known_type(WellKnown::System(SystemType::Uri))`.
-    pub fn import_well_known_type(&mut self, ty: WellKnown) -> crate::error::Result<TypeDefOrRef> {
+    pub fn import_well_known_type(
+        &mut self,
+        ty: impl Into<WellKnown>,
+    ) -> crate::error::Result<TypeDefOrRef> {
+        let ty = ty.into();
         let module = ty.module();
         self.add_assembly_ref(module);
         self.import_type_from(module.assembly_name(), ty)
