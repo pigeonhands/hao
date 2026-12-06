@@ -33,6 +33,7 @@
 mod error;
 pub mod marker;
 pub mod pipeline;
+pub mod rename;
 pub mod rng;
 
 pub use error::{Error, Result};
@@ -52,11 +53,15 @@ const DEFAULT_SEED: u64 = 0x0068_616F_5F6F_6266;
 #[derive(Debug, Clone)]
 pub struct Obfuscator {
     seed: u64,
+    rename: Option<rename::Rename>,
 }
 
 impl Default for Obfuscator {
     fn default() -> Self {
-        Self { seed: DEFAULT_SEED }
+        Self {
+            seed: DEFAULT_SEED,
+            rename: Some(rename::Rename::default()),
+        }
     }
 }
 
@@ -72,6 +77,18 @@ impl Obfuscator {
         self
     }
 
+    /// Configures the rename protection (replacing the default).
+    pub fn rename(mut self, rename: rename::Rename) -> Self {
+        self.rename = Some(rename);
+        self
+    }
+
+    /// Disables the rename protection.
+    pub fn without_rename(mut self) -> Self {
+        self.rename = None;
+        self
+    }
+
     /// Applies the configured protections to `module` in place, silently.
     pub fn obfuscate(&self, module: &mut Module) -> Result<()> {
         self.obfuscate_with(module, &mut NoProgress)
@@ -84,7 +101,15 @@ impl Obfuscator {
     pub fn obfuscate_with(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
         marker::mark(module)?;
         let mut cx = Context::new(module, self.seed);
-        let protections: Vec<Box<dyn Protection>> = Vec::new();
+        let protections = self.build_protections();
         pipeline::run_all(&mut cx, &protections, progress)
+    }
+
+    fn build_protections(&self) -> Vec<Box<dyn Protection>> {
+        let mut protections: Vec<Box<dyn Protection>> = Vec::new();
+        if let Some(rename) = &self.rename {
+            protections.push(Box::new(rename.clone()));
+        }
+        protections
     }
 }

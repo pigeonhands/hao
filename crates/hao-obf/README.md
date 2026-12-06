@@ -12,8 +12,10 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
 
 **Work in progress.** Planned, in order:
 
-- [ ] **Rename** — types, methods, fields and more, with references fixed up; decodable and
-      reversible name modes with a `symbols.map`
+- [x] **Rename** — types, methods and fields, references fixed up via hao's shared handles;
+      conservative policy (skips virtual/special/P-Invoke/public-by-default); `Short` and
+      `Sequential` name modes. (Vtable-aware renaming of overrides and a `symbols.map` export
+      are follow-ups.)
 - [ ] **Control flow** — switch-dispatcher flattening with an opaque-predicate key transform,
       honoring exception-handler regions (pure IL, semantics preserved)
 - [ ] Constants (string/number encryption), resource encryption, anti-ILDasm, reference proxies
