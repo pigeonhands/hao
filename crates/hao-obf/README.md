@@ -10,27 +10,26 @@ itself.
 It is the counterpart of a hao-based deobfuscator: output is stamped with a marker attribute, so a
 deobfuscator can detect and reverse it (the two validate each other round-trip).
 
-**Work in progress.** Implemented so far:
+## Protections
 
-- [x] **Rename** — types, methods and fields, references fixed up via hao's shared handles;
-      conservative policy (skips virtual/special/P-Invoke/public-by-default); `Short` and
-      `Sequential` name modes. (Vtable-aware renaming of overrides and a `symbols.map` export
-      are follow-ups.)
-- [x] **Control flow** — switch-dispatcher flattening with an opaque-predicate key transform;
-      only reroutes where the evaluation stack is empty (pure IL, semantics preserved).
-      (Exception-handler regions and `switch` instructions are follow-ups.)
-- [x] **Constants (string + number encryption)** — each `ldstr` and full-width numeric literal
-      (`ldc.i4/i8/r4/r8`) becomes `ldstr <encoded>; call Decode…`, via injected xor decoders
-      (strings through UTF-8, numbers through `BitConverter`). Configurable per kind. (Array
-      initializers, a stronger keystream, and byte-level parity are follow-ups.)
-- [x] **Anti-ILDasm** — stamps `SuppressIldasmAttribute` so `ildasm` refuses the assembly
-      (pure metadata, execution-neutral)
-- [x] **Reference proxy** (mild) — static `call`s are redirected through generated forwarder
-      methods, so call sites no longer reference the target directly. (Instance/virtual calls,
-      delegate/field proxies and token encoding are follow-ups.)
-- [x] **Anti-debug** — injects a `<Module>` cctor that exits if a managed debugger is attached
-      (`Debugger.IsAttached`), using BCL calls only (no P/Invoke)
-- [ ] Resource encryption, number/array encryption, anti-tamper
+All are in [`hao_obf::protections`](https://docs.rs/hao-obf/latest/hao_obf/protections/index.html);
+each has a `::new()` / `::default()` and is included in `Obfuscator::all()`.
+
+| Protection | Struct (under `hao_obf::`) | What it does |
+| --- | --- | --- |
+| Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) into opaque literals decoded at runtime by an injected method. |
+| Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects direct static `call`s through generated forwarder methods, hiding the target reference at the call site. |
+| Rename | `protections::rename::Rename` | Renames types, methods and fields (references fixed up via hao's shared handles); `Short` / `Sequential` modes; conservative `CanRename` policy. |
+| Anti-debug | `protections::anti_debug::AntiDebug` | Injects a `<Module>` static constructor that exits if a managed debugger is attached (BCL-only, no P/Invoke). |
+| Control flow | `protections::controlflow::ControlFlow` | Flattens a method into a `switch` dispatcher with an opaque-predicate key; only reroutes where the evaluation stack is empty (semantics preserved). |
+| Anti-ILDasm | `protections::anti_ildasm::AntiIlDasm` | Stamps `SuppressIldasmAttribute` so `ildasm` refuses to disassemble (pure metadata, execution-neutral). |
+
+The marker attribute `ObfuscatedByHaoAttribute` is always stamped (not a selectable protection).
+
+**Planned / out of scope:** TypeScramble, control-flow exception-handler support + jump mangler,
+reference-proxy for instance/virtual calls, vtable-aware rename + `symbols.map`, resource
+encryption, anti-dump (pure-IL, on the roadmap); invalid-metadata and anti-tamper (need a hao
+PE-writer hook, planned); x86/native modes, the packer and integrity (out of scope).
 
 ```rust
 use hao::prelude::*;
