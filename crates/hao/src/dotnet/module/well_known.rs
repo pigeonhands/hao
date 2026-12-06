@@ -4,10 +4,12 @@
 
 use super::Module;
 use crate::dotnet::entries::well_known::WellKnown;
-use crate::dotnet::entries::{TypeDefOrRef, WellKnownMethod, WellKnownModule, WellKnownSigType};
+use crate::dotnet::entries::{
+    ResolutionScope, TypeDefOrRef, WellKnownMethod, WellKnownModule, WellKnownSigType,
+};
 use crate::dotnet::il::MemberToken;
 use crate::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
-use crate::error::Result;
+use crate::error::{HaoError, Result};
 
 impl Module {
     /// Imports a [`WellKnownMethod`] — a common BCL member whose signature is
@@ -77,6 +79,27 @@ impl Module {
     /// module, else from corlib (every type on .NET Framework, and anything in
     /// `System.Runtime`).
     fn import_type_or_corlib(&mut self, ty: WellKnown) -> Result<TypeDefOrRef> {
+        // A nested well-known type is referenced through its enclosing type: import
+        // that type first, then a `TypeRef` scoped to it (nested types have an empty
+        // namespace), as ECMA-335 requires. Handled before the flat path so a nested
+        // type never collapses to an assembly-scoped, empty-namespace reference.
+        if let Some(parent) = ty.enclosing() {
+            let (_, name) = ty.metadata_full_name();
+            let parent_ref = match self.import_type_or_corlib(parent)? {
+                TypeDefOrRef::TypeRef(r) => r,
+                other => {
+                    return Err(HaoError::Import(format!(
+                        "nested type {name}: enclosing type {} did not import as a reference",
+                        other.full_name()
+                    )))
+                }
+            };
+            return Ok(TypeDefOrRef::TypeRef(self.find_or_add_type_ref(
+                ResolutionScope::TypeRef(parent_ref),
+                "",
+                name,
+            )));
+        }
         if let Ok(existing) = self.import_type(ty) {
             return Ok(existing);
         }

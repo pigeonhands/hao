@@ -49,7 +49,10 @@ well_known_namespaces! {
     "System.Security.Permissions" in SystemRuntime => SystemSecurityPermissions(SystemSecurityPermissionsType),
     "System.Windows.Forms" in SystemWindowsForms => SystemWindowsForms(SystemWindowsFormsType),
     "System.Runtime" in SystemRuntime => SystemRuntime(SystemRuntimeType),
-    "System.Text" in SystemRuntime => SystemText(SystemTextType),
+    "System.Text" in SystemRuntime => SystemText(SystemTextType) nested {
+        // <enclosing type variant> => <new WellKnown variant>(<nested sub-enum>)
+        StringBuilder => StringBuilderNested(StringBuilderNestedType),
+    },
     "System.Threading.Tasks.Sources" in SystemThreadingTasks => SystemThreadingTasksSources(SystemThreadingTasksSourcesType),
     "System.IO" in SystemRuntime => SystemIo(SystemIoType),
     "System.Globalization" in SystemRuntime => SystemGlobalization(SystemGlobalizationType),

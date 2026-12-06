@@ -34,6 +34,7 @@ macro_rules! well_known_namespaces {
     ( $(
         $ns:literal in $module:ident $( ( $( $ty:ident in $ty_module:ident ),+ $(,)? ) )?
             => $variant:ident($sub:ident)
+            $( nested { $( $encl:ident => $nvariant:ident($nsub:ident) ),+ $(,)? } )?
     ),+ $(,)? ) => {
         /// A well-known .NET type, grouped by namespace. `full_name`,
         /// `type_name` and the sub-enums' `name` strip the generic arity suffix
@@ -44,6 +45,10 @@ macro_rules! well_known_namespaces {
             $(
                 #[doc = concat!("A type in the `", $ns, "` namespace.")]
                 $variant($sub),
+                $( $(
+                    #[doc = concat!("A type nested in a `", $ns, "` type.")]
+                    $nvariant($nsub),
+                )+ )?
             )+
         }
 
@@ -57,13 +62,48 @@ macro_rules! well_known_namespaces {
                 })
             }
 
+            /// The enclosing type of a nested well-known type, or `None` for a
+            /// top-level (namespace) type. `StringBuilder/AppendInterpolatedStringHandler`
+            /// returns `StringBuilder`.
+            pub fn enclosing(&self) -> Option<WellKnown> {
+                match self {
+                    $(
+                        Self::$variant(_) => None,
+                        $( $( Self::$nvariant(_) => Some(WellKnown::$variant($sub::$encl)), )+ )?
+                    )+
+                }
+            }
+
+            /// The nested well-known type named `name` inside `parent`, if hao
+            /// knows it — the nested analogue of [`from_full_name`](Self::from_full_name),
+            /// used to recognize a nested-type reference by walking its scope chain.
+            pub fn from_nested(parent: WellKnown, name: &str) -> Option<WellKnown> {
+                match parent {
+                    $( $( $(
+                        WellKnown::$variant($sub::$encl) =>
+                            $nsub::from_type_name(name).map(WellKnown::$nvariant),
+                    )+ )? )+
+                    _ => None,
+                }
+            }
+
+            /// Identity — the const counterpart of `From`/`Into`, so a `WellKnown`
+            /// and a bare sub-enum variant are interchangeable in the static
+            /// method-signature tables (which need a const, not a trait call).
+            pub const fn to_well_known(self) -> WellKnown {
+                self
+            }
+
             /// The `(namespace, name)` pair as it appears in metadata, with a
             /// generic type's arity suffix: `("System", "Nullable`1")`. This is
             /// what references and name comparisons use, and what
             /// [`from_full_name`](Self::from_full_name) parses.
             pub fn metadata_full_name(&self) -> (&'static str, &'static str) {
                 match self {
-                    $( Self::$variant(ty) => ($ns, ty.metadata_name()), )+
+                    $(
+                        Self::$variant(ty) => ($ns, ty.metadata_name()),
+                        $( $( Self::$nvariant(ty) => ("", ty.metadata_name()), )+ )?
+                    )+
                 }
             }
 
@@ -72,7 +112,10 @@ macro_rules! well_known_namespaces {
             /// [`metadata_full_name`](Self::metadata_full_name) to refer to the type.
             pub fn full_name(&self) -> (&'static str, &'static str) {
                 match self {
-                    $( Self::$variant(ty) => ($ns, ty.name()), )+
+                    $(
+                        Self::$variant(ty) => ($ns, ty.name()),
+                        $( $( Self::$nvariant(ty) => ("", ty.name()), )+ )?
+                    )+
                 }
             }
 
@@ -98,6 +141,7 @@ macro_rules! well_known_namespaces {
                             #[allow(unreachable_patterns)]
                             _ => WellKnownModule::$module,
                         },
+                        $( $( Self::$nvariant(_) => WellKnown::$variant($sub::$encl).module(), )+ )?
                     )+
                 }
             }
@@ -121,6 +165,12 @@ macro_rules! well_known_namespaces {
                 pub fn metadata_name(&self) -> &'static str {
                     self.into()
                 }
+
+                /// This type as a [`WellKnown`] — the const counterpart of
+                /// `From`, usable in the static method-signature tables.
+                pub const fn to_well_known(self) -> WellKnown {
+                    WellKnown::$variant(self)
+                }
             }
 
             impl TypeName for $sub {
@@ -135,6 +185,44 @@ macro_rules! well_known_namespaces {
                     WellKnown::$variant(ty)
                 }
             }
+
+            $( $(
+                impl $nsub {
+                    /// Parses a metadata type name into this nested well-known type.
+                    pub fn from_type_name(name: &str) -> Option<Self> {
+                        name.parse().ok()
+                    }
+
+                    /// The type name without the generic arity suffix, for display.
+                    pub fn name(&self) -> &'static str {
+                        strip_arity(self.into())
+                    }
+
+                    /// The type name as it appears in metadata.
+                    pub fn metadata_name(&self) -> &'static str {
+                        self.into()
+                    }
+
+                    /// This nested type as a [`WellKnown`] — the const
+                    /// counterpart of `From`, for the signature tables.
+                    pub const fn to_well_known(self) -> WellKnown {
+                        WellKnown::$nvariant(self)
+                    }
+                }
+
+                impl TypeName for $nsub {
+                    fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
+                        let (namespace, name) = WellKnown::$nvariant(*self).metadata_full_name();
+                        (Cow::Borrowed(namespace), Cow::Borrowed(name))
+                    }
+                }
+
+                impl From<$nsub> for WellKnown {
+                    fn from(ty: $nsub) -> Self {
+                        WellKnown::$nvariant(ty)
+                    }
+                }
+            )+ )?
         )+
     };
 }
@@ -224,9 +312,11 @@ macro_rules! wk_sig_type {
     (nint) => { WellKnownSigType::NInt };
     (string) => { WellKnownSigType::String };
     (object) => { WellKnownSigType::Object };
-    ({ $wk:expr }) => { WellKnownSigType::Class($wk) };
-    // A value type, wrapped in parens: (valuetype { WellKnown::... })
-    ((valuetype { $wk:expr })) => { WellKnownSigType::ValueType($wk) };
+    // A class type: `{ SystemType::Object }` or a full `{ WellKnown::.. }`
+    // (both `Into<WellKnown>` via the const `to_well_known`).
+    ({ $wk:expr }) => { WellKnownSigType::Class($wk.to_well_known()) };
+    // A value type, wrapped in parens: (valuetype { SystemType::.. })
+    ((valuetype { $wk:expr })) => { WellKnownSigType::ValueType($wk.to_well_known()) };
     // An array, in brackets: [object], [{ WellKnown::... }]
     ([$($inner:tt)+]) => { WellKnownSigType::Array(&wk_sig_type!($($inner)+)) };
 }
@@ -245,14 +335,15 @@ macro_rules! wk_is_instance {
 ///
 /// ```ignore
 /// well_known_methods! {
-///     // Group(SubEnum) = <declaring WellKnown type> => { .. }
-///     Console(ConsoleMethod) = WellKnown::System(SystemType::Console) => {
+///     // Group(SubEnum) on <declaring type> => { .. }  (any Into<WellKnown>: a
+///     // sub-enum variant like `SystemType::Console`, or a full `WellKnown::..`)
+///     Console(ConsoleMethod) on SystemType::Console => {
 ///         // Variant = Static|Instance "<.NET name>" (<params>) -> <ret>;
 ///         WriteLineStr = Static "WriteLine" (string) -> void;
 ///         ReadLine     = Static "ReadLine"  ()       -> string;
 ///     }
-///     Object(ObjectMethod) = WellKnown::System(SystemType::Object) => {
-///         GetType = Instance "GetType" () -> { WellKnown::System(SystemType::Type) };
+///     Object(ObjectMethod) on SystemType::Object => {
+///         GetType = Instance "GetType" () -> { SystemType::Type };
 ///     }
 /// }
 /// ```
@@ -262,7 +353,9 @@ macro_rules! wk_is_instance {
 /// - `Group(SubEnum)` becomes the variant `WellKnownMethod::Group(SubEnum)` and
 ///   the per-type enum `SubEnum` (`ConsoleMethod`), whose variants are the
 ///   group's methods. A bare `SubEnum` value converts into `WellKnownMethod`.
-/// - `= <expr>` is the declaring type, a [`WellKnown`](crate::dotnet::entries::well_known::WellKnown) expression.
+/// - `on <expr>` is the declaring type: anything `Into<WellKnown>`, so a bare
+///   sub-enum variant (`SystemType::Console`) or a full
+///   [`WellKnown`](crate::dotnet::entries::well_known::WellKnown) expression.
 ///   The assembly it lives in comes from the type
 ///   ([`WellKnown::module`](crate::dotnet::entries::well_known::WellKnown::module)).
 ///
@@ -275,8 +368,8 @@ macro_rules! wk_is_instance {
 /// - primitives: `void`, `bool`, `char`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`,
 ///   `u32`, `u64`, `f32`, `f64`, `nint`
 /// - `string`, `object`
-/// - a class type: `{ WellKnown::... }`
-/// - a value type: `(valuetype { WellKnown::... })`
+/// - a class type: `{ SystemType::Object }` (or a full `{ WellKnown::.. }`)
+/// - a value type: `(valuetype { SystemType::.. })`
 /// - an array: `[<any of these>]`, e.g. `[object]` or `[{ WellKnown::... }]`
 ///
 /// Generated: [`WellKnownMethod`](crate::dotnet::entries::well_known::WellKnownMethod) with `declaring`,
@@ -287,7 +380,7 @@ macro_rules! wk_is_instance {
 /// turns a method into references in a module.
 macro_rules! well_known_methods {
     ( $(
-        $group:ident($sub:ident) = $declaring:expr => {
+        $group:ident($sub:ident) on $declaring:expr => {
             $( $variant:ident = $kind:ident $name:literal ( $($param:tt),* $(,)? ) -> $ret:tt ; )+
         }
     )+ ) => {
@@ -306,7 +399,7 @@ macro_rules! well_known_methods {
         impl WellKnownMethod {
             /// The declaring type, as a [`WellKnown`] (which is itself a `TypeName`).
             pub fn declaring(self) -> WellKnown {
-                match self { $( Self::$group(_) => $declaring, )+ }
+                match self { $( Self::$group(_) => $declaring.into(), )+ }
             }
 
 
@@ -346,7 +439,7 @@ macro_rules! well_known_methods {
             pub fn from_declaring_and_name(declaring: WellKnown, name: &str) -> Option<WellKnownMethod> {
                 match name {
                     $( $(
-                        $name if declaring == $declaring => {
+                        $name if declaring == $declaring.into() => {
                             Some(WellKnownMethod::$group($sub::$variant))
                         }
                     )+ )+
@@ -391,10 +484,23 @@ macro_rules! well_known_methods {
                     match self { $( Self::$variant => wk_is_instance!($kind), )+ }
                 }
                 fn params(self) -> &'static [WellKnownSigType] {
-                    match self { $( Self::$variant => &[ $( wk_sig_type!($param) ),* ], )+ }
+                    // A `const` item (not inline `&[..]`) so the elements' const
+                    // `to_well_known()` calls const-evaluate rather than needing
+                    // rvalue static promotion, which doesn't cover `fn` calls.
+                    match self { $(
+                        Self::$variant => {
+                            const P: &[WellKnownSigType] = &[ $( wk_sig_type!($param) ),* ];
+                            P
+                        }
+                    )+ }
                 }
                 fn ret(self) -> WellKnownSigType {
-                    match self { $( Self::$variant => wk_sig_type!($ret), )+ }
+                    match self { $(
+                        Self::$variant => {
+                            const R: WellKnownSigType = wk_sig_type!($ret);
+                            R
+                        }
+                    )+ }
                 }
             }
         )+

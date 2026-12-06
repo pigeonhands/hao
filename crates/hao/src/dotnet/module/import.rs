@@ -316,8 +316,9 @@ impl Entry<Method> {
 
 impl Module {
     /// The type reference to `namespace.name` in `scope`, adding it if this
-    /// module has none.
-    fn find_or_add_type_ref(
+    /// module has none. `pub(super)` so the well-known import path can build a
+    /// nested-type reference (scope = the enclosing type's `TypeRef`).
+    pub(super) fn find_or_add_type_ref(
         &mut self,
         scope: ResolutionScope,
         namespace: &str,

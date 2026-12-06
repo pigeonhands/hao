@@ -17,8 +17,8 @@
 //! array `[..]`.
 
 use super::{
-    SystemCollectionsType, SystemDiagnosticsType, SystemIoType, SystemReflectionType,
-    SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
+    StringBuilderNestedType, SystemCollectionsType, SystemDiagnosticsType, SystemIoType,
+    SystemReflectionType, SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
     SystemSecurityCryptographyType, SystemTextType, SystemType, WellKnown,
 };
 /// A type in a well-known method's signature, as static metadata. Importing
@@ -69,7 +69,7 @@ pub enum WellKnownSigType {
 // The vocabulary. Which assembly a declaring type lives in comes from the
 // type (`WellKnown::module`), not from here.
 well_known_methods! {
-    Console(ConsoleMethod) = WellKnown::System(SystemType::Console) => {
+    Console(ConsoleMethod) on SystemType::Console => {
         WriteLine     = Static "WriteLine" ()        -> void;
         WriteLineStr  = Static "WriteLine" (string)  -> void;
         WriteLineObj  = Static "WriteLine" (object)  -> void;
@@ -79,22 +79,22 @@ well_known_methods! {
         WriteStr      = Static "Write"     (string)  -> void;
         ReadLine      = Static "ReadLine"  ()        -> string;
     }
-    Object(ObjectMethod) = WellKnown::System(SystemType::Object) => {
+    Object(ObjectMethod) on SystemType::Object => {
         Ctor            = Instance ".ctor"           ()               -> void;
         ToString        = Instance "ToString"        ()               -> string;
         GetHashCode     = Instance "GetHashCode"     ()               -> i32;
-        GetType         = Instance "GetType"         ()               -> { WellKnown::System(SystemType::Type) };
+        GetType         = Instance "GetType"         ()               -> { SystemType::Type };
         EqualsObj       = Instance "Equals"          (object)         -> bool;
         ReferenceEquals = Static   "ReferenceEquals" (object, object) -> bool;
     }
-    Type(TypeMethod) = WellKnown::System(SystemType::Type) => {
+    Type(TypeMethod) on SystemType::Type => {
         GetFullName       = Instance "get_FullName"     ()       -> string;
         GetName           = Instance "get_Name"         ()       -> string;
-        GetMethodStr      = Instance "GetMethod"        (string) -> { WellKnown::SystemReflection(SystemReflectionType::MethodInfo) };
-        GetTypeFromHandle = Static   "GetTypeFromHandle" ((valuetype { WellKnown::System(SystemType::RuntimeTypeHandle) })) -> { WellKnown::System(SystemType::Type) };
-        GetElementType    = Instance "GetElementType"   ()       -> { WellKnown::System(SystemType::Type) };
+        GetMethodStr      = Instance "GetMethod"        (string) -> { SystemReflectionType::MethodInfo };
+        GetTypeFromHandle = Static   "GetTypeFromHandle" ((valuetype { SystemType::RuntimeTypeHandle })) -> { SystemType::Type };
+        GetElementType    = Instance "GetElementType"   ()       -> { SystemType::Type };
     }
-    String(StringMethod) = WellKnown::System(SystemType::String) => {
+    String(StringMethod) on SystemType::String => {
         Concat2       = Static   "Concat"        (string, string)         -> string;
         Concat3       = Static   "Concat"        (string, string, string) -> string;
         FormatObj     = Static   "Format"        (string, object)         -> string;
@@ -118,29 +118,29 @@ well_known_methods! {
         ToUpperInv    = Instance "ToUpperInvariant" ()                    -> string;
         ToLowerInv    = Instance "ToLowerInvariant" ()                    -> string;
     }
-    Int32(Int32Method) = WellKnown::System(SystemType::Int32) => {
+    Int32(Int32Method) on SystemType::Int32 => {
         ToString = Instance "ToString" () -> string;
     }
-    Enum(EnumMethod) = WellKnown::System(SystemType::Enum) => {
-        HasFlag = Instance "HasFlag" ({ WellKnown::System(SystemType::Enum) }) -> bool;
+    Enum(EnumMethod) on SystemType::Enum => {
+        HasFlag = Instance "HasFlag" ({ SystemType::Enum }) -> bool;
     }
-    ArrayType(ArrayTypeMethod) = WellKnown::System(SystemType::Array) => {
-        CreateInstance = Static "CreateInstance" ({ WellKnown::System(SystemType::Type) }, i32) -> { WellKnown::System(SystemType::Array) };
+    ArrayType(ArrayTypeMethod) on SystemType::Array => {
+        CreateInstance = Static "CreateInstance" ({ SystemType::Type }, i32) -> { SystemType::Array };
     }
-    Stream(StreamMethod) = WellKnown::SystemIo(SystemIoType::Stream) => {
+    Stream(StreamMethod) on SystemIoType::Stream => {
         GetLength = Instance "get_Length" ()            -> i64;
         ReadByte  = Instance "ReadByte"   ()            -> i32;
         Read      = Instance "Read"       ([u8], i32, i32) -> i32;
         Write     = Instance "Write"      ([u8], i32, i32) -> void;
-        CopyTo    = Instance "CopyTo"     ({ WellKnown::SystemIo(SystemIoType::Stream) }) -> void;
+        CopyTo    = Instance "CopyTo"     ({ SystemIoType::Stream }) -> void;
     }
-    MemoryStream(MemoryStreamMethod) = WellKnown::SystemIo(SystemIoType::MemoryStream) => {
+    MemoryStream(MemoryStreamMethod) on SystemIoType::MemoryStream => {
         New                  = Instance ".ctor"   ()           -> void;
         NewBytes             = Instance ".ctor"   ([u8])       -> void;
         NewFromArrayWritable = Instance ".ctor"   ([u8], bool) -> void;
         ToArray              = Instance "ToArray" ()           -> [u8];
     }
-    BitConverter(BitConverterMethod) = WellKnown::System(SystemType::BitConverter) => {
+    BitConverter(BitConverterMethod) on SystemType::BitConverter => {
         ToInt32     = Static "ToInt32"  ([u8], i32) -> i32;
         ToInt64     = Static "ToInt64"  ([u8], i32) -> i64;
         ToUInt32    = Static "ToUInt32" ([u8], i32) -> u32;
@@ -150,27 +150,33 @@ well_known_methods! {
         GetBytesI32 = Static "GetBytes" (i32)       -> [u8];
         GetBytesI64 = Static "GetBytes" (i64)       -> [u8];
     }
-    StringBuilder(StringBuilderMethod) = WellKnown::SystemText(SystemTextType::StringBuilder) => {
+    StringBuilder(StringBuilderMethod) on SystemTextType::StringBuilder => {
         New           = Instance ".ctor"      ()       -> void;
         NewStr        = Instance ".ctor"      (string) -> void;
-        AppendStr     = Instance "Append"     (string) -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
-        AppendChar    = Instance "Append"     (char)   -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
-        AppendI32     = Instance "Append"     (i32)    -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
-        AppendObj     = Instance "Append"     (object) -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
-        AppendLineStr = Instance "AppendLine" (string) -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
-        InsertStr     = Instance "Insert"     (i32, string) -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
-        Clear         = Instance "Clear"      ()       -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
+        AppendStr     = Instance "Append"     (string) -> { SystemTextType::StringBuilder };
+        AppendChar    = Instance "Append"     (char)   -> { SystemTextType::StringBuilder };
+        AppendI32     = Instance "Append"     (i32)    -> { SystemTextType::StringBuilder };
+        AppendObj     = Instance "Append"     (object) -> { SystemTextType::StringBuilder };
+        AppendLineStr = Instance "AppendLine" (string) -> { SystemTextType::StringBuilder };
+        InsertStr     = Instance "Insert"     (i32, string) -> { SystemTextType::StringBuilder };
+        Clear         = Instance "Clear"      ()       -> { SystemTextType::StringBuilder };
         ToString      = Instance "ToString"   ()       -> string;
     }
-    Encoding(EncodingMethod) = WellKnown::SystemText(SystemTextType::Encoding) => {
-        GetUtf8       = Static   "get_UTF8"    ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
-        GetUnicode    = Static   "get_Unicode" ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
-        GetAscii      = Static   "get_ASCII"   ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
+    AppendInterpolatedStringHandler(AppendInterpolatedStringHandlerMethod)
+        on StringBuilderNestedType::AppendInterpolatedStringHandler => {
+        New             = Instance ".ctor" (i32, i32, { SystemTextType::StringBuilder }) -> void;
+        AppendLiteral   = Instance "AppendLiteral"   (string) -> void;
+        AppendFormatted = Instance "AppendFormatted" (object) -> void;
+    }
+    Encoding(EncodingMethod) on SystemTextType::Encoding => {
+        GetUtf8       = Static   "get_UTF8"    ()                   -> { SystemTextType::Encoding };
+        GetUnicode    = Static   "get_Unicode" ()                   -> { SystemTextType::Encoding };
+        GetAscii      = Static   "get_ASCII"   ()                   -> { SystemTextType::Encoding };
         GetString     = Instance "GetString"   ([u8]) -> string;
         GetStringPart = Instance "GetString"   ([u8], i32, i32) -> string;
         GetBytes      = Instance "GetBytes"     (string) -> [u8];
     }
-    Math(MathMethod) = WellKnown::System(SystemType::Math) => {
+    Math(MathMethod) on SystemType::Math => {
         MaxI32   = Static "Max"      (i32, i32) -> i32;
         MinI32   = Static "Min"      (i32, i32) -> i32;
         AbsI32   = Static "Abs"      (i32)      -> i32;
@@ -182,7 +188,7 @@ well_known_methods! {
         Sqrt     = Static "Sqrt"     (f64)      -> f64;
         Pow      = Static "Pow"      (f64, f64) -> f64;
     }
-    Convert(ConvertMethod) = WellKnown::System(SystemType::Convert) => {
+    Convert(ConvertMethod) on SystemType::Convert => {
         ToStringObj      = Static "ToString"         (object) -> string;
         ToInt32Str       = Static "ToInt32"          (string) -> i32;
         ToInt64Str       = Static "ToInt64"          (string) -> i64;
@@ -190,113 +196,113 @@ well_known_methods! {
         FromBase64String = Static "FromBase64String" (string) -> [u8];
         ToBase64String   = Static "ToBase64String"   ([u8])   -> string;
     }
-    Environment(EnvironmentMethod) = WellKnown::System(SystemType::Environment) => {
+    Environment(EnvironmentMethod) on SystemType::Environment => {
         GetNewLine                = Static "get_NewLine"            ()       -> string;
         GetMachineName            = Static "get_MachineName"        ()       -> string;
         GetProcessorCount         = Static "get_ProcessorCount"     ()       -> i32;
         GetEnvironmentVariableStr = Static "GetEnvironmentVariable" (string) -> string;
         Exit                      = Static "Exit"                   (i32)    -> void;
     }
-    Gc(GcMethod) = WellKnown::System(SystemType::GC) => {
+    Gc(GcMethod) on SystemType::GC => {
         Collect              = Static "Collect"              ()    -> void;
         CollectGen           = Static "Collect"              (i32) -> void;
         SuppressFinalize     = Static "SuppressFinalize"     (object) -> void;
         TryStartNoGCRegion   = Static "TryStartNoGCRegion"  (i64) -> bool;
         EndNoGCRegion        = Static "EndNoGCRegion"        ()    -> void;
     }
-    Marshal(MarshalMethod) = WellKnown::SystemRuntimeInteropServices(SystemRuntimeInteropServicesType::Marshal) => {
+    Marshal(MarshalMethod) on SystemRuntimeInteropServicesType::Marshal => {
         PtrToStringAuto      = Static "PtrToStringAuto"      (nint)   -> string;
         StringToCoTaskMemUni = Static "StringToCoTaskMemUni" (string) -> nint;
         FreeCoTaskMem        = Static "FreeCoTaskMem"        (nint)   -> void;
-        UnsafeAddrOfPinnedArrayElement = Static "UnsafeAddrOfPinnedArrayElement" ({ WellKnown::System(SystemType::Array) }, i32) -> nint;
+        UnsafeAddrOfPinnedArrayElement = Static "UnsafeAddrOfPinnedArrayElement" ({ SystemType::Array }, i32) -> nint;
     }
-    Array(ArrayMethod) = WellKnown::System(SystemType::Array) => {
+    Array(ArrayMethod) on SystemType::Array => {
         GetLength = Instance "get_Length" () -> i32;
     }
-    Exception(ExceptionMethod) = WellKnown::System(SystemType::Exception) => {
+    Exception(ExceptionMethod) on SystemType::Exception => {
         GetHResult = Instance "get_HResult" () -> i32;
     }
-    Assembly(AssemblyMethod) = WellKnown::SystemReflection(SystemReflectionType::Assembly) => {
-        GetExecutingAssembly = Static "GetExecutingAssembly" () -> { WellKnown::SystemReflection(SystemReflectionType::Assembly) };
+    Assembly(AssemblyMethod) on SystemReflectionType::Assembly => {
+        GetExecutingAssembly = Static "GetExecutingAssembly" () -> { SystemReflectionType::Assembly };
         GetLocation          = Instance "get_Location"       () -> string;
-        LoadFrom   = Static   "LoadFrom" (string) -> { WellKnown::SystemReflection(SystemReflectionType::Assembly) };
-        GetName    = Instance "GetName"  ()       -> { WellKnown::SystemReflection(SystemReflectionType::AssemblyName) };
-        GetTypeStr = Instance "GetType"  (string) -> { WellKnown::System(SystemType::Type) };
-        GetTypes   = Instance "GetTypes" ()       -> [{ WellKnown::System(SystemType::Type) }];
+        LoadFrom   = Static   "LoadFrom" (string) -> { SystemReflectionType::Assembly };
+        GetName    = Instance "GetName"  ()       -> { SystemReflectionType::AssemblyName };
+        GetTypeStr = Instance "GetType"  (string) -> { SystemType::Type };
+        GetTypes   = Instance "GetTypes" ()       -> [{ SystemType::Type }];
     }
-    TypeExt(TypeExtMethod) = WellKnown::System(SystemType::Type) => {
-        GetTypeStatic = Static   "GetType"    (string) -> { WellKnown::System(SystemType::Type) };
-        GetMethodBF   = Instance "GetMethod"  (string, (valuetype { WellKnown::SystemReflection(SystemReflectionType::BindingFlags) })) -> { WellKnown::SystemReflection(SystemReflectionType::MethodInfo) };
-        GetMethodsBF  = Instance "GetMethods" ((valuetype { WellKnown::SystemReflection(SystemReflectionType::BindingFlags) })) -> [{ WellKnown::SystemReflection(SystemReflectionType::MethodInfo) }];
+    TypeExt(TypeExtMethod) on SystemType::Type => {
+        GetTypeStatic = Static   "GetType"    (string) -> { SystemType::Type };
+        GetMethodBF   = Instance "GetMethod"  (string, (valuetype { SystemReflectionType::BindingFlags })) -> { SystemReflectionType::MethodInfo };
+        GetMethodsBF  = Instance "GetMethods" ((valuetype { SystemReflectionType::BindingFlags })) -> [{ SystemReflectionType::MethodInfo }];
     }
-    MethodBase(MethodBaseMethod) = WellKnown::SystemReflection(SystemReflectionType::MethodBase) => {
-        GetMethodHandle = Instance "get_MethodHandle" () -> (valuetype { WellKnown::System(SystemType::RuntimeMethodHandle) });
-        GetParameters   = Instance "GetParameters"    () -> [{ WellKnown::SystemReflection(SystemReflectionType::ParameterInfo) }];
+    MethodBase(MethodBaseMethod) on SystemReflectionType::MethodBase => {
+        GetMethodHandle = Instance "get_MethodHandle" () -> (valuetype { SystemType::RuntimeMethodHandle });
+        GetParameters   = Instance "GetParameters"    () -> [{ SystemReflectionType::ParameterInfo }];
         GetIsGenericMethodDefinition = Instance "get_IsGenericMethodDefinition" () -> bool;
     }
-    ParameterInfo(ParameterInfoMethod) = WellKnown::SystemReflection(SystemReflectionType::ParameterInfo) => {
-        GetParameterType = Instance "get_ParameterType" () -> { WellKnown::System(SystemType::Type) };
+    ParameterInfo(ParameterInfoMethod) on SystemReflectionType::ParameterInfo => {
+        GetParameterType = Instance "get_ParameterType" () -> { SystemType::Type };
     }
-    RuntimeMethodHandle(RuntimeMethodHandleMethod) = WellKnown::System(SystemType::RuntimeMethodHandle) => {
+    RuntimeMethodHandle(RuntimeMethodHandleMethod) on SystemType::RuntimeMethodHandle => {
         GetFunctionPointer = Instance "GetFunctionPointer" () -> nint;
     }
-    RuntimeHelpers(RuntimeHelpersMethod) = WellKnown::SystemRuntimeCompilerServices(SystemRuntimeCompilerServicesType::RuntimeHelpers) => {
-        PrepareMethod   = Static "PrepareMethod"   ((valuetype { WellKnown::System(SystemType::RuntimeMethodHandle) })) -> void;
-        InitializeArray = Static "InitializeArray" ({ WellKnown::System(SystemType::Array) }, (valuetype { WellKnown::System(SystemType::RuntimeFieldHandle) })) -> void;
+    RuntimeHelpers(RuntimeHelpersMethod) on SystemRuntimeCompilerServicesType::RuntimeHelpers => {
+        PrepareMethod   = Static "PrepareMethod"   ((valuetype { SystemType::RuntimeMethodHandle })) -> void;
+        InitializeArray = Static "InitializeArray" ({ SystemType::Array }, (valuetype { SystemType::RuntimeFieldHandle })) -> void;
     }
-    Buffer(BufferMethod) = WellKnown::System(SystemType::Buffer) => {
-        ByteLength = Static "ByteLength" ({ WellKnown::System(SystemType::Array) })           -> i32;
-        GetByte    = Static "GetByte"    ({ WellKnown::System(SystemType::Array) }, i32)      -> u8;
-        SetByte    = Static "SetByte"    ({ WellKnown::System(SystemType::Array) }, i32, u8)  -> void;
-        BlockCopy  = Static "BlockCopy"  ({ WellKnown::System(SystemType::Array) }, i32, { WellKnown::System(SystemType::Array) }, i32, i32) -> void;
+    Buffer(BufferMethod) on SystemType::Buffer => {
+        ByteLength = Static "ByteLength" ({ SystemType::Array })           -> i32;
+        GetByte    = Static "GetByte"    ({ SystemType::Array }, i32)      -> u8;
+        SetByte    = Static "SetByte"    ({ SystemType::Array }, i32, u8)  -> void;
+        BlockCopy  = Static "BlockCopy"  ({ SystemType::Array }, i32, { SystemType::Array }, i32, i32) -> void;
     }
-    Sha256(Sha256Method) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::SHA256) => {
+    Sha256(Sha256Method) on SystemSecurityCryptographyType::SHA256 => {
         HashData = Static "HashData" ([u8]) -> [u8];
     }
-    HashAlgorithmName(HashAlgorithmNameMethod) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::HashAlgorithmName) => {
-        GetSha256 = Static "get_SHA256" () -> (valuetype { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::HashAlgorithmName) });
+    HashAlgorithmName(HashAlgorithmNameMethod) on SystemSecurityCryptographyType::HashAlgorithmName => {
+        GetSha256 = Static "get_SHA256" () -> (valuetype { SystemSecurityCryptographyType::HashAlgorithmName });
     }
-    RsaSignaturePadding(RsaSignaturePaddingMethod) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSASignaturePadding) => {
-        GetPkcs1 = Static "get_Pkcs1" () -> { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSASignaturePadding) };
+    RsaSignaturePadding(RsaSignaturePaddingMethod) on SystemSecurityCryptographyType::RSASignaturePadding => {
+        GetPkcs1 = Static "get_Pkcs1" () -> { SystemSecurityCryptographyType::RSASignaturePadding };
     }
-    Rsa(RsaMethod) = WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSA) => {
-        Create             = Static   "Create"             ()                                       -> { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSA) };
+    Rsa(RsaMethod) on SystemSecurityCryptographyType::RSA => {
+        Create             = Static   "Create"             ()                                       -> { SystemSecurityCryptographyType::RSA };
         FromXmlString      = Instance "FromXmlString"      (string)                                 -> void;
-        VerifyHash         = Instance "VerifyHash"         ([u8], [u8], (valuetype { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::HashAlgorithmName) }), { WellKnown::SystemSecurityCryptography(SystemSecurityCryptographyType::RSASignaturePadding) }) -> bool;
+        VerifyHash         = Instance "VerifyHash"         ([u8], [u8], (valuetype { SystemSecurityCryptographyType::HashAlgorithmName }), { SystemSecurityCryptographyType::RSASignaturePadding }) -> bool;
     }
-    Debugger(DebuggerMethod) = WellKnown::SystemDiagnostics(SystemDiagnosticsType::Debugger) => {
+    Debugger(DebuggerMethod) on SystemDiagnosticsType::Debugger => {
         GetIsAttached = Static "get_IsAttached" () -> bool;
     }
-    StreamReader(StreamReaderMethod) = WellKnown::SystemIo(SystemIoType::StreamReader) => {
-        NewStream = Instance ".ctor"     ({ WellKnown::SystemIo(SystemIoType::Stream) }) -> void;
+    StreamReader(StreamReaderMethod) on SystemIoType::StreamReader => {
+        NewStream = Instance ".ctor"     ({ SystemIoType::Stream }) -> void;
         ReadToEnd = Instance "ReadToEnd" ()                                               -> string;
     }
-    File(FileMethod) = WellKnown::SystemIo(SystemIoType::File) => {
+    File(FileMethod) on SystemIoType::File => {
         ReadAllBytes = Static "ReadAllBytes" (string) -> [u8];
         ReadAllText = Static "ReadAllText" (string) -> string;
     }
-    AppDomain(AppDomainMethod) = WellKnown::System(SystemType::AppDomain) => {
-        GetCurrentDomain = Static   "get_CurrentDomain" () -> { WellKnown::System(SystemType::AppDomain) };
-        GetAssemblies    = Instance "GetAssemblies"     () -> [{ WellKnown::SystemReflection(SystemReflectionType::Assembly) }];
+    AppDomain(AppDomainMethod) on SystemType::AppDomain => {
+        GetCurrentDomain = Static   "get_CurrentDomain" () -> { SystemType::AppDomain };
+        GetAssemblies    = Instance "GetAssemblies"     () -> [{ SystemReflectionType::Assembly }];
     }
-    AssemblyName(AssemblyNameMethod) = WellKnown::SystemReflection(SystemReflectionType::AssemblyName) => {
+    AssemblyName(AssemblyNameMethod) on SystemReflectionType::AssemblyName => {
         GetName = Instance "get_Name" () -> string;
     }
-    MemberInfo(MemberInfoMethod) = WellKnown::SystemReflection(SystemReflectionType::MemberInfo) => {
+    MemberInfo(MemberInfoMethod) on SystemReflectionType::MemberInfo => {
         GetName = Instance "get_Name" () -> string;
     }
-    StringExt(StringExtMethod) = WellKnown::System(SystemType::String) => {
+    StringExt(StringExtMethod) on SystemType::String => {
         OpEquality = Static "op_Equality" (string, string) -> bool;
     }
-    ArrayList(ArrayListMethod) = WellKnown::SystemCollections(SystemCollectionsType::ArrayList) => {
+    ArrayList(ArrayListMethod) on SystemCollectionsType::ArrayList => {
         New     = Instance ".ctor"   ()       -> void;
         Add     = Instance "Add"     (object) -> i32;
         ToArray = Instance "ToArray" ()       -> [object];
     }
-    IEnumerable(IEnumerableMethod) = WellKnown::SystemCollections(SystemCollectionsType::IEnumerable) => {
-        GetEnumerator = Instance "GetEnumerator" () -> { WellKnown::SystemCollections(SystemCollectionsType::IEnumerator) };
+    IEnumerable(IEnumerableMethod) on SystemCollectionsType::IEnumerable => {
+        GetEnumerator = Instance "GetEnumerator" () -> { SystemCollectionsType::IEnumerator };
     }
-    IEnumerator(IEnumeratorMethod) = WellKnown::SystemCollections(SystemCollectionsType::IEnumerator) => {
+    IEnumerator(IEnumeratorMethod) on SystemCollectionsType::IEnumerator => {
         MoveNext   = Instance "MoveNext"    () -> bool;
         GetCurrent = Instance "get_Current" () -> object;
     }
@@ -471,5 +477,62 @@ mod tests {
             WellKnownMethod::Environment(EnvironmentMethod::GetNewLine).method_name(),
             "get_NewLine"
         );
+    }
+
+    #[test]
+    fn nested_well_known_type_imports_and_recognizes() {
+        use crate::dotnet::entries::ResolutionScope;
+
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        // A method on the nested type System.Text.StringBuilder/AppendInterpolatedStringHandler.
+        let token = module
+            .import_well_known_method(AppendInterpolatedStringHandlerMethod::AppendLiteral)
+            .expect("nested well-known method imports");
+
+        // Its declaring type is referenced as a nested TypeRef: empty namespace,
+        // scope = the enclosing StringBuilder TypeRef, Outer/Inner full name.
+        let nested = module
+            .type_refs
+            .iter()
+            .find(|t| t.get().name == "AppendInterpolatedStringHandler")
+            .expect("the nested type is referenced")
+            .clone();
+        let nested = nested.get();
+        assert_eq!(nested.namespace, "");
+        assert_eq!(
+            nested.full_name(),
+            "System.Text.StringBuilder/AppendInterpolatedStringHandler"
+        );
+        match &nested.scope {
+            Some(ResolutionScope::TypeRef(parent)) => {
+                assert_eq!(parent.get().full_name(), "System.Text.StringBuilder");
+            }
+            other => panic!("nested type must be scoped to its enclosing TypeRef, got {other:?}"),
+        }
+
+        // And the imported token recognizes back to the nested well-known method
+        // (walking the scope chain: nested TypeRef -> StringBuilder -> corlib).
+        assert_eq!(
+            token.well_known_method(),
+            Some(WellKnownMethod::AppendInterpolatedStringHandler(
+                AppendInterpolatedStringHandlerMethod::AppendLiteral
+            ))
+        );
+    }
+
+    #[test]
+    fn nested_type_ctor_and_formatted_import() {
+        // The ctor (with a StringBuilder-typed parameter, itself a well-known
+        // type) and AppendFormatted import without error.
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        for m in [
+            AppendInterpolatedStringHandlerMethod::New,
+            AppendInterpolatedStringHandlerMethod::AppendFormatted,
+        ] {
+            let token = module
+                .import_well_known_method(m)
+                .expect("nested well-known method imports");
+            assert!(matches!(token, MemberToken::MemberRef(_)));
+        }
     }
 }

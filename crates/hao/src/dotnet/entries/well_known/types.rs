@@ -770,6 +770,16 @@ pub enum SystemTextType {
     NormalizationForm,
 }
 
+/// Well-known types nested inside `System.Text.StringBuilder`. A nested type's
+/// metadata namespace is empty; its enclosing type is given by the `nested`
+/// section of the namespace table (`namespaces.rs`).
+#[allow(non_camel_case_types, missing_docs)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+pub enum StringBuilderNestedType {
+    AppendInterpolatedStringHandler,
+}
+
 /// Well-known types in the `System.Threading.Tasks.Sources` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]

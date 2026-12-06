@@ -140,12 +140,19 @@ impl TypeRef {
         matches!(&self.scope, Some(ResolutionScope::AssemblyRef(r)) if r.get().is_corlib())
     }
 
-    /// The matching [`WellKnown`] type, if this is a core library type hao knows about.
+    /// The matching [`WellKnown`] type, if this is a core library type hao knows
+    /// about — including a nested one, resolved by walking the enclosing-type
+    /// scope chain (the chain's root must be corlib).
     pub fn well_known(&self) -> Option<WellKnown> {
-        if self.is_corlib() {
-            WellKnown::from_full_name(&self.namespace, &self.name)
-        } else {
-            None
+        match &self.scope {
+            // Nested: resolve the enclosing type's `WellKnown` (recursing up the
+            // scope chain), then the nested name within it.
+            Some(ResolutionScope::TypeRef(parent)) => {
+                WellKnown::from_nested(parent.get().well_known()?, &self.name)
+            }
+            // Top-level corlib type.
+            _ if self.is_corlib() => WellKnown::from_full_name(&self.namespace, &self.name),
+            _ => None,
         }
     }
 
