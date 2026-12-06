@@ -17,6 +17,7 @@ pub mod blocks;
 pub mod cflow;
 pub mod confuserex;
 pub mod emul;
+pub mod inline;
 pub mod pipeline;
 
 pub use confuserex::ConfuserEx;

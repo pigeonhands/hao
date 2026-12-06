@@ -46,10 +46,13 @@ pub fn deobfuscate(mut module: Module) -> Result<Module> {
 /// body. A method is rewritten only when simplification actually changed it, so
 /// methods we do not improve keep their exact original IL.
 pub fn simplify_methods(module: &Module) {
+    let resolver = crate::inline::PureMethodResolver;
     for method in module.all_methods() {
         method.edit_body(|body| {
             let mut blocks = Blocks::from_body(body);
-            if cflow::simplify(&mut blocks) {
+            let inlined = crate::inline::inline_calls(&mut blocks, &resolver);
+            let simplified = cflow::simplify(&mut blocks);
+            if inlined || simplified {
                 *body = blocks.to_body();
             }
         });
