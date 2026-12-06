@@ -149,12 +149,20 @@ fn write_exception_handlers(
             };
             let try_offset = offset_of(h.try_start)?;
             let handler_offset = offset_of(h.handler_start)?;
+            let region = |end: Label, start: u32, what: &str| {
+                offset_of(end)?.checked_sub(start).ok_or_else(|| {
+                    HaoError::WriteError(format!(
+                        "exception handler {what} ends (offset {}) before it starts (offset {start})",
+                        offset_of(end).unwrap_or(0),
+                    ))
+                })
+            };
             Ok(Clause {
                 flags,
                 try_offset,
-                try_length: offset_of(h.try_end)? - try_offset,
+                try_length: region(h.try_end, try_offset, "try block")?,
                 handler_offset,
-                handler_length: offset_of(h.handler_end)? - handler_offset,
+                handler_length: region(h.handler_end, handler_offset, "handler")?,
                 class_or_filter,
             })
         })
