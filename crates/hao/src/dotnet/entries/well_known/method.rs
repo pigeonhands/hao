@@ -183,6 +183,17 @@ well_known_methods! {
         // The generic overload C# emits for `sb.Append($"..{x}..")`: AppendFormatted<T>(T).
         AppendFormattedT<T> = Instance "AppendFormatted" ((generic T)) -> void;
     }
+    // The flat handler C# lowers a standalone `$"..{x}.."` to: it accumulates its
+    // own string (not into a StringBuilder) and ends in `ToStringAndClear`. A
+    // top-level value type, so not nested like `AppendInterpolatedStringHandler`.
+    DefaultInterpolatedStringHandler(DefaultInterpolatedStringHandlerMethod)
+        on SystemRuntimeCompilerServicesType::DefaultInterpolatedStringHandler => {
+        New                 = Instance ".ctor"            (i32, i32)    -> void;
+        AppendLiteral       = Instance "AppendLiteral"    (string)      -> void;
+        AppendFormatted     = Instance "AppendFormatted"  (object)      -> void;
+        AppendFormattedT<T> = Instance "AppendFormatted"  ((generic T)) -> void;
+        ToStringAndClear    = Instance "ToStringAndClear" ()            -> string;
+    }
     // Generic collection interfaces, demonstrating type generics (`Var`) and a
     // generic instantiation in a return type.
     IEnumerableT(IEnumerableTMethod)<T> on SystemCollectionsGenericType::IEnumerable_1 => {
@@ -727,5 +738,45 @@ mod tests {
                 .expect("nested well-known method imports");
             assert!(matches!(token, MemberToken::MemberRef(_)));
         }
+    }
+
+    #[test]
+    fn flat_interpolated_string_handler_imports_and_recognizes() {
+        use DefaultInterpolatedStringHandlerMethod as M;
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        // Every overload — including the generic `AppendFormatted<T>` — imports as
+        // a reference on the flat (top-level) handler value type.
+        for m in [
+            M::New,
+            M::AppendLiteral,
+            M::AppendFormatted,
+            M::AppendFormattedT,
+            M::ToStringAndClear,
+        ] {
+            let token = module
+                .import_well_known_method(m)
+                .expect("flat well-known method imports");
+            assert!(matches!(token, MemberToken::MemberRef(_)));
+        }
+        // The unambiguously-named methods round-trip through `well_known_method()`.
+        for m in [M::New, M::AppendLiteral, M::ToStringAndClear] {
+            let token = module.import_well_known_method(m).unwrap();
+            assert_eq!(
+                token.well_known_method(),
+                Some(WellKnownMethod::DefaultInterpolatedStringHandler(m))
+            );
+        }
+        // Name-only resolution collapses the two `AppendFormatted` overloads onto
+        // the first declared one (callers disambiguate by arity) — documents the
+        // deliberate contract.
+        let formatted_t = module
+            .import_well_known_method(M::AppendFormattedT)
+            .unwrap();
+        assert_eq!(
+            formatted_t.well_known_method(),
+            Some(WellKnownMethod::DefaultInterpolatedStringHandler(
+                M::AppendFormatted
+            ))
+        );
     }
 }

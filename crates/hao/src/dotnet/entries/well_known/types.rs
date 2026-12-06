@@ -247,6 +247,7 @@ pub enum SystemRuntimeCompilerServicesType {
     ConditionalWeakTable_2,
     IsVolatile,
     FormattableStringFactory,
+    DefaultInterpolatedStringHandler,
     RuntimeHelpers,
     SuppressIldasmAttribute,
     DateTimeConstantAttribute,
