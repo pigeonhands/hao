@@ -36,6 +36,10 @@ pub enum WellKnownSigType {
     I64,
     /// `double`.
     F64,
+    /// `float`.
+    F32,
+    /// `byte`.
+    U1,
     /// `nint` (`IntPtr`).
     NInt,
     /// `string`.
@@ -86,6 +90,12 @@ well_known_methods! {
         ToLower       = Instance "ToLower"       ()               -> string;
         ContainsStr   = Instance "Contains"      (string)         -> bool;
         ReplaceStr    = Instance "Replace"       (string, string) -> string;
+    }
+    BitConverter(BitConverterMethod) = WellKnown::System(SystemType::BitConverter) => {
+        ToInt32  = Static "ToInt32"  ([u8], i32) -> i32;
+        ToInt64  = Static "ToInt64"  ([u8], i32) -> i64;
+        ToSingle = Static "ToSingle" ([u8], i32) -> f32;
+        ToDouble = Static "ToDouble" ([u8], i32) -> f64;
     }
     StringBuilder(StringBuilderMethod) = WellKnown::SystemText(SystemTextType::StringBuilder) => {
         New           = Instance ".ctor"      ()       -> void;

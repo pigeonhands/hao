@@ -6,7 +6,7 @@ use super::Module;
 use crate::dotnet::entries::well_known::WellKnown;
 use crate::dotnet::entries::{TypeDefOrRef, WellKnownMethod, WellKnownModule, WellKnownSigType};
 use crate::dotnet::il::MemberToken;
-use crate::dotnet::signature::{MethodSig, TypeSig};
+use crate::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
 use crate::error::Result;
 
 impl Module {
@@ -72,6 +72,8 @@ impl Module {
             WellKnownSigType::I32 => TypeSig::INT32,
             WellKnownSigType::I64 => TypeSig::INT64,
             WellKnownSigType::F64 => TypeSig::FLOAT64,
+            WellKnownSigType::F32 => TypeSig::Primitive(PrimitiveType::R4),
+            WellKnownSigType::U1 => TypeSig::Primitive(PrimitiveType::U1),
             WellKnownSigType::NInt => TypeSig::NATIVE_INT,
             WellKnownSigType::String => TypeSig::STRING,
             WellKnownSigType::Object => TypeSig::OBJECT,
