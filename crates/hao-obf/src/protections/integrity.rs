@@ -28,7 +28,7 @@ use hao::dotnet::WriterHook;
 use hao::prelude::well_known::{
     AssemblyMethod, BufferMethod, EnvironmentMethod, FileMethod, HashAlgorithmNameMethod,
     RsaMethod, RsaSignaturePaddingMethod, Sha256Method, StringMethod, SystemReflectionType,
-    SystemSecurityCryptographyType, SystemType, WellKnown,
+    SystemSecurityCryptographyType, SystemType,
 };
 use hao::prelude::*;
 
@@ -155,17 +155,12 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
     let byte_tok: MemberToken = module.corlib_type(SystemType::Byte)?.into();
 
     // Local types the verify body names.
-    let asm_ty = module
-        .import_well_known_type(WellKnown::SystemReflection(SystemReflectionType::Assembly))?;
-    let rsa_ty = module.import_well_known_type(WellKnown::SystemSecurityCryptography(
-        SystemSecurityCryptographyType::RSA,
-    ))?;
-    let han_ty = module.import_well_known_type(WellKnown::SystemSecurityCryptography(
-        SystemSecurityCryptographyType::HashAlgorithmName,
-    ))?;
-    let pad_ty = module.import_well_known_type(WellKnown::SystemSecurityCryptography(
-        SystemSecurityCryptographyType::RSASignaturePadding,
-    ))?;
+    let asm_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
+    let rsa_ty = module.import_well_known_type(SystemSecurityCryptographyType::RSA)?;
+    let han_ty =
+        module.import_well_known_type(SystemSecurityCryptographyType::HashAlgorithmName)?;
+    let pad_ty =
+        module.import_well_known_type(SystemSecurityCryptographyType::RSASignaturePadding)?;
     let exception = module.corlib_type(SystemType::Exception)?;
 
     // BCL methods the runtime calls.
