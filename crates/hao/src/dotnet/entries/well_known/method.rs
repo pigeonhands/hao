@@ -169,6 +169,11 @@ well_known_methods! {
     RuntimeHelpers(RuntimeHelpersMethod) = WellKnown::SystemRuntimeCompilerServices(SystemRuntimeCompilerServicesType::RuntimeHelpers) => {
         PrepareMethod = Static "PrepareMethod" ((valuetype { WellKnown::System(SystemType::RuntimeMethodHandle) })) -> void;
     }
+    Buffer(BufferMethod) = WellKnown::System(SystemType::Buffer) => {
+        ByteLength = Static "ByteLength" ({ WellKnown::System(SystemType::Array) })           -> i32;
+        GetByte    = Static "GetByte"    ({ WellKnown::System(SystemType::Array) }, i32)      -> u8;
+        SetByte    = Static "SetByte"    ({ WellKnown::System(SystemType::Array) }, i32, u8)  -> void;
+    }
     AppDomain(AppDomainMethod) = WellKnown::System(SystemType::AppDomain) => {
         GetCurrentDomain = Static   "get_CurrentDomain" () -> { WellKnown::System(SystemType::AppDomain) };
         GetAssemblies    = Instance "GetAssemblies"     () -> [{ WellKnown::SystemReflection(SystemReflectionType::Assembly) }];
