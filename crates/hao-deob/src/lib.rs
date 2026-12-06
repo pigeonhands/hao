@@ -16,5 +16,7 @@ mod error;
 pub mod blocks;
 pub mod cflow;
 pub mod emul;
+pub mod pipeline;
 
 pub use error::{Error, Result};
+pub use pipeline::{deobfuscate, Deobfuscator};
