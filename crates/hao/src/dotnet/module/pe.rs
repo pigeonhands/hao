@@ -1,0 +1,87 @@
+//! [`ModulePe`]: a [`Module`] that keeps the owned PE image it was loaded from.
+
+use std::ops::{Deref, DerefMut};
+
+use pewter::pe::definition::PEImageDef;
+
+use super::Module;
+use crate::dotnet::writer::write_module_with_image;
+use crate::error::{HaoError, Result};
+
+/// A [`Module`] paired with the owned, editable PE image it came from.
+///
+/// Dereferences to the [`Module`], so all of its methods are available directly.
+/// Unlike [`Module`] alone — which keeps only the raw image bytes and re-parses
+/// them on every [`write`](Module::write) — `ModulePe` carries a parsed
+/// [`PEImageDef`]. Mutate it through [`pe_mut`](Self::pe_mut) (e.g. to add a
+/// section or tweak a header) and those changes flow into [`write`](Self::write).
+#[derive(Debug)]
+pub struct ModulePe {
+    module: Module,
+    pe: PEImageDef,
+}
+
+impl ModulePe {
+    /// Loads a module and keeps its parsed PE image.
+    ///
+    /// The PE is parsed once: the borrowed [`PEFile`](crate::io::PEFile) is
+    /// converted into the owned [`PEImageDef`] and also used to build the
+    /// module, so there is no second parse.
+    pub fn from_bytes(data: &[u8]) -> Result<Self> {
+        let pe = crate::io::PEFile::parse(data).map_err(HaoError::PeError)?;
+        let image = PEImageDef::from_pe_file(pe.clone());
+        let module = Module::from_pe(pe)?;
+        Ok(Self { module, pe: image })
+    }
+
+    /// Loads a module from a file, keeping its parsed PE image.
+    pub fn from_path(path: impl AsRef<std::path::Path>) -> Result<Self> {
+        let data = std::fs::read(path).map_err(HaoError::IoError)?;
+        Self::from_bytes(&data)
+    }
+
+    /// The carried PE image.
+    pub fn pe(&self) -> &PEImageDef {
+        &self.pe
+    }
+
+    /// The carried PE image, mutably; edits are used by [`write`](Self::write).
+    pub fn pe_mut(&mut self) -> &mut PEImageDef {
+        &mut self.pe
+    }
+
+    /// The underlying module.
+    pub fn module(&self) -> &Module {
+        &self.module
+    }
+
+    /// Takes the underlying module, dropping the carried PE.
+    pub fn into_module(self) -> Module {
+        self.module
+    }
+
+    /// Writes the module onto the carried PE image. The carried image is not
+    /// modified, so repeated calls are idempotent.
+    pub fn write(&self) -> Result<Vec<u8>> {
+        write_module_with_image(&self.module, Some(self.pe.clone()))
+    }
+
+    /// Writes the module and saves it to `path`, replacing any existing file.
+    pub fn write_to_path(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
+        let data = self.write()?;
+        std::fs::write(path, data).map_err(HaoError::IoError)
+    }
+}
+
+impl Deref for ModulePe {
+    type Target = Module;
+    fn deref(&self) -> &Module {
+        &self.module
+    }
+}
+
+impl DerefMut for ModulePe {
+    fn deref_mut(&mut self) -> &mut Module {
+        &mut self.module
+    }
+}

@@ -1199,6 +1199,16 @@ impl BodyEncoder for ModuleWriter<'_> {
 }
 
 pub(crate) fn write_module(module: &Module) -> Result<Vec<u8>> {
+    write_module_with_image(module, None)
+}
+
+/// Writes `module`, optionally onto a caller-supplied base PE image (as carried
+/// by [`ModulePe`](crate::dotnet::module::ModulePe)); when `None`, the image the
+/// module was loaded from is re-parsed, or a fresh one is built.
+pub(crate) fn write_module_with_image(
+    module: &Module,
+    base: Option<PEImageDef>,
+) -> Result<Vec<u8>> {
     let mut cor20 = module.cor20.clone();
     if !cor20.vtable_fixups.is_null() {
         return Err(err(
@@ -1206,10 +1216,10 @@ pub(crate) fn write_module(module: &Module) -> Result<Vec<u8>> {
         ));
     }
 
-    let mut image = if module.image.is_empty() {
-        new_image(module.kind)
-    } else {
-        PEImageDef::parse(&module.image).map_err(HaoError::PeError)?
+    let mut image = match base {
+        Some(pe) => pe,
+        None if module.image.is_empty() => new_image(module.kind),
+        None => PEImageDef::parse(&module.image).map_err(HaoError::PeError)?,
     };
     let cor20_rva = image
         .optional_header
