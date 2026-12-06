@@ -7,4 +7,5 @@
 pub mod anti_ildasm;
 pub mod constants;
 pub mod controlflow;
+pub mod reference_proxy;
 pub mod rename;

@@ -24,7 +24,10 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
       encryption, a stronger keystream, and byte-level parity are follow-ups.)
 - [x] **Anti-ILDasm** — stamps `SuppressIldasmAttribute` so `ildasm` refuses the assembly
       (pure metadata, execution-neutral)
-- [ ] Resource encryption, reference proxies, number/array encryption
+- [x] **Reference proxy** (mild) — static `call`s are redirected through generated forwarder
+      methods, so call sites no longer reference the target directly. (Instance/virtual calls,
+      delegate/field proxies and token encoding are follow-ups.)
+- [ ] Resource encryption, number/array encryption, anti-debug/tamper
 
 ```rust
 use hao::prelude::*;
@@ -38,7 +41,7 @@ module.write_to_path("protected.dll")?;
 ## Choosing which protections to run
 
 The pipeline is an ordered list of protections. `Obfuscator::all()` starts with every built-in
-(constants → rename → control-flow → anti-ILDasm); `Obfuscator::new()` starts empty. Add passes with
+(constants → reference-proxy → rename → control-flow → anti-ILDasm); `Obfuscator::new()` starts empty. Add passes with
 `add_protection` and drop them by type with `remove_protection::<T>()`.
 
 ```rust
