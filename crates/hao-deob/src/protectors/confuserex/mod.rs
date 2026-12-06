@@ -8,9 +8,8 @@
 
 pub mod control_flow;
 
-use hao::dotnet::entries::CustomAttribute;
-
 use crate::prelude::*;
+use crate::protectors::detect;
 
 /// Deobfuscator for assemblies protected with ConfuserEx or a derivative.
 pub struct ConfuserEx;
@@ -25,13 +24,7 @@ impl Deobfuscator for ConfuserEx {
         // assembly. That is the precise, zero-false-positive signal, so a match
         // is `Certain`; stripped samples need the structural heuristics (runtime
         // type shapes, the `koi` resource) which would report `Heuristic`.
-        let stamped = |attrs: &[CustomAttribute]| attrs.iter().any(is_confuser_marker);
-        let marked = stamped(&module.module.get().custom_attributes)
-            || module
-                .assembly
-                .as_ref()
-                .is_some_and(|a| stamped(&a.get().custom_attributes));
-        if marked {
+        if detect::marker_attribute_contains(module, "ConfusedBy") {
             Detection::Certain
         } else {
             Detection::NotDetected
@@ -53,11 +46,6 @@ impl Deobfuscator for ConfuserEx {
         }
         Ok(())
     }
-}
-
-/// Whether `attr` is ConfuserEx's `ConfusedByAttribute` marker.
-fn is_confuser_marker(attr: &CustomAttribute) -> bool {
-    attr.type_name().contains("ConfusedBy")
 }
 
 #[cfg(test)]
