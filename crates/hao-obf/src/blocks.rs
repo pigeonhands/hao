@@ -253,6 +253,13 @@ impl Cfg {
         self.generate(&order)
     }
 
+    /// The block index whose original start is `index`, if any.
+    pub fn block_starting_at(&self, index: usize) -> Option<usize> {
+        self.blocks
+            .binary_search_by_key(&index, |b| b.orig_start)
+            .ok()
+    }
+
     /// The index of the block whose original start is `start`.
     fn block_at_start(&self, start: usize) -> usize {
         // Blocks are in original order, so binary search by `orig_start`.

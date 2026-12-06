@@ -16,8 +16,9 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
       conservative policy (skips virtual/special/P-Invoke/public-by-default); `Short` and
       `Sequential` name modes. (Vtable-aware renaming of overrides and a `symbols.map` export
       are follow-ups.)
-- [ ] **Control flow** — switch-dispatcher flattening with an opaque-predicate key transform,
-      honoring exception-handler regions (pure IL, semantics preserved)
+- [x] **Control flow** — switch-dispatcher flattening: each basic block becomes a switch case,
+      blocks shuffled, only rerouting where the evaluation stack is empty (pure IL, semantics
+      preserved). (Opaque-predicate key transform and exception-handler regions are follow-ups.)
 - [ ] Constants (string/number encryption), resource encryption, anti-ILDasm, reference proxies
 
 ```rust

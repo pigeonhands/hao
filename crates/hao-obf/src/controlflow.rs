@@ -1,0 +1,275 @@
+//! The control-flow protection: flattens a method's control flow through a
+//! central switch dispatcher.
+//!
+//! Each basic block becomes a `switch` case. A block's natural successor edges
+//! are replaced by assignments to a state local followed by a jump back to the
+//! dispatcher, and the blocks are emitted in shuffled physical order, so the
+//! original structure is no longer apparent.
+//!
+//! Correctness rests on only rerouting at points where the evaluation stack is
+//! empty: a method is flattened only if every basic-block boundary is at stack
+//! height 0 (verified by [`stack_heights`]). Methods with exception handlers or
+//! a `switch` instruction, and methods with fewer than three blocks, are left
+//! unchanged — these are follow-ups, not correctness gaps.
+
+use crate::blocks::Cfg;
+use crate::pipeline::{Context, Protection};
+use crate::rng::Random;
+use crate::Result;
+use hao::prelude::*;
+
+/// The control-flow flattening protection.
+#[derive(Debug, Clone, Default)]
+pub struct ControlFlow {
+    _private: (),
+}
+
+impl ControlFlow {
+    /// A control-flow protection with default settings.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Protection for ControlFlow {
+    fn name(&self) -> &str {
+        "control-flow"
+    }
+
+    fn run(&self, cx: &mut Context<'_>) -> Result<()> {
+        let mut rng = cx.rng.stream(self.name());
+        for ty in cx.module.all_types() {
+            let methods = ty.get().methods.clone();
+            for method in methods {
+                let flattened = {
+                    let md = method.get();
+                    match &md.body {
+                        Some(body) => {
+                            let returns_value = !md.signature.ret.is_void();
+                            flatten(body, returns_value, &mut rng)
+                        }
+                        None => None,
+                    }
+                };
+                if let Some(new_body) = flattened {
+                    method.get_mut().body = Some(new_body);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How a block hands control to its successor(s).
+enum Terminator {
+    /// `ret` / `throw`: leaves the method (emitted verbatim).
+    Leaves,
+    /// Falls into block `usize` after its last (non-branch) instruction.
+    Fall(usize),
+    /// Unconditional branch to block `usize` (the `br` is dropped).
+    Branch(usize),
+    /// Conditional branch: keep the condition, routing to `target` or `fall`.
+    Cond {
+        opcode: OpCode,
+        target: usize,
+        fall: usize,
+    },
+}
+
+/// Flattens `body`, or returns `None` if it is not a safe/eligible candidate.
+fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<MethodBody> {
+    if !body.exception_handlers.is_empty() {
+        return None;
+    }
+    if body.instructions.iter().any(|i| i.opcode == OpCode::Switch) {
+        return None;
+    }
+
+    let cfg = Cfg::parse(body);
+    let n = cfg.len();
+    if n < 3 {
+        return None;
+    }
+
+    // Only reroute where the evaluation stack is empty at every block boundary.
+    let heights = stack_heights(&body.instructions, returns_value);
+    for block in cfg.blocks() {
+        if heights.get(block.orig_start()).copied().flatten() != Some(0) {
+            return None;
+        }
+    }
+
+    // Classify each block's terminator.
+    let blocks = cfg.blocks();
+    let mut terms = Vec::with_capacity(n);
+    for (i, block) in blocks.iter().enumerate() {
+        let last = block.instructions.last()?;
+        let term = match last.opcode.flow_control() {
+            FlowControl::Return | FlowControl::Throw => Terminator::Leaves,
+            FlowControl::Branch => match &last.operand {
+                Operand::Target(l) => Terminator::Branch(cfg.block_starting_at(l.0)?),
+                _ => return None,
+            },
+            FlowControl::CondBranch => {
+                let target = match &last.operand {
+                    Operand::Target(l) => cfg.block_starting_at(l.0)?,
+                    _ => return None,
+                };
+                let fall = i + 1;
+                if fall >= n {
+                    return None;
+                }
+                Terminator::Cond {
+                    opcode: last.opcode,
+                    target,
+                    fall,
+                }
+            }
+            _ => {
+                let fall = i + 1;
+                if fall >= n {
+                    return None;
+                }
+                Terminator::Fall(fall)
+            }
+        };
+        terms.push(term);
+    }
+
+    // Shuffle the physical layout.
+    let mut order: Vec<usize> = (0..n).collect();
+    rng.shuffle(&mut order);
+
+    let mut e = Emitter::new();
+    // Preserve the original locals (so ldloc/stloc indices still resolve), then
+    // add the dispatcher state local.
+    for local in &body.locals {
+        e.declare_local(local.clone());
+    }
+    let state = e.declare_local(TypeSig::INT32);
+
+    let dispatch = e.label();
+    let block_label: Vec<_> = (0..n).map(|_| e.label()).collect();
+
+    // Entry: state = 0 (the original entry block), jump to the dispatcher.
+    e.ldc_i4(0).stloc(state).branch(OpCode::Br, dispatch);
+
+    // Dispatcher: jump to the block selected by `state`.
+    e.mark(dispatch);
+    e.ldloc(state).switch(block_label.clone());
+    e.branch(OpCode::Br, dispatch); // unreachable for valid state
+
+    for &i in &order {
+        e.mark(block_label[i]);
+        let block = &blocks[i];
+        match &terms[i] {
+            Terminator::Leaves => {
+                for instr in &block.instructions {
+                    e.emit(instr.clone());
+                }
+            }
+            Terminator::Fall(next) => {
+                for instr in &block.instructions {
+                    e.emit(instr.clone());
+                }
+                goto_block(&mut e, state, *next, dispatch);
+            }
+            Terminator::Branch(target) => {
+                for instr in &block.instructions[..block.instructions.len() - 1] {
+                    e.emit(instr.clone());
+                }
+                goto_block(&mut e, state, *target, dispatch);
+            }
+            Terminator::Cond {
+                opcode,
+                target,
+                fall,
+            } => {
+                for instr in &block.instructions[..block.instructions.len() - 1] {
+                    e.emit(instr.clone());
+                }
+                let on_true = e.label();
+                e.branch(*opcode, on_true);
+                goto_block(&mut e, state, *fall, dispatch); // false path
+                e.mark(on_true);
+                goto_block(&mut e, state, *target, dispatch); // true path
+            }
+        }
+    }
+
+    let mut new_body = e.finish();
+    new_body.init_locals = true;
+    Some(new_body)
+}
+
+/// Emits `state = block; goto dispatch`.
+fn goto_block(e: &mut Emitter, state: u16, block: usize, dispatch: EmitLabel) {
+    e.ldc_i4(block as i32)
+        .stloc(state)
+        .branch(OpCode::Br, dispatch);
+}
+
+/// The evaluation-stack height on entry to each instruction (`None` if the
+/// instruction is unreachable). Mirrors hao's internal max-stack walk, but
+/// records every height. Assumes no exception handlers.
+fn stack_heights(instructions: &[Instruction], returns_value: bool) -> Vec<Option<i32>> {
+    let mut heights: Vec<Option<i32>> = vec![None; instructions.len()];
+    let mut work = vec![(0usize, 0i32)];
+    while let Some((mut index, mut height)) = work.pop() {
+        loop {
+            if index >= instructions.len() || heights[index].is_some() {
+                break;
+            }
+            heights[index] = Some(height);
+            let instr = &instructions[index];
+            let (pop, push) = stack_effect(instr, returns_value);
+            height = (height - pop).max(0) + push;
+            match instr.opcode.flow_control() {
+                FlowControl::Branch => match instr.operand {
+                    Operand::Target(t) => {
+                        index = t.0;
+                        continue;
+                    }
+                    _ => break,
+                },
+                FlowControl::CondBranch => match &instr.operand {
+                    Operand::Target(t) => work.push((t.0, height)),
+                    Operand::Switch(ts) => work.extend(ts.iter().map(|t| (t.0, height))),
+                    _ => {}
+                },
+                FlowControl::Return | FlowControl::Throw => break,
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+    heights
+}
+
+/// How many values `instr` pops and pushes (`ret` pops one when
+/// `returns_value`). A public-API reimplementation of hao's internal
+/// `stack_effect`.
+fn stack_effect(instr: &Instruction, returns_value: bool) -> (i32, i32) {
+    let behaviour = instr.opcode.stack_behaviour();
+    let sig = match &instr.operand {
+        Operand::Token(t) => t.method_sig(),
+        Operand::Sig(s) => Some(s.clone()),
+        _ => None,
+    };
+    let param_count = |sig: &MethodSig| (sig.params.len() + sig.varargs.len()) as i32;
+
+    let pop = match (behaviour.pop, instr.opcode, &sig) {
+        (Some(n), _, _) => n as i32,
+        (None, OpCode::Ret, _) => returns_value as i32,
+        (None, OpCode::Newobj, Some(s)) => param_count(s),
+        (None, OpCode::Calli, Some(s)) => param_count(s) + s.has_this() as i32 + 1,
+        (None, _, Some(s)) => param_count(s) + s.has_this() as i32,
+        (None, _, None) => 0,
+    };
+    let push = match (behaviour.push, &sig) {
+        (Some(n), _) => n as i32,
+        (None, Some(s)) => !s.ret.is_void() as i32,
+        (None, None) => 0,
+    };
+    (pop, push)
+}

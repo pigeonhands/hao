@@ -31,6 +31,7 @@
 #![warn(missing_docs)]
 
 pub mod blocks;
+pub mod controlflow;
 mod error;
 pub mod marker;
 pub mod pipeline;
@@ -55,6 +56,7 @@ const DEFAULT_SEED: u64 = 0x0068_616F_5F6F_6266;
 pub struct Obfuscator {
     seed: u64,
     rename: Option<rename::Rename>,
+    control_flow: Option<controlflow::ControlFlow>,
 }
 
 impl Default for Obfuscator {
@@ -62,6 +64,7 @@ impl Default for Obfuscator {
         Self {
             seed: DEFAULT_SEED,
             rename: Some(rename::Rename::default()),
+            control_flow: Some(controlflow::ControlFlow::default()),
         }
     }
 }
@@ -90,6 +93,18 @@ impl Obfuscator {
         self
     }
 
+    /// Configures the control-flow protection (replacing the default).
+    pub fn control_flow(mut self, control_flow: controlflow::ControlFlow) -> Self {
+        self.control_flow = Some(control_flow);
+        self
+    }
+
+    /// Disables the control-flow protection.
+    pub fn without_control_flow(mut self) -> Self {
+        self.control_flow = None;
+        self
+    }
+
     /// Applies the configured protections to `module` in place, silently.
     pub fn obfuscate(&self, module: &mut Module) -> Result<()> {
         self.obfuscate_with(module, &mut NoProgress)
@@ -110,6 +125,9 @@ impl Obfuscator {
         let mut protections: Vec<Box<dyn Protection>> = Vec::new();
         if let Some(rename) = &self.rename {
             protections.push(Box::new(rename.clone()));
+        }
+        if let Some(control_flow) = &self.control_flow {
+            protections.push(Box::new(control_flow.clone()));
         }
         protections
     }
