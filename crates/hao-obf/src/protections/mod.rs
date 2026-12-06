@@ -4,6 +4,7 @@
 //! [`Obfuscator`](crate::Obfuscator) applies. They are independent and may be
 //! enabled, configured or disabled individually; you can also add your own.
 
+pub mod anti_ildasm;
 pub mod constants;
 pub mod controlflow;
 pub mod rename;

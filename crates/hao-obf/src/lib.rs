@@ -43,7 +43,7 @@ use hao::Module;
 use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection};
-use protections::{constants, controlflow, rename};
+use protections::{anti_ildasm, constants, controlflow, rename};
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
 /// reproducible; override it with [`Obfuscator::with_seed`].
@@ -84,6 +84,7 @@ impl Obfuscator {
             .add_protection(constants::Constants::default())
             .add_protection(rename::Rename::default())
             .add_protection(controlflow::ControlFlow::default())
+            .add_protection(anti_ildasm::AntiIlDasm::default())
     }
 
     /// Sets the seed for this run's random choices.
