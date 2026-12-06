@@ -34,6 +34,10 @@ pub(crate) fn is_value(op: OpCode) -> bool {
             | Ldarg_3
             | Ldarg
             | Ldarg_S
+            | Starg
+            | Starg_S
+            | Ldarga
+            | Ldarga_S
             | Ldloc_0
             | Ldloc_1
             | Ldloc_2

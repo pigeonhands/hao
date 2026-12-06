@@ -64,6 +64,7 @@ well_known_methods! {
         ReadLine      = Static "ReadLine"  ()        -> string;
     }
     Object(ObjectMethod) = WellKnown::System(SystemType::Object) => {
+        Ctor            = Instance ".ctor"           ()               -> void;
         ToString        = Instance "ToString"        ()               -> string;
         GetHashCode     = Instance "GetHashCode"     ()               -> i32;
         GetType         = Instance "GetType"         ()               -> { WellKnown::System(SystemType::Type) };
@@ -100,9 +101,11 @@ well_known_methods! {
         GetLength = Instance "get_Length" ()                                                        -> i64;
         ReadByte  = Instance "ReadByte"   ()                                                        -> i32;
         Read      = Instance "Read"       ([(valuetype { WellKnown::System(SystemType::Byte) })], i32, i32) -> i32;
+        Write     = Instance "Write"      ([(valuetype { WellKnown::System(SystemType::Byte) })], i32, i32) -> void;
     }
     MemoryStream(MemoryStreamMethod) = WellKnown::SystemIo(SystemIoType::MemoryStream) => {
-        NewFromBytes = Instance ".ctor" ([(valuetype { WellKnown::System(SystemType::Byte) })]) -> void;
+        NewFromBytes         = Instance ".ctor" ([(valuetype { WellKnown::System(SystemType::Byte) })])       -> void;
+        NewFromArrayWritable = Instance ".ctor" ([(valuetype { WellKnown::System(SystemType::Byte) })], bool) -> void;
     }
     StringBuilder(StringBuilderMethod) = WellKnown::SystemText(SystemTextType::StringBuilder) => {
         New           = Instance ".ctor"      ()       -> void;

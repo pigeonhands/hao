@@ -37,8 +37,9 @@ pub enum Value {
     /// `ldelema` and read/written through `ldind`/`stind`. Shares the array's
     /// storage, so writes are visible through the array.
     ElemRef(Array, usize),
-    /// A `MemoryStream` over a known byte buffer, with a read position. Shared,
-    /// so reads advance the position seen through every alias.
+    /// A `MemoryStream` over a known byte buffer, with a read/write position.
+    /// Shared, so reads advance — and writes land in the buffer — as seen
+    /// through every alias (including the `byte[]` it was constructed over).
     Stream(std::rc::Rc<std::cell::RefCell<ByteStream>>),
     /// An instance of an in-module reference type, created by `newobj`. Shared
     /// (`Rc`) so passing it as `this` mutates the caller's instance, as the CLR
@@ -87,14 +88,68 @@ impl ObjectState {
     }
 }
 
-/// The state of a modeled [`MemoryStream`](Value::Stream): its bytes and read
-/// position.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A modeled [`MemoryStream`](Value::Stream): a shared backing byte buffer (so
+/// writes are visible through the `byte[]` it was built over), a read/write
+/// position, and whether it was opened writable.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ByteStream {
-    /// The backing bytes.
-    pub bytes: Vec<u8>,
-    /// The current read position.
+    /// The backing buffer; each element holds one byte as `Value::I32` (0..=255).
+    pub buf: Array,
+    /// The current read/write position.
     pub pos: usize,
+    /// Whether writes are permitted (`CanWrite`).
+    pub writable: bool,
+}
+
+impl ByteStream {
+    /// A stream over `buf`, positioned at the start.
+    pub fn new(buf: Array, writable: bool) -> Self {
+        Self {
+            buf,
+            pos: 0,
+            writable,
+        }
+    }
+
+    /// The backing buffer's length in bytes.
+    pub fn len(&self) -> usize {
+        self.buf.borrow().len()
+    }
+
+    /// Whether the backing buffer is empty.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Reads the next byte and advances; `-1` at end, as `Stream.ReadByte`.
+    pub fn read_byte(&mut self) -> i32 {
+        let byte = self.buf.borrow().get(self.pos).and_then(|v| v.as_i32());
+        match byte {
+            Some(b) => {
+                self.pos += 1;
+                b & 0xff
+            }
+            None => -1,
+        }
+    }
+
+    /// Writes one byte at the current position — overwriting, or appending if at
+    /// the buffer's end — and advances. Returns `None` if the stream isn't
+    /// writable or the write would leave a gap past the end.
+    pub fn write_byte(&mut self, byte: u8) -> Option<()> {
+        if !self.writable {
+            return None;
+        }
+        let mut buf = self.buf.borrow_mut();
+        match self.pos.cmp(&buf.len()) {
+            std::cmp::Ordering::Less => buf[self.pos] = Value::I32(byte as i32),
+            std::cmp::Ordering::Equal => buf.push(Value::I32(byte as i32)),
+            std::cmp::Ordering::Greater => return None,
+        }
+        drop(buf);
+        self.pos += 1;
+        Some(())
+    }
 }
 
 /// The text encodings the interpreter can decode (`Encoding.GetString`).

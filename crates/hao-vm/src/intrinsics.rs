@@ -44,6 +44,8 @@ pub(crate) enum Intrinsic {
     StreamRead1,
     /// `Stream.Read(byte[], int, int)` — read into a buffer and advance.
     StreamReadBuf,
+    /// `Stream.Write(byte[], int, int)` — write from a buffer and advance.
+    StreamWrite,
 }
 
 /// The intrinsic a call targets, by the [`WellKnownMethod`] it resolves to.
@@ -61,13 +63,16 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
             Intrinsic::GetString
         }
         W::String(StringMethod::Intern) => Intrinsic::Intern,
+        // `object..ctor()` is the base-class call every in-module ctor makes; it
+        // has no modeled effect, so consume the receiver and move on.
         W::Buffer(BufferMethod::BlockCopy)
         | W::ArrayType(ArrayTypeMethod::CreateInstance)
         | W::Type(TypeMethod::GetTypeFromHandle | TypeMethod::GetElementType)
-        | W::Object(ObjectMethod::GetType) => Intrinsic::Opaque,
+        | W::Object(ObjectMethod::GetType | ObjectMethod::Ctor) => Intrinsic::Opaque,
         W::Stream(StreamMethod::GetLength) => Intrinsic::StreamLength,
         W::Stream(StreamMethod::ReadByte) => Intrinsic::StreamRead1,
         W::Stream(StreamMethod::Read) => Intrinsic::StreamReadBuf,
+        W::Stream(StreamMethod::Write) => Intrinsic::StreamWrite,
         _ => return None,
     })
 }
@@ -110,20 +115,14 @@ pub(crate) fn apply(
                 }
             }
         }
+        // `Stream.get_Length` returns `i64`.
         Intrinsic::StreamLength => match emu.pop() {
-            Value::Stream(s) => emu.push(Value::I32(s.borrow().bytes.len() as i32)),
+            Value::Stream(s) => emu.push(Value::I64(s.borrow().len() as i64)),
             _ => return None,
         },
         Intrinsic::StreamRead1 => match emu.pop() {
             Value::Stream(s) => {
-                let mut st = s.borrow_mut();
-                let byte = if st.pos < st.bytes.len() {
-                    let b = st.bytes[st.pos] as i32;
-                    st.pos += 1;
-                    b
-                } else {
-                    -1
-                };
+                let byte = s.borrow_mut().read_byte();
                 emu.push(Value::I32(byte));
             }
             _ => return None,
@@ -132,47 +131,76 @@ pub(crate) fn apply(
             let count = usize::try_from(emu.pop().as_i32()?).ok()?;
             let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
             let (buffer, stream) = (emu.pop(), emu.pop());
-            let (Value::Array(buf), Value::Stream(s)) = (buffer, stream) else {
+            let (Value::Array(dst), Value::Stream(s)) = (buffer, stream) else {
                 return None;
             };
-            let mut st = s.borrow_mut();
-            let n = count.min(st.bytes.len().saturating_sub(st.pos));
-            {
-                let mut b = buf.borrow_mut();
-                for k in 0..n {
-                    if let Some(slot) = b.get_mut(offset + k) {
-                        *slot = Value::I32(st.bytes[st.pos + k] as i32);
-                    }
+            let mut n = 0usize;
+            for k in 0..count {
+                let byte = s.borrow_mut().read_byte();
+                if byte < 0 {
+                    break; // end of stream
                 }
+                match dst.borrow_mut().get_mut(offset + k) {
+                    Some(slot) => *slot = Value::I32(byte),
+                    None => break, // past the destination buffer
+                }
+                n += 1;
             }
-            st.pos += n;
             emu.push(Value::I32(n as i32));
+        }
+        Intrinsic::StreamWrite => {
+            let count = usize::try_from(emu.pop().as_i32()?).ok()?;
+            let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
+            let (buffer, stream) = (emu.pop(), emu.pop());
+            let (Value::Array(src), Value::Stream(s)) = (buffer, stream) else {
+                return None;
+            };
+            for k in 0..count {
+                // Read the source byte (borrow released before the stream write,
+                // so a stream written from its own buffer doesn't double-borrow).
+                let byte = src
+                    .borrow()
+                    .get(offset + k)
+                    .and_then(|v| v.as_i32())
+                    .unwrap_or(0) as u8;
+                s.borrow_mut().write_byte(byte)?;
+            }
         }
     }
     Some(())
 }
 
-/// Whether `insn` is `newobj MemoryStream(byte[])`.
+/// Whether `insn` is a modeled `MemoryStream` constructor (`MemoryStream(byte[])`
+/// or the writable `MemoryStream(byte[], bool)`).
 pub(crate) fn is_memorystream_ctor(insn: &Instruction) -> bool {
     matches!(
         &insn.operand,
-        Operand::Token(t)
-            if t.well_known_method() == Some(MemoryStreamMethod::NewFromBytes.into())
+        Operand::Token(t) if matches!(
+            t.well_known_method(),
+            Some(WellKnownMethod::MemoryStream(
+                MemoryStreamMethod::NewFromBytes | MemoryStreamMethod::NewFromArrayWritable
+            ))
+        )
     )
 }
 
-/// Handles `newobj MemoryStream(byte[])`: wrap the byte buffer in a stream.
+/// Handles a modeled `MemoryStream` ctor: wrap the backing `byte[]` in a stream,
+/// sharing its storage so writes land in that array. `MemoryStream(byte[], bool)`
+/// supplies the writable flag; `MemoryStream(byte[])` is read-only.
 pub(crate) fn newobj_stream(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
-    let argc = member_param_count(insn);
-    let mut call_args = vec![Value::Unknown; argc];
-    for slot in call_args.iter_mut().rev() {
-        *slot = emu.pop();
-    }
-    let bytes = call_args.iter().find_map(array_bytes)?;
-    emu.push(Value::Stream(Rc::new(RefCell::new(ByteStream {
-        bytes,
-        pos: 0,
-    }))));
+    // `MemoryStream(byte[], bool)` carries the writable flag on top of the array.
+    let writable = if member_param_count(insn) >= 2 {
+        emu.pop().as_i32()? != 0
+    } else {
+        false
+    };
+    let buf = match emu.pop() {
+        Value::Array(a) => a,
+        _ => return None,
+    };
+    emu.push(Value::Stream(Rc::new(RefCell::new(ByteStream::new(
+        buf, writable,
+    )))));
     Some(())
 }
 

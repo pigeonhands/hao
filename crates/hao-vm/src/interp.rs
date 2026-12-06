@@ -972,4 +972,64 @@ mod tests {
             Some(Value::I32(42))
         );
     }
+
+    #[test]
+    fn writable_stream_fills_backing_array() {
+        // byte[] dst = new byte[3];
+        // var ms = new MemoryStream(dst, true);
+        // byte[] src = { 7, 8, 9 };
+        // ms.Write(src, 0, 3);     // writes land in dst, the backing array
+        // return dst[1];           // => 8
+        use hao::dotnet::il::{Emitter, OpCode};
+        use hao::prelude::well_known::{MemoryStreamMethod, StreamMethod, SystemType};
+        use hao::prelude::*;
+
+        let mut module = Module::new("Strm", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let byte_ty = module.corlib_type(SystemType::Byte).unwrap();
+        let ms_ctor = module
+            .import_well_known_method(MemoryStreamMethod::NewFromArrayWritable)
+            .unwrap();
+        let write = module
+            .import_well_known_method(StreamMethod::Write)
+            .unwrap();
+
+        let body = Emitter::build(|e| {
+            let dst = e.declare_local(TypeSig::OBJECT);
+            let ms = e.declare_local(TypeSig::OBJECT);
+            let src = e.declare_local(TypeSig::OBJECT);
+            // dst = new byte[3];
+            e.ldc_i4(3);
+            e.newarr(byte_ty.clone());
+            e.stloc(dst);
+            // ms = new MemoryStream(dst, /*writable:*/ true);
+            e.ldloc(dst);
+            e.ldc_i4(1);
+            e.newobj(ms_ctor);
+            e.stloc(ms);
+            // src = new byte[3] { 7, 8, 9 };
+            e.ldc_i4(3);
+            e.newarr(byte_ty);
+            e.stloc(src);
+            for (i, v) in [(0, 7), (1, 8), (2, 9)] {
+                e.ldloc(src);
+                e.ldc_i4(i);
+                e.ldc_i4(v);
+                e.op(OpCode::Stelem_I1);
+            }
+            // ms.Write(src, 0, 3);
+            e.ldloc(ms);
+            e.ldloc(src);
+            e.ldc_i4(0);
+            e.ldc_i4(3);
+            e.callvirt(write);
+            // return dst[1];
+            e.ldloc(dst);
+            e.ldc_i4(1);
+            e.op(OpCode::Ldelem_I1);
+            e.ret();
+        });
+        // No statics or in-module calls: a writable MemoryStream is a modeled
+        // intrinsic, so even the stateless path interprets it.
+        assert_eq!(eval(&body, &[]), Some(Value::I32(8)));
+    }
 }
