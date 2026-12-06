@@ -211,11 +211,15 @@ macro_rules! wk_sig_type {
     (void) => { WellKnownSigType::Void };
     (bool) => { WellKnownSigType::Bool };
     (char) => { WellKnownSigType::Char };
+    (i8) => { WellKnownSigType::I1 };
+    (i16) => { WellKnownSigType::I2 };
     (i32) => { WellKnownSigType::I32 };
     (i64) => { WellKnownSigType::I64 };
     (f64) => { WellKnownSigType::F64 };
     (f32) => { WellKnownSigType::F32 };
     (u8) => { WellKnownSigType::U1 };
+    (u16) => { WellKnownSigType::U2 };
+    (u32) => { WellKnownSigType::U4 };
     (u64) => { WellKnownSigType::U8 };
     (nint) => { WellKnownSigType::NInt };
     (string) => { WellKnownSigType::String };
@@ -268,7 +272,8 @@ macro_rules! wk_is_instance {
 /// the return type is one token tree, expanded by `wk_sig_type!` into a
 /// `WellKnownSigType`:
 ///
-/// - primitives: `void`, `bool`, `char`, `i32`, `i64`, `f64`, `nint`
+/// - primitives: `void`, `bool`, `char`, `i8`, `i16`, `i32`, `i64`, `u8`, `u16`,
+///   `u32`, `u64`, `f32`, `f64`, `nint`
 /// - `string`, `object`
 /// - a class type: `{ WellKnown::... }`
 /// - a value type: `(valuetype { WellKnown::... })`

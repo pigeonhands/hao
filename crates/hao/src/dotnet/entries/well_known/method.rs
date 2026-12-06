@@ -11,9 +11,10 @@
 //! (see the macro for the full syntax): a group per declaring type,
 //! `Group(SubEnum) = <WellKnown> => { .. }`, and in it
 //! a line per method, `Variant = Static|Instance "<.NET name>" (params) -> ret`,
-//! where a type is a primitive (`void`, `bool`, `char`, `i32`, `i64`, `f64`,
-//! `nint`), `string`, `object`, a class type `{ <WellKnown> }`, a value type
-//! `(valuetype { <WellKnown> })` or an array `[..]`.
+//! where a type is a primitive (`void`, `bool`, `char`, `i8`/`i16`/`i32`/`i64`,
+//! `u8`/`u16`/`u32`/`u64`, `f32`, `f64`, `nint`), `string`, `object`, a class
+//! type `{ <WellKnown> }`, a value type `(valuetype { <WellKnown> })` or an
+//! array `[..]`.
 
 use super::{
     SystemCollectionsType, SystemDiagnosticsType, SystemIoType, SystemReflectionType,
@@ -31,6 +32,10 @@ pub enum WellKnownSigType {
     Bool,
     /// `char`.
     Char,
+    /// `sbyte`.
+    I1,
+    /// `short`.
+    I2,
     /// `int`.
     I32,
     /// `long`.
@@ -41,6 +46,10 @@ pub enum WellKnownSigType {
     F32,
     /// `byte`.
     U1,
+    /// `ushort`.
+    U2,
+    /// `uint`.
+    U4,
     /// `ulong`.
     U8,
     /// `nint` (`IntPtr`).
@@ -86,18 +95,24 @@ well_known_methods! {
         GetElementType    = Instance "GetElementType"   ()       -> { WellKnown::System(SystemType::Type) };
     }
     String(StringMethod) = WellKnown::System(SystemType::String) => {
-        Concat2       = Static   "Concat"        (string, string) -> string;
-        FormatObj     = Static   "Format"        (string, object) -> string;
-        IsNullOrEmpty = Static   "IsNullOrEmpty" (string)         -> bool;
-        EqualsStr     = Instance "Equals"        (string)         -> bool;
-        GetLength     = Instance "get_Length"    ()               -> i32;
-        GetChars      = Instance "get_Chars"     (i32)            -> char;
-        SubstringI32  = Instance "Substring"     (i32)            -> string;
-        ToUpper       = Instance "ToUpper"       ()               -> string;
-        ToLower       = Instance "ToLower"       ()               -> string;
-        ContainsStr   = Instance "Contains"      (string)         -> bool;
-        ReplaceStr    = Instance "Replace"       (string, string) -> string;
-        Intern        = Static   "Intern"        (string)         -> string;
+        Concat2       = Static   "Concat"        (string, string)         -> string;
+        Concat3       = Static   "Concat"        (string, string, string) -> string;
+        FormatObj     = Static   "Format"        (string, object)         -> string;
+        IsNullOrEmpty = Static   "IsNullOrEmpty" (string)                 -> bool;
+        EqualsStr     = Instance "Equals"        (string)                 -> bool;
+        GetLength     = Instance "get_Length"    ()                       -> i32;
+        GetChars      = Instance "get_Chars"     (i32)                    -> char;
+        SubstringI32  = Instance "Substring"     (i32)                    -> string;
+        SubstringLen  = Instance "Substring"     (i32, i32)               -> string;
+        IndexOfStr    = Instance "IndexOf"       (string)                 -> i32;
+        StartsWith    = Instance "StartsWith"    (string)                 -> bool;
+        EndsWith      = Instance "EndsWith"      (string)                 -> bool;
+        Trim          = Instance "Trim"          ()                       -> string;
+        ToUpper       = Instance "ToUpper"       ()                       -> string;
+        ToLower       = Instance "ToLower"       ()                       -> string;
+        ContainsStr   = Instance "Contains"      (string)                 -> bool;
+        ReplaceStr    = Instance "Replace"       (string, string)         -> string;
+        Intern        = Static   "Intern"        (string)                 -> string;
     }
     ArrayType(ArrayTypeMethod) = WellKnown::System(SystemType::Array) => {
         CreateInstance = Static "CreateInstance" ({ WellKnown::System(SystemType::Type) }, i32) -> { WellKnown::System(SystemType::Array) };
@@ -116,11 +131,14 @@ well_known_methods! {
         ToArray              = Instance "ToArray" ()           -> [u8];
     }
     BitConverter(BitConverterMethod) = WellKnown::System(SystemType::BitConverter) => {
-        ToInt32  = Static "ToInt32"  ([u8], i32) -> i32;
-        ToInt64  = Static "ToInt64"  ([u8], i32) -> i64;
-        ToSingle = Static "ToSingle" ([u8], i32) -> f32;
-        ToDouble = Static "ToDouble" ([u8], i32) -> f64;
-        ToUInt64 = Static "ToUInt64" ([u8], i32) -> u64;
+        ToInt32     = Static "ToInt32"  ([u8], i32) -> i32;
+        ToInt64     = Static "ToInt64"  ([u8], i32) -> i64;
+        ToUInt32    = Static "ToUInt32" ([u8], i32) -> u32;
+        ToUInt64    = Static "ToUInt64" ([u8], i32) -> u64;
+        ToSingle    = Static "ToSingle" ([u8], i32) -> f32;
+        ToDouble    = Static "ToDouble" ([u8], i32) -> f64;
+        GetBytesI32 = Static "GetBytes" (i32)       -> [u8];
+        GetBytesI64 = Static "GetBytes" (i64)       -> [u8];
     }
     StringBuilder(StringBuilderMethod) = WellKnown::SystemText(SystemTextType::StringBuilder) => {
         New           = Instance ".ctor"      ()       -> void;
@@ -139,16 +157,27 @@ well_known_methods! {
         GetAscii      = Static   "get_ASCII"   ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
         GetString     = Instance "GetString"   ([u8]) -> string;
         GetStringPart = Instance "GetString"   ([u8], i32, i32) -> string;
+        GetBytes      = Instance "GetBytes"     (string) -> [u8];
     }
     Math(MathMethod) = WellKnown::System(SystemType::Math) => {
-        MaxI32 = Static "Max" (i32, i32) -> i32;
-        MinI32 = Static "Min" (i32, i32) -> i32;
-        AbsI32 = Static "Abs" (i32)      -> i32;
+        MaxI32   = Static "Max"      (i32, i32) -> i32;
+        MinI32   = Static "Min"      (i32, i32) -> i32;
+        AbsI32   = Static "Abs"      (i32)      -> i32;
+        SignI32  = Static "Sign"     (i32)      -> i32;
+        Floor    = Static "Floor"    (f64)      -> f64;
+        Ceiling  = Static "Ceiling"  (f64)      -> f64;
+        Round    = Static "Round"    (f64)      -> f64;
+        Truncate = Static "Truncate" (f64)      -> f64;
+        Sqrt     = Static "Sqrt"     (f64)      -> f64;
+        Pow      = Static "Pow"      (f64, f64) -> f64;
     }
     Convert(ConvertMethod) = WellKnown::System(SystemType::Convert) => {
-        ToStringObj  = Static "ToString"  (object) -> string;
-        ToInt32Str   = Static "ToInt32"   (string) -> i32;
-        ToBooleanStr = Static "ToBoolean" (string) -> bool;
+        ToStringObj      = Static "ToString"         (object) -> string;
+        ToInt32Str       = Static "ToInt32"          (string) -> i32;
+        ToInt64Str       = Static "ToInt64"          (string) -> i64;
+        ToBooleanStr     = Static "ToBoolean"        (string) -> bool;
+        FromBase64String = Static "FromBase64String" (string) -> [u8];
+        ToBase64String   = Static "ToBase64String"   ([u8])   -> string;
     }
     Environment(EnvironmentMethod) = WellKnown::System(SystemType::Environment) => {
         GetNewLine                = Static "get_NewLine"            ()       -> string;
