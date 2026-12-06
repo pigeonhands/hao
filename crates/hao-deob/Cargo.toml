@@ -15,6 +15,9 @@ hao = { version = "0.0.20", path = "../hao" }
 hao-vm = { version = "0.0.1", path = "../hao-vm" }
 thiserror = "2"
 
+[dev-dependencies]
+hao-obf = { version = "0.0.1", path = "../hao-obf" }
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
