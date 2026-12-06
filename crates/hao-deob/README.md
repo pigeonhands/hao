@@ -26,6 +26,18 @@ has no runtime dependency. First target: **ConfuserEx**.
       restoration, resource decryption, LZMA module unpack
 - [ ] unused type/method removal (drop decrypters/helpers left dead after inlining)
 
+## Available deobfuscators
+
+Each protector has a `Deobfuscator` you add to a [`Pipeline`](#choosing-which-deobfuscators-run).
+`deobfuscate` / `Pipeline::with_builtins` include all of them.
+
+| Protector | Struct (import) | Targets |
+|-----------|-----------------|---------|
+| ConfuserEx (and ConfuserEx2 / forks) | `ConfuserEx` — `use hao_deob::ConfuserEx;` (or `hao_deob::protectors::confuserex::ConfuserEx`) | Detects the `ConfusedByAttribute` marker; unflattens switch-dispatcher control flow (non-predicate mode). String/constant decryption and the other passes are in progress. |
+
+More protectors are added under [`hao_deob::protectors`](src/protectors); see
+[Adding your own deobfuscator](#adding-your-own-deobfuscator) to write one.
+
 ## Usage
 
 Load a protected assembly, deobfuscate it with every built-in protector, and write it back:
