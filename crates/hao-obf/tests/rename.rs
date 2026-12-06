@@ -215,3 +215,30 @@ fn renamed_executable_still_runs() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, hao\n");
 }
+
+#[test]
+fn reports_symbol_map() {
+    let mut module = console_exe();
+    let report = Obfuscator::new()
+        .add_protection(Rename {
+            mode: NameMode::Short,
+            rename_public: true,
+        })
+        .obfuscate_with(&mut module, &mut hao_obf::pipeline::NoProgress)
+        .unwrap();
+
+    // Helper (internal) and Message (renamed) should appear as old names.
+    assert!(
+        report.symbols.iter().any(|s| s.old == "App.Helper"),
+        "type mapping recorded: {:?}",
+        report.symbols
+    );
+    assert!(
+        report.symbols.iter().any(|s| s.old == "Message"),
+        "method mapping recorded"
+    );
+    // symbols_map is sorted, tab-separated, one line per mapping.
+    let map = report.symbols_map();
+    assert_eq!(map.lines().count(), report.symbols.len());
+    assert!(map.lines().all(|l| l.contains('\t')));
+}

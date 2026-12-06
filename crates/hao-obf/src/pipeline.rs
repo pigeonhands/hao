@@ -56,14 +56,25 @@ impl<F: FnMut(&ProgressEvent<'_>)> Progress for F {
     }
 }
 
-/// The state a protection operates on: the module being obfuscated and the
-/// run's random generator.
+/// A recorded name change (e.g. from the rename protection), old to new.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Symbol {
+    /// The original name (a type's full name, or a member's simple name).
+    pub old: String,
+    /// The generated name.
+    pub new: String,
+}
+
+/// The state a protection operates on: the module being obfuscated, the run's
+/// random generator, and a place to record name changes.
 pub struct Context<'a> {
     /// The module being obfuscated, mutated in place.
     pub module: &'a mut Module,
     /// The run's root generator. Call [`Random::stream`] with a protection id
     /// for an independent, reproducible sub-stream.
     pub rng: Random,
+    /// Name changes recorded during the run (see [`Symbol`]).
+    pub symbols: Vec<Symbol>,
 }
 
 impl<'a> Context<'a> {
@@ -72,6 +83,7 @@ impl<'a> Context<'a> {
         Self {
             module,
             rng: Random::new(seed),
+            symbols: Vec::new(),
         }
     }
 }

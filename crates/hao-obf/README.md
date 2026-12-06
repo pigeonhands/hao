@@ -27,8 +27,10 @@ each has a `::new()` / `::default()` and is included in `Obfuscator::all()`.
 
 The marker attribute `ObfuscatedByHaoAttribute` is always stamped (not a selectable protection).
 
+`obfuscate_with` returns a `Report` whose `symbols_map()` gives the `old\tnew` name map (a `symbols.map`) for the rename pass.
+
 **Planned / out of scope:** control-flow exception-handler support,
-reference-proxy for instance/virtual calls, vtable-aware rename + `symbols.map`, resource
+reference-proxy for instance/virtual calls, vtable-aware rename, resource
 encryption, anti-dump (pure-IL, on the roadmap); invalid-metadata and anti-tamper (need a hao
 PE-writer hook, planned); x86/native modes, the packer and integrity (out of scope).
 

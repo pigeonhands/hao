@@ -202,9 +202,13 @@ impl Protection for Rename {
             if self.can_rename_type(ty) {
                 let original = ty.get().full_name();
                 let new = generator.generate(&original);
-                let mut td = ty.get_mut();
-                td.name = new;
-                td.namespace = String::new();
+                {
+                    let mut td = ty.get_mut();
+                    td.name = new.clone();
+                    td.namespace = String::new();
+                }
+                cx.symbols
+                    .push(crate::pipeline::Symbol { old: original, new });
             }
 
             // Snapshot member handles before mutating (drops the borrow).
@@ -216,14 +220,18 @@ impl Protection for Rename {
                 if self.can_rename_method(ty, method) {
                     let original = method.get().name.clone();
                     let new = generator.generate(&original);
-                    method.get_mut().name = new;
+                    method.get_mut().name = new.clone();
+                    cx.symbols
+                        .push(crate::pipeline::Symbol { old: original, new });
                 }
             }
             for field in &fields {
                 if self.can_rename_field(ty, field) {
                     let original = field.get().name.clone();
                     let new = generator.generate(&original);
-                    field.get_mut().name = new;
+                    field.get_mut().name = new.clone();
+                    cx.symbols
+                        .push(crate::pipeline::Symbol { old: original, new });
                 }
             }
         }

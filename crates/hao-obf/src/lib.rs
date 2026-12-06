@@ -42,7 +42,7 @@ pub use error::{Error, Result};
 use hao::Module;
 use std::any::Any;
 
-use pipeline::{Context, NoProgress, Progress, Protection};
+use pipeline::{Context, NoProgress, Progress, Protection, Symbol};
 use protections::{
     anti_debug, anti_ildasm, constants, controlflow, reference_proxy, rename, typescramble,
 };
@@ -114,20 +114,50 @@ impl Obfuscator {
         self
     }
 
-    /// Applies the configured protections to `module` in place, silently.
+    /// Applies the configured protections to `module` in place, silently,
+    /// discarding the [`Report`].
     pub fn obfuscate(&self, module: &mut Module) -> Result<()> {
-        self.obfuscate_with(module, &mut NoProgress)
+        self.obfuscate_with(module, &mut NoProgress).map(drop)
     }
 
-    /// Applies the configured protections to `module`, reporting progress.
+    /// Applies the configured protections to `module`, reporting progress, and
+    /// returns a [`Report`] (e.g. the recorded name changes).
     ///
     /// `progress` may be any [`Progress`] sink, including a closure
     /// `|e: &pipeline::ProgressEvent<'_>| { ... }`.
-    pub fn obfuscate_with(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+    pub fn obfuscate_with(
+        &self,
+        module: &mut Module,
+        progress: &mut dyn Progress,
+    ) -> Result<Report> {
         marker::mark(module)?;
         let mut cx = Context::new(module, self.seed);
         let protections: Vec<&dyn Protection> =
             self.protections.iter().map(|p| p.as_ref()).collect();
-        pipeline::run_all(&mut cx, &protections, progress)
+        pipeline::run_all(&mut cx, &protections, progress)?;
+        Ok(Report {
+            symbols: cx.symbols,
+        })
+    }
+}
+
+/// What an obfuscation run produced, beyond the mutated module.
+#[derive(Debug, Default, Clone)]
+pub struct Report {
+    /// Name changes recorded by the rename protection, old to new.
+    pub symbols: Vec<Symbol>,
+}
+
+impl Report {
+    /// The symbol map as `old\tnew` lines, sorted — the contents of a
+    /// `symbols.map` file. Empty when nothing was renamed.
+    pub fn symbols_map(&self) -> String {
+        let mut lines: Vec<String> = self
+            .symbols
+            .iter()
+            .map(|s| format!("{}\t{}", s.old, s.new))
+            .collect();
+        lines.sort();
+        lines.join("\n")
     }
 }
