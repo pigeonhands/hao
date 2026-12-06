@@ -15,10 +15,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use hao::dotnet::entries::{MemberRefParent, TypeName};
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 use hao::prelude::well_known::{
-    SystemIoType, SystemRuntimeCompilerServicesType, SystemTextType, SystemType,
+    ArrayTypeMethod, BufferMethod, EncodingMethod, MemoryStreamMethod, ObjectMethod,
+    RuntimeHelpersMethod, StreamMethod, StringMethod, TypeMethod, WellKnownMethod,
 };
 
 use crate::engine::emul::{ByteStream, Emulator, TextEncoding, Value};
@@ -456,44 +456,32 @@ enum Intrinsic {
     StreamReadBuf,
 }
 
-/// The intrinsic a call targets, matched by its WellKnown declaring type and
-/// method name. Anchoring to the type avoids colliding with same-named methods
-/// on other types (e.g. an in-module `Read`).
+/// The intrinsic a call targets, matched by the WellKnown method it resolves to
+/// ([`MemberToken::well_known_method`]) — so no method-name strings live here,
+/// and an in-module method can never masquerade as a BCL intrinsic.
 fn intrinsic(insn: &Instruction) -> Option<Intrinsic> {
-    Some(
-        if calls_method(
-            insn,
-            SystemRuntimeCompilerServicesType::RuntimeHelpers,
-            "InitializeArray",
-        ) {
-            Intrinsic::InitializeArray
-        } else if calls_method(insn, SystemTextType::Encoding, "get_UTF8") {
-            Intrinsic::Encoding(TextEncoding::Utf8)
-        } else if calls_method(insn, SystemTextType::Encoding, "get_Unicode") {
-            Intrinsic::Encoding(TextEncoding::Utf16Le)
-        } else if calls_method(insn, SystemTextType::Encoding, "get_ASCII") {
-            Intrinsic::Encoding(TextEncoding::Ascii)
-        } else if calls_method(insn, SystemTextType::Encoding, "GetString") {
+    let Operand::Token(token) = &insn.operand else {
+        return None;
+    };
+    use WellKnownMethod as W;
+    Some(match token.well_known_method()? {
+        W::RuntimeHelpers(RuntimeHelpersMethod::InitializeArray) => Intrinsic::InitializeArray,
+        W::Encoding(EncodingMethod::GetUtf8) => Intrinsic::Encoding(TextEncoding::Utf8),
+        W::Encoding(EncodingMethod::GetUnicode) => Intrinsic::Encoding(TextEncoding::Utf16Le),
+        W::Encoding(EncodingMethod::GetAscii) => Intrinsic::Encoding(TextEncoding::Ascii),
+        W::Encoding(EncodingMethod::GetString | EncodingMethod::GetStringPart) => {
             Intrinsic::GetString
-        } else if calls_method(insn, SystemType::String, "Intern") {
-            Intrinsic::Intern
-        } else if calls_method(insn, SystemType::Buffer, "BlockCopy")
-            || calls_method(insn, SystemType::Array, "CreateInstance")
-            || calls_method(insn, SystemType::Type, "GetTypeFromHandle")
-            || calls_method(insn, SystemType::Type, "GetElementType")
-            || calls_method(insn, SystemType::Object, "GetType")
-        {
-            Intrinsic::Opaque
-        } else if calls_method(insn, SystemIoType::Stream, "get_Length") {
-            Intrinsic::StreamLength
-        } else if calls_method(insn, SystemIoType::Stream, "ReadByte") {
-            Intrinsic::StreamRead1
-        } else if calls_method(insn, SystemIoType::Stream, "Read") {
-            Intrinsic::StreamReadBuf
-        } else {
-            return None;
-        },
-    )
+        }
+        W::String(StringMethod::Intern) => Intrinsic::Intern,
+        W::Buffer(BufferMethod::BlockCopy)
+        | W::ArrayType(ArrayTypeMethod::CreateInstance)
+        | W::Type(TypeMethod::GetTypeFromHandle | TypeMethod::GetElementType)
+        | W::Object(ObjectMethod::GetType) => Intrinsic::Opaque,
+        W::Stream(StreamMethod::GetLength) => Intrinsic::StreamLength,
+        W::Stream(StreamMethod::ReadByte) => Intrinsic::StreamRead1,
+        W::Stream(StreamMethod::Read) => Intrinsic::StreamReadBuf,
+        _ => return None,
+    })
 }
 
 /// Evaluates an `Encoding.GetString` call: pops the (optional) `count`/`start`,
@@ -614,36 +602,13 @@ fn execute_call(
     }
 }
 
-/// Whether `insn` calls a method named `name` declared on the well-known type
-/// `declaring` (a `MemberRef`; in-module methods never match a BCL type).
-fn calls_method(insn: &Instruction, declaring: impl TypeName, name: &str) -> bool {
-    match &insn.operand {
-        Operand::Token(MemberToken::MemberRef(m)) => {
-            let m = m.get();
-            m.name == name && declaring_is(&m.parent, declaring)
-        }
-        _ => false,
-    }
-}
-
-/// Whether a member-ref parent is the well-known type `ty`.
-fn declaring_is(parent: &MemberRefParent, ty: impl TypeName) -> bool {
-    match parent {
-        MemberRefParent::TypeRef(t) => t.get().full_name_is(ty),
-        MemberRefParent::TypeDef(t) => t.get().full_name_is(ty),
-        _ => false,
-    }
-}
-
-/// Whether `insn` is `newobj MemoryStream(..)`. The opcode implies a constructor,
-/// so only the declaring type is checked.
+/// Whether `insn` is `newobj MemoryStream(byte[])`.
 fn is_memorystream_ctor(insn: &Instruction) -> bool {
-    match &insn.operand {
-        Operand::Token(MemberToken::MemberRef(m)) => {
-            declaring_is(&m.get().parent, SystemIoType::MemoryStream)
-        }
-        _ => false,
-    }
+    matches!(
+        &insn.operand,
+        Operand::Token(t)
+            if t.well_known_method() == Some(MemoryStreamMethod::NewFromBytes.into())
+    )
 }
 
 /// The FieldRVA bytes of the field in the `ldtoken` immediately before `pc`.

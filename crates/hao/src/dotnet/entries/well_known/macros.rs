@@ -322,6 +322,23 @@ macro_rules! well_known_methods {
             pub fn param_count(self) -> usize {
                 self.params().len()
             }
+
+            /// The well-known method declared on `declaring` with the given
+            /// `name`, if any — the method-level analogue of
+            /// [`WellKnown::from_full_name`]. When a name is overloaded on a type
+            /// (e.g. `Encoding.GetString`), the first declared overload is
+            /// returned; callers distinguish by parameter count.
+            #[allow(unreachable_patterns)] // overloaded names repeat name+guard; first wins
+            pub fn from_declaring_and_name(declaring: WellKnown, name: &str) -> Option<WellKnownMethod> {
+                match name {
+                    $( $(
+                        $name if declaring == $declaring => {
+                            Some(WellKnownMethod::$group($sub::$variant))
+                        }
+                    )+ )+
+                    _ => None,
+                }
+            }
         }
 
         // A bare method sub-enum coerces to its `WellKnownMethod`, so

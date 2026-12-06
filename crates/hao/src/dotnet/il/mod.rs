@@ -49,7 +49,9 @@ pub(crate) use writer::{encode_body, stack_effect, BodyEncoder};
 
 use crate::dotnet::{
     entries::{
-        Entry, Field, MemberRef, Method, MethodSpec, TypeDef, TypeDefOrRef, TypeRef, TypeSpec,
+        well_known::{WellKnown, WellKnownMethod},
+        Entry, Field, MemberRef, MemberRefParent, Method, MethodDefOrRef, MethodSpec, TypeDef,
+        TypeDefOrRef, TypeRef, TypeSpec,
     },
     signature::{MethodSig, TypeSig},
 };
@@ -120,6 +122,54 @@ impl From<crate::dotnet::entries::MethodDefOrRef> for MemberToken {
 }
 
 impl MemberToken {
+    /// The well-known BCL method this token refers to, if any, resolved by the
+    /// referenced method's declaring type and name — e.g. a `call` to
+    /// `System.Text.Encoding::GetString` returns
+    /// `Some(WellKnownMethod::Encoding(EncodingMethod::GetString))`. Returns
+    /// `None` for an in-module method or any non-method token.
+    pub fn well_known_method(&self) -> Option<WellKnownMethod> {
+        let (name, declaring) = self.method_name_and_declaring()?;
+        WellKnownMethod::from_declaring_and_name(declaring, &name)
+    }
+
+    /// The referenced method's simple name and the [`WellKnown`] identity of its
+    /// declaring type, when both are available (the type is well-known).
+    fn method_name_and_declaring(&self) -> Option<(String, WellKnown)> {
+        let from_parent = |parent: &MemberRefParent| match parent {
+            MemberRefParent::TypeRef(t) => t.get().well_known(),
+            _ => None,
+        };
+        let from_def = |decl: &crate::dotnet::entries::WeakEntry<TypeDef>| {
+            let ty = decl.upgrade()?;
+            let (namespace, name) = {
+                let t = ty.get();
+                (t.namespace.clone(), t.name.clone())
+            };
+            WellKnown::from_full_name(&namespace, &name)
+        };
+        match self {
+            Self::MemberRef(m) => {
+                let m = m.get();
+                Some((m.name.clone(), from_parent(&m.parent)?))
+            }
+            Self::Method(m) => {
+                let m = m.get();
+                Some((m.name.clone(), from_def(&m.declaring_type)?))
+            }
+            Self::MethodSpec(ms) => match &ms.get().method {
+                MethodDefOrRef::Method(m) => {
+                    let m = m.get();
+                    Some((m.name.clone(), from_def(&m.declaring_type)?))
+                }
+                MethodDefOrRef::MemberRef(m) => {
+                    let m = m.get();
+                    Some((m.name.clone(), from_parent(&m.parent)?))
+                }
+            },
+            _ => None,
+        }
+    }
+
     /// The token as a type, or `None` if it is a field or method.
     pub fn as_type(&self) -> Option<TypeDefOrRef> {
         Some(match self {

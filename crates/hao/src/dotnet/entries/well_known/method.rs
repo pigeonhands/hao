@@ -16,7 +16,7 @@
 //! `(valuetype { <WellKnown> })` or an array `[..]`.
 
 use super::{
-    SystemCollectionsType, SystemReflectionType, SystemRuntimeCompilerServicesType,
+    SystemCollectionsType, SystemIoType, SystemReflectionType, SystemRuntimeCompilerServicesType,
     SystemRuntimeInteropServicesType, SystemTextType, SystemType, WellKnown,
 };
 /// A type in a well-known method's signature, as static metadata. Importing
@@ -71,9 +71,11 @@ well_known_methods! {
         ReferenceEquals = Static   "ReferenceEquals" (object, object) -> bool;
     }
     Type(TypeMethod) = WellKnown::System(SystemType::Type) => {
-        GetFullName  = Instance "get_FullName" ()       -> string;
-        GetName      = Instance "get_Name"     ()       -> string;
-        GetMethodStr = Instance "GetMethod"    (string) -> { WellKnown::SystemReflection(SystemReflectionType::MethodInfo) };
+        GetFullName       = Instance "get_FullName"     ()       -> string;
+        GetName           = Instance "get_Name"         ()       -> string;
+        GetMethodStr      = Instance "GetMethod"        (string) -> { WellKnown::SystemReflection(SystemReflectionType::MethodInfo) };
+        GetTypeFromHandle = Static   "GetTypeFromHandle" ((valuetype { WellKnown::System(SystemType::RuntimeTypeHandle) })) -> { WellKnown::System(SystemType::Type) };
+        GetElementType    = Instance "GetElementType"   ()       -> { WellKnown::System(SystemType::Type) };
     }
     String(StringMethod) = WellKnown::System(SystemType::String) => {
         Concat2       = Static   "Concat"        (string, string) -> string;
@@ -86,6 +88,21 @@ well_known_methods! {
         ToLower       = Instance "ToLower"       ()               -> string;
         ContainsStr   = Instance "Contains"      (string)         -> bool;
         ReplaceStr    = Instance "Replace"       (string, string) -> string;
+        Intern        = Static   "Intern"        (string)         -> string;
+    }
+    Buffer(BufferMethod) = WellKnown::System(SystemType::Buffer) => {
+        BlockCopy = Static "BlockCopy" ({ WellKnown::System(SystemType::Array) }, i32, { WellKnown::System(SystemType::Array) }, i32, i32) -> void;
+    }
+    ArrayType(ArrayTypeMethod) = WellKnown::System(SystemType::Array) => {
+        CreateInstance = Static "CreateInstance" ({ WellKnown::System(SystemType::Type) }, i32) -> { WellKnown::System(SystemType::Array) };
+    }
+    Stream(StreamMethod) = WellKnown::SystemIo(SystemIoType::Stream) => {
+        GetLength = Instance "get_Length" ()                                                        -> i64;
+        ReadByte  = Instance "ReadByte"   ()                                                        -> i32;
+        Read      = Instance "Read"       ([(valuetype { WellKnown::System(SystemType::Byte) })], i32, i32) -> i32;
+    }
+    MemoryStream(MemoryStreamMethod) = WellKnown::SystemIo(SystemIoType::MemoryStream) => {
+        NewFromBytes = Instance ".ctor" ([(valuetype { WellKnown::System(SystemType::Byte) })]) -> void;
     }
     StringBuilder(StringBuilderMethod) = WellKnown::SystemText(SystemTextType::StringBuilder) => {
         New           = Instance ".ctor"      ()       -> void;
