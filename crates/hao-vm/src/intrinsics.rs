@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use hao::dotnet::il::{Instruction, MemberToken, Operand};
 use hao::prelude::well_known::{
-    EncodingMethod, MathMethod, MemoryStreamMethod, ObjectMethod, RuntimeHelpersMethod,
-    StreamMethod, StringMethod, WellKnownMethod,
+    BufferMethod, EncodingMethod, MathMethod, MemoryStreamMethod, ObjectMethod,
+    RuntimeHelpersMethod, StreamMethod, StringMethod, WellKnownMethod,
 };
 
 use crate::emul::Emulator;
@@ -54,6 +54,9 @@ pub(crate) enum Intrinsic {
     StringLength,
     /// `string.get_Chars(int)` — the UTF-16 code unit at an index, as an `i32`.
     StringChar,
+    /// `Buffer.BlockCopy(src, srcOff, dst, dstOff, count)` — copy bytes between
+    /// byte arrays (our one-byte-per-element model makes byte offsets indices).
+    BlockCopy,
 }
 
 /// The intrinsic a call targets, by the [`WellKnownMethod`] it resolves to.
@@ -73,6 +76,7 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::String(StringMethod::Intern) => Intrinsic::Intern,
         W::String(StringMethod::GetLength) => Intrinsic::StringLength,
         W::String(StringMethod::GetChars) => Intrinsic::StringChar,
+        W::Buffer(BufferMethod::BlockCopy) => Intrinsic::BlockCopy,
         W::Object(ObjectMethod::Ctor) => Intrinsic::BaseCtor,
         W::Stream(StreamMethod::GetLength) => Intrinsic::StreamLength,
         W::Stream(StreamMethod::ReadByte) => Intrinsic::StreamRead1,
@@ -244,6 +248,31 @@ pub(crate) fn apply(
                     emu.push(Value::I32(unit as i32));
                 }
                 _ => return None,
+            }
+        }
+        Intrinsic::BlockCopy => {
+            // BlockCopy(src, srcOffset, dst, dstOffset, count)
+            let count = usize::try_from(emu.pop().as_i32()?).ok()?;
+            let dst_off = usize::try_from(emu.pop().as_i32()?).ok()?;
+            let dst = emu.pop();
+            let src_off = usize::try_from(emu.pop().as_i32()?).ok()?;
+            let src = emu.pop();
+            let (Value::Array(dst), Value::Array(src)) = (dst, src) else {
+                return None;
+            };
+            // Snapshot the source slice first, so a copy within one array (src ==
+            // dst) doesn't read values it has already overwritten.
+            let slice: Vec<Value> = {
+                let s = src.borrow();
+                (0..count)
+                    .map(|k| s.get(src_off + k).cloned().unwrap_or(Value::I32(0)))
+                    .collect()
+            };
+            let mut d = dst.borrow_mut();
+            for (k, v) in slice.into_iter().enumerate() {
+                if let Some(slot) = d.get_mut(dst_off + k) {
+                    *slot = v;
+                }
             }
         }
     }

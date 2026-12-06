@@ -1328,15 +1328,16 @@ mod tests {
     #[test]
     fn unmodeled_call_with_ref_arg_bails() {
         // An unmodeled call that takes a tracked array could mutate it, so the
-        // evaluation must abandon rather than trust stale state:
-        // int[] a = new int[1]; Buffer.BlockCopy(a, 0, a, 0, 0); return 5;
+        // evaluation must abandon rather than trust stale state. `Buffer.ByteLength`
+        // isn't modeled and takes an array:
+        // int[] a = new int[1]; Buffer.ByteLength(a); return 5;
         use hao::dotnet::il::{Emitter, Instruction, OpCode};
         use hao::prelude::well_known::BufferMethod;
         use hao::prelude::*;
 
         let mut module = Module::new("U", ModuleKind::Dll, TargetRuntime::NetCore(9));
-        let block_copy = module
-            .import_well_known_method(BufferMethod::BlockCopy)
+        let byte_length = module
+            .import_well_known_method(BufferMethod::ByteLength)
             .unwrap();
         let body = Emitter::build(|e| {
             let a = e.declare_local(TypeSig::OBJECT);
@@ -1344,14 +1345,61 @@ mod tests {
             e.emit(Instruction::simple(OpCode::Newarr)); // a = new int[1]
             e.stloc(a);
             e.ldloc(a);
-            e.ldc_i4(0);
-            e.ldloc(a);
-            e.ldc_i4(0);
-            e.ldc_i4(0);
-            e.emit(Instruction::call(block_copy)); // touches the array we track
+            e.emit(Instruction::call(byte_length)); // unmodeled, touches the array
+            e.op(OpCode::Pop);
             e.ldc_i4(5);
             e.ret();
         });
         assert_eq!(eval(&body, &[]), None);
+    }
+
+    #[test]
+    fn block_copy_moves_bytes() {
+        // byte[] src = { 1, 2, 3, 4 }; byte[] dst = new byte[4];
+        // Buffer.BlockCopy(src, 1, dst, 0, 2);   // dst = { 2, 3, 0, 0 }
+        // return dst[0] * 10 + dst[1];           // => 23
+        use hao::dotnet::il::{Emitter, Instruction, OpCode};
+        use hao::prelude::well_known::BufferMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("BC", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let block_copy = module
+            .import_well_known_method(BufferMethod::BlockCopy)
+            .unwrap();
+        let body = Emitter::build(|e| {
+            let src = e.declare_local(TypeSig::OBJECT);
+            let dst = e.declare_local(TypeSig::OBJECT);
+            e.ldc_i4(4);
+            e.emit(Instruction::simple(OpCode::Newarr));
+            e.stloc(src);
+            for (i, v) in [(0, 1), (1, 2), (2, 3), (3, 4)] {
+                e.ldloc(src);
+                e.ldc_i4(i);
+                e.ldc_i4(v);
+                e.op(OpCode::Stelem_I1);
+            }
+            e.ldc_i4(4);
+            e.emit(Instruction::simple(OpCode::Newarr));
+            e.stloc(dst);
+            // Buffer.BlockCopy(src, 1, dst, 0, 2)
+            e.ldloc(src);
+            e.ldc_i4(1);
+            e.ldloc(dst);
+            e.ldc_i4(0);
+            e.ldc_i4(2);
+            e.emit(Instruction::call(block_copy));
+            // dst[0] * 10 + dst[1]
+            e.ldloc(dst);
+            e.ldc_i4(0);
+            e.op(OpCode::Ldelem_I1);
+            e.ldc_i4(10);
+            e.op(OpCode::Mul);
+            e.ldloc(dst);
+            e.ldc_i4(1);
+            e.op(OpCode::Ldelem_I1);
+            e.op(OpCode::Add);
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::I32(23)));
     }
 }
