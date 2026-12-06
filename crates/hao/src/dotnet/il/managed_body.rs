@@ -146,7 +146,7 @@ impl ManagedMethod {
 ///     body {
 ///         let x: Ty = m(a, b);      // Ty: a `types` name, or a primitive
 ///         let x: Ty = recv.m(a);    //   (string/object/i64/i32/nint/f64/bool)
-///         let x: Ty = str "lit";    // ldstr init
+///         let x: Ty = str <expr>;   // ldstr init (string literal or expr)
 ///         let n: i32 = len(arr);    // array length (ldlen + conv.i4)
 ///         m(a); | recv.m(a);        // void call
 ///         _ = m(a);                 // call, discard result
@@ -168,7 +168,8 @@ impl ManagedMethod {
 /// ```
 ///
 /// Argument positions take a local/param name, `const <expr>` (an emit-time
-/// `i32`, loaded with `ldc_i4`), or `str "lit"` (`ldstr`).  A non-`()` result
+/// `i32`, loaded with `ldc_i4`), or `str <expr>` (`ldstr` of a string literal
+/// or any `impl Into<String>` expression).  A non-`()` result
 /// requires a default literal; it is returned when the body throws.
 /// `len`, `str`, `const`, `for`, `if`, `return` and `raw` are reserved words
 /// in the body DSL.  Anything the statement forms cannot express — further
@@ -382,7 +383,7 @@ macro_rules! managed_body {
     (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,) => {};
     // let x: Ty = str "lit";
     (@stmts $e:ident, $r:ident, $rty:tt, $d:ident,
-        let $dst:ident : $ty:tt = str $s:literal ; $($rest:tt)*
+        let $dst:ident : $ty:tt = str $s:expr ; $($rest:tt)*
     ) => {
         let $dst: $crate::dotnet::il::ManagedLocal =
             $crate::dotnet::il::ManagedLocal::declare(
@@ -657,10 +658,10 @@ macro_rules! managed_body {
 
     // ── call arguments: locals, `const <i32 expr>`, or `str "lit"` ───
     (@args $e:ident,) => {};
-    (@args $e:ident, str $s:literal) => {
+    (@args $e:ident, str $s:expr) => {
         $e.ldstr($s);
     };
-    (@args $e:ident, str $s:literal, $($rest:tt)*) => {
+    (@args $e:ident, str $s:expr, $($rest:tt)*) => {
         $e.ldstr($s);
         $crate::managed_body!(@args $e, $($rest)*);
     };
