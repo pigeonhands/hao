@@ -79,7 +79,7 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
     /// The trailer length (bytes of appended FNV-1a-64 hash).
     const TRAILER: i32 = 8;
 
-    let byte_array = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
+    let bytes = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
     let asm_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
     let exception = module.corlib_type(SystemType::Exception)?;
 
@@ -90,105 +90,101 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
     let to_u64 = module.import_well_known_method(BitConverterMethod::ToUInt64)?;
     let exit = module.import_well_known_method(EnvironmentMethod::Exit)?;
 
-    let class = module.add_static_class("", "HaoIntegrity")?;
-
     // `Fnv(data, trailer)` hashes `data[0 .. len - trailer]`; `ReadTrailer`
-    // reads the stored hash from the last `trailer` bytes. The loop and offset
-    // arithmetic are hand-emitted, keeping `Verify` straight-line.
-    let helper_sig =
-        || MethodSig::new_static(TypeSig::INT64, vec![byte_array.clone(), TypeSig::INT32]);
-    let fnv = class.add_method(Method::public_static("Fnv", helper_sig()).with_body(
+    // reads the stored hash from the last `trailer` bytes. Hand-emitted (loop /
+    // offset arithmetic) so `Verify` reads as straight-line calls.
+    let fnv_body = Emitter::build(move |e| {
+        let h = e.declare_local(TypeSig::INT64);
+        let i = e.declare_local(TypeSig::INT32);
+        let top = e.label();
+        let done = e.label();
+        e.emit(Instruction::new(
+            OpCode::Ldc_I8,
+            Operand::Int64(FNV_OFFSET as i64),
+        ));
+        e.stloc(h).ldc_i4(0).stloc(i);
+        e.mark(top);
+        e.ldloc(i)
+            .ldarg(0)
+            .op(OpCode::Ldlen)
+            .op(OpCode::Conv_I4)
+            .ldarg(1)
+            .op(OpCode::Sub);
+        e.branch(OpCode::Bge, done);
+        e.ldloc(h)
+            .ldarg(0)
+            .ldloc(i)
+            .op(OpCode::Ldelem_U1)
+            .op(OpCode::Conv_U8)
+            .op(OpCode::Xor);
+        e.emit(Instruction::new(
+            OpCode::Ldc_I8,
+            Operand::Int64(FNV_PRIME as i64),
+        ));
+        e.op(OpCode::Mul).stloc(h);
+        e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
+        e.branch(OpCode::Br, top);
+        e.mark(done);
+        e.ldloc(h).ret();
+    });
+    let read_trailer_body = {
+        let to_u64 = to_u64.clone();
         Emitter::build(move |e| {
-            let h = e.declare_local(TypeSig::INT64);
-            let i = e.declare_local(TypeSig::INT32);
-            let top = e.label();
-            let done = e.label();
-            // h = FNV_OFFSET; i = 0;
-            e.emit(Instruction::new(
-                OpCode::Ldc_I8,
-                Operand::Int64(FNV_OFFSET as i64),
-            ));
-            e.stloc(h).ldc_i4(0).stloc(i);
-            // for (; i < data.Length - trailer; i++) { h = (h ^ data[i]) * PRIME; }
-            e.mark(top);
-            e.ldloc(i)
-                .ldarg(0)
+            e.ldarg(0);
+            e.ldarg(0)
                 .op(OpCode::Ldlen)
                 .op(OpCode::Conv_I4)
                 .ldarg(1)
                 .op(OpCode::Sub);
-            e.branch(OpCode::Bge, done);
-            e.ldloc(h)
-                .ldarg(0)
-                .ldloc(i)
-                .op(OpCode::Ldelem_U1)
-                .op(OpCode::Conv_U8)
-                .op(OpCode::Xor);
-            e.emit(Instruction::new(
-                OpCode::Ldc_I8,
-                Operand::Int64(FNV_PRIME as i64),
-            ));
-            e.op(OpCode::Mul).stloc(h);
-            e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
-            e.branch(OpCode::Br, top);
-            e.mark(done);
-            e.ldloc(h).ret();
-        }),
-    ));
-    let read_trailer = {
-        let to_u64 = to_u64.clone();
-        class.add_method(
-            Method::public_static("ReadTrailer", helper_sig()).with_body(Emitter::build(
-                move |e| {
-                    // BitConverter.ToUInt64(data, data.Length - trailer)
-                    e.ldarg(0);
-                    e.ldarg(0)
-                        .op(OpCode::Ldlen)
-                        .op(OpCode::Conv_I4)
-                        .ldarg(1)
-                        .op(OpCode::Sub);
-                    e.call(to_u64).ret();
+            e.call(to_u64).ret();
+        })
+    };
+
+    let class = hao::dotnet_class! { &mut *module =>
+        static class "".HaoIntegrity {
+            fn Fnv(data: { bytes.clone() }, trailer: i32) -> i64 = fnv_body;
+            fn ReadTrailer(data: { bytes.clone() }, trailer: i32) -> i64 = read_trailer_body;
+            fn Verify() -> () = managed {
+                exception: exception,
+                types {
+                    Assembly: class(asm_ty),
                 },
-            )),
-        )
-    };
+                methods {
+                    get_exec: static get_exec,
+                    get_loc: virtual get_location,
+                    is_null: static is_null,
+                    read_all: static read_all,
+                    fnv: static Fnv,
+                    read_trailer: static ReadTrailer,
+                    exit: static exit,
+                },
+                result: (),
+                body {
+                    let asm: Assembly = get_exec();
+                    let loc: string = asm.get_loc();
+                    if is_null(loc) { return; }
+                    let data: bytes = read_all(loc);
+                    let h: i64 = fnv(data, const TRAILER);
+                    let stored: i64 = read_trailer(data, const TRAILER);
+                    if h == stored { return; }
+                    exit(const 0);
+                },
+                catch |e| {
+                    // A short/unreadable file throws: fail closed, don't swallow.
+                    e.pop();
+                    e.ldc_i4(0);
+                    exit.emit_call(e);
+                },
+            };
+        }
+    }?;
 
-    let bytes = byte_array; // the byte[] local type used in Verify
-    let body = hao::managed_body! {
-        exception: exception,
-        types {
-            Assembly: class(asm_ty),
-        },
-        methods {
-            get_exec: static get_exec,
-            get_loc: virtual get_location,
-            is_null: static is_null,
-            read_all: static read_all,
-            fnv: static MemberToken::Method(fnv.clone()),
-            read_trailer: static MemberToken::Method(read_trailer.clone()),
-            exit: static exit,
-        },
-        result: (),
-        body {
-            let asm: Assembly = get_exec();
-            let loc: string = asm.get_loc();
-            if is_null(loc) { return; }
-            let data: bytes = read_all(loc);
-            let h: i64 = fnv(data, const TRAILER);
-            let stored: i64 = read_trailer(data, const TRAILER);
-            if h == stored { return; }
-            exit(const 0);
-        },
-        catch |e| {
-            // A short/unreadable file throws: fail closed rather than swallow.
-            e.pop();
-            e.ldc_i4(0);
-            exit.emit_call(e);
-        },
-    };
-
-    Ok(class.add_method(
-        Method::public_static("Verify", MethodSig::new_static(TypeSig::VOID, vec![]))
-            .with_body(body),
-    ))
+    let verify = class
+        .get()
+        .methods
+        .iter()
+        .find(|m| m.get().name == "Verify")
+        .expect("Verify method")
+        .clone();
+    Ok(verify)
 }

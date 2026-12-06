@@ -151,10 +151,8 @@ fn base64(data: &[u8]) -> String {
 /// expressed with [`managed_body!`]; the two array slices (which need offset
 /// arithmetic and `newarr`) are hand-emitted `Head`/`Tail` helpers.
 fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method>> {
-    let byte_array = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
+    let bytes = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
     let byte_tok: MemberToken = module.corlib_type(SystemType::Byte)?.into();
-
-    // Local types the verify body names.
     let asm_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
     let rsa_ty = module.import_well_known_type(SystemSecurityCryptographyType::RSA)?;
     let han_ty =
@@ -163,7 +161,6 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
         module.import_well_known_type(SystemSecurityCryptographyType::RSASignaturePadding)?;
     let exception = module.corlib_type(SystemType::Exception)?;
 
-    // BCL methods the runtime calls.
     let get_exec = module.import_well_known_method(AssemblyMethod::GetExecutingAssembly)?;
     let get_loc = module.import_well_known_method(AssemblyMethod::GetLocation)?;
     let is_null = module.import_well_known_method(StringMethod::IsNullOrEmpty)?;
@@ -177,104 +174,100 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
     let get_pkcs1 = module.import_well_known_method(RsaSignaturePaddingMethod::GetPkcs1)?;
     let exit = module.import_well_known_method(EnvironmentMethod::Exit)?;
 
-    let class = module.add_static_class("", "HaoIntegrity")?;
-
-    // `Head(src, trailer)` = the first `src.Length - trailer` bytes;
-    // `Tail(src, trailer)` = the last `trailer` bytes. The offset arithmetic
-    // and `newarr` don't fit the linear call DSL, so they're hand-emitted —
-    // which keeps `Verify` itself straight-line.
-    let slice_sig =
-        || MethodSig::new_static(byte_array.clone(), vec![byte_array.clone(), TypeSig::INT32]);
+    // `Head`/`Tail` slice a byte[] (first `len - trailer` / last `trailer`
+    // bytes); hand-emitted (offset arithmetic + newarr), so `Verify` is
+    // straight-line crypto calls.
     let newarr = |bt: &MemberToken| Instruction::new(OpCode::Newarr, Operand::Token(bt.clone()));
-
-    let head = {
-        let (ba, bc, bt) = (byte_array.clone(), block_copy.clone(), byte_tok.clone());
-        class.add_method(
-            Method::public_static("Head", slice_sig()).with_body(Emitter::build(move |e| {
-                let out_len = e.declare_local(TypeSig::INT32);
-                let result = e.declare_local(ba.clone());
-                // out_len = src.Length - trailer
-                e.ldarg(0).op(OpCode::Ldlen).op(OpCode::Conv_I4);
-                e.ldarg(1).op(OpCode::Sub).stloc(out_len);
-                // result = new byte[out_len]; BlockCopy(src, 0, result, 0, out_len)
-                e.ldloc(out_len).emit(newarr(&bt)).stloc(result);
-                e.ldarg(0).ldc_i4(0).ldloc(result).ldc_i4(0).ldloc(out_len);
-                e.call(bc).ldloc(result).ret();
-            })),
-        )
+    let head_body = {
+        let (ba, bc, bt) = (bytes.clone(), block_copy.clone(), byte_tok.clone());
+        Emitter::build(move |e| {
+            let out_len = e.declare_local(TypeSig::INT32);
+            let result = e.declare_local(ba.clone());
+            e.ldarg(0).op(OpCode::Ldlen).op(OpCode::Conv_I4);
+            e.ldarg(1).op(OpCode::Sub).stloc(out_len);
+            e.ldloc(out_len).emit(newarr(&bt)).stloc(result);
+            e.ldarg(0).ldc_i4(0).ldloc(result).ldc_i4(0).ldloc(out_len);
+            e.call(bc).ldloc(result).ret();
+        })
     };
-    let tail = {
-        let (ba, bc, bt) = (byte_array.clone(), block_copy.clone(), byte_tok.clone());
-        class.add_method(
-            Method::public_static("Tail", slice_sig()).with_body(Emitter::build(move |e| {
-                let result = e.declare_local(ba.clone());
-                // result = new byte[trailer]; BlockCopy(src, src.Length - trailer, result, 0, trailer)
-                e.ldarg(1).emit(newarr(&bt)).stloc(result);
-                e.ldarg(0);
-                e.ldarg(0)
-                    .op(OpCode::Ldlen)
-                    .op(OpCode::Conv_I4)
-                    .ldarg(1)
-                    .op(OpCode::Sub);
-                e.ldloc(result).ldc_i4(0).ldarg(1);
-                e.call(bc).ldloc(result).ret();
-            })),
-        )
+    let tail_body = {
+        let (ba, bc, bt) = (bytes.clone(), block_copy.clone(), byte_tok.clone());
+        Emitter::build(move |e| {
+            let result = e.declare_local(ba.clone());
+            e.ldarg(1).emit(newarr(&bt)).stloc(result);
+            e.ldarg(0);
+            e.ldarg(0)
+                .op(OpCode::Ldlen)
+                .op(OpCode::Conv_I4)
+                .ldarg(1)
+                .op(OpCode::Sub);
+            e.ldloc(result).ldc_i4(0).ldarg(1);
+            e.call(bc).ldloc(result).ret();
+        })
     };
 
-    let bytes = byte_array; // the byte[] local type used throughout Verify
-    let body = hao::managed_body! {
-        exception: exception,
-        types {
-            Assembly: class(asm_ty),
-            Rsa: class(rsa_ty),
-            HashName: valuetype(han_ty),
-            Padding: class(pad_ty),
-        },
-        methods {
-            get_exec: static get_exec,
-            get_loc: virtual get_loc,
-            is_null: static is_null,
-            read_all: static read_all,
-            head: static MemberToken::Method(head.clone()),
-            tail: static MemberToken::Method(tail.clone()),
-            sha_hash: static sha_hash,
-            rsa_create: static rsa_create,
-            from_xml: virtual from_xml,
-            verify: virtual rsa_verify,
-            get_sha256: static get_sha256,
-            get_pkcs1: static get_pkcs1,
-            exit: static exit,
-        },
-        result: (),
-        body {
-            let asm: Assembly = get_exec();
-            let loc: string = asm.get_loc();
-            if is_null(loc) { return; }
-            let data: bytes = read_all(loc);
-            let prefix: bytes = head(data, const SIG_LEN);
-            let sig: bytes = tail(data, const SIG_LEN);
-            let hash: bytes = sha_hash(prefix);
-            let rsa: Rsa = rsa_create();
-            rsa.from_xml(str public_xml.clone());
-            let name: HashName = get_sha256();
-            let pad: Padding = get_pkcs1();
-            if rsa.verify(hash, sig, name, pad) { return; }
-            exit(const 0);
-        },
-        catch |e| {
-            // A thrown crypto exception means a tampered or broken image:
-            // fail closed (exit) rather than the DSL default of swallowing it.
-            e.pop();
-            e.ldc_i4(0);
-            exit.emit_call(e);
-        },
-    };
+    let class = hao::dotnet_class! { &mut *module =>
+        static class "".HaoIntegrity {
+            fn Head(src: { bytes.clone() }, trailer: i32) -> { bytes.clone() } = head_body;
+            fn Tail(src: { bytes.clone() }, trailer: i32) -> { bytes.clone() } = tail_body;
+            fn Verify() -> () = managed {
+                exception: exception,
+                types {
+                    Assembly: class(asm_ty),
+                    Rsa: class(rsa_ty),
+                    HashName: valuetype(han_ty),
+                    Padding: class(pad_ty),
+                },
+                methods {
+                    get_exec: static get_exec,
+                    get_loc: virtual get_loc,
+                    is_null: static is_null,
+                    read_all: static read_all,
+                    head: static Head,
+                    tail: static Tail,
+                    sha_hash: static sha_hash,
+                    rsa_create: static rsa_create,
+                    from_xml: virtual from_xml,
+                    verify: virtual rsa_verify,
+                    get_sha256: static get_sha256,
+                    get_pkcs1: static get_pkcs1,
+                    exit: static exit,
+                },
+                result: (),
+                body {
+                    let asm: Assembly = get_exec();
+                    let loc: string = asm.get_loc();
+                    if is_null(loc) { return; }
+                    let data: bytes = read_all(loc);
+                    let prefix: bytes = head(data, const SIG_LEN);
+                    let sig: bytes = tail(data, const SIG_LEN);
+                    let hash: bytes = sha_hash(prefix);
+                    let rsa: Rsa = rsa_create();
+                    rsa.from_xml(str public_xml.clone());
+                    let name: HashName = get_sha256();
+                    let pad: Padding = get_pkcs1();
+                    if rsa.verify(hash, sig, name, pad) { return; }
+                    exit(const 0);
+                },
+                catch |e| {
+                    // A thrown crypto exception means a tampered/broken image:
+                    // fail closed rather than the DSL default of swallowing it.
+                    e.pop();
+                    e.ldc_i4(0);
+                    exit.emit_call(e);
+                },
+            };
+        }
+    }?;
 
-    Ok(class.add_method(
-        Method::public_static("Verify", MethodSig::new_static(TypeSig::VOID, vec![]))
-            .with_body(body),
-    ))
+    let verify = class
+        .get()
+        .methods
+        .iter()
+        .find(|m| m.get().name == "Verify")
+        .expect("Verify method")
+        .clone();
+    Ok(verify)
 }
 
 #[cfg(test)]
