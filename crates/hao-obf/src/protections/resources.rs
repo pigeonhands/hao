@@ -109,10 +109,10 @@ fn is_resource_read(instr: &Instruction) -> bool {
 
 /// Injects `HaoResources.Decrypt(Stream) -> Stream`.
 fn inject_decrypt(module: &mut Module, key: u8) -> Result<Entry<Method>> {
-    let stream_ty = module.import_well_known_type(WellKnown::SystemIo(SystemIoType::Stream))?;
+    let byte_array = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
+    let stream_ty = module.import_well_known_type(SystemIoType::Stream)?;
     let stream_sig = TypeSig::class(stream_ty);
-    let mem_ty = module.import_well_known_type(WellKnown::SystemIo(SystemIoType::MemoryStream))?;
-    let mem_sig = TypeSig::class(mem_ty);
+    let mem_ty = module.import_well_known_type(SystemIoType::MemoryStream)?;
 
     let ms_ctor = module.import_well_known_method(MemoryStreamMethod::New)?;
     let ms_ctor_bytes = module.import_well_known_method(MemoryStreamMethod::NewBytes)?;
@@ -120,49 +120,68 @@ fn inject_decrypt(module: &mut Module, key: u8) -> Result<Entry<Method>> {
     let to_array = module.import_well_known_method(MemoryStreamMethod::ToArray)?;
 
     let class = module.add_static_class("", DECODER_TYPE)?;
-    let byte_array2 = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
-    let body = Emitter::build(move |e| {
-        let ms = e.declare_local(mem_sig);
-        let buf = e.declare_local(byte_array2);
-        let k = e.declare_local(TypeSig::INT32);
 
-        // if (arg0 == null) return null;
-        let not_null = e.label();
-        e.ldarg(0).branch(OpCode::Brtrue, not_null);
-        e.op(OpCode::Ldnull).ret();
-        e.mark(not_null);
+    // `XorBuf(buf)` xors the buffer in place with the position-dependent key
+    // and returns it. The loop is hand-emitted so `Decrypt` stays straight-line.
+    let xor = {
+        let ba = byte_array.clone();
+        class.add_method(
+            Method::public_static("XorBuf", MethodSig::new_static(ba.clone(), vec![ba])).with_body(
+                Emitter::build(move |e| {
+                    let k = e.declare_local(TypeSig::INT32);
+                    let top = e.label();
+                    let done = e.label();
+                    e.ldc_i4(0).stloc(k);
+                    e.mark(top);
+                    e.ldloc(k)
+                        .ldarg(0)
+                        .op(OpCode::Ldlen)
+                        .op(OpCode::Conv_I4)
+                        .branch(OpCode::Bge, done);
+                    e.ldarg(0).ldloc(k);
+                    e.ldarg(0).ldloc(k).op(OpCode::Ldelem_U1);
+                    e.ldc_i4(key as i32)
+                        .ldloc(k)
+                        .op(OpCode::Add)
+                        .op(OpCode::Xor)
+                        .op(OpCode::Conv_U1);
+                    e.op(OpCode::Stelem_I1);
+                    e.ldloc(k).ldc_i4(1).op(OpCode::Add).stloc(k);
+                    e.branch(OpCode::Br, top);
+                    e.mark(done);
+                    e.ldarg(0).ret();
+                }),
+            ),
+        )
+    };
 
-        // ms = new MemoryStream(); arg0.CopyTo(ms);
-        e.emit(Instruction::newobj(ms_ctor)).stloc(ms);
-        e.ldarg(0).ldloc(ms).emit(Instruction::callvirt(copy_to));
-        // buf = ms.ToArray();
-        e.ldloc(ms).emit(Instruction::callvirt(to_array)).stloc(buf);
-
-        // for (k = 0; k < buf.Length; k++) buf[k] ^= (byte)(key + k);
-        e.ldc_i4(0).stloc(k);
-        let top = e.label();
-        let done = e.label();
-        e.mark(top);
-        e.ldloc(k)
-            .ldloc(buf)
-            .op(OpCode::Ldlen)
-            .op(OpCode::Conv_I4)
-            .branch(OpCode::Bge, done);
-        e.ldloc(buf).ldloc(k);
-        e.ldloc(buf).ldloc(k).op(OpCode::Ldelem_U1);
-        e.ldc_i4(key as i32)
-            .ldloc(k)
-            .op(OpCode::Add)
-            .op(OpCode::Xor)
-            .op(OpCode::Conv_U1);
-        e.op(OpCode::Stelem_I1);
-        e.ldloc(k).ldc_i4(1).op(OpCode::Add).stloc(k);
-        e.branch(OpCode::Br, top);
-        e.mark(done);
-
-        // return new MemoryStream(buf);
-        e.ldloc(buf).emit(Instruction::newobj(ms_ctor_bytes)).ret();
-    });
+    // Decrypt(stream): copy to a byte[], xor it, hand back a new stream.
+    // A null argument returns null (the result local's zero value).
+    let bytes = byte_array;
+    let stream = stream_sig.clone();
+    let body = hao::managed_body! {
+        types {
+            Mem: class(mem_ty),
+        },
+        methods {
+            new_ms: ctor ms_ctor,
+            new_ms_bytes: ctor ms_ctor_bytes,
+            copy_to: virtual copy_to,
+            to_array: virtual to_array,
+            xor: static MemberToken::Method(xor.clone()),
+        },
+        params(s: stream),
+        result: stream,
+        body {
+            if s {
+                let ms: Mem = new_ms();
+                s.copy_to(ms);
+                let buf: bytes = ms.to_array();
+                let dec: bytes = xor(buf);
+                result = new_ms_bytes(dec);
+            }
+        },
+    };
 
     Ok(class.add_method(
         Method::public_static(
