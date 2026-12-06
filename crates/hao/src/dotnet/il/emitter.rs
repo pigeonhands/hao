@@ -181,6 +181,31 @@ impl Emitter {
         self.emit(Instruction::ldtoken(member))
     }
 
+    /// Pops an object and pushes the value of its instance `field` (`ldfld`).
+    pub fn ldfld(&mut self, field: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::ldfld(field))
+    }
+
+    /// Pops an object and pushes the address of its instance `field` (`ldflda`).
+    pub fn ldflda(&mut self, field: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::ldflda(field))
+    }
+
+    /// Pops an object and a value, storing the value into instance `field` (`stfld`).
+    pub fn stfld(&mut self, field: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::stfld(field))
+    }
+
+    /// Pushes the value of static `field` (`ldsfld`).
+    pub fn ldsfld(&mut self, field: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::ldsfld(field))
+    }
+
+    /// Pops a value and stores it into static `field` (`stsfld`).
+    pub fn stsfld(&mut self, field: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::stsfld(field))
+    }
+
     /// Pushes one constant (see [`Instruction::load_constant`]).
     pub fn load_constant(&mut self, value: &crate::dotnet::entries::ConstantValue) -> &mut Self {
         self.emit(Instruction::load_constant(value))

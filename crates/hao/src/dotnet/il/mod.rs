@@ -332,6 +332,31 @@ impl Instruction {
         Self::new(OpCode::Ldtoken, Operand::Token(member.into()))
     }
 
+    /// `ldfld`: pops an object and pushes the value of its instance `field`.
+    pub fn ldfld(field: impl Into<MemberToken>) -> Self {
+        Self::new(OpCode::Ldfld, Operand::Token(field.into()))
+    }
+
+    /// `ldflda`: pops an object and pushes the address of its instance `field`.
+    pub fn ldflda(field: impl Into<MemberToken>) -> Self {
+        Self::new(OpCode::Ldflda, Operand::Token(field.into()))
+    }
+
+    /// `stfld`: pops an object and a value and stores the value into instance `field`.
+    pub fn stfld(field: impl Into<MemberToken>) -> Self {
+        Self::new(OpCode::Stfld, Operand::Token(field.into()))
+    }
+
+    /// `ldsfld`: pushes the value of static `field`.
+    pub fn ldsfld(field: impl Into<MemberToken>) -> Self {
+        Self::new(OpCode::Ldsfld, Operand::Token(field.into()))
+    }
+
+    /// `stsfld`: pops a value and stores it into static `field`.
+    pub fn stsfld(field: impl Into<MemberToken>) -> Self {
+        Self::new(OpCode::Stsfld, Operand::Token(field.into()))
+    }
+
     /// The single instruction that loads `value` onto the stack: an `ldc.i4`/
     /// `ldc.i8`/`ldc.r4`/`ldc.r8` for a numeric or boolean/char constant,
     /// `ldstr` for a string, or `ldnull` for [`ConstantValue::Null`].
