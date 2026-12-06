@@ -2140,48 +2140,25 @@ mod tests {
 
     #[test]
     fn iterates_an_instantiated_generic_enumerable() {
-        // Like the above, but the calls target the *instantiated* generics
-        // (IEnumerable<int>/IEnumerator<int> via TypeSpec parents) — the shape real
-        // compiled IL emits — so this exercises TypeSpec-parent recognition.
-        use hao::dotnet::entries::{Entry, TypeDefOrRef, TypeSpec};
+        // Like the above, but the calls are imported in their *instantiated* form
+        // (IEnumerable<int>/IEnumerator<int> — TypeSpec parents), the shape real
+        // compiled IL emits, via `import_well_known_method_generic`.
         use hao::dotnet::il::{Emitter, OpCode};
-        use hao::prelude::well_known::SystemCollectionsGenericType as G;
+        use hao::prelude::well_known::{IEnumerableTMethod, IEnumeratorTMethod};
         use hao::prelude::*;
         use std::cell::RefCell;
         use std::rc::Rc;
 
         let mut module = Module::new("It2", ModuleKind::Dll, TargetRuntime::NetCore(9));
-        let inst = |module: &mut Module, ty: G| {
-            TypeDefOrRef::TypeSpec(Entry::new(TypeSpec {
-                signature: TypeSig::generic_class(
-                    module.corlib_type(ty).unwrap(),
-                    vec![TypeSig::INT32],
-                ),
-                custom_attributes: Vec::new(),
-            }))
-        };
-        let ienumerable = inst(&mut module, G::IEnumerable_1);
-        let ienumerator = inst(&mut module, G::IEnumerator_1);
+        let int = [TypeSig::INT32];
         let get_enum = module
-            .import_method_on(
-                &ienumerable,
-                "GetEnumerator",
-                MethodSig::new_instance(TypeSig::OBJECT, vec![]),
-            )
+            .import_well_known_method_generic(IEnumerableTMethod::GetEnumerator, &int, &[])
             .unwrap();
         let move_next = module
-            .import_method_on(
-                &ienumerator,
-                "MoveNext",
-                MethodSig::new_instance(TypeSig::BOOL, vec![]),
-            )
+            .import_well_known_method_generic(IEnumeratorTMethod::MoveNext, &int, &[])
             .unwrap();
         let get_current = module
-            .import_method_on(
-                &ienumerator,
-                "get_Current",
-                MethodSig::new_instance(TypeSig::INT32, vec![]),
-            )
+            .import_well_known_method_generic(IEnumeratorTMethod::GetCurrent, &int, &[])
             .unwrap();
 
         let holder = module.add_static_class("It2", "Holder").unwrap();
