@@ -14,6 +14,7 @@
 mod error;
 
 pub mod blocks;
+pub mod cflow;
 pub mod emul;
 
 pub use error::{Error, Result};
