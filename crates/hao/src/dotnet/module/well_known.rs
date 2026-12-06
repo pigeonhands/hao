@@ -74,6 +74,7 @@ impl Module {
             WellKnownSigType::F64 => TypeSig::FLOAT64,
             WellKnownSigType::F32 => TypeSig::Primitive(PrimitiveType::R4),
             WellKnownSigType::U1 => TypeSig::Primitive(PrimitiveType::U1),
+            WellKnownSigType::U8 => TypeSig::Primitive(PrimitiveType::U8),
             WellKnownSigType::NInt => TypeSig::NATIVE_INT,
             WellKnownSigType::String => TypeSig::STRING,
             WellKnownSigType::Object => TypeSig::OBJECT,

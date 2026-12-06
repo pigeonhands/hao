@@ -210,6 +210,7 @@ macro_rules! wk_sig_type {
     (f64) => { WellKnownSigType::F64 };
     (f32) => { WellKnownSigType::F32 };
     (u8) => { WellKnownSigType::U1 };
+    (u64) => { WellKnownSigType::U8 };
     (nint) => { WellKnownSigType::NInt };
     (string) => { WellKnownSigType::String };
     (object) => { WellKnownSigType::Object };

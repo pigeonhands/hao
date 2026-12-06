@@ -16,8 +16,9 @@
 //! `(valuetype { <WellKnown> })` or an array `[..]`.
 
 use super::{
-    SystemCollectionsType, SystemReflectionType, SystemRuntimeCompilerServicesType,
-    SystemRuntimeInteropServicesType, SystemTextType, SystemType, WellKnown,
+    SystemCollectionsType, SystemDiagnosticsType, SystemIoType, SystemReflectionType,
+    SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType, SystemTextType,
+    SystemType, WellKnown,
 };
 /// A type in a well-known method's signature, as static metadata. Importing
 /// the method ([`Module::import_well_known_method`](crate::Module::import_well_known_method))
@@ -40,6 +41,8 @@ pub enum WellKnownSigType {
     F32,
     /// `byte`.
     U1,
+    /// `ulong`.
+    U8,
     /// `nint` (`IntPtr`).
     NInt,
     /// `string`.
@@ -96,6 +99,7 @@ well_known_methods! {
         ToInt64  = Static "ToInt64"  ([u8], i32) -> i64;
         ToSingle = Static "ToSingle" ([u8], i32) -> f32;
         ToDouble = Static "ToDouble" ([u8], i32) -> f64;
+        ToUInt64 = Static "ToUInt64" ([u8], i32) -> u64;
     }
     StringBuilder(StringBuilderMethod) = WellKnown::SystemText(SystemTextType::StringBuilder) => {
         New           = Instance ".ctor"      ()       -> void;
@@ -145,6 +149,8 @@ well_known_methods! {
         GetHResult = Instance "get_HResult" () -> i32;
     }
     Assembly(AssemblyMethod) = WellKnown::SystemReflection(SystemReflectionType::Assembly) => {
+        GetExecutingAssembly = Static "GetExecutingAssembly" () -> { WellKnown::SystemReflection(SystemReflectionType::Assembly) };
+        GetLocation          = Instance "get_Location"       () -> string;
         LoadFrom   = Static   "LoadFrom" (string) -> { WellKnown::SystemReflection(SystemReflectionType::Assembly) };
         GetName    = Instance "GetName"  ()       -> { WellKnown::SystemReflection(SystemReflectionType::AssemblyName) };
         GetTypeStr = Instance "GetType"  (string) -> { WellKnown::System(SystemType::Type) };
@@ -173,6 +179,24 @@ well_known_methods! {
         ByteLength = Static "ByteLength" ({ WellKnown::System(SystemType::Array) })           -> i32;
         GetByte    = Static "GetByte"    ({ WellKnown::System(SystemType::Array) }, i32)      -> u8;
         SetByte    = Static "SetByte"    ({ WellKnown::System(SystemType::Array) }, i32, u8)  -> void;
+    }
+    Debugger(DebuggerMethod) = WellKnown::SystemDiagnostics(SystemDiagnosticsType::Debugger) => {
+        GetIsAttached = Static "get_IsAttached" () -> bool;
+    }
+    Stream(StreamMethod) = WellKnown::SystemIo(SystemIoType::Stream) => {
+        CopyTo = Instance "CopyTo" ({ WellKnown::SystemIo(SystemIoType::Stream) }) -> void;
+    }
+    MemoryStream(MemoryStreamMethod) = WellKnown::SystemIo(SystemIoType::MemoryStream) => {
+        New      = Instance ".ctor"   ()     -> void;
+        NewBytes = Instance ".ctor"   ([u8]) -> void;
+        ToArray  = Instance "ToArray" ()     -> [u8];
+    }
+    StreamReader(StreamReaderMethod) = WellKnown::SystemIo(SystemIoType::StreamReader) => {
+        NewStream = Instance ".ctor"     ({ WellKnown::SystemIo(SystemIoType::Stream) }) -> void;
+        ReadToEnd = Instance "ReadToEnd" ()                                               -> string;
+    }
+    File(FileMethod) = WellKnown::SystemIo(SystemIoType::File) => {
+        ReadAllBytes = Static "ReadAllBytes" (string) -> [u8];
     }
     AppDomain(AppDomainMethod) = WellKnown::System(SystemType::AppDomain) => {
         GetCurrentDomain = Static   "get_CurrentDomain" () -> { WellKnown::System(SystemType::AppDomain) };
