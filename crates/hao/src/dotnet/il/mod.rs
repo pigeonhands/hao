@@ -211,7 +211,31 @@ impl MemberToken {
                     .unwrap_or_default();
                 format!("{class}::{}", g.name)
             }
-            Self::MethodSpec(s) => s.get().method.name().to_string(),
+            Self::MethodSpec(s) => {
+                // A generic method instance; name it by its underlying def/ref so
+                // the declaring type is included (e.g. for AppendFormatted<T>).
+                use crate::dotnet::entries::MethodDefOrRef;
+                match &s.get().method {
+                    MethodDefOrRef::Method(m) => {
+                        let g = m.get();
+                        let ty = g
+                            .declaring_type
+                            .upgrade()
+                            .map(|t| t.get().full_name())
+                            .unwrap_or_default();
+                        format!("{ty}::{}", g.name)
+                    }
+                    MethodDefOrRef::MemberRef(mr) => {
+                        let g = mr.get();
+                        let class = g
+                            .parent
+                            .as_type()
+                            .map(|t| t.full_name())
+                            .unwrap_or_default();
+                        format!("{class}::{}", g.name)
+                    }
+                }
+            }
             Self::TypeDef(t) => t.get().full_name(),
             Self::TypeRef(t) => t.get().full_name(),
             Self::TypeSpec(_) => "<typespec>".into(),
