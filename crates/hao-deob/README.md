@@ -12,16 +12,19 @@ has no runtime dependency. First target: **ConfuserEx**.
 - [x] `blocks`: a mutable basic-block CFG over a `hao` method body that round-trips to IL, with
       branch targets and exception-handler ranges recomputed from block edges (so passes can
       merge/move/delete blocks without touching raw instruction indices)
-- [x] abstract-interpretation IL emulator (`emul`): folds constant arithmetic/bitwise/conversions
-      over a model stack; loads and calls yield `Unknown` (per-bit valid masks still to come)
+- [x] abstract-interpretation IL emulator (`emul`): folds arithmetic/bitwise/conversions and
+      arrays over a model stack; loads and calls yield `Unknown` (per-bit valid masks still to come)
+- [x] bounded concrete interpreter (`interp`): executes a side-effect-free method (branches,
+      loops, local arrays) with concrete arguments, under a step budget
 - [x] control-flow simplification (`cflow`): resolve statically-known branches/switches, remove
       dead blocks, to a fixpoint
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
-- [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: dead stores, push/pop)
+- [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
+      stores, push/pop)
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
 - [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, proxy-call
       restoration, resource decryption, LZMA module unpack
-- [ ] constant folding writeback + unused type/method removal
+- [ ] unused type/method removal (drop decrypters/helpers left dead after inlining)
 
 ## Usage
 
