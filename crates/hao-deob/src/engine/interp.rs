@@ -177,12 +177,49 @@ fn target(insn: &Instruction) -> Option<usize> {
 }
 
 /// Whether `body` contains only opcodes this interpreter can execute with no
-/// side effects: value computation, control flow, and `ret`.
+/// observable side effects: value computation, local arrays, control flow, and
+/// `ret`.
 pub fn is_interpretable(body: &MethodBody) -> bool {
     body.exception_handlers.is_empty()
         && body.instructions.iter().all(|i| {
-            is_value_opcode(i.opcode) || is_branch_opcode(i.opcode) || i.opcode == OpCode::Ret
+            is_value_opcode(i.opcode)
+                || is_array_opcode(i.opcode)
+                || is_branch_opcode(i.opcode)
+                || i.opcode == OpCode::Ret
         })
+}
+
+/// Array opcodes the emulator models concretely. `ldelema` is excluded: it hands
+/// out a managed pointer the interpreter can't track, so writes through it would
+/// be missed.
+fn is_array_opcode(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        Newarr
+            | Ldlen
+            | Ldelem_I1
+            | Ldelem_U1
+            | Ldelem_I2
+            | Ldelem_U2
+            | Ldelem_I4
+            | Ldelem_U4
+            | Ldelem_I8
+            | Ldelem_I
+            | Ldelem_R4
+            | Ldelem_R8
+            | Ldelem_Ref
+            | Ldelem
+            | Stelem_I1
+            | Stelem_I2
+            | Stelem_I4
+            | Stelem_I8
+            | Stelem_I
+            | Stelem_R4
+            | Stelem_R8
+            | Stelem_Ref
+            | Stelem
+    )
 }
 
 /// Whether `op` pushes/combines values with no side effect or control flow.
@@ -373,5 +410,40 @@ mod tests {
             e.branch(OpCode::Br, head);
         });
         assert_eq!(eval_with_budget(&body, &[], 10_000), None);
+    }
+
+    #[test]
+    fn evaluates_array() {
+        use hao::dotnet::il::{Instruction, MethodBody};
+        use OpCode::*;
+        // int[] a = new int[2]; a[0] = 40; a[1] = 2; return a[0] + a[1];  == 42
+        // Built by hand because hao has no `newarr` emitter helper; the type-token
+        // operand is irrelevant to evaluation, so `simple` (no operand) suffices.
+        let body = MethodBody {
+            instructions: vec![
+                Instruction::ldc_i4(2),
+                Instruction::simple(Newarr),
+                Instruction::simple(Stloc_0),
+                Instruction::simple(Ldloc_0),
+                Instruction::ldc_i4(0),
+                Instruction::ldc_i4(40),
+                Instruction::simple(Stelem_I4),
+                Instruction::simple(Ldloc_0),
+                Instruction::ldc_i4(1),
+                Instruction::ldc_i4(2),
+                Instruction::simple(Stelem_I4),
+                Instruction::simple(Ldloc_0),
+                Instruction::ldc_i4(0),
+                Instruction::simple(Ldelem_I4),
+                Instruction::simple(Ldloc_0),
+                Instruction::ldc_i4(1),
+                Instruction::simple(Ldelem_I4),
+                Instruction::simple(Add),
+                Instruction::simple(Ret),
+            ],
+            locals: vec![TypeSig::INT32],
+            ..Default::default()
+        };
+        assert_eq!(eval(&body, &[]), Some(Value::I32(42)));
     }
 }

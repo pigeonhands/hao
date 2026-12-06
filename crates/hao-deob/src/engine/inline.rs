@@ -87,7 +87,8 @@ fn load_value(value: &Value) -> Option<Instruction> {
         Value::I64(n) => Instruction::new(OpCode::Ldc_I8, Operand::Int64(*n)),
         Value::F64(n) => Instruction::new(OpCode::Ldc_R8, Operand::Float64(*n)),
         Value::Null => Instruction::simple(OpCode::Ldnull),
-        Value::Unknown => return None,
+        // An array (or an unknown) can't be rematerialized as a single load.
+        Value::Array(_) | Value::Unknown => return None,
     })
 }
 

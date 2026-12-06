@@ -13,6 +13,10 @@
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 
+/// A shared, mutable single-dimension array of [`Value`]s. Shared (`Rc`) so that
+/// `dup`ing an array reference aliases the same storage, as the CLR does.
+pub type Array = std::rc::Rc<std::cell::RefCell<Vec<Value>>>;
+
 /// An abstractly-interpreted value. Anything not fully known is [`Unknown`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -28,6 +32,9 @@ pub enum Value {
     F64(f64),
     /// A known string literal.
     Str(String),
+    /// A known single-dimension array (its length is known; elements may be
+    /// individually `Unknown`).
+    Array(Array),
 }
 
 impl Value {
@@ -410,6 +417,68 @@ impl Emulator {
             O::Cgt_Un => self.compare(Cmp::Gt, true),
             O::Clt => self.compare(Cmp::Lt, false),
             O::Clt_Un => self.compare(Cmp::Lt, true),
+            O::Newarr => {
+                let len = self.pop();
+                self.push(match len.as_i32() {
+                    Some(n) if n >= 0 => {
+                        Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![
+                            Value::I32(0);
+                            n as usize
+                        ])))
+                    }
+                    _ => Value::Unknown,
+                });
+            }
+            O::Ldlen => {
+                let array = self.pop();
+                self.push(match array {
+                    Value::Array(a) => Value::I32(a.borrow().len() as i32),
+                    _ => Value::Unknown,
+                });
+            }
+            O::Ldelem_I1
+            | O::Ldelem_U1
+            | O::Ldelem_I2
+            | O::Ldelem_U2
+            | O::Ldelem_I4
+            | O::Ldelem_U4
+            | O::Ldelem_I8
+            | O::Ldelem_I
+            | O::Ldelem_R4
+            | O::Ldelem_R8
+            | O::Ldelem_Ref
+            | O::Ldelem => {
+                let index = self.pop().as_i32();
+                let array = self.pop();
+                self.push(match (array, index) {
+                    (Value::Array(a), Some(i)) if i >= 0 => a
+                        .borrow()
+                        .get(i as usize)
+                        .cloned()
+                        .unwrap_or(Value::Unknown),
+                    _ => Value::Unknown,
+                });
+            }
+            O::Stelem_I1
+            | O::Stelem_I2
+            | O::Stelem_I4
+            | O::Stelem_I8
+            | O::Stelem_I
+            | O::Stelem_R4
+            | O::Stelem_R8
+            | O::Stelem_Ref
+            | O::Stelem => {
+                let value = self.pop();
+                let index = self.pop().as_i32();
+                let array = self.pop();
+                if let (Value::Array(a), Some(i)) = (array, index) {
+                    if i >= 0 {
+                        if let Some(slot) = a.borrow_mut().get_mut(i as usize) {
+                            *slot = value;
+                        }
+                    }
+                }
+            }
             // Calls consume their arguments (by signature) and yield an unknown
             // result; everything else uses its static stack behaviour.
             O::Call | O::Callvirt | O::Newobj => {
