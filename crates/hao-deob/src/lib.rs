@@ -14,5 +14,6 @@
 mod error;
 
 pub mod blocks;
+pub mod emul;
 
 pub use error::{Error, Result};
