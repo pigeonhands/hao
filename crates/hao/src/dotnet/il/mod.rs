@@ -137,6 +137,9 @@ impl MemberToken {
     fn method_name_and_declaring(&self) -> Option<(String, WellKnown)> {
         let from_parent = |parent: &MemberRefParent| match parent {
             MemberRefParent::TypeRef(t) => t.get().well_known(),
+            // A member of an instantiated generic (`IEnumerable<int>`): the parent
+            // is a TypeSpec; resolve it to its open generic type.
+            MemberRefParent::TypeSpec(t) => TypeDefOrRef::TypeSpec(t.clone()).well_known(),
             _ => None,
         };
         let from_def = |decl: &crate::dotnet::entries::WeakEntry<TypeDef>| {

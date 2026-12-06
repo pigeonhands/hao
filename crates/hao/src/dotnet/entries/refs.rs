@@ -72,6 +72,20 @@ impl TypeDefOrRef {
             Self::TypeSpec(_) => None,
         }
     }
+
+    /// The matching [`WellKnown`] type, if hao knows it — resolving a constructed
+    /// type (a `TypeSpec`, e.g. `IEnumerable<int>`) to its open generic type, so a
+    /// member of an instantiated generic recognizes like one of the open type.
+    pub fn well_known(&self) -> Option<WellKnown> {
+        match self {
+            Self::TypeRef(r) => r.get().well_known(),
+            Self::TypeDef(d) => {
+                let d = d.get();
+                WellKnown::from_full_name(&d.namespace, &d.name)
+            }
+            Self::TypeSpec(s) => s.get().signature.type_def_or_ref()?.well_known(),
+        }
+    }
 }
 
 /// Where a [`TypeRef`] is defined.

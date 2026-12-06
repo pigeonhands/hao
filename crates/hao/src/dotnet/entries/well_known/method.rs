@@ -608,6 +608,37 @@ mod tests {
     }
 
     #[test]
+    fn instantiated_generic_call_recognizes() {
+        use crate::dotnet::entries::{Entry, TypeDefOrRef, TypeSpec};
+        use crate::dotnet::signature::{MethodSig, TypeSig};
+
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        // IEnumerable<int> as a TypeSpec: a GenericInst over the open IEnumerable`1.
+        let open = module
+            .corlib_type(SystemCollectionsGenericType::IEnumerable_1)
+            .unwrap();
+        let spec = TypeDefOrRef::TypeSpec(Entry::new(TypeSpec {
+            signature: TypeSig::generic_class(open, vec![TypeSig::INT32]),
+            custom_attributes: Vec::new(),
+        }));
+        // A call to GetEnumerator on the *instantiated* type (TypeSpec parent)
+        // recognizes, resolved through the TypeSpec's open generic type.
+        let token = module
+            .import_method_on(
+                &spec,
+                "GetEnumerator",
+                MethodSig::new_instance(TypeSig::OBJECT, vec![]),
+            )
+            .unwrap();
+        assert_eq!(
+            token.well_known_method(),
+            Some(WellKnownMethod::IEnumerableT(
+                IEnumerableTMethod::GetEnumerator
+            ))
+        );
+    }
+
+    #[test]
     fn generic_type_methods_recognize() {
         // The imported generic-interface methods recognize back (by name, through
         // the open-generic TypeRef → corlib scope chain).
