@@ -146,6 +146,11 @@ impl Rename {
         if md.flags.contains(MethodFlags::Virtual) {
             return false;
         }
+        // Members of generic types are referenced by name via member-refs on
+        // type-specs, which this pass does not fix up yet.
+        if !ty.get().generic_params.is_empty() {
+            return false;
+        }
         // P/Invoke import name is load-bearing.
         if md.impl_map.is_some() {
             return false;
@@ -161,7 +166,7 @@ impl Rename {
         if fd.name == "value__" {
             return false;
         }
-        if ty.get().is_enum() {
+        if ty.get().is_enum() || !ty.get().generic_params.is_empty() {
             return false;
         }
         let public = (fd.flags & FieldFlags::FieldAccessMask) == FieldFlags::Public;
