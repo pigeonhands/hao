@@ -1,0 +1,64 @@
+//! Everything needed to implement a new protector deobfuscator, in one glob.
+//!
+//! `use hao_deob::prelude::*;` brings in the [`Deobfuscator`] trait and its
+//! [`Detection`] outcome, the engine passes a strategy drives (the block graph
+//! [`Blocks`], the [`Emulator`], control-flow [`cflow`], [`inline`]-ing and
+//! [`cleanup`]), and the `hao` IL/module types most strategies touch — so a new
+//! protector module can start from a single import.
+//!
+//! ```
+//! use hao_deob::prelude::*;
+//!
+//! struct Acme;
+//!
+//! impl Deobfuscator for Acme {
+//!     fn name(&self) -> &str {
+//!         "Acme"
+//!     }
+//!
+//!     fn detect(&self, module: &Module) -> Detection {
+//!         // e.g. recognize a marker type the protector leaves behind
+//!         let marked = module
+//!             .all_types()
+//!             .iter()
+//!             .any(|t| t.get().name.contains("AcmeProtect"));
+//!         if marked {
+//!             Detection::Certain
+//!         } else {
+//!             Detection::NotDetected
+//!         }
+//!     }
+//!
+//!     fn deobfuscate(&self, module: &mut Module) -> Result<()> {
+//!         for method in module.all_methods() {
+//!             method.edit_body(|body| {
+//!                 let mut blocks = Blocks::from_body(body);
+//!                 // drive the engine passes you need:
+//!                 if cflow::simplify(&mut blocks) {
+//!                     *body = blocks.to_body();
+//!                 }
+//!             });
+//!         }
+//!         Ok(())
+//!     }
+//! }
+//!
+//! // Register it on a pipeline, alongside the built-ins or on its own:
+//! let _pipeline = Pipeline::with_builtins().with(Acme);
+//! ```
+
+// The deobfuscation API: the trait you implement, how you report a match, the
+// pipeline you register on, and the crate's error type.
+pub use crate::error::{Error, Result};
+pub use crate::pipeline::{deobfuscate, Deobfuscator, Detection, Pipeline};
+
+// The engine a strategy drives: the mutable block graph, the emulator, and the
+// value/control-flow passes.
+pub use crate::engine::blocks::{Block, BlockId, Blocks};
+pub use crate::engine::emul::{Emulator, Value};
+pub use crate::engine::inline::{inline_calls, CallResolver, PureMethodResolver};
+pub use crate::engine::{cflow, cleanup, inline};
+
+// The `hao` types most strategies read or rewrite.
+pub use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
+pub use hao::Module;

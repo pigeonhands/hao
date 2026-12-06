@@ -57,11 +57,12 @@ clean.write_to_path("Clean.dll")?;
 
 Implement `Deobfuscator` for your protector and `with` it onto a pipeline — on its own or
 alongside the built-ins. `detect` returns a `Detection` (`NotDetected` / `Heuristic` / `Certain`)
-rather than a bare bool, so a strategy can say *how* sure it is:
+rather than a bare bool, so a strategy can say *how* sure it is. `use hao_deob::prelude::*;`
+pulls in the trait, `Detection`, and the engine passes (`Blocks`, `cflow`, `emul`, `inline`,
+`cleanup`) a strategy drives:
 
 ```rust
-use hao::Module;
-use hao_deob::{Deobfuscator, Detection, Pipeline, Result};
+use hao_deob::prelude::*;
 
 struct MyProtector;
 

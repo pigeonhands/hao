@@ -9,10 +9,8 @@
 pub mod control_flow;
 
 use hao::dotnet::entries::CustomAttribute;
-use hao::Module;
 
-use crate::engine::blocks::Blocks;
-use crate::{Deobfuscator, Detection, Result};
+use crate::prelude::*;
 
 /// Deobfuscator for assemblies protected with ConfuserEx or a derivative.
 pub struct ConfuserEx;
@@ -48,7 +46,7 @@ impl Deobfuscator for ConfuserEx {
             method.edit_body(|body| {
                 let mut blocks = Blocks::from_body(body);
                 if control_flow::unflatten(&mut blocks) {
-                    crate::engine::cflow::simplify(&mut blocks);
+                    cflow::simplify(&mut blocks);
                     *body = blocks.to_body();
                 }
             });

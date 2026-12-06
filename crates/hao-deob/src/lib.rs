@@ -18,6 +18,7 @@ mod error;
 
 pub mod engine;
 pub mod pipeline;
+pub mod prelude;
 pub mod protectors;
 
 pub use error::{Error, Result};

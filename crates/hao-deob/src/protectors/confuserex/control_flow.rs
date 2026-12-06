@@ -17,10 +17,7 @@
 //! keyed per fragment) leaves `state` unknown to the emulator, so those edges are
 //! conservatively left intact — correct, just not yet unflattened.
 
-use hao::dotnet::il::{Instruction, OpCode, Operand};
-
-use crate::engine::blocks::{Block, BlockId, Blocks};
-use crate::engine::emul::Emulator;
+use crate::prelude::*;
 
 /// Unflattens every recognizable switch dispatcher in `blocks`. Returns whether
 /// any edge was rewired.
@@ -111,8 +108,7 @@ fn local_loaded(insn: &Instruction) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::cflow;
-    use hao::dotnet::il::{Emitter, OpCode};
+    use hao::dotnet::il::Emitter;
     use hao::dotnet::signature::TypeSig;
 
     /// Builds a flattened body computing `x = 10; x = x + 5; return x;` as a
