@@ -20,7 +20,12 @@ fn strip_arity(name: &'static str) -> &'static str {
 well_known_namespaces! {
     "System" in SystemRuntime (Console in SystemConsole) => System(SystemType),
     "System.Runtime.CompilerServices" in SystemRuntime => SystemRuntimeCompilerServices(SystemRuntimeCompilerServicesType),
-    "System.Collections.Generic" in SystemCollections => SystemCollectionsGeneric(SystemCollectionsGenericType),
+    "System.Collections.Generic" in SystemCollections (
+        // The core generic collection interfaces live in System.Runtime (corlib),
+        // not System.Collections (where the concrete List`1/Dictionary`2 do).
+        IEnumerable_1 in SystemRuntime,
+        IEnumerator_1 in SystemRuntime,
+    ) => SystemCollectionsGeneric(SystemCollectionsGenericType),
     "System.Collections" in SystemCollections (
         ArrayList in SystemRuntime,
         IEnumerable in SystemRuntime,

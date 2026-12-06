@@ -29,11 +29,13 @@ impl Module {
             .iter()
             .map(|&p| self.import_sig_type(p))
             .collect::<Result<Vec<_>>>()?;
-        let signature = if method.is_instance() {
+        let mut signature = if method.is_instance() {
             MethodSig::new_instance(ret, params)
         } else {
             MethodSig::new_static(ret, params)
         };
+        // A generic method's arity (the `GENERIC` flag is derived from this count).
+        signature.generic_param_count = method.generic_param_count();
         self.import_method_on(&ty, method.method_name(), signature)
     }
 
@@ -71,6 +73,15 @@ impl Module {
             WellKnownSigType::Class(wk) => TypeSig::Class(self.import_type_or_corlib(wk)?),
             WellKnownSigType::ValueType(wk) => TypeSig::value_type(self.import_type_or_corlib(wk)?),
             WellKnownSigType::Array(inner) => TypeSig::sz_array(self.import_sig_type(*inner)?),
+            WellKnownSigType::MethodGeneric(n) => TypeSig::MVar(n),
+            WellKnownSigType::TypeGeneric(n) => TypeSig::Var(n),
+            WellKnownSigType::GenericInst { generic, args } => TypeSig::GenericInst {
+                generic: Box::new(self.import_sig_type(*generic)?),
+                args: args
+                    .iter()
+                    .map(|a| self.import_sig_type(*a))
+                    .collect::<Result<Vec<_>>>()?,
+            },
         })
     }
 

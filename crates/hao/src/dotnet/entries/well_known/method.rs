@@ -17,9 +17,10 @@
 //! array `[..]`.
 
 use super::{
-    StringBuilderNestedType, SystemCollectionsType, SystemDiagnosticsType, SystemIoType,
-    SystemReflectionType, SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
-    SystemSecurityCryptographyType, SystemTextType, SystemType, WellKnown,
+    StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
+    SystemDiagnosticsType, SystemIoType, SystemReflectionType, SystemRuntimeCompilerServicesType,
+    SystemRuntimeInteropServicesType, SystemSecurityCryptographyType, SystemTextType, SystemType,
+    WellKnown,
 };
 /// A type in a well-known method's signature, as static metadata. Importing
 /// the method ([`Module::import_well_known_method`](crate::Module::import_well_known_method))
@@ -64,6 +65,18 @@ pub enum WellKnownSigType {
     ValueType(WellKnown),
     /// A single-dimensional, zero-based array.
     Array(&'static WellKnownSigType),
+    /// A generic parameter of the declaring method (`!!0`), by index.
+    MethodGeneric(u32),
+    /// A generic parameter of the declaring type (`!0`), by index.
+    TypeGeneric(u32),
+    /// A generic instantiation, e.g. `IEnumerator<T>`: the open generic type and
+    /// one argument per generic parameter.
+    GenericInst {
+        /// The open generic type (a [`Class`](Self::Class)/[`ValueType`](Self::ValueType)).
+        generic: &'static WellKnownSigType,
+        /// The type arguments.
+        args: &'static [WellKnownSigType],
+    },
 }
 
 // The vocabulary. Which assembly a declaring type lives in comes from the
@@ -164,9 +177,21 @@ well_known_methods! {
     }
     AppendInterpolatedStringHandler(AppendInterpolatedStringHandlerMethod)
         on StringBuilderNestedType::AppendInterpolatedStringHandler => {
-        New             = Instance ".ctor" (i32, i32, { SystemTextType::StringBuilder }) -> void;
-        AppendLiteral   = Instance "AppendLiteral"   (string) -> void;
-        AppendFormatted = Instance "AppendFormatted" (object) -> void;
+        New              = Instance ".ctor" (i32, i32, { SystemTextType::StringBuilder }) -> void;
+        AppendLiteral    = Instance "AppendLiteral"   (string)        -> void;
+        AppendFormatted  = Instance "AppendFormatted" (object)        -> void;
+        // The generic overload C# emits for `sb.Append($"..{x}..")`: AppendFormatted<T>(T).
+        AppendFormattedT<T> = Instance "AppendFormatted" ((generic T)) -> void;
+    }
+    // Generic collection interfaces, demonstrating type generics (`Var`) and a
+    // generic instantiation in a return type.
+    IEnumerableT(IEnumerableTMethod)<T> on SystemCollectionsGenericType::IEnumerable_1 => {
+        GetEnumerator = Instance "GetEnumerator" ()
+            -> (inst { SystemCollectionsGenericType::IEnumerator_1 } (typegeneric T));
+    }
+    IEnumeratorT(IEnumeratorTMethod)<T> on SystemCollectionsGenericType::IEnumerator_1 => {
+        GetCurrent = Instance "get_Current" () -> (typegeneric T);
+        MoveNext   = Instance "MoveNext"    () -> bool;
     }
     Encoding(EncodingMethod) on SystemTextType::Encoding => {
         GetUtf8       = Static   "get_UTF8"    ()                   -> { SystemTextType::Encoding };
@@ -518,6 +543,83 @@ mod tests {
                 AppendInterpolatedStringHandlerMethod::AppendLiteral
             ))
         );
+    }
+
+    #[test]
+    fn generic_method_lowers_to_mvar() {
+        use crate::dotnet::signature::{MemberRefSig, TypeSig};
+        let m = AppendInterpolatedStringHandlerMethod::AppendFormattedT;
+        // Static metadata: one method type parameter; the parameter is `!!0`.
+        let wk: WellKnownMethod = m.into();
+        assert_eq!(wk.generic_param_count(), 1);
+        assert_eq!(wk.params(), &[WellKnownSigType::MethodGeneric(0)]);
+        // Imported signature carries the arity and an `MVar(0)` parameter.
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let MemberToken::MemberRef(r) = module.import_well_known_method(m).unwrap() else {
+            panic!("member ref");
+        };
+        let MemberRefSig::Method(sig) = r.get().signature.clone() else {
+            panic!("method sig");
+        };
+        assert_eq!(sig.generic_param_count, 1);
+        assert_eq!(sig.params, vec![TypeSig::MVar(0)]);
+    }
+
+    #[test]
+    fn generic_type_lowers_to_var_and_generic_inst() {
+        use crate::dotnet::entries::TypeDefOrRef;
+        use crate::dotnet::signature::{MemberRefSig, TypeSig};
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+
+        // IEnumerator<T>.get_Current() -> T  (the type's generic param, `!0`).
+        let cur = IEnumeratorTMethod::GetCurrent;
+        assert_eq!(
+            WellKnownMethod::from(cur).ret(),
+            WellKnownSigType::TypeGeneric(0)
+        );
+        let MemberToken::MemberRef(r) = module.import_well_known_method(cur).unwrap() else {
+            panic!("member ref");
+        };
+        let MemberRefSig::Method(sig) = r.get().signature.clone() else {
+            panic!("method sig");
+        };
+        assert_eq!(sig.ret, TypeSig::Var(0));
+
+        // IEnumerable<T>.GetEnumerator() -> IEnumerator<T>  (a generic instantiation).
+        let get_enum = IEnumerableTMethod::GetEnumerator;
+        let MemberToken::MemberRef(r) = module.import_well_known_method(get_enum).unwrap() else {
+            panic!("member ref");
+        };
+        let MemberRefSig::Method(sig) = r.get().signature.clone() else {
+            panic!("method sig");
+        };
+        match sig.ret {
+            TypeSig::GenericInst { generic, args } => {
+                match generic.as_ref() {
+                    TypeSig::Class(TypeDefOrRef::TypeRef(t)) => {
+                        assert_eq!(t.get().name, "IEnumerator`1")
+                    }
+                    other => panic!("open type: {other:?}"),
+                }
+                assert_eq!(args, vec![TypeSig::Var(0)]);
+            }
+            other => panic!("generic inst: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn generic_type_methods_recognize() {
+        // The imported generic-interface methods recognize back (by name, through
+        // the open-generic TypeRef → corlib scope chain).
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        for m in [
+            WellKnownMethod::IEnumerableT(IEnumerableTMethod::GetEnumerator),
+            WellKnownMethod::IEnumeratorT(IEnumeratorTMethod::MoveNext),
+            WellKnownMethod::IEnumeratorT(IEnumeratorTMethod::GetCurrent),
+        ] {
+            let token = module.import_well_known_method(m).unwrap();
+            assert_eq!(token.well_known_method(), Some(m));
+        }
     }
 
     #[test]
