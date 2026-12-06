@@ -32,7 +32,7 @@ pub fn inline_calls(blocks: &mut Blocks, resolver: &dyn CallResolver) -> bool {
         for insn in &block.instructions {
             if matches!(insn.opcode, OpCode::Call | OpCode::Callvirt) {
                 if let Some((argc, result)) = try_resolve(&e, insn, resolver) {
-                    if let Some(load) = load_value(&result) {
+                    if let Some(load) = result.load_instruction() {
                         // Discard the computed arguments, then push the constant.
                         for _ in 0..argc {
                             out.push(Instruction::simple(OpCode::Pop));
@@ -79,19 +79,6 @@ fn try_resolve(
     Some((argc, result))
 }
 
-/// An instruction that loads `value` onto the stack, if one exists.
-fn load_value(value: &Value) -> Option<Instruction> {
-    Some(match value {
-        Value::Str(s) => Instruction::ldstr(s.clone()),
-        Value::I32(n) => Instruction::ldc_i4(*n),
-        Value::I64(n) => Instruction::new(OpCode::Ldc_I8, Operand::Int64(*n)),
-        Value::F64(n) => Instruction::new(OpCode::Ldc_R8, Operand::Float64(*n)),
-        Value::Null => Instruction::simple(OpCode::Ldnull),
-        // An array (or an unknown) can't be rematerialized as a single load.
-        Value::Array(_) | Value::Unknown => return None,
-    })
-}
-
 /// Inlines calls to side-effect-free static methods whose body the
 /// [interpreter](crate::engine::interp) can fully evaluate from the given
 /// arguments — including methods with branches and (bounded) loops, as numeric
@@ -121,13 +108,13 @@ mod tests {
     use hao::dotnet::il::OpCode;
 
     #[test]
-    fn load_value_covers_scalars() {
+    fn load_instruction_covers_scalars() {
         // ldc_i4(7) picks a short form; the exact opcode just has to be a load.
-        assert!(load_value(&Value::I32(7)).is_some());
+        assert!(Value::I32(7).load_instruction().is_some());
         assert_eq!(
-            load_value(&Value::Str("x".into())).unwrap().opcode,
+            Value::Str("x".into()).load_instruction().unwrap().opcode,
             OpCode::Ldstr
         );
-        assert!(load_value(&Value::Unknown).is_none());
+        assert!(Value::Unknown.load_instruction().is_none());
     }
 }

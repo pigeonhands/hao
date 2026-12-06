@@ -79,6 +79,19 @@ impl Value {
             _ => None,
         }
     }
+
+    /// The single instruction that pushes this value, if one exists (a scalar,
+    /// string or null — not an array or an unknown).
+    pub fn load_instruction(&self) -> Option<Instruction> {
+        Some(match self {
+            Value::Str(s) => Instruction::ldstr(s.clone()),
+            Value::I32(n) => Instruction::ldc_i4(*n),
+            Value::I64(n) => Instruction::new(OpCode::Ldc_I8, Operand::Int64(*n)),
+            Value::F64(n) => Instruction::new(OpCode::Ldc_R8, Operand::Float64(*n)),
+            Value::Null => Instruction::simple(OpCode::Ldnull),
+            Value::Array(_) | Value::Unknown => return None,
+        })
+    }
 }
 
 /// The emulator state: a model evaluation stack plus known argument and local

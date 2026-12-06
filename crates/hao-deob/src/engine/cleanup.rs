@@ -1,28 +1,145 @@
 //! Peephole cleanup that erases the debris the other passes leave behind:
-//! stores to locals nothing reads any more (e.g. a ConfuserEx state local after
-//! its dispatcher is gone) and pure pushes that are immediately discarded (the
-//! `ldc; pop` left by branch resolution and argument discarding).
+//! constant arithmetic folded to a single load (obfuscated numeric constants,
+//! and the `ldc; ldc; op` an inliner leaves), stores to locals nothing reads any
+//! more (e.g. a ConfuserEx state local after its dispatcher is gone), and pure
+//! pushes that are immediately discarded (the `ldc; pop` of branch resolution and
+//! argument discarding).
 //!
-//! Both are value-level and local to a block, so they never touch control-flow
-//! edges — the block model keeps branch targets correct across the edits.
+//! All three are value-level and local to a block, so they never touch
+//! control-flow edges, and a block has no internal branch targets — the block
+//! model keeps branches correct across the edits.
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 
 use crate::engine::blocks::Blocks;
+use crate::engine::emul::{Emulator, Value};
 
 /// Runs the cleanup peepholes to a fixpoint. Returns whether anything changed.
 pub fn cleanup(blocks: &mut Blocks) -> bool {
     let mut changed = false;
     loop {
+        let folded = fold_constants(blocks);
         let stores = demote_dead_stores(blocks);
         let pairs = remove_push_pop(blocks);
-        if stores || pairs {
+        if folded || stores || pairs {
             changed = true;
         } else {
             break;
         }
     }
     changed
+}
+
+/// Folds adjacent constant arithmetic within each block: `<const>; <const>; binop`
+/// and `<const>; unop` collapse to the single load of their result (integers
+/// only — folding floats would blur the `r4`/`r8` distinction). Applied to a
+/// fixpoint by [`cleanup`], this reduces whole constant expression trees.
+fn fold_constants(blocks: &mut Blocks) -> bool {
+    let mut changed = false;
+    for block in &mut blocks.blocks {
+        let code = &mut block.instructions;
+        let mut i = 0;
+        while i < code.len() {
+            // binary: const, const, op
+            if i + 2 < code.len()
+                && is_const_load(code[i].opcode)
+                && is_const_load(code[i + 1].opcode)
+                && is_foldable_binary(code[i + 2].opcode)
+            {
+                if let Some(folded) = eval_fold(&code[i..=i + 2]) {
+                    code.splice(i..=i + 2, [folded]);
+                    changed = true;
+                    i = i.saturating_sub(1);
+                    continue;
+                }
+            }
+            // unary: const, op
+            if i + 1 < code.len()
+                && is_const_load(code[i].opcode)
+                && is_foldable_unary(code[i + 1].opcode)
+            {
+                if let Some(folded) = eval_fold(&code[i..=i + 1]) {
+                    code.splice(i..=i + 1, [folded]);
+                    changed = true;
+                    i = i.saturating_sub(1);
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    changed
+}
+
+/// Emulates a short constant window and returns the single load of its integer
+/// result, if known. Restricted to integer results so floats keep their width.
+fn eval_fold(window: &[Instruction]) -> Option<Instruction> {
+    let mut e = Emulator::new(0, 0);
+    for insn in window {
+        e.emulate(insn);
+    }
+    match e.peek() {
+        v @ (Value::I32(_) | Value::I64(_)) => v.load_instruction(),
+        _ => None,
+    }
+}
+
+/// Whether `op` pushes a statically-known constant (an `ldc`/`ldstr`/`ldnull`,
+/// not an `ldarg`/`ldloc` whose value is unknown).
+fn is_const_load(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        Ldnull
+            | Ldc_I4_M1
+            | Ldc_I4_0
+            | Ldc_I4_1
+            | Ldc_I4_2
+            | Ldc_I4_3
+            | Ldc_I4_4
+            | Ldc_I4_5
+            | Ldc_I4_6
+            | Ldc_I4_7
+            | Ldc_I4_8
+            | Ldc_I4_S
+            | Ldc_I4
+            | Ldc_I8
+            | Ldc_R4
+            | Ldc_R8
+            | Ldstr
+    )
+}
+
+fn is_foldable_binary(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        Add | Sub
+            | Mul
+            | Div
+            | Div_Un
+            | Rem
+            | Rem_Un
+            | And
+            | Or
+            | Xor
+            | Shl
+            | Shr
+            | Shr_Un
+            | Ceq
+            | Cgt
+            | Cgt_Un
+            | Clt
+            | Clt_Un
+    )
+}
+
+fn is_foldable_unary(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        Neg | Not | Conv_I1 | Conv_U1 | Conv_I2 | Conv_U2 | Conv_I4 | Conv_U4 | Conv_I8 | Conv_U8
+    )
 }
 
 /// Replaces `stloc N` with `pop` whenever local `N` is never loaded anywhere in
@@ -151,6 +268,49 @@ mod tests {
     use super::*;
     use hao::dotnet::il::Emitter;
     use hao::dotnet::signature::TypeSig;
+
+    #[test]
+    fn folds_constant_arithmetic() {
+        // ldc 20; ldc 22; add; ret  ->  ldc 42; ret
+        let body = Emitter::build(|e| {
+            e.ldc_i4(20);
+            e.ldc_i4(22);
+            e.op(OpCode::Add);
+            e.ret();
+        });
+        let mut blocks = Blocks::from_body(&body);
+        assert!(cleanup(&mut blocks));
+        let out = blocks.to_body();
+        assert!(out
+            .instructions
+            .iter()
+            .any(|i| i.operand == Operand::Int32(42)));
+        assert!(!out.instructions.iter().any(|i| i.opcode == OpCode::Add));
+    }
+
+    #[test]
+    fn folds_nested_expression_to_fixpoint() {
+        // (2 * 3) + 4 == 10, folded across iterations
+        let body = Emitter::build(|e| {
+            e.ldc_i4(2);
+            e.ldc_i4(3);
+            e.op(OpCode::Mul);
+            e.ldc_i4(4);
+            e.op(OpCode::Add);
+            e.ret();
+        });
+        let mut blocks = Blocks::from_body(&body);
+        assert!(cleanup(&mut blocks));
+        let out = blocks.to_body();
+        assert!(out
+            .instructions
+            .iter()
+            .any(|i| i.operand == Operand::Int32(10)));
+        assert!(!out
+            .instructions
+            .iter()
+            .any(|i| matches!(i.opcode, OpCode::Add | OpCode::Mul)));
+    }
 
     #[test]
     fn removes_ldc_pop_pair() {
