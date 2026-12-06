@@ -16,7 +16,7 @@
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::{
-    ExceptionHandler, FlowControl, HandlerKind, Instruction, Label, MethodBody, Operand,
+    ExceptionHandler, FlowControl, HandlerKind, Instruction, Label, MethodBody, OpCode, Operand,
 };
 use hao::dotnet::signature::TypeSig;
 
@@ -219,45 +219,63 @@ impl Blocks {
     /// Flattens the graph back into a method body, recomputing branch operands
     /// and exception-handler ranges from the block edges.
     ///
-    /// Blocks are laid out in id order; for now this assumes each block's
-    /// `fall_through` is the physically next block (true for an unmutated graph
-    /// and for in-place edits that preserve order). Reordering/removal that
-    /// breaks contiguity will be handled by synthesizing `br`s in a later pass.
+    /// Blocks are laid out in id order. A `br` is synthesized whenever a block's
+    /// `fall_through` is not the physically next block (which removal/reordering
+    /// can cause), so the graph need not stay contiguous.
     pub fn to_body(&self) -> MethodBody {
-        let mut start = Vec::with_capacity(self.blocks.len() + 1);
-        let mut acc = 0usize;
-        for b in &self.blocks {
-            start.push(acc);
-            acc += b.instructions.len();
+        enum Fix {
+            Target(BlockId),
+            Switch(Vec<BlockId>),
         }
-        let total = acc;
-        let label_of = |bid: BlockId| -> Label { Label(start.get(bid).copied().unwrap_or(total)) };
+        let n = self.blocks.len();
+        let mut out: Vec<Instruction> = Vec::new();
+        let mut start = vec![0usize; n];
+        let mut fixups: Vec<(usize, Fix)> = Vec::new();
 
-        let mut out = Vec::with_capacity(total);
-        for b in &self.blocks {
-            let mut instructions = b.instructions.clone();
-            if let Some(last) = instructions.last_mut() {
-                match last.opcode.flow_control() {
-                    FlowControl::Branch => {
-                        if let Some(&t) = b.targets.first() {
-                            last.operand = Operand::Target(label_of(t));
-                        }
-                    }
-                    FlowControl::CondBranch => match last.operand {
-                        Operand::Switch(_) => {
-                            last.operand =
-                                Operand::Switch(b.targets.iter().map(|&t| label_of(t)).collect());
-                        }
-                        _ => {
+        for (id, b) in self.blocks.iter().enumerate() {
+            start[id] = out.len();
+            let count = b.instructions.len();
+            for (k, insn) in b.instructions.iter().enumerate() {
+                let pos = out.len();
+                out.push(insn.clone());
+                if k + 1 == count {
+                    match insn.opcode.flow_control() {
+                        FlowControl::Branch => {
                             if let Some(&t) = b.targets.first() {
-                                last.operand = Operand::Target(label_of(t));
+                                fixups.push((pos, Fix::Target(t)));
                             }
                         }
-                    },
-                    _ => {}
+                        FlowControl::CondBranch => match insn.operand {
+                            Operand::Switch(_) => {
+                                fixups.push((pos, Fix::Switch(b.targets.clone())))
+                            }
+                            _ => {
+                                if let Some(&t) = b.targets.first() {
+                                    fixups.push((pos, Fix::Target(t)));
+                                }
+                            }
+                        },
+                        _ => {}
+                    }
                 }
             }
-            out.extend(instructions);
+            // Synthesize a `br` when the fall-through is not the next block.
+            if let Some(j) = b.fall_through {
+                if j != id + 1 {
+                    let pos = out.len();
+                    out.push(Instruction::new(OpCode::Br, Operand::Target(Label(0))));
+                    fixups.push((pos, Fix::Target(j)));
+                }
+            }
+        }
+
+        let total = out.len();
+        let label_of = |bid: BlockId| -> Label { Label(if bid < n { start[bid] } else { total }) };
+        for (pos, fix) in fixups {
+            out[pos].operand = match fix {
+                Fix::Target(b) => Operand::Target(label_of(b)),
+                Fix::Switch(bs) => Operand::Switch(bs.iter().map(|&b| label_of(b)).collect()),
+            };
         }
 
         let exception_handlers = self
@@ -283,6 +301,110 @@ impl Blocks {
             locals: self.locals.clone(),
             instructions: out,
             exception_handlers,
+        }
+    }
+
+    /// Removes blocks unreachable from the entry, renumbering the survivors and
+    /// remapping every edge and exception-handler range. Exception handlers are
+    /// entered implicitly, so their `try`/`handler`/`filter` entries count as
+    /// roots alongside block 0. Returns whether anything was removed.
+    pub fn remove_unreachable(&mut self) -> bool {
+        let n = self.blocks.len();
+        if n == 0 {
+            return false;
+        }
+
+        let mut reachable = vec![false; n];
+        let mut stack = vec![0usize];
+        for h in &self.handlers {
+            stack.push(h.try_start);
+            stack.push(h.handler_start);
+            if let HandlerClause::Filter(f) = h.clause {
+                stack.push(f);
+            }
+        }
+        while let Some(b) = stack.pop() {
+            if b >= n || reachable[b] {
+                continue;
+            }
+            reachable[b] = true;
+            let blk = &self.blocks[b];
+            for s in blk
+                .fall_through
+                .into_iter()
+                .chain(blk.targets.iter().copied())
+            {
+                if s < n && !reachable[s] {
+                    stack.push(s);
+                }
+            }
+        }
+        if reachable.iter().all(|&r| r) {
+            return false;
+        }
+
+        // old id -> new id (compact, order-preserving); the half-open sentinel
+        // `n` and any dropped reference map to the new block count.
+        let mut new_id = vec![usize::MAX; n];
+        let mut new_n = 0;
+        for (old, keep) in reachable.iter().enumerate() {
+            if *keep {
+                new_id[old] = new_n;
+                new_n += 1;
+            }
+        }
+        let remap = |b: BlockId| -> BlockId {
+            match new_id.get(b) {
+                Some(&m) if m != usize::MAX => m,
+                _ => new_n,
+            }
+        };
+
+        let old_blocks = std::mem::take(&mut self.blocks);
+        for (old, blk) in old_blocks.into_iter().enumerate() {
+            if !reachable[old] {
+                continue;
+            }
+            self.blocks.push(Block {
+                instructions: blk.instructions,
+                fall_through: blk.fall_through.map(remap),
+                targets: blk.targets.iter().map(|&t| remap(t)).collect(),
+                sources: Vec::new(),
+            });
+        }
+
+        for h in &mut self.handlers {
+            h.try_start = remap(h.try_start);
+            h.try_end = remap(h.try_end);
+            h.handler_start = remap(h.handler_start);
+            h.handler_end = remap(h.handler_end);
+            if let HandlerClause::Filter(f) = &mut h.clause {
+                *f = remap(*f);
+            }
+        }
+
+        self.recompute_sources();
+        true
+    }
+
+    /// Recomputes every block's `sources` set from its outgoing edges.
+    pub(crate) fn recompute_sources(&mut self) {
+        for b in &mut self.blocks {
+            b.sources.clear();
+        }
+        for k in 0..self.blocks.len() {
+            let succs: Vec<BlockId> = self.blocks[k]
+                .fall_through
+                .into_iter()
+                .chain(self.blocks[k].targets.iter().copied())
+                .collect();
+            for s in succs {
+                if let Some(b) = self.blocks.get_mut(s) {
+                    if !b.sources.contains(&k) {
+                        b.sources.push(k);
+                    }
+                }
+            }
         }
     }
 }

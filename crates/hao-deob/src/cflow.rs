@@ -12,6 +12,23 @@ use hao::dotnet::il::{FlowControl, Instruction, OpCode, Operand};
 use crate::blocks::{BlockId, Blocks};
 use crate::emul::Emulator;
 
+/// Runs the control-flow cleanup to a fixpoint: resolve statically-known
+/// branches, then drop the blocks that resolution stranded, repeating until
+/// neither changes anything. Returns whether the graph changed.
+pub fn simplify(blocks: &mut Blocks) -> bool {
+    let mut changed_any = false;
+    loop {
+        let resolved = resolve_branches(blocks);
+        let removed = blocks.remove_unreachable();
+        if resolved || removed {
+            changed_any = true;
+        } else {
+            break;
+        }
+    }
+    changed_any
+}
+
 /// Resolves every statically-known conditional branch and switch to a single
 /// edge, to a fixpoint. Returns whether anything changed.
 pub fn resolve_branches(blocks: &mut Blocks) -> bool {
@@ -27,7 +44,7 @@ pub fn resolve_branches(blocks: &mut Blocks) -> bool {
         if !changed {
             break;
         }
-        recompute_sources(blocks);
+        blocks.recompute_sources();
         changed_any = true;
     }
     changed_any
@@ -89,27 +106,6 @@ fn make_unconditional(blocks: &mut Blocks, i: BlockId, surviving: BlockId) {
     block.targets = vec![surviving];
 }
 
-/// Recomputes every block's `sources` from its `fall_through`/`targets`.
-fn recompute_sources(blocks: &mut Blocks) {
-    for b in &mut blocks.blocks {
-        b.sources.clear();
-    }
-    for k in 0..blocks.blocks.len() {
-        let succs: Vec<BlockId> = blocks.blocks[k]
-            .fall_through
-            .into_iter()
-            .chain(blocks.blocks[k].targets.iter().copied())
-            .collect();
-        for s in succs {
-            if let Some(b) = blocks.blocks.get_mut(s) {
-                if !b.sources.contains(&k) {
-                    b.sources.push(k);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -143,6 +139,33 @@ mod tests {
 
         // still produces valid IL
         let _ = blocks.to_body();
+    }
+
+    #[test]
+    fn simplify_removes_stranded_block() {
+        // Same opaque predicate; after full simplify the unreachable else-block
+        // is gone and the result is still valid IL.
+        let body = Emitter::build(|e| {
+            let skip = e.label();
+            e.ldc_i4(1);
+            e.branch(OpCode::Brfalse, skip);
+            e.ldc_i4(42);
+            e.ret();
+            e.mark(skip);
+            e.ldc_i4(0);
+            e.ret();
+        });
+        let mut blocks = Blocks::from_body(&body);
+        assert_eq!(blocks.blocks.len(), 3);
+        assert!(simplify(&mut blocks));
+        assert_eq!(blocks.blocks.len(), 2); // else-block dropped
+        assert_eq!(blocks.blocks[0].targets, vec![1]);
+        let out = blocks.to_body();
+        // the dead `ldc.i4.0; ret` is gone
+        assert!(!out
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Ldc_I4_0));
     }
 
     #[test]
