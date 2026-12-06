@@ -1,58 +1,90 @@
-//! Obfuscates .NET assemblies with [`hao`], reimplementing ConfuserEx's
-//! protection algorithms as pure IL and metadata transforms.
+//! Obfuscates .NET assemblies with [`hao`], implementing common protection
+//! techniques (symbol renaming, control-flow flattening, ...) as pure IL and
+//! metadata transforms.
 //!
-//! You load a [`Module`](hao::Module) with hao, apply protections, and write it
-//! back out. The default build depends only on hao and is fully static: every
-//! runtime helper a protection needs is emitted as IL (or calls the BCL), never
-//! a compiled C# shim.
+//! You load a [`Module`] with hao, apply protections, and write it back out.
+//! The default build depends only on hao and is fully static: every runtime
+//! helper a protection needs is emitted as IL (or calls the BCL), never a
+//! compiled C# shim.
 //!
 //! This crate is the counterpart of a hao-based deobfuscator: output is stamped
-//! so a deobfuscator can detect and reverse it.
+//! with a marker attribute ([`marker::MARKER_ATTRIBUTE`]) so a deobfuscator can
+//! detect and reverse it.
 //!
 //! ```no_run
 //! use hao::prelude::*;
 //! use hao_obf::Obfuscator;
 //!
 //! let mut module = Module::from_path_no_resolve("input.dll")?;
-//! Obfuscator::confuserex().obfuscate(&mut module)?;
+//! Obfuscator::new().obfuscate(&mut module)?;
 //! module.write_to_path("protected.dll")?;
 //! # Ok::<(), hao_obf::Error>(())
 //! ```
 //!
 //! # Scope
 //!
-//! Implemented: nothing yet — this is the crate skeleton. The first protections
-//! will be symbol renaming and control-flow flattening (both pure IL/metadata).
+//! So far this stamps the marker attribute and runs an (empty) protection
+//! pipeline. The first protections — symbol renaming and control-flow
+//! flattening, both pure IL/metadata — land next.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
 mod error;
+pub mod marker;
+pub mod pipeline;
+pub mod rng;
 
 pub use error::{Error, Result};
 
 use hao::Module;
+use pipeline::{Context, NoProgress, Progress, Protection};
+
+/// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
+/// reproducible; override it with [`Obfuscator::with_seed`].
+const DEFAULT_SEED: u64 = 0x0068_616F_5F6F_6266;
 
 /// Applies a set of protections to a [`Module`].
 ///
-/// Build one with a preset such as [`Obfuscator::confuserex`], then call
-/// [`obfuscate`](Obfuscator::obfuscate) on a loaded module.
-#[derive(Debug, Default, Clone)]
+/// Build one with [`Obfuscator::new`], then call
+/// [`obfuscate`](Obfuscator::obfuscate) on a loaded module. Every obfuscated
+/// module is stamped with a marker attribute first.
+#[derive(Debug, Clone)]
 pub struct Obfuscator {
-    _private: (),
+    seed: u64,
+}
+
+impl Default for Obfuscator {
+    fn default() -> Self {
+        Self { seed: DEFAULT_SEED }
+    }
 }
 
 impl Obfuscator {
-    /// An obfuscator configured with the ConfuserEx-style default protections.
-    pub fn confuserex() -> Self {
+    /// An obfuscator with the default protections.
+    pub fn new() -> Self {
         Self::default()
     }
 
-    /// Applies the configured protections to `module` in place.
-    ///
-    /// Currently a no-op: no protections are wired up yet.
+    /// Sets the seed for this run's random choices.
+    pub fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    /// Applies the configured protections to `module` in place, silently.
     pub fn obfuscate(&self, module: &mut Module) -> Result<()> {
-        let _ = module;
-        Ok(())
+        self.obfuscate_with(module, &mut NoProgress)
+    }
+
+    /// Applies the configured protections to `module`, reporting progress.
+    ///
+    /// `progress` may be any [`Progress`] sink, including a closure
+    /// `|e: &pipeline::ProgressEvent<'_>| { ... }`.
+    pub fn obfuscate_with(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+        marker::mark(module)?;
+        let mut cx = Context::new(module, self.seed);
+        let protections: Vec<Box<dyn Protection>> = Vec::new();
+        pipeline::run_all(&mut cx, &protections, progress)
     }
 }

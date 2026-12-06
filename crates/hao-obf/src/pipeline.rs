@@ -1,0 +1,105 @@
+//! The protection pipeline: the [`Protection`] trait, the [`Context`] passed to
+//! each one, and progress reporting.
+//!
+//! A run builds a [`Context`] around the module and a seeded
+//! [`Random`](crate::rng::Random), then applies each protection in turn. Each
+//! protection draws from its own named RNG stream, so adding or reordering
+//! protections does not disturb another's choices.
+
+use crate::rng::Random;
+use crate::Result;
+use hao::Module;
+
+/// Something that happens during a run, reported to a [`Progress`] sink.
+#[derive(Debug, Clone)]
+pub enum ProgressEvent<'a> {
+    /// The run is starting, with the number of protections to apply.
+    Begin {
+        /// How many protections will run.
+        protections: usize,
+    },
+    /// A protection is starting.
+    ProtectionBegin {
+        /// The protection's name.
+        name: &'a str,
+    },
+    /// A protection has finished.
+    ProtectionEnd {
+        /// The protection's name.
+        name: &'a str,
+    },
+    /// A free-form message from a protection.
+    Message(&'a str),
+    /// The run has finished.
+    End,
+}
+
+/// A receiver of [`ProgressEvent`]s. Attach one to observe a run; the default
+/// run is silent.
+pub trait Progress {
+    /// Called for each event, in order.
+    fn event(&mut self, event: &ProgressEvent<'_>);
+}
+
+/// A [`Progress`] sink that ignores everything.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoProgress;
+
+impl Progress for NoProgress {
+    fn event(&mut self, _event: &ProgressEvent<'_>) {}
+}
+
+/// A [`Progress`] sink that calls a closure for each event.
+impl<F: FnMut(&ProgressEvent<'_>)> Progress for F {
+    fn event(&mut self, event: &ProgressEvent<'_>) {
+        self(event)
+    }
+}
+
+/// The state a protection operates on: the module being obfuscated and the
+/// run's random generator.
+pub struct Context<'a> {
+    /// The module being obfuscated, mutated in place.
+    pub module: &'a mut Module,
+    /// The run's root generator. Call [`Random::stream`] with a protection id
+    /// for an independent, reproducible sub-stream.
+    pub rng: Random,
+}
+
+impl<'a> Context<'a> {
+    /// A context over `module`, seeded with `seed`.
+    pub fn new(module: &'a mut Module, seed: u64) -> Self {
+        Self {
+            module,
+            rng: Random::new(seed),
+        }
+    }
+}
+
+/// One obfuscation pass.
+pub trait Protection {
+    /// A short, stable name, also used as the RNG stream id.
+    fn name(&self) -> &str;
+
+    /// Applies the protection to the module in `cx`.
+    fn run(&self, cx: &mut Context<'_>) -> Result<()>;
+}
+
+/// Applies `protections` to `cx`, reporting to `progress`.
+pub fn run_all(
+    cx: &mut Context<'_>,
+    protections: &[Box<dyn Protection>],
+    progress: &mut dyn Progress,
+) -> Result<()> {
+    progress.event(&ProgressEvent::Begin {
+        protections: protections.len(),
+    });
+    for protection in protections {
+        let name = protection.name();
+        progress.event(&ProgressEvent::ProtectionBegin { name });
+        protection.run(cx)?;
+        progress.event(&ProgressEvent::ProtectionEnd { name });
+    }
+    progress.event(&ProgressEvent::End);
+    Ok(())
+}
