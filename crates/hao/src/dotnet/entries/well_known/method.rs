@@ -98,6 +98,13 @@ well_known_methods! {
         Clear         = Instance "Clear"      ()       -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
         ToString      = Instance "ToString"   ()       -> string;
     }
+    Encoding(EncodingMethod) = WellKnown::SystemText(SystemTextType::Encoding) => {
+        GetUtf8       = Static   "get_UTF8"    ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
+        GetUnicode    = Static   "get_Unicode" ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
+        GetAscii      = Static   "get_ASCII"   ()                   -> { WellKnown::SystemText(SystemTextType::Encoding) };
+        GetString     = Instance "GetString"   ([(valuetype { WellKnown::System(SystemType::Byte) })]) -> string;
+        GetStringPart = Instance "GetString"   ([(valuetype { WellKnown::System(SystemType::Byte) })], i32, i32) -> string;
+    }
     Math(MathMethod) = WellKnown::System(SystemType::Math) => {
         MaxI32 = Static "Max" (i32, i32) -> i32;
         MinI32 = Static "Min" (i32, i32) -> i32;

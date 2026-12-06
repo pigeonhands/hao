@@ -35,6 +35,34 @@ pub enum Value {
     /// A known single-dimension array (its length is known; elements may be
     /// individually `Unknown`).
     Array(Array),
+    /// A `System.Text.Encoding` instance, by scheme — the receiver the
+    /// interpreter needs to model `Encoding.GetString`.
+    Encoding(TextEncoding),
+}
+
+/// The text encodings the interpreter can decode (`Encoding.GetString`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextEncoding {
+    /// UTF-8.
+    Utf8,
+    /// UTF-16 little-endian (`System.Text.Encoding.Unicode`).
+    Utf16Le,
+    /// ASCII.
+    Ascii,
+}
+
+impl TextEncoding {
+    /// Decodes `bytes` to a string (lossily), per the encoding.
+    pub fn decode(self, bytes: &[u8]) -> String {
+        match self {
+            TextEncoding::Utf8 | TextEncoding::Ascii => String::from_utf8_lossy(bytes).into_owned(),
+            TextEncoding::Utf16Le => {
+                let (pairs, _) = bytes.as_chunks::<2>();
+                let units: Vec<u16> = pairs.iter().map(|&c| u16::from_le_bytes(c)).collect();
+                String::from_utf16_lossy(&units)
+            }
+        }
+    }
 }
 
 impl Value {
@@ -89,7 +117,7 @@ impl Value {
             Value::I64(n) => Instruction::new(OpCode::Ldc_I8, Operand::Int64(*n)),
             Value::F64(n) => Instruction::new(OpCode::Ldc_R8, Operand::Float64(*n)),
             Value::Null => Instruction::simple(OpCode::Ldnull),
-            Value::Array(_) | Value::Unknown => return None,
+            Value::Array(_) | Value::Encoding(_) | Value::Unknown => return None,
         })
     }
 }

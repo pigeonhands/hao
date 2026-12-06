@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
-use crate::engine::emul::{Emulator, Value};
+use crate::engine::emul::{Emulator, TextEncoding, Value};
 
 /// Instructions executed before giving up — guards loops and non-termination.
 pub const DEFAULT_BUDGET: usize = 1 << 20;
@@ -96,9 +96,11 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
                 emu.push(Value::Unknown);
                 pc + 1
             }
+            // `box`/`unbox.any` are identity in our (already-unboxed) value model.
+            OpCode::Box | OpCode::Unbox_Any => pc + 1,
             OpCode::Call | OpCode::Callvirt => {
-                match intrinsic(insn) {
-                    Some(Intrinsic::InitializeArray) => {
+                match intrinsic(insn)? {
+                    Intrinsic::InitializeArray => {
                         emu.pop(); // the field handle
                         let array = emu.pop();
                         let bytes = field_rva_before(code, pc);
@@ -106,7 +108,13 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
                             fill_array(&a, &bytes);
                         }
                     }
-                    None => return None, // non-intrinsic call: not interpretable
+                    Intrinsic::Encoding(scheme) => emu.push(Value::Encoding(scheme)),
+                    // `string.Intern(s)` returns the same string: leave it in place.
+                    Intrinsic::Intern => {}
+                    Intrinsic::GetString => {
+                        let s = get_string(&mut emu, insn)?;
+                        emu.push(Value::Str(s));
+                    }
                 }
                 pc + 1
             }
@@ -210,23 +218,82 @@ pub fn is_interpretable(body: &MethodBody) -> bool {
                 || is_branch_opcode(i.opcode)
                 || i.opcode == OpCode::Ret
                 || i.opcode == OpCode::Ldtoken
+                || matches!(i.opcode, OpCode::Box | OpCode::Unbox_Any)
                 || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt) && intrinsic(i).is_some())
         })
 }
 
 /// A BCL call the interpreter models directly (rather than executing its body).
+/// All are side-effect-free, so admitting them keeps inlining sound.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Intrinsic {
     /// `RuntimeHelpers.InitializeArray(array, fieldHandle)` — fill `array` from
     /// the FieldRVA bytes of the field named by the preceding `ldtoken`.
     InitializeArray,
+    /// An `Encoding` property getter (`get_UTF8`/`get_Unicode`/`get_ASCII`).
+    Encoding(TextEncoding),
+    /// `Encoding.GetString(byte[])` or `GetString(byte[], int, int)`.
+    GetString,
+    /// `string.Intern(string)` — identity.
+    Intern,
 }
 
 /// The intrinsic a call targets, by the called member's simple name.
 fn intrinsic(insn: &Instruction) -> Option<Intrinsic> {
-    match called_member_name(insn)?.as_str() {
-        "InitializeArray" => Some(Intrinsic::InitializeArray),
+    Some(match called_member_name(insn)?.as_str() {
+        "InitializeArray" => Intrinsic::InitializeArray,
+        "get_UTF8" => Intrinsic::Encoding(TextEncoding::Utf8),
+        "get_Unicode" => Intrinsic::Encoding(TextEncoding::Utf16Le),
+        "get_ASCII" => Intrinsic::Encoding(TextEncoding::Ascii),
+        "GetString" => Intrinsic::GetString,
+        "Intern" => Intrinsic::Intern,
+        _ => return None,
+    })
+}
+
+/// Evaluates an `Encoding.GetString` call: pops the (optional) `count`/`start`,
+/// the byte array, and the `Encoding` receiver, and decodes the slice.
+fn get_string(emu: &mut Emulator, insn: &Instruction) -> Option<String> {
+    let has_range = member_param_count(insn) >= 3;
+    let (start, count) = if has_range {
+        let count = emu.pop().as_i32()?;
+        let start = emu.pop().as_i32()?;
+        (start, Some(count))
+    } else {
+        (0, None)
+    };
+    let array = emu.pop();
+    let scheme = match emu.pop() {
+        Value::Encoding(e) => e,
+        _ => return None,
+    };
+    let bytes = array_bytes(&array)?;
+    let start = usize::try_from(start).ok()?;
+    let slice = match count {
+        Some(c) => bytes.get(start..start + usize::try_from(c).ok()?)?,
+        None => bytes.get(start..)?,
+    };
+    Some(scheme.decode(slice))
+}
+
+/// The low byte of each element of a byte array value.
+fn array_bytes(value: &Value) -> Option<Vec<u8>> {
+    match value {
+        Value::Array(a) => Some(
+            a.borrow()
+                .iter()
+                .map(|v| v.as_i32().unwrap_or(0) as u8)
+                .collect(),
+        ),
         _ => None,
+    }
+}
+
+/// The declared parameter count (excluding `this`) of a call's target.
+fn member_param_count(insn: &Instruction) -> usize {
+    match &insn.operand {
+        Operand::Token(token) => token.method_sig().map_or(0, |s| s.params.len()),
+        _ => 0,
     }
 }
 
@@ -575,5 +642,49 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(eval(&body, &[]), Some(Value::I32(42)));
+    }
+
+    #[test]
+    fn evaluates_encoding_getstring() {
+        // return Encoding.UTF8.GetString(new byte[]{'h','i'});  — the array comes
+        // from FieldRVA, as a ConfuserEx string decrypter finalizes.
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode};
+        use hao::prelude::well_known::{EncodingMethod, RuntimeHelpersMethod, SystemType};
+        use hao::prelude::*;
+
+        let mut module = Module::new("Enc", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let byte_ty = module.corlib_type(SystemType::Byte).unwrap();
+        let init_array = module
+            .import_well_known_method(RuntimeHelpersMethod::InitializeArray)
+            .unwrap();
+        let get_utf8 = module
+            .import_well_known_method(EncodingMethod::GetUtf8)
+            .unwrap();
+        let get_string = module
+            .import_well_known_method(EncodingMethod::GetString)
+            .unwrap();
+        let holder = module.add_static_class("Enc", "Holder").unwrap();
+        let mut field = Field::new(
+            FieldFlags::Public | FieldFlags::Static | FieldFlags::HasFieldRVA,
+            "Data",
+            FieldSig { ty: TypeSig::INT32 },
+        );
+        field.initial_value = Some(b"hi".to_vec());
+        let data = holder.add_field(field);
+
+        let body = MethodBody {
+            instructions: vec![
+                Instruction::call(get_utf8), // [Encoding]
+                Instruction::ldc_i4(2),
+                Instruction::newarr(byte_ty),     // [Encoding, array]
+                Instruction::simple(OpCode::Dup), // [Encoding, array, array]
+                Instruction::ldtoken(data),
+                Instruction::call(init_array), // fills array -> [Encoding, array]
+                Instruction::callvirt(get_string), // GetString(byte[]) -> [string]
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(eval(&body, &[]), Some(Value::Str("hi".into())));
     }
 }
