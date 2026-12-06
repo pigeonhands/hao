@@ -88,6 +88,7 @@ well_known_methods! {
         IsNullOrEmpty = Static   "IsNullOrEmpty" (string)         -> bool;
         EqualsStr     = Instance "Equals"        (string)         -> bool;
         GetLength     = Instance "get_Length"    ()               -> i32;
+        GetChars      = Instance "get_Chars"     (i32)            -> char;
         SubstringI32  = Instance "Substring"     (i32)            -> string;
         ToUpper       = Instance "ToUpper"       ()               -> string;
         ToLower       = Instance "ToLower"       ()               -> string;
@@ -179,6 +180,10 @@ well_known_methods! {
         ByteLength = Static "ByteLength" ({ WellKnown::System(SystemType::Array) })           -> i32;
         GetByte    = Static "GetByte"    ({ WellKnown::System(SystemType::Array) }, i32)      -> u8;
         SetByte    = Static "SetByte"    ({ WellKnown::System(SystemType::Array) }, i32, u8)  -> void;
+    }
+    Encoding(EncodingMethod) = WellKnown::SystemText(SystemTextType::Encoding) => {
+        GetUtf8   = Static   "get_UTF8"  ()     -> { WellKnown::SystemText(SystemTextType::Encoding) };
+        GetString = Instance "GetString" ([u8]) -> string;
     }
     Debugger(DebuggerMethod) = WellKnown::SystemDiagnostics(SystemDiagnosticsType::Debugger) => {
         GetIsAttached = Static "get_IsAttached" () -> bool;

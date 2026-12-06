@@ -248,6 +248,7 @@ pub enum SystemRuntimeCompilerServicesType {
     IsVolatile,
     FormattableStringFactory,
     RuntimeHelpers,
+    SuppressIldasmAttribute,
     DateTimeConstantAttribute,
     DecimalConstantAttribute,
     IUnknownConstantAttribute,
