@@ -104,6 +104,15 @@ fn flattens_into_a_switch() {
         method_has_switch(&module, "SumTo"),
         "SumTo should be flattened through a switch"
     );
+    // The dispatcher applies an opaque-predicate key transform (an xor).
+    let has_xor = module.all_methods().iter().any(|m| {
+        let m = m.get();
+        m.name == "SumTo"
+            && m.body
+                .as_ref()
+                .is_some_and(|b| b.instructions.iter().any(|i| i.opcode == OpCode::Xor))
+    });
+    assert!(has_xor, "dispatcher should xor the state with a key");
 }
 
 #[test]

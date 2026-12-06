@@ -140,6 +140,20 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
     let mut order: Vec<usize> = (0..n).collect();
     rng.shuffle(&mut order);
 
+    // Opaque-predicate key transform: give each block a random distinct switch
+    // slot (a permutation, so slot order reveals neither block ids nor physical
+    // order) and an xor mask, so the stored state is `slot ^ mask` and the
+    // dispatcher recovers the slot with a single `xor`.
+    let mut slot_of: Vec<u32> = (0..n as u32).collect();
+    rng.shuffle(&mut slot_of);
+    let mask = rng.next_u32();
+    let encoded = |block: usize| -> i32 { (slot_of[block] ^ mask) as i32 };
+    // switch[slot] -> the block assigned that slot.
+    let mut block_for_slot = vec![0usize; n];
+    for (block, &slot) in slot_of.iter().enumerate() {
+        block_for_slot[slot as usize] = block;
+    }
+
     let mut e = Emitter::new();
     // Preserve the original locals (so ldloc/stloc indices still resolve), then
     // add the dispatcher state local.
@@ -150,13 +164,19 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
 
     let dispatch = e.label();
     let block_label: Vec<_> = (0..n).map(|_| e.label()).collect();
+    let switch_targets: Vec<_> = block_for_slot.iter().map(|&b| block_label[b]).collect();
 
-    // Entry: state = 0 (the original entry block), jump to the dispatcher.
-    e.ldc_i4(0).stloc(state).branch(OpCode::Br, dispatch);
+    // Entry: state encodes the original entry block, then jump to the dispatcher.
+    e.ldc_i4(encoded(0))
+        .stloc(state)
+        .branch(OpCode::Br, dispatch);
 
-    // Dispatcher: jump to the block selected by `state`.
+    // Dispatcher: slot = state ^ mask; jump to the block for that slot.
     e.mark(dispatch);
-    e.ldloc(state).switch(block_label.clone());
+    e.ldloc(state)
+        .ldc_i4(mask as i32)
+        .op(OpCode::Xor)
+        .switch(switch_targets);
     e.branch(OpCode::Br, dispatch); // unreachable for valid state
 
     for &i in &order {
@@ -172,13 +192,13 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
                 for instr in &block.instructions {
                     e.emit(instr.clone());
                 }
-                goto_block(&mut e, state, *next, dispatch);
+                goto_block(&mut e, state, encoded(*next), dispatch);
             }
             Terminator::Branch(target) => {
                 for instr in &block.instructions[..block.instructions.len() - 1] {
                     e.emit(instr.clone());
                 }
-                goto_block(&mut e, state, *target, dispatch);
+                goto_block(&mut e, state, encoded(*target), dispatch);
             }
             Terminator::Cond {
                 opcode,
@@ -190,9 +210,9 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
                 }
                 let on_true = e.label();
                 e.branch(*opcode, on_true);
-                goto_block(&mut e, state, *fall, dispatch); // false path
+                goto_block(&mut e, state, encoded(*fall), dispatch); // false path
                 e.mark(on_true);
-                goto_block(&mut e, state, *target, dispatch); // true path
+                goto_block(&mut e, state, encoded(*target), dispatch); // true path
             }
         }
     }
@@ -202,11 +222,9 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
     Some(new_body)
 }
 
-/// Emits `state = block; goto dispatch`.
-fn goto_block(e: &mut Emitter, state: u16, block: usize, dispatch: EmitLabel) {
-    e.ldc_i4(block as i32)
-        .stloc(state)
-        .branch(OpCode::Br, dispatch);
+/// Emits `state = value; goto dispatch`.
+fn goto_block(e: &mut Emitter, state: u16, value: i32, dispatch: EmitLabel) {
+    e.ldc_i4(value).stloc(state).branch(OpCode::Br, dispatch);
 }
 
 /// The evaluation-stack height on entry to each instruction (`None` if the
