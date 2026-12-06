@@ -210,6 +210,7 @@ fn encrypts_numbers() {
         .add_protection(Constants {
             strings: false,
             numbers: true,
+            arrays: false,
         })
         .obfuscate(&mut module)
         .unwrap();

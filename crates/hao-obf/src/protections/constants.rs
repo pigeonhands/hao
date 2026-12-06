@@ -11,19 +11,21 @@
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
-use hao::prelude::well_known::{BitConverterMethod, SystemType};
+use hao::prelude::well_known::{BitConverterMethod, BufferMethod, SystemType};
 use hao::prelude::*;
 
 /// The type that holds the injected decoder methods.
 const DECODER_TYPE: &str = "HaoStrings";
 
-/// The string-and-number encryption protection.
+/// The string, number and array-initializer encryption protection.
 #[derive(Debug, Clone)]
 pub struct Constants {
     /// Encrypt string literals (`ldstr`).
     pub strings: bool,
     /// Encrypt full-width numeric literals (`ldc.i4/i8/r4/r8`).
     pub numbers: bool,
+    /// Encrypt array-initializer blobs (`RuntimeHelpers.InitializeArray`).
+    pub arrays: bool,
 }
 
 impl Default for Constants {
@@ -31,12 +33,13 @@ impl Default for Constants {
         Self {
             strings: true,
             numbers: true,
+            arrays: true,
         }
     }
 }
 
 impl Constants {
-    /// A constants protection with default settings (strings and numbers).
+    /// A constants protection with default settings (strings, numbers, arrays).
     pub fn new() -> Self {
         Self::default()
     }
@@ -72,6 +75,7 @@ struct Decoders {
     i8: Option<Entry<Method>>,
     r4: Option<Entry<Method>>,
     r8: Option<Entry<Method>>,
+    array: Option<Entry<Method>>,
 }
 
 impl Decoders {
@@ -112,11 +116,40 @@ impl Protection for Constants {
                 }
             }
         }
-        if !any_string && !any_number {
+        let any_array = self.arrays
+            && methods.iter().any(|m| {
+                m.get()
+                    .body
+                    .as_ref()
+                    .is_some_and(|b| b.instructions.iter().any(is_initialize_array))
+            });
+        if !any_string && !any_number && !any_array {
             return Ok(());
         }
 
-        let decoders = inject_decoders(cx.module, key, any_string, any_number)?;
+        let decoders = inject_decoders(cx.module, key, any_string, any_number, any_array)?;
+
+        // Encrypt each array-initializer field once.
+        if any_array {
+            let mut seen: Vec<Entry<Field>> = Vec::new();
+            for method in &methods {
+                let md = method.get();
+                let Some(body) = md.body.as_ref() else {
+                    continue;
+                };
+                for field in init_array_fields(&body.instructions) {
+                    if seen.iter().any(|f| Entry::ptr_eq(f, &field)) {
+                        continue;
+                    }
+                    seen.push(field.clone());
+                    if let Some(bytes) = field.get_mut().initial_value.as_mut() {
+                        for (i, b) in bytes.iter_mut().enumerate() {
+                            *b ^= key.wrapping_add(i as u8);
+                        }
+                    }
+                }
+            }
+        }
 
         for method in &methods {
             let mut md = method.get_mut();
@@ -126,15 +159,19 @@ impl Protection for Constants {
             // Descending, so insertions don't shift indices still to process.
             let targets: Vec<usize> = (0..body.instructions.len()).rev().collect();
             for i in targets {
-                let Some(literal) = self.classify(&body.instructions[i]) else {
-                    continue;
-                };
-                let Some(decode) = decoders.for_literal(&literal) else {
-                    continue;
-                };
-                let encoded = encode(&literal.bytes(), key);
-                body.instructions[i] = Instruction::ldstr(encoded);
-                body.insert(i + 1, [Instruction::call(decode)]);
+                if let Some(literal) = self.classify(&body.instructions[i]) {
+                    if let Some(decode) = decoders.for_literal(&literal) {
+                        let encoded = encode(&literal.bytes(), key);
+                        body.instructions[i] = Instruction::ldstr(encoded);
+                        body.insert(i + 1, [Instruction::call(decode)]);
+                    }
+                } else if is_initialize_array(&body.instructions[i]) {
+                    if let Some(decode) = &decoders.array {
+                        // After InitializeArray the array is on the stack;
+                        // DecodeArray decrypts it in place and returns it.
+                        body.insert(i + 1, [Instruction::call(decode.clone())]);
+                    }
+                }
             }
         }
         Ok(())
@@ -170,7 +207,13 @@ fn encode(bytes: &[u8], key: u8) -> String {
 }
 
 /// Injects the shared `decode_bytes` core plus the requested typed decoders.
-fn inject_decoders(module: &mut Module, key: u8, strings: bool, numbers: bool) -> Result<Decoders> {
+fn inject_decoders(
+    module: &mut Module,
+    key: u8,
+    strings: bool,
+    numbers: bool,
+    arrays: bool,
+) -> Result<Decoders> {
     let string_ty = module.corlib_type(SystemType::String)?;
     let get_length = module.import_method_on(
         &string_ty,
@@ -292,11 +335,83 @@ fn inject_decoders(module: &mut Module, key: u8, strings: bool, numbers: bool) -
         r8 = Some(num(BitConverterMethod::ToDouble, "R8", TypeSig::FLOAT64)?);
     }
 
+    // DecodeArray(Array arr): xor the array's raw bytes in place (primitive
+    // arrays only, which is all InitializeArray produces) and return it.
+    let array = if arrays {
+        let array_ty = module.corlib_type(SystemType::Array)?;
+        let array_sig = TypeSig::class(array_ty);
+        let byte_length = module.import_well_known_method(BufferMethod::ByteLength)?;
+        let get_byte = module.import_well_known_method(BufferMethod::GetByte)?;
+        let set_byte = module.import_well_known_method(BufferMethod::SetByte)?;
+        let body = Emitter::build(move |e| {
+            let n = e.declare_local(TypeSig::INT32);
+            let i = e.declare_local(TypeSig::INT32);
+            e.ldarg(0).emit(Instruction::call(byte_length)).stloc(n);
+            e.ldc_i4(0).stloc(i);
+            let top = e.label();
+            let done = e.label();
+            e.mark(top);
+            e.ldloc(i).ldloc(n).branch(OpCode::Bge, done);
+            // Buffer.SetByte(arr, i, (byte)(Buffer.GetByte(arr, i) ^ (key + i)))
+            e.ldarg(0).ldloc(i);
+            e.ldarg(0).ldloc(i).emit(Instruction::call(get_byte));
+            e.ldc_i4(key as i32)
+                .ldloc(i)
+                .op(OpCode::Add)
+                .op(OpCode::Xor)
+                .op(OpCode::Conv_U1);
+            e.emit(Instruction::call(set_byte));
+            e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
+            e.branch(OpCode::Br, top);
+            e.mark(done);
+            e.ldarg(0).ret();
+        });
+        Some(
+            class.add_method(
+                Method::public_static(
+                    "DecodeArray",
+                    MethodSig::new_static(array_sig.clone(), vec![array_sig]),
+                )
+                .with_body(body),
+            ),
+        )
+    } else {
+        None
+    };
+
     Ok(Decoders {
         string,
         i4,
         i8,
         r4,
         r8,
+        array,
     })
+}
+
+/// Whether an instruction calls `RuntimeHelpers.InitializeArray`.
+fn is_initialize_array(instr: &Instruction) -> bool {
+    if !matches!(instr.opcode, OpCode::Call | OpCode::Callvirt) {
+        return false;
+    }
+    match &instr.operand {
+        Operand::Token(MemberToken::MemberRef(m)) => m.get().name == "InitializeArray",
+        Operand::Token(MemberToken::Method(m)) => m.get().name == "InitializeArray",
+        _ => false,
+    }
+}
+
+/// The array-initializer data fields referenced by `InitializeArray` calls: the
+/// `ldtoken <field>` immediately precedes each call.
+fn init_array_fields(instructions: &[Instruction]) -> Vec<Entry<Field>> {
+    let mut fields = Vec::new();
+    for (i, instr) in instructions.iter().enumerate() {
+        if !is_initialize_array(instr) || i == 0 {
+            continue;
+        }
+        if let Operand::Token(MemberToken::Field(f)) = &instructions[i - 1].operand {
+            fields.push(f.clone());
+        }
+    }
+    fields
 }

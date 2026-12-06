@@ -58,7 +58,32 @@ fn obfuscated_sample_matches_original() {
     let original = run_dll(&tmp.join("orig"), "Sample", &bytes, &config).unwrap();
 
     let mut module = Module::from_bytes(&bytes).expect("load sample");
+    // The Sample has `int[] Primes = {...}`, which compiles to an
+    // InitializeArray — so array-initializer encryption should fire.
+    let has_init_array = module.all_methods().iter().any(|m| {
+        m.get().body.as_ref().is_some_and(|b| {
+            b.instructions.iter().any(|i| {
+                matches!(&i.operand, Operand::Token(MemberToken::MemberRef(r))
+                    if r.get().name == "InitializeArray")
+            })
+        })
+    });
+    assert!(has_init_array, "sample should use InitializeArray");
+
     Obfuscator::all().obfuscate(&mut module).expect("obfuscate");
+
+    assert!(
+        module
+            .all_types()
+            .iter()
+            .any(|t| t.get().name == "HaoStrings"
+                && t.get()
+                    .methods
+                    .iter()
+                    .any(|m| m.get().name == "DecodeArray")),
+        "array-initializer encryption should inject DecodeArray"
+    );
+
     let obf = module.write().expect("write");
 
     let obfuscated = run_dll(&tmp.join("obf"), "Sample", &obf, &config).unwrap();

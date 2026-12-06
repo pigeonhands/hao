@@ -17,7 +17,7 @@ each has a `::new()` / `::default()` and is included in `Obfuscator::all()`.
 
 | Protection | Struct (under `hao_obf::`) | What it does |
 | --- | --- | --- |
-| Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) into opaque literals decoded at runtime by an injected method. |
+| Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) and array-initializer blobs (`InitializeArray`), decoded at runtime by injected methods. Configurable per kind (`strings`/`numbers`/`arrays`). |
 | Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects `call`/`callvirt` (static, and intra-module instance/virtual on reference types) through generated static forwarder methods, hiding the target at the call site. |
 | Rename | `protections::rename::Rename` | Renames types, methods and fields (references fixed up via hao's shared handles); `Short` / `Sequential` modes; conservative `CanRename` policy. |
 | Anti-debug | `protections::anti_debug::AntiDebug` | Injects a `<Module>` static constructor that exits if a managed debugger is attached (BCL-only, no P/Invoke). |
