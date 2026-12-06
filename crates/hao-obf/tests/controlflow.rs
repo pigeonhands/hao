@@ -7,6 +7,7 @@ use std::process::Command;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::controlflow::ControlFlow;
+use hao_obf::protections::rename::{NameMode, Rename};
 use hao_obf::Obfuscator;
 
 /// A module with `int SumTo(int n)` (a loop) called twice from `Main`, which
@@ -96,8 +97,7 @@ fn flattens_into_a_switch() {
     let mut module = sum_module();
     // Rename off so method names stay findable; control-flow on.
     Obfuscator::new()
-        .without_rename()
-        .control_flow(ControlFlow::new())
+        .add_protection(ControlFlow::new())
         .obfuscate(&mut module)
         .unwrap();
     assert!(
@@ -118,8 +118,8 @@ fn flattens_into_a_switch() {
 #[test]
 fn flattened_executable_still_runs() {
     let mut module = sum_module();
-    Obfuscator::new()
-        .without_rename()
+    Obfuscator::all()
+        .remove_protection::<Rename>()
         .obfuscate(&mut module)
         .unwrap();
     let data = module.write().expect("write");
@@ -149,9 +149,10 @@ fn flattened_executable_still_runs() {
 fn full_pipeline_rename_and_flatten_runs() {
     // Both protections together, with rename renaming publics too.
     let mut module = sum_module();
-    Obfuscator::new()
-        .rename(hao_obf::protections::rename::Rename {
-            mode: hao_obf::protections::rename::NameMode::Short,
+    Obfuscator::all()
+        .remove_protection::<Rename>()
+        .add_protection(Rename {
+            mode: NameMode::Short,
             rename_public: true,
         })
         .obfuscate(&mut module)

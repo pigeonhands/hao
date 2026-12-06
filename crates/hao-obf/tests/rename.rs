@@ -94,7 +94,7 @@ fn find_type(module: &Module, pred: impl Fn(&TypeDef) -> bool) -> Option<Entry<T
 fn renames_and_round_trips() {
     let mut module = console_exe();
     Obfuscator::new()
-        .rename(Rename {
+        .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
         })
@@ -125,7 +125,7 @@ fn renames_and_round_trips() {
 fn preserves_excluded_members() {
     let mut module = console_exe();
     Obfuscator::new()
-        .rename(Rename {
+        .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
         })
@@ -149,7 +149,7 @@ fn preserves_excluded_members() {
 fn only_renames_nonpublic_by_default() {
     let mut module = console_exe();
     // Default rename: rename_public = false. Program/Main are public/visible.
-    Obfuscator::new().obfuscate(&mut module).unwrap();
+    Obfuscator::all().obfuscate(&mut module).unwrap();
     assert!(
         find_type(&module, |t| t.name == "Program").is_some(),
         "public Program kept by default"
@@ -166,7 +166,7 @@ fn deterministic_across_runs() {
         let mut m = console_exe();
         Obfuscator::new()
             .with_seed(seed)
-            .rename(Rename {
+            .add_protection(Rename {
                 mode: NameMode::Short,
                 rename_public: true,
             })
@@ -187,7 +187,7 @@ fn deterministic_across_runs() {
 fn renamed_executable_still_runs() {
     let mut module = console_exe();
     Obfuscator::new()
-        .rename(Rename {
+        .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
         })

@@ -6,6 +6,7 @@ use std::process::Command;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::constants::Constants;
+use hao_obf::protections::rename::{NameMode, Rename};
 use hao_obf::Obfuscator;
 
 /// A console app printing two string literals.
@@ -69,9 +70,7 @@ fn removes_plaintext_and_injects_decoder() {
     assert!(any_ldstr_equals(&module, "hello secret world"));
 
     Obfuscator::new()
-        .without_rename()
-        .without_control_flow()
-        .constants(Constants::new())
+        .add_protection(Constants::new())
         .obfuscate(&mut module)
         .unwrap();
 
@@ -118,8 +117,7 @@ fn run(module: &Module, name: &str) -> Option<String> {
 fn decoded_strings_print_correctly() {
     let mut module = greeting_module();
     Obfuscator::new()
-        .without_rename()
-        .without_control_flow()
+        .add_protection(Constants::new())
         .obfuscate(&mut module)
         .unwrap();
     match run(&module, "constants_run") {
@@ -132,9 +130,10 @@ fn decoded_strings_print_correctly() {
 fn full_pipeline_with_constants_runs() {
     let mut module = greeting_module();
     // All protections (constants + rename publics + control-flow) together.
-    Obfuscator::new()
-        .rename(hao_obf::protections::rename::Rename {
-            mode: hao_obf::protections::rename::NameMode::Short,
+    Obfuscator::all()
+        .remove_protection::<Rename>()
+        .add_protection(Rename {
+            mode: NameMode::Short,
             rename_public: true,
         })
         .obfuscate(&mut module)

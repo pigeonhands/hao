@@ -76,8 +76,10 @@ impl<'a> Context<'a> {
     }
 }
 
-/// One obfuscation pass.
-pub trait Protection {
+/// One obfuscation pass. Implement this and register it with
+/// [`Obfuscator::add_protection`](crate::Obfuscator::add_protection) to add a
+/// pass of your own.
+pub trait Protection: std::any::Any + std::fmt::Debug {
     /// A short, stable name, also used as the RNG stream id.
     fn name(&self) -> &str;
 
@@ -88,13 +90,13 @@ pub trait Protection {
 /// Applies `protections` to `cx`, reporting to `progress`.
 pub fn run_all(
     cx: &mut Context<'_>,
-    protections: &[Box<dyn Protection>],
+    protections: &[&dyn Protection],
     progress: &mut dyn Progress,
 ) -> Result<()> {
     progress.event(&ProgressEvent::Begin {
         protections: protections.len(),
     });
-    for protection in protections {
+    for &protection in protections {
         let name = protection.name();
         progress.event(&ProgressEvent::ProtectionBegin { name });
         protection.run(cx)?;

@@ -16,7 +16,7 @@
 //! use hao_obf::Obfuscator;
 //!
 //! let mut module = Module::from_path_no_resolve("input.dll")?;
-//! Obfuscator::new().obfuscate(&mut module)?;
+//! Obfuscator::all().obfuscate(&mut module)?;
 //! module.write_to_path("protected.dll")?;
 //! # Ok::<(), hao_obf::Error>(())
 //! ```
@@ -40,6 +40,8 @@ pub mod rng;
 pub use error::{Error, Result};
 
 use hao::Module;
+use std::any::Any;
+
 use pipeline::{Context, NoProgress, Progress, Protection};
 use protections::{constants, controlflow, rename};
 
@@ -49,32 +51,39 @@ const DEFAULT_SEED: u64 = 0x0068_616F_5F6F_6266;
 
 /// Applies a set of protections to a [`Module`].
 ///
-/// Build one with [`Obfuscator::new`], then call
+/// Build one with [`Obfuscator::all`] (every built-in) or [`Obfuscator::new`]
+/// (empty), then call
 /// [`obfuscate`](Obfuscator::obfuscate) on a loaded module. Every obfuscated
 /// module is stamped with a marker attribute first.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Obfuscator {
     seed: u64,
-    constants: Option<constants::Constants>,
-    rename: Option<rename::Rename>,
-    control_flow: Option<controlflow::ControlFlow>,
+    protections: Vec<Box<dyn Protection>>,
 }
 
 impl Default for Obfuscator {
     fn default() -> Self {
-        Self {
-            seed: DEFAULT_SEED,
-            constants: Some(constants::Constants::default()),
-            rename: Some(rename::Rename::default()),
-            control_flow: Some(controlflow::ControlFlow::default()),
-        }
+        Self::new()
     }
 }
 
 impl Obfuscator {
-    /// An obfuscator with the default protections.
+    /// An obfuscator with no protections. Enable them with [`all`](Self::all) or
+    /// build a pipeline with [`add_protection`](Self::add_protection).
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            seed: DEFAULT_SEED,
+            protections: Vec::new(),
+        }
+    }
+
+    /// An obfuscator with every built-in protection at its default settings, in
+    /// the recommended order (constants, rename, control-flow).
+    pub fn all() -> Self {
+        Self::new()
+            .add_protection(constants::Constants::default())
+            .add_protection(rename::Rename::default())
+            .add_protection(controlflow::ControlFlow::default())
     }
 
     /// Sets the seed for this run's random choices.
@@ -83,39 +92,19 @@ impl Obfuscator {
         self
     }
 
-    /// Configures the constants (string encryption) protection.
-    pub fn constants(mut self, constants: constants::Constants) -> Self {
-        self.constants = Some(constants);
+    /// Appends a protection, run after the ones already added. Works for both
+    /// the built-ins ([`protections`](crate::protections)) and your own types.
+    pub fn add_protection(mut self, protection: impl Protection + 'static) -> Self {
+        self.protections.push(Box::new(protection));
         self
     }
 
-    /// Disables the constants protection.
-    pub fn without_constants(mut self) -> Self {
-        self.constants = None;
-        self
-    }
-
-    /// Configures the rename protection (replacing the default).
-    pub fn rename(mut self, rename: rename::Rename) -> Self {
-        self.rename = Some(rename);
-        self
-    }
-
-    /// Disables the rename protection.
-    pub fn without_rename(mut self) -> Self {
-        self.rename = None;
-        self
-    }
-
-    /// Configures the control-flow protection (replacing the default).
-    pub fn control_flow(mut self, control_flow: controlflow::ControlFlow) -> Self {
-        self.control_flow = Some(control_flow);
-        self
-    }
-
-    /// Disables the control-flow protection.
-    pub fn without_control_flow(mut self) -> Self {
-        self.control_flow = None;
+    /// Removes every protection of type `T` from the pipeline, e.g.
+    /// `.remove_protection::<protections::controlflow::ControlFlow>()`.
+    pub fn remove_protection<T: Protection>(mut self) -> Self {
+        let target = std::any::TypeId::of::<T>();
+        self.protections
+            .retain(|p| Any::type_id(p.as_ref()) != target);
         self
     }
 
@@ -131,21 +120,8 @@ impl Obfuscator {
     pub fn obfuscate_with(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
         marker::mark(module)?;
         let mut cx = Context::new(module, self.seed);
-        let protections = self.build_protections();
+        let protections: Vec<&dyn Protection> =
+            self.protections.iter().map(|p| p.as_ref()).collect();
         pipeline::run_all(&mut cx, &protections, progress)
-    }
-
-    fn build_protections(&self) -> Vec<Box<dyn Protection>> {
-        let mut protections: Vec<Box<dyn Protection>> = Vec::new();
-        if let Some(constants) = &self.constants {
-            protections.push(Box::new(constants.clone()));
-        }
-        if let Some(rename) = &self.rename {
-            protections.push(Box::new(rename.clone()));
-        }
-        if let Some(control_flow) = &self.control_flow {
-            protections.push(Box::new(control_flow.clone()));
-        }
-        protections
     }
 }
