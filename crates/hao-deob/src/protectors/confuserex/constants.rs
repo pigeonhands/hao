@@ -70,9 +70,9 @@ struct DecrypterResolver {
 
 impl inline::CallResolver for DecrypterResolver {
     fn resolve(&self, callee: &MemberToken, args: &[Value]) -> Option<Value> {
-        let MemberToken::Method(method) = callee else {
-            return None;
-        };
+        // Resolves a generic decrypter (`Decrypt<T>`, a MethodSpec) to its
+        // definition too.
+        let method = interp::callee_method(callee)?;
         let method = method.get();
         let body = method.body.as_ref()?;
         // Only inline read-only decrypters: a callee that writes a static could

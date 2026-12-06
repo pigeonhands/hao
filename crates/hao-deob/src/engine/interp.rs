@@ -132,6 +132,17 @@ fn run(
                 emu.push(Value::Unknown);
                 pc + 1
             }
+            // The address of a local; its only consumers here are `initobj`
+            // (default-init, modeled as a no-op since the result is overwritten)
+            // — a store through the pointer is rejected by `is_interpretable`.
+            OpCode::Ldloca | OpCode::Ldloca_S => {
+                emu.push(Value::Unknown);
+                pc + 1
+            }
+            OpCode::Initobj => {
+                emu.pop(); // the local address
+                pc + 1
+            }
             OpCode::Ldsfld => {
                 let value = static_get(statics, field_operand(insn)?);
                 emu.push(value);
@@ -144,6 +155,12 @@ fn run(
             }
             // `box`/`unbox.any` are identity in our (already-unboxed) value model.
             OpCode::Box | OpCode::Unbox_Any => pc + 1,
+            // `sizeof` of a generic/unmodeled type: unknown (used only on paths
+            // we don't fold, e.g. the array branch of a generic decrypter).
+            OpCode::Sizeof => {
+                emu.push(Value::Unknown);
+                pc + 1
+            }
             OpCode::Call | OpCode::Callvirt => {
                 if let Some(intr) = intrinsic(insn) {
                     match intr {
@@ -161,6 +178,19 @@ fn run(
                         Intrinsic::GetString => {
                             let s = get_string(&mut emu, insn)?;
                             emu.push(Value::Str(s));
+                        }
+                        Intrinsic::Opaque => {
+                            if let Operand::Token(t) = &insn.operand {
+                                if let Some(sig) = t.method_sig() {
+                                    let pops = sig.params.len() + usize::from(sig.has_this());
+                                    for _ in 0..pops {
+                                        emu.pop();
+                                    }
+                                    if !sig.ret.is_void() {
+                                        emu.push(Value::Unknown);
+                                    }
+                                }
+                            }
                         }
                     }
                     pc + 1
@@ -285,14 +315,23 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 || is_branch_opcode(i.opcode)
                 || i.opcode == OpCode::Ret
                 || i.opcode == OpCode::Ldtoken
-                || matches!(i.opcode, OpCode::Box | OpCode::Unbox_Any)
+                || matches!(
+                    i.opcode,
+                    OpCode::Box
+                        | OpCode::Unbox_Any
+                        | OpCode::Ldloca
+                        | OpCode::Ldloca_S
+                        | OpCode::Initobj
+                        | OpCode::Sizeof
+                )
                 || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt) && intrinsic(i).is_some())
                 || (allow_statics && matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld))
-                // An in-module static call; its interpretability is checked when
-                // executed (a failure abandons the whole evaluation).
+                // An in-module static call (incl. a generic instantiation); its
+                // interpretability is checked when executed (failure abandons
+                // the whole evaluation).
                 || (allow_statics
                     && i.opcode == OpCode::Call
-                    && matches!(&i.operand, Operand::Token(MemberToken::Method(_))))
+                    && matches!(&i.operand, Operand::Token(t) if callee_method(t).is_some()))
         })
 }
 
@@ -343,6 +382,12 @@ enum Intrinsic {
     GetString,
     /// `string.Intern(string)` — identity.
     Intern,
+    /// A pure BCL call whose result we don't model (e.g. `Buffer.BlockCopy`,
+    /// `Array.CreateInstance`, the `Type` reflection helpers): consumes its
+    /// arguments and yields `Unknown`. Admitting it lets a method interpret even
+    /// when an unreachable branch uses it; the reachable path either never calls
+    /// it or sees `Unknown` and bails.
+    Opaque,
 }
 
 /// The intrinsic a call targets, by the called member's simple name.
@@ -354,6 +399,9 @@ fn intrinsic(insn: &Instruction) -> Option<Intrinsic> {
         "get_ASCII" => Intrinsic::Encoding(TextEncoding::Ascii),
         "GetString" => Intrinsic::GetString,
         "Intern" => Intrinsic::Intern,
+        "BlockCopy" | "CreateInstance" | "GetTypeFromHandle" | "GetElementType" | "GetType" => {
+            Intrinsic::Opaque
+        }
         _ => return None,
     })
 }
@@ -404,6 +452,23 @@ fn member_param_count(insn: &Instruction) -> usize {
     }
 }
 
+/// The in-module method a call token targets, resolving a generic instantiation
+/// (`MethodSpec`) to its definition. Type arguments are irrelevant here — the
+/// decrypter dispatches on a numeric tag, not `typeof(T)`.
+pub(crate) fn callee_method(
+    token: &MemberToken,
+) -> Option<hao::dotnet::entries::Entry<hao::dotnet::entries::Method>> {
+    use hao::dotnet::entries::MethodDefOrRef;
+    match token {
+        MemberToken::Method(m) => Some(m.clone()),
+        MemberToken::MethodSpec(ms) => match &ms.get().method {
+            MethodDefOrRef::Method(m) => Some(m.clone()),
+            MethodDefOrRef::MemberRef(_) => None,
+        },
+        _ => None,
+    }
+}
+
 /// Outcome of trying to interpret a `call` to an in-module method.
 enum CallEval {
     /// The callee returned this value.
@@ -426,9 +491,13 @@ fn execute_call(
     if depth >= MAX_CALL_DEPTH {
         return CallEval::Unevaluable;
     }
-    let (body, argc, returns_value) = match &insn.operand {
-        Operand::Token(MemberToken::Method(m)) => {
-            let method = m.get();
+    let token = match &insn.operand {
+        Operand::Token(t) => t,
+        _ => return CallEval::Unevaluable,
+    };
+    let (body, argc, returns_value) = match callee_method(token) {
+        Some(method_entry) => {
+            let method = method_entry.get();
             if !method.is_static() {
                 return CallEval::Unevaluable;
             }
@@ -442,7 +511,7 @@ fn execute_call(
                 !method.signature.ret.is_void(),
             )
         }
-        _ => return CallEval::Unevaluable,
+        None => return CallEval::Unevaluable,
     };
     let mut call_args = vec![Value::Unknown; argc];
     for slot in call_args.iter_mut().rev() {
@@ -930,5 +999,33 @@ mod tests {
             eval_with_statics(&caller, &[], &mut StaticStore::new()),
             Some(Value::I32(42))
         );
+    }
+
+    #[test]
+    fn handles_ldloca_initobj_sizeof() {
+        // int x; x = default(int); _ = sizeof(int); x = 7; return x;  => 7
+        // (default-init + sizeof are the ceremony a generic decrypter carries;
+        //  they must not break interpretation.)
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+        use hao::prelude::well_known::SystemType;
+        use hao::prelude::*;
+
+        let mut module = Module::new("G", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let int32 = module.corlib_type(SystemType::Int32).unwrap();
+        let body = MethodBody {
+            instructions: vec![
+                Instruction::new(OpCode::Ldloca_S, Operand::Local(0)),
+                Instruction::new(OpCode::Initobj, Operand::Token(int32.clone().into())),
+                Instruction::new(OpCode::Sizeof, Operand::Token(int32.into())),
+                Instruction::simple(OpCode::Pop),
+                Instruction::ldc_i4(7),
+                Instruction::simple(OpCode::Stloc_0),
+                Instruction::simple(OpCode::Ldloc_0),
+                Instruction::simple(OpCode::Ret),
+            ],
+            locals: vec![TypeSig::INT32],
+            ..Default::default()
+        };
+        assert_eq!(eval(&body, &[]), Some(Value::I32(7)));
     }
 }
