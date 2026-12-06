@@ -20,6 +20,8 @@ pub mod engine;
 pub mod pipeline;
 pub mod prelude;
 pub mod protectors;
+#[cfg(feature = "reflect")]
+pub mod reflect;
 
 pub use error::{Error, Result};
 pub use pipeline::{deobfuscate, Deobfuscator, Detection, Pipeline};

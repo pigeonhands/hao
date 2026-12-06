@@ -30,6 +30,7 @@ use crate::Result;
 /// Ordered from weakest to strongest, so that when several deobfuscators match,
 /// the stronger claim can be preferred.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum Detection {
     /// The module is not this protector's output.
     NotDetected,
