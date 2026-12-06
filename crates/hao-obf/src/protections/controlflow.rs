@@ -61,7 +61,11 @@ impl Protection for ControlFlow {
                         Some(body) => {
                             let returns_value = !md.signature.ret.is_void();
                             match self.mode {
-                                Mode::Switch => flatten(body, returns_value, &mut rng),
+                                // Fall back to Jump for methods Switch can't
+                                // flatten (exception handlers, non-empty stack
+                                // boundaries), so they are still obfuscated.
+                                Mode::Switch => flatten(body, returns_value, &mut rng)
+                                    .or_else(|| jumble(body, &mut rng)),
                                 Mode::Jump => jumble(body, &mut rng),
                             }
                         }
