@@ -176,6 +176,11 @@ impl Emitter {
         self.emit(Instruction::newarr(element_type))
     }
 
+    /// Pushes the runtime handle for a type, method, or field (`ldtoken`).
+    pub fn ldtoken(&mut self, member: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::ldtoken(member))
+    }
+
     /// Pushes one constant (see [`Instruction::load_constant`]).
     pub fn load_constant(&mut self, value: &crate::dotnet::entries::ConstantValue) -> &mut Self {
         self.emit(Instruction::load_constant(value))

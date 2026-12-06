@@ -157,7 +157,8 @@ well_known_methods! {
         GetFunctionPointer = Instance "GetFunctionPointer" () -> nint;
     }
     RuntimeHelpers(RuntimeHelpersMethod) = WellKnown::SystemRuntimeCompilerServices(SystemRuntimeCompilerServicesType::RuntimeHelpers) => {
-        PrepareMethod = Static "PrepareMethod" ((valuetype { WellKnown::System(SystemType::RuntimeMethodHandle) })) -> void;
+        PrepareMethod   = Static "PrepareMethod"   ((valuetype { WellKnown::System(SystemType::RuntimeMethodHandle) })) -> void;
+        InitializeArray = Static "InitializeArray" ({ WellKnown::System(SystemType::Array) }, (valuetype { WellKnown::System(SystemType::RuntimeFieldHandle) })) -> void;
     }
     AppDomain(AppDomainMethod) = WellKnown::System(SystemType::AppDomain) => {
         GetCurrentDomain = Static   "get_CurrentDomain" () -> { WellKnown::System(SystemType::AppDomain) };

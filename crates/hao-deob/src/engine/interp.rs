@@ -12,7 +12,10 @@
 //! numeric constant decoders obfuscators emit (pure integer math, often with a
 //! loop) reduce to.
 
-use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::engine::emul::{Emulator, Value};
 
@@ -86,6 +89,26 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
                     .and_then(|i| labels.get(i))
                     .map(|l| l.0)
                     .unwrap_or(pc + 1)
+            }
+            // A runtime handle we don't model as a value; its only consumer here
+            // is `InitializeArray`, which reads the field via the preceding ldtoken.
+            OpCode::Ldtoken => {
+                emu.push(Value::Unknown);
+                pc + 1
+            }
+            OpCode::Call | OpCode::Callvirt => {
+                match intrinsic(insn) {
+                    Some(Intrinsic::InitializeArray) => {
+                        emu.pop(); // the field handle
+                        let array = emu.pop();
+                        let bytes = field_rva_before(code, pc);
+                        if let (Value::Array(a), Some(bytes)) = (array, bytes) {
+                            fill_array(&a, &bytes);
+                        }
+                    }
+                    None => return None, // non-intrinsic call: not interpretable
+                }
+                pc + 1
             }
             _ => {
                 emu.emulate(insn);
@@ -177,8 +200,8 @@ fn target(insn: &Instruction) -> Option<usize> {
 }
 
 /// Whether `body` contains only opcodes this interpreter can execute with no
-/// observable side effects: value computation, local arrays, control flow, and
-/// `ret`.
+/// observable side effects: value computation, local arrays, control flow,
+/// `ret`, `ldtoken`, and calls to recognized pure [intrinsics](Intrinsic).
 pub fn is_interpretable(body: &MethodBody) -> bool {
     body.exception_handlers.is_empty()
         && body.instructions.iter().all(|i| {
@@ -186,7 +209,70 @@ pub fn is_interpretable(body: &MethodBody) -> bool {
                 || is_array_opcode(i.opcode)
                 || is_branch_opcode(i.opcode)
                 || i.opcode == OpCode::Ret
+                || i.opcode == OpCode::Ldtoken
+                || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt) && intrinsic(i).is_some())
         })
+}
+
+/// A BCL call the interpreter models directly (rather than executing its body).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Intrinsic {
+    /// `RuntimeHelpers.InitializeArray(array, fieldHandle)` — fill `array` from
+    /// the FieldRVA bytes of the field named by the preceding `ldtoken`.
+    InitializeArray,
+}
+
+/// The intrinsic a call targets, by the called member's simple name.
+fn intrinsic(insn: &Instruction) -> Option<Intrinsic> {
+    match called_member_name(insn)?.as_str() {
+        "InitializeArray" => Some(Intrinsic::InitializeArray),
+        _ => None,
+    }
+}
+
+/// The simple name of the member a call operand refers to.
+fn called_member_name(insn: &Instruction) -> Option<String> {
+    match &insn.operand {
+        Operand::Token(MemberToken::MemberRef(m)) => Some(m.get().name.clone()),
+        Operand::Token(MemberToken::Method(m)) => Some(m.get().name.clone()),
+        _ => None,
+    }
+}
+
+/// The FieldRVA bytes of the field in the `ldtoken` immediately before `pc`.
+fn field_rva_before(code: &[Instruction], pc: usize) -> Option<Vec<u8>> {
+    let prev = code.get(pc.checked_sub(1)?)?;
+    if prev.opcode != OpCode::Ldtoken {
+        return None;
+    }
+    match &prev.operand {
+        Operand::Token(MemberToken::Field(f)) => f.get().initial_value.clone(),
+        _ => None,
+    }
+}
+
+/// Fills `array` with `bytes`, unpacking little-endian per the element width
+/// implied by `bytes.len() / array.len()` (1/2/4 → i32, 8 → i64).
+fn fill_array(array: &Rc<RefCell<Vec<Value>>>, bytes: &[u8]) {
+    let mut a = array.borrow_mut();
+    if a.is_empty() {
+        return;
+    }
+    let width = bytes.len() / a.len();
+    for (i, slot) in a.iter_mut().enumerate() {
+        let start = i * width;
+        let chunk = match bytes.get(start..start + width) {
+            Some(c) => c,
+            None => break,
+        };
+        *slot = match width {
+            1 => Value::I32(chunk[0] as i32),
+            2 => Value::I32(u16::from_le_bytes([chunk[0], chunk[1]]) as i32),
+            4 => Value::I32(i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])),
+            8 => Value::I64(i64::from_le_bytes(chunk.try_into().unwrap())),
+            _ => Value::Unknown,
+        };
+    }
 }
 
 /// Array opcodes the emulator models concretely. `ldelema` is excluded: it hands
@@ -442,6 +528,50 @@ mod tests {
                 Instruction::simple(Ret),
             ],
             locals: vec![TypeSig::INT32],
+            ..Default::default()
+        };
+        assert_eq!(eval(&body, &[]), Some(Value::I32(42)));
+    }
+
+    #[test]
+    fn evaluates_initialize_array_from_field_rva() {
+        // int[] a = new int[4] {10,20,30,42}; return a[3];  — the array is filled
+        // from a FieldRVA blob via RuntimeHelpers.InitializeArray, as ConfuserEx
+        // loads its constant buffer.
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode};
+        use hao::prelude::well_known::{RuntimeHelpersMethod, SystemType};
+        use hao::prelude::*;
+
+        let mut module = Module::new("Init", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let int32 = module.corlib_type(SystemType::Int32).unwrap();
+        let init_array = module
+            .import_well_known_method(RuntimeHelpersMethod::InitializeArray)
+            .unwrap();
+        let holder = module.add_static_class("Init", "Holder").unwrap();
+        let mut field = Field::new(
+            FieldFlags::Public | FieldFlags::Static | FieldFlags::HasFieldRVA,
+            "Data",
+            FieldSig { ty: TypeSig::INT32 },
+        );
+        field.initial_value = Some(
+            [10i32, 20, 30, 42]
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect(),
+        );
+        let data = holder.add_field(field);
+
+        let body = MethodBody {
+            instructions: vec![
+                Instruction::ldc_i4(4),
+                Instruction::newarr(int32),
+                Instruction::simple(OpCode::Dup),
+                Instruction::ldtoken(data),
+                Instruction::call(init_array),
+                Instruction::ldc_i4(3),
+                Instruction::simple(OpCode::Ldelem_I4),
+                Instruction::simple(OpCode::Ret),
+            ],
             ..Default::default()
         };
         assert_eq!(eval(&body, &[]), Some(Value::I32(42)));

@@ -277,6 +277,11 @@ impl Instruction {
         Self::new(OpCode::Newarr, Operand::Token(element_type.into()))
     }
 
+    /// `ldtoken`: pushes the runtime handle for a type, method, or field.
+    pub fn ldtoken(member: impl Into<MemberToken>) -> Self {
+        Self::new(OpCode::Ldtoken, Operand::Token(member.into()))
+    }
+
     /// The single instruction that loads `value` onto the stack: an `ldc.i4`/
     /// `ldc.i8`/`ldc.r4`/`ldc.r8` for a numeric or boolean/char constant,
     /// `ldstr` for a string, or `ldnull` for [`ConstantValue::Null`].
