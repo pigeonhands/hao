@@ -178,3 +178,33 @@ fn full_pipeline_rename_and_flatten_runs() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "15\n55\n");
 }
+
+#[test]
+fn jump_mode_preserves_behaviour() {
+    use hao_obf::protections::controlflow::Mode;
+    let mut module = sum_module();
+    Obfuscator::new()
+        .add_protection(ControlFlow { mode: Mode::Jump })
+        .obfuscate(&mut module)
+        .unwrap();
+    let data = module.write().expect("write");
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cflow_jump");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Sum.dll"), &data).unwrap();
+    std::fs::write(
+        dir.join("Sum.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let Ok(output) = Command::new("dotnet").arg(dir.join("Sum.dll")).output() else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "jumbled exe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "15\n55\n");
+}

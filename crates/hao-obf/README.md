@@ -21,13 +21,13 @@ each has a `::new()` / `::default()` and is included in `Obfuscator::all()`.
 | Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects direct static `call`s through generated forwarder methods, hiding the target reference at the call site. |
 | Rename | `protections::rename::Rename` | Renames types, methods and fields (references fixed up via hao's shared handles); `Short` / `Sequential` modes; conservative `CanRename` policy. |
 | Anti-debug | `protections::anti_debug::AntiDebug` | Injects a `<Module>` static constructor that exits if a managed debugger is attached (BCL-only, no P/Invoke). |
-| Control flow | `protections::controlflow::ControlFlow` | Flattens a method into a `switch` dispatcher with an opaque-predicate key; only reroutes where the evaluation stack is empty (semantics preserved). |
+| Control flow | `protections::controlflow::ControlFlow` | `Switch` mode flattens a method into a `switch` dispatcher with an opaque-predicate key (stack-empty boundaries only); `Jump` mode shuffles basic blocks and reconnects them with branches (applies more broadly). |
 | TypeScramble | `protections::typescramble::TypeScramble` | Rewrites a static method's class-typed parameters/return into method generic parameters, re-supplying the original types at each call site (signature-opaquing, runs on CoreCLR). |
 | Anti-ILDasm | `protections::anti_ildasm::AntiIlDasm` | Stamps `SuppressIldasmAttribute` so `ildasm` refuses to disassemble (pure metadata, execution-neutral). |
 
 The marker attribute `ObfuscatedByHaoAttribute` is always stamped (not a selectable protection).
 
-**Planned / out of scope:** control-flow exception-handler support + jump mangler,
+**Planned / out of scope:** control-flow exception-handler support,
 reference-proxy for instance/virtual calls, vtable-aware rename + `symbols.map`, resource
 encryption, anti-dump (pure-IL, on the roadmap); invalid-metadata and anti-tamper (need a hao
 PE-writer hook, planned); x86/native modes, the packer and integrity (out of scope).

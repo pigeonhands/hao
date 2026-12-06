@@ -18,14 +18,28 @@ use crate::rng::Random;
 use crate::Result;
 use hao::prelude::*;
 
-/// The control-flow flattening protection.
+/// How control flow is obfuscated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Flatten each method into a `switch` dispatcher (strongest; only methods
+    /// whose block boundaries are all at stack height 0 and with no exception
+    /// handlers or `switch` instruction).
+    #[default]
+    Switch,
+    /// Physically shuffle the basic blocks and reconnect them with explicit
+    /// branches (applies more broadly: any handler-free method with >= 3 blocks).
+    Jump,
+}
+
+/// The control-flow obfuscation protection.
 #[derive(Debug, Clone, Default)]
 pub struct ControlFlow {
-    _private: (),
+    /// Which transform to apply.
+    pub mode: Mode,
 }
 
 impl ControlFlow {
-    /// A control-flow protection with default settings.
+    /// A control-flow protection with default settings (`Mode::Switch`).
     pub fn new() -> Self {
         Self::default()
     }
@@ -46,7 +60,10 @@ impl Protection for ControlFlow {
                     match &md.body {
                         Some(body) => {
                             let returns_value = !md.signature.ret.is_void();
-                            flatten(body, returns_value, &mut rng)
+                            match self.mode {
+                                Mode::Switch => flatten(body, returns_value, &mut rng),
+                                Mode::Jump => jumble(body, &mut rng),
+                            }
                         }
                         None => None,
                     }
@@ -220,6 +237,24 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
     let mut new_body = e.finish();
     new_body.init_locals = true;
     Some(new_body)
+}
+
+/// Shuffles a method's basic blocks and reconnects them with explicit branches
+/// (via `Cfg::generate`), preserving behaviour. Skips methods with exception
+/// handlers (regions must stay contiguous) or fewer than 3 blocks.
+fn jumble(body: &MethodBody, rng: &mut Random) -> Option<MethodBody> {
+    if !body.exception_handlers.is_empty() {
+        return None;
+    }
+    let cfg = Cfg::parse(body);
+    let n = cfg.len();
+    if n < 3 {
+        return None;
+    }
+    // Keep the entry block first; shuffle the rest.
+    let mut order: Vec<usize> = (0..n).collect();
+    rng.shuffle(&mut order[1..]);
+    Some(cfg.generate(&order))
 }
 
 /// Emits `state = value; goto dispatch`.
