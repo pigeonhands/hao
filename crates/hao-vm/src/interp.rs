@@ -15,11 +15,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use hao::dotnet::entries::{Entry, Method};
+use hao::dotnet::entries::{Entry, Field, Method};
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::emul::Emulator;
-use crate::value::{ObjectState, Value};
+use crate::value::{Object, ObjectState, Value};
 use crate::{intrinsics, opcodes};
 
 /// Instructions executed before giving up — guards loops and non-termination.
@@ -37,7 +37,7 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
     if !is_interpretable(body) {
         return None;
     }
-    run(body, args, budget, &mut StaticStore::new(), 0)
+    run(body, args, budget, &mut StaticStore::new(), 0).filter(Value::is_known)
 }
 
 /// A shared static-field store: `(field, value)` pairs, matched by identity.
@@ -60,7 +60,7 @@ pub fn eval_with_statics(
     if !is_interpretable_stateful(body) {
         return None;
     }
-    run(body, args, DEFAULT_BUDGET, statics, 0)
+    run(body, args, DEFAULT_BUDGET, statics, 0).filter(Value::is_known)
 }
 
 /// Maximum nested in-module call depth before giving up (guards recursion).
@@ -88,10 +88,13 @@ fn run(
         }
         let insn = &code[pc];
         pc = match insn.opcode {
-            OpCode::Ret => {
-                let v = emu.peek();
-                return v.is_known().then_some(v);
-            }
+            // Reaching `ret` is a successful completion: return the value on the
+            // stack (possibly `Unknown`, e.g. for a `void` method). `None` from
+            // `run` is reserved strictly for a *bail* — budget, an unsupported op,
+            // an unknown branch — so a caller can tell "ran, produced nothing
+            // foldable" from "couldn't interpret", and never trusts a half-run
+            // method's side effects.
+            OpCode::Ret => return Some(emu.peek()),
             OpCode::Br | OpCode::Br_S => target(insn)?,
             OpCode::Brtrue | OpCode::Brtrue_S => {
                 if emu.pop().as_bool()? {
@@ -156,22 +159,22 @@ fn run(
                 static_set(statics, field_operand(insn)?, value);
                 pc + 1
             }
-            // Instance-field read/write on a modeled object.
+            // Instance-field read/write on a modeled object (or a value-type
+            // array element accessed through its `ldelema` pointer).
             OpCode::Ldfld => {
                 let field = field_operand(insn)?;
-                match emu.pop() {
-                    Value::Object(o) => emu.push(o.borrow().load(field)),
-                    _ => return None,
-                }
+                let receiver = emu.pop();
+                let obj = field_receiver(receiver, field)?;
+                let value = obj.borrow().load(field);
+                emu.push(value);
                 pc + 1
             }
             OpCode::Stfld => {
                 let field = field_operand(insn)?;
                 let value = emu.pop();
-                match emu.pop() {
-                    Value::Object(o) => o.borrow_mut().store(field, value),
-                    _ => return None,
-                }
+                let receiver = emu.pop();
+                let obj = field_receiver(receiver, field)?;
+                obj.borrow_mut().store(field, value);
                 pc + 1
             }
             // `box`/`unbox.any` are identity in our (already-unboxed) value model.
@@ -360,6 +363,29 @@ fn field_operand(
     }
 }
 
+/// The object a `ldfld`/`stfld` operates on: a modeled object, or a value-type
+/// array element reached through its `ldelema` pointer. In the latter case the
+/// zero-initialized element is promoted to a modeled object stored back in the
+/// slot on first access, so the struct persists and aliases like the element it
+/// stands for (the CLR accesses such a struct in place, by managed pointer).
+fn field_receiver(receiver: Value, field: &Entry<Field>) -> Option<Object> {
+    match receiver {
+        Value::Object(o) => Some(o),
+        Value::ElemRef(arr, idx) => {
+            let mut elems = arr.borrow_mut();
+            let slot = elems.get_mut(idx)?;
+            if let Value::Object(o) = slot {
+                return Some(o.clone());
+            }
+            let ty = field.get().declaring_type.upgrade()?;
+            let obj: Object = Rc::new(RefCell::new(ObjectState::new(ty)));
+            *slot = Value::Object(obj.clone());
+            Some(obj)
+        }
+        _ => None,
+    }
+}
+
 /// Reads a static's value from the store (`Unknown` if never written).
 fn static_get(
     statics: &StaticStore,
@@ -462,9 +488,20 @@ fn invoke(
         *slot = emu.pop();
     }
     match run(&body, &call_args, budget, statics, depth + 1) {
-        Some(v) if returns_value => CallEval::Value(v),
-        None if returns_value => CallEval::Unevaluable,
-        _ => CallEval::Void,
+        // A real bail: the method couldn't be fully interpreted, so its side
+        // effects are incomplete and any result untrustworthy — abandon the whole
+        // evaluation rather than silently proceed with half-applied state.
+        None => CallEval::Unevaluable,
+        // Reached `ret`: fold a known return value; an unknown return can't be
+        // folded. A void method that completed ran purely for its side effects.
+        Some(v) if returns_value => {
+            if v.is_known() {
+                CallEval::Value(v)
+            } else {
+                CallEval::Unevaluable
+            }
+        }
+        Some(_) => CallEval::Void,
     }
 }
 
@@ -502,10 +539,10 @@ fn construct(
         *slot = emu.pop();
     }
     call_args[0] = Value::Object(obj.clone());
-    // Run the ctor for its effect on `this`'s fields. It returns void, so a bail
-    // isn't observable here: it leaves fields `Unknown`, and the evaluation then
-    // fails downstream when a known value is required.
-    let _ = run(&body, &call_args, budget, statics, depth + 1);
+    // Run the constructor over the new object. A bail means it couldn't be fully
+    // interpreted, so the instance is only partially initialized — abandon rather
+    // than push a half-built object whose fields would read as misleading defaults.
+    run(&body, &call_args, budget, statics, depth + 1)?;
     emu.push(Value::Object(obj));
     Some(())
 }
@@ -1031,5 +1068,107 @@ mod tests {
         // No statics or in-module calls: a writable MemoryStream is a modeled
         // intrinsic, so even the stateless path interprets it.
         assert_eq!(eval(&body, &[]), Some(Value::I32(8)));
+    }
+
+    #[test]
+    fn value_type_array_elements_and_zero_defaults() {
+        // struct Cell { int V; }
+        // Cell[] a = new Cell[2];
+        // a[0].V = 42;                 // ldelema + stfld: promote the element
+        // return a[0].V + a[1].V;      // 42 + 0 (a[1].V is never written)
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+        use hao::prelude::well_known::SystemType;
+        use hao::prelude::*;
+
+        let mut module = Module::new("VT", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let cell = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "VT",
+            "Cell",
+            Some(object),
+        ));
+        let v = cell.add_field(Field::new(
+            FieldFlags::Public,
+            "V",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let vfld = || Operand::Token(v.clone().into());
+
+        let body = MethodBody {
+            instructions: vec![
+                Instruction::ldc_i4(2),
+                Instruction::simple(OpCode::Newarr),
+                Instruction::simple(OpCode::Stloc_0),
+                // a[0].V = 42;
+                Instruction::simple(OpCode::Ldloc_0),
+                Instruction::ldc_i4(0),
+                Instruction::simple(OpCode::Ldelema),
+                Instruction::ldc_i4(42),
+                Instruction::new(OpCode::Stfld, vfld()),
+                // a[0].V
+                Instruction::simple(OpCode::Ldloc_0),
+                Instruction::ldc_i4(0),
+                Instruction::simple(OpCode::Ldelema),
+                Instruction::new(OpCode::Ldfld, vfld()),
+                // a[1].V  (unwritten -> zero-initialized default)
+                Instruction::simple(OpCode::Ldloc_0),
+                Instruction::ldc_i4(1),
+                Instruction::simple(OpCode::Ldelema),
+                Instruction::new(OpCode::Ldfld, vfld()),
+                Instruction::simple(OpCode::Add),
+                Instruction::simple(OpCode::Ret),
+            ],
+            locals: vec![TypeSig::OBJECT],
+            ..Default::default()
+        };
+        assert_eq!(eval(&body, &[]), Some(Value::I32(42)));
+    }
+
+    #[test]
+    fn bailing_void_call_abandons_evaluation() {
+        // A void callee that can't be fully interpreted must abandon the whole
+        // evaluation, not be mistaken for a successful no-op — otherwise its
+        // half-applied side effects would be trusted. Here `Bad(x)` branches on an
+        // unknown argument (so it bails); the caller must yield None, not a value.
+        use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode};
+        use hao::prelude::*;
+
+        let mut module = Module::new("Snd", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("Snd", "Holder").unwrap();
+        let bad = holder.add_method(
+            Method::public_static(
+                "Bad",
+                MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+            )
+            .with_body(Emitter::build(|e| {
+                let skip = e.label();
+                e.ldarg(0); // unknown at the call site below
+                e.branch(OpCode::Brtrue, skip); // branch on Unknown -> bail
+                e.mark(skip);
+                e.ret();
+            })),
+        );
+
+        // int Caller(int x) { Bad(x); return 1; }
+        let caller = MethodBody {
+            instructions: vec![
+                Instruction::simple(OpCode::Ldarg_0),
+                Instruction::call(bad),
+                Instruction::ldc_i4(1),
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        // With x unknown, Bad bails; the caller must abandon rather than return 1.
+        assert_eq!(
+            eval_with_statics(&caller, &[Value::Unknown], &mut StaticStore::new()),
+            None
+        );
+        // With x known, Bad interprets cleanly and the caller folds to 1.
+        assert_eq!(
+            eval_with_statics(&caller, &[Value::I32(1)], &mut StaticStore::new()),
+            Some(Value::I32(1))
+        );
     }
 }

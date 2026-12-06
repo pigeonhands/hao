@@ -7,6 +7,7 @@
 
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
 /// A shared, mutable single-dimension array of [`Value`]s. Shared (`Rc`) so that
 /// `dup`ing an array reference aliases the same storage, as the CLR does.
@@ -70,13 +71,16 @@ impl ObjectState {
         }
     }
 
-    /// Reads an instance field (`Unknown` if never written).
+    /// Reads an instance field. A field never written reads as its CLR
+    /// zero-initialized default (`0`/`0.0`/`null`), as the runtime guarantees for
+    /// a freshly-allocated object — not `Unknown`, which would poison any
+    /// arithmetic or branch that reads a field before it is first assigned.
     pub fn load(&self, field: &Entry<Field>) -> Value {
         self.fields
             .iter()
             .find(|(f, _)| f.ptr_eq(field))
             .map(|(_, v)| v.clone())
-            .unwrap_or(Value::Unknown)
+            .unwrap_or_else(|| zero_default(&field.get().signature.ty))
     }
 
     /// Writes an instance field.
@@ -237,5 +241,23 @@ impl Value {
             | Value::Object(_)
             | Value::Unknown => return None,
         })
+    }
+}
+
+/// The CLR zero-initialized default for a field of type `ty`: `0` for integers
+/// (and `bool`/`char`), `0.0` for floating point, `null` for reference types,
+/// and [`Value::Unknown`] for anything not modeled (structs, pointers, generics).
+fn zero_default(ty: &TypeSig) -> Value {
+    use PrimitiveType as P;
+    match ty {
+        TypeSig::Primitive(p) => match p {
+            P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 | P::U4 => Value::I32(0),
+            P::I8 | P::U8 | P::I | P::U => Value::I64(0),
+            P::R4 | P::R8 => Value::F64(0.0),
+            P::String | P::Object => Value::Null,
+            _ => Value::Unknown,
+        },
+        TypeSig::Class(_) | TypeSig::SzArray(_) | TypeSig::Array { .. } => Value::Null,
+        _ => Value::Unknown,
     }
 }
