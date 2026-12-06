@@ -10,6 +10,7 @@
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
+use hao::prelude::well_known::{DebuggerMethod, EnvironmentMethod};
 use hao::prelude::*;
 
 /// The anti-debug protection.
@@ -31,16 +32,12 @@ impl Protection for AntiDebug {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
-        let is_attached = cx.module.import_corlib_method(
-            ("System.Diagnostics", "Debugger"),
-            "get_IsAttached",
-            MethodSig::new_static(TypeSig::BOOL, vec![]),
-        )?;
-        let exit = cx.module.import_corlib_method(
-            ("System", "Environment"),
-            "Exit",
-            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
-        )?;
+        let is_attached = cx
+            .module
+            .import_well_known_method(DebuggerMethod::GetIsAttached)?;
+        let exit = cx
+            .module
+            .import_well_known_method(EnvironmentMethod::Exit)?;
 
         let Some(global) = cx.module.global_type() else {
             return Ok(());

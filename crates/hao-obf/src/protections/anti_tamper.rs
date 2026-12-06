@@ -13,7 +13,9 @@
 use crate::pipeline::{Context, Protection};
 use crate::Result;
 use hao::dotnet::WriterHook;
-use hao::prelude::well_known::SystemType;
+use hao::prelude::well_known::{
+    AssemblyMethod, BitConverterMethod, EnvironmentMethod, FileMethod, StringMethod,
+};
 use hao::prelude::*;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -73,44 +75,14 @@ impl Protection for AntiTamper {
 /// Injects `HaoIntegrity.Verify()`: read the assembly file, FNV-1a-64 all but
 /// the 8-byte trailer, and `Environment.Exit(0)` if it mismatches the trailer.
 fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
-    let u64_ty = TypeSig::Primitive(PrimitiveType::U8);
     let byte_array = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
 
-    let assembly = module.corlib_type(("System.Reflection", "Assembly"))?;
-    let get_exec = module.import_method_on(
-        &assembly,
-        "GetExecutingAssembly",
-        MethodSig::new_static(TypeSig::class(assembly.clone()), vec![]),
-    )?;
-    let get_location = module.import_method_on(
-        &assembly,
-        "get_Location",
-        MethodSig::new_instance(TypeSig::STRING, vec![]),
-    )?;
-    let string_ty = module.corlib_type(SystemType::String)?;
-    let is_null_or_empty = module.import_method_on(
-        &string_ty,
-        "IsNullOrEmpty",
-        MethodSig::new_static(TypeSig::BOOL, vec![TypeSig::STRING]),
-    )?;
-    let file = module.corlib_type(("System.IO", "File"))?;
-    let read_all = module.import_method_on(
-        &file,
-        "ReadAllBytes",
-        MethodSig::new_static(byte_array.clone(), vec![TypeSig::STRING]),
-    )?;
-    let bit_converter = module.corlib_type(("System", "BitConverter"))?;
-    let to_u64 = module.import_method_on(
-        &bit_converter,
-        "ToUInt64",
-        MethodSig::new_static(u64_ty, vec![byte_array.clone(), TypeSig::INT32]),
-    )?;
-    let environment = module.corlib_type(("System", "Environment"))?;
-    let exit = module.import_method_on(
-        &environment,
-        "Exit",
-        MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
-    )?;
+    let get_exec = module.import_well_known_method(AssemblyMethod::GetExecutingAssembly)?;
+    let get_location = module.import_well_known_method(AssemblyMethod::GetLocation)?;
+    let is_null_or_empty = module.import_well_known_method(StringMethod::IsNullOrEmpty)?;
+    let read_all = module.import_well_known_method(FileMethod::ReadAllBytes)?;
+    let to_u64 = module.import_well_known_method(BitConverterMethod::ToUInt64)?;
+    let exit = module.import_well_known_method(EnvironmentMethod::Exit)?;
 
     let class = module.add_static_class("", "HaoIntegrity")?;
     let body = Emitter::build(move |e| {

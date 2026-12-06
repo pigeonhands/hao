@@ -12,6 +12,7 @@
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
+use hao::prelude::well_known::{MemoryStreamMethod, StreamMethod, SystemIoType};
 use hao::prelude::*;
 
 const DECODER_TYPE: &str = "HaoResources";
@@ -108,35 +109,18 @@ fn is_resource_read(instr: &Instruction) -> bool {
 
 /// Injects `HaoResources.Decrypt(Stream) -> Stream`.
 fn inject_decrypt(module: &mut Module, key: u8) -> Result<Entry<Method>> {
-    let stream = module.corlib_type(("System.IO", "Stream"))?;
-    let stream_sig = TypeSig::class(stream.clone());
-    let mem_stream = module.corlib_type(("System.IO", "MemoryStream"))?;
-    let mem_sig = TypeSig::class(mem_stream.clone());
-    let byte_array = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
+    let stream_ty = module.import_well_known_type(WellKnown::SystemIo(SystemIoType::Stream))?;
+    let stream_sig = TypeSig::class(stream_ty);
+    let mem_ty = module.import_well_known_type(WellKnown::SystemIo(SystemIoType::MemoryStream))?;
+    let mem_sig = TypeSig::class(mem_ty);
 
-    let ms_ctor = module.import_method_on(
-        &mem_stream,
-        ".ctor",
-        MethodSig::new_instance(TypeSig::VOID, vec![]),
-    )?;
-    let ms_ctor_bytes = module.import_method_on(
-        &mem_stream,
-        ".ctor",
-        MethodSig::new_instance(TypeSig::VOID, vec![byte_array.clone()]),
-    )?;
-    let copy_to = module.import_method_on(
-        &stream,
-        "CopyTo",
-        MethodSig::new_instance(TypeSig::VOID, vec![stream_sig.clone()]),
-    )?;
-    let to_array = module.import_method_on(
-        &mem_stream,
-        "ToArray",
-        MethodSig::new_instance(byte_array.clone(), vec![]),
-    )?;
+    let ms_ctor = module.import_well_known_method(MemoryStreamMethod::New)?;
+    let ms_ctor_bytes = module.import_well_known_method(MemoryStreamMethod::NewBytes)?;
+    let copy_to = module.import_well_known_method(StreamMethod::CopyTo)?;
+    let to_array = module.import_well_known_method(MemoryStreamMethod::ToArray)?;
 
     let class = module.add_static_class("", DECODER_TYPE)?;
-    let byte_array2 = byte_array.clone();
+    let byte_array2 = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
     let body = Emitter::build(move |e| {
         let ms = e.declare_local(mem_sig);
         let buf = e.declare_local(byte_array2);
