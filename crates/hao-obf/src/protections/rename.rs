@@ -257,6 +257,9 @@ impl Protection for Rename {
                     .push(crate::pipeline::Symbol { old: original, new });
             }
         }
+
+        // Virtual methods: rename safe NewSlot groups together with overrides.
+        self.rename_virtual_groups(&order, &mut generator, &member_refs, &mut cx.symbols);
         Ok(())
     }
 }
@@ -309,6 +312,146 @@ fn resolve_parent_type(parent: &MemberRefParent) -> Option<Entry<TypeDef>> {
         }
         _ => None,
     }
+}
+
+impl Rename {
+    /// Renames `NewSlot` virtual methods together with their intra-module
+    /// overrides, so the vtable linkage (matched by name+signature) survives.
+    ///
+    /// Conservative: a group is renamed only when no type in its hierarchy (the
+    /// declaring type, its intra-module ancestors, or any intra-module derived
+    /// type) implements an interface — otherwise the method might (implicitly)
+    /// satisfy an external interface contract that renaming would break. Methods
+    /// that override an external base are never `NewSlot`, so they are skipped.
+    fn rename_virtual_groups(
+        &self,
+        types: &[Entry<TypeDef>],
+        generator: &mut NameGenerator,
+        member_refs: &[Entry<MemberRef>],
+        symbols: &mut Vec<crate::pipeline::Symbol>,
+    ) {
+        for ty in types {
+            let roots: Vec<Entry<Method>> = ty
+                .get()
+                .methods
+                .iter()
+                .filter(|m| {
+                    let md = m.get();
+                    md.flags.contains(MethodFlags::Virtual)
+                        && md.flags.contains(MethodFlags::NewSlot)
+                })
+                .cloned()
+                .collect();
+
+            for root in roots {
+                if !self.can_rename_virtual(ty, &root) {
+                    continue;
+                }
+                let (name, sig) = {
+                    let md = root.get();
+                    (md.name.clone(), md.signature.clone())
+                };
+
+                // This method plus its intra-module overrides.
+                let mut group = vec![(ty.clone(), root.clone())];
+                for derived in types {
+                    if !derives_from(derived, ty) {
+                        continue;
+                    }
+                    for m in &derived.get().methods {
+                        let md = m.get();
+                        if md.name == name
+                            && md.signature == sig
+                            && md.flags.contains(MethodFlags::Virtual)
+                            && !md.flags.contains(MethodFlags::NewSlot)
+                        {
+                            group.push((derived.clone(), m.clone()));
+                        }
+                    }
+                }
+
+                // Eligibility: no interface anywhere in the involved hierarchy.
+                let interface_free = group.iter().all(|(t, _)| {
+                    hierarchy_has_no_interface(t) && derived_are_interface_free(types, t)
+                });
+                if !interface_free {
+                    continue;
+                }
+
+                let new = generator.generate(&name);
+                for (decl, method) in &group {
+                    method.get_mut().name = new.clone();
+                    fixup_member_refs(member_refs, decl, &name, &new, RefKind::Method);
+                }
+                symbols.push(crate::pipeline::Symbol { old: name, new });
+            }
+        }
+    }
+
+    /// Like `can_rename_method` but without the virtual exclusion (the group
+    /// pass handles virtuals): skip special names, P/Invoke, and — unless
+    /// `rename_public` — externally-visible methods.
+    fn can_rename_virtual(&self, ty: &Entry<TypeDef>, method: &Entry<Method>) -> bool {
+        let md = method.get();
+        if md
+            .flags
+            .intersects(MethodFlags::SpecialName | MethodFlags::RTSpecialName)
+        {
+            return false;
+        }
+        if md.impl_map.is_some() {
+            return false;
+        }
+        !self.skip_visibility(md.is_public() && ty.get().is_visible())
+    }
+}
+
+/// The intra-module `TypeDef` a `TypeDefOrRef` resolves to (not a ref/spec).
+fn as_type_def(tdr: &TypeDefOrRef) -> Option<Entry<TypeDef>> {
+    match tdr {
+        TypeDefOrRef::TypeDef(td) => Some(td.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `derived` transitively extends `base` (both intra-module).
+fn derives_from(derived: &Entry<TypeDef>, base: &Entry<TypeDef>) -> bool {
+    let mut cur = derived.clone();
+    loop {
+        let next = cur.get().extends.as_ref().and_then(as_type_def);
+        match next {
+            Some(parent) => {
+                if Entry::ptr_eq(&parent, base) {
+                    return true;
+                }
+                cur = parent;
+            }
+            None => return false,
+        }
+    }
+}
+
+/// Whether `ty` and all its intra-module ancestors implement no interfaces.
+fn hierarchy_has_no_interface(ty: &Entry<TypeDef>) -> bool {
+    let mut cur = ty.clone();
+    loop {
+        if !cur.get().interfaces.is_empty() {
+            return false;
+        }
+        let next = cur.get().extends.as_ref().and_then(as_type_def);
+        match next {
+            Some(parent) => cur = parent,
+            None => return true,
+        }
+    }
+}
+
+/// Whether every intra-module type deriving from `ty` implements no interfaces.
+fn derived_are_interface_free(types: &[Entry<TypeDef>], ty: &Entry<TypeDef>) -> bool {
+    types
+        .iter()
+        .filter(|d| derives_from(d, ty))
+        .all(|d| d.get().interfaces.is_empty())
 }
 
 #[cfg(test)]

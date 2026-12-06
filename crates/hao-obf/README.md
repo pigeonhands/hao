@@ -19,7 +19,7 @@ each has a `::new()` / `::default()` and is included in `Obfuscator::all()`.
 | --- | --- | --- |
 | Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) and array-initializer blobs (`InitializeArray`), decoded at runtime by injected methods. Configurable per kind (`strings`/`numbers`/`arrays`). |
 | Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects `call`/`callvirt` (static, and intra-module instance/virtual on reference types) through generated static forwarder methods, hiding the target at the call site. |
-| Rename | `protections::rename::Rename` | Renames types, methods and fields (references fixed up via hao's shared handles); `Short` / `Sequential` modes; conservative `CanRename` policy. |
+| Rename | `protections::rename::Rename` | Renames types, methods and fields (references fixed up via shared handles + member-ref fixup for generics); vtable-aware for interface-free `NewSlot` virtual groups; `Short`/`Sequential` modes; `symbols.map` via the report. |
 | Anti-debug | `protections::anti_debug::AntiDebug` | Injects a `<Module>` static constructor that exits if a managed debugger is attached (BCL-only, no P/Invoke). |
 | Control flow | `protections::controlflow::ControlFlow` | `Switch` mode flattens a method into a `switch` dispatcher with an opaque-predicate key (stack-empty boundaries only); `Jump` mode shuffles basic blocks and reconnects them with branches (applies more broadly). |
 | TypeScramble | `protections::typescramble::TypeScramble` | Rewrites a static method's class-typed parameters/return into method generic parameters, re-supplying the original types at each call site (signature-opaquing, runs on CoreCLR). |
