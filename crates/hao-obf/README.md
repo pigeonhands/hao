@@ -19,9 +19,10 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
 - [x] **Control flow** — switch-dispatcher flattening with an opaque-predicate key transform;
       only reroutes where the evaluation stack is empty (pure IL, semantics preserved).
       (Exception-handler regions and `switch` instructions are follow-ups.)
-- [x] **Constants (string encryption)** — each `ldstr` becomes `ldstr <encoded>; call Decode`,
-      via one injected xor+UTF-8 decoder method (own-format, no plaintext literals). (Number
-      encryption, a stronger keystream, and byte-level parity are follow-ups.)
+- [x] **Constants (string + number encryption)** — each `ldstr` and full-width numeric literal
+      (`ldc.i4/i8/r4/r8`) becomes `ldstr <encoded>; call Decode…`, via injected xor decoders
+      (strings through UTF-8, numbers through `BitConverter`). Configurable per kind. (Array
+      initializers, a stronger keystream, and byte-level parity are follow-ups.)
 - [x] **Anti-ILDasm** — stamps `SuppressIldasmAttribute` so `ildasm` refuses the assembly
       (pure metadata, execution-neutral)
 - [x] **Reference proxy** (mild) — static `call`s are redirected through generated forwarder
