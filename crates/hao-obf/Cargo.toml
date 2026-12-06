@@ -1,0 +1,23 @@
+[package]
+name = "hao-obf"
+authors = ["Sam M."]
+version = "0.0.1"
+edition = "2021"
+description = "Obfuscate .NET assemblies with hao (ConfuserEx-style protections)"
+license = "MIT"
+repository = "https://github.com/pigeonhands/hao"
+documentation = "https://docs.rs/hao-obf"
+readme = "README.md"
+keywords = ["dotnet", "obfuscation", "confuserex", "il", "modding"]
+
+[dependencies]
+hao = { version = "0.0.20", path = "../hao" }
+thiserror = "2"
+facet = { version = "0.50.0-rc.7", optional = true }
+
+[features]
+reflect = ["dep:facet", "hao/reflect"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
