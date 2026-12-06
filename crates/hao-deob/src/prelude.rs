@@ -57,7 +57,7 @@ pub use crate::pipeline::{deobfuscate, Deobfuscator, Detection, Pipeline};
 pub use crate::engine::blocks::{Block, BlockId, Blocks};
 pub use crate::engine::emul::{Emulator, Value};
 pub use crate::engine::inline::{inline_calls, CallResolver, PureMethodResolver};
-pub use crate::engine::{cflow, cleanup, inline};
+pub use crate::engine::{cflow, cleanup, inline, interp};
 
 // The `hao` types most strategies read or rewrite.
 pub use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};

@@ -12,6 +12,7 @@ use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 
 use crate::engine::blocks::Blocks;
 use crate::engine::emul::{Emulator, Value};
+use crate::engine::interp;
 
 /// Resolves the constant a recognized pure call returns, given its (all known)
 /// arguments in parameter order (`this` first for instance methods).
@@ -90,13 +91,13 @@ fn load_value(value: &Value) -> Option<Instruction> {
     })
 }
 
-/// Inlines calls to side-effect-free static methods whose body the emulator can
-/// fully evaluate from the given arguments.
+/// Inlines calls to side-effect-free static methods whose body the
+/// [interpreter](crate::engine::interp) can fully evaluate from the given
+/// arguments — including methods with branches and (bounded) loops, as numeric
+/// constant decoders use.
 ///
-/// "Side-effect-free" is enforced structurally: the body must consist only of
-/// value-computing opcodes (loads, locals, arithmetic, conversions, comparisons,
-/// `ldstr`, `ret`) — no calls, no field/array/memory access, no branches. That
-/// makes linear emulation of the body a faithful evaluation and inlining
+/// Side-effect freedom is enforced by [`interp::is_interpretable`]: no calls,
+/// field/array access or exception handling, so inlining the returned value is
 /// semantics-preserving.
 pub struct PureMethodResolver;
 
@@ -109,109 +110,8 @@ impl CallResolver for PureMethodResolver {
         if !method.is_static() {
             return None;
         }
-        let body = method.body.as_ref()?;
-        if !body.instructions.iter().all(|i| is_pure_opcode(i.opcode)) {
-            return None;
-        }
-        let mut e = Emulator::new(args.len(), body.locals.len());
-        for (i, a) in args.iter().enumerate() {
-            e.set_arg(i, a.clone());
-        }
-        for insn in &body.instructions {
-            if insn.opcode == OpCode::Ret {
-                let v = e.peek();
-                return v.is_known().then_some(v);
-            }
-            e.emulate(insn);
-        }
-        None
+        interp::eval(method.body.as_ref()?, args)
     }
-}
-
-/// Whether `op` only computes a value (no side effects, no control flow other
-/// than `ret`). The whitelist is deliberately conservative.
-fn is_pure_opcode(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Nop | Dup
-            | Pop
-            | Ldnull
-            | Ret
-            | Ldc_I4_M1
-            | Ldc_I4_0
-            | Ldc_I4_1
-            | Ldc_I4_2
-            | Ldc_I4_3
-            | Ldc_I4_4
-            | Ldc_I4_5
-            | Ldc_I4_6
-            | Ldc_I4_7
-            | Ldc_I4_8
-            | Ldc_I4_S
-            | Ldc_I4
-            | Ldc_I8
-            | Ldc_R4
-            | Ldc_R8
-            | Ldstr
-            | Ldarg_0
-            | Ldarg_1
-            | Ldarg_2
-            | Ldarg_3
-            | Ldarg
-            | Ldarg_S
-            | Ldloc_0
-            | Ldloc_1
-            | Ldloc_2
-            | Ldloc_3
-            | Ldloc
-            | Ldloc_S
-            | Stloc_0
-            | Stloc_1
-            | Stloc_2
-            | Stloc_3
-            | Stloc
-            | Stloc_S
-            | Add
-            | Sub
-            | Mul
-            | Div
-            | Div_Un
-            | Rem
-            | Rem_Un
-            | And
-            | Or
-            | Xor
-            | Shl
-            | Shr
-            | Shr_Un
-            | Neg
-            | Not
-            | Add_Ovf
-            | Add_Ovf_Un
-            | Sub_Ovf
-            | Sub_Ovf_Un
-            | Mul_Ovf
-            | Mul_Ovf_Un
-            | Conv_I1
-            | Conv_U1
-            | Conv_I2
-            | Conv_U2
-            | Conv_I4
-            | Conv_U4
-            | Conv_I8
-            | Conv_U8
-            | Conv_I
-            | Conv_U
-            | Conv_R4
-            | Conv_R8
-            | Conv_R_Un
-            | Ceq
-            | Cgt
-            | Cgt_Un
-            | Clt
-            | Clt_Un
-    )
 }
 
 #[cfg(test)]
@@ -228,14 +128,5 @@ mod tests {
             OpCode::Ldstr
         );
         assert!(load_value(&Value::Unknown).is_none());
-    }
-
-    #[test]
-    fn is_pure_rejects_calls_branches_and_stores() {
-        assert!(is_pure_opcode(OpCode::Add));
-        assert!(is_pure_opcode(OpCode::Ldstr));
-        assert!(!is_pure_opcode(OpCode::Call));
-        assert!(!is_pure_opcode(OpCode::Br));
-        assert!(!is_pure_opcode(OpCode::Stfld));
     }
 }

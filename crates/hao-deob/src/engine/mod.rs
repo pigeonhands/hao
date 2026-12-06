@@ -12,3 +12,4 @@ pub mod cflow;
 pub mod cleanup;
 pub mod emul;
 pub mod inline;
+pub mod interp;
