@@ -231,7 +231,7 @@ macro_rules! managed_body {
         exception: $exc:expr,
         $( types { $($tname:ident : $tkind:ident ( $texpr:expr )),+ $(,)? }, )?
         $( methods { $($mname:ident : $mkind:tt $mexpr:expr),+ $(,)? }, )?
-        $( params( $($pname:ident : $pkind:ident),+ $(,)? ), )?
+        $( params( $($pname:ident : $pkind:tt),+ $(,)? ), )?
         result: $rty:tt $( = $rdefault:literal )?,
         body { $($stmts:tt)* }
         $( , catch | $ce:ident $(, $cr:ident)? | $cbody:block )?
@@ -251,7 +251,7 @@ macro_rules! managed_body {
     (
         $( types { $($tname:ident : $tkind:ident ( $texpr:expr )),+ $(,)? }, )?
         $( methods { $($mname:ident : $mkind:tt $mexpr:expr),+ $(,)? }, )?
-        $( params( $($pname:ident : $pkind:ident),+ $(,)? ), )?
+        $( params( $($pname:ident : $pkind:tt),+ $(,)? ), )?
         result: $rty:tt $( = $rdefault:literal )?,
         body { $($stmts:tt)* }
         $(,)?
@@ -266,7 +266,7 @@ macro_rules! managed_body {
     };
 
     // ── entry used by `dotnet_class!`: params come from the declaration ──
-    (@from_class params( $($pname:ident : $pkind:ident),* $(,)? ),
+    (@from_class params( $($pname:ident : $pkind:tt),* $(,)? ),
         exception: $exc:expr,
         $( types { $($tname:ident : $tkind:ident ( $texpr:expr )),+ $(,)? }, )?
         $( methods { $($mname:ident : $mkind:tt $mexpr:expr),+ $(,)? }, )?
@@ -286,7 +286,7 @@ macro_rules! managed_body {
     };
 
     // @from_class, no exception handler.
-    (@from_class params( $($pname:ident : $pkind:ident),* $(,)? ),
+    (@from_class params( $($pname:ident : $pkind:tt),* $(,)? ),
         $( types { $($tname:ident : $tkind:ident ( $texpr:expr )),+ $(,)? }, )?
         $( methods { $($mname:ident : $mkind:tt $mexpr:expr),+ $(,)? }, )?
         result: $rty:tt $( = $rdefault:literal )?,
@@ -306,7 +306,7 @@ macro_rules! managed_body {
     (@build ($exc:expr),
         types( $($tname:ident : $tkind:ident ( $texpr:expr ),)* ),
         methods( $($mname:ident : $mkind:tt $mexpr:expr,)* ),
-        params( $($pname:ident : $pkind:ident,)* ),
+        params( $($pname:ident : $pkind:tt,)* ),
         result( $rty:tt $( = $rdefault:literal )? ),
         body( $($stmts:tt)* ),
         catch( $( | $ce:ident $(, $cr:ident)? | $cbody:block )? )
@@ -351,7 +351,7 @@ macro_rules! managed_body {
     (@build_plain
         types( $($tname:ident : $tkind:ident ( $texpr:expr ),)* ),
         methods( $($mname:ident : $mkind:tt $mexpr:expr,)* ),
-        params( $($pname:ident : $pkind:ident,)* ),
+        params( $($pname:ident : $pkind:tt,)* ),
         result( $rty:tt $( = $rdefault:literal )? ),
         body( $($stmts:tt)* )
     ) => {{
@@ -391,7 +391,7 @@ macro_rules! managed_body {
     (@call_kind ctor) => { $crate::dotnet::il::CallKind::Ctor };
 
     (@params $e:ident, $idx:expr,) => {};
-    (@params $e:ident, $idx:expr, $pname:ident : $pkind:ident, $($rest:tt)*) => {
+    (@params $e:ident, $idx:expr, $pname:ident : $pkind:tt, $($rest:tt)*) => {
         let $pname: $crate::dotnet::il::ManagedLocal = {
             let __local = $crate::dotnet::il::ManagedLocal::declare(
                 $e,
@@ -780,6 +780,7 @@ macro_rules! managed_body {
     (@local_sig f32) => { $crate::dotnet::signature::TypeSig::Primitive($crate::dotnet::signature::PrimitiveType::R4) };
     (@local_sig f64) => { $crate::dotnet::signature::TypeSig::FLOAT64 };
     (@local_sig bool) => { $crate::dotnet::signature::TypeSig::BOOL };
+    (@local_sig { $e:expr }) => { $e };
     (@local_sig $t:ident) => { $t.clone() };
 }
 
