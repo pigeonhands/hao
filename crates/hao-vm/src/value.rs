@@ -113,6 +113,18 @@ impl ObjectState {
         self.store(field, Value::Object(obj.clone()));
         obj
     }
+
+    /// Wraps this state in a shared [`Value::Object`], ready to pass to the
+    /// interpreter. Equivalent to `Value::from(state)`.
+    pub fn into_object(self) -> Value {
+        self.into()
+    }
+}
+
+impl From<ObjectState> for Value {
+    fn from(state: ObjectState) -> Self {
+        Value::Object(std::rc::Rc::new(std::cell::RefCell::new(state)))
+    }
 }
 
 /// Builds a [`Value::Object`] to hand to the interpreter as a method argument or
@@ -164,7 +176,7 @@ impl ObjectBuilder {
 
     /// Finishes the object, ready to pass to the interpreter.
     pub fn build(self) -> Value {
-        Value::Object(std::rc::Rc::new(std::cell::RefCell::new(self.state)))
+        self.state.into()
     }
 }
 

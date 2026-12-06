@@ -57,6 +57,7 @@
 //!   (crate-internal). Unmodeled calls fall back to a signature-driven stub.
 //! - `opcodes` — opcode classification driving interpretability (crate-internal).
 
+pub mod convert;
 pub mod emul;
 pub mod interp;
 pub mod value;
@@ -64,9 +65,10 @@ pub mod value;
 mod intrinsics;
 mod opcodes;
 
+pub use convert::{IntoVmObject, IntoVmValue};
 pub use emul::Emulator;
 pub use interp::{
     eval, eval_with_budget, eval_with_statics, is_interpretable, run_method, run_method_with,
     StaticStore,
 };
-pub use value::{Array, ByteStream, ObjectBuilder, TextEncoding, Value};
+pub use value::{Array, ByteStream, ObjectBuilder, ObjectState, TextEncoding, Value};
