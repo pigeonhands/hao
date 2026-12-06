@@ -51,6 +51,11 @@ pub enum Value {
     /// access a value-type struct field in place (`this.inner.x`) or pass a field
     /// by reference; shares the object, so writes are visible through it.
     FieldRef(Object, Entry<Field>),
+    /// A managed pointer to a local slot (`&local[index]`), as produced by
+    /// `ldloca`. Lets `initobj` zero-initialize a value-type local to a struct
+    /// object, and value-type method calls / field access reach that struct in
+    /// place. Resolved against the current frame's locals when used.
+    LocalRef(usize),
 }
 
 /// A heap object instance: its concrete type plus its instance-field slots.
@@ -242,7 +247,8 @@ impl Value {
             | Value::Array(_)
             | Value::Stream(_)
             | Value::Object(_)
-            | Value::FieldRef(..) => Some(true),
+            | Value::FieldRef(..)
+            | Value::LocalRef(_) => Some(true),
             _ => None,
         }
     }
@@ -262,6 +268,7 @@ impl Value {
             | Value::Stream(_)
             | Value::Object(_)
             | Value::FieldRef(..)
+            | Value::LocalRef(_)
             | Value::Unknown => return None,
         })
     }

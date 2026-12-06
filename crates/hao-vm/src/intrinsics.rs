@@ -138,6 +138,7 @@ fn is_mutable_ref(value: &Value) -> bool {
             | Value::Stream(_)
             | Value::ElemRef(..)
             | Value::FieldRef(..)
+            | Value::LocalRef(_)
     )
 }
 

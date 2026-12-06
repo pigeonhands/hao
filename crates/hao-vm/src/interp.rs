@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use hao::dotnet::entries::{Entry, Field, Method};
+use hao::dotnet::entries::{Entry, Field, Method, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::emul::Emulator;
@@ -138,15 +138,32 @@ fn run(
                 emu.push(Value::Unknown);
                 pc + 1
             }
-            // The address of a local; its only consumers here are `initobj`
-            // (default-init, modeled as a no-op since the result is overwritten)
-            // — a store through the pointer is rejected by `is_interpretable`.
+            // The address of a local, as a `LocalRef` pointer: lets `initobj`
+            // zero-initialize a value-type local and lets value-type method/field
+            // access reach the struct in place.
             OpCode::Ldloca | OpCode::Ldloca_S => {
-                emu.push(Value::Unknown);
+                let n = match &insn.operand {
+                    Operand::Local(n) => *n as usize,
+                    _ => return None,
+                };
+                emu.push(Value::LocalRef(n));
                 pc + 1
             }
+            // `initobj T` zero-initializes the pointed-to storage. A value-type
+            // local of an in-module struct becomes a fresh modeled object; other
+            // targets stay as-is (a later store overwrites them, and a primitive
+            // default is rarely read before assignment).
             OpCode::Initobj => {
-                emu.pop(); // the local address
+                if let Value::LocalRef(n) = emu.pop() {
+                    if let Operand::Token(t) = &insn.operand {
+                        if let Some(TypeDefOrRef::TypeDef(td)) = t.as_type() {
+                            emu.set_local(
+                                n,
+                                Value::Object(Rc::new(RefCell::new(ObjectState::new(td)))),
+                            );
+                        }
+                    }
+                }
                 pc + 1
             }
             OpCode::Ldsfld => {
@@ -164,7 +181,7 @@ fn run(
             OpCode::Ldfld => {
                 let field = field_operand(insn)?;
                 let receiver = emu.pop();
-                let obj = field_receiver(receiver, field)?;
+                let obj = field_receiver(receiver, field, &mut emu)?;
                 let value = obj.borrow().load(field);
                 emu.push(value);
                 pc + 1
@@ -173,7 +190,7 @@ fn run(
                 let field = field_operand(insn)?;
                 let value = emu.pop();
                 let receiver = emu.pop();
-                let obj = field_receiver(receiver, field)?;
+                let obj = field_receiver(receiver, field, &mut emu)?;
                 obj.borrow_mut().store(field, value);
                 pc + 1
             }
@@ -182,7 +199,7 @@ fn run(
             OpCode::Ldflda => {
                 let field = field_operand(insn)?;
                 let receiver = emu.pop();
-                let obj = field_receiver(receiver, field)?;
+                let obj = field_receiver(receiver, field, &mut emu)?;
                 emu.push(Value::FieldRef(obj, field.clone()));
                 pc + 1
             }
@@ -406,11 +423,12 @@ fn field_operand(
 }
 
 /// The object a `ldfld`/`stfld` operates on: a modeled object, or a value-type
-/// array element reached through its `ldelema` pointer. In the latter case the
-/// zero-initialized element is promoted to a modeled object stored back in the
-/// slot on first access, so the struct persists and aliases like the element it
-/// stands for (the CLR accesses such a struct in place, by managed pointer).
-fn field_receiver(receiver: Value, field: &Entry<Field>) -> Option<Object> {
+/// struct reached through a managed pointer (an array element, another object's
+/// field, or a local). In the pointer cases the zero-initialized struct is
+/// promoted to a modeled object stored back in its slot on first access, so it
+/// persists and aliases like the storage it stands for (the CLR accesses such a
+/// struct in place, by managed pointer). `field`'s declaring type is the struct.
+fn field_receiver(receiver: Value, field: &Entry<Field>, emu: &mut Emulator) -> Option<Object> {
     match receiver {
         Value::Object(o) => Some(o),
         Value::ElemRef(arr, idx) => {
@@ -424,12 +442,18 @@ fn field_receiver(receiver: Value, field: &Entry<Field>) -> Option<Object> {
             *slot = Value::Object(obj.clone());
             Some(obj)
         }
-        // A pointer to a (value-type struct) field: the struct lives in the
-        // slot, promoted to an object on first access. `field`'s declaring type
-        // is that struct's type.
         Value::FieldRef(obj, slot_field) => {
             let ty = field.get().declaring_type.upgrade()?;
             Some(obj.borrow_mut().field_object(&slot_field, ty))
+        }
+        Value::LocalRef(n) => {
+            if let Value::Object(o) = emu.local(n) {
+                return Some(o);
+            }
+            let ty = field.get().declaring_type.upgrade()?;
+            let obj: Object = Rc::new(RefCell::new(ObjectState::new(ty)));
+            emu.set_local(n, Value::Object(obj.clone()));
+            Some(obj)
         }
         _ => None,
     }
@@ -517,6 +541,14 @@ fn invoke(
     let mut call_args = vec![Value::Unknown; argc];
     for slot in call_args.iter_mut().rev() {
         *slot = emu.pop();
+    }
+    // A `&local` pointer passed by reference (a value-type `this`, or a `ref`
+    // argument) resolves to the struct object in the caller's local, so the
+    // callee shares and mutates it in place.
+    for arg in &mut call_args {
+        if let Value::LocalRef(n) = *arg {
+            *arg = emu.local(n);
+        }
     }
     match run(&body, &call_args, budget, statics, depth + 1) {
         // A real bail: the method couldn't be fully interpreted, so its side
@@ -1401,5 +1433,72 @@ mod tests {
             e.ret();
         });
         assert_eq!(eval(&body, &[]), Some(Value::I32(23)));
+    }
+
+    #[test]
+    fn value_type_local_default_and_byref_mutation() {
+        // struct Counter { int N; void Bump() { N = N + 1; } }
+        // Counter c = default(Counter);   // ldloca; initobj
+        // c.Bump(); c.Bump();             // ldloca; call  (by-ref this)
+        // return c.N;                     // => 2
+        use hao::dotnet::entries::TypeDefOrRef;
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+        use hao::prelude::well_known::SystemType;
+        use hao::prelude::*;
+
+        let mut module = Module::new("VL", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let valuetype = module.corlib_type(SystemType::ValueType).unwrap();
+        let counter = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "VL",
+            "Counter",
+            Some(valuetype),
+        ));
+        let n = counter.add_field(Field::new(
+            FieldFlags::Public,
+            "N",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let n_tok = || Operand::Token(n.clone().into());
+        let bump = counter.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::HideBySig,
+                "Bump",
+                MethodSig::new_instance(TypeSig::VOID, vec![]),
+            )
+            .with_body(MethodBody {
+                instructions: vec![
+                    Instruction::simple(OpCode::Ldarg_0), // this (for stfld)
+                    Instruction::simple(OpCode::Ldarg_0),
+                    Instruction::new(OpCode::Ldfld, n_tok()), // this.N
+                    Instruction::ldc_i4(1),
+                    Instruction::simple(OpCode::Add),
+                    Instruction::new(OpCode::Stfld, n_tok()), // this.N = this.N + 1
+                    Instruction::simple(OpCode::Ret),
+                ],
+                ..Default::default()
+            }),
+        );
+
+        let caller = MethodBody {
+            instructions: vec![
+                Instruction::new(OpCode::Ldloca_S, Operand::Local(0)),
+                Instruction::new(OpCode::Initobj, Operand::Token(counter.clone().into())),
+                Instruction::new(OpCode::Ldloca_S, Operand::Local(0)),
+                Instruction::call(bump.clone()),
+                Instruction::new(OpCode::Ldloca_S, Operand::Local(0)),
+                Instruction::call(bump),
+                Instruction::new(OpCode::Ldloca_S, Operand::Local(0)),
+                Instruction::new(OpCode::Ldfld, n_tok()),
+                Instruction::simple(OpCode::Ret),
+            ],
+            locals: vec![TypeSig::value_type(TypeDefOrRef::TypeDef(counter))],
+            ..Default::default()
+        };
+        // In-module (instance) calls run in the stateful mode.
+        assert_eq!(
+            eval_with_statics(&caller, &[], &mut StaticStore::new()),
+            Some(Value::I32(2))
+        );
     }
 }
