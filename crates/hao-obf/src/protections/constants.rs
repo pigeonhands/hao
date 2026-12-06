@@ -21,6 +21,7 @@ const DECODER_TYPE: &str = "HaoStrings";
 
 /// The string, number and array-initializer encryption protection.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Constants {
     /// Encrypt string literals (`ldstr`).
     pub strings: bool,

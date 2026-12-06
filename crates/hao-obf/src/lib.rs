@@ -35,6 +35,8 @@ mod error;
 pub mod marker;
 pub mod pipeline;
 pub mod protections;
+#[cfg(feature = "reflect")]
+pub mod reflect;
 pub mod rng;
 
 pub use error::{Error, Result};

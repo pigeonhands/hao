@@ -20,6 +20,7 @@ use hao::prelude::*;
 
 /// How control flow is obfuscated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum Mode {
     /// Flatten each method into a `switch` dispatcher (strongest; only methods
     /// whose block boundaries are all at stack height 0 and with no exception
@@ -33,6 +34,7 @@ pub enum Mode {
 
 /// The control-flow obfuscation protection.
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ControlFlow {
     /// Which transform to apply.
     pub mode: Mode,

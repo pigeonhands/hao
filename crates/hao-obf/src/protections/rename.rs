@@ -23,6 +23,7 @@ const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
 /// How new identifiers are produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum NameMode {
     /// Short names derived from a hash of the original name and the run seed.
     /// Deterministic and position-independent.
@@ -33,6 +34,7 @@ pub enum NameMode {
 
 /// The rename protection.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Rename {
     /// How names are generated.
     pub mode: NameMode,
