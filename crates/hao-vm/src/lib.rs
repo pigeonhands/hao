@@ -19,6 +19,34 @@
 //! or exception semantics, and models only the BCL surface analysis needs. It
 //! depends on nothing but `hao`, so it builds for `wasm32`.
 //!
+//! # Example
+//!
+//! Interpret a method body with concrete arguments. [`eval`] follows the control
+//! flow and returns the value the method computes, or `None` if an argument it
+//! needs isn't known (so you only ever get a *correct* constant, never a guess):
+//!
+//! ```
+//! use hao::dotnet::il::{Emitter, OpCode};
+//! use hao_vm::{eval, Value};
+//!
+//! // int Triple(int x) => x * 6 / 2;
+//! let body = Emitter::build(|e| {
+//!     e.ldarg(0);
+//!     e.ldc_i4(6);
+//!     e.op(OpCode::Mul);
+//!     e.ldc_i4(2);
+//!     e.op(OpCode::Div);
+//!     e.ret();
+//! });
+//!
+//! assert_eq!(eval(&body, &[Value::I32(7)]), Some(Value::I32(21)));
+//! // An unknown argument can't be folded, so evaluation declines.
+//! assert_eq!(eval(&body, &[Value::Unknown]), None);
+//! ```
+//!
+//! For the abstract [`Emulator`], object support and decoder-style decryption,
+//! see the module docs and the crate's `examples/`.
+//!
 //! # Layout
 //!
 //! - [`value`] — the [`Value`] model shared by both layers.
