@@ -104,7 +104,13 @@ pub trait Deobfuscator {
 /// or your own — then [`run`](Pipeline::run) it.
 #[derive(Default)]
 pub struct Pipeline {
-    deobfuscators: Vec<Box<dyn Deobfuscator>>,
+    deobfuscators: Vec<Registered>,
+}
+
+/// A deobfuscator in a [`Pipeline`], and whether it runs regardless of detection.
+struct Registered {
+    deobfuscator: Box<dyn Deobfuscator>,
+    forced: bool,
 }
 
 impl Pipeline {
@@ -115,30 +121,46 @@ impl Pipeline {
     }
 
     /// A pipeline preloaded with every built-in protector deobfuscator
-    /// (currently [`ConfuserEx`](crate::ConfuserEx)).
+    /// (currently [`ConfuserEx`](crate::ConfuserEx)), each detection-gated.
     pub fn with_builtins() -> Self {
         Self::new().with(crate::protectors::confuserex::ConfuserEx)
     }
 
-    /// Adds a deobfuscator — a built-in or your own [`Deobfuscator`] — and
-    /// returns the pipeline, for chaining.
-    pub fn with(mut self, deobfuscator: impl Deobfuscator + 'static) -> Self {
-        self.deobfuscators.push(Box::new(deobfuscator));
+    /// Adds a deobfuscator that runs only if it [detects](Deobfuscator::detect)
+    /// the module. For a built-in or your own [`Deobfuscator`]; chainable.
+    pub fn with(self, deobfuscator: impl Deobfuscator + 'static) -> Self {
+        self.register(deobfuscator, false)
+    }
+
+    /// Adds a deobfuscator that runs **regardless of detection** — for a sample
+    /// whose marker was stripped, when you already know which protector produced
+    /// it. The deobfuscator's own passes still only change what they recognize,
+    /// so forcing a wrong one is typically a no-op rather than corruption.
+    pub fn force(self, deobfuscator: impl Deobfuscator + 'static) -> Self {
+        self.register(deobfuscator, true)
+    }
+
+    fn register(mut self, deobfuscator: impl Deobfuscator + 'static, forced: bool) -> Self {
+        self.deobfuscators.push(Registered {
+            deobfuscator: Box::new(deobfuscator),
+            forced,
+        });
         self
     }
 
     /// The names of the deobfuscators in this pipeline, in order.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.deobfuscators.iter().map(|d| d.name())
+        self.deobfuscators.iter().map(|r| r.deobfuscator.name())
     }
 
-    /// Runs the pipeline over `module`: each deobfuscator that detects the
-    /// module runs in order, then protector-agnostic cleanup is applied to every
-    /// method, and the cleaned module is returned.
+    /// Runs the pipeline over `module`: each deobfuscator that detects the module
+    /// (or was added with [`force`](Self::force)) runs in order, then
+    /// protector-agnostic cleanup is applied to every method, and the cleaned
+    /// module is returned.
     pub fn run(&self, mut module: Module) -> Result<Module> {
-        for d in &self.deobfuscators {
-            if d.detect(&module).is_detected() {
-                d.deobfuscate(&mut module)?;
+        for r in &self.deobfuscators {
+            if r.forced || r.deobfuscator.detect(&module).is_detected() {
+                r.deobfuscator.deobfuscate(&mut module)?;
             }
         }
         simplify_methods(&module);
@@ -203,5 +225,51 @@ mod tests {
         assert!(Detection::Heuristic > Detection::NotDetected);
         assert!(Detection::Heuristic.is_detected());
         assert!(!Detection::NotDetected.is_detected());
+    }
+
+    /// A deobfuscator that never detects, recording whether it was run.
+    struct Spy(std::rc::Rc<std::cell::Cell<bool>>);
+    impl Deobfuscator for Spy {
+        fn name(&self) -> &str {
+            "Spy"
+        }
+        fn detect(&self, _module: &Module) -> Detection {
+            Detection::NotDetected
+        }
+        fn deobfuscate(&self, _module: &mut Module) -> Result<()> {
+            self.0.set(true);
+            Ok(())
+        }
+    }
+
+    fn empty_module() -> Module {
+        use hao::prelude::*;
+        Module::new("Empty", ModuleKind::Dll, TargetRuntime::NetCore(9))
+    }
+
+    #[test]
+    fn with_respects_detection() {
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        Pipeline::new()
+            .with(Spy(ran.clone()))
+            .run(empty_module())
+            .unwrap();
+        assert!(
+            !ran.get(),
+            "detection-gated deobfuscator must not run when undetected"
+        );
+    }
+
+    #[test]
+    fn force_runs_past_detection() {
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        Pipeline::new()
+            .force(Spy(ran.clone()))
+            .run(empty_module())
+            .unwrap();
+        assert!(
+            ran.get(),
+            "forced deobfuscator must run even when undetected"
+        );
     }
 }

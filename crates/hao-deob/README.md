@@ -68,6 +68,23 @@ let clean = Pipeline::new()   // start empty; `with_builtins()` starts with all 
 clean.write_to_path("Clean.dll")?;
 ```
 
+#### Forcing a deobfuscator past detection
+
+`with` only runs a deobfuscator if it `detect`s the module. When the protector's marker has been
+stripped but you *know* what produced the sample, add it with `force` to run it regardless:
+
+```rust
+use hao::Module;
+use hao_deob::{ConfuserEx, Pipeline};
+
+let module = Module::from_path("StrippedButIKnowItsConfuserEx.dll")?;
+let clean = Pipeline::new().force(ConfuserEx).run(module)?;
+clean.write_to_path("Clean.dll")?;
+```
+
+A forced deobfuscator's passes still only change what they recognize, so forcing the wrong one is
+normally a no-op rather than corruption.
+
 ### Adding your own deobfuscator
 
 Implement `Deobfuscator` for your protector and `with` it onto a pipeline — on its own or
