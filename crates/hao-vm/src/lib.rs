@@ -70,9 +70,11 @@ pub use emul::Emulator;
 #[cfg(feature = "std-fs")]
 pub use interp::StdFileIo;
 pub use interp::{
-    eval, eval_with_budget, eval_with_statics, is_interpretable, run_method, run_method_with,
-    run_method_with_options, FileIo, StaticStore, VmOptions,
+    eval, eval_with_budget, eval_with_statics, is_interpretable, run_method, run_method_explained,
+    run_method_explained_with, run_method_with, run_method_with_options, FileIo, StaticStore,
+    VmError, VmOptions, VmReport,
 };
 pub use value::{
-    Array, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState, TextEncoding, Value,
+    Array, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState, ObjectVirtual,
+    TextEncoding, Value, VirtualDispatch,
 };

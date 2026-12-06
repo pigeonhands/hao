@@ -11,7 +11,7 @@ use hao::prelude::well_known::{
 };
 
 use crate::emul::Emulator;
-use crate::value::Value;
+use crate::value::{ObjectVirtual, Value};
 
 use super::member_param_count;
 
@@ -61,6 +61,9 @@ pub(crate) enum Op {
     BcGetBytes,
     // --- Object ---
     BaseCtor,
+    /// `Object.ToString()` (virtual) — dispatched to the receiver's modeled
+    /// `ToString`.
+    ObjectToString,
 }
 
 pub(super) fn math(m: MathMethod) -> Option<Op> {
@@ -112,6 +115,7 @@ pub(super) fn string(m: StringMethod) -> Option<Op> {
 pub(super) fn object(m: ObjectMethod) -> Option<Op> {
     match m {
         ObjectMethod::Ctor => Some(Op::BaseCtor),
+        ObjectMethod::ToString => Some(Op::ObjectToString),
         _ => None,
     }
 }
@@ -153,6 +157,23 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
         Op::BlockCopy => block_copy(emu),
         Op::BaseCtor => {
             emu.pop(); // the receiver; base ctor has no modeled effect
+            Some(())
+        }
+        Op::ObjectToString => {
+            // Virtual `ToString`: a modeled native object renders itself (e.g. a
+            // StringBuilder's text), a scalar/string renders directly; anything
+            // else folds to Unknown rather than bailing.
+            let text = match emu.pop() {
+                Value::Native(n) => n
+                    .object_virtual(ObjectVirtual::ToString, &[])
+                    .unwrap_or(Value::Unknown),
+                Value::Str(s) => Value::Str(s),
+                Value::I32(n) => Value::Str(n.to_string()),
+                Value::I64(n) => Value::Str(n.to_string()),
+                Value::F64(n) => Value::Str(n.to_string()),
+                _ => Value::Unknown,
+            };
+            emu.push(text);
             Some(())
         }
         Op::FromBase64 | Op::ToBase64 => base64_apply(op, emu),

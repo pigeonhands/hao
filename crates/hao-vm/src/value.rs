@@ -74,6 +74,33 @@ pub trait NativeObject: std::any::Any + std::fmt::Debug {
     /// A short, stable name for the modeled type (`"StringBuilder"`), for
     /// diagnostics.
     fn type_name(&self) -> &'static str;
+
+    /// This object's `System.Object` virtual overrides (`ToString`, …), if any.
+    /// The default is `None`. (A `dyn Any` can't be downcast to an unrelated
+    /// `dyn Trait` on stable Rust, so a native type opts in by returning
+    /// `Some(self)` — one small bridge per method *group*.)
+    fn as_object_virtual(&self) -> Option<&dyn VirtualDispatch<ObjectVirtual>> {
+        None
+    }
+}
+
+/// A native object's overrides of one *group* of virtual BCL methods, dispatched
+/// as a `callvirt` resolves against the receiver's real type at runtime. Generic
+/// over the group enum `G` so the vocabulary grows by group (and by separate
+/// `impl`s) rather than one giant enum — const generics can't take an enum on
+/// stable, and a type-erased `dyn NativeObject` can't be downcast to a generic
+/// trait object, so each group is bridged by its own `as_*` on [`NativeObject`].
+pub trait VirtualDispatch<G> {
+    /// Evaluate `method` (with `args`) on this object, or `None` if it does not
+    /// model that one.
+    fn dispatch(&self, method: G, args: &[Value]) -> Option<Value>;
+}
+
+/// The `System.Object` virtual methods (every reference type has them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectVirtual {
+    /// `Object.ToString()` — no arguments.
+    ToString,
 }
 
 /// A shared handle to a [`NativeObject`] (see [`Value::Native`]). Cloning shares
@@ -103,6 +130,13 @@ impl Native {
         let mut borrow = self.0.borrow_mut();
         let any: &mut dyn std::any::Any = &mut *borrow;
         any.downcast_mut::<T>().map(f)
+    }
+
+    /// Dispatches a `System.Object` virtual `method` to the held object's
+    /// override, or `None` if it models none.
+    pub fn object_virtual(&self, method: ObjectVirtual, args: &[Value]) -> Option<Value> {
+        let borrow = self.0.borrow();
+        borrow.as_object_virtual()?.dispatch(method, args)
     }
 }
 
@@ -371,6 +405,16 @@ impl Value {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The modeled native object ([`Native`] — a `StringBuilder`, stream, …), if
+    /// this is one. Clones the (`Rc`-backed, cheap) handle so it chains on a
+    /// popped value, e.g. `emu.pop().as_native()?`.
+    pub fn as_native(&self) -> Option<Native> {
+        match self {
+            Value::Native(n) => Some(n.clone()),
             _ => None,
         }
     }

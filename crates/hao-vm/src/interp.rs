@@ -104,7 +104,15 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
         budget,
         ..VmOptions::default()
     };
-    run(body, args, opts, &mut StaticStore::new(), 0).filter(Value::is_known)
+    run(
+        body,
+        args,
+        opts,
+        &mut StaticStore::new(),
+        0,
+        &mut VmReport::default(),
+    )
+    .filter(Value::is_known)
 }
 
 /// A shared static-field store: `(field, value)` pairs, matched by identity.
@@ -127,7 +135,15 @@ pub fn eval_with_statics(
     if !is_interpretable_stateful(body) {
         return None;
     }
-    run(body, args, VmOptions::default(), statics, 0).filter(Value::is_known)
+    run(
+        body,
+        args,
+        VmOptions::default(),
+        statics,
+        0,
+        &mut VmReport::default(),
+    )
+    .filter(Value::is_known)
 }
 
 /// Interprets an in-module `method` with concrete `args`, returning the value it
@@ -165,7 +181,67 @@ pub fn run_method_with_options(
     if !is_interpretable_stateful(&body) {
         return None;
     }
-    run(&body, args, opts, statics, 0).filter(Value::is_known)
+    run(&body, args, opts, statics, 0, &mut VmReport::default()).filter(Value::is_known)
+}
+
+/// What the interpreter collected about why a run produced no foldable value.
+#[derive(Debug, Default, Clone)]
+pub struct VmReport {
+    /// BCL/intrinsic methods called that the interpreter does not model, in the
+    /// order encountered. The first is usually the thing to implement next.
+    pub unmodeled_calls: Vec<String>,
+}
+
+/// Why [`run_method_explained`] could not fold a concrete value.
+#[derive(Debug, Clone)]
+pub enum VmError {
+    /// The body uses IL outside the interpretable subset.
+    NotInterpretable,
+    /// Interpretation bailed or left only an `Unknown` value; `report` lists the
+    /// unmodeled calls encountered along the way.
+    Unresolved(VmReport),
+}
+
+impl std::fmt::Display for VmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VmError::NotInterpretable => f.write_str("method is not interpretable"),
+            VmError::Unresolved(r) if r.unmodeled_calls.is_empty() => {
+                f.write_str("could not fold a concrete value")
+            }
+            VmError::Unresolved(r) => {
+                write!(
+                    f,
+                    "unimplemented intrinsic(s): {}",
+                    r.unmodeled_calls.join(", ")
+                )
+            }
+        }
+    }
+}
+
+/// Like [`run_method`], but on failure returns *why* — in particular the
+/// unmodeled BCL/intrinsic calls it hit — instead of a bare `None`.
+pub fn run_method_explained(method: &Entry<Method>, args: &[Value]) -> Result<Value, VmError> {
+    run_method_explained_with(method, args, &mut StaticStore::new(), VmOptions::default())
+}
+
+/// [`run_method_explained`] with an explicit static store and options.
+pub fn run_method_explained_with(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Result<Value, VmError> {
+    let body = method.get().body.clone().ok_or(VmError::NotInterpretable)?;
+    if !is_interpretable_stateful(&body) {
+        return Err(VmError::NotInterpretable);
+    }
+    let mut report = VmReport::default();
+    match run(&body, args, opts, statics, 0, &mut report).filter(Value::is_known) {
+        Some(v) => Ok(v),
+        None => Err(VmError::Unresolved(report)),
+    }
 }
 
 /// Maximum nested in-module call depth before giving up (guards recursion).
@@ -177,6 +253,7 @@ fn run(
     opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
+    report: &mut VmReport,
 ) -> Option<Value> {
     let code = &body.instructions;
     let mut emu = Emulator::new(args.len(), body.locals.len());
@@ -332,9 +409,9 @@ fn run(
             OpCode::Newobj => {
                 match &insn.operand {
                     Operand::Token(token) if callee_method(token).is_some() => {
-                        construct(insn, &mut emu, opts, statics, depth)?;
+                        construct(insn, &mut emu, opts, statics, depth, report)?;
                     }
-                    _ => intrinsics::unmodeled_call(insn, &mut emu, true)?,
+                    _ => intrinsics::unmodeled_call(insn, &mut emu, true, report)?,
                 }
                 pc + 1
             }
@@ -345,14 +422,16 @@ fn run(
                     match callee_method(token) {
                         // An in-module method: interpret its body recursively,
                         // sharing the static store (so a cctor can run a decoder).
-                        Some(method) => match invoke(&method, &mut emu, opts, statics, depth) {
-                            CallEval::Value(v) => emu.push(v),
-                            CallEval::Void => {}
-                            CallEval::Unevaluable => return None,
-                        },
+                        Some(method) => {
+                            match invoke(&method, &mut emu, opts, statics, depth, report) {
+                                CallEval::Value(v) => emu.push(v),
+                                CallEval::Void => {}
+                                CallEval::Unevaluable => return None,
+                            }
+                        }
                         // A BCL method with no IL to interpret: consume its
                         // arguments per the signature and yield Unknown.
-                        None => intrinsics::unmodeled_call(insn, &mut emu, false)?,
+                        None => intrinsics::unmodeled_call(insn, &mut emu, false, report)?,
                     }
                 } else {
                     return None;
@@ -636,6 +715,7 @@ fn invoke(
     opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
+    report: &mut VmReport,
 ) -> CallEval {
     if depth >= MAX_CALL_DEPTH {
         return CallEval::Unevaluable;
@@ -662,7 +742,7 @@ fn invoke(
             *arg = emu.local(n);
         }
     }
-    match run(&body, &call_args, opts, statics, depth + 1) {
+    match run(&body, &call_args, opts, statics, depth + 1, report) {
         // A real bail: the method couldn't be fully interpreted, so its side
         // effects are incomplete and any result untrustworthy — abandon the whole
         // evaluation rather than silently proceed with half-applied state.
@@ -689,6 +769,7 @@ fn construct(
     opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
+    report: &mut VmReport,
 ) -> Option<()> {
     if depth >= MAX_CALL_DEPTH {
         return None;
@@ -717,7 +798,7 @@ fn construct(
     // Run the constructor over the new object. A bail means it couldn't be fully
     // interpreted, so the instance is only partially initialized — abandon rather
     // than push a half-built object whose fields would read as misleading defaults.
-    run(&body, &call_args, opts, statics, depth + 1)?;
+    run(&body, &call_args, opts, statics, depth + 1, report)?;
     emu.push(Value::Object(obj));
     Some(())
 }
@@ -1882,5 +1963,39 @@ mod tests {
             ),
             Some(Value::Str("hello".into()))
         );
+    }
+
+    #[test]
+    fn string_builder_insert_then_object_tostring() {
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode};
+        use hao::prelude::well_known::{ObjectMethod, StringBuilderMethod};
+        use hao::prelude::*;
+
+        let mut module = Module::new("Sb", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let new_str = module
+            .import_well_known_method(StringBuilderMethod::NewStr)
+            .unwrap();
+        let insert = module
+            .import_well_known_method(StringBuilderMethod::InsertStr)
+            .unwrap();
+        // The virtual `Object.ToString()` must devirtualize onto the builder.
+        let to_string = module
+            .import_well_known_method(ObjectMethod::ToString)
+            .unwrap();
+
+        // var sb = new StringBuilder("dmg"); sb.Insert(0, "[x]"); return sb.ToString();
+        let body = MethodBody {
+            instructions: vec![
+                Instruction::ldstr("dmg"),
+                Instruction::newobj(new_str),     // [sb]
+                Instruction::ldc_i4(0),           // [sb, 0]
+                Instruction::ldstr("[x]"),        // [sb, 0, "[x]"]
+                Instruction::callvirt(insert),    // [sb]  (Insert returns the builder)
+                Instruction::callvirt(to_string), // [string]
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(eval(&body, &[]), Some(Value::Str("[x]dmg".into())));
     }
 }

@@ -5,7 +5,7 @@ use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{EncodingMethod, StringBuilderMethod, WellKnownMethod};
 
 use crate::emul::Emulator;
-use crate::value::{Native, NativeObject, TextEncoding, Value};
+use crate::value::{Native, NativeObject, ObjectVirtual, TextEncoding, Value, VirtualDispatch};
 
 use super::{first_param_is, member_param_count};
 
@@ -21,10 +21,45 @@ pub(crate) enum Op {
     SbAppend,
     /// `StringBuilder.AppendLine(string)`.
     SbAppendLine,
+    /// `StringBuilder.Insert(int, string)`.
+    SbInsert,
     /// `StringBuilder.Clear()`.
     SbClear,
     /// `StringBuilder.ToString()`.
     SbToString,
+    /// `StringBuilder.AppendInterpolatedStringHandler..ctor(int, int, StringBuilder)`.
+    InterpNew,
+    /// The handler's `AppendLiteral(string)`.
+    InterpAppendLiteral,
+    /// The handler's `AppendFormatted(...)`.
+    InterpAppendFormatted,
+}
+
+/// Recognizes C#'s interpolated-string lowering into a `StringBuilder`. This is
+/// compiler-generated plumbing — a nested value type (`StringBuilder`'s
+/// `AppendInterpolatedStringHandler`), not a BCL method anyone calls — so it is
+/// deliberately *not* in the flat well-known vocabulary (which keys types on a
+/// `(namespace, name)` pair and has no notion of nesting). `$"..."` lowers to a
+/// handler ctor, a run of `AppendLiteral`/`AppendFormatted` calls, and a final
+/// `StringBuilder.Append(ref handler)` sink; we model the handler as forwarding
+/// straight into the builder it was constructed over.
+///
+/// Matched structurally by the exact nested type name. The final
+/// `StringBuilder.Append(ref handler)` sink is *not* matched here — it is an
+/// ordinary (well-known) `Append` overload, handled as a no-op in [`sb_append`]
+/// once it sees a handler reference as the argument.
+pub(super) fn recognize_interp(token: &hao::dotnet::il::MemberToken) -> Option<Op> {
+    let name = token.display_name();
+    let (ty, member) = name.rsplit_once("::")?;
+    if !ty.ends_with("/AppendInterpolatedStringHandler") {
+        return None;
+    }
+    match member {
+        ".ctor" => Some(Op::InterpNew),
+        "AppendLiteral" => Some(Op::InterpAppendLiteral),
+        "AppendFormatted" => Some(Op::InterpAppendFormatted),
+        _ => None,
+    }
 }
 
 pub(super) fn recognize(m: EncodingMethod) -> Option<Op> {
@@ -44,6 +79,7 @@ pub(super) fn recognize_sb(m: StringBuilderMethod) -> Option<Op> {
         // The Append overloads collapse by name; apply disambiguates by operand.
         S::AppendStr | S::AppendChar | S::AppendI32 | S::AppendObj => Some(Op::SbAppend),
         S::AppendLineStr => Some(Op::SbAppendLine),
+        S::InsertStr => Some(Op::SbInsert),
         S::Clear => Some(Op::SbClear),
         S::ToString => Some(Op::SbToString),
         // The `.ctor`s are handled on the `newobj` path, not here.
@@ -85,25 +121,106 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             } else {
                 String::new()
             };
-            let sb = pop_sb(emu)?;
+            let sb = emu.pop().as_native()?;
             sb.with_mut::<StringBuilder, _>(|b| {
                 b.text.push_str(&text);
                 b.text.push('\n');
             })?;
             emu.push(Value::Native(sb)); // fluent: returns the same builder
         }
+        Op::SbInsert => {
+            // Insert(int index, string value): stack is [sb, index, value].
+            let value = match emu.pop() {
+                Value::Str(s) => s,
+                _ => return None,
+            };
+            let index = usize::try_from(emu.pop().as_i32()?).ok()?;
+            let sb = emu.pop().as_native()?;
+            let inserted = sb.with_mut::<StringBuilder, _>(|b| {
+                // A bad index would throw at runtime (and `insert_str` would
+                // panic), so only insert when it is a valid boundary.
+                let ok = index <= b.text.len() && b.text.is_char_boundary(index);
+                if ok {
+                    b.text.insert_str(index, &value);
+                }
+                ok
+            })?;
+            if !inserted {
+                return None;
+            }
+            emu.push(Value::Native(sb)); // fluent: returns the same builder
+        }
         Op::SbClear => {
-            let sb = pop_sb(emu)?;
+            let sb = emu.pop().as_native()?;
             sb.with_mut::<StringBuilder, _>(|b| b.text.clear())?;
             emu.push(Value::Native(sb));
         }
         Op::SbToString => {
-            let sb = pop_sb(emu)?;
+            let sb = emu.pop().as_native()?;
             let text = sb.with::<StringBuilder, _>(|b| b.text.clone())?;
             emu.push(Value::Str(text));
         }
+        Op::InterpNew => {
+            // .ctor(int literalLength, int formattedCount, StringBuilder target)
+            // on a `&handler` local; stack is [&handler, litLen, fmtCount, target].
+            let target = emu.pop().as_native()?;
+            let _formatted_count = emu.pop().as_i32()?;
+            let _literal_length = emu.pop().as_i32()?;
+            let Value::LocalRef(slot) = emu.pop() else {
+                return None;
+            };
+            emu.set_local(slot, Value::Native(Native::new(InterpHandler { target })));
+        }
+        Op::InterpAppendLiteral => {
+            let literal = match emu.pop() {
+                Value::Str(s) => s,
+                _ => return None,
+            };
+            let target = interp_target(emu)?;
+            target.with_mut::<StringBuilder, _>(|b| b.text.push_str(&literal))?;
+        }
+        Op::InterpAppendFormatted => {
+            let value = emu.pop();
+            let target = interp_target(emu)?;
+            let text = match value {
+                Value::Str(s) => s,
+                Value::I32(n) => n.to_string(),
+                Value::I64(n) => n.to_string(),
+                Value::F64(n) => n.to_string(),
+                _ => return None,
+            };
+            target.with_mut::<StringBuilder, _>(|b| b.text.push_str(&text))?;
+        }
     }
     Some(())
+}
+
+/// Pops a `&handler` local-ref and returns the `StringBuilder` it targets.
+fn interp_target(emu: &mut Emulator) -> Option<Native> {
+    let Value::LocalRef(slot) = emu.pop() else {
+        return None;
+    };
+    let handler = emu.local(slot).as_native()?;
+    handler.with::<InterpHandler, _>(|h| h.target.clone())
+}
+
+/// A modeled `StringBuilder.AppendInterpolatedStringHandler`: it forwards every
+/// `AppendLiteral`/`AppendFormatted` straight into the `StringBuilder` it was
+/// built over, which is exactly the real handler's behaviour.
+struct InterpHandler {
+    target: Native,
+}
+
+impl std::fmt::Debug for InterpHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AppendInterpolatedStringHandler")
+    }
+}
+
+impl NativeObject for InterpHandler {
+    fn type_name(&self) -> &'static str {
+        "AppendInterpolatedStringHandler"
+    }
 }
 
 /// A modeled [`System.Text.StringBuilder`], holding its accumulated text.
@@ -117,13 +234,17 @@ impl NativeObject for StringBuilder {
     fn type_name(&self) -> &'static str {
         "StringBuilder"
     }
+
+    fn as_object_virtual(&self) -> Option<&dyn VirtualDispatch<ObjectVirtual>> {
+        Some(self)
+    }
 }
 
-/// Pops a `StringBuilder` receiver, or `None` if the top isn't one.
-fn pop_sb(emu: &mut Emulator) -> Option<Native> {
-    match emu.pop() {
-        Value::Native(n) => Some(n),
-        _ => None,
+impl VirtualDispatch<ObjectVirtual> for StringBuilder {
+    fn dispatch(&self, method: ObjectVirtual, _args: &[Value]) -> Option<Value> {
+        match method {
+            ObjectVirtual::ToString => Some(Value::Str(self.text.clone())),
+        }
     }
 }
 
@@ -134,7 +255,15 @@ fn pop_sb(emu: &mut Emulator) -> Option<Native> {
 /// which are told apart by the declared parameter type.
 fn sb_append(emu: &mut Emulator, insn: &Instruction) -> Option<()> {
     let arg = emu.pop();
-    let sb = pop_sb(emu)?;
+    let sb = emu.pop().as_native()?;
+    // `Append(ref AppendInterpolatedStringHandler)` is the sink of an interpolated
+    // string: the handler already appended into this builder, so the call is a
+    // no-op returning it. A handler is passed by reference (a `&local` or the
+    // handler object), never a value we would otherwise stringify.
+    if matches!(arg, Value::LocalRef(_) | Value::Native(_)) {
+        emu.push(Value::Native(sb));
+        return Some(());
+    }
     let text = match arg {
         Value::Str(s) => s,
         Value::I32(n) if first_param_is(insn, &TypeSig::CHAR) => {

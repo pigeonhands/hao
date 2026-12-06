@@ -148,6 +148,7 @@ well_known_methods! {
         AppendI32     = Instance "Append"     (i32)    -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
         AppendObj     = Instance "Append"     (object) -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
         AppendLineStr = Instance "AppendLine" (string) -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
+        InsertStr     = Instance "Insert"     (i32, string) -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
         Clear         = Instance "Clear"      ()       -> { WellKnown::SystemText(SystemTextType::StringBuilder) };
         ToString      = Instance "ToString"   ()       -> string;
     }

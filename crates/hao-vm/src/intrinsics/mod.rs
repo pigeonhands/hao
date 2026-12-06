@@ -42,7 +42,12 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         return None;
     };
     use hao::prelude::well_known::WellKnownMethod as W;
-    Some(match token.well_known_method()? {
+    let Some(wk) = token.well_known_method() else {
+        // Compiler-generated plumbing that isn't in the well-known vocabulary
+        // (the interpolated-string handler), recognized by name.
+        return text::recognize_interp(token).map(Intrinsic::Text);
+    };
+    Some(match wk {
         W::RuntimeHelpers(m) => Intrinsic::RuntimeHelpers(runtime_helpers::recognize(m)?),
         W::Encoding(m) => Intrinsic::Text(text::recognize(m)?),
         W::Stream(m) => Intrinsic::Io(io::recognize(m)?),
@@ -95,10 +100,13 @@ pub(crate) fn unmodeled_call(
     insn: &Instruction,
     emu: &mut Emulator,
     is_newobj: bool,
+    report: &mut crate::interp::VmReport,
 ) -> Option<()> {
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
+    // Record the callee so a failed run can report what to implement next.
+    report.unmodeled_calls.push(token.display_name());
     let sig = token.method_sig()?;
     let pops = sig.params.len() + usize::from(sig.has_this() && !is_newobj);
     let mut touches_tracked_ref = false;
