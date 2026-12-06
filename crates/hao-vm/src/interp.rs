@@ -321,6 +321,11 @@ fn run(
                 intrinsics::newobj_stream(insn, &mut emu)?;
                 pc + 1
             }
+            // `newobj StringBuilder(..)`: a fresh modeled builder.
+            OpCode::Newobj if intrinsics::is_stringbuilder_ctor(insn) => {
+                intrinsics::newobj_stringbuilder(insn, &mut emu)?;
+                pc + 1
+            }
             // `newobj` of an in-module type: allocate the instance and run its
             // constructor over it. A BCL type we can't model yields an `Unknown`
             // instance (its ctor args consumed per the signature).
@@ -493,7 +498,9 @@ fn call_ok(insn: &Instruction, allow_statics: bool) -> bool {
             intrinsics::recognize(insn).is_some() || call_target_ok(insn, allow_statics)
         }
         OpCode::Newobj => {
-            intrinsics::is_memorystream_ctor(insn) || call_target_ok(insn, allow_statics)
+            intrinsics::is_memorystream_ctor(insn)
+                || intrinsics::is_stringbuilder_ctor(insn)
+                || call_target_ok(insn, allow_statics)
         }
         _ => false,
     }
@@ -1748,6 +1755,38 @@ mod tests {
             e.ret();
         });
         assert_eq!(eval(&body, &[]), Some(Value::I32(123)));
+    }
+
+    #[test]
+    fn string_builder_appends_and_renders() {
+        // return new StringBuilder("a").Append("b").Append(42).Append('!').ToString();
+        // => "ab42!"  — exercises the fluent (same-object) return, and the
+        // Append(string)/Append(int)/Append(char) overloads, which collapse by
+        // name and are disambiguated by operand/param type.
+        use hao::dotnet::il::Emitter;
+        use hao::prelude::well_known::StringBuilderMethod as Sb;
+        use hao::prelude::*;
+
+        let mut module = Module::new("SB", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let new_str = module.import_well_known_method(Sb::NewStr).unwrap();
+        let append_str = module.import_well_known_method(Sb::AppendStr).unwrap();
+        let append_i32 = module.import_well_known_method(Sb::AppendI32).unwrap();
+        let append_char = module.import_well_known_method(Sb::AppendChar).unwrap();
+        let to_string = module.import_well_known_method(Sb::ToString).unwrap();
+
+        let body = Emitter::build(|e| {
+            e.ldstr("a");
+            e.newobj(new_str); // [sb]
+            e.ldstr("b");
+            e.callvirt(append_str); // [sb]
+            e.ldc_i4(42);
+            e.callvirt(append_i32); // [sb]
+            e.ldc_i4('!' as i32);
+            e.callvirt(append_char); // [sb]
+            e.callvirt(to_string); // [string]
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::Str("ab42!".into())));
     }
 
     /// A [`FileIo`] serving one fixed path, for the gated-IO tests.

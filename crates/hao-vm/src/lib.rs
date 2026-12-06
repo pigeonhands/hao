@@ -73,4 +73,6 @@ pub use interp::{
     eval, eval_with_budget, eval_with_statics, is_interpretable, run_method, run_method_with,
     run_method_with_options, FileIo, StaticStore, VmOptions,
 };
-pub use value::{Array, ByteStream, ObjectBuilder, ObjectState, TextEncoding, Value};
+pub use value::{
+    Array, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState, TextEncoding, Value,
+};

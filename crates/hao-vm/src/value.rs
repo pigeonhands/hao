@@ -38,10 +38,12 @@ pub enum Value {
     /// `ldelema` and read/written through `ldind`/`stind`. Shares the array's
     /// storage, so writes are visible through the array.
     ElemRef(Array, usize),
-    /// A `MemoryStream` over a known byte buffer, with a read/write position.
-    /// Shared, so reads advance — and writes land in the buffer — as seen
-    /// through every alias (including the `byte[]` it was constructed over).
-    Stream(std::rc::Rc<std::cell::RefCell<ByteStream>>),
+    /// A modeled instance of a native (BCL) stateful type the interpreter can't
+    /// run as IL — a `MemoryStream`, a `StringBuilder`, and so on — holding
+    /// Rust-side state behind a [`NativeObject`]. Shared (`Rc`), so mutations
+    /// through any alias, or through a fluent return value that is the same
+    /// object, are visible everywhere, like the reference type it stands for.
+    Native(Native),
     /// An instance of an in-module reference type, created by `newobj`. Shared
     /// (`Rc`) so passing it as `this` mutates the caller's instance, as the CLR
     /// does for reference types.
@@ -56,6 +58,64 @@ pub enum Value {
     /// object, and value-type method calls / field access reach that struct in
     /// place. Resolved against the current frame's locals when used.
     LocalRef(usize),
+}
+
+/// Rust-side state for a modeled native (BCL) object — the extension point for
+/// stateful foreign types the interpreter can't run as IL ([`ByteStream`] for
+/// `MemoryStream`, [`StringBuilder`] for the builder, …). Implement it on the
+/// state struct and the type can live in a [`Value::Native`] without any change
+/// to [`Value`] itself; intrinsics recover the concrete state by downcasting
+/// (see [`Native::with`]/[`Native::with_mut`]).
+///
+/// The `Any` supertrait lets [`Native::with`]/[`Native::with_mut`] upcast a
+/// `&dyn NativeObject` to `&dyn Any` and downcast to the concrete state, so an
+/// impl only has to name itself — no `as_any` boilerplate.
+pub trait NativeObject: std::any::Any + std::fmt::Debug {
+    /// A short, stable name for the modeled type (`"StringBuilder"`), for
+    /// diagnostics.
+    fn type_name(&self) -> &'static str;
+}
+
+/// A shared handle to a [`NativeObject`] (see [`Value::Native`]). Cloning shares
+/// the same instance; equality is reference identity (`Rc` pointer), matching
+/// how the CLR compares reference types — two separately-built objects are never
+/// equal even with identical contents.
+#[derive(Clone)]
+pub struct Native(std::rc::Rc<std::cell::RefCell<dyn NativeObject>>);
+
+impl Native {
+    /// Wraps `value` as a shared native handle.
+    pub fn new<T: NativeObject>(value: T) -> Self {
+        Native(std::rc::Rc::new(std::cell::RefCell::new(value)))
+    }
+
+    /// Runs `f` with a shared reference to the state as `T`, or returns `None`
+    /// if this handle holds some other native type.
+    pub fn with<T: NativeObject, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        let borrow = self.0.borrow();
+        let any: &dyn std::any::Any = &*borrow;
+        any.downcast_ref::<T>().map(f)
+    }
+
+    /// Runs `f` with a mutable reference to the state as `T`, or returns `None`
+    /// if this handle holds some other native type.
+    pub fn with_mut<T: NativeObject, R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        let mut borrow = self.0.borrow_mut();
+        let any: &mut dyn std::any::Any = &mut *borrow;
+        any.downcast_mut::<T>().map(f)
+    }
+}
+
+impl PartialEq for Native {
+    fn eq(&self, other: &Self) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for Native {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Native({})", self.0.borrow().type_name())
+    }
 }
 
 /// A heap object instance: its concrete type plus its instance-field slots.
@@ -244,6 +304,12 @@ impl ByteStream {
     }
 }
 
+impl NativeObject for ByteStream {
+    fn type_name(&self) -> &'static str {
+        "MemoryStream"
+    }
+}
+
 /// The text encodings the interpreter can decode (`Encoding.GetString`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextEncoding {
@@ -323,7 +389,7 @@ impl Value {
             Value::Null => Some(false),
             Value::Str(_)
             | Value::Array(_)
-            | Value::Stream(_)
+            | Value::Native(_)
             | Value::Object(_)
             | Value::FieldRef(..)
             | Value::LocalRef(_) => Some(true),
@@ -343,7 +409,7 @@ impl Value {
             Value::Array(_)
             | Value::Encoding(_)
             | Value::ElemRef(..)
-            | Value::Stream(_)
+            | Value::Native(_)
             | Value::Object(_)
             | Value::FieldRef(..)
             | Value::LocalRef(_)

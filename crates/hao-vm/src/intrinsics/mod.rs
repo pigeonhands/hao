@@ -16,8 +16,10 @@ mod system;
 mod text;
 
 pub(crate) use io::{is_memorystream_ctor, newobj_stream};
+pub(crate) use text::{is_stringbuilder_ctor, newobj_stringbuilder};
 
 use hao::dotnet::il::{Instruction, Operand};
+use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
 use crate::interp::FileIo;
@@ -51,6 +53,7 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::Convert(m) => Intrinsic::System(system::convert(m)?),
         W::BitConverter(m) => Intrinsic::System(system::bitconverter(m)?),
         W::File(m) => Intrinsic::Io(io::recognize_file(m)?),
+        W::StringBuilder(m) => Intrinsic::Text(text::recognize_sb(m)?),
         _ => return None,
     })
 }
@@ -120,7 +123,7 @@ fn is_mutable_ref(value: &Value) -> bool {
         value,
         Value::Array(_)
             | Value::Object(_)
-            | Value::Stream(_)
+            | Value::Native(_)
             | Value::ElemRef(..)
             | Value::FieldRef(..)
             | Value::LocalRef(_)
@@ -133,5 +136,19 @@ pub(super) fn member_param_count(insn: &Instruction) -> usize {
     match &insn.operand {
         Operand::Token(token) => token.method_sig().map_or(0, |s| s.params.len()),
         _ => 0,
+    }
+}
+
+/// Whether the call target's first declared parameter is exactly `ty`. Tells
+/// same-arity, same-name overloads apart where the operand value can't — e.g.
+/// `StringBuilder.Append(char)` vs `Append(int)` are both one `I32` on the
+/// stack, but append a code unit vs a decimal rendering
+/// (`first_param_is(insn, &TypeSig::CHAR)`).
+pub(super) fn first_param_is(insn: &Instruction, ty: &TypeSig) -> bool {
+    match &insn.operand {
+        Operand::Token(token) => token
+            .method_sig()
+            .is_some_and(|s| s.params.first() == Some(ty)),
+        _ => false,
     }
 }

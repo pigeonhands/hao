@@ -8,7 +8,7 @@ use hao::prelude::well_known::{FileMethod, MemoryStreamMethod, StreamMethod, Wel
 
 use crate::emul::Emulator;
 use crate::interp::FileIo;
-use crate::value::{ByteStream, Value};
+use crate::value::{ByteStream, Native, Value};
 
 use super::member_param_count;
 
@@ -66,58 +66,72 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, io: Option<&dyn FileIo>) -> Opti
             });
         }
         // `Stream.get_Length` returns `i64`.
-        Op::StreamLength => match emu.pop() {
-            Value::Stream(s) => emu.push(Value::I64(s.borrow().len() as i64)),
-            _ => return None,
-        },
-        Op::StreamRead1 => match emu.pop() {
-            Value::Stream(s) => {
-                let byte = s.borrow_mut().read_byte();
-                emu.push(Value::I32(byte));
-            }
-            _ => return None,
-        },
+        Op::StreamLength => {
+            let len = stream(emu.pop())?.with::<ByteStream, _>(|s| s.len())?;
+            emu.push(Value::I64(len as i64));
+        }
+        Op::StreamRead1 => {
+            let byte = stream(emu.pop())?.with_mut::<ByteStream, _>(|s| s.read_byte())?;
+            emu.push(Value::I32(byte));
+        }
         Op::StreamReadBuf => {
             let count = usize::try_from(emu.pop().as_i32()?).ok()?;
             let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
-            let (buffer, stream) = (emu.pop(), emu.pop());
-            let (Value::Array(dst), Value::Stream(s)) = (buffer, stream) else {
+            let (buffer, s) = (emu.pop(), stream(emu.pop())?);
+            let Value::Array(dst) = buffer else {
                 return None;
             };
-            let mut n = 0usize;
-            for k in 0..count {
-                let byte = s.borrow_mut().read_byte();
-                if byte < 0 {
-                    break; // end of stream
+            let n = s.with_mut::<ByteStream, _>(|st| {
+                let mut n = 0usize;
+                for k in 0..count {
+                    let byte = st.read_byte();
+                    if byte < 0 {
+                        break; // end of stream
+                    }
+                    match dst.borrow_mut().get_mut(offset + k) {
+                        Some(slot) => *slot = Value::I32(byte),
+                        None => break, // past the destination buffer
+                    }
+                    n += 1;
                 }
-                match dst.borrow_mut().get_mut(offset + k) {
-                    Some(slot) => *slot = Value::I32(byte),
-                    None => break, // past the destination buffer
-                }
-                n += 1;
-            }
+                n
+            })?;
             emu.push(Value::I32(n as i32));
         }
         Op::StreamWrite => {
             let count = usize::try_from(emu.pop().as_i32()?).ok()?;
             let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
-            let (buffer, stream) = (emu.pop(), emu.pop());
-            let (Value::Array(src), Value::Stream(s)) = (buffer, stream) else {
+            let (buffer, s) = (emu.pop(), stream(emu.pop())?);
+            let Value::Array(src) = buffer else {
                 return None;
             };
-            for k in 0..count {
-                // Read the source byte (borrow released before the stream write,
-                // so a stream written from its own buffer doesn't double-borrow).
-                let byte = src
-                    .borrow()
-                    .get(offset + k)
-                    .and_then(|v| v.as_i32())
-                    .unwrap_or(0) as u8;
-                s.borrow_mut().write_byte(byte)?;
-            }
+            s.with_mut::<ByteStream, _>(|st| {
+                for k in 0..count {
+                    // Read the source byte (borrow released before the stream
+                    // write, so a stream written from its own buffer doesn't
+                    // double-borrow).
+                    let byte = src
+                        .borrow()
+                        .get(offset + k)
+                        .and_then(|v| v.as_i32())
+                        .unwrap_or(0) as u8;
+                    st.write_byte(byte)?;
+                }
+                Some(())
+            })??;
         }
     }
     Some(())
+}
+
+/// The native handle behind a popped stream receiver, or `None` if it isn't one.
+/// (Whether it is actually a [`ByteStream`] is then checked by the downcast in
+/// [`Native::with`]/[`Native::with_mut`].)
+fn stream(value: Value) -> Option<Native> {
+    match value {
+        Value::Native(n) => Some(n),
+        _ => None,
+    }
 }
 
 /// Whether `insn` is a modeled `MemoryStream` constructor (`MemoryStream()`,
@@ -165,8 +179,6 @@ pub(crate) fn newobj_stream(insn: &Instruction, emu: &mut Emulator) -> Option<()
             }
         }
     };
-    emu.push(Value::Stream(Rc::new(RefCell::new(ByteStream::new(
-        buf, writable,
-    )))));
+    emu.push(Value::Native(Native::new(ByteStream::new(buf, writable))));
     Some(())
 }
