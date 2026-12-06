@@ -180,6 +180,44 @@ impl MemberToken {
         })
     }
 
+    /// A human-readable `Namespace.Type::Member` name for the token, for
+    /// diagnostics. Unresolved parts fall back to an empty string.
+    pub fn display_name(&self) -> String {
+        match self {
+            Self::Method(m) => {
+                let g = m.get();
+                let ty = g
+                    .declaring_type
+                    .upgrade()
+                    .map(|t| t.get().full_name())
+                    .unwrap_or_default();
+                format!("{ty}::{}", g.name)
+            }
+            Self::Field(f) => {
+                let g = f.get();
+                let ty = g
+                    .declaring_type
+                    .upgrade()
+                    .map(|t| t.get().full_name())
+                    .unwrap_or_default();
+                format!("{ty}::{}", g.name)
+            }
+            Self::MemberRef(mr) => {
+                let g = mr.get();
+                let class = g
+                    .parent
+                    .as_type()
+                    .map(|t| t.full_name())
+                    .unwrap_or_default();
+                format!("{class}::{}", g.name)
+            }
+            Self::MethodSpec(s) => s.get().method.name().to_string(),
+            Self::TypeDef(t) => t.get().full_name(),
+            Self::TypeRef(t) => t.get().full_name(),
+            Self::TypeSpec(_) => "<typespec>".into(),
+        }
+    }
+
     /// The signature of a method operand, used to work out stack usage.
     pub fn method_sig(&self) -> Option<MethodSig> {
         match self {
