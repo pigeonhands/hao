@@ -344,6 +344,41 @@ impl NativeObject for ByteStream {
     }
 }
 
+/// A modeled `IEnumerator<T>` over a known array — the enumerator a collection's
+/// `GetEnumerator()` returns. `pos` is `None` before the first `MoveNext`, then
+/// the current index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrayEnumerator {
+    items: Array,
+    pos: Option<usize>,
+}
+
+impl ArrayEnumerator {
+    /// A fresh enumerator positioned before the first element.
+    pub fn new(items: Array) -> Self {
+        Self { items, pos: None }
+    }
+
+    /// Advances to the next element, returning whether one exists (`MoveNext`).
+    pub fn move_next(&mut self) -> bool {
+        let next = self.pos.map_or(0, |p| p + 1);
+        self.pos = Some(next);
+        next < self.items.borrow().len()
+    }
+
+    /// The element at the current position (`get_Current`), or `None` if the
+    /// enumerator is before the first / past the last element.
+    pub fn current(&self) -> Option<Value> {
+        self.items.borrow().get(self.pos?).cloned()
+    }
+}
+
+impl NativeObject for ArrayEnumerator {
+    fn type_name(&self) -> &'static str {
+        "IEnumerator"
+    }
+}
+
 /// The text encodings the interpreter can decode (`Encoding.GetString`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextEncoding {

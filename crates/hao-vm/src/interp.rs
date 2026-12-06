@@ -2071,4 +2071,70 @@ mod tests {
         assert_eq!(eval(&call(2), &[]), Some(Value::I32(1)));
         assert_eq!(eval(&call(1), &[]), Some(Value::I32(0)));
     }
+
+    #[test]
+    fn iterates_a_generic_enumerable() {
+        // A generic end-to-end check: int Sum(IEnumerable<int> xs) summed with a
+        // hand-built manual loop (foreach's try/finally would make it
+        // uninterpretable). Exercises generic-method resolution (the well-known
+        // IEnumerable<T>/IEnumerator<T> interfaces) and the VM's enumerator model.
+        //   var e = xs.GetEnumerator(); int s = 0;
+        //   while (e.MoveNext()) s += e.Current;
+        //   return s;
+        use hao::dotnet::il::{Emitter, OpCode};
+        use hao::prelude::well_known::{IEnumerableTMethod, IEnumeratorTMethod};
+        use hao::prelude::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut module = Module::new("It", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let get_enum = module
+            .import_well_known_method(IEnumerableTMethod::GetEnumerator)
+            .unwrap();
+        let move_next = module
+            .import_well_known_method(IEnumeratorTMethod::MoveNext)
+            .unwrap();
+        let get_current = module
+            .import_well_known_method(IEnumeratorTMethod::GetCurrent)
+            .unwrap();
+
+        let holder = module.add_static_class("It", "Holder").unwrap();
+        let sum = holder.add_method(
+            Method::public_static(
+                "Sum",
+                MethodSig::new_static(TypeSig::INT32, vec![TypeSig::OBJECT]),
+            )
+            .with_body(Emitter::build(|e| {
+                let it = e.declare_local(TypeSig::OBJECT); // the enumerator
+                let s = e.declare_local(TypeSig::INT32);
+                let body = e.label();
+                let check = e.label();
+                e.ldarg(0);
+                e.callvirt(get_enum); // e = xs.GetEnumerator()
+                e.stloc(it);
+                e.ldc_i4(0);
+                e.stloc(s);
+                e.branch(OpCode::Br, check);
+                e.mark(body);
+                e.ldloc(s);
+                e.ldloc(it);
+                e.callvirt(get_current); // e.Current
+                e.op(OpCode::Add);
+                e.stloc(s);
+                e.mark(check);
+                e.ldloc(it);
+                e.callvirt(move_next); // e.MoveNext()
+                e.branch(OpCode::Brtrue, body);
+                e.ldloc(s);
+                e.ret();
+            })),
+        );
+
+        let xs = Value::Array(Rc::new(RefCell::new(vec![
+            Value::I32(1),
+            Value::I32(2),
+            Value::I32(3),
+        ])));
+        assert_eq!(run_method(&sum, &[xs]), Some(Value::I32(6)));
+    }
 }

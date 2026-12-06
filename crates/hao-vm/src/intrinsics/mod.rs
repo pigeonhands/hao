@@ -10,6 +10,7 @@
 //! well-known catalog, so no method-name strings live here and an in-module
 //! method can never be mistaken for a BCL call.
 
+mod collections;
 mod io;
 mod runtime_helpers;
 mod system;
@@ -32,6 +33,7 @@ pub(crate) enum Intrinsic {
     Text(text::Op),
     Io(io::Op),
     System(system::Op),
+    Collections(collections::Op),
 }
 
 /// The intrinsic a call targets, by the [`WellKnownMethod`] it resolves to, or
@@ -61,6 +63,8 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::BitConverter(m) => Intrinsic::System(system::bitconverter(m)?),
         W::File(m) => Intrinsic::Io(io::recognize_file(m)?),
         W::StringBuilder(m) => Intrinsic::Text(text::recognize_sb(m)?),
+        W::IEnumerableT(m) => Intrinsic::Collections(collections::recognize_enumerable(m)?),
+        W::IEnumeratorT(m) => Intrinsic::Collections(collections::recognize_enumerator(m)?),
         _ => return None,
     })
 }
@@ -81,6 +85,7 @@ pub(crate) fn apply(
         Intrinsic::Text(op) => text::apply(op, emu, insn),
         Intrinsic::Io(op) => io::apply(op, emu, io),
         Intrinsic::System(op) => system::apply(op, emu, insn),
+        Intrinsic::Collections(op) => collections::apply(op, emu),
     }
 }
 

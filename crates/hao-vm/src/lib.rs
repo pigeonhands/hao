@@ -75,6 +75,6 @@ pub use interp::{
     VmError, VmOptions, VmReport,
 };
 pub use value::{
-    Array, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState, ObjectVirtual,
-    TextEncoding, Value, VirtualDispatch,
+    Array, ArrayEnumerator, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState,
+    ObjectVirtual, TextEncoding, Value, VirtualDispatch,
 };
