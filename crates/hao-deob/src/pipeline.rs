@@ -184,11 +184,16 @@ impl Pipeline {
     }
 }
 
-/// Every built-in protector deobfuscator, freshly boxed, in a stable order.
-/// Used by [`Pipeline::with_builtins`] and by callers (e.g. the CLI) that select
-/// or force deobfuscators by [`name`](Deobfuscator::name).
+/// Every built-in protector deobfuscator, freshly boxed, in a stable order:
+/// the full strategies first, then the identification-only
+/// [recognizers](crate::protectors::catalog). Used by [`Pipeline::with_builtins`]
+/// and by callers (e.g. the CLI) that select or force deobfuscators by
+/// [`name`](Deobfuscator::name).
 pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
-    vec![Box::new(crate::protectors::confuserex::ConfuserEx)]
+    let mut all: Vec<Box<dyn Deobfuscator>> =
+        vec![Box::new(crate::protectors::confuserex::ConfuserEx)];
+    all.extend(crate::protectors::catalog::recognizers());
+    all
 }
 
 /// Deobfuscates `module` with every built-in protector deobfuscator — shorthand

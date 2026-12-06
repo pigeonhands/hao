@@ -52,3 +52,19 @@ pub fn any_type_full_name_contains(module: &Module, needle: &str) -> bool {
 pub fn has_type_named(module: &Module, name: &str) -> bool {
     module.all_types().iter().any(|t| t.get().name == name)
 }
+
+/// Whether any defined type's namespace satisfies `pred` — for obfuscators whose
+/// tell is an injected-namespace shape (e.g. Phoenix's `?…?` namespaces).
+pub fn any_type_namespace(module: &Module, pred: impl Fn(&str) -> bool) -> bool {
+    module.all_types().iter().any(|t| pred(&t.get().namespace))
+}
+
+/// Whether the module's own name equals `name` (e.g. VirtualGuard's styled name).
+pub fn module_name_is(module: &Module, name: &str) -> bool {
+    module.module.get().name == name
+}
+
+/// Whether the module declares a manifest resource named `name`.
+pub fn has_resource(module: &Module, name: &str) -> bool {
+    module.resources.iter().any(|r| r.get().name == name)
+}

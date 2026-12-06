@@ -28,15 +28,33 @@ has no runtime dependency. First target: **ConfuserEx**.
 
 ## Available deobfuscators
 
-Each protector has a `Deobfuscator` you add to a [`Pipeline`](#choosing-which-deobfuscators-run).
-`deobfuscate` / `Pipeline::with_builtins` include all of them.
+Each protector has a `Deobfuscator` in a [`Pipeline`](#choosing-which-deobfuscators-run);
+`deobfuscate` / `Pipeline::with_builtins` include all of them, and `hao-deob --list` prints the
+names. Coverage comes in two levels: **full** (detection + protector-specific passes) and
+**identify-only** (detection only — reported, then the generic engine cleanup runs; see
+[`protectors::catalog`](src/protectors/catalog.rs)).
 
-| Protector | Struct (import) | Targets |
-|-----------|-----------------|---------|
-| ConfuserEx (and ConfuserEx2 / forks) | `ConfuserEx` — `use hao_deob::ConfuserEx;` (or `hao_deob::protectors::confuserex::ConfuserEx`) | Detects the `ConfusedByAttribute` marker; unflattens switch-dispatcher control flow (non-predicate mode). String/constant decryption and the other passes are in progress. |
+| Protector | Level | Detection tell |
+|-----------|-------|----------------|
+| ConfuserEx / ConfuserEx2 / forks (`ConfuserEx`) | full: switch-dispatcher control-flow unflattening (non-predicate) | `ConfusedByAttribute` marker |
+| Agile.NET / CliSecure | identify-only | `SecureTeam.Attributes.ObfuscatedBy…` attribute |
+| Babel | identify-only | `BabelAttribute` / `BabelObfuscatorAttribute` type |
+| CodeVeil | identify-only (heuristic) | injected `____KILL` type |
+| CryptoObfuscator | identify-only | `…ProtectedWithCryptoObfuscatorAttribute` |
+| Dotfuscator | identify-only | `DotfuscatorAttribute` type |
+| Goliath.NET | identify-only | `ObfuscatedByGoliath…` attribute |
+| Phoenix Protector | identify-only (heuristic) | type namespace of the form `?…?` |
+| SmartAssembly | identify-only | `SmartAssembly.Attributes.PoweredBy…` attribute |
+| Spices.NET | identify-only | `NineRays.*` attribute |
+| VirtualGuard | identify-only (heuristic) | `crocodile` / `spider` VM resource |
+| Xenocode | identify-only | `…ProcessedByXenocode` attribute |
 
-More protectors are added under [`hao_deob::protectors`](src/protectors); see
-[Adding your own deobfuscator](#adding-your-own-deobfuscator) to write one.
+**Deep-detection roadmap** (need IL/heuristic recognition, not yet wired): CodeFort, CodeWall,
+DeepSea, dotNET Reactor, Eazfuscator.NET, ILProtector, Mason Protector, MaxtoCode, MPRESS,
+Obfuscar, RATMalware, Rummage, Skater.NET, DoubleZero.
+
+Full strategies live under [`hao_deob::protectors`](src/protectors) (one module each, like
+`confuserex`); see [Adding your own deobfuscator](#adding-your-own-deobfuscator) to write one.
 
 ## Command line
 
