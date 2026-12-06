@@ -5,7 +5,7 @@ use std::process::Command;
 
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_obf::constants::Constants;
+use hao_obf::protections::constants::Constants;
 use hao_obf::Obfuscator;
 
 /// A console app printing two string literals.
@@ -133,8 +133,8 @@ fn full_pipeline_with_constants_runs() {
     let mut module = greeting_module();
     // All protections (constants + rename publics + control-flow) together.
     Obfuscator::new()
-        .rename(hao_obf::rename::Rename {
-            mode: hao_obf::rename::NameMode::Short,
+        .rename(hao_obf::protections::rename::Rename {
+            mode: hao_obf::protections::rename::NameMode::Short,
             rename_public: true,
         })
         .obfuscate(&mut module)

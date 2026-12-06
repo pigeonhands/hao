@@ -6,7 +6,7 @@ use std::process::Command;
 
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_obf::controlflow::ControlFlow;
+use hao_obf::protections::controlflow::ControlFlow;
 use hao_obf::Obfuscator;
 
 /// A module with `int SumTo(int n)` (a loop) called twice from `Main`, which
@@ -150,8 +150,8 @@ fn full_pipeline_rename_and_flatten_runs() {
     // Both protections together, with rename renaming publics too.
     let mut module = sum_module();
     Obfuscator::new()
-        .rename(hao_obf::rename::Rename {
-            mode: hao_obf::rename::NameMode::Short,
+        .rename(hao_obf::protections::rename::Rename {
+            mode: hao_obf::protections::rename::NameMode::Short,
             rename_public: true,
         })
         .obfuscate(&mut module)

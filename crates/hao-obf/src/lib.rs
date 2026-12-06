@@ -31,18 +31,17 @@
 #![warn(missing_docs)]
 
 pub mod blocks;
-pub mod constants;
-pub mod controlflow;
 mod error;
 pub mod marker;
 pub mod pipeline;
-pub mod rename;
+pub mod protections;
 pub mod rng;
 
 pub use error::{Error, Result};
 
 use hao::Module;
 use pipeline::{Context, NoProgress, Progress, Protection};
+use protections::{constants, controlflow, rename};
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
 /// reproducible; override it with [`Obfuscator::with_seed`].

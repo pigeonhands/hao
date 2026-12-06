@@ -7,7 +7,7 @@ use std::process::Command;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::marker::MARKER_ATTRIBUTE;
-use hao_obf::rename::{NameMode, Rename};
+use hao_obf::protections::rename::{NameMode, Rename};
 use hao_obf::Obfuscator;
 
 /// A console executable: `Main` calls a private helper that builds a string via
