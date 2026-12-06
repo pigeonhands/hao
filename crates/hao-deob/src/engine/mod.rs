@@ -1,15 +1,18 @@
 //! The protector-agnostic deobfuscation engine.
 //!
 //! A mutable basic-block graph ([`blocks`]) over a `hao` method body plus the
-//! value- and control-flow passes that operate on it: an abstract-interpretation
-//! emulator ([`emul`]), control-flow simplification ([`cflow`]), pure-call
-//! inlining ([`inline`]) and peephole [`cleanup`]. None of it knows about any
-//! specific obfuscator — the per-protector strategies in
-//! [`crate::protectors`] drive these passes.
+//! passes that operate on it: control-flow simplification ([`cflow`]), pure-call
+//! inlining ([`inline`]) and peephole [`cleanup`]. The IL evaluator it builds on
+//! — the abstract [`emul`]ator and the concrete [`interp`]reter — lives in the
+//! [`hao_vm`] crate and is re-exported here. None of this knows about any
+//! specific obfuscator; the per-protector strategies in [`crate::protectors`]
+//! drive these passes.
 
 pub mod blocks;
 pub mod cflow;
 pub mod cleanup;
-pub mod emul;
 pub mod inline;
-pub mod interp;
+
+// The IL evaluator now lives in its own crate; re-export so engine passes and
+// protectors keep using `crate::engine::{emul, interp}`.
+pub use hao_vm::{emul, interp};

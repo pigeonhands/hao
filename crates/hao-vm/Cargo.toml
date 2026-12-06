@@ -1,0 +1,18 @@
+[package]
+name = "hao-vm"
+authors = ["Sam M."]
+version = "0.0.1"
+edition = "2021"
+description = "A sandboxed static .NET IL evaluator built on hao: abstract and bounded-concrete interpretation of method bodies, with no runtime"
+license = "MIT"
+repository = "https://github.com/pigeonhands/hao"
+documentation = "https://docs.rs/hao-vm"
+readme = "README.md"
+keywords = ["dotnet", "il", "interpreter", "emulator", "reverse-engineering"]
+
+[dependencies]
+hao = { version = "0.0.20", path = "../hao" }
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

@@ -12,6 +12,7 @@ keywords = ["dotnet", "deobfuscator", "confuserex", "reverse-engineering"]
 
 [dependencies]
 hao = { version = "0.0.20", path = "../hao" }
+hao-vm = { version = "0.0.1", path = "../hao-vm" }
 thiserror = "2"
 
 [package.metadata.docs.rs]

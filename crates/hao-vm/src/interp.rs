@@ -1,6 +1,6 @@
 //! A bounded concrete interpreter for side-effect-free methods.
 //!
-//! Where [`emul`](crate::engine::emul) abstractly interprets one straight-line
+//! Where [`emul`](crate::emul) abstractly interprets one straight-line
 //! run (and bails at the first branch), this executes a whole method with
 //! *concrete* arguments, following branches and loops with a program counter
 //! until it hits `ret` — bounded by a step budget so it always terminates.
@@ -21,7 +21,7 @@ use hao::prelude::well_known::{
     RuntimeHelpersMethod, StreamMethod, StringMethod, TypeMethod, WellKnownMethod,
 };
 
-use crate::engine::emul::{ByteStream, Emulator, TextEncoding, Value};
+use crate::emul::{ByteStream, Emulator, TextEncoding, Value};
 
 /// Instructions executed before giving up — guards loops and non-termination.
 pub const DEFAULT_BUDGET: usize = 1 << 20;
@@ -533,7 +533,7 @@ fn member_param_count(insn: &Instruction) -> usize {
 /// The in-module method a call token targets, resolving a generic instantiation
 /// (`MethodSpec`) to its definition. Type arguments are irrelevant here — the
 /// decrypter dispatches on a numeric tag, not `typeof(T)`.
-pub(crate) fn callee_method(
+pub fn callee_method(
     token: &MemberToken,
 ) -> Option<hao::dotnet::entries::Entry<hao::dotnet::entries::Method>> {
     use hao::dotnet::entries::MethodDefOrRef;
