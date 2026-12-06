@@ -6,6 +6,7 @@
 //! control-flow unflattening and constant/string decryption land here on top of
 //! the protector-agnostic engine ([`crate::engine::cflow`], [`crate::engine::emul`]).
 
+pub mod constants;
 pub mod control_flow;
 
 use crate::prelude::*;
@@ -32,9 +33,10 @@ impl Deobfuscator for ConfuserEx {
     }
 
     fn deobfuscate(&self, module: &mut Module) -> Result<()> {
-        // Control-flow unflattening per method; the generic engine cleanup in
-        // `pipeline::deobfuscate` then removes the orphaned dispatchers and dead
-        // state assignments. Constant/string decryption plug in here next.
+        // Constant/string decryption first (it turns decrypter calls back into
+        // literals), then control-flow unflattening per method. The generic
+        // engine cleanup in `pipeline::deobfuscate` runs afterwards.
+        constants::decrypt(module);
         for method in module.all_methods() {
             method.edit_body(|body| {
                 let mut blocks = Blocks::from_body(body);
