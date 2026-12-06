@@ -15,9 +15,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use hao::dotnet::entries::{MemberRefParent, TypeName};
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
+use hao::prelude::well_known::{
+    SystemIoType, SystemRuntimeCompilerServicesType, SystemTextType, SystemType,
+};
 
-use crate::engine::emul::{Emulator, TextEncoding, Value};
+use crate::engine::emul::{ByteStream, Emulator, TextEncoding, Value};
 
 /// Instructions executed before giving up — guards loops and non-termination.
 pub const DEFAULT_BUDGET: usize = 1 << 20;
@@ -161,6 +165,20 @@ fn run(
                 emu.push(Value::Unknown);
                 pc + 1
             }
+            // `newobj MemoryStream(byte[])`: wrap the byte buffer in a stream.
+            OpCode::Newobj if is_memorystream_ctor(insn) => {
+                let argc = member_param_count(insn);
+                let mut call_args = vec![Value::Unknown; argc];
+                for slot in call_args.iter_mut().rev() {
+                    *slot = emu.pop();
+                }
+                let bytes = call_args.iter().find_map(array_bytes)?;
+                emu.push(Value::Stream(Rc::new(RefCell::new(ByteStream {
+                    bytes,
+                    pos: 0,
+                }))));
+                pc + 1
+            }
             OpCode::Call | OpCode::Callvirt => {
                 if let Some(intr) = intrinsic(insn) {
                     match intr {
@@ -191,6 +209,44 @@ fn run(
                                     }
                                 }
                             }
+                        }
+                        Intrinsic::StreamLength => match emu.pop() {
+                            Value::Stream(s) => emu.push(Value::I32(s.borrow().bytes.len() as i32)),
+                            _ => return None,
+                        },
+                        Intrinsic::StreamRead1 => match emu.pop() {
+                            Value::Stream(s) => {
+                                let mut st = s.borrow_mut();
+                                let byte = if st.pos < st.bytes.len() {
+                                    let b = st.bytes[st.pos] as i32;
+                                    st.pos += 1;
+                                    b
+                                } else {
+                                    -1
+                                };
+                                emu.push(Value::I32(byte));
+                            }
+                            _ => return None,
+                        },
+                        Intrinsic::StreamReadBuf => {
+                            let count = usize::try_from(emu.pop().as_i32()?).ok()?;
+                            let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
+                            let (buffer, stream) = (emu.pop(), emu.pop());
+                            let (Value::Array(buf), Value::Stream(s)) = (buffer, stream) else {
+                                return None;
+                            };
+                            let mut st = s.borrow_mut();
+                            let n = count.min(st.bytes.len().saturating_sub(st.pos));
+                            {
+                                let mut b = buf.borrow_mut();
+                                for k in 0..n {
+                                    if let Some(slot) = b.get_mut(offset + k) {
+                                        *slot = Value::I32(st.bytes[st.pos + k] as i32);
+                                    }
+                                }
+                            }
+                            st.pos += n;
+                            emu.push(Value::I32(n as i32));
                         }
                     }
                     pc + 1
@@ -325,7 +381,11 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                         | OpCode::Sizeof
                 )
                 || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt) && intrinsic(i).is_some())
-                || (allow_statics && matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld))
+                || (i.opcode == OpCode::Newobj && is_memorystream_ctor(i))
+                || is_pointer_read_opcode(i.opcode)
+                || (allow_statics
+                    && (matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)
+                        || is_pointer_write_opcode(i.opcode)))
                 // An in-module static call (incl. a generic instantiation); its
                 // interpretability is checked when executed (failure abandons
                 // the whole evaluation).
@@ -388,22 +448,52 @@ enum Intrinsic {
     /// when an unreachable branch uses it; the reachable path either never calls
     /// it or sees `Unknown` and bails.
     Opaque,
+    /// `Stream.get_Length` on a modeled `MemoryStream`.
+    StreamLength,
+    /// `Stream.ReadByte` — read one byte and advance (or -1 at end).
+    StreamRead1,
+    /// `Stream.Read(byte[], int, int)` — read into a buffer and advance.
+    StreamReadBuf,
 }
 
-/// The intrinsic a call targets, by the called member's simple name.
+/// The intrinsic a call targets, matched by its WellKnown declaring type and
+/// method name. Anchoring to the type avoids colliding with same-named methods
+/// on other types (e.g. an in-module `Read`).
 fn intrinsic(insn: &Instruction) -> Option<Intrinsic> {
-    Some(match called_member_name(insn)?.as_str() {
-        "InitializeArray" => Intrinsic::InitializeArray,
-        "get_UTF8" => Intrinsic::Encoding(TextEncoding::Utf8),
-        "get_Unicode" => Intrinsic::Encoding(TextEncoding::Utf16Le),
-        "get_ASCII" => Intrinsic::Encoding(TextEncoding::Ascii),
-        "GetString" => Intrinsic::GetString,
-        "Intern" => Intrinsic::Intern,
-        "BlockCopy" | "CreateInstance" | "GetTypeFromHandle" | "GetElementType" | "GetType" => {
+    Some(
+        if calls_method(
+            insn,
+            SystemRuntimeCompilerServicesType::RuntimeHelpers,
+            "InitializeArray",
+        ) {
+            Intrinsic::InitializeArray
+        } else if calls_method(insn, SystemTextType::Encoding, "get_UTF8") {
+            Intrinsic::Encoding(TextEncoding::Utf8)
+        } else if calls_method(insn, SystemTextType::Encoding, "get_Unicode") {
+            Intrinsic::Encoding(TextEncoding::Utf16Le)
+        } else if calls_method(insn, SystemTextType::Encoding, "get_ASCII") {
+            Intrinsic::Encoding(TextEncoding::Ascii)
+        } else if calls_method(insn, SystemTextType::Encoding, "GetString") {
+            Intrinsic::GetString
+        } else if calls_method(insn, SystemType::String, "Intern") {
+            Intrinsic::Intern
+        } else if calls_method(insn, SystemType::Buffer, "BlockCopy")
+            || calls_method(insn, SystemType::Array, "CreateInstance")
+            || calls_method(insn, SystemType::Type, "GetTypeFromHandle")
+            || calls_method(insn, SystemType::Type, "GetElementType")
+            || calls_method(insn, SystemType::Object, "GetType")
+        {
             Intrinsic::Opaque
-        }
-        _ => return None,
-    })
+        } else if calls_method(insn, SystemIoType::Stream, "get_Length") {
+            Intrinsic::StreamLength
+        } else if calls_method(insn, SystemIoType::Stream, "ReadByte") {
+            Intrinsic::StreamRead1
+        } else if calls_method(insn, SystemIoType::Stream, "Read") {
+            Intrinsic::StreamReadBuf
+        } else {
+            return None;
+        },
+    )
 }
 
 /// Evaluates an `Encoding.GetString` call: pops the (optional) `count`/`start`,
@@ -524,12 +614,35 @@ fn execute_call(
     }
 }
 
-/// The simple name of the member a call operand refers to.
-fn called_member_name(insn: &Instruction) -> Option<String> {
+/// Whether `insn` calls a method named `name` declared on the well-known type
+/// `declaring` (a `MemberRef`; in-module methods never match a BCL type).
+fn calls_method(insn: &Instruction, declaring: impl TypeName, name: &str) -> bool {
     match &insn.operand {
-        Operand::Token(MemberToken::MemberRef(m)) => Some(m.get().name.clone()),
-        Operand::Token(MemberToken::Method(m)) => Some(m.get().name.clone()),
-        _ => None,
+        Operand::Token(MemberToken::MemberRef(m)) => {
+            let m = m.get();
+            m.name == name && declaring_is(&m.parent, declaring)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a member-ref parent is the well-known type `ty`.
+fn declaring_is(parent: &MemberRefParent, ty: impl TypeName) -> bool {
+    match parent {
+        MemberRefParent::TypeRef(t) => t.get().full_name_is(ty),
+        MemberRefParent::TypeDef(t) => t.get().full_name_is(ty),
+        _ => false,
+    }
+}
+
+/// Whether `insn` is `newobj MemoryStream(..)`. The opcode implies a constructor,
+/// so only the declaring type is checked.
+fn is_memorystream_ctor(insn: &Instruction) -> bool {
+    match &insn.operand {
+        Operand::Token(MemberToken::MemberRef(m)) => {
+            declaring_is(&m.get().parent, SystemIoType::MemoryStream)
+        }
+        _ => false,
     }
 }
 
@@ -569,9 +682,39 @@ fn fill_array(array: &Rc<RefCell<Vec<Value>>>, bytes: &[u8]) {
     }
 }
 
-/// Array opcodes the emulator models concretely. `ldelema` is excluded: it hands
-/// out a managed pointer the interpreter can't track, so writes through it would
-/// be missed.
+/// Managed-pointer reads: `ldelema` (take an element's address) and the `ldind`
+/// family (read through it). Side-effect-free, so allowed in both modes.
+fn is_pointer_read_opcode(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        Ldelema
+            | Ldind_I1
+            | Ldind_U1
+            | Ldind_I2
+            | Ldind_U2
+            | Ldind_I4
+            | Ldind_U4
+            | Ldind_I8
+            | Ldind_I
+            | Ldind_R4
+            | Ldind_R8
+            | Ldind_Ref
+    )
+}
+
+/// Managed-pointer writes (`stind`): allowed only in the stateful mode, since a
+/// `stind` into an array taken from a static mutates global state.
+fn is_pointer_write_opcode(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        Stind_I1 | Stind_I2 | Stind_I4 | Stind_I8 | Stind_I | Stind_R4 | Stind_R8 | Stind_Ref
+    )
+}
+
+/// Array opcodes the emulator models concretely. `ldelema` is a pointer read
+/// (see [`is_pointer_read_opcode`]), handled separately.
 fn is_array_opcode(op: OpCode) -> bool {
     use OpCode::*;
     matches!(

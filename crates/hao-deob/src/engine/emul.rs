@@ -38,6 +38,23 @@ pub enum Value {
     /// A `System.Text.Encoding` instance, by scheme — the receiver the
     /// interpreter needs to model `Encoding.GetString`.
     Encoding(TextEncoding),
+    /// A managed pointer to an array element (`&array[index]`), as produced by
+    /// `ldelema` and read/written through `ldind`/`stind`. Shares the array's
+    /// storage, so writes are visible through the array.
+    ElemRef(Array, usize),
+    /// A `MemoryStream` over a known byte buffer, with a read position. Shared,
+    /// so reads advance the position seen through every alias.
+    Stream(std::rc::Rc<std::cell::RefCell<ByteStream>>),
+}
+
+/// The state of a modeled [`MemoryStream`](Value::Stream): its bytes and read
+/// position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ByteStream {
+    /// The backing bytes.
+    pub bytes: Vec<u8>,
+    /// The current read position.
+    pub pos: usize,
 }
 
 /// The text encodings the interpreter can decode (`Encoding.GetString`).
@@ -117,7 +134,11 @@ impl Value {
             Value::I64(n) => Instruction::new(OpCode::Ldc_I8, Operand::Int64(*n)),
             Value::F64(n) => Instruction::new(OpCode::Ldc_R8, Operand::Float64(*n)),
             Value::Null => Instruction::simple(OpCode::Ldnull),
-            Value::Array(_) | Value::Encoding(_) | Value::Unknown => return None,
+            Value::Array(_)
+            | Value::Encoding(_)
+            | Value::ElemRef(..)
+            | Value::Stream(_)
+            | Value::Unknown => return None,
         })
     }
 }
@@ -517,6 +538,51 @@ impl Emulator {
                         if let Some(slot) = a.borrow_mut().get_mut(i as usize) {
                             *slot = value;
                         }
+                    }
+                }
+            }
+            // `ldelema`: push a managed pointer to the element.
+            O::Ldelema => {
+                let index = self.pop().as_i32();
+                let array = self.pop();
+                self.push(match (array, index) {
+                    (Value::Array(a), Some(i)) if i >= 0 && (i as usize) < a.borrow().len() => {
+                        Value::ElemRef(a, i as usize)
+                    }
+                    _ => Value::Unknown,
+                });
+            }
+            // `ldind.*`: read through a managed pointer.
+            O::Ldind_I1
+            | O::Ldind_U1
+            | O::Ldind_I2
+            | O::Ldind_U2
+            | O::Ldind_I4
+            | O::Ldind_U4
+            | O::Ldind_I8
+            | O::Ldind_I
+            | O::Ldind_R4
+            | O::Ldind_R8
+            | O::Ldind_Ref => {
+                let pointer = self.pop();
+                self.push(match pointer {
+                    Value::ElemRef(a, i) => a.borrow().get(i).cloned().unwrap_or(Value::Unknown),
+                    _ => Value::Unknown,
+                });
+            }
+            // `stind.*`: write through a managed pointer.
+            O::Stind_I1
+            | O::Stind_I2
+            | O::Stind_I4
+            | O::Stind_I8
+            | O::Stind_I
+            | O::Stind_R4
+            | O::Stind_R8
+            | O::Stind_Ref => {
+                let value = self.pop();
+                if let Value::ElemRef(a, i) = self.pop() {
+                    if let Some(slot) = a.borrow_mut().get_mut(i) {
+                        *slot = value;
                     }
                 }
             }

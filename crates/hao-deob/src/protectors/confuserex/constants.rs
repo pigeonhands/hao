@@ -53,10 +53,13 @@ pub fn decrypt(module: &Module) -> bool {
 /// shared static store — this is what fills ConfuserEx's constant buffer.
 fn run_initializers(module: &Module, statics: &mut StaticStore) {
     for ty in module.all_types() {
-        let cctor = ty.get().find_method(".cctor");
-        if let Some(cctor) = cctor {
-            if let Some(body) = cctor.get().body.as_ref() {
-                interp::eval_with_statics(body, &[], statics);
+        let methods = ty.get().methods.clone();
+        for method in methods {
+            let method = method.get();
+            if method.is_cctor() {
+                if let Some(body) = method.body.as_ref() {
+                    interp::eval_with_statics(body, &[], statics);
+                }
             }
         }
     }
