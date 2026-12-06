@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use hao::dotnet::il::{Instruction, MemberToken, Operand};
 use hao::prelude::well_known::{
-    ArrayTypeMethod, BufferMethod, EncodingMethod, MathMethod, MemoryStreamMethod, ObjectMethod,
-    RuntimeHelpersMethod, StreamMethod, StringMethod, TypeMethod, WellKnownMethod,
+    EncodingMethod, MathMethod, MemoryStreamMethod, ObjectMethod, RuntimeHelpersMethod,
+    StreamMethod, StringMethod, WellKnownMethod,
 };
 
 use crate::emul::Emulator;
@@ -33,11 +33,11 @@ pub(crate) enum Intrinsic {
     GetString,
     /// `string.Intern(string)` — identity.
     Intern,
-    /// A pure BCL call whose result we don't model (`Buffer.BlockCopy`,
-    /// `Array.CreateInstance`, the `Type` reflection helpers): consumes its
-    /// arguments and yields `Unknown`, so an unreachable branch using it doesn't
-    /// reject the whole method, while the reachable path bails on the `Unknown`.
-    Opaque,
+    /// The base `object..ctor()`: the call every in-module constructor makes on
+    /// its receiver. A known no-op (it doesn't mutate the instance observably),
+    /// so it's modeled here rather than left to the generic [`unmodeled_call`]
+    /// fallback, which would conservatively bail on the object receiver.
+    BaseCtor,
     /// `Stream.get_Length` on a modeled `MemoryStream`.
     StreamLength,
     /// `Stream.ReadByte` — read one byte and advance (or -1 at end).
@@ -50,6 +50,10 @@ pub(crate) enum Intrinsic {
     MathMax,
     MathMin,
     MathAbs,
+    /// `string.get_Length` — the UTF-16 code-unit count.
+    StringLength,
+    /// `string.get_Chars(int)` — the UTF-16 code unit at an index, as an `i32`.
+    StringChar,
 }
 
 /// The intrinsic a call targets, by the [`WellKnownMethod`] it resolves to.
@@ -67,12 +71,9 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
             Intrinsic::GetString
         }
         W::String(StringMethod::Intern) => Intrinsic::Intern,
-        // `object..ctor()` is the base-class call every in-module ctor makes; it
-        // has no modeled effect, so consume the receiver and move on.
-        W::Buffer(BufferMethod::BlockCopy)
-        | W::ArrayType(ArrayTypeMethod::CreateInstance)
-        | W::Type(TypeMethod::GetTypeFromHandle | TypeMethod::GetElementType)
-        | W::Object(ObjectMethod::GetType | ObjectMethod::Ctor) => Intrinsic::Opaque,
+        W::String(StringMethod::GetLength) => Intrinsic::StringLength,
+        W::String(StringMethod::GetChars) => Intrinsic::StringChar,
+        W::Object(ObjectMethod::Ctor) => Intrinsic::BaseCtor,
         W::Stream(StreamMethod::GetLength) => Intrinsic::StreamLength,
         W::Stream(StreamMethod::ReadByte) => Intrinsic::StreamRead1,
         W::Stream(StreamMethod::Read) => Intrinsic::StreamReadBuf,
@@ -82,6 +83,58 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::Math(MathMethod::AbsI32) => Intrinsic::MathAbs,
         _ => return None,
     })
+}
+
+/// The generic fallback for a `call`/`callvirt`/`newobj` the interpreter doesn't
+/// model and whose body it can't execute (a BCL method — no IL in the module).
+/// It consumes the arguments per the call's signature and yields the result as
+/// [`Value::Unknown`], so an unmodeled call degrades gracefully instead of
+/// rejecting the whole method — the "emulate arbitrary IL" path for calls.
+///
+/// It returns `None` (abandoning the evaluation) only when an argument is a
+/// mutable reference we track (array, object, stream, managed pointer): such a
+/// call could mutate that state, and proceeding on the stale value would be
+/// unsound. Scalars, strings, null and already-unknown values are safe to drop.
+///
+/// For `newobj` (`is_newobj`), there is no receiver and the freshly-made object
+/// is pushed as `Unknown`; otherwise an instance call's receiver is popped too
+/// and a non-void result is pushed as `Unknown`.
+pub(crate) fn unmodeled_call(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    is_newobj: bool,
+) -> Option<()> {
+    let Operand::Token(token) = &insn.operand else {
+        return None;
+    };
+    let sig = token.method_sig()?;
+    let pops = sig.params.len() + usize::from(sig.has_this() && !is_newobj);
+    let mut touches_tracked_ref = false;
+    for _ in 0..pops {
+        if is_mutable_ref(&emu.pop()) {
+            touches_tracked_ref = true;
+        }
+    }
+    if touches_tracked_ref {
+        return None;
+    }
+    if is_newobj || !sig.ret.is_void() {
+        emu.push(Value::Unknown);
+    }
+    Some(())
+}
+
+/// Whether `value` is a reference to state the interpreter tracks and an
+/// unmodeled call could mutate behind our back.
+fn is_mutable_ref(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::Array(_)
+            | Value::Object(_)
+            | Value::Stream(_)
+            | Value::ElemRef(..)
+            | Value::FieldRef(..)
+    )
 }
 
 /// Performs a recognized intrinsic's stack effect. `code`/`pc` locate the call
@@ -109,18 +162,9 @@ pub(crate) fn apply(
             let s = get_string(emu, insn)?;
             emu.push(Value::Str(s));
         }
-        Intrinsic::Opaque => {
-            if let Operand::Token(t) = &insn.operand {
-                if let Some(sig) = t.method_sig() {
-                    let pops = sig.params.len() + usize::from(sig.has_this());
-                    for _ in 0..pops {
-                        emu.pop();
-                    }
-                    if !sig.ret.is_void() {
-                        emu.push(Value::Unknown);
-                    }
-                }
-            }
+        // `object..ctor()`: pop the receiver; no modeled effect.
+        Intrinsic::BaseCtor => {
+            emu.pop();
         }
         // `Stream.get_Length` returns `i64`.
         Intrinsic::StreamLength => match emu.pop() {
@@ -187,6 +231,20 @@ pub(crate) fn apply(
         Intrinsic::MathAbs => {
             let a = emu.pop().as_i32()?;
             emu.push(Value::I32(a.wrapping_abs()));
+        }
+        Intrinsic::StringLength => match emu.pop() {
+            Value::Str(s) => emu.push(Value::I32(s.encode_utf16().count() as i32)),
+            _ => return None,
+        },
+        Intrinsic::StringChar => {
+            let index = usize::try_from(emu.pop().as_i32()?).ok()?;
+            match emu.pop() {
+                Value::Str(s) => {
+                    let unit = s.encode_utf16().nth(index)?;
+                    emu.push(Value::I32(unit as i32));
+                }
+                _ => return None,
+            }
         }
     }
     Some(())

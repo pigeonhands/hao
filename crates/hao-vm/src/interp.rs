@@ -200,26 +200,37 @@ fn run(
                 pc + 1
             }
             // `newobj` of an in-module type: allocate the instance and run its
-            // constructor over it (a BCL `newobj` we don't model is rejected by
-            // `is_interpretable`, so this only sees in-module ctors).
+            // constructor over it. A BCL type we can't model yields an `Unknown`
+            // instance (its ctor args consumed per the signature).
             OpCode::Newobj => {
-                construct(insn, &mut emu, budget, statics, depth)?;
+                match &insn.operand {
+                    Operand::Token(token) if callee_method(token).is_some() => {
+                        construct(insn, &mut emu, budget, statics, depth)?;
+                    }
+                    _ => intrinsics::unmodeled_call(insn, &mut emu, true)?,
+                }
                 pc + 1
             }
             OpCode::Call | OpCode::Callvirt => {
                 if let Some(intr) = intrinsics::recognize(insn) {
                     intrinsics::apply(intr, &mut emu, insn, code, pc)?;
-                    pc + 1
-                } else {
-                    // An in-module static method: interpret it recursively, sharing
-                    // the static store (so a cctor can run a decoder, etc.).
-                    match execute_call(insn, &mut emu, budget, statics, depth) {
-                        CallEval::Value(v) => emu.push(v),
-                        CallEval::Void => {}
-                        CallEval::Unevaluable => return None,
+                } else if let Operand::Token(token) = &insn.operand {
+                    match callee_method(token) {
+                        // An in-module method: interpret its body recursively,
+                        // sharing the static store (so a cctor can run a decoder).
+                        Some(method) => match invoke(&method, &mut emu, budget, statics, depth) {
+                            CallEval::Value(v) => emu.push(v),
+                            CallEval::Void => {}
+                            CallEval::Unevaluable => return None,
+                        },
+                        // A BCL method with no IL to interpret: consume its
+                        // arguments per the signature and yield Unknown.
+                        None => intrinsics::unmodeled_call(insn, &mut emu, false)?,
                     }
-                    pc + 1
+                } else {
+                    return None;
                 }
+                pc + 1
             }
             _ => {
                 emu.emulate(insn);
@@ -343,23 +354,45 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                         | OpCode::Ldfld
                         | OpCode::Stfld
                 )
-                || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt)
-                    && intrinsics::recognize(i).is_some())
-                || (i.opcode == OpCode::Newobj && intrinsics::is_memorystream_ctor(i))
+                || call_ok(i, allow_statics)
                 || opcodes::is_pointer_read(i.opcode)
                 || (allow_statics
                     && (matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)
                         || opcodes::is_pointer_write(i.opcode)))
-                // An in-module call or `newobj` (static, instance, or a generic
-                // instantiation); interpretability of the callee is checked when
-                // executed (failure abandons the whole evaluation).
-                || (allow_statics
-                    && matches!(
-                        i.opcode,
-                        OpCode::Call | OpCode::Callvirt | OpCode::Newobj
-                    )
-                    && matches!(&i.operand, Operand::Token(t) if callee_method(t).is_some()))
         })
+}
+
+/// Whether a call-like instruction is admissible: a recognized intrinsic, a
+/// modeled `MemoryStream` ctor, or — via [`call_target_ok`] — an in-module
+/// callee or an unmodeled BCL call handled by the generic fallback.
+fn call_ok(insn: &Instruction, allow_statics: bool) -> bool {
+    match insn.opcode {
+        OpCode::Call | OpCode::Callvirt => {
+            intrinsics::recognize(insn).is_some() || call_target_ok(insn, allow_statics)
+        }
+        OpCode::Newobj => {
+            intrinsics::is_memorystream_ctor(insn) || call_target_ok(insn, allow_statics)
+        }
+        _ => false,
+    }
+}
+
+/// For a non-intrinsic call/`newobj` token: an in-module callee is admitted only
+/// in the stateful mode (it may read or write statics); an unmodeled BCL callee
+/// — one with a signature but no in-module body — is admitted in any mode, since
+/// [`intrinsics::unmodeled_call`] handles it without touching static state. The
+/// callee's own interpretability is checked when it runs.
+fn call_target_ok(insn: &Instruction, allow_statics: bool) -> bool {
+    match &insn.operand {
+        Operand::Token(token) => {
+            if callee_method(token).is_some() {
+                allow_statics
+            } else {
+                token.method_sig().is_some()
+            }
+        }
+        _ => false,
+    }
 }
 
 /// The field a `ldsfld`/`stsfld` operand refers to.
@@ -453,32 +486,14 @@ enum CallEval {
     Unevaluable,
 }
 
-/// Interprets a `call`/`callvirt` to an in-module method (static or instance):
-/// resolves the callee and runs it via [`invoke`].
-///
-/// A `callvirt` is dispatched to the method the token names, not re-resolved
-/// against the receiver's concrete type — true virtual override resolution is a
-/// later refinement, unneeded for the non-polymorphic calls obfuscators emit.
-fn execute_call(
-    insn: &Instruction,
-    emu: &mut Emulator,
-    budget: usize,
-    statics: &mut StaticStore,
-    depth: usize,
-) -> CallEval {
-    let Operand::Token(token) = &insn.operand else {
-        return CallEval::Unevaluable;
-    };
-    match callee_method(token) {
-        Some(method) => invoke(&method, emu, budget, statics, depth),
-        None => CallEval::Unevaluable,
-    }
-}
-
 /// Runs an in-module `method` recursively: pops its arguments (and receiver, for
 /// an instance method) off the stack, runs its body against the shared static
 /// store, and reports the result. An instance method receives its receiver as
 /// argument 0, per ECMA-335.
+///
+/// A `callvirt` is dispatched to the method the token names, not re-resolved
+/// against the receiver's concrete type — true virtual override resolution is a
+/// later refinement, unneeded for the non-polymorphic calls obfuscators emit.
 fn invoke(
     method: &Entry<Method>,
     emu: &mut Emulator,
@@ -1287,5 +1302,56 @@ mod tests {
             e.ret();
         });
         assert_eq!(eval(&body, &[]), Some(Value::I32(10)));
+    }
+
+    #[test]
+    fn unmodeled_call_degrades_not_bails() {
+        // An unmodeled BCL call with only scalar args is consumed per its
+        // signature, not a blocker: Console.WriteLine(99); return 7;   => 7
+        use hao::dotnet::il::{Emitter, Instruction};
+        use hao::prelude::well_known::ConsoleMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("U", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let write_line = module
+            .import_well_known_method(ConsoleMethod::WriteLineI32)
+            .unwrap();
+        let body = Emitter::build(|e| {
+            e.ldc_i4(99);
+            e.emit(Instruction::call(write_line));
+            e.ldc_i4(7);
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::I32(7)));
+    }
+
+    #[test]
+    fn unmodeled_call_with_ref_arg_bails() {
+        // An unmodeled call that takes a tracked array could mutate it, so the
+        // evaluation must abandon rather than trust stale state:
+        // int[] a = new int[1]; Buffer.BlockCopy(a, 0, a, 0, 0); return 5;
+        use hao::dotnet::il::{Emitter, Instruction, OpCode};
+        use hao::prelude::well_known::BufferMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("U", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let block_copy = module
+            .import_well_known_method(BufferMethod::BlockCopy)
+            .unwrap();
+        let body = Emitter::build(|e| {
+            let a = e.declare_local(TypeSig::OBJECT);
+            e.ldc_i4(1);
+            e.emit(Instruction::simple(OpCode::Newarr)); // a = new int[1]
+            e.stloc(a);
+            e.ldloc(a);
+            e.ldc_i4(0);
+            e.ldloc(a);
+            e.ldc_i4(0);
+            e.ldc_i4(0);
+            e.emit(Instruction::call(block_copy)); // touches the array we track
+            e.ldc_i4(5);
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), None);
     }
 }
