@@ -2,7 +2,7 @@
 //! module write/read round trip, including the UCO attribute and an
 //! integrated `chain { .. }` body's calli signature.
 
-use hao::dotnet::il::{ChainImports, Emitter, OpCode, Operand};
+use hao::dotnet::il::{ChainImports, Emitter, MemberToken, OpCode, Operand};
 use hao::dotnet::module::{ModuleKind, TargetRuntime};
 use hao::dotnet::signature::{CallingConvention, TypeSig};
 use hao::Module;
@@ -74,4 +74,48 @@ fn declares_and_round_trips() {
     assert!(seven.signature.params.is_empty());
     assert_eq!(seven.signature.ret, TypeSig::INT32);
     assert!(seven.custom_attributes.is_empty());
+}
+
+#[test]
+fn managed_body_calls_earlier_sibling() {
+    let mut module = Module::new(
+        "SiblingTest",
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    // A plain helper, declared first.
+    let double_body = Emitter::build(|e| {
+        e.ldarg(0).ldc_i4(2).op(OpCode::Mul).ret();
+    });
+
+    let class = hao::dotnet_class! { &mut module =>
+        static class "Sibling.Test".Math {
+            fn Double(x: i32) -> i32 = double_body;
+            // A later `managed` body names the earlier sibling `Double`.
+            fn CallsDouble(x: i32) -> i32 = managed {
+                methods { dbl: static Double },
+                result: i32,
+                body { result = dbl(x); },
+            };
+        }
+    }
+    .unwrap();
+    assert_eq!(class.get().methods.len(), 2);
+
+    let bytes = module.write().unwrap();
+    let reread = Module::from_bytes(&bytes).unwrap();
+
+    // CallsDouble's body contains a call to the sibling Double.
+    let cd = reread
+        .find_method("Sibling.Test.Math", "CallsDouble")
+        .unwrap();
+    let cd = cd.get();
+    let body = cd.body.as_ref().expect("CallsDouble has a body");
+    let calls_double = body.instructions.iter().any(|i| {
+        matches!(&i.operand, Operand::Token(MemberToken::Method(m)) if m.get().name == "Double")
+    });
+    assert!(
+        calls_double,
+        "CallsDouble should call the earlier sibling Double"
+    );
 }
