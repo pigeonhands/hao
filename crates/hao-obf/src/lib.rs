@@ -31,6 +31,7 @@
 #![warn(missing_docs)]
 
 pub mod blocks;
+pub mod constants;
 pub mod controlflow;
 mod error;
 pub mod marker;
@@ -55,6 +56,7 @@ const DEFAULT_SEED: u64 = 0x0068_616F_5F6F_6266;
 #[derive(Debug, Clone)]
 pub struct Obfuscator {
     seed: u64,
+    constants: Option<constants::Constants>,
     rename: Option<rename::Rename>,
     control_flow: Option<controlflow::ControlFlow>,
 }
@@ -63,6 +65,7 @@ impl Default for Obfuscator {
     fn default() -> Self {
         Self {
             seed: DEFAULT_SEED,
+            constants: Some(constants::Constants::default()),
             rename: Some(rename::Rename::default()),
             control_flow: Some(controlflow::ControlFlow::default()),
         }
@@ -78,6 +81,18 @@ impl Obfuscator {
     /// Sets the seed for this run's random choices.
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
+        self
+    }
+
+    /// Configures the constants (string encryption) protection.
+    pub fn constants(mut self, constants: constants::Constants) -> Self {
+        self.constants = Some(constants);
+        self
+    }
+
+    /// Disables the constants protection.
+    pub fn without_constants(mut self) -> Self {
+        self.constants = None;
         self
     }
 
@@ -123,6 +138,9 @@ impl Obfuscator {
 
     fn build_protections(&self) -> Vec<Box<dyn Protection>> {
         let mut protections: Vec<Box<dyn Protection>> = Vec::new();
+        if let Some(constants) = &self.constants {
+            protections.push(Box::new(constants.clone()));
+        }
         if let Some(rename) = &self.rename {
             protections.push(Box::new(rename.clone()));
         }

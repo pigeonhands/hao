@@ -19,7 +19,10 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
 - [x] **Control flow** — switch-dispatcher flattening: each basic block becomes a switch case,
       blocks shuffled, only rerouting where the evaluation stack is empty (pure IL, semantics
       preserved). (Opaque-predicate key transform and exception-handler regions are follow-ups.)
-- [ ] Constants (string/number encryption), resource encryption, anti-ILDasm, reference proxies
+- [x] **Constants (string encryption)** — each `ldstr` becomes `ldstr <encoded>; call Decode`,
+      via one injected xor+UTF-8 decoder method (own-format, no plaintext literals). (Number
+      encryption, a stronger keystream, and byte-level parity are follow-ups.)
+- [ ] Resource encryption, anti-ILDasm, reference proxies
 
 ```rust
 use hao::prelude::*;
