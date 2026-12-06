@@ -97,6 +97,12 @@ pub trait Protection: std::any::Any + std::fmt::Debug {
 
     /// Applies the protection to the module in `cx`.
     fn run(&self, cx: &mut Context<'_>) -> Result<()>;
+
+    /// An optional hook to transform the final written bytes (e.g. append a
+    /// tamper-detection trailer). Applied by [`Obfuscator::write`](crate::Obfuscator::write).
+    fn writer_hook(&self) -> Option<Box<dyn hao::dotnet::WriterHook>> {
+        None
+    }
 }
 
 /// Applies `protections` to `cx`, reporting to `progress`.

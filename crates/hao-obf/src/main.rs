@@ -25,16 +25,32 @@ use hao_obf::pipeline::ProgressEvent;
 use hao_obf::protections::{
     anti_debug::AntiDebug,
     anti_ildasm::AntiIlDasm,
+    anti_tamper::AntiTamper,
     constants::Constants,
     controlflow::{ControlFlow, Mode},
     reference_proxy::ReferenceProxy,
     rename::{NameMode, Rename},
+    resources::Resources,
     typescramble::TypeScramble,
 };
 use hao_obf::Obfuscator;
 
 /// The protections, in pipeline order, by CLI name.
 const PROTECTIONS: &[&str] = &[
+    "constants",
+    "reference-proxy",
+    "rename",
+    "anti-debug",
+    "control-flow",
+    "typescramble",
+    "resources",
+    "anti-tamper",
+    "anti-ildasm",
+];
+
+/// The default set when no `--only` is given: the always-on built-ins
+/// (`Obfuscator::all`). The opt-in protections are only run when named.
+const DEFAULT_PROTECTIONS: &[&str] = &[
     "constants",
     "reference-proxy",
     "rename",
@@ -168,7 +184,9 @@ fn run(args: Args) -> Result<(), String> {
             .copied()
             .filter(|p| names.iter().any(|n| n == p))
             .collect(),
-        None => PROTECTIONS
+        // Default set = the always-on built-ins (Obfuscator::all), minus
+        // --without. The opt-in ones (resources, anti-tamper) run only with --only.
+        None => DEFAULT_PROTECTIONS
             .iter()
             .copied()
             .filter(|p| !args.without.iter().any(|n| n == p))
@@ -190,9 +208,10 @@ fn run(args: Args) -> Result<(), String> {
     .map_err(|e| format!("obfuscating: {e}"))?;
 
     let output = args.output.unwrap_or_else(|| default_output(&args.input));
-    module
-        .write_to_path(&output)
+    let bytes = obfuscator
+        .write(&module)
         .map_err(|e| format!("writing output: {e}"))?;
+    std::fs::write(&output, bytes).map_err(|e| format!("writing output: {e}"))?;
     eprintln!("wrote {}", output.display());
 
     if let Some(path) = args.symbols {
@@ -219,6 +238,8 @@ fn build(args: &Args, selected: &[&str]) -> Obfuscator {
             "anti-debug" => obfuscator.add_protection(AntiDebug::new()),
             "control-flow" => obfuscator.add_protection(ControlFlow { mode: args.cf_mode }),
             "typescramble" => obfuscator.add_protection(TypeScramble::new()),
+            "resources" => obfuscator.add_protection(Resources::new()),
+            "anti-tamper" => obfuscator.add_protection(AntiTamper::new()),
             "anti-ildasm" => obfuscator.add_protection(AntiIlDasm::new()),
             _ => obfuscator,
         };

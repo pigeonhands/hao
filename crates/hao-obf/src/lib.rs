@@ -139,6 +139,32 @@ impl Obfuscator {
             symbols: cx.symbols,
         })
     }
+
+    /// Writes `module`, applying any write-side hooks the protections provide
+    /// (e.g. the anti-tamper trailer). Use this instead of [`Module::write`]
+    /// after obfuscating, so those hooks take effect; with no such protection it
+    /// is equivalent to [`Module::write`].
+    pub fn write(&self, module: &Module) -> Result<Vec<u8>> {
+        let mut hooks: Vec<Box<dyn hao::dotnet::WriterHook>> = self
+            .protections
+            .iter()
+            .filter_map(|p| p.writer_hook())
+            .collect();
+        if hooks.is_empty() {
+            return Ok(module.write()?);
+        }
+        struct Chain<'a>(&'a mut [Box<dyn hao::dotnet::WriterHook>]);
+        impl hao::dotnet::WriterHook for Chain<'_> {
+            fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
+                for h in self.0.iter_mut() {
+                    h.on_image_bytes(bytes)?;
+                }
+                Ok(())
+            }
+        }
+        let mut chain = Chain(&mut hooks);
+        Ok(module.write_with_hook(&mut chain)?)
+    }
 }
 
 /// What an obfuscation run produced, beyond the mutated module.
