@@ -7,7 +7,8 @@
 
 use hao::dotnet::il::Instruction;
 use hao::prelude::well_known::{
-    BitConverterMethod, BufferMethod, ConvertMethod, MathMethod, ObjectMethod, StringMethod,
+    BitConverterMethod, BufferMethod, ConvertMethod, EnumMethod, Int32Method, MathMethod,
+    ObjectMethod, StringMethod,
 };
 
 use crate::emul::Emulator;
@@ -34,6 +35,7 @@ pub(crate) enum Op {
     Concat,
     IsNullOrEmpty,
     StrEquals,
+    StrNotEquals,
     StrLength,
     StrChars,
     Substring,
@@ -64,6 +66,11 @@ pub(crate) enum Op {
     /// `Object.ToString()` (virtual) — dispatched to the receiver's modeled
     /// `ToString`.
     ObjectToString,
+    // --- Int32 / Enum ---
+    /// `Int32.ToString()` (and other integer `ToString()`).
+    IntToString,
+    /// `Enum.HasFlag(flag)`.
+    EnumHasFlag,
 }
 
 pub(super) fn math(m: MathMethod) -> Option<Op> {
@@ -95,7 +102,10 @@ pub(super) fn string(m: StringMethod) -> Option<Op> {
         S::Concat2 | S::Concat3 => Op::Concat,
         S::SubstringI32 | S::SubstringLen => Op::Substring,
         S::IsNullOrEmpty => Op::IsNullOrEmpty,
-        S::EqualsStr => Op::StrEquals,
+        S::EqualsStr | S::OpEquality => Op::StrEquals,
+        S::OpInequality => Op::StrNotEquals,
+        S::ToUpperInv => Op::ToUpper,
+        S::ToLowerInv => Op::ToLower,
         S::GetLength => Op::StrLength,
         S::GetChars => Op::StrChars,
         S::IndexOfStr => Op::IndexOf,
@@ -117,6 +127,18 @@ pub(super) fn object(m: ObjectMethod) -> Option<Op> {
         ObjectMethod::Ctor => Some(Op::BaseCtor),
         ObjectMethod::ToString => Some(Op::ObjectToString),
         _ => None,
+    }
+}
+
+pub(super) fn int32(m: Int32Method) -> Option<Op> {
+    match m {
+        Int32Method::ToString => Some(Op::IntToString),
+    }
+}
+
+pub(super) fn enum_method(m: EnumMethod) -> Option<Op> {
+    match m {
+        EnumMethod::HasFlag => Some(Op::EnumHasFlag),
     }
 }
 
@@ -182,6 +204,28 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
         }
         Op::ToStringConv | Op::ToInt32Conv | Op::ToInt64Conv | Op::ToBooleanConv => {
             convert_apply(op, emu)
+        }
+        Op::IntToString => {
+            // The receiver is the int, or a managed pointer to it (`&int`, the
+            // usual value-type instance-call form) — deref the local in that case.
+            let recv = match emu.pop() {
+                Value::LocalRef(slot) => emu.local(slot),
+                other => other,
+            };
+            let s = match recv {
+                Value::I32(n) => n.to_string(),
+                Value::I64(n) => n.to_string(),
+                _ => return None,
+            };
+            emu.push(Value::Str(s));
+            Some(())
+        }
+        Op::EnumHasFlag => {
+            // HasFlag(flag): (this & flag) == flag. Enum values model as integers.
+            let flag = emu.pop().as_i64()?;
+            let this = emu.pop().as_i64()?;
+            emu.push(Value::I32(((this & flag) == flag) as i32));
+            Some(())
         }
         _ => string_apply(op, emu, insn),
     }
@@ -327,6 +371,11 @@ fn string_apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
             let other = pop_str(emu)?;
             let this = pop_str(emu)?;
             emu.push(Value::I32((this == other) as i32));
+        }
+        Op::StrNotEquals => {
+            let other = pop_str(emu)?;
+            let this = pop_str(emu)?;
+            emu.push(Value::I32((this != other) as i32));
         }
         Op::StrLength => {
             let s = pop_str(emu)?;

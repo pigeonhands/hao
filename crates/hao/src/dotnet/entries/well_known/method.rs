@@ -113,6 +113,16 @@ well_known_methods! {
         ContainsStr   = Instance "Contains"      (string)                 -> bool;
         ReplaceStr    = Instance "Replace"       (string, string)         -> string;
         Intern        = Static   "Intern"        (string)                 -> string;
+        OpEquality    = Static   "op_Equality"   (string, string)         -> bool;
+        OpInequality  = Static   "op_Inequality" (string, string)         -> bool;
+        ToUpperInv    = Instance "ToUpperInvariant" ()                    -> string;
+        ToLowerInv    = Instance "ToLowerInvariant" ()                    -> string;
+    }
+    Int32(Int32Method) = WellKnown::System(SystemType::Int32) => {
+        ToString = Instance "ToString" () -> string;
+    }
+    Enum(EnumMethod) = WellKnown::System(SystemType::Enum) => {
+        HasFlag = Instance "HasFlag" ({ WellKnown::System(SystemType::Enum) }) -> bool;
     }
     ArrayType(ArrayTypeMethod) = WellKnown::System(SystemType::Array) => {
         CreateInstance = Static "CreateInstance" ({ WellKnown::System(SystemType::Type) }, i32) -> { WellKnown::System(SystemType::Array) };

@@ -27,39 +27,49 @@ pub(crate) enum Op {
     SbClear,
     /// `StringBuilder.ToString()`.
     SbToString,
-    /// `StringBuilder.AppendInterpolatedStringHandler..ctor(int, int, StringBuilder)`.
-    InterpNew,
-    /// The handler's `AppendLiteral(string)`.
+    /// `StringBuilder.AppendInterpolatedStringHandler..ctor(int, int, StringBuilder)`:
+    /// a handler that forwards into the given builder.
+    InterpNewBuilder,
+    /// `DefaultInterpolatedStringHandler..ctor(int, int, ..)`: a handler that
+    /// accumulates its own string (interpolation whose result is a `string`).
+    InterpNewOwned,
+    /// Either handler's `AppendLiteral(string)`.
     InterpAppendLiteral,
-    /// The handler's `AppendFormatted(...)`.
+    /// Either handler's `AppendFormatted(...)`.
     InterpAppendFormatted,
+    /// `DefaultInterpolatedStringHandler.ToStringAndClear() -> string`.
+    InterpToString,
 }
 
-/// Recognizes C#'s interpolated-string lowering into a `StringBuilder`. This is
-/// compiler-generated plumbing — a nested value type (`StringBuilder`'s
-/// `AppendInterpolatedStringHandler`), not a BCL method anyone calls — so it is
-/// deliberately *not* in the flat well-known vocabulary (which keys types on a
-/// `(namespace, name)` pair and has no notion of nesting). `$"..."` lowers to a
-/// handler ctor, a run of `AppendLiteral`/`AppendFormatted` calls, and a final
-/// `StringBuilder.Append(ref handler)` sink; we model the handler as forwarding
-/// straight into the builder it was constructed over.
-///
-/// Matched structurally by the exact nested type name. The final
-/// `StringBuilder.Append(ref handler)` sink is *not* matched here — it is an
-/// ordinary (well-known) `Append` overload, handled as a no-op in [`sb_append`]
-/// once it sees a handler reference as the argument.
+/// Recognizes C#'s interpolated-string lowering, both flavours: into a
+/// `StringBuilder` (the nested `AppendInterpolatedStringHandler` value type) and
+/// into a `string` (the flat `DefaultInterpolatedStringHandler`). These are
+/// compiler-generated plumbing, not BCL methods anyone calls, and the nested one
+/// doesn't fit the flat well-known vocabulary (keyed on `(namespace, name)` with
+/// no nesting), so both are matched structurally by name. The `StringBuilder`
+/// flavour ends in a `StringBuilder.Append(ref handler)` sink handled as a no-op
+/// in [`sb_append`]; the `string` flavour ends in `ToStringAndClear`.
 pub(super) fn recognize_interp(token: &hao::dotnet::il::MemberToken) -> Option<Op> {
     let name = token.display_name();
     let (ty, member) = name.rsplit_once("::")?;
-    if !ty.ends_with("/AppendInterpolatedStringHandler") {
-        return None;
+    if ty.ends_with("/AppendInterpolatedStringHandler") {
+        return match member {
+            ".ctor" => Some(Op::InterpNewBuilder),
+            "AppendLiteral" => Some(Op::InterpAppendLiteral),
+            "AppendFormatted" => Some(Op::InterpAppendFormatted),
+            _ => None,
+        };
     }
-    match member {
-        ".ctor" => Some(Op::InterpNew),
-        "AppendLiteral" => Some(Op::InterpAppendLiteral),
-        "AppendFormatted" => Some(Op::InterpAppendFormatted),
-        _ => None,
+    if ty.ends_with("DefaultInterpolatedStringHandler") {
+        return match member {
+            ".ctor" => Some(Op::InterpNewOwned),
+            "AppendLiteral" => Some(Op::InterpAppendLiteral),
+            "AppendFormatted" => Some(Op::InterpAppendFormatted),
+            "ToStringAndClear" => Some(Op::InterpToString),
+            _ => None,
+        };
     }
+    None
 }
 
 pub(super) fn recognize(m: EncodingMethod) -> Option<Op> {
@@ -160,66 +170,129 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             let text = sb.with::<StringBuilder, _>(|b| b.text.clone())?;
             emu.push(Value::Str(text));
         }
-        Op::InterpNew => {
+        Op::InterpNewBuilder => {
             // .ctor(int literalLength, int formattedCount, StringBuilder target)
             // on a `&handler` local; stack is [&handler, litLen, fmtCount, target].
             let target = emu.pop().as_native()?;
             let _formatted_count = emu.pop().as_i32()?;
             let _literal_length = emu.pop().as_i32()?;
-            let Value::LocalRef(slot) = emu.pop() else {
-                return None;
+            let slot = pop_local_ref(emu)?;
+            let handler = InterpHandler {
+                sink: InterpSink::Builder(target),
             };
-            emu.set_local(slot, Value::Native(Native::new(InterpHandler { target })));
+            emu.set_local(slot, Value::Native(Native::new(handler)));
+        }
+        Op::InterpNewOwned => {
+            // .ctor(int literalLength, int formattedCount, [IFormatProvider, Span])
+            // on a `&handler` local. We grow dynamically, so the sizes and any
+            // culture/span args are consumed and ignored.
+            for _ in 0..member_param_count(insn) {
+                emu.pop();
+            }
+            let slot = pop_local_ref(emu)?;
+            let handler = InterpHandler {
+                sink: InterpSink::Owned(String::new()),
+            };
+            emu.set_local(slot, Value::Native(Native::new(handler)));
         }
         Op::InterpAppendLiteral => {
             let literal = match emu.pop() {
                 Value::Str(s) => s,
                 _ => return None,
             };
-            let target = interp_target(emu)?;
-            target.with_mut::<StringBuilder, _>(|b| b.text.push_str(&literal))?;
+            interp_append(emu, &literal)?;
         }
         Op::InterpAppendFormatted => {
-            let value = emu.pop();
-            let target = interp_target(emu)?;
-            let text = match value {
+            // Only the plain AppendFormatted<T>(T) is foldable; the alignment/
+            // format overloads (`$"{x:N0}"`, `$"{x,5}"`) need format handling we
+            // don't model, so bail rather than emit a wrongly-formatted value.
+            if member_param_count(insn) != 1 {
+                return None;
+            }
+            let text = match emu.pop() {
                 Value::Str(s) => s,
                 Value::I32(n) => n.to_string(),
                 Value::I64(n) => n.to_string(),
                 Value::F64(n) => n.to_string(),
                 _ => return None,
             };
-            target.with_mut::<StringBuilder, _>(|b| b.text.push_str(&text))?;
+            interp_append(emu, &text)?;
+        }
+        Op::InterpToString => {
+            // ToStringAndClear() on an owned handler: take its accumulated text.
+            let slot = pop_local_ref(emu)?;
+            let handler = emu.local(slot).as_native()?;
+            let taken = handler.with_mut::<InterpHandler, _>(InterpHandler::take_owned)?;
+            emu.push(Value::Str(taken?));
         }
     }
     Some(())
 }
 
-/// Pops a `&handler` local-ref and returns the `StringBuilder` it targets.
-fn interp_target(emu: &mut Emulator) -> Option<Native> {
-    let Value::LocalRef(slot) = emu.pop() else {
-        return None;
-    };
-    let handler = emu.local(slot).as_native()?;
-    handler.with::<InterpHandler, _>(|h| h.target.clone())
+fn pop_local_ref(emu: &mut Emulator) -> Option<usize> {
+    match emu.pop() {
+        Value::LocalRef(slot) => Some(slot),
+        _ => None,
+    }
 }
 
-/// A modeled `StringBuilder.AppendInterpolatedStringHandler`: it forwards every
-/// `AppendLiteral`/`AppendFormatted` straight into the `StringBuilder` it was
-/// built over, which is exactly the real handler's behaviour.
+/// Pops a `&handler` local-ref and appends `text` to whatever it writes into.
+fn interp_append(emu: &mut Emulator, text: &str) -> Option<()> {
+    let slot = pop_local_ref(emu)?;
+    let handler = emu.local(slot).as_native()?;
+    handler
+        .with_mut::<InterpHandler, _>(|h| h.append(text))?
+        .then_some(())
+}
+
+/// The destination an interpolated-string handler writes into.
+enum InterpSink {
+    /// Forward into a target `StringBuilder` (the nested handler).
+    Builder(Native),
+    /// Accumulate an owned string (`DefaultInterpolatedStringHandler`).
+    Owned(String),
+}
+
+/// A modeled interpolated-string handler: `AppendLiteral`/`AppendFormatted` grow
+/// its [`InterpSink`], matching the real handler's behaviour.
 struct InterpHandler {
-    target: Native,
+    sink: InterpSink,
+}
+
+impl InterpHandler {
+    /// Appends `text` to the sink; `false` only if a `Builder` sink's target
+    /// isn't actually a `StringBuilder`.
+    fn append(&mut self, text: &str) -> bool {
+        match &mut self.sink {
+            InterpSink::Owned(buf) => {
+                buf.push_str(text);
+                true
+            }
+            InterpSink::Builder(sb) => sb
+                .with_mut::<StringBuilder, _>(|b| b.text.push_str(text))
+                .is_some(),
+        }
+    }
+
+    /// Takes the accumulated string of an owned handler, or `None` for a builder
+    /// handler (whose result lives in its target instead).
+    fn take_owned(&mut self) -> Option<String> {
+        match &mut self.sink {
+            InterpSink::Owned(buf) => Some(std::mem::take(buf)),
+            InterpSink::Builder(_) => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for InterpHandler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AppendInterpolatedStringHandler")
+        f.write_str("InterpolatedStringHandler")
     }
 }
 
 impl NativeObject for InterpHandler {
     fn type_name(&self) -> &'static str {
-        "AppendInterpolatedStringHandler"
+        "InterpolatedStringHandler"
     }
 }
 

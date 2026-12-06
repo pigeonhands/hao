@@ -55,6 +55,8 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::Buffer(m) => Intrinsic::System(system::buffer(m)?),
         W::String(m) => Intrinsic::System(system::string(m)?),
         W::Object(m) => Intrinsic::System(system::object(m)?),
+        W::Int32(m) => Intrinsic::System(system::int32(m)?),
+        W::Enum(m) => Intrinsic::System(system::enum_method(m)?),
         W::Convert(m) => Intrinsic::System(system::convert(m)?),
         W::BitConverter(m) => Intrinsic::System(system::bitconverter(m)?),
         W::File(m) => Intrinsic::Io(io::recognize_file(m)?),

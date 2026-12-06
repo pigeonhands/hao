@@ -1998,4 +1998,77 @@ mod tests {
         };
         assert_eq!(eval(&body, &[]), Some(Value::Str("[x]dmg".into())));
     }
+
+    #[test]
+    fn string_equality_operators() {
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode};
+        use hao::prelude::well_known::StringMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("Eq", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let eq = module
+            .import_well_known_method(StringMethod::OpEquality)
+            .unwrap();
+        let ne = module
+            .import_well_known_method(StringMethod::OpInequality)
+            .unwrap();
+        let call = |tok, a: &str, b: &str| MethodBody {
+            instructions: vec![
+                Instruction::ldstr(a),
+                Instruction::ldstr(b),
+                Instruction::call(tok),
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(eval(&call(eq.clone(), "a", "a"), &[]), Some(Value::I32(1)));
+        assert_eq!(eval(&call(eq, "a", "b"), &[]), Some(Value::I32(0)));
+        assert_eq!(eval(&call(ne, "a", "b"), &[]), Some(Value::I32(1)));
+    }
+
+    #[test]
+    fn int32_tostring() {
+        use hao::dotnet::signature::TypeSig;
+        use hao::prelude::well_known::Int32Method;
+        use hao::prelude::*;
+
+        let mut module = Module::new("I", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let to_string = module
+            .import_well_known_method(Int32Method::ToString)
+            .unwrap();
+        // int x = 42; return x.ToString();  (value-type instance call via &x)
+        let body = Emitter::build(|e| {
+            let x = e.declare_local(TypeSig::INT32);
+            e.ldc_i4(42);
+            e.stloc(x);
+            e.ldloca(x);
+            e.call(to_string);
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::Str("42".into())));
+    }
+
+    #[test]
+    fn enum_has_flag() {
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode};
+        use hao::prelude::well_known::EnumMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("En", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let has_flag = module
+            .import_well_known_method(EnumMethod::HasFlag)
+            .unwrap();
+        // (6).HasFlag(flag): set bit 1 and 2 -> HasFlag(2) true, HasFlag(1) false.
+        let call = |flag: i32| MethodBody {
+            instructions: vec![
+                Instruction::ldc_i4(6),
+                Instruction::ldc_i4(flag),
+                Instruction::callvirt(has_flag.clone()),
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(eval(&call(2), &[]), Some(Value::I32(1)));
+        assert_eq!(eval(&call(1), &[]), Some(Value::I32(0)));
+    }
 }
