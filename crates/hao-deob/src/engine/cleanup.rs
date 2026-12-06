@@ -12,7 +12,8 @@
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 
 use crate::engine::blocks::Blocks;
-use crate::engine::emul::{Emulator, Value};
+use crate::engine::emul::Emulator;
+use crate::engine::value::Value;
 
 /// Runs the cleanup peepholes to a fixpoint. Returns whether anything changed.
 pub fn cleanup(blocks: &mut Blocks) -> bool {

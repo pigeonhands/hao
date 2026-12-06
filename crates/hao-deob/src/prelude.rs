@@ -55,8 +55,9 @@ pub use crate::pipeline::{deobfuscate, Deobfuscator, Detection, Pipeline};
 // The engine a strategy drives: the mutable block graph, the emulator, and the
 // value/control-flow passes.
 pub use crate::engine::blocks::{Block, BlockId, Blocks};
-pub use crate::engine::emul::{Emulator, Value};
+pub use crate::engine::emul::Emulator;
 pub use crate::engine::inline::{inline_calls, CallResolver, PureMethodResolver};
+pub use crate::engine::value::Value;
 pub use crate::engine::{cflow, cleanup, inline, interp};
 
 // The `hao` types most strategies read or rewrite.

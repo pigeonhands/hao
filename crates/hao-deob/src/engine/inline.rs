@@ -11,8 +11,9 @@
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 
 use crate::engine::blocks::Blocks;
-use crate::engine::emul::{Emulator, Value};
+use crate::engine::emul::Emulator;
 use crate::engine::interp;
+use crate::engine::value::Value;
 
 /// Resolves the constant a recognized pure call returns, given its (all known)
 /// arguments in parameter order (`this` first for instance methods).

@@ -12,16 +12,11 @@
 //! numeric constant decoders obfuscators emit (pure integer math, often with a
 //! loop) reduce to.
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
-use hao::prelude::well_known::{
-    ArrayTypeMethod, BufferMethod, EncodingMethod, MemoryStreamMethod, ObjectMethod,
-    RuntimeHelpersMethod, StreamMethod, StringMethod, TypeMethod, WellKnownMethod,
-};
 
-use crate::emul::{ByteStream, Emulator, TextEncoding, Value};
+use crate::emul::Emulator;
+use crate::value::Value;
+use crate::{intrinsics, opcodes};
 
 /// Instructions executed before giving up — guards loops and non-termination.
 pub const DEFAULT_BUDGET: usize = 1 << 20;
@@ -166,89 +161,13 @@ fn run(
                 pc + 1
             }
             // `newobj MemoryStream(byte[])`: wrap the byte buffer in a stream.
-            OpCode::Newobj if is_memorystream_ctor(insn) => {
-                let argc = member_param_count(insn);
-                let mut call_args = vec![Value::Unknown; argc];
-                for slot in call_args.iter_mut().rev() {
-                    *slot = emu.pop();
-                }
-                let bytes = call_args.iter().find_map(array_bytes)?;
-                emu.push(Value::Stream(Rc::new(RefCell::new(ByteStream {
-                    bytes,
-                    pos: 0,
-                }))));
+            OpCode::Newobj if intrinsics::is_memorystream_ctor(insn) => {
+                intrinsics::newobj_stream(insn, &mut emu)?;
                 pc + 1
             }
             OpCode::Call | OpCode::Callvirt => {
-                if let Some(intr) = intrinsic(insn) {
-                    match intr {
-                        Intrinsic::InitializeArray => {
-                            emu.pop(); // the field handle
-                            let array = emu.pop();
-                            let bytes = field_rva_before(code, pc);
-                            if let (Value::Array(a), Some(bytes)) = (array, bytes) {
-                                fill_array(&a, &bytes);
-                            }
-                        }
-                        Intrinsic::Encoding(scheme) => emu.push(Value::Encoding(scheme)),
-                        // `string.Intern(s)` returns the same string: leave it.
-                        Intrinsic::Intern => {}
-                        Intrinsic::GetString => {
-                            let s = get_string(&mut emu, insn)?;
-                            emu.push(Value::Str(s));
-                        }
-                        Intrinsic::Opaque => {
-                            if let Operand::Token(t) = &insn.operand {
-                                if let Some(sig) = t.method_sig() {
-                                    let pops = sig.params.len() + usize::from(sig.has_this());
-                                    for _ in 0..pops {
-                                        emu.pop();
-                                    }
-                                    if !sig.ret.is_void() {
-                                        emu.push(Value::Unknown);
-                                    }
-                                }
-                            }
-                        }
-                        Intrinsic::StreamLength => match emu.pop() {
-                            Value::Stream(s) => emu.push(Value::I32(s.borrow().bytes.len() as i32)),
-                            _ => return None,
-                        },
-                        Intrinsic::StreamRead1 => match emu.pop() {
-                            Value::Stream(s) => {
-                                let mut st = s.borrow_mut();
-                                let byte = if st.pos < st.bytes.len() {
-                                    let b = st.bytes[st.pos] as i32;
-                                    st.pos += 1;
-                                    b
-                                } else {
-                                    -1
-                                };
-                                emu.push(Value::I32(byte));
-                            }
-                            _ => return None,
-                        },
-                        Intrinsic::StreamReadBuf => {
-                            let count = usize::try_from(emu.pop().as_i32()?).ok()?;
-                            let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
-                            let (buffer, stream) = (emu.pop(), emu.pop());
-                            let (Value::Array(buf), Value::Stream(s)) = (buffer, stream) else {
-                                return None;
-                            };
-                            let mut st = s.borrow_mut();
-                            let n = count.min(st.bytes.len().saturating_sub(st.pos));
-                            {
-                                let mut b = buf.borrow_mut();
-                                for k in 0..n {
-                                    if let Some(slot) = b.get_mut(offset + k) {
-                                        *slot = Value::I32(st.bytes[st.pos + k] as i32);
-                                    }
-                                }
-                            }
-                            st.pos += n;
-                            emu.push(Value::I32(n as i32));
-                        }
-                    }
+                if let Some(intr) = intrinsics::recognize(insn) {
+                    intrinsics::apply(intr, &mut emu, insn, code, pc)?;
                     pc + 1
                 } else {
                     // An in-module static method: interpret it recursively, sharing
@@ -366,9 +285,9 @@ fn is_interpretable_stateful(body: &MethodBody) -> bool {
 fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
     body.exception_handlers.is_empty()
         && body.instructions.iter().all(|i| {
-            is_value_opcode(i.opcode)
-                || is_array_opcode(i.opcode)
-                || is_branch_opcode(i.opcode)
+            opcodes::is_value(i.opcode)
+                || opcodes::is_array(i.opcode)
+                || opcodes::is_branch(i.opcode)
                 || i.opcode == OpCode::Ret
                 || i.opcode == OpCode::Ldtoken
                 || matches!(
@@ -380,12 +299,13 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                         | OpCode::Initobj
                         | OpCode::Sizeof
                 )
-                || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt) && intrinsic(i).is_some())
-                || (i.opcode == OpCode::Newobj && is_memorystream_ctor(i))
-                || is_pointer_read_opcode(i.opcode)
+                || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt)
+                    && intrinsics::recognize(i).is_some())
+                || (i.opcode == OpCode::Newobj && intrinsics::is_memorystream_ctor(i))
+                || opcodes::is_pointer_read(i.opcode)
                 || (allow_statics
                     && (matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)
-                        || is_pointer_write_opcode(i.opcode)))
+                        || opcodes::is_pointer_write(i.opcode)))
                 // An in-module static call (incl. a generic instantiation); its
                 // interpretability is checked when executed (failure abandons
                 // the whole evaluation).
@@ -426,107 +346,6 @@ fn static_set(
     match statics.iter_mut().find(|(f, _)| f.ptr_eq(field)) {
         Some(slot) => slot.1 = value,
         None => statics.push((field.clone(), value)),
-    }
-}
-
-/// A BCL call the interpreter models directly (rather than executing its body).
-/// All are side-effect-free, so admitting them keeps inlining sound.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Intrinsic {
-    /// `RuntimeHelpers.InitializeArray(array, fieldHandle)` — fill `array` from
-    /// the FieldRVA bytes of the field named by the preceding `ldtoken`.
-    InitializeArray,
-    /// An `Encoding` property getter (`get_UTF8`/`get_Unicode`/`get_ASCII`).
-    Encoding(TextEncoding),
-    /// `Encoding.GetString(byte[])` or `GetString(byte[], int, int)`.
-    GetString,
-    /// `string.Intern(string)` — identity.
-    Intern,
-    /// A pure BCL call whose result we don't model (e.g. `Buffer.BlockCopy`,
-    /// `Array.CreateInstance`, the `Type` reflection helpers): consumes its
-    /// arguments and yields `Unknown`. Admitting it lets a method interpret even
-    /// when an unreachable branch uses it; the reachable path either never calls
-    /// it or sees `Unknown` and bails.
-    Opaque,
-    /// `Stream.get_Length` on a modeled `MemoryStream`.
-    StreamLength,
-    /// `Stream.ReadByte` — read one byte and advance (or -1 at end).
-    StreamRead1,
-    /// `Stream.Read(byte[], int, int)` — read into a buffer and advance.
-    StreamReadBuf,
-}
-
-/// The intrinsic a call targets, matched by the WellKnown method it resolves to
-/// ([`MemberToken::well_known_method`]) — so no method-name strings live here,
-/// and an in-module method can never masquerade as a BCL intrinsic.
-fn intrinsic(insn: &Instruction) -> Option<Intrinsic> {
-    let Operand::Token(token) = &insn.operand else {
-        return None;
-    };
-    use WellKnownMethod as W;
-    Some(match token.well_known_method()? {
-        W::RuntimeHelpers(RuntimeHelpersMethod::InitializeArray) => Intrinsic::InitializeArray,
-        W::Encoding(EncodingMethod::GetUtf8) => Intrinsic::Encoding(TextEncoding::Utf8),
-        W::Encoding(EncodingMethod::GetUnicode) => Intrinsic::Encoding(TextEncoding::Utf16Le),
-        W::Encoding(EncodingMethod::GetAscii) => Intrinsic::Encoding(TextEncoding::Ascii),
-        W::Encoding(EncodingMethod::GetString | EncodingMethod::GetStringPart) => {
-            Intrinsic::GetString
-        }
-        W::String(StringMethod::Intern) => Intrinsic::Intern,
-        W::Buffer(BufferMethod::BlockCopy)
-        | W::ArrayType(ArrayTypeMethod::CreateInstance)
-        | W::Type(TypeMethod::GetTypeFromHandle | TypeMethod::GetElementType)
-        | W::Object(ObjectMethod::GetType) => Intrinsic::Opaque,
-        W::Stream(StreamMethod::GetLength) => Intrinsic::StreamLength,
-        W::Stream(StreamMethod::ReadByte) => Intrinsic::StreamRead1,
-        W::Stream(StreamMethod::Read) => Intrinsic::StreamReadBuf,
-        _ => return None,
-    })
-}
-
-/// Evaluates an `Encoding.GetString` call: pops the (optional) `count`/`start`,
-/// the byte array, and the `Encoding` receiver, and decodes the slice.
-fn get_string(emu: &mut Emulator, insn: &Instruction) -> Option<String> {
-    let has_range = member_param_count(insn) >= 3;
-    let (start, count) = if has_range {
-        let count = emu.pop().as_i32()?;
-        let start = emu.pop().as_i32()?;
-        (start, Some(count))
-    } else {
-        (0, None)
-    };
-    let array = emu.pop();
-    let scheme = match emu.pop() {
-        Value::Encoding(e) => e,
-        _ => return None,
-    };
-    let bytes = array_bytes(&array)?;
-    let start = usize::try_from(start).ok()?;
-    let slice = match count {
-        Some(c) => bytes.get(start..start + usize::try_from(c).ok()?)?,
-        None => bytes.get(start..)?,
-    };
-    Some(scheme.decode(slice))
-}
-
-/// The low byte of each element of a byte array value.
-fn array_bytes(value: &Value) -> Option<Vec<u8>> {
-    match value {
-        Value::Array(a) => Some(
-            a.borrow()
-                .iter()
-                .map(|v| v.as_i32().unwrap_or(0) as u8)
-                .collect(),
-        ),
-        _ => None,
-    }
-}
-
-/// The declared parameter count (excluding `this`) of a call's target.
-fn member_param_count(insn: &Instruction) -> usize {
-    match &insn.operand {
-        Operand::Token(token) => token.method_sig().map_or(0, |s| s.params.len()),
-        _ => 0,
     }
 }
 
@@ -600,231 +419,6 @@ fn execute_call(
         None if returns_value => CallEval::Unevaluable,
         _ => CallEval::Void,
     }
-}
-
-/// Whether `insn` is `newobj MemoryStream(byte[])`.
-fn is_memorystream_ctor(insn: &Instruction) -> bool {
-    matches!(
-        &insn.operand,
-        Operand::Token(t)
-            if t.well_known_method() == Some(MemoryStreamMethod::NewFromBytes.into())
-    )
-}
-
-/// The FieldRVA bytes of the field in the `ldtoken` immediately before `pc`.
-fn field_rva_before(code: &[Instruction], pc: usize) -> Option<Vec<u8>> {
-    let prev = code.get(pc.checked_sub(1)?)?;
-    if prev.opcode != OpCode::Ldtoken {
-        return None;
-    }
-    match &prev.operand {
-        Operand::Token(MemberToken::Field(f)) => f.get().initial_value.clone(),
-        _ => None,
-    }
-}
-
-/// Fills `array` with `bytes`, unpacking little-endian per the element width
-/// implied by `bytes.len() / array.len()` (1/2/4 → i32, 8 → i64).
-fn fill_array(array: &Rc<RefCell<Vec<Value>>>, bytes: &[u8]) {
-    let mut a = array.borrow_mut();
-    if a.is_empty() {
-        return;
-    }
-    let width = bytes.len() / a.len();
-    for (i, slot) in a.iter_mut().enumerate() {
-        let start = i * width;
-        let chunk = match bytes.get(start..start + width) {
-            Some(c) => c,
-            None => break,
-        };
-        *slot = match width {
-            1 => Value::I32(chunk[0] as i32),
-            2 => Value::I32(u16::from_le_bytes([chunk[0], chunk[1]]) as i32),
-            4 => Value::I32(i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])),
-            8 => Value::I64(i64::from_le_bytes(chunk.try_into().unwrap())),
-            _ => Value::Unknown,
-        };
-    }
-}
-
-/// Managed-pointer reads: `ldelema` (take an element's address) and the `ldind`
-/// family (read through it). Side-effect-free, so allowed in both modes.
-fn is_pointer_read_opcode(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Ldelema
-            | Ldind_I1
-            | Ldind_U1
-            | Ldind_I2
-            | Ldind_U2
-            | Ldind_I4
-            | Ldind_U4
-            | Ldind_I8
-            | Ldind_I
-            | Ldind_R4
-            | Ldind_R8
-            | Ldind_Ref
-    )
-}
-
-/// Managed-pointer writes (`stind`): allowed only in the stateful mode, since a
-/// `stind` into an array taken from a static mutates global state.
-fn is_pointer_write_opcode(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Stind_I1 | Stind_I2 | Stind_I4 | Stind_I8 | Stind_I | Stind_R4 | Stind_R8 | Stind_Ref
-    )
-}
-
-/// Array opcodes the emulator models concretely. `ldelema` is a pointer read
-/// (see [`is_pointer_read_opcode`]), handled separately.
-fn is_array_opcode(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Newarr
-            | Ldlen
-            | Ldelem_I1
-            | Ldelem_U1
-            | Ldelem_I2
-            | Ldelem_U2
-            | Ldelem_I4
-            | Ldelem_U4
-            | Ldelem_I8
-            | Ldelem_I
-            | Ldelem_R4
-            | Ldelem_R8
-            | Ldelem_Ref
-            | Ldelem
-            | Stelem_I1
-            | Stelem_I2
-            | Stelem_I4
-            | Stelem_I8
-            | Stelem_I
-            | Stelem_R4
-            | Stelem_R8
-            | Stelem_Ref
-            | Stelem
-    )
-}
-
-/// Whether `op` pushes/combines values with no side effect or control flow.
-pub fn is_value_opcode(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Nop | Dup
-            | Pop
-            | Ldnull
-            | Ldc_I4_M1
-            | Ldc_I4_0
-            | Ldc_I4_1
-            | Ldc_I4_2
-            | Ldc_I4_3
-            | Ldc_I4_4
-            | Ldc_I4_5
-            | Ldc_I4_6
-            | Ldc_I4_7
-            | Ldc_I4_8
-            | Ldc_I4_S
-            | Ldc_I4
-            | Ldc_I8
-            | Ldc_R4
-            | Ldc_R8
-            | Ldstr
-            | Ldarg_0
-            | Ldarg_1
-            | Ldarg_2
-            | Ldarg_3
-            | Ldarg
-            | Ldarg_S
-            | Ldloc_0
-            | Ldloc_1
-            | Ldloc_2
-            | Ldloc_3
-            | Ldloc
-            | Ldloc_S
-            | Stloc_0
-            | Stloc_1
-            | Stloc_2
-            | Stloc_3
-            | Stloc
-            | Stloc_S
-            | Add
-            | Sub
-            | Mul
-            | Div
-            | Div_Un
-            | Rem
-            | Rem_Un
-            | And
-            | Or
-            | Xor
-            | Shl
-            | Shr
-            | Shr_Un
-            | Neg
-            | Not
-            | Add_Ovf
-            | Add_Ovf_Un
-            | Sub_Ovf
-            | Sub_Ovf_Un
-            | Mul_Ovf
-            | Mul_Ovf_Un
-            | Conv_I1
-            | Conv_U1
-            | Conv_I2
-            | Conv_U2
-            | Conv_I4
-            | Conv_U4
-            | Conv_I8
-            | Conv_U8
-            | Conv_I
-            | Conv_U
-            | Conv_R4
-            | Conv_R8
-            | Conv_R_Un
-            | Ceq
-            | Cgt
-            | Cgt_Un
-            | Clt
-            | Clt_Un
-    )
-}
-
-fn is_branch_opcode(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Br | Br_S
-            | Brtrue
-            | Brtrue_S
-            | Brfalse
-            | Brfalse_S
-            | Beq
-            | Beq_S
-            | Bne_Un
-            | Bne_Un_S
-            | Bge
-            | Bge_S
-            | Bge_Un
-            | Bge_Un_S
-            | Bgt
-            | Bgt_S
-            | Bgt_Un
-            | Bgt_Un_S
-            | Ble
-            | Ble_S
-            | Ble_Un
-            | Ble_Un_S
-            | Blt
-            | Blt_S
-            | Blt_Un
-            | Blt_Un_S
-            | Switch
-    )
 }
 
 #[cfg(test)]

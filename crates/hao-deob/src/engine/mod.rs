@@ -14,5 +14,5 @@ pub mod cleanup;
 pub mod inline;
 
 // The IL evaluator now lives in its own crate; re-export so engine passes and
-// protectors keep using `crate::engine::{emul, interp}`.
-pub use hao_vm::{emul, interp};
+// protectors keep using `crate::engine::{value, emul, interp}`.
+pub use hao_vm::{emul, interp, value};
