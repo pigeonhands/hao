@@ -63,6 +63,30 @@ pub fn eval_with_statics(
     run(body, args, DEFAULT_BUDGET, statics, 0).filter(Value::is_known)
 }
 
+/// Interprets an in-module `method` with concrete `args`, returning the value it
+/// computes. An instance method takes its receiver (`this`) as argument 0 — build
+/// one with [`ObjectBuilder`](crate::value::ObjectBuilder). This is the entry
+/// point for running a method of a loaded module straight from its
+/// [`Method`] entry; it uses a fresh static store (see [`run_method_with`] to
+/// share one, e.g. after running type initializers).
+///
+/// Returns `None` if the method has no body, isn't interpretable, needs an
+/// argument that isn't known, or exceeds the step budget.
+pub fn run_method(method: &Entry<Method>, args: &[Value]) -> Option<Value> {
+    run_method_with(method, args, &mut StaticStore::new())
+}
+
+/// [`run_method`] against a caller-supplied static store, so static state (filled
+/// by a `.cctor` or a previous call) persists across invocations.
+pub fn run_method_with(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+) -> Option<Value> {
+    let body = method.get().body.clone()?;
+    eval_with_statics(&body, args, statics)
+}
+
 /// Maximum nested in-module call depth before giving up (guards recursion).
 const MAX_CALL_DEPTH: usize = 64;
 
@@ -1500,5 +1524,50 @@ mod tests {
             eval_with_statics(&caller, &[], &mut StaticStore::new()),
             Some(Value::I32(2))
         );
+    }
+
+    #[test]
+    fn run_method_on_a_built_object() {
+        // class Box { int V; int Get() => this.V; }
+        // Build a Box{V=42} with ObjectBuilder, run Get on it from its Method entry.
+        use crate::ObjectBuilder;
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+        use hao::prelude::well_known::SystemType;
+        use hao::prelude::*;
+
+        let mut module = Module::new("B", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let class = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "B",
+            "Box",
+            Some(object),
+        ));
+        let v = class.add_field(Field::new(
+            FieldFlags::Public,
+            "V",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let get = class.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::HideBySig,
+                "Get",
+                MethodSig::new_instance(TypeSig::INT32, vec![]),
+            )
+            .with_body(MethodBody {
+                instructions: vec![
+                    Instruction::simple(OpCode::Ldarg_0),
+                    Instruction::new(OpCode::Ldfld, Operand::Token(v.clone().into())),
+                    Instruction::simple(OpCode::Ret),
+                ],
+                ..Default::default()
+            }),
+        );
+
+        let this = ObjectBuilder::new(class)
+            .field_named("V", Value::I32(42))
+            .expect("Box has field V")
+            .build();
+        assert_eq!(run_method(&get, &[this]), Some(Value::I32(42)));
     }
 }

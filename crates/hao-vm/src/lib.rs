@@ -65,5 +65,8 @@ mod intrinsics;
 mod opcodes;
 
 pub use emul::Emulator;
-pub use interp::{eval, eval_with_budget, eval_with_statics, is_interpretable, StaticStore};
-pub use value::{Array, ByteStream, TextEncoding, Value};
+pub use interp::{
+    eval, eval_with_budget, eval_with_statics, is_interpretable, run_method, run_method_with,
+    StaticStore,
+};
+pub use value::{Array, ByteStream, ObjectBuilder, TextEncoding, Value};

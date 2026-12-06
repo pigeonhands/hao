@@ -115,6 +115,59 @@ impl ObjectState {
     }
 }
 
+/// Builds a [`Value::Object`] to hand to the interpreter as a method argument or
+/// receiver (`this`). Set fields by their [`Entry<Field>`] or by name on the
+/// object's type, then [`build`](ObjectBuilder::build).
+///
+/// ```no_run
+/// # use hao_vm::{ObjectBuilder, Value};
+/// # fn demo(ty: hao::dotnet::entries::Entry<hao::dotnet::entries::TypeDef>) -> Option<Value> {
+/// let this = ObjectBuilder::new(ty)
+///     .field_named("Health", Value::I32(100))?
+///     .field_named("Name", Value::Str("hero".into()))?
+///     .build();
+/// # Some(this)
+/// # }
+/// ```
+pub struct ObjectBuilder {
+    state: ObjectState,
+}
+
+impl ObjectBuilder {
+    /// A fresh object of type `ty`, with all fields at their defaults.
+    pub fn new(ty: Entry<TypeDef>) -> Self {
+        Self {
+            state: ObjectState::new(ty),
+        }
+    }
+
+    /// Sets a field by its entry.
+    pub fn field(mut self, field: &Entry<Field>, value: Value) -> Self {
+        self.state.store(field, value);
+        self
+    }
+
+    /// Sets a field by name, resolved on the object's type. Returns `None` if the
+    /// type has no field with that name.
+    pub fn field_named(mut self, name: &str, value: Value) -> Option<Self> {
+        let field = self
+            .state
+            .ty
+            .get()
+            .fields
+            .iter()
+            .find(|f| f.get().name == name)
+            .cloned()?;
+        self.state.store(&field, value);
+        Some(self)
+    }
+
+    /// Finishes the object, ready to pass to the interpreter.
+    pub fn build(self) -> Value {
+        Value::Object(std::rc::Rc::new(std::cell::RefCell::new(self.state)))
+    }
+}
+
 /// A modeled [`MemoryStream`](Value::Stream): a shared backing byte buffer (so
 /// writes are visible through the `byte[]` it was built over), a read/write
 /// position, and whether it was opened writable.
