@@ -133,8 +133,9 @@ impl Emulator {
         self.args.get(i).cloned().unwrap_or(Value::Unknown)
     }
 
-    fn local(&self, i: usize) -> Value {
-        self.locals.get(i).cloned().unwrap_or(Value::Unknown)
+    /// The current value of local `index` (`Unknown` if out of range).
+    pub fn local(&self, index: usize) -> Value {
+        self.locals.get(index).cloned().unwrap_or(Value::Unknown)
     }
 
     fn bin(

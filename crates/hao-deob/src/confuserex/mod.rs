@@ -6,9 +6,12 @@
 //! control-flow unflattening and constant/string decryption land here on top of
 //! the protector-agnostic engine ([`crate::cflow`], [`crate::emul`]).
 
+pub mod control_flow;
+
 use hao::dotnet::entries::CustomAttribute;
 use hao::Module;
 
+use crate::blocks::Blocks;
 use crate::{Deobfuscator, Result};
 
 /// Deobfuscator for assemblies protected with ConfuserEx or a derivative.
@@ -32,9 +35,19 @@ impl Deobfuscator for ConfuserEx {
                 .is_some_and(|a| stamped(&a.get().custom_attributes))
     }
 
-    fn deobfuscate(&self, _module: &mut Module) -> Result<()> {
-        // TODO: control-flow unflattening, then constant and string decryption.
-        // `pipeline::deobfuscate` runs the generic engine cleanup afterwards.
+    fn deobfuscate(&self, module: &mut Module) -> Result<()> {
+        // Control-flow unflattening per method; the generic engine cleanup in
+        // `pipeline::deobfuscate` then removes the orphaned dispatchers and dead
+        // state assignments. Constant/string decryption plug in here next.
+        for method in module.all_methods() {
+            method.edit_body(|body| {
+                let mut blocks = Blocks::from_body(body);
+                if control_flow::unflatten(&mut blocks) {
+                    crate::cflow::simplify(&mut blocks);
+                    *body = blocks.to_body();
+                }
+            });
+        }
         Ok(())
     }
 }
