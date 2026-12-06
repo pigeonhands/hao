@@ -240,20 +240,51 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
 }
 
 /// Shuffles a method's basic blocks and reconnects them with explicit branches
-/// (via `Cfg::generate`), preserving behaviour. Skips methods with exception
-/// handlers (regions must stay contiguous) or fewer than 3 blocks.
+/// (via `Cfg::generate`), preserving behaviour. Blocks inside an exception
+/// region (and the entry) are pinned so regions stay contiguous; the rest are
+/// shuffled among their slots.
 fn jumble(body: &MethodBody, rng: &mut Random) -> Option<MethodBody> {
-    if !body.exception_handlers.is_empty() {
-        return None;
-    }
     let cfg = Cfg::parse(body);
     let n = cfg.len();
     if n < 3 {
         return None;
     }
-    // Keep the entry block first; shuffle the rest.
-    let mut order: Vec<usize> = (0..n).collect();
-    rng.shuffle(&mut order[1..]);
+
+    // Blocks covered by any exception region, including the block right after a
+    // region (the end boundary points at it): moving it would invert the
+    // region's length. Ranges are inclusive of the end so that block is pinned.
+    let pinned_index = |idx: usize| -> bool {
+        body.exception_handlers.iter().any(|h| {
+            let in_try = (h.try_start.0..=h.try_end.0).contains(&idx);
+            let in_handler = (h.handler_start.0..=h.handler_end.0).contains(&idx);
+            let in_filter =
+                matches!(h.kind, HandlerKind::Filter(f) if (f.0..=h.handler_start.0).contains(&idx));
+            in_try || in_handler || in_filter
+        })
+    };
+    // Pin the entry and every region block; shuffle only the free blocks.
+    let pinned: Vec<bool> = cfg
+        .blocks()
+        .iter()
+        .enumerate()
+        .map(|(i, b)| i == 0 || pinned_index(b.orig_start()))
+        .collect();
+    let free: Vec<usize> = (0..n).filter(|&b| !pinned[b]).collect();
+    if free.len() < 2 {
+        return None; // nothing meaningful to shuffle
+    }
+    let mut shuffled = free.clone();
+    rng.shuffle(&mut shuffled);
+
+    let mut order = vec![0usize; n];
+    for b in 0..n {
+        if pinned[b] {
+            order[b] = b;
+        }
+    }
+    for (slot, &blk) in free.iter().zip(shuffled.iter()) {
+        order[*slot] = blk;
+    }
     Some(cfg.generate(&order))
 }
 
