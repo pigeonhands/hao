@@ -118,6 +118,26 @@ let only_mine = Obfuscator::new().add_protection(Nopper);
 Draw any randomness from `cx.rng.stream("your-pass-name")` so your choices are reproducible and
 independent of the other passes.
 
+## Command line
+
+The crate is also a binary. With no `--only`, it runs the default set
+(`Obfuscator::all`); the opt-in protections (`resources`, `anti-tamper`) are run
+only when named. Output goes through `Obfuscator::write`, so write-side
+protections (anti-tamper's trailer) are applied.
+
+```sh
+cargo run -p hao-obf -- input.dll -o protected.dll          # default protections
+cargo run -p hao-obf -- input.dll --only rename,control-flow --cf-mode jump
+cargo run -p hao-obf -- input.dll --without typescramble --rename-public
+cargo run -p hao-obf -- input.dll --only anti-tamper --symbols names.map -v
+```
+
+Options: `-o/--output`, `--seed <n>`, `--only <list>`, `--without <list>`,
+`--rename-public`, `--cf-mode switch|jump`, `--symbols <path>`, `-v/--verbose`,
+`-h/--help`. Protection names: `constants`, `reference-proxy`, `rename`,
+`anti-debug`, `control-flow`, `typescramble`, `resources`, `anti-tamper`,
+`anti-ildasm`.
+
 ## Documentation
 
 The API docs are on [docs.rs](https://docs.rs/hao-obf/latest/hao_obf/). Start with
