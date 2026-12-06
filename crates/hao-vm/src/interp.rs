@@ -25,6 +25,69 @@ use crate::{intrinsics, opcodes};
 /// Instructions executed before giving up — guards loops and non-termination.
 pub const DEFAULT_BUDGET: usize = 1 << 20;
 
+/// A host for the VM's file reads (`File.ReadAllBytes`/`File.ReadAllText`). The
+/// interpreter never touches the filesystem itself — it calls through this trait
+/// only when one is supplied in [`VmOptions::io`], so the embedder decides what,
+/// if anything, a file read means. That keeps the core sandboxed and portable:
+/// native code can plug in [`StdFileIo`] (real `std::fs`), while a `wasm32` build
+/// — where `std::fs` isn't available — can back it with a virtual filesystem, a
+/// bundled asset map, an async fetch bridge, or a deny-all that returns `None`.
+///
+/// `read` returns the file's raw bytes, or `None` if the path is unknown or
+/// access is denied; a `None` makes the originating call degrade to `Unknown`,
+/// just like any unmodeled BCL method.
+pub trait FileIo {
+    /// The bytes of the file at `path`, or `None` if unavailable/denied.
+    fn read(&self, path: &str) -> Option<Vec<u8>>;
+}
+
+/// A [`FileIo`] backed by the real filesystem via [`std::fs`]. Available with the
+/// default `std-fs` feature; a build without it (e.g. `wasm32`, which has no
+/// filesystem) must supply its own [`FileIo`]. Any read error (missing file,
+/// permission denied) becomes `None`.
+#[cfg(feature = "std-fs")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StdFileIo;
+
+#[cfg(feature = "std-fs")]
+impl FileIo for StdFileIo {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+}
+
+/// Tunables for a VM run. Start from [`VmOptions::default`] and adjust fields;
+/// [`eval`] and [`run_method`] use the defaults (sandboxed, no file IO).
+#[derive(Clone, Copy)]
+pub struct VmOptions<'a> {
+    /// Instructions executed before a run bails (guards non-termination).
+    pub budget: usize,
+    /// The file-read host, or `None` (the default) to keep the run fully
+    /// sandboxed. When `None`, `File.ReadAllBytes`/`ReadAllText` degrade to
+    /// `Unknown` instead of touching any filesystem. Set it only to interpret
+    /// code whose result genuinely depends on reading a file, and only with a
+    /// handler you trust (see [`StdFileIo`] for the native filesystem).
+    pub io: Option<&'a dyn FileIo>,
+}
+
+impl Default for VmOptions<'_> {
+    fn default() -> Self {
+        Self {
+            budget: DEFAULT_BUDGET,
+            io: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for VmOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VmOptions")
+            .field("budget", &self.budget)
+            .field("io", &self.io.is_some())
+            .finish()
+    }
+}
+
 /// Interprets `body` with concrete `args`, returning the value it returns, if
 /// the method [is interpretable](is_interpretable), terminates within
 /// [`DEFAULT_BUDGET`] steps, and returns a known value.
@@ -37,7 +100,11 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
     if !is_interpretable(body) {
         return None;
     }
-    run(body, args, budget, &mut StaticStore::new(), 0).filter(Value::is_known)
+    let opts = VmOptions {
+        budget,
+        ..VmOptions::default()
+    };
+    run(body, args, opts, &mut StaticStore::new(), 0).filter(Value::is_known)
 }
 
 /// A shared static-field store: `(field, value)` pairs, matched by identity.
@@ -60,7 +127,7 @@ pub fn eval_with_statics(
     if !is_interpretable_stateful(body) {
         return None;
     }
-    run(body, args, DEFAULT_BUDGET, statics, 0).filter(Value::is_known)
+    run(body, args, VmOptions::default(), statics, 0).filter(Value::is_known)
 }
 
 /// Interprets an in-module `method` with concrete `args`, returning the value it
@@ -83,8 +150,22 @@ pub fn run_method_with(
     args: &[Value],
     statics: &mut StaticStore,
 ) -> Option<Value> {
+    run_method_with_options(method, args, statics, VmOptions::default())
+}
+
+/// [`run_method_with`] under explicit [`VmOptions`] — e.g. to raise the step
+/// budget or set [`allow_io`](VmOptions::allow_io) so the method may read files.
+pub fn run_method_with_options(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Option<Value> {
     let body = method.get().body.clone()?;
-    eval_with_statics(&body, args, statics)
+    if !is_interpretable_stateful(&body) {
+        return None;
+    }
+    run(&body, args, opts, statics, 0).filter(Value::is_known)
 }
 
 /// Maximum nested in-module call depth before giving up (guards recursion).
@@ -93,7 +174,7 @@ const MAX_CALL_DEPTH: usize = 64;
 fn run(
     body: &MethodBody,
     args: &[Value],
-    budget: usize,
+    opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
 ) -> Option<Value> {
@@ -107,7 +188,7 @@ fn run(
     let mut steps = 0usize;
     while pc < code.len() {
         steps += 1;
-        if steps > budget {
+        if steps > opts.budget {
             return None;
         }
         let insn = &code[pc];
@@ -246,7 +327,7 @@ fn run(
             OpCode::Newobj => {
                 match &insn.operand {
                     Operand::Token(token) if callee_method(token).is_some() => {
-                        construct(insn, &mut emu, budget, statics, depth)?;
+                        construct(insn, &mut emu, opts, statics, depth)?;
                     }
                     _ => intrinsics::unmodeled_call(insn, &mut emu, true)?,
                 }
@@ -254,12 +335,12 @@ fn run(
             }
             OpCode::Call | OpCode::Callvirt => {
                 if let Some(intr) = intrinsics::recognize(insn) {
-                    intrinsics::apply(intr, &mut emu, insn, code, pc)?;
+                    intrinsics::apply(intr, &mut emu, insn, code, pc, opts.io)?;
                 } else if let Operand::Token(token) = &insn.operand {
                     match callee_method(token) {
                         // An in-module method: interpret its body recursively,
                         // sharing the static store (so a cctor can run a decoder).
-                        Some(method) => match invoke(&method, &mut emu, budget, statics, depth) {
+                        Some(method) => match invoke(&method, &mut emu, opts, statics, depth) {
                             CallEval::Value(v) => emu.push(v),
                             CallEval::Void => {}
                             CallEval::Unevaluable => return None,
@@ -545,7 +626,7 @@ enum CallEval {
 fn invoke(
     method: &Entry<Method>,
     emu: &mut Emulator,
-    budget: usize,
+    opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
 ) -> CallEval {
@@ -574,7 +655,7 @@ fn invoke(
             *arg = emu.local(n);
         }
     }
-    match run(&body, &call_args, budget, statics, depth + 1) {
+    match run(&body, &call_args, opts, statics, depth + 1) {
         // A real bail: the method couldn't be fully interpreted, so its side
         // effects are incomplete and any result untrustworthy — abandon the whole
         // evaluation rather than silently proceed with half-applied state.
@@ -598,7 +679,7 @@ fn invoke(
 fn construct(
     insn: &Instruction,
     emu: &mut Emulator,
-    budget: usize,
+    opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
 ) -> Option<()> {
@@ -629,7 +710,7 @@ fn construct(
     // Run the constructor over the new object. A bail means it couldn't be fully
     // interpreted, so the instance is only partially initialized — abandon rather
     // than push a half-built object whose fields would read as misleading defaults.
-    run(&body, &call_args, budget, statics, depth + 1)?;
+    run(&body, &call_args, opts, statics, depth + 1)?;
     emu.push(Value::Object(obj));
     Some(())
 }
@@ -1569,5 +1650,198 @@ mod tests {
             .expect("Box has field V")
             .build();
         assert_eq!(run_method(&get, &[this]), Some(Value::I32(42)));
+    }
+
+    #[test]
+    fn string_ops_fold() {
+        // return ("foo" + "bar").Substring(1, 3).ToUpper();   => "OOB"
+        // Exercises name-collapsed overloads: Concat/Substring are chosen by the
+        // call's parameter count, not the (first-declared) well-known variant.
+        use hao::dotnet::il::Emitter;
+        use hao::prelude::well_known::StringMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("S", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let concat = module
+            .import_well_known_method(StringMethod::Concat2)
+            .unwrap();
+        let substring = module
+            .import_well_known_method(StringMethod::SubstringLen)
+            .unwrap();
+        let to_upper = module
+            .import_well_known_method(StringMethod::ToUpper)
+            .unwrap();
+
+        let body = Emitter::build(|e| {
+            e.ldstr("foo");
+            e.ldstr("bar");
+            e.call(concat); // "foobar"
+            e.ldc_i4(1);
+            e.ldc_i4(3);
+            e.call(substring); // "oob"
+            e.call(to_upper); // "OOB"
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::Str("OOB".into())));
+    }
+
+    #[test]
+    fn math_double_ops_fold() {
+        // return Math.Pow(x, y);  with x=2, y=10  => 1024.0
+        use hao::dotnet::il::Emitter;
+        use hao::prelude::well_known::MathMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("M", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let pow = module.import_well_known_method(MathMethod::Pow).unwrap();
+        let body = Emitter::build(|e| {
+            e.ldarg(0);
+            e.ldarg(1);
+            e.call(pow);
+            e.ret();
+        });
+        assert_eq!(
+            eval(&body, &[Value::F64(2.0), Value::F64(10.0)]),
+            Some(Value::F64(1024.0))
+        );
+    }
+
+    #[test]
+    fn bitconverter_round_trips() {
+        // return BitConverter.ToInt32(BitConverter.GetBytes(0x04030201), 0);
+        // GetBytes gives the little-endian bytes {1,2,3,4}; ToInt32 reads them back.
+        use hao::dotnet::il::Emitter;
+        use hao::prelude::well_known::BitConverterMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("BCv", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let get_bytes = module
+            .import_well_known_method(BitConverterMethod::GetBytesI32)
+            .unwrap();
+        let to_i32 = module
+            .import_well_known_method(BitConverterMethod::ToInt32)
+            .unwrap();
+        let body = Emitter::build(|e| {
+            e.ldc_i4(0x04030201);
+            e.call(get_bytes); // byte[]{1,2,3,4}
+            e.ldc_i4(0);
+            e.call(to_i32); // 0x04030201
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::I32(0x04030201)));
+    }
+
+    #[test]
+    fn convert_parses_string() {
+        // return Convert.ToInt32("123");   => 123
+        use hao::dotnet::il::Emitter;
+        use hao::prelude::well_known::ConvertMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("Cv", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let to_i32 = module
+            .import_well_known_method(ConvertMethod::ToInt32Str)
+            .unwrap();
+        let body = Emitter::build(|e| {
+            e.ldstr("123");
+            e.call(to_i32);
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::I32(123)));
+    }
+
+    /// A [`FileIo`] serving one fixed path, for the gated-IO tests.
+    struct OneFile {
+        path: &'static str,
+        data: &'static [u8],
+    }
+    impl FileIo for OneFile {
+        fn read(&self, path: &str) -> Option<Vec<u8>> {
+            (path == self.path).then(|| self.data.to_vec())
+        }
+    }
+
+    #[test]
+    fn file_read_is_gated_by_the_io_handler() {
+        // A static method: int First() => File.ReadAllBytes("asset.bin")[0];
+        use hao::dotnet::il::{Emitter, OpCode};
+        use hao::prelude::well_known::FileMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("F", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let read_all_bytes = module
+            .import_well_known_method(FileMethod::ReadAllBytes)
+            .unwrap();
+        let holder = module.add_static_class("F", "Holder").unwrap();
+        let first = holder.add_method(
+            Method::public_static("First", MethodSig::new_static(TypeSig::INT32, vec![]))
+                .with_body(Emitter::build(|e| {
+                    e.ldstr("asset.bin");
+                    e.call(read_all_bytes);
+                    e.ldc_i4(0);
+                    e.op(OpCode::Ldelem_I1);
+                    e.ret();
+                })),
+        );
+
+        let io = OneFile {
+            path: "asset.bin",
+            data: &[42, 7, 7],
+        };
+        // With a handler installed, the real bytes flow through: dst[0] == 42.
+        assert_eq!(
+            run_method_with_options(
+                &first,
+                &[],
+                &mut StaticStore::new(),
+                VmOptions {
+                    io: Some(&io),
+                    ..VmOptions::default()
+                },
+            ),
+            Some(Value::I32(42))
+        );
+        // Sandboxed (the default, io: None): the read yields Unknown, so indexing
+        // it is unknown and the fold abandons — no filesystem is ever touched.
+        assert_eq!(run_method(&first, &[]), None);
+    }
+
+    #[test]
+    fn file_read_all_text_decodes() {
+        // string Load() => File.ReadAllText("note.txt");
+        use hao::dotnet::il::Emitter;
+        use hao::prelude::well_known::FileMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("FT", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let read_all_text = module
+            .import_well_known_method(FileMethod::ReadAllText)
+            .unwrap();
+        let holder = module.add_static_class("FT", "Holder").unwrap();
+        let load = holder.add_method(
+            Method::public_static("Load", MethodSig::new_static(TypeSig::STRING, vec![]))
+                .with_body(Emitter::build(|e| {
+                    e.ldstr("note.txt");
+                    e.call(read_all_text);
+                    e.ret();
+                })),
+        );
+
+        let io = OneFile {
+            path: "note.txt",
+            data: b"hello",
+        };
+        assert_eq!(
+            run_method_with_options(
+                &load,
+                &[],
+                &mut StaticStore::new(),
+                VmOptions {
+                    io: Some(&io),
+                    ..VmOptions::default()
+                },
+            ),
+            Some(Value::Str("hello".into()))
+        );
     }
 }

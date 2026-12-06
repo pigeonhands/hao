@@ -10,6 +10,13 @@ documentation = "https://docs.rs/hao-vm"
 readme = "README.md"
 keywords = ["dotnet", "il", "interpreter", "emulator", "reverse-engineering"]
 
+[features]
+# `std-fs` provides `StdFileIo`, a `FileIo` backed by `std::fs`. On by default;
+# disable it (e.g. for `wasm32`, which has no filesystem) with
+# `default-features = false` and supply your own `FileIo`.
+default = ["std-fs"]
+std-fs = []
+
 [dependencies]
 hao = { version = "0.0.20", path = "../hao" }
 

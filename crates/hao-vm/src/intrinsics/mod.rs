@@ -20,6 +20,7 @@ pub(crate) use io::{is_memorystream_ctor, newobj_stream};
 use hao::dotnet::il::{Instruction, Operand};
 
 use crate::emul::Emulator;
+use crate::interp::FileIo;
 use crate::value::Value;
 
 /// A BCL call the interpreter evaluates itself, grouped by declaring namespace.
@@ -47,6 +48,9 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::Buffer(m) => Intrinsic::System(system::buffer(m)?),
         W::String(m) => Intrinsic::System(system::string(m)?),
         W::Object(m) => Intrinsic::System(system::object(m)?),
+        W::Convert(m) => Intrinsic::System(system::convert(m)?),
+        W::BitConverter(m) => Intrinsic::System(system::bitconverter(m)?),
+        W::File(m) => Intrinsic::Io(io::recognize_file(m)?),
         _ => return None,
     })
 }
@@ -60,12 +64,13 @@ pub(crate) fn apply(
     insn: &Instruction,
     code: &[Instruction],
     pc: usize,
+    io: Option<&dyn FileIo>,
 ) -> Option<()> {
     match intrinsic {
         Intrinsic::RuntimeHelpers(op) => runtime_helpers::apply(op, emu, code, pc),
         Intrinsic::Text(op) => text::apply(op, emu, insn),
-        Intrinsic::Io(op) => io::apply(op, emu),
-        Intrinsic::System(op) => system::apply(op, emu),
+        Intrinsic::Io(op) => io::apply(op, emu, io),
+        Intrinsic::System(op) => system::apply(op, emu, insn),
     }
 }
 

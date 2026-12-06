@@ -14,6 +14,8 @@ pub(crate) enum Op {
     Encoding(TextEncoding),
     /// `Encoding.GetString(byte[])` or `GetString(byte[], int, int)`.
     GetString,
+    /// `Encoding.GetBytes(string)`.
+    GetBytes,
 }
 
 pub(super) fn recognize(m: EncodingMethod) -> Option<Op> {
@@ -23,6 +25,7 @@ pub(super) fn recognize(m: EncodingMethod) -> Option<Op> {
         E::GetUnicode => Some(Op::Encoding(TextEncoding::Utf16Le)),
         E::GetAscii => Some(Op::Encoding(TextEncoding::Ascii)),
         E::GetString | E::GetStringPart => Some(Op::GetString),
+        E::GetBytes => Some(Op::GetBytes),
     }
 }
 
@@ -32,6 +35,21 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
         Op::GetString => {
             let s = get_string(emu, insn)?;
             emu.push(Value::Str(s));
+        }
+        Op::GetBytes => {
+            // GetBytes(string): receiver is the Encoding, arg is the string.
+            let text = match emu.pop() {
+                Value::Str(s) => s,
+                _ => return None,
+            };
+            let scheme = match emu.pop() {
+                Value::Encoding(e) => e,
+                _ => return None,
+            };
+            let bytes = scheme.encode(&text);
+            emu.push(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                bytes.iter().map(|&b| Value::I32(b as i32)).collect(),
+            ))));
         }
     }
     Some(())

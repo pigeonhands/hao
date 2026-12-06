@@ -4,9 +4,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use hao::dotnet::il::{Instruction, Operand};
-use hao::prelude::well_known::{MemoryStreamMethod, StreamMethod, WellKnownMethod};
+use hao::prelude::well_known::{FileMethod, MemoryStreamMethod, StreamMethod, WellKnownMethod};
 
 use crate::emul::Emulator;
+use crate::interp::FileIo;
 use crate::value::{ByteStream, Value};
 
 use super::member_param_count;
@@ -21,6 +22,10 @@ pub(crate) enum Op {
     StreamReadBuf,
     /// `Stream.Write(byte[], int, int)` — write from a buffer and advance.
     StreamWrite,
+    /// `File.ReadAllBytes(string)` — the file's bytes as a `byte[]` (gated IO).
+    ReadFileBytes,
+    /// `File.ReadAllText(string)` — the file's contents as a `string` (gated IO).
+    ReadFileText,
 }
 
 pub(super) fn recognize(m: StreamMethod) -> Option<Op> {
@@ -34,8 +39,32 @@ pub(super) fn recognize(m: StreamMethod) -> Option<Op> {
     }
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
+pub(super) fn recognize_file(m: FileMethod) -> Option<Op> {
+    match m {
+        FileMethod::ReadAllBytes => Some(Op::ReadFileBytes),
+        FileMethod::ReadAllText => Some(Op::ReadFileText),
+    }
+}
+
+pub(super) fn apply(op: Op, emu: &mut Emulator, io: Option<&dyn FileIo>) -> Option<()> {
     match op {
+        // `File.Read*(path)`: read through the host IO handler if one is
+        // installed; with none (the sandboxed default), the path is consumed
+        // and the result is `Unknown`, exactly like an unmodeled call.
+        Op::ReadFileBytes | Op::ReadFileText => {
+            let path = match emu.pop() {
+                Value::Str(p) => p,
+                _ => return None,
+            };
+            let bytes = io.and_then(|io| io.read(&path));
+            emu.push(match (op, bytes) {
+                (Op::ReadFileBytes, Some(b)) => Value::Array(Rc::new(RefCell::new(
+                    b.iter().map(|&x| Value::I32(x as i32)).collect(),
+                ))),
+                (Op::ReadFileText, Some(b)) => Value::Str(String::from_utf8_lossy(&b).into_owned()),
+                _ => Value::Unknown,
+            });
+        }
         // `Stream.get_Length` returns `i64`.
         Op::StreamLength => match emu.pop() {
             Value::Stream(s) => emu.push(Value::I64(s.borrow().len() as i64)),

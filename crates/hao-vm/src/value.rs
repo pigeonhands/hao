@@ -267,6 +267,19 @@ impl TextEncoding {
             }
         }
     }
+
+    /// Encodes `s` to bytes, per the encoding. ASCII maps non-ASCII to `?`, as
+    /// `Encoding.ASCII` does.
+    pub fn encode(self, s: &str) -> Vec<u8> {
+        match self {
+            TextEncoding::Utf8 => s.as_bytes().to_vec(),
+            TextEncoding::Ascii => s
+                .chars()
+                .map(|c| if c.is_ascii() { c as u8 } else { b'?' })
+                .collect(),
+            TextEncoding::Utf16Le => s.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        }
+    }
 }
 
 impl Value {
