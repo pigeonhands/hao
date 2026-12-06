@@ -1,13 +1,15 @@
 //! The reference-proxy protection (mild, pure IL).
 //!
-//! Each direct `call` to a static method is redirected to a generated forwarder
-//! method that performs the real call. The original call site no longer
+//! Each eligible `call`/`callvirt` is redirected to a generated static forwarder
+//! method that performs the real call, so the original call site no longer
 //! references the target directly; the reference moves into the forwarder.
 //!
-//! First-cut scope: only non-generic static `call`s (opcode `Call`) to ordinary
-//! methods or member references are proxied. Instance/virtual calls, `newobj`,
-//! `calli`, generic-instance (`MethodSpec`) and vararg targets are left
-//! unchanged — follow-ups, not correctness gaps.
+//! Scope: static `call`s to any method/member-ref, and **instance** `call`s /
+//! `callvirt`s to intra-module methods whose declaring type is a reference type
+//! (so `this` is a reference — no `constrained.`/value-type cases). The
+//! forwarder keeps the original opcode internally, preserving virtual dispatch.
+//! Constructors, generic-instance (`MethodSpec`), vararg and external instance
+//! targets are left unchanged — follow-ups, not correctness gaps.
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
@@ -29,13 +31,16 @@ impl ReferenceProxy {
     }
 }
 
-/// A call site to redirect: the method holding it, the instruction index, the
-/// target token and its (static) signature.
+/// A call site to redirect.
 struct Site {
     method: Entry<Method>,
     index: usize,
+    /// The original opcode (`Call` or `Callvirt`), kept inside the forwarder.
+    opcode: OpCode,
     target: MemberToken,
     signature: MethodSig,
+    /// The `this` type for an instance call; `None` for a static call.
+    this_type: Option<TypeSig>,
 }
 
 impl Protection for ReferenceProxy {
@@ -44,8 +49,7 @@ impl Protection for ReferenceProxy {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
-        // Collect proxyable call sites from a snapshot (so injected forwarders
-        // are never themselves proxied).
+        // Collect from a snapshot, so injected forwarders are never proxied.
         let mut sites = Vec::new();
         for method in cx.module.all_methods() {
             let md = method.get();
@@ -53,27 +57,9 @@ impl Protection for ReferenceProxy {
                 continue;
             };
             for (index, instr) in body.instructions.iter().enumerate() {
-                if instr.opcode != OpCode::Call {
-                    continue;
+                if let Some(site) = classify(&method, index, instr) {
+                    sites.push(site);
                 }
-                let Operand::Token(token) = &instr.operand else {
-                    continue;
-                };
-                if !matches!(token, MemberToken::Method(_) | MemberToken::MemberRef(_)) {
-                    continue;
-                }
-                let Some(sig) = token.method_sig() else {
-                    continue;
-                };
-                if sig.has_this() || !sig.varargs.is_empty() {
-                    continue;
-                }
-                sites.push(Site {
-                    method: method.clone(),
-                    index,
-                    target: token.clone(),
-                    signature: sig,
-                });
             }
         }
         if sites.is_empty() {
@@ -83,31 +69,82 @@ impl Protection for ReferenceProxy {
         let proxy_type = cx.module.add_static_class("", PROXY_TYPE)?;
 
         for (n, site) in sites.into_iter().enumerate() {
-            let forwarder = make_forwarder(&proxy_type, n, &site.target, &site.signature);
+            let forwarder = make_forwarder(&proxy_type, n, &site);
             let mut md = site.method.get_mut();
             if let Some(body) = md.body.as_mut() {
-                body.instructions[site.index].operand = Operand::Token(forwarder.into());
+                let instr = &mut body.instructions[site.index];
+                instr.opcode = OpCode::Call; // the forwarder is static
+                instr.operand = Operand::Token(forwarder.into());
             }
         }
         Ok(())
     }
 }
 
-/// Builds a static forwarder `proxy_N(args) -> ret { return target(args); }`.
-fn make_forwarder(
-    proxy_type: &Entry<TypeDef>,
-    n: usize,
-    target: &MemberToken,
-    signature: &MethodSig,
-) -> Entry<Method> {
-    let params = signature.params.clone();
-    let forwarder_sig = MethodSig::new_static(signature.ret.clone(), params.clone());
-    let target = target.clone();
+/// Classifies an instruction as a proxyable call site, if eligible.
+fn classify(caller: &Entry<Method>, index: usize, instr: &Instruction) -> Option<Site> {
+    if !matches!(instr.opcode, OpCode::Call | OpCode::Callvirt) {
+        return None;
+    }
+    let Operand::Token(token) = &instr.operand else {
+        return None;
+    };
+    let sig = token.method_sig()?;
+    if !sig.varargs.is_empty() {
+        return None;
+    }
+
+    let this_type = if sig.has_this() {
+        // Instance call: only intra-module methods on a reference type.
+        let MemberToken::Method(m) = token else {
+            return None;
+        };
+        let md = m.get();
+        if md.name == ".ctor" || md.name == ".cctor" {
+            return None;
+        }
+        let declaring = md.declaring_type.upgrade()?;
+        if declaring.get().is_value_type() {
+            return None;
+        }
+        Some(TypeSig::class(TypeDefOrRef::TypeDef(declaring)))
+    } else {
+        // Static call: any method / member-ref, but `callvirt` is invalid.
+        if instr.opcode != OpCode::Call {
+            return None;
+        }
+        if !matches!(token, MemberToken::Method(_) | MemberToken::MemberRef(_)) {
+            return None;
+        }
+        None
+    };
+
+    Some(Site {
+        method: caller.clone(),
+        index,
+        opcode: instr.opcode,
+        target: token.clone(),
+        signature: sig,
+        this_type,
+    })
+}
+
+/// Builds the static forwarder `proxy_N([this,] args) -> ret { target(...); }`.
+fn make_forwarder(proxy_type: &Entry<TypeDef>, n: usize, site: &Site) -> Entry<Method> {
+    let mut params = Vec::new();
+    if let Some(this) = &site.this_type {
+        params.push(this.clone());
+    }
+    params.extend(site.signature.params.iter().cloned());
+
+    let forwarder_sig = MethodSig::new_static(site.signature.ret.clone(), params.clone());
+    let inner_opcode = site.opcode;
+    let target = site.target.clone();
     let body = Emitter::build(move |e| {
         for i in 0..params.len() {
             e.ldarg(i as u16);
         }
-        e.emit(Instruction::call(target));
+        e.emit(Instruction::new(inner_opcode, Operand::Token(target)));
         e.ret();
     });
     proxy_type

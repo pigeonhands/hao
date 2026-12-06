@@ -18,7 +18,7 @@ each has a `::new()` / `::default()` and is included in `Obfuscator::all()`.
 | Protection | Struct (under `hao_obf::`) | What it does |
 | --- | --- | --- |
 | Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) into opaque literals decoded at runtime by an injected method. |
-| Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects direct static `call`s through generated forwarder methods, hiding the target reference at the call site. |
+| Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects `call`/`callvirt` (static, and intra-module instance/virtual on reference types) through generated static forwarder methods, hiding the target at the call site. |
 | Rename | `protections::rename::Rename` | Renames types, methods and fields (references fixed up via hao's shared handles); `Short` / `Sequential` modes; conservative `CanRename` policy. |
 | Anti-debug | `protections::anti_debug::AntiDebug` | Injects a `<Module>` static constructor that exits if a managed debugger is attached (BCL-only, no P/Invoke). |
 | Control flow | `protections::controlflow::ControlFlow` | `Switch` mode flattens a method into a `switch` dispatcher with an opaque-predicate key (stack-empty boundaries only); `Jump` mode shuffles basic blocks and reconnects them with branches (applies more broadly). |
@@ -30,7 +30,7 @@ The marker attribute `ObfuscatedByHaoAttribute` is always stamped (not a selecta
 `obfuscate_with` returns a `Report` whose `symbols_map()` gives the `old\tnew` name map (a `symbols.map`) for the rename pass.
 
 **Planned / out of scope:** control-flow exception-handler support,
-reference-proxy for instance/virtual calls, vtable-aware rename, resource
+vtable-aware rename, resource
 encryption, anti-dump (pure-IL, on the roadmap); invalid-metadata and anti-tamper (need a hao
 PE-writer hook, planned); x86/native modes, the packer and integrity (out of scope).
 
