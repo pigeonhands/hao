@@ -129,6 +129,12 @@ macro_rules! well_known_namespaces {
                     (Cow::Borrowed(namespace), Cow::Borrowed(name))
                 }
             }
+
+            impl From<$sub> for WellKnown {
+                fn from(ty: $sub) -> Self {
+                    WellKnown::$variant(ty)
+                }
+            }
         )+
     };
 }
