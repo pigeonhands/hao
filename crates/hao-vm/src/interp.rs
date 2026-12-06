@@ -177,6 +177,15 @@ fn run(
                 obj.borrow_mut().store(field, value);
                 pc + 1
             }
+            // `ldflda` — the address of a field, as a FieldRef pointer. Used to
+            // access a value-type struct field in place or pass a field by ref.
+            OpCode::Ldflda => {
+                let field = field_operand(insn)?;
+                let receiver = emu.pop();
+                let obj = field_receiver(receiver, field)?;
+                emu.push(Value::FieldRef(obj, field.clone()));
+                pc + 1
+            }
             // `box`/`unbox.any` are identity in our (already-unboxed) value model.
             OpCode::Box | OpCode::Unbox_Any => pc + 1,
             // `sizeof` of a generic/unmodeled type: unknown (used only on paths
@@ -381,6 +390,13 @@ fn field_receiver(receiver: Value, field: &Entry<Field>) -> Option<Object> {
             let obj: Object = Rc::new(RefCell::new(ObjectState::new(ty)));
             *slot = Value::Object(obj.clone());
             Some(obj)
+        }
+        // A pointer to a (value-type struct) field: the struct lives in the
+        // slot, promoted to an object on first access. `field`'s declaring type
+        // is that struct's type.
+        Value::FieldRef(obj, slot_field) => {
+            let ty = field.get().declaring_type.upgrade()?;
+            Some(obj.borrow_mut().field_object(&slot_field, ty))
         }
         _ => None,
     }
@@ -1170,5 +1186,106 @@ mod tests {
             eval_with_statics(&caller, &[Value::I32(1)], &mut StaticStore::new()),
             Some(Value::I32(1))
         );
+    }
+
+    #[test]
+    fn nested_struct_field_via_ldflda() {
+        // struct Inner { int X; }          (value type)
+        // class  Holder { Inner I; }       (I accessed in place via ldflda)
+        // Holder h = new Holder(); h.I.X = 42; return h.I.X;   => 42
+        use hao::dotnet::entries::TypeDefOrRef;
+        use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode, Operand};
+        use hao::prelude::well_known::SystemType;
+        use hao::prelude::*;
+
+        let mut module = Module::new("Nest", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let valuetype = module.corlib_type(SystemType::ValueType).unwrap();
+
+        let inner = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Nest",
+            "Inner",
+            Some(valuetype),
+        ));
+        let x = inner.add_field(Field::new(
+            FieldFlags::Public,
+            "X",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+
+        let holder = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Nest",
+            "Holder",
+            Some(object),
+        ));
+        let i = holder.add_field(Field::new(
+            FieldFlags::Public,
+            "I",
+            FieldSig {
+                ty: TypeSig::value_type(TypeDefOrRef::TypeDef(inner.clone())),
+            },
+        ));
+        let ctor = holder.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::RTSpecialName | MethodFlags::HideBySig,
+                ".ctor",
+                MethodSig::new_instance(TypeSig::VOID, vec![]),
+            )
+            .with_body(Emitter::build(|e| {
+                e.ret();
+            })),
+        );
+        let i_tok = || Operand::Token(i.clone().into());
+        let x_tok = || Operand::Token(x.clone().into());
+
+        let body = MethodBody {
+            instructions: vec![
+                Instruction::newobj(ctor),
+                Instruction::simple(OpCode::Stloc_0), // h
+                // h.I.X = 42;
+                Instruction::simple(OpCode::Ldloc_0),
+                Instruction::new(OpCode::Ldflda, i_tok()), // &h.I
+                Instruction::ldc_i4(42),
+                Instruction::new(OpCode::Stfld, x_tok()),
+                // return h.I.X;
+                Instruction::simple(OpCode::Ldloc_0),
+                Instruction::new(OpCode::Ldflda, i_tok()),
+                Instruction::new(OpCode::Ldfld, x_tok()),
+                Instruction::simple(OpCode::Ret),
+            ],
+            locals: vec![TypeSig::OBJECT],
+            ..Default::default()
+        };
+        // newobj of an in-module type runs under the stateful mode.
+        assert_eq!(
+            eval_with_statics(&body, &[], &mut StaticStore::new()),
+            Some(Value::I32(42))
+        );
+    }
+
+    #[test]
+    fn math_max_min_fold() {
+        // return Math.Max(3, 7) + Math.Min(3, 7);   => 7 + 3 = 10
+        use hao::dotnet::il::{Emitter, Instruction, OpCode};
+        use hao::prelude::well_known::MathMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("M", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let max = module.import_well_known_method(MathMethod::MaxI32).unwrap();
+        let min = module.import_well_known_method(MathMethod::MinI32).unwrap();
+
+        let body = Emitter::build(|e| {
+            e.ldc_i4(3);
+            e.ldc_i4(7);
+            e.emit(Instruction::call(max));
+            e.ldc_i4(3);
+            e.ldc_i4(7);
+            e.emit(Instruction::call(min));
+            e.op(OpCode::Add);
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::I32(10)));
     }
 }

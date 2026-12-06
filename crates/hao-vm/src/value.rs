@@ -5,7 +5,7 @@
 //! [`Value::Unknown`]. Reference-like values (arrays, element pointers, streams)
 //! share their storage so aliasing and in-place mutation behave as on the CLR.
 
-use hao::dotnet::entries::{Entry, Field, TypeDef};
+use hao::dotnet::entries::{Entry, Field, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
@@ -46,6 +46,11 @@ pub enum Value {
     /// (`Rc`) so passing it as `this` mutates the caller's instance, as the CLR
     /// does for reference types.
     Object(Object),
+    /// A managed pointer to an object's field (`&obj.field`), as produced by
+    /// `ldflda` — the field analogue of [`ElemRef`](Value::ElemRef). Used to
+    /// access a value-type struct field in place (`this.inner.x`) or pass a field
+    /// by reference; shares the object, so writes are visible through it.
+    FieldRef(Object, Entry<Field>),
 }
 
 /// A heap object instance: its concrete type plus its instance-field slots.
@@ -89,6 +94,19 @@ impl ObjectState {
             Some(slot) => slot.1 = value,
             None => self.fields.push((field.clone(), value)),
         }
+    }
+
+    /// The object stored in `field`, promoting an absent or zero-initialized slot
+    /// to a fresh instance of `ty`. Models an in-place value-type struct field
+    /// (`this.inner.x`): the struct lives in the field slot, shared so writes
+    /// through the returned object are seen through the field.
+    pub fn field_object(&mut self, field: &Entry<Field>, ty: Entry<TypeDef>) -> Object {
+        if let Some((_, Value::Object(o))) = self.fields.iter().find(|(f, _)| f.ptr_eq(field)) {
+            return o.clone();
+        }
+        let obj: Object = std::rc::Rc::new(std::cell::RefCell::new(ObjectState::new(ty)));
+        self.store(field, Value::Object(obj.clone()));
+        obj
     }
 }
 
@@ -220,7 +238,11 @@ impl Value {
             Value::I32(v) => Some(*v != 0),
             Value::I64(v) => Some(*v != 0),
             Value::Null => Some(false),
-            Value::Str(_) | Value::Array(_) | Value::Stream(_) | Value::Object(_) => Some(true),
+            Value::Str(_)
+            | Value::Array(_)
+            | Value::Stream(_)
+            | Value::Object(_)
+            | Value::FieldRef(..) => Some(true),
             _ => None,
         }
     }
@@ -239,6 +261,7 @@ impl Value {
             | Value::ElemRef(..)
             | Value::Stream(_)
             | Value::Object(_)
+            | Value::FieldRef(..)
             | Value::Unknown => return None,
         })
     }
@@ -258,6 +281,12 @@ fn zero_default(ty: &TypeSig) -> Value {
             _ => Value::Unknown,
         },
         TypeSig::Class(_) | TypeSig::SzArray(_) | TypeSig::Array { .. } => Value::Null,
+        // An in-module value-type field zero-initializes to a fresh struct whose
+        // own fields default lazily — modeled as an object, like a value-type
+        // array element. (An external struct can't be modeled: `Unknown`.)
+        TypeSig::ValueType(TypeDefOrRef::TypeDef(td)) => Value::Object(std::rc::Rc::new(
+            std::cell::RefCell::new(ObjectState::new(td.clone())),
+        )),
         _ => Value::Unknown,
     }
 }

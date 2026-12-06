@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use hao::dotnet::il::{Instruction, MemberToken, Operand};
 use hao::prelude::well_known::{
-    ArrayTypeMethod, BufferMethod, EncodingMethod, MemoryStreamMethod, ObjectMethod,
+    ArrayTypeMethod, BufferMethod, EncodingMethod, MathMethod, MemoryStreamMethod, ObjectMethod,
     RuntimeHelpersMethod, StreamMethod, StringMethod, TypeMethod, WellKnownMethod,
 };
 
@@ -46,6 +46,10 @@ pub(crate) enum Intrinsic {
     StreamReadBuf,
     /// `Stream.Write(byte[], int, int)` — write from a buffer and advance.
     StreamWrite,
+    /// `Math.Max(int, int)` / `Math.Min(int, int)` / `Math.Abs(int)`, computed.
+    MathMax,
+    MathMin,
+    MathAbs,
 }
 
 /// The intrinsic a call targets, by the [`WellKnownMethod`] it resolves to.
@@ -73,6 +77,9 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::Stream(StreamMethod::ReadByte) => Intrinsic::StreamRead1,
         W::Stream(StreamMethod::Read) => Intrinsic::StreamReadBuf,
         W::Stream(StreamMethod::Write) => Intrinsic::StreamWrite,
+        W::Math(MathMethod::MaxI32) => Intrinsic::MathMax,
+        W::Math(MathMethod::MinI32) => Intrinsic::MathMin,
+        W::Math(MathMethod::AbsI32) => Intrinsic::MathAbs,
         _ => return None,
     })
 }
@@ -165,6 +172,21 @@ pub(crate) fn apply(
                     .unwrap_or(0) as u8;
                 s.borrow_mut().write_byte(byte)?;
             }
+        }
+        // `Math.Max`/`Min` pop two ints (second arg on top); `Abs` pops one.
+        Intrinsic::MathMax => {
+            let b = emu.pop().as_i32()?;
+            let a = emu.pop().as_i32()?;
+            emu.push(Value::I32(a.max(b)));
+        }
+        Intrinsic::MathMin => {
+            let b = emu.pop().as_i32()?;
+            let a = emu.pop().as_i32()?;
+            emu.push(Value::I32(a.min(b)));
+        }
+        Intrinsic::MathAbs => {
+            let a = emu.pop().as_i32()?;
+            emu.push(Value::I32(a.wrapping_abs()));
         }
     }
     Some(())

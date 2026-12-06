@@ -158,13 +158,15 @@ pub(crate) fn is_branch(op: OpCode) -> bool {
     )
 }
 
-/// Managed-pointer reads: `ldelema` (take an element's address) and the `ldind`
-/// family (read through it). Side-effect-free, so allowed in both modes.
+/// Managed-pointer reads: `ldelema`/`ldflda` (take an element's or field's
+/// address) and the `ldind` family (read through it). Side-effect-free, so
+/// allowed in both modes.
 pub(crate) fn is_pointer_read(op: OpCode) -> bool {
     use OpCode::*;
     matches!(
         op,
         Ldelema
+            | Ldflda
             | Ldind_I1
             | Ldind_U1
             | Ldind_I2
