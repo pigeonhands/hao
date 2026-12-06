@@ -4,15 +4,15 @@
 //! static protector, so everything it applies can be undone without running the
 //! target. This strategy detects a protected module and hosts its passes;
 //! control-flow unflattening and constant/string decryption land here on top of
-//! the protector-agnostic engine ([`crate::cflow`], [`crate::emul`]).
+//! the protector-agnostic engine ([`crate::engine::cflow`], [`crate::engine::emul`]).
 
 pub mod control_flow;
 
 use hao::dotnet::entries::CustomAttribute;
 use hao::Module;
 
-use crate::blocks::Blocks;
-use crate::{Deobfuscator, Result};
+use crate::engine::blocks::Blocks;
+use crate::{Deobfuscator, Detection, Result};
 
 /// Deobfuscator for assemblies protected with ConfuserEx or a derivative.
 pub struct ConfuserEx;
@@ -22,17 +22,22 @@ impl Deobfuscator for ConfuserEx {
         "ConfuserEx"
     }
 
-    fn detect(&self, module: &Module) -> bool {
+    fn detect(&self, module: &Module) -> Detection {
         // ConfuserEx stamps a `ConfusedByAttribute` on the module and/or the
-        // assembly. That is the precise, zero-false-positive signal; stripped
-        // samples need the structural heuristics (runtime type shapes, the `koi`
-        // resource) added later.
+        // assembly. That is the precise, zero-false-positive signal, so a match
+        // is `Certain`; stripped samples need the structural heuristics (runtime
+        // type shapes, the `koi` resource) which would report `Heuristic`.
         let stamped = |attrs: &[CustomAttribute]| attrs.iter().any(is_confuser_marker);
-        stamped(&module.module.get().custom_attributes)
+        let marked = stamped(&module.module.get().custom_attributes)
             || module
                 .assembly
                 .as_ref()
-                .is_some_and(|a| stamped(&a.get().custom_attributes))
+                .is_some_and(|a| stamped(&a.get().custom_attributes));
+        if marked {
+            Detection::Certain
+        } else {
+            Detection::NotDetected
+        }
     }
 
     fn deobfuscate(&self, module: &mut Module) -> Result<()> {
@@ -43,7 +48,7 @@ impl Deobfuscator for ConfuserEx {
             method.edit_body(|body| {
                 let mut blocks = Blocks::from_body(body);
                 if control_flow::unflatten(&mut blocks) {
-                    crate::cflow::simplify(&mut blocks);
+                    crate::engine::cflow::simplify(&mut blocks);
                     *body = blocks.to_body();
                 }
             });
@@ -97,11 +102,11 @@ mod tests {
     fn detects_confusedby_marker() {
         let mut module = bare_module();
         stamp_confused_by(&mut module);
-        assert!(ConfuserEx.detect(&module));
+        assert_eq!(ConfuserEx.detect(&module), Detection::Certain);
     }
 
     #[test]
     fn ignores_clean_module() {
-        assert!(!ConfuserEx.detect(&bare_module()));
+        assert_eq!(ConfuserEx.detect(&bare_module()), Detection::NotDetected);
     }
 }

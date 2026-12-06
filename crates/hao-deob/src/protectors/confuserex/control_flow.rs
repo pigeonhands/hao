@@ -7,10 +7,10 @@
 //!
 //! This pass recovers them for the common (non-predicate) mode, where each
 //! fragment assigns the next state as a plain constant. It finds the dispatcher
-//! (`ldloc state; switch`), emulates each predecessor ([`crate::emul`]) to learn
+//! (`ldloc state; switch`), emulates each predecessor ([`crate::engine::emul`]) to learn
 //! the constant it leaves in `state`, and rewires that predecessor's edge
 //! straight to the real successor `cases[state]`. The dispatcher is thereby
-//! orphaned and removed by [`crate::cflow::simplify`]; the leftover state
+//! orphaned and removed by [`crate::engine::cflow::simplify`]; the leftover state
 //! assignments become harmless dead stores.
 //!
 //! The predicate mode (state mutated by arithmetic from its previous value, or
@@ -19,8 +19,8 @@
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 
-use crate::blocks::{Block, BlockId, Blocks};
-use crate::emul::Emulator;
+use crate::engine::blocks::{Block, BlockId, Blocks};
+use crate::engine::emul::Emulator;
 
 /// Unflattens every recognizable switch dispatcher in `blocks`. Returns whether
 /// any edge was rewired.
@@ -111,7 +111,7 @@ fn local_loaded(insn: &Instruction) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cflow;
+    use crate::engine::cflow;
     use hao::dotnet::il::{Emitter, OpCode};
     use hao::dotnet::signature::TypeSig;
 

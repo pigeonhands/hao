@@ -1,0 +1,10 @@
+//! Per-protector deobfuscators.
+//!
+//! Each submodule implements the [`Deobfuscator`](crate::Deobfuscator) strategy
+//! for one obfuscator, driving the protector-agnostic [`engine`](crate::engine)
+//! passes. Add a new protector by adding a submodule here and registering it
+//! with [`Pipeline::with`](crate::Pipeline::with).
+
+pub mod confuserex;
+
+pub use confuserex::ConfuserEx;

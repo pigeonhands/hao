@@ -1,16 +1,16 @@
-//! Control-flow simplification over the [`blocks`](crate::blocks) graph.
+//! Control-flow simplification over the [`blocks`](crate::engine::blocks) graph.
 //!
 //! The first and most important pass resolves conditional branches whose
 //! condition is statically known — the opaque predicates and switch dispatchers
-//! obfuscators rely on. It emulates each block ([`crate::emul`]) and, when the
+//! obfuscators rely on. It emulates each block ([`crate::engine::emul`]) and, when the
 //! branch direction is decided, rewrites the block to jump unconditionally to the
 //! surviving successor, discarding the (now dead) condition. Blocks that this
 //! strands become unreachable and are cleaned up by later dead-block removal.
 
 use hao::dotnet::il::{FlowControl, Instruction, OpCode, Operand};
 
-use crate::blocks::{BlockId, Blocks};
-use crate::emul::Emulator;
+use crate::engine::blocks::{BlockId, Blocks};
+use crate::engine::emul::Emulator;
 
 /// Runs the control-flow cleanup to a fixpoint: resolve statically-known
 /// branches, then drop the blocks that resolution stranded, repeating until

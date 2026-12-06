@@ -1,7 +1,7 @@
 //! Call-result inlining: replace a call whose result is statically known with a
 //! load of that constant.
 //!
-//! When every argument to a call is known ([`crate::emul`]) and a [`CallResolver`]
+//! When every argument to a call is known ([`crate::engine::emul`]) and a [`CallResolver`]
 //! recognizes the callee as a pure function, the call is replaced in place by
 //! `pop`s that discard the (now dead) arguments followed by a load of the result.
 //! This is de4dot's `MethodReturnValueInliner`/`StringInliner` mechanism, and the
@@ -10,8 +10,8 @@
 
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 
-use crate::blocks::Blocks;
-use crate::emul::{Emulator, Value};
+use crate::engine::blocks::Blocks;
+use crate::engine::emul::{Emulator, Value};
 
 /// Resolves the constant a recognized pure call returns, given its (all known)
 /// arguments in parameter order (`this` first for instance methods).

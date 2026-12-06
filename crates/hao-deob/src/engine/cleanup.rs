@@ -8,7 +8,7 @@
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 
-use crate::blocks::Blocks;
+use crate::engine::blocks::Blocks;
 
 /// Runs the cleanup peepholes to a fixpoint. Returns whether anything changed.
 pub fn cleanup(blocks: &mut Blocks) -> bool {

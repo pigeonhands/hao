@@ -16,19 +16,86 @@ has no runtime dependency. First target: **ConfuserEx**.
       over a model stack; loads and calls yield `Unknown` (per-bit valid masks still to come)
 - [x] control-flow simplification (`cflow`): resolve statically-known branches/switches, remove
       dead blocks, to a fixpoint
-- [x] the `Deobfuscator` pipeline (detect → per-method passes → cleanup) and detector registry
+- [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
+- [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: dead stores, push/pop)
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
 - [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, proxy-call
       restoration, resource decryption, LZMA module unpack
-- [ ] constant folding writeback + thin forwarder-method inlining
+- [ ] constant folding writeback + unused type/method removal
+
+## Usage
+
+Load a protected assembly, deobfuscate it with every built-in protector, and write it back:
 
 ```rust
 use hao::Module;
 use hao_deob::deobfuscate;
 
-// Load a protected assembly, detect its obfuscator, apply the deobfuscation
-// passes, and write the cleaned assembly back out.
 let module = Module::from_path("Protected.dll")?;
 let clean = deobfuscate(module)?;
 clean.write_to_path("Clean.dll")?;
 ```
+
+### Choosing which deobfuscators run
+
+`deobfuscate` is shorthand for a `Pipeline` with all the built-ins. Build one yourself to pick
+exactly the deobfuscators you want (each only runs if it detects the module; the generic engine
+cleanup always runs afterwards):
+
+```rust
+use hao::Module;
+use hao_deob::{ConfuserEx, Pipeline};
+
+let module = Module::from_path("Protected.dll")?;
+let clean = Pipeline::new()   // start empty; `with_builtins()` starts with all of them
+    .with(ConfuserEx)
+    .run(module)?;
+clean.write_to_path("Clean.dll")?;
+```
+
+### Adding your own deobfuscator
+
+Implement `Deobfuscator` for your protector and `with` it onto a pipeline — on its own or
+alongside the built-ins. `detect` returns a `Detection` (`NotDetected` / `Heuristic` / `Certain`)
+rather than a bare bool, so a strategy can say *how* sure it is:
+
+```rust
+use hao::Module;
+use hao_deob::{Deobfuscator, Detection, Pipeline, Result};
+
+struct MyProtector;
+
+impl Deobfuscator for MyProtector {
+    fn name(&self) -> &str {
+        "MyProtector"
+    }
+
+    fn detect(&self, module: &Module) -> Detection {
+        // recognize your protector's fingerprint (a marker attribute, a runtime
+        // type, a resource, …)
+        if module.assembly.is_some() {
+            Detection::Certain
+        } else {
+            Detection::NotDetected
+        }
+    }
+
+    fn deobfuscate(&self, module: &mut Module) -> Result<()> {
+        // undo the protection on `module` in place; the engine's control-flow
+        // simplification, inlining and cleanup run automatically afterwards
+        let _ = module;
+        Ok(())
+    }
+}
+
+let module = Module::from_path("Protected.dll")?;
+let clean = Pipeline::with_builtins().with(MyProtector).run(module)?;
+clean.write_to_path("Clean.dll")?;
+```
+
+## Layout
+
+- `engine/` — the protector-agnostic machinery: `blocks` (basic-block CFG), `emul` (emulator),
+  `cflow` (control-flow simplification), `inline` (pure-call inlining), `cleanup` (peephole).
+- `protectors/` — one `Deobfuscator` per obfuscator (`protectors::confuserex::ConfuserEx`).
+- `pipeline` — the `Pipeline`, the `Deobfuscator` trait, and the `Detection` outcome.

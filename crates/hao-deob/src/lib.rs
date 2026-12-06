@@ -4,23 +4,22 @@
 //! cleaned module that can be written back out. Everything is static (abstract
 //! interpretation + algorithm reimplementation); it never executes the target.
 //!
-//! The crate is split into a protector-agnostic **engine** and per-protector
-//! **strategies** (ConfuserEx first), mirroring de4dot's proven architecture.
+//! The crate is split into three layers, mirroring de4dot's proven architecture:
 //!
-//! The engine foundation is [`blocks`]: a mutable basic-block graph over a
-//! method body that round-trips to IL, on which the control-flow and
-//! value-recovery passes operate.
+//! - [`engine`] — the protector-agnostic machinery: a mutable basic-block graph
+//!   ([`engine::blocks`]) that round-trips to IL, plus the emulator and the
+//!   control-flow, inlining and cleanup passes that run over it.
+//! - [`protectors`] — one [`Deobfuscator`] per obfuscator (ConfuserEx first),
+//!   each driving the engine passes.
+//! - [`pipeline`] — the [`Pipeline`] that selects which deobfuscators run and
+//!   the [`deobfuscate`] convenience entry point.
 
 mod error;
 
-pub mod blocks;
-pub mod cflow;
-pub mod cleanup;
-pub mod confuserex;
-pub mod emul;
-pub mod inline;
+pub mod engine;
 pub mod pipeline;
+pub mod protectors;
 
-pub use confuserex::ConfuserEx;
 pub use error::{Error, Result};
-pub use pipeline::{deobfuscate, Deobfuscator};
+pub use pipeline::{deobfuscate, Deobfuscator, Detection, Pipeline};
+pub use protectors::ConfuserEx;
