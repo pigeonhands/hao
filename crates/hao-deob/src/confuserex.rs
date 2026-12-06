@@ -1,0 +1,94 @@
+//! The ConfuserEx deobfuscator.
+//!
+//! ConfuserEx (and its derivatives — ConfuserEx2 and community forks) is a fully
+//! static protector, so everything it applies can be undone without running the
+//! target. This strategy detects a protected module and hosts its passes;
+//! control-flow unflattening and constant/string decryption land here on top of
+//! the protector-agnostic engine ([`crate::cflow`], [`crate::emul`]).
+
+use hao::dotnet::entries::CustomAttribute;
+use hao::Module;
+
+use crate::{Deobfuscator, Result};
+
+/// Deobfuscator for assemblies protected with ConfuserEx or a derivative.
+pub struct ConfuserEx;
+
+impl Deobfuscator for ConfuserEx {
+    fn name(&self) -> &str {
+        "ConfuserEx"
+    }
+
+    fn detect(&self, module: &Module) -> bool {
+        // ConfuserEx stamps a `ConfusedByAttribute` on the module and/or the
+        // assembly. That is the precise, zero-false-positive signal; stripped
+        // samples need the structural heuristics (runtime type shapes, the `koi`
+        // resource) added later.
+        let stamped = |attrs: &[CustomAttribute]| attrs.iter().any(is_confuser_marker);
+        stamped(&module.module.get().custom_attributes)
+            || module
+                .assembly
+                .as_ref()
+                .is_some_and(|a| stamped(&a.get().custom_attributes))
+    }
+
+    fn deobfuscate(&self, _module: &mut Module) -> Result<()> {
+        // TODO: control-flow unflattening, then constant and string decryption.
+        // `pipeline::deobfuscate` runs the generic engine cleanup afterwards.
+        Ok(())
+    }
+}
+
+/// Whether `attr` is ConfuserEx's `ConfusedByAttribute` marker.
+fn is_confuser_marker(attr: &CustomAttribute) -> bool {
+    attr.type_name().contains("ConfusedBy")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hao::dotnet::entries::CustomAttributeCtor;
+    use hao::prelude::well_known::SystemType;
+    use hao::prelude::*;
+
+    fn bare_module() -> Module {
+        Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9))
+    }
+
+    /// Stamps a `ConfusedByAttribute` on `module`'s assembly, as ConfuserEx does.
+    fn stamp_confused_by(module: &mut Module) {
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let attr_type = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "",
+            "ConfusedByAttribute",
+            Some(object),
+        ));
+        let ctor = attr_type.add_method(Method::new(
+            MethodFlags::Public | MethodFlags::SpecialName | MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        ));
+        module
+            .assembly
+            .as_ref()
+            .unwrap()
+            .get_mut()
+            .custom_attributes
+            .push(CustomAttribute::without_arguments(
+                CustomAttributeCtor::Method(ctor),
+            ));
+    }
+
+    #[test]
+    fn detects_confusedby_marker() {
+        let mut module = bare_module();
+        stamp_confused_by(&mut module);
+        assert!(ConfuserEx.detect(&module));
+    }
+
+    #[test]
+    fn ignores_clean_module() {
+        assert!(!ConfuserEx.detect(&bare_module()));
+    }
+}

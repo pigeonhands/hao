@@ -23,10 +23,10 @@ pub trait Deobfuscator {
     fn deobfuscate(&self, module: &mut Module) -> Result<()>;
 }
 
-/// The registered protector deobfuscators, tried in order. ConfuserEx and
-/// friends are added here as their strategies land.
+/// The registered protector deobfuscators, tried in order. More protectors are
+/// added here as their strategies land.
 fn deobfuscators() -> Vec<Box<dyn Deobfuscator>> {
-    Vec::new()
+    vec![Box::new(crate::confuserex::ConfuserEx)]
 }
 
 /// Deobfuscates `module`: detect its protector and run the matching strategy,
@@ -60,10 +60,11 @@ pub fn simplify_methods(module: &Module) {
 mod tests {
     use super::*;
 
-    // `Deobfuscator` must stay object-safe (used as `Box<dyn Deobfuscator>`).
+    // `Deobfuscator` must stay object-safe (used as `Box<dyn Deobfuscator>`),
+    // and ConfuserEx must be registered.
     #[test]
-    fn registry_is_object_safe() {
+    fn registry_includes_confuserex() {
         let registry = deobfuscators();
-        assert!(registry.is_empty());
+        assert!(registry.iter().any(|d| d.name() == "ConfuserEx"));
     }
 }
