@@ -2,7 +2,10 @@
 
 use hao::dotnet::il::{Instruction, Operand};
 use hao::dotnet::signature::TypeSig;
-use hao::prelude::well_known::{EncodingMethod, StringBuilderMethod, WellKnownMethod};
+use hao::prelude::well_known::{
+    AppendInterpolatedStringHandlerMethod, DefaultInterpolatedStringHandlerMethod, EncodingMethod,
+    StringBuilderMethod, WellKnownMethod,
+};
 
 use crate::emul::Emulator;
 use crate::value::{Native, NativeObject, ObjectVirtual, TextEncoding, Value, VirtualDispatch};
@@ -41,35 +44,34 @@ pub(crate) enum Op {
     InterpToString,
 }
 
-/// Recognizes C#'s interpolated-string lowering, both flavours: into a
-/// `StringBuilder` (the nested `AppendInterpolatedStringHandler` value type) and
-/// into a `string` (the flat `DefaultInterpolatedStringHandler`). These are
-/// compiler-generated plumbing, not BCL methods anyone calls, and the nested one
-/// doesn't fit the flat well-known vocabulary (keyed on `(namespace, name)` with
-/// no nesting), so both are matched structurally by name. The `StringBuilder`
-/// flavour ends in a `StringBuilder.Append(ref handler)` sink handled as a no-op
-/// in [`sb_append`]; the `string` flavour ends in `ToStringAndClear`.
-pub(super) fn recognize_interp(token: &hao::dotnet::il::MemberToken) -> Option<Op> {
-    let name = token.display_name();
-    let (ty, member) = name.rsplit_once("::")?;
-    if ty.ends_with("/AppendInterpolatedStringHandler") {
-        return match member {
-            ".ctor" => Some(Op::InterpNewBuilder),
-            "AppendLiteral" => Some(Op::InterpAppendLiteral),
-            "AppendFormatted" => Some(Op::InterpAppendFormatted),
-            _ => None,
-        };
+/// Recognizes the nested `StringBuilder/AppendInterpolatedStringHandler` methods —
+/// C#'s lowering of `sb.Append($"..{x}..")`, which forwards into the target
+/// `StringBuilder` captured by the ctor. The lowering's final
+/// `StringBuilder.Append(ref handler)` sink is handled as a no-op in [`sb_append`].
+/// Recognition is keyed on the well-known catalog (the nested type is in hao's
+/// vocabulary), not on method-name strings.
+pub(super) fn recognize_interp_nested(m: AppendInterpolatedStringHandlerMethod) -> Option<Op> {
+    use AppendInterpolatedStringHandlerMethod as M;
+    match m {
+        M::New => Some(Op::InterpNewBuilder),
+        M::AppendLiteral => Some(Op::InterpAppendLiteral),
+        // Both the `object` and generic `<T>` overloads append; apply disambiguates.
+        M::AppendFormatted | M::AppendFormattedT => Some(Op::InterpAppendFormatted),
     }
-    if ty.ends_with("DefaultInterpolatedStringHandler") {
-        return match member {
-            ".ctor" => Some(Op::InterpNewOwned),
-            "AppendLiteral" => Some(Op::InterpAppendLiteral),
-            "AppendFormatted" => Some(Op::InterpAppendFormatted),
-            "ToStringAndClear" => Some(Op::InterpToString),
-            _ => None,
-        };
+}
+
+/// Recognizes the flat `DefaultInterpolatedStringHandler` methods — C#'s lowering
+/// of a standalone `$"..{x}.."` whose result is a `string`: the handler
+/// accumulates its own text and ends in `ToStringAndClear`. Keyed on the
+/// well-known catalog.
+pub(super) fn recognize_interp_flat(m: DefaultInterpolatedStringHandlerMethod) -> Option<Op> {
+    use DefaultInterpolatedStringHandlerMethod as M;
+    match m {
+        M::New => Some(Op::InterpNewOwned),
+        M::AppendLiteral => Some(Op::InterpAppendLiteral),
+        M::AppendFormatted | M::AppendFormattedT => Some(Op::InterpAppendFormatted),
+        M::ToStringAndClear => Some(Op::InterpToString),
     }
-    None
 }
 
 pub(super) fn recognize(m: EncodingMethod) -> Option<Op> {

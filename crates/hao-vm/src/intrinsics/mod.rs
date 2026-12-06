@@ -44,11 +44,7 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         return None;
     };
     use hao::prelude::well_known::WellKnownMethod as W;
-    let Some(wk) = token.well_known_method() else {
-        // Compiler-generated plumbing that isn't in the well-known vocabulary
-        // (the interpolated-string handler), recognized by name.
-        return text::recognize_interp(token).map(Intrinsic::Text);
-    };
+    let wk = token.well_known_method()?;
     Some(match wk {
         W::RuntimeHelpers(m) => Intrinsic::RuntimeHelpers(runtime_helpers::recognize(m)?),
         W::Encoding(m) => Intrinsic::Text(text::recognize(m)?),
@@ -63,6 +59,9 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::BitConverter(m) => Intrinsic::System(system::bitconverter(m)?),
         W::File(m) => Intrinsic::Io(io::recognize_file(m)?),
         W::StringBuilder(m) => Intrinsic::Text(text::recognize_sb(m)?),
+        // C#'s interpolated-string lowering, both flavours (now in the catalog).
+        W::AppendInterpolatedStringHandler(m) => Intrinsic::Text(text::recognize_interp_nested(m)?),
+        W::DefaultInterpolatedStringHandler(m) => Intrinsic::Text(text::recognize_interp_flat(m)?),
         W::IEnumerableT(m) => Intrinsic::Collections(collections::recognize_enumerable(m)?),
         W::IEnumeratorT(m) => Intrinsic::Collections(collections::recognize_enumerator(m)?),
         _ => return None,
