@@ -11,7 +11,9 @@
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
-use hao::prelude::well_known::{BitConverterMethod, BufferMethod, SystemType};
+use hao::prelude::well_known::{
+    BitConverterMethod, BufferMethod, EncodingMethod, StringMethod, SystemType,
+};
 use hao::prelude::*;
 
 /// The type that holds the injected decoder methods.
@@ -214,18 +216,9 @@ fn inject_decoders(
     numbers: bool,
     arrays: bool,
 ) -> Result<Decoders> {
-    let string_ty = module.corlib_type(SystemType::String)?;
-    let get_length = module.import_method_on(
-        &string_ty,
-        "get_Length",
-        MethodSig::new_instance(TypeSig::INT32, vec![]),
-    )?;
-    let get_chars = module.import_method_on(
-        &string_ty,
-        "get_Chars",
-        MethodSig::new_instance(TypeSig::CHAR, vec![TypeSig::INT32]),
-    )?;
-    let byte_ty = module.corlib_type(("System", "Byte"))?;
+    let get_length = module.import_well_known_method(StringMethod::GetLength)?;
+    let get_chars = module.import_well_known_method(StringMethod::GetChars)?;
+    let byte_ty = module.corlib_type(SystemType::Byte)?;
     let byte_array = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
 
     let class = module.add_static_class("", DECODER_TYPE)?;
@@ -274,17 +267,8 @@ fn inject_decoders(
     };
 
     let string = if strings {
-        let encoding_ty = module.corlib_type(("System.Text", "Encoding"))?;
-        let get_utf8 = module.import_method_on(
-            &encoding_ty,
-            "get_UTF8",
-            MethodSig::new_static(TypeSig::class(encoding_ty.clone()), vec![]),
-        )?;
-        let get_string = module.import_method_on(
-            &encoding_ty,
-            "GetString",
-            MethodSig::new_instance(TypeSig::STRING, vec![byte_array.clone()]),
-        )?;
+        let get_utf8 = module.import_well_known_method(EncodingMethod::GetUtf8)?;
+        let get_string = module.import_well_known_method(EncodingMethod::GetString)?;
         let decode_bytes = decode_bytes.clone();
         let body = Emitter::build(move |e| {
             e.emit(Instruction::call(get_utf8));

@@ -6,6 +6,7 @@
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
+use hao::prelude::well_known::SystemRuntimeCompilerServicesType;
 use hao::prelude::*;
 
 /// The attribute that suppresses `ildasm`.
@@ -32,7 +33,7 @@ impl Protection for AntiIlDasm {
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
         let ctor = cx
             .module
-            .corlib_attribute(("System.Runtime.CompilerServices", SUPPRESS_ATTRIBUTE))?;
+            .corlib_attribute(SystemRuntimeCompilerServicesType::SuppressIldasmAttribute)?;
         let attribute = CustomAttribute::without_arguments(ctor);
 
         // Prefer the assembly ([assembly: ...]); fall back to the module.
