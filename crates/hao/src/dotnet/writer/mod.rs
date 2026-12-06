@@ -1198,16 +1198,33 @@ impl BodyEncoder for ModuleWriter<'_> {
     }
 }
 
+/// A hook into module writing. Lets a caller transform the final serialized PE
+/// bytes — e.g. append a tamper-detection trailer or a signature. The bytes
+/// after the last section are ignored by the CLR loader, so appending is safe.
+pub trait WriterHook {
+    /// Called with the final serialized image, before it is returned.
+    fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> Result<()> {
+        let _ = bytes;
+        Ok(())
+    }
+}
+
+/// A [`WriterHook`] that does nothing (the default write path).
+pub struct NoHook;
+impl WriterHook for NoHook {}
+
 pub(crate) fn write_module(module: &Module) -> Result<Vec<u8>> {
-    write_module_with_image(module, None)
+    write_module_with_image(module, None, &mut NoHook)
 }
 
 /// Writes `module`, optionally onto a caller-supplied base PE image (as carried
 /// by [`ModulePe`](crate::dotnet::module::ModulePe)); when `None`, the image the
-/// module was loaded from is re-parsed, or a fresh one is built.
+/// module was loaded from is re-parsed, or a fresh one is built. `hook` can
+/// transform the final bytes.
 pub(crate) fn write_module_with_image(
     module: &Module,
     base: Option<PEImageDef>,
+    hook: &mut dyn WriterHook,
 ) -> Result<Vec<u8>> {
     let mut cor20 = module.cor20.clone();
     if !cor20.vtable_fixups.is_null() {
@@ -1364,7 +1381,9 @@ pub(crate) fn write_module_with_image(
         .map_err(HaoError::PeError)?;
     image.strip_certificate();
 
-    image.write_file().map_err(HaoError::PeError)
+    let mut bytes = image.write_file().map_err(HaoError::PeError)?;
+    hook.on_image_bytes(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// When the .text section grows, subsequent sections may overlap. Walk sections
@@ -1600,6 +1619,12 @@ impl Module {
     /// Writes the module to a new PE image based on the one it was loaded from.
     pub fn write(&self) -> Result<Vec<u8>> {
         write_module(self)
+    }
+
+    /// Writes the module, letting `hook` transform the final bytes (e.g. append
+    /// a tamper-detection trailer).
+    pub fn write_with_hook(&self, hook: &mut dyn WriterHook) -> Result<Vec<u8>> {
+        write_module_with_image(self, None, hook)
     }
 
     /// Writes the module and saves it to `path`, replacing any existing file.
