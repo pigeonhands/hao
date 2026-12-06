@@ -38,7 +38,30 @@ Each protector has a `Deobfuscator` you add to a [`Pipeline`](#choosing-which-de
 More protectors are added under [`hao_deob::protectors`](src/protectors); see
 [Adding your own deobfuscator](#adding-your-own-deobfuscator) to write one.
 
-## Usage
+## Command line
+
+`hao-deob` is both a library and a CLI:
+
+```sh
+hao-deob <input> [-o <output>] [--only <name>]... [--force]
+hao-deob --list                 # list available deobfuscators
+hao-deob --help
+```
+
+- `-o, --out <path>` — output file (default: `<input>.clean.<ext>`)
+- `--only <name>` — run only the named deobfuscator(s) (repeatable, case-insensitive)
+- `--force` — run the selected deobfuscators even if they don't detect the module (for
+  samples whose marker was stripped)
+
+```sh
+hao-deob Protected.dll -o Clean.dll
+hao-deob Stripped.exe --only ConfuserEx --force
+```
+
+The engine cleanup (control-flow simplification, inlining, constant folding) always runs after
+any matching deobfuscator.
+
+## Usage (library)
 
 Load a protected assembly, deobfuscate it with every built-in protector, and write it back:
 

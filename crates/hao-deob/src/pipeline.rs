@@ -120,10 +120,10 @@ impl Pipeline {
         Self::default()
     }
 
-    /// A pipeline preloaded with every built-in protector deobfuscator
-    /// (currently [`ConfuserEx`](crate::ConfuserEx)), each detection-gated.
+    /// A pipeline preloaded with every [built-in](builtins) protector
+    /// deobfuscator (currently [`ConfuserEx`](crate::ConfuserEx)), detection-gated.
     pub fn with_builtins() -> Self {
-        Self::new().with(crate::protectors::confuserex::ConfuserEx)
+        builtins().into_iter().fold(Self::new(), Self::with_boxed)
     }
 
     /// Adds a deobfuscator that runs only if it [detects](Deobfuscator::detect)
@@ -140,12 +140,28 @@ impl Pipeline {
         self.register(deobfuscator, true)
     }
 
-    fn register(mut self, deobfuscator: impl Deobfuscator + 'static, forced: bool) -> Self {
+    fn register(self, deobfuscator: impl Deobfuscator + 'static, forced: bool) -> Self {
+        self.register_boxed(Box::new(deobfuscator), forced)
+    }
+
+    fn register_boxed(mut self, deobfuscator: Box<dyn Deobfuscator>, forced: bool) -> Self {
         self.deobfuscators.push(Registered {
-            deobfuscator: Box::new(deobfuscator),
+            deobfuscator,
             forced,
         });
         self
+    }
+
+    /// Like [`with`](Self::with), for an already-boxed deobfuscator (e.g. from
+    /// [`builtins`]). Detection-gated.
+    pub fn with_boxed(self, deobfuscator: Box<dyn Deobfuscator>) -> Self {
+        self.register_boxed(deobfuscator, false)
+    }
+
+    /// Like [`force`](Self::force), for an already-boxed deobfuscator. Runs
+    /// regardless of detection.
+    pub fn force_boxed(self, deobfuscator: Box<dyn Deobfuscator>) -> Self {
+        self.register_boxed(deobfuscator, true)
     }
 
     /// The names of the deobfuscators in this pipeline, in order.
@@ -166,6 +182,13 @@ impl Pipeline {
         simplify_methods(&module);
         Ok(module)
     }
+}
+
+/// Every built-in protector deobfuscator, freshly boxed, in a stable order.
+/// Used by [`Pipeline::with_builtins`] and by callers (e.g. the CLI) that select
+/// or force deobfuscators by [`name`](Deobfuscator::name).
+pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
+    vec![Box::new(crate::protectors::confuserex::ConfuserEx)]
 }
 
 /// Deobfuscates `module` with every built-in protector deobfuscator — shorthand
