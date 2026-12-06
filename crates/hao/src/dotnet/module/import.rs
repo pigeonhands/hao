@@ -237,6 +237,56 @@ impl Module {
         }
     }
 
+    /// A reference to the generic instantiation `generic_type<generic_args..>`,
+    /// e.g. `IEnumerable<int>` — added to this module as a `TypeSpec`. `generic_type`
+    /// is the open generic type (`IEnumerable`1`, from [`import_type`](Self::import_type)
+    /// or [`corlib_type`](Self::corlib_type)); `generic_args` are its type arguments,
+    /// in order. This is the parent a call on a member of an instantiated generic
+    /// type uses (see [`import_method_on`](Self::import_method_on)).
+    ///
+    /// Builds a reference type (`class`) instantiation; a generic value type would
+    /// need its own constructor.
+    pub fn import_generic_instance(
+        &mut self,
+        generic_type: TypeDefOrRef,
+        generic_args: Vec<TypeSig>,
+    ) -> TypeDefOrRef {
+        let spec = Entry::new(TypeSpec {
+            signature: TypeSig::generic_class(generic_type, generic_args),
+            custom_attributes: Vec::new(),
+        });
+        self.type_specs.push(spec.clone());
+        TypeDefOrRef::TypeSpec(spec)
+    }
+
+    /// A generic-method instance `method<generic_args..>` — added as a `MethodSpec`,
+    /// the operand a call to a generic method uses. `method` must be a method token
+    /// (a [`MemberRef`](MemberToken::MemberRef) or in-module
+    /// [`Method`](MemberToken::Method)); `generic_args` are the method's type
+    /// arguments, in order.
+    pub fn import_method_spec(
+        &mut self,
+        method: MemberToken,
+        generic_args: Vec<TypeSig>,
+    ) -> Result<MemberToken> {
+        let method = match method {
+            MemberToken::MemberRef(r) => MethodDefOrRef::MemberRef(r),
+            MemberToken::Method(m) => MethodDefOrRef::Method(m),
+            _ => {
+                return Err(HaoError::Import(
+                    "import_method_spec expects a method (MemberRef or Method)".into(),
+                ))
+            }
+        };
+        let spec = Entry::new(MethodSpec {
+            method,
+            instantiation: generic_args,
+            custom_attributes: Vec::new(),
+        });
+        self.method_specs.push(spec.clone());
+        Ok(MemberToken::MethodSpec(spec))
+    }
+
     /// Gets a token for a field, ready to use as a `ldfld`/`stsfld` operand.
     pub fn import_field(
         &mut self,

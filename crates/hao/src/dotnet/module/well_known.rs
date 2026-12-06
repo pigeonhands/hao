@@ -23,6 +23,43 @@ impl Module {
     ) -> Result<MemberToken> {
         let method = method.into();
         let ty = self.import_declaring_type(method)?;
+        let signature = self.well_known_method_sig(method)?;
+        self.import_method_on(&ty, method.method_name(), signature)
+    }
+
+    /// Imports a well-known method in its *instantiated* form — the reference real
+    /// IL emits for a generic call. `type_args` instantiate the declaring type (so
+    /// the member's parent is a `TypeSpec`, e.g. `IEnumerable<int>`); `method_args`
+    /// instantiate the method itself (wrapping the result in a `MethodSpec`, e.g.
+    /// `AppendFormatted<int>`). Either may be empty. By contrast,
+    /// [`import_well_known_method`](Self::import_well_known_method) imports the open
+    /// form (an open `TypeRef`, `!0`/`!!0` in the signature), which recognizes a
+    /// call but isn't directly callable.
+    pub fn import_well_known_method_generic(
+        &mut self,
+        method: impl Into<WellKnownMethod>,
+        type_args: &[TypeSig],
+        method_args: &[TypeSig],
+    ) -> Result<MemberToken> {
+        let method = method.into();
+        let generic_type = self.import_declaring_type(method)?;
+        let declaring = if type_args.is_empty() {
+            generic_type
+        } else {
+            self.import_generic_instance(generic_type, type_args.to_vec())
+        };
+        let signature = self.well_known_method_sig(method)?;
+        let member = self.import_method_on(&declaring, method.method_name(), signature)?;
+        if method_args.is_empty() {
+            Ok(member)
+        } else {
+            self.import_method_spec(member, method_args.to_vec())
+        }
+    }
+
+    /// Builds a well-known method's signature (return + parameter types, and its
+    /// generic arity). The `GENERIC` flag is derived from `generic_param_count`.
+    fn well_known_method_sig(&mut self, method: WellKnownMethod) -> Result<MethodSig> {
         let ret = self.import_sig_type(method.ret())?;
         let params = method
             .params()
@@ -34,9 +71,8 @@ impl Module {
         } else {
             MethodSig::new_static(ret, params)
         };
-        // A generic method's arity (the `GENERIC` flag is derived from this count).
         signature.generic_param_count = method.generic_param_count();
-        self.import_method_on(&ty, method.method_name(), signature)
+        Ok(signature)
     }
 
     /// Imports a well-known method's declaring type. An existing definition or

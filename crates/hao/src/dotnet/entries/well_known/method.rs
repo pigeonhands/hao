@@ -639,6 +639,66 @@ mod tests {
     }
 
     #[test]
+    fn import_generic_instantiates_declaring_type() {
+        // IEnumerator<int>.get_Current imported in its emittable form: the member's
+        // parent is a TypeSpec for IEnumerator`1<int>, and it still recognizes.
+        use crate::dotnet::entries::MemberRefParent;
+        use crate::dotnet::signature::TypeSig;
+
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let token = module
+            .import_well_known_method_generic(
+                IEnumeratorTMethod::GetCurrent,
+                &[TypeSig::INT32],
+                &[],
+            )
+            .unwrap();
+        let MemberToken::MemberRef(r) = token.clone() else {
+            panic!("member ref");
+        };
+        match &r.get().parent {
+            MemberRefParent::TypeSpec(spec) => match &spec.get().signature {
+                TypeSig::GenericInst { args, .. } => assert_eq!(args, &vec![TypeSig::INT32]),
+                other => panic!("generic inst: {other:?}"),
+            },
+            other => panic!("typespec parent: {other:?}"),
+        }
+        assert_eq!(
+            token.well_known_method(),
+            Some(WellKnownMethod::IEnumeratorT(
+                IEnumeratorTMethod::GetCurrent
+            ))
+        );
+    }
+
+    #[test]
+    fn import_generic_instantiates_method() {
+        // AppendFormatted<int> imported in its emittable form: a MethodSpec with
+        // instantiation [i32]. Recognition collapses by name to the first
+        // "AppendFormatted" overload (the object one), as always.
+        use crate::dotnet::signature::TypeSig;
+
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let token = module
+            .import_well_known_method_generic(
+                AppendInterpolatedStringHandlerMethod::AppendFormattedT,
+                &[],
+                &[TypeSig::INT32],
+            )
+            .unwrap();
+        let MemberToken::MethodSpec(ms) = token.clone() else {
+            panic!("method spec");
+        };
+        assert_eq!(ms.get().instantiation, vec![TypeSig::INT32]);
+        assert_eq!(
+            token.well_known_method(),
+            Some(WellKnownMethod::AppendInterpolatedStringHandler(
+                AppendInterpolatedStringHandlerMethod::AppendFormatted
+            ))
+        );
+    }
+
+    #[test]
     fn generic_type_methods_recognize() {
         // The imported generic-interface methods recognize back (by name, through
         // the open-generic TypeRef → corlib scope chain).
