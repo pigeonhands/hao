@@ -146,11 +146,6 @@ impl Rename {
         if md.flags.contains(MethodFlags::Virtual) {
             return false;
         }
-        // Members of generic types are referenced by name via member-refs on
-        // type-specs, which this pass does not fix up yet.
-        if !ty.get().generic_params.is_empty() {
-            return false;
-        }
         // P/Invoke import name is load-bearing.
         if md.impl_map.is_some() {
             return false;
@@ -166,7 +161,7 @@ impl Rename {
         if fd.name == "value__" {
             return false;
         }
-        if ty.get().is_enum() || !ty.get().generic_params.is_empty() {
+        if ty.get().is_enum() {
             return false;
         }
         let public = (fd.flags & FieldFlags::FieldAccessMask) == FieldFlags::Public;
@@ -199,6 +194,10 @@ impl Protection for Rename {
             }
         }
 
+        // Member-refs may name intra-module members (e.g. a generic type's
+        // self-references via a type-spec); snapshot them for fixup.
+        let member_refs = cx.module.member_refs.clone();
+
         // Shuffle so `Sequential` assignment order is not source order.
         let mut order = types;
         rng.shuffle(&mut order);
@@ -221,26 +220,94 @@ impl Protection for Rename {
                 let td = ty.get();
                 (td.methods.clone(), td.fields.clone())
             };
+            // Original method names, to tell unique names from overloads when
+            // fixing up member-refs (which match by name).
+            let method_names: Vec<String> = methods.iter().map(|m| m.get().name.clone()).collect();
+            let unique = |n: &str| method_names.iter().filter(|x| x.as_str() == n).count() == 1;
+            let ty_generic = !ty.get().generic_params.is_empty();
+
             for method in &methods {
-                if self.can_rename_method(ty, method) {
-                    let original = method.get().name.clone();
-                    let new = generator.generate(&original);
-                    method.get_mut().name = new.clone();
-                    cx.symbols
-                        .push(crate::pipeline::Symbol { old: original, new });
+                if !self.can_rename_method(ty, method) {
+                    continue;
                 }
+                let original = method.get().name.clone();
+                // A generic type's members are referenced by name via member-refs
+                // on type-specs; only rename when the name is unambiguous so the
+                // fixup is exact.
+                if ty_generic && !unique(&original) {
+                    continue;
+                }
+                let new = generator.generate(&original);
+                method.get_mut().name = new.clone();
+                if unique(&original) {
+                    fixup_member_refs(&member_refs, ty, &original, &new, RefKind::Method);
+                }
+                cx.symbols
+                    .push(crate::pipeline::Symbol { old: original, new });
             }
             for field in &fields {
-                if self.can_rename_field(ty, field) {
-                    let original = field.get().name.clone();
-                    let new = generator.generate(&original);
-                    field.get_mut().name = new.clone();
-                    cx.symbols
-                        .push(crate::pipeline::Symbol { old: original, new });
+                if !self.can_rename_field(ty, field) {
+                    continue;
                 }
+                let original = field.get().name.clone();
+                let new = generator.generate(&original);
+                field.get_mut().name = new.clone();
+                fixup_member_refs(&member_refs, ty, &original, &new, RefKind::Field);
+                cx.symbols
+                    .push(crate::pipeline::Symbol { old: original, new });
             }
         }
         Ok(())
+    }
+}
+
+/// Which kind of member a member-ref fixup targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefKind {
+    Method,
+    Field,
+}
+
+/// Renames member-refs that name `old` on `ty` (e.g. a generic type's
+/// self-references via a type-spec) so they follow a renamed member.
+fn fixup_member_refs(
+    refs: &[Entry<MemberRef>],
+    ty: &Entry<TypeDef>,
+    old: &str,
+    new: &str,
+    kind: RefKind,
+) {
+    for mr in refs {
+        let matches = {
+            let m = mr.get();
+            let kind_ok = matches!(
+                (&m.signature, kind),
+                (MemberRefSig::Method(_), RefKind::Method)
+                    | (MemberRefSig::Field(_), RefKind::Field)
+            );
+            kind_ok
+                && m.name == old
+                && resolve_parent_type(&m.parent).is_some_and(|t| Entry::ptr_eq(&t, ty))
+        };
+        if matches {
+            mr.get_mut().name = new.to_owned();
+        }
+    }
+}
+
+/// The intra-module `TypeDef` a member-ref parent resolves to, unwrapping a
+/// generic-instance type-spec; `None` for external or unresolved parents.
+fn resolve_parent_type(parent: &MemberRefParent) -> Option<Entry<TypeDef>> {
+    match parent.as_type()? {
+        TypeDefOrRef::TypeDef(td) => Some(td),
+        TypeDefOrRef::TypeSpec(ts) => {
+            let g = ts.get();
+            match g.signature.type_def_or_ref() {
+                Some(TypeDefOrRef::TypeDef(td)) => Some(td.clone()),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
