@@ -11,7 +11,7 @@
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
-use hao::prelude::well_known::SystemType;
+use hao::prelude::well_known::{BitConverterMethod, SystemType};
 use hao::prelude::*;
 
 /// The type that holds the injected decoder methods.
@@ -264,31 +264,32 @@ fn inject_decoders(module: &mut Module, key: u8, strings: bool, numbers: bool) -
 
     let (mut i4, mut i8, mut r4, mut r8) = (None, None, None, None);
     if numbers {
-        let bc = module.corlib_type(("System", "BitConverter"))?;
-        let mut num = |name: &str, ret: TypeSig| -> Result<Entry<Method>> {
-            let to = module.import_method_on(
-                &bc,
-                name,
-                MethodSig::new_static(ret.clone(), vec![byte_array.clone(), TypeSig::INT32]),
-            )?;
-            let decode_bytes = decode_bytes.clone();
-            let body = Emitter::build(move |e| {
-                e.ldarg(0).emit(Instruction::call(decode_bytes));
-                e.ldc_i4(0).emit(Instruction::call(to));
-                e.ret();
-            });
-            Ok(class.add_method(
-                Method::public_static(
-                    format!("Decode{name}"),
-                    MethodSig::new_static(ret, vec![TypeSig::STRING]),
-                )
-                .with_body(body),
-            ))
-        };
-        i4 = Some(num("ToInt32", TypeSig::INT32)?);
-        i8 = Some(num("ToInt64", TypeSig::INT64)?);
-        r4 = Some(num("ToSingle", TypeSig::Primitive(PrimitiveType::R4))?);
-        r8 = Some(num("ToDouble", TypeSig::FLOAT64)?);
+        // BitConverter.To*(byte[], int) imported from the well-known catalog.
+        let mut num =
+            |wk: BitConverterMethod, suffix: &str, ret: TypeSig| -> Result<Entry<Method>> {
+                let to = module.import_well_known_method(wk)?;
+                let decode_bytes = decode_bytes.clone();
+                let body = Emitter::build(move |e| {
+                    e.ldarg(0).emit(Instruction::call(decode_bytes));
+                    e.ldc_i4(0).emit(Instruction::call(to));
+                    e.ret();
+                });
+                Ok(class.add_method(
+                    Method::public_static(
+                        format!("Decode{suffix}"),
+                        MethodSig::new_static(ret, vec![TypeSig::STRING]),
+                    )
+                    .with_body(body),
+                ))
+            };
+        i4 = Some(num(BitConverterMethod::ToInt32, "I4", TypeSig::INT32)?);
+        i8 = Some(num(BitConverterMethod::ToInt64, "I8", TypeSig::INT64)?);
+        r4 = Some(num(
+            BitConverterMethod::ToSingle,
+            "R4",
+            TypeSig::Primitive(PrimitiveType::R4),
+        )?);
+        r8 = Some(num(BitConverterMethod::ToDouble, "R8", TypeSig::FLOAT64)?);
     }
 
     Ok(Decoders {
