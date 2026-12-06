@@ -2137,4 +2137,90 @@ mod tests {
         ])));
         assert_eq!(run_method(&sum, &[xs]), Some(Value::I32(6)));
     }
+
+    #[test]
+    fn iterates_an_instantiated_generic_enumerable() {
+        // Like the above, but the calls target the *instantiated* generics
+        // (IEnumerable<int>/IEnumerator<int> via TypeSpec parents) — the shape real
+        // compiled IL emits — so this exercises TypeSpec-parent recognition.
+        use hao::dotnet::entries::{Entry, TypeDefOrRef, TypeSpec};
+        use hao::dotnet::il::{Emitter, OpCode};
+        use hao::prelude::well_known::SystemCollectionsGenericType as G;
+        use hao::prelude::*;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        let mut module = Module::new("It2", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let inst = |module: &mut Module, ty: G| {
+            TypeDefOrRef::TypeSpec(Entry::new(TypeSpec {
+                signature: TypeSig::generic_class(
+                    module.corlib_type(ty).unwrap(),
+                    vec![TypeSig::INT32],
+                ),
+                custom_attributes: Vec::new(),
+            }))
+        };
+        let ienumerable = inst(&mut module, G::IEnumerable_1);
+        let ienumerator = inst(&mut module, G::IEnumerator_1);
+        let get_enum = module
+            .import_method_on(
+                &ienumerable,
+                "GetEnumerator",
+                MethodSig::new_instance(TypeSig::OBJECT, vec![]),
+            )
+            .unwrap();
+        let move_next = module
+            .import_method_on(
+                &ienumerator,
+                "MoveNext",
+                MethodSig::new_instance(TypeSig::BOOL, vec![]),
+            )
+            .unwrap();
+        let get_current = module
+            .import_method_on(
+                &ienumerator,
+                "get_Current",
+                MethodSig::new_instance(TypeSig::INT32, vec![]),
+            )
+            .unwrap();
+
+        let holder = module.add_static_class("It2", "Holder").unwrap();
+        let sum = holder.add_method(
+            Method::public_static(
+                "Sum",
+                MethodSig::new_static(TypeSig::INT32, vec![TypeSig::OBJECT]),
+            )
+            .with_body(Emitter::build(|e| {
+                let it = e.declare_local(TypeSig::OBJECT);
+                let s = e.declare_local(TypeSig::INT32);
+                let body = e.label();
+                let check = e.label();
+                e.ldarg(0);
+                e.callvirt(get_enum);
+                e.stloc(it);
+                e.ldc_i4(0);
+                e.stloc(s);
+                e.branch(OpCode::Br, check);
+                e.mark(body);
+                e.ldloc(s);
+                e.ldloc(it);
+                e.callvirt(get_current);
+                e.op(OpCode::Add);
+                e.stloc(s);
+                e.mark(check);
+                e.ldloc(it);
+                e.callvirt(move_next);
+                e.branch(OpCode::Brtrue, body);
+                e.ldloc(s);
+                e.ret();
+            })),
+        );
+
+        let xs = Value::Array(Rc::new(RefCell::new(vec![
+            Value::I32(10),
+            Value::I32(20),
+            Value::I32(12),
+        ])));
+        assert_eq!(run_method(&sum, &[xs]), Some(Value::I32(42)));
+    }
 }
