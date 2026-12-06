@@ -30,6 +30,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
+pub mod blocks;
 mod error;
 pub mod marker;
 pub mod pipeline;
