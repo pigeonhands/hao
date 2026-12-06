@@ -34,7 +34,7 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
     if !is_interpretable(body) {
         return None;
     }
-    run(body, args, budget, &mut StaticStore::new())
+    run(body, args, budget, &mut StaticStore::new(), 0)
 }
 
 /// A shared static-field store: `(field, value)` pairs, matched by identity.
@@ -57,14 +57,18 @@ pub fn eval_with_statics(
     if !is_interpretable_stateful(body) {
         return None;
     }
-    run(body, args, DEFAULT_BUDGET, statics)
+    run(body, args, DEFAULT_BUDGET, statics, 0)
 }
+
+/// Maximum nested in-module call depth before giving up (guards recursion).
+const MAX_CALL_DEPTH: usize = 64;
 
 fn run(
     body: &MethodBody,
     args: &[Value],
     budget: usize,
     statics: &mut StaticStore,
+    depth: usize,
 ) -> Option<Value> {
     let code = &body.instructions;
     let mut emu = Emulator::new(args.len(), body.locals.len());
@@ -141,24 +145,35 @@ fn run(
             // `box`/`unbox.any` are identity in our (already-unboxed) value model.
             OpCode::Box | OpCode::Unbox_Any => pc + 1,
             OpCode::Call | OpCode::Callvirt => {
-                match intrinsic(insn)? {
-                    Intrinsic::InitializeArray => {
-                        emu.pop(); // the field handle
-                        let array = emu.pop();
-                        let bytes = field_rva_before(code, pc);
-                        if let (Value::Array(a), Some(bytes)) = (array, bytes) {
-                            fill_array(&a, &bytes);
+                if let Some(intr) = intrinsic(insn) {
+                    match intr {
+                        Intrinsic::InitializeArray => {
+                            emu.pop(); // the field handle
+                            let array = emu.pop();
+                            let bytes = field_rva_before(code, pc);
+                            if let (Value::Array(a), Some(bytes)) = (array, bytes) {
+                                fill_array(&a, &bytes);
+                            }
+                        }
+                        Intrinsic::Encoding(scheme) => emu.push(Value::Encoding(scheme)),
+                        // `string.Intern(s)` returns the same string: leave it.
+                        Intrinsic::Intern => {}
+                        Intrinsic::GetString => {
+                            let s = get_string(&mut emu, insn)?;
+                            emu.push(Value::Str(s));
                         }
                     }
-                    Intrinsic::Encoding(scheme) => emu.push(Value::Encoding(scheme)),
-                    // `string.Intern(s)` returns the same string: leave it in place.
-                    Intrinsic::Intern => {}
-                    Intrinsic::GetString => {
-                        let s = get_string(&mut emu, insn)?;
-                        emu.push(Value::Str(s));
+                    pc + 1
+                } else {
+                    // An in-module static method: interpret it recursively, sharing
+                    // the static store (so a cctor can run a decoder, etc.).
+                    match execute_call(insn, &mut emu, budget, statics, depth) {
+                        CallEval::Value(v) => emu.push(v),
+                        CallEval::Void => {}
+                        CallEval::Unevaluable => return None,
                     }
+                    pc + 1
                 }
-                pc + 1
             }
             _ => {
                 emu.emulate(insn);
@@ -273,6 +288,11 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 || matches!(i.opcode, OpCode::Box | OpCode::Unbox_Any)
                 || (matches!(i.opcode, OpCode::Call | OpCode::Callvirt) && intrinsic(i).is_some())
                 || (allow_statics && matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld))
+                // An in-module static call; its interpretability is checked when
+                // executed (a failure abandons the whole evaluation).
+                || (allow_statics
+                    && i.opcode == OpCode::Call
+                    && matches!(&i.operand, Operand::Token(MemberToken::Method(_))))
         })
 }
 
@@ -381,6 +401,57 @@ fn member_param_count(insn: &Instruction) -> usize {
     match &insn.operand {
         Operand::Token(token) => token.method_sig().map_or(0, |s| s.params.len()),
         _ => 0,
+    }
+}
+
+/// Outcome of trying to interpret a `call` to an in-module method.
+enum CallEval {
+    /// The callee returned this value.
+    Value(Value),
+    /// The callee returned void (ran for its effect on the static store).
+    Void,
+    /// The callee can't be interpreted — abandon the whole evaluation.
+    Unevaluable,
+}
+
+/// Interprets a `call` to an in-module static method: pops its arguments, runs
+/// its body recursively against the shared static store, and reports the result.
+fn execute_call(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    budget: usize,
+    statics: &mut StaticStore,
+    depth: usize,
+) -> CallEval {
+    if depth >= MAX_CALL_DEPTH {
+        return CallEval::Unevaluable;
+    }
+    let (body, argc, returns_value) = match &insn.operand {
+        Operand::Token(MemberToken::Method(m)) => {
+            let method = m.get();
+            if !method.is_static() {
+                return CallEval::Unevaluable;
+            }
+            let body = match &method.body {
+                Some(b) => b.clone(),
+                None => return CallEval::Unevaluable,
+            };
+            (
+                body,
+                method.signature.params.len(),
+                !method.signature.ret.is_void(),
+            )
+        }
+        _ => return CallEval::Unevaluable,
+    };
+    let mut call_args = vec![Value::Unknown; argc];
+    for slot in call_args.iter_mut().rev() {
+        *slot = emu.pop();
+    }
+    match run(&body, &call_args, budget, statics, depth + 1) {
+        Some(v) if returns_value => CallEval::Value(v),
+        None if returns_value => CallEval::Unevaluable,
+        _ => CallEval::Void,
     }
 }
 
@@ -819,6 +890,45 @@ mod tests {
         assert_eq!(
             eval_with_statics(&reader, &[], &mut statics),
             Some(Value::I32(43))
+        );
+    }
+
+    #[test]
+    fn executes_in_module_static_call() {
+        // caller: return Helper(10) + 2;  Helper(x) = x * 4;  => 42
+        use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode};
+        use hao::prelude::*;
+
+        let mut module = Module::new("Calls", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("Calls", "Holder").unwrap();
+        let helper = holder.add_method(
+            Method::public_static(
+                "Helper",
+                MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+            )
+            .with_body(Emitter::build(|e| {
+                e.ldarg(0);
+                e.ldc_i4(4);
+                e.op(OpCode::Mul);
+                e.ret();
+            })),
+        );
+
+        let caller = MethodBody {
+            instructions: vec![
+                Instruction::ldc_i4(10),
+                Instruction::call(helper),
+                Instruction::ldc_i4(2),
+                Instruction::simple(OpCode::Add),
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        // Static calls are only followed in the stateful mode.
+        assert_eq!(eval(&caller, &[]), None);
+        assert_eq!(
+            eval_with_statics(&caller, &[], &mut StaticStore::new()),
+            Some(Value::I32(42))
         );
     }
 }
