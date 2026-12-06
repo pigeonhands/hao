@@ -23,6 +23,7 @@ each has a `::new()` / `::default()` and is included in `Obfuscator::all()`.
 | Anti-debug | `protections::anti_debug::AntiDebug` | Injects a `<Module>` static constructor that exits if a managed debugger is attached (BCL-only, no P/Invoke). |
 | Control flow | `protections::controlflow::ControlFlow` | `Switch` mode flattens a method into a `switch` dispatcher with an opaque-predicate key (stack-empty boundaries only); `Jump` mode shuffles basic blocks and reconnects them with branches (applies more broadly). |
 | TypeScramble | `protections::typescramble::TypeScramble` | Rewrites a static method's class-typed parameters/return into method generic parameters, re-supplying the original types at each call site (signature-opaquing, runs on CoreCLR). |
+| Resources (opt-in) | `protections::resources::Resources` | Encrypts embedded manifest resources and wraps `GetManifestResourceStream(string)` calls to decrypt on read. Not in `all()` (apps reading via `ResourceManager` aren't covered). |
 | Anti-ILDasm | `protections::anti_ildasm::AntiIlDasm` | Stamps `SuppressIldasmAttribute` so `ildasm` refuses to disassemble (pure metadata, execution-neutral). |
 
 The marker attribute `ObfuscatedByHaoAttribute` is always stamped (not a selectable protection).
@@ -30,8 +31,7 @@ The marker attribute `ObfuscatedByHaoAttribute` is always stamped (not a selecta
 `obfuscate_with` returns a `Report` whose `symbols_map()` gives the `old\tnew` name map (a `symbols.map`) for the rename pass.
 
 **Planned / out of scope:** control-flow exception-handler support,
-vtable-aware rename, resource
-encryption, anti-dump (pure-IL, on the roadmap); invalid-metadata and anti-tamper (need a hao
+vtable-aware rename, anti-dump (pure-IL, on the roadmap); invalid-metadata and anti-tamper (need a hao
 PE-writer hook, planned); x86/native modes, the packer and integrity (out of scope).
 
 ```rust
