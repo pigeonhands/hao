@@ -88,6 +88,8 @@ pub enum CallKind {
     Instance,
     /// `callvirt`, receiver first.
     Virtual,
+    /// `newobj`, no receiver (a constructor); pushes the new object.
+    Ctor,
 }
 
 /// A managed method a [`managed_body!`](crate::managed_body) can call: its
@@ -111,7 +113,7 @@ impl ManagedMethod {
 
     /// Whether calls take a receiver before the arguments.
     pub fn has_receiver(&self) -> bool {
-        self.kind != CallKind::Static
+        matches!(self.kind, CallKind::Instance | CallKind::Virtual)
     }
 
     /// Emits the call instruction (`call` or `callvirt`).
@@ -119,6 +121,7 @@ impl ManagedMethod {
         match self.kind {
             CallKind::Virtual => e.callvirt(self.token.clone()),
             CallKind::Static | CallKind::Instance => e.call(self.token.clone()),
+            CallKind::Ctor => e.newobj(self.token.clone()),
         };
     }
 }
@@ -385,6 +388,7 @@ macro_rules! managed_body {
     (@call_kind static) => { $crate::dotnet::il::CallKind::Static };
     (@call_kind instance) => { $crate::dotnet::il::CallKind::Instance };
     (@call_kind virtual) => { $crate::dotnet::il::CallKind::Virtual };
+    (@call_kind ctor) => { $crate::dotnet::il::CallKind::Ctor };
 
     (@params $e:ident, $idx:expr,) => {};
     (@params $e:ident, $idx:expr, $pname:ident : $pkind:ident, $($rest:tt)*) => {
