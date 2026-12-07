@@ -15,8 +15,8 @@
 
 use std::cell::{Cell, RefCell};
 
-use hao::dotnet::entries::ResourceData;
-use hao::dotnet::il::{Const, Instruction, MemberToken, MethodBody, OpCode};
+use hao::dotnet::entries::{Entry, Field, ResourceData};
+use hao::dotnet::il::{Const, Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::engine::interp::{self, ResourceProvider, StaticStore, VmOptions};
 use crate::engine::{blocks::Blocks, inline};
@@ -32,9 +32,13 @@ pub fn decrypt(module: &Module) -> usize {
     let mut statics = StaticStore::new();
     run_initializers(module, &mut statics, &resources);
 
-    // Fold constant-pool reads (`ldsfld pool; ldc idx; ldelem`) against the now
-    // populated static store, before the call inlining.
+    // Fold constant-pool reads (`ldsfld pool; ldc idx; ldelem`) and reads of
+    // cctor-only (effectively readonly) static scalars against the now populated
+    // static store, before the call inlining — this turns field-keyed opaque
+    // guards back into constant ones for the later control-flow simplification.
     let pooled = fold_static_array_reads(module, &mut statics, &resources);
+    let written = runtime_written_statics(module);
+    let scalars = fold_readonly_static_scalars(module, &mut statics, &resources, &written);
 
     let resolver = DecrypterResolver {
         statics: RefCell::new(statics),
@@ -49,7 +53,84 @@ pub fn decrypt(module: &Module) -> usize {
             }
         });
     }
-    resolver.folded.get() + pooled
+    resolver.folded.get() + pooled + scalars
+}
+
+/// Static fields written outside any `.cctor` — i.e. mutated at runtime, so NOT
+/// safe to fold their `ldsfld` to a single cctor-time value.
+fn runtime_written_statics(module: &Module) -> Vec<Entry<Field>> {
+    let mut written: Vec<Entry<Field>> = Vec::new();
+    for method in module.all_methods() {
+        let md = method.get();
+        if md.is_cctor() {
+            continue;
+        }
+        if let Some(body) = md.body.as_ref() {
+            for insn in &body.instructions {
+                if insn.opcode == OpCode::Stsfld {
+                    if let Operand::Token(MemberToken::Field(f)) = &insn.operand {
+                        if !written.iter().any(|g| g.ptr_eq(f)) {
+                            written.push(f.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    written
+}
+
+/// Folds `ldsfld F` to the literal `F` holds, for a static *scalar* field that is
+/// only written by a `.cctor` (so its value is invariant) and whose `.cctor`-time
+/// value is a known `i32` in `statics`. This reverses field-keyed opaque
+/// predicates: the guard's `ldsfld` becomes a constant, which the control-flow
+/// pass then resolves. Per-block, so branch targets stay valid.
+fn fold_readonly_static_scalars(
+    module: &Module,
+    statics: &mut StaticStore,
+    resources: &dyn ResourceProvider,
+    written: &[Entry<Field>],
+) -> usize {
+    let mut folded = 0usize;
+    for method in module.all_methods() {
+        method.edit_body(|body| {
+            let mut blocks = Blocks::from_body(body);
+            let mut changed = false;
+            for block in &mut blocks.blocks {
+                for insn in &mut block.instructions {
+                    if insn.opcode != OpCode::Ldsfld {
+                        continue;
+                    }
+                    let field = match &insn.operand {
+                        Operand::Token(MemberToken::Field(f)) => f.clone(),
+                        _ => continue,
+                    };
+                    if written.iter().any(|g| g.ptr_eq(&field)) {
+                        continue; // mutated at runtime — not a constant
+                    }
+                    let synthetic = MethodBody {
+                        instructions: vec![insn.clone(), Instruction::ret()],
+                        ..Default::default()
+                    };
+                    let opts = VmOptions {
+                        resources: Some(resources),
+                        ..VmOptions::default()
+                    };
+                    if let Some(Value::I32(v)) =
+                        interp::eval_with_statics_options(&synthetic, &[], statics, opts)
+                    {
+                        *insn = Instruction::ldc_i4(v);
+                        changed = true;
+                        folded += 1;
+                    }
+                }
+            }
+            if changed {
+                *body = blocks.to_body();
+            }
+        });
+    }
+    folded
 }
 
 /// Folds integer constant-pool reads — `ldsfld <static array>; ldc idx;
