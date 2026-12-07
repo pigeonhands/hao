@@ -17,6 +17,7 @@ mod system;
 mod text;
 
 pub(crate) use io::{is_memorystream_ctor, newobj_stream};
+pub(crate) use system::{is_string_ctor, newobj_string};
 pub(crate) use text::{is_stringbuilder_ctor, newobj_stringbuilder};
 
 use hao::dotnet::il::{Instruction, Operand};

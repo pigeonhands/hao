@@ -403,6 +403,11 @@ fn run(
                 intrinsics::newobj_stringbuilder(insn, &mut emu)?;
                 pc + 1
             }
+            // `newobj String(char[])`: build the string from the char array.
+            OpCode::Newobj if intrinsics::is_string_ctor(insn) => {
+                intrinsics::newobj_string(insn, &mut emu)?;
+                pc + 1
+            }
             // `newobj` of an in-module type: allocate the instance and run its
             // constructor over it. A BCL type we can't model yields an `Unknown`
             // instance (its ctor args consumed per the signature).
@@ -579,6 +584,7 @@ fn call_ok(insn: &Instruction, allow_statics: bool) -> bool {
         OpCode::Newobj => {
             intrinsics::is_memorystream_ctor(insn)
                 || intrinsics::is_stringbuilder_ctor(insn)
+                || intrinsics::is_string_ctor(insn)
                 || call_target_ok(insn, allow_statics)
         }
         _ => false,
@@ -2199,5 +2205,44 @@ mod tests {
             Value::I32(12),
         ])));
         assert_eq!(run_method(&sum, &[xs]), Some(Value::I32(42)));
+    }
+
+    #[test]
+    fn string_from_char_array_round_trips() {
+        // return new string("AB".ToCharArray());  => "AB"  — the ToCharArray and
+        // `new String(char[])` intrinsics string decrypters are built on.
+        use hao::dotnet::il::Emitter;
+        use hao::prelude::well_known::StringMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("S", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let to_chars = module
+            .import_well_known_method(StringMethod::ToCharArray)
+            .unwrap();
+        let to_chars_range = module
+            .import_well_known_method(StringMethod::ToCharArrayRange)
+            .unwrap();
+        let new_str = module
+            .import_well_known_method(StringMethod::NewChars)
+            .unwrap();
+
+        let body = Emitter::build(|e| {
+            e.ldstr("AB");
+            e.callvirt(to_chars);
+            e.newobj(new_str.clone());
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::Str("AB".into())));
+
+        // new string("ABCD".ToCharArray(1, 2))  => "BC"
+        let body = Emitter::build(|e| {
+            e.ldstr("ABCD");
+            e.ldc_i4(1);
+            e.ldc_i4(2);
+            e.callvirt(to_chars_range);
+            e.newobj(new_str);
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::Str("BC".into())));
     }
 }
