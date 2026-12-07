@@ -12,6 +12,7 @@ pub mod constants;
 pub mod controlflow;
 #[cfg(feature = "integrity")]
 pub mod integrity;
+pub mod opaque;
 pub mod reference_proxy;
 pub mod rename;
 pub mod resources;

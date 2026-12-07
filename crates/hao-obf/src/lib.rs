@@ -46,7 +46,7 @@ use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection, Symbol};
 use protections::{
-    anti_debug, anti_ildasm, constants, controlflow, reference_proxy, rename, typescramble,
+    anti_debug, anti_ildasm, constants, controlflow, opaque, reference_proxy, rename, typescramble,
 };
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
@@ -90,6 +90,7 @@ impl Obfuscator {
             .add_protection(rename::Rename::default())
             .add_protection(anti_debug::AntiDebug::default())
             .add_protection(controlflow::ControlFlow::default())
+            .add_protection(opaque::OpaquePredicates)
             .add_protection(typescramble::TypeScramble::default())
             .add_protection(anti_ildasm::AntiIlDasm::default())
     }
