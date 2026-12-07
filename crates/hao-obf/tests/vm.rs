@@ -83,6 +83,76 @@ fn compute_module() -> Module {
     module
 }
 
+/// A console app whose `Sum(int n) -> int` loops (a backward branch): it returns
+/// `1 + 2 + ... + n`. `Main` prints `Sum(5)` → 15.
+fn sum_module() -> Module {
+    let mut module = Module::new("Sum", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    // int Sum(int n): s=0; i=1; while (i <= n) { s += i; i++; } return s;
+    let sum = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Sum",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let s = e.declare_local(TypeSig::INT32);
+            let i = e.declare_local(TypeSig::INT32);
+            let body = e.label();
+            let cond = e.label();
+            e.ldc_i4(0).stloc(s); // s = 0
+            e.ldc_i4(1).stloc(i); // i = 1
+            e.branch(OpCode::Br, cond);
+            e.mark(body);
+            e.ldloc(s).ldloc(i).op(OpCode::Add).stloc(s); // s += i
+            e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i); // i += 1
+            e.mark(cond);
+            e.ldloc(i).ldarg(0); // push i, push n (arg 0)
+            e.branch(OpCode::Ble, body); // if i <= n, loop
+            e.ldloc(s).ret(); // return s
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(5)
+                .emit(Instruction::call(sum.clone()))
+                .emit(Instruction::call(write_line_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
 fn run_named(module: &Module, asm: &str, name: &str) -> Option<String> {
     let data = module.write().expect("write");
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -154,6 +224,27 @@ fn virtualized_method_runs_the_same_under_dotnet() {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "25\n5\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+#[test]
+fn virtualized_loop_runs_the_same_under_dotnet() {
+    let reference = sum_module();
+    let mut module = sum_module();
+    Obfuscator::new()
+        .add_protection_for(Vm::new(), Scope::named("Sum"))
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module));
+
+    // A backward branch (the loop) survives virtualization.
+    let expected = run_named(&reference, "Sum", "vm_sum_reference");
+    match (run_named(&module, "Sum", "vm_sum"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "15\n");
         }
         _ => eprintln!("skipping run: dotnet not installed"),
     }
