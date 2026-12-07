@@ -5,18 +5,8 @@ use std::ops::Range;
 
 use crate::dotnet::{il::MemberToken, signature::PrimitiveType};
 
-/// A constant.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Const {
-    I4(i32),
-    I8(i64),
-    R4(f32),
-    R8(f64),
-    Str(String),
-    Null,
-    Bool(bool),
-    Char(u16),
-}
+// The literal type now lives in `il` as public API; the decompiler reuses it.
+pub(crate) use crate::dotnet::il::Const;
 
 /// A binary operator, including comparisons and the short-circuit forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
