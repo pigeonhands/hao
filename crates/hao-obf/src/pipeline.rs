@@ -11,8 +11,12 @@ use crate::Result;
 use hao::Module;
 
 /// Something that happens during a run, reported to a [`Progress`] sink.
+///
+/// Owned (no borrows) so it is `'static` and can be reflected and handed to a
+/// consumer verbatim.
 #[derive(Debug, Clone)]
-pub enum ProgressEvent<'a> {
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+pub enum ProgressEvent {
     /// The run is starting, with the number of protections to apply.
     Begin {
         /// How many protections will run.
@@ -21,15 +25,15 @@ pub enum ProgressEvent<'a> {
     /// A protection is starting.
     ProtectionBegin {
         /// The protection's name.
-        name: &'a str,
+        name: String,
     },
     /// A protection has finished.
     ProtectionEnd {
         /// The protection's name.
-        name: &'a str,
+        name: String,
     },
     /// A free-form message from a protection.
-    Message(&'a str),
+    Message(String),
     /// A protection reports a count of what it did, e.g. `42` `"strings
     /// encrypted"` — emitted between its [`ProtectionBegin`](Self::ProtectionBegin)
     /// and [`ProtectionEnd`](Self::ProtectionEnd).
@@ -37,7 +41,7 @@ pub enum ProgressEvent<'a> {
         /// How many items the protection transformed.
         count: usize,
         /// What they were, e.g. `"strings encrypted"` / `"methods flattened"`.
-        detail: &'a str,
+        detail: String,
     },
     /// The run has finished.
     End,
@@ -47,7 +51,7 @@ pub enum ProgressEvent<'a> {
 /// run is silent.
 pub trait Progress {
     /// Called for each event, in order.
-    fn event(&mut self, event: &ProgressEvent<'_>);
+    fn event(&mut self, event: &ProgressEvent);
 }
 
 /// A [`Progress`] sink that ignores everything.
@@ -55,12 +59,12 @@ pub trait Progress {
 pub struct NoProgress;
 
 impl Progress for NoProgress {
-    fn event(&mut self, _event: &ProgressEvent<'_>) {}
+    fn event(&mut self, _event: &ProgressEvent) {}
 }
 
 /// A [`Progress`] sink that calls a closure for each event.
-impl<F: FnMut(&ProgressEvent<'_>)> Progress for F {
-    fn event(&mut self, event: &ProgressEvent<'_>) {
+impl<F: FnMut(&ProgressEvent)> Progress for F {
+    fn event(&mut self, event: &ProgressEvent) {
         self(event)
     }
 }
@@ -100,7 +104,7 @@ impl<'a> Context<'a> {
     }
 
     /// Reports a progress event from the current protection.
-    pub fn report(&mut self, event: &ProgressEvent<'_>) {
+    pub fn report(&mut self, event: &ProgressEvent) {
         self.progress.event(event);
     }
 
@@ -108,8 +112,10 @@ impl<'a> Context<'a> {
     /// `count` is 0), e.g. `cx.report_count(n, "strings encrypted")`.
     pub fn report_count(&mut self, count: usize, detail: &str) {
         if count > 0 {
-            self.progress
-                .event(&ProgressEvent::Report { count, detail });
+            self.progress.event(&ProgressEvent::Report {
+                count,
+                detail: detail.to_owned(),
+            });
         }
     }
 }
@@ -138,9 +144,13 @@ pub fn run_all(cx: &mut Context<'_>, protections: &[&dyn Protection]) -> Result<
     });
     for &protection in protections {
         let name = protection.name();
-        cx.report(&ProgressEvent::ProtectionBegin { name });
+        cx.report(&ProgressEvent::ProtectionBegin {
+            name: name.to_owned(),
+        });
         protection.run(cx)?;
-        cx.report(&ProgressEvent::ProtectionEnd { name });
+        cx.report(&ProgressEvent::ProtectionEnd {
+            name: name.to_owned(),
+        });
     }
     cx.report(&ProgressEvent::End);
     Ok(())

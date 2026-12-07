@@ -125,7 +125,7 @@ fn reports_detection_and_counts_via_events() {
     let mut detected: Vec<(String, Detection)> = Vec::new();
     let mut strings = 0usize;
     let _clean = Pipeline::with_builtins()
-        .run_with(obfuscated_module(), &mut |e: &ProgressEvent<'_>| match e {
+        .run_with(obfuscated_module(), &mut |e: &ProgressEvent| match e {
             ProgressEvent::Detected { name, confidence } => {
                 detected.push((name.to_string(), *confidence));
             }

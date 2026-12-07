@@ -51,8 +51,12 @@ impl Detection {
 
 /// Something that happens during a [`Pipeline::run_with`], reported to a
 /// [`Progress`] sink — the deobfuscation counterpart of hao-obf's progress events.
+///
+/// Owned (no borrows) so it is `'static` and can be reflected and handed to a
+/// consumer verbatim.
 #[derive(Debug, Clone)]
-pub enum ProgressEvent<'a> {
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+pub enum ProgressEvent {
     /// The run is starting, with the number of deobfuscators that may run.
     Begin {
         /// How many deobfuscators are in the pipeline.
@@ -62,14 +66,14 @@ pub enum ProgressEvent<'a> {
     /// is how an identify-only recognizer surfaces its finding).
     Detected {
         /// The deobfuscator / protector name.
-        name: &'a str,
+        name: String,
         /// How confident the detection was.
         confidence: Detection,
     },
     /// A deobfuscator is about to run.
     DeobfuscateBegin {
         /// The deobfuscator name.
-        name: &'a str,
+        name: String,
     },
     /// String/constant decryption folded this many decrypter calls back to literals.
     StringsDecrypted {
@@ -84,7 +88,7 @@ pub enum ProgressEvent<'a> {
     /// A deobfuscator has finished.
     DeobfuscateEnd {
         /// The deobfuscator name.
-        name: &'a str,
+        name: String,
     },
     /// The run has finished.
     End,
@@ -94,7 +98,7 @@ pub enum ProgressEvent<'a> {
 /// observe a run; [`Pipeline::run`] is silent.
 pub trait Progress {
     /// Called for each event, in order.
-    fn event(&mut self, event: &ProgressEvent<'_>);
+    fn event(&mut self, event: &ProgressEvent);
 }
 
 /// A [`Progress`] sink that ignores everything.
@@ -102,12 +106,12 @@ pub trait Progress {
 pub struct NoProgress;
 
 impl Progress for NoProgress {
-    fn event(&mut self, _event: &ProgressEvent<'_>) {}
+    fn event(&mut self, _event: &ProgressEvent) {}
 }
 
 /// A [`Progress`] sink that calls a closure for each event.
-impl<F: FnMut(&ProgressEvent<'_>)> Progress for F {
-    fn event(&mut self, event: &ProgressEvent<'_>) {
+impl<F: FnMut(&ProgressEvent)> Progress for F {
+    fn event(&mut self, event: &ProgressEvent) {
         self(event)
     }
 }
@@ -245,7 +249,7 @@ impl Pipeline {
     /// Like [`run`](Self::run), reporting each detection and what each
     /// deobfuscator did to a [`Progress`] sink (counts of strings decrypted /
     /// methods unflattened). `progress` may be a closure
-    /// `|e: &ProgressEvent<'_>| { .. }`.
+    /// `|e: &ProgressEvent| { .. }`.
     pub fn run_with(&self, mut module: Module, progress: &mut dyn Progress) -> Result<Module> {
         progress.event(&ProgressEvent::Begin {
             deobfuscators: self.deobfuscators.len(),
@@ -254,15 +258,19 @@ impl Pipeline {
             let confidence = r.deobfuscator.detect(&module);
             if confidence.is_detected() {
                 progress.event(&ProgressEvent::Detected {
-                    name: r.deobfuscator.name(),
+                    name: r.deobfuscator.name().to_owned(),
                     confidence,
                 });
             }
             if r.forced || confidence.is_detected() {
                 let name = r.deobfuscator.name();
-                progress.event(&ProgressEvent::DeobfuscateBegin { name });
+                progress.event(&ProgressEvent::DeobfuscateBegin {
+                    name: name.to_owned(),
+                });
                 r.deobfuscator.deobfuscate(&mut module, progress)?;
-                progress.event(&ProgressEvent::DeobfuscateEnd { name });
+                progress.event(&ProgressEvent::DeobfuscateEnd {
+                    name: name.to_owned(),
+                });
             }
         }
         simplify_methods(&module);

@@ -9,11 +9,13 @@
 
 use facet::{Facet, Shape};
 
+use crate::pipeline::ProgressEvent;
 use crate::protections::constants::Constants;
 use crate::protections::controlflow::{ControlFlow, Mode};
 use crate::protections::rename::{NameMode, Rename};
 
-/// The protection-config structs and enums, as facet shapes.
+/// The protection-config structs and enums, plus the [`ProgressEvent`] a run
+/// reports, as facet shapes.
 pub fn roots() -> &'static [&'static Shape] {
     &[
         <Constants as Facet>::SHAPE,
@@ -21,5 +23,6 @@ pub fn roots() -> &'static [&'static Shape] {
         <NameMode as Facet>::SHAPE,
         <ControlFlow as Facet>::SHAPE,
         <Mode as Facet>::SHAPE,
+        <ProgressEvent as Facet>::SHAPE,
     ]
 }

@@ -103,7 +103,7 @@ fn progress_events_fire() {
     let mut module = tiny_module();
     let mut events: Vec<String> = Vec::new();
     {
-        let mut sink = |e: &ProgressEvent<'_>| events.push(format!("{e:?}"));
+        let mut sink = |e: &ProgressEvent| events.push(format!("{e:?}"));
         Obfuscator::new()
             .obfuscate_with(&mut module, &mut sink)
             .unwrap();

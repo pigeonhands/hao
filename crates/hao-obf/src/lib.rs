@@ -126,7 +126,7 @@ impl Obfuscator {
     /// returns a [`Report`] (e.g. the recorded name changes).
     ///
     /// `progress` may be any [`Progress`] sink, including a closure
-    /// `|e: &pipeline::ProgressEvent<'_>| { ... }`.
+    /// `|e: &pipeline::ProgressEvent| { ... }`.
     pub fn obfuscate_with(
         &self,
         module: &mut Module,

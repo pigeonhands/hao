@@ -201,7 +201,7 @@ fn run(args: Args) -> Result<(), String> {
     let obfuscator = build(&args, &selected);
 
     let report = if args.verbose {
-        let mut sink = |e: &ProgressEvent<'_>| match e {
+        let mut sink = |e: &ProgressEvent| match e {
             ProgressEvent::ProtectionBegin { name } => eprintln!("  {name}"),
             ProgressEvent::Report { count, detail } => eprintln!("    {count} {detail}"),
             _ => {}

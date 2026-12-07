@@ -99,7 +99,7 @@ fn reports_encrypted_count_via_events() {
     let mut literals = 0usize;
     Obfuscator::new()
         .add_protection(Constants::new())
-        .obfuscate_with(&mut module, &mut |e: &ProgressEvent<'_>| {
+        .obfuscate_with(&mut module, &mut |e: &ProgressEvent| {
             if let ProgressEvent::Report { count, detail } = e {
                 if *detail == "literals encrypted" {
                     literals += *count;
