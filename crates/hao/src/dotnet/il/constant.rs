@@ -14,6 +14,7 @@
 /// [`Instruction::const_value`]: crate::dotnet::il::Instruction::const_value
 /// [`CallArg::Static`]: crate::dotnet::il::CallArg::Static
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum Const {
     /// A 32-bit integer (`ldc.i4` and its short forms).
     I4(i32),
