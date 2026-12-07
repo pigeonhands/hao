@@ -1,7 +1,7 @@
 //! Identification-only recognizers for obfuscators hao-deob can *detect* but does
 //! not yet *deobfuscate*.
 //!
-//! Each entry is a [`MarkerProtector`] with a pure-metadata [`detect`](crate::protectors::detect)
+//! Each entry is a [`MarkerProtector`] with a pure-metadata [`detect`](crate::detect)
 //! fingerprint ported from de4dot and a no-op `deobfuscate` (the protector-agnostic
 //! engine cleanup in the pipeline still runs). This gives `hao-deob` de4dot-style
 //! *identification* across many protectors cheaply; when one gains real passes it
@@ -12,8 +12,9 @@
 //! dotNET Reactor, Eazfuscator, ILProtector, Mason, MaxtoCode, MPRESS, Obfuscar,
 //! RATMalware, Rummage, Skater, DoubleZero) are tracked in the README roadmap.
 
+use crate::detect;
+use crate::engine::passes;
 use crate::prelude::*;
-use crate::protectors::{detect, passes};
 
 /// A metadata-fingerprinted [`Deobfuscator`]: detection from a marker, plus an
 /// `action` run on a match. Obfuscators whose strings are a pure static decrypter

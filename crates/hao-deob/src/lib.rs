@@ -7,15 +7,18 @@
 //! The crate is split into three layers, mirroring de4dot's proven architecture:
 //!
 //! - [`engine`] — the protector-agnostic machinery: a mutable basic-block graph
-//!   ([`engine::blocks`]) that round-trips to IL, plus the emulator and the
-//!   control-flow, inlining and cleanup passes that run over it.
-//! - [`protectors`] — one [`Deobfuscator`] per obfuscator (ConfuserEx first),
-//!   each driving the engine passes.
+//!   ([`engine::blocks`]) that round-trips to IL, the emulator, the control-flow,
+//!   inlining and cleanup passes, and the shared module-wide [`engine::passes`]
+//!   (constant/string decryption + control-flow unflattening).
+//! - [`detect`] — pure-metadata fingerprint helpers shared by the protectors.
+//! - [`protectors`] — one [`Deobfuscator`] per obfuscator, each driving the
+//!   engine passes.
 //! - [`pipeline`] — the [`Pipeline`] that selects which deobfuscators run and
 //!   the [`deobfuscate`] convenience entry point.
 
 mod error;
 
+pub mod detect;
 pub mod engine;
 pub mod pipeline;
 pub mod prelude;

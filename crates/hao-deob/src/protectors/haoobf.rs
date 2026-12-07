@@ -5,8 +5,9 @@
 //! fully static protector, so everything it applies can be undone without running
 //! the target.
 
+use crate::detect;
+use crate::engine::passes;
 use crate::prelude::*;
-use crate::protectors::{detect, passes};
 
 /// Deobfuscator for assemblies protected with hao-obf.
 pub struct HaoObf;

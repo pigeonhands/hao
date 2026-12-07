@@ -273,7 +273,7 @@ impl Pipeline {
 
 /// Every built-in protector deobfuscator, freshly boxed, in a stable order:
 /// the full strategies first, then the identification-only
-/// [recognizers](crate::protectors::catalog). Used by [`Pipeline::with_builtins`]
+/// [recognizers](crate::protectors::recognisers). Used by [`Pipeline::with_builtins`]
 /// and by callers (e.g. the CLI) that select or force deobfuscators by
 /// [`name`](Deobfuscator::name).
 pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
@@ -281,7 +281,7 @@ pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
         Box::new(crate::protectors::confuserex::ConfuserEx),
         Box::new(crate::protectors::haoobf::HaoObf),
     ];
-    all.extend(crate::protectors::catalog::recognizers());
+    all.extend(crate::protectors::recognisers::recognizers());
     all
 }
 

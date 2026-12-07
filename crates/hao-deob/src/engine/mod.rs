@@ -12,6 +12,7 @@ pub mod blocks;
 pub mod cflow;
 pub mod cleanup;
 pub mod inline;
+pub mod passes;
 
 // The IL evaluator now lives in its own crate; re-export so engine passes and
 // protectors keep using `crate::engine::{value, emul, interp}`.

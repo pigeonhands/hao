@@ -6,8 +6,9 @@
 //! control-flow unflattening and constant/string decryption land here on top of
 //! the protector-agnostic engine ([`crate::engine::cflow`], [`crate::engine::emul`]).
 
+use crate::detect;
+use crate::engine::passes;
 use crate::prelude::*;
-use crate::protectors::{detect, passes};
 
 /// Deobfuscator for assemblies protected with ConfuserEx or a derivative.
 pub struct ConfuserEx;

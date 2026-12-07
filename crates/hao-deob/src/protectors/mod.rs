@@ -5,9 +5,7 @@
 //! passes. Add a new protector by adding a submodule here and registering it
 //! with [`Pipeline::with`](crate::Pipeline::with).
 
-pub mod catalog;
-pub mod detect;
-pub mod passes;
+pub mod recognisers;
 
 pub mod confuserex;
 pub mod haoobf;
