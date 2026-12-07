@@ -1,0 +1,502 @@
+//! The hao VM instruction set: a normalized, call-free bytecode and its
+//! (de)serializer.
+//!
+//! The VM is a stack machine mirroring `hao-vm`'s CIL interpreter, but its
+//! bytecode is *normalized*: the many compact CIL encodings of one operation
+//! collapse to a single VM instruction. `ldc.i4.0`..`ldc.i4.8`, `ldc.i4.s` and
+//! `ldc.i4` all become [`VmInstr::LdcI4`]; `br.s`/`br` become [`VmInstr::Br`];
+//! `ldarg.0`..`ldarg.3`/`ldarg.s`/`ldarg` become [`VmInstr::Ldarg`]. So the
+//! interpreter has far fewer handlers than CIL has opcodes.
+//!
+//! Each instruction serializes as a one-byte tag followed by fixed operands
+//! (little-endian): a slot index (`u16`), an immediate (`i32`/`i64`), or a
+//! **branch target as an absolute bytecode offset** (`u32`) — `switch` is a
+//! `u32` count then that many `u32` targets. The compiler resolves CIL branch
+//! labels to these offsets, the same single-map remap the block emitter already
+//! does for IL.
+//!
+//! This is the v1 integer core (consts, args/locals, arithmetic/bitwise,
+//! comparisons, branches, `ret`). Floats, conversions, arrays and strings join
+//! in later slices; a method using anything not yet modeled is simply left
+//! unvirtualized (see the `supported` gate, added with the compiler).
+//!
+//! The tag bytes are fixed here. Per-build opcode permutation (Phase C) will
+//! remap the tag at the encode/decode boundary without changing [`VmInstr`].
+
+/// A single decoded VM instruction. Branch operands are absolute offsets into
+/// the bytecode stream.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VmInstr {
+    // ── stack shuffling ──
+    /// Do nothing.
+    Nop,
+    /// Discard the top of stack.
+    Pop,
+    /// Duplicate the top of stack.
+    Dup,
+    /// Push a null reference.
+    LdNull,
+
+    // ── constants ──
+    /// Push a 32-bit integer immediate.
+    LdcI4(i32),
+    /// Push a 64-bit integer immediate.
+    LdcI8(i64),
+
+    // ── arguments / locals (by slot index) ──
+    /// Push argument `n`.
+    Ldarg(u16),
+    /// Pop into argument `n`.
+    Starg(u16),
+    /// Push local `n`.
+    Ldloc(u16),
+    /// Pop into local `n`.
+    Stloc(u16),
+
+    // ── arithmetic / bitwise (pop two, push one; unary pops one) ──
+    /// Addition.
+    Add,
+    /// Subtraction.
+    Sub,
+    /// Multiplication.
+    Mul,
+    /// Signed division.
+    Div,
+    /// Unsigned division.
+    DivUn,
+    /// Signed remainder.
+    Rem,
+    /// Unsigned remainder.
+    RemUn,
+    /// Bitwise AND.
+    And,
+    /// Bitwise OR.
+    Or,
+    /// Bitwise XOR.
+    Xor,
+    /// Shift left.
+    Shl,
+    /// Arithmetic shift right.
+    Shr,
+    /// Logical (unsigned) shift right.
+    ShrUn,
+    /// Negate.
+    Neg,
+    /// Bitwise complement.
+    Not,
+
+    // ── comparisons (pop two, push 0/1) ──
+    /// Push 1 if equal.
+    Ceq,
+    /// Push 1 if greater than (signed).
+    Cgt,
+    /// Push 1 if greater than (unsigned/unordered).
+    CgtUn,
+    /// Push 1 if less than (signed).
+    Clt,
+    /// Push 1 if less than (unsigned/unordered).
+    CltUn,
+
+    // ── branches (operand = absolute bytecode offset of the target) ──
+    /// Unconditional branch.
+    Br(u32),
+    /// Branch if the popped value is non-zero.
+    Brtrue(u32),
+    /// Branch if the popped value is zero.
+    Brfalse(u32),
+    /// Branch if equal.
+    Beq(u32),
+    /// Branch if not equal (unordered).
+    BneUn(u32),
+    /// Branch if greater or equal (signed).
+    Bge(u32),
+    /// Branch if greater or equal (unsigned/unordered).
+    BgeUn(u32),
+    /// Branch if greater (signed).
+    Bgt(u32),
+    /// Branch if greater (unsigned/unordered).
+    BgtUn(u32),
+    /// Branch if less or equal (signed).
+    Ble(u32),
+    /// Branch if less or equal (unsigned/unordered).
+    BleUn(u32),
+    /// Branch if less (signed).
+    Blt(u32),
+    /// Branch if less (unsigned/unordered).
+    BltUn(u32),
+    /// Jump-table branch: pop an index, jump to `targets[index]`, else fall
+    /// through.
+    Switch(Vec<u32>),
+
+    // ── return ──
+    /// Return (with the top of stack if the method is non-void).
+    Ret,
+}
+
+/// Why decoding a bytecode stream failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IsaError {
+    /// The stream ended partway through an instruction or its operands.
+    Truncated,
+    /// An opcode tag byte that no [`VmInstr`] uses.
+    BadTag(u8),
+}
+
+impl std::fmt::Display for IsaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            IsaError::Truncated => f.write_str("bytecode stream ended mid-instruction"),
+            IsaError::BadTag(t) => write!(f, "unknown VM opcode tag {t:#04x}"),
+        }
+    }
+}
+
+impl std::error::Error for IsaError {}
+
+// Opcode tag bytes. Fixed for v1; a later phase remaps these per build.
+mod tag {
+    pub const NOP: u8 = 0x00;
+    pub const POP: u8 = 0x01;
+    pub const DUP: u8 = 0x02;
+    pub const LDNULL: u8 = 0x03;
+
+    pub const LDC_I4: u8 = 0x10;
+    pub const LDC_I8: u8 = 0x11;
+
+    pub const LDARG: u8 = 0x20;
+    pub const STARG: u8 = 0x21;
+    pub const LDLOC: u8 = 0x22;
+    pub const STLOC: u8 = 0x23;
+
+    pub const ADD: u8 = 0x30;
+    pub const SUB: u8 = 0x31;
+    pub const MUL: u8 = 0x32;
+    pub const DIV: u8 = 0x33;
+    pub const DIV_UN: u8 = 0x34;
+    pub const REM: u8 = 0x35;
+    pub const REM_UN: u8 = 0x36;
+    pub const AND: u8 = 0x37;
+    pub const OR: u8 = 0x38;
+    pub const XOR: u8 = 0x39;
+    pub const SHL: u8 = 0x3A;
+    pub const SHR: u8 = 0x3B;
+    pub const SHR_UN: u8 = 0x3C;
+    pub const NEG: u8 = 0x3D;
+    pub const NOT: u8 = 0x3E;
+
+    pub const CEQ: u8 = 0x40;
+    pub const CGT: u8 = 0x41;
+    pub const CGT_UN: u8 = 0x42;
+    pub const CLT: u8 = 0x43;
+    pub const CLT_UN: u8 = 0x44;
+
+    pub const BR: u8 = 0x50;
+    pub const BRTRUE: u8 = 0x51;
+    pub const BRFALSE: u8 = 0x52;
+    pub const BEQ: u8 = 0x53;
+    pub const BNE_UN: u8 = 0x54;
+    pub const BGE: u8 = 0x55;
+    pub const BGE_UN: u8 = 0x56;
+    pub const BGT: u8 = 0x57;
+    pub const BGT_UN: u8 = 0x58;
+    pub const BLE: u8 = 0x59;
+    pub const BLE_UN: u8 = 0x5A;
+    pub const BLT: u8 = 0x5B;
+    pub const BLT_UN: u8 = 0x5C;
+    pub const SWITCH: u8 = 0x5D;
+
+    pub const RET: u8 = 0xFF;
+}
+
+impl VmInstr {
+    /// Appends this instruction's bytes (tag + little-endian operands) to `out`.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            VmInstr::Nop => out.push(tag::NOP),
+            VmInstr::Pop => out.push(tag::POP),
+            VmInstr::Dup => out.push(tag::DUP),
+            VmInstr::LdNull => out.push(tag::LDNULL),
+
+            VmInstr::LdcI4(v) => {
+                out.push(tag::LDC_I4);
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            VmInstr::LdcI8(v) => {
+                out.push(tag::LDC_I8);
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+
+            VmInstr::Ldarg(n) => push_u16(out, tag::LDARG, *n),
+            VmInstr::Starg(n) => push_u16(out, tag::STARG, *n),
+            VmInstr::Ldloc(n) => push_u16(out, tag::LDLOC, *n),
+            VmInstr::Stloc(n) => push_u16(out, tag::STLOC, *n),
+
+            VmInstr::Add => out.push(tag::ADD),
+            VmInstr::Sub => out.push(tag::SUB),
+            VmInstr::Mul => out.push(tag::MUL),
+            VmInstr::Div => out.push(tag::DIV),
+            VmInstr::DivUn => out.push(tag::DIV_UN),
+            VmInstr::Rem => out.push(tag::REM),
+            VmInstr::RemUn => out.push(tag::REM_UN),
+            VmInstr::And => out.push(tag::AND),
+            VmInstr::Or => out.push(tag::OR),
+            VmInstr::Xor => out.push(tag::XOR),
+            VmInstr::Shl => out.push(tag::SHL),
+            VmInstr::Shr => out.push(tag::SHR),
+            VmInstr::ShrUn => out.push(tag::SHR_UN),
+            VmInstr::Neg => out.push(tag::NEG),
+            VmInstr::Not => out.push(tag::NOT),
+
+            VmInstr::Ceq => out.push(tag::CEQ),
+            VmInstr::Cgt => out.push(tag::CGT),
+            VmInstr::CgtUn => out.push(tag::CGT_UN),
+            VmInstr::Clt => out.push(tag::CLT),
+            VmInstr::CltUn => out.push(tag::CLT_UN),
+
+            VmInstr::Br(t) => push_u32(out, tag::BR, *t),
+            VmInstr::Brtrue(t) => push_u32(out, tag::BRTRUE, *t),
+            VmInstr::Brfalse(t) => push_u32(out, tag::BRFALSE, *t),
+            VmInstr::Beq(t) => push_u32(out, tag::BEQ, *t),
+            VmInstr::BneUn(t) => push_u32(out, tag::BNE_UN, *t),
+            VmInstr::Bge(t) => push_u32(out, tag::BGE, *t),
+            VmInstr::BgeUn(t) => push_u32(out, tag::BGE_UN, *t),
+            VmInstr::Bgt(t) => push_u32(out, tag::BGT, *t),
+            VmInstr::BgtUn(t) => push_u32(out, tag::BGT_UN, *t),
+            VmInstr::Ble(t) => push_u32(out, tag::BLE, *t),
+            VmInstr::BleUn(t) => push_u32(out, tag::BLE_UN, *t),
+            VmInstr::Blt(t) => push_u32(out, tag::BLT, *t),
+            VmInstr::BltUn(t) => push_u32(out, tag::BLT_UN, *t),
+            VmInstr::Switch(targets) => {
+                out.push(tag::SWITCH);
+                out.extend_from_slice(&(targets.len() as u32).to_le_bytes());
+                for t in targets {
+                    out.extend_from_slice(&t.to_le_bytes());
+                }
+            }
+
+            VmInstr::Ret => out.push(tag::RET),
+        }
+    }
+
+    /// Decodes one instruction from `bytes` starting at `*pos`, advancing `*pos`
+    /// past it.
+    pub fn decode(bytes: &[u8], pos: &mut usize) -> Result<VmInstr, IsaError> {
+        let op = read_u8(bytes, pos)?;
+        Ok(match op {
+            tag::NOP => VmInstr::Nop,
+            tag::POP => VmInstr::Pop,
+            tag::DUP => VmInstr::Dup,
+            tag::LDNULL => VmInstr::LdNull,
+
+            tag::LDC_I4 => VmInstr::LdcI4(read_i32(bytes, pos)?),
+            tag::LDC_I8 => VmInstr::LdcI8(read_i64(bytes, pos)?),
+
+            tag::LDARG => VmInstr::Ldarg(read_u16(bytes, pos)?),
+            tag::STARG => VmInstr::Starg(read_u16(bytes, pos)?),
+            tag::LDLOC => VmInstr::Ldloc(read_u16(bytes, pos)?),
+            tag::STLOC => VmInstr::Stloc(read_u16(bytes, pos)?),
+
+            tag::ADD => VmInstr::Add,
+            tag::SUB => VmInstr::Sub,
+            tag::MUL => VmInstr::Mul,
+            tag::DIV => VmInstr::Div,
+            tag::DIV_UN => VmInstr::DivUn,
+            tag::REM => VmInstr::Rem,
+            tag::REM_UN => VmInstr::RemUn,
+            tag::AND => VmInstr::And,
+            tag::OR => VmInstr::Or,
+            tag::XOR => VmInstr::Xor,
+            tag::SHL => VmInstr::Shl,
+            tag::SHR => VmInstr::Shr,
+            tag::SHR_UN => VmInstr::ShrUn,
+            tag::NEG => VmInstr::Neg,
+            tag::NOT => VmInstr::Not,
+
+            tag::CEQ => VmInstr::Ceq,
+            tag::CGT => VmInstr::Cgt,
+            tag::CGT_UN => VmInstr::CgtUn,
+            tag::CLT => VmInstr::Clt,
+            tag::CLT_UN => VmInstr::CltUn,
+
+            tag::BR => VmInstr::Br(read_u32(bytes, pos)?),
+            tag::BRTRUE => VmInstr::Brtrue(read_u32(bytes, pos)?),
+            tag::BRFALSE => VmInstr::Brfalse(read_u32(bytes, pos)?),
+            tag::BEQ => VmInstr::Beq(read_u32(bytes, pos)?),
+            tag::BNE_UN => VmInstr::BneUn(read_u32(bytes, pos)?),
+            tag::BGE => VmInstr::Bge(read_u32(bytes, pos)?),
+            tag::BGE_UN => VmInstr::BgeUn(read_u32(bytes, pos)?),
+            tag::BGT => VmInstr::Bgt(read_u32(bytes, pos)?),
+            tag::BGT_UN => VmInstr::BgtUn(read_u32(bytes, pos)?),
+            tag::BLE => VmInstr::Ble(read_u32(bytes, pos)?),
+            tag::BLE_UN => VmInstr::BleUn(read_u32(bytes, pos)?),
+            tag::BLT => VmInstr::Blt(read_u32(bytes, pos)?),
+            tag::BLT_UN => VmInstr::BltUn(read_u32(bytes, pos)?),
+            tag::SWITCH => {
+                let count = read_u32(bytes, pos)? as usize;
+                let mut targets = Vec::with_capacity(count);
+                for _ in 0..count {
+                    targets.push(read_u32(bytes, pos)?);
+                }
+                VmInstr::Switch(targets)
+            }
+
+            tag::RET => VmInstr::Ret,
+
+            other => return Err(IsaError::BadTag(other)),
+        })
+    }
+}
+
+/// Decodes a whole bytecode stream into its instructions, each paired with the
+/// offset it starts at.
+pub fn decode_all(bytes: &[u8]) -> Result<Vec<(u32, VmInstr)>, IsaError> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let at = pos as u32;
+        let instr = VmInstr::decode(bytes, &mut pos)?;
+        out.push((at, instr));
+    }
+    Ok(out)
+}
+
+fn push_u16(out: &mut Vec<u8>, tag: u8, v: u16) {
+    out.push(tag);
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn push_u32(out: &mut Vec<u8>, tag: u8, v: u32) {
+    out.push(tag);
+    out.extend_from_slice(&v.to_le_bytes());
+}
+
+fn read_u8(b: &[u8], p: &mut usize) -> Result<u8, IsaError> {
+    let v = *b.get(*p).ok_or(IsaError::Truncated)?;
+    *p += 1;
+    Ok(v)
+}
+
+fn read_u16(b: &[u8], p: &mut usize) -> Result<u16, IsaError> {
+    let bytes = read_array::<2>(b, p)?;
+    Ok(u16::from_le_bytes(bytes))
+}
+
+fn read_i32(b: &[u8], p: &mut usize) -> Result<i32, IsaError> {
+    let bytes = read_array::<4>(b, p)?;
+    Ok(i32::from_le_bytes(bytes))
+}
+
+fn read_u32(b: &[u8], p: &mut usize) -> Result<u32, IsaError> {
+    let bytes = read_array::<4>(b, p)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+fn read_i64(b: &[u8], p: &mut usize) -> Result<i64, IsaError> {
+    let bytes = read_array::<8>(b, p)?;
+    Ok(i64::from_le_bytes(bytes))
+}
+
+fn read_array<const N: usize>(b: &[u8], p: &mut usize) -> Result<[u8; N], IsaError> {
+    let end = p.checked_add(N).ok_or(IsaError::Truncated)?;
+    let slice = b.get(*p..end).ok_or(IsaError::Truncated)?;
+    let mut out = [0u8; N];
+    out.copy_from_slice(slice);
+    *p = end;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A representative instruction of every kind — one tag per operand shape and
+    /// every nullary op — so the round-trip exercises the full tag table.
+    fn sample() -> Vec<VmInstr> {
+        vec![
+            VmInstr::Nop,
+            VmInstr::Pop,
+            VmInstr::Dup,
+            VmInstr::LdNull,
+            VmInstr::LdcI4(-123456),
+            VmInstr::LdcI8(0x0102_0304_0506_0708),
+            VmInstr::Ldarg(1),
+            VmInstr::Starg(2),
+            VmInstr::Ldloc(3),
+            VmInstr::Stloc(4),
+            VmInstr::Add,
+            VmInstr::Sub,
+            VmInstr::Mul,
+            VmInstr::Div,
+            VmInstr::DivUn,
+            VmInstr::Rem,
+            VmInstr::RemUn,
+            VmInstr::And,
+            VmInstr::Or,
+            VmInstr::Xor,
+            VmInstr::Shl,
+            VmInstr::Shr,
+            VmInstr::ShrUn,
+            VmInstr::Neg,
+            VmInstr::Not,
+            VmInstr::Ceq,
+            VmInstr::Cgt,
+            VmInstr::CgtUn,
+            VmInstr::Clt,
+            VmInstr::CltUn,
+            VmInstr::Br(10),
+            VmInstr::Brtrue(11),
+            VmInstr::Brfalse(12),
+            VmInstr::Beq(13),
+            VmInstr::BneUn(14),
+            VmInstr::Bge(15),
+            VmInstr::BgeUn(16),
+            VmInstr::Bgt(17),
+            VmInstr::BgtUn(18),
+            VmInstr::Ble(19),
+            VmInstr::BleUn(20),
+            VmInstr::Blt(21),
+            VmInstr::BltUn(22),
+            VmInstr::Switch(vec![100, 200, 300]),
+            VmInstr::Ret,
+        ]
+    }
+
+    #[test]
+    fn encode_decode_round_trips_every_instruction() {
+        let instrs = sample();
+        let mut bytes = Vec::new();
+        for i in &instrs {
+            i.encode(&mut bytes);
+        }
+        let decoded: Vec<VmInstr> = decode_all(&bytes)
+            .unwrap()
+            .into_iter()
+            .map(|(_, i)| i)
+            .collect();
+        assert_eq!(decoded, instrs);
+    }
+
+    #[test]
+    fn decode_all_reports_offsets() {
+        let mut bytes = Vec::new();
+        VmInstr::Nop.encode(&mut bytes); // 1 byte  @0
+        VmInstr::LdcI4(7).encode(&mut bytes); // 5 bytes @1
+        VmInstr::Ret.encode(&mut bytes); // 1 byte  @6
+        let decoded = decode_all(&bytes).unwrap();
+        let offsets: Vec<u32> = decoded.iter().map(|(at, _)| *at).collect();
+        assert_eq!(offsets, vec![0, 1, 6]);
+    }
+
+    #[test]
+    fn truncated_operand_is_an_error() {
+        // LDC_I4 tag with only two of its four operand bytes.
+        let bytes = [tag::LDC_I4, 0x01, 0x02];
+        assert_eq!(decode_all(&bytes), Err(IsaError::Truncated));
+    }
+
+    #[test]
+    fn unknown_tag_is_an_error() {
+        let bytes = [0xAAu8];
+        assert_eq!(decode_all(&bytes), Err(IsaError::BadTag(0xAA)));
+    }
+}

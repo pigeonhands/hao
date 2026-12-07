@@ -20,6 +20,7 @@ pub mod reference_proxy;
 pub mod rename;
 pub mod resources;
 pub mod typescramble;
+pub mod vm;
 
 use hao::prelude::*;
 
