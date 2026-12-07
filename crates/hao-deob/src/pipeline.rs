@@ -280,6 +280,7 @@ pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
     let mut all: Vec<Box<dyn Deobfuscator>> = vec![
         Box::new(crate::protectors::confuserex::ConfuserEx),
         Box::new(crate::protectors::haoobf::HaoObf),
+        Box::new(crate::protectors::agile_net::AgileNet),
     ];
     all.extend(crate::protectors::recognisers::recognizers());
     all

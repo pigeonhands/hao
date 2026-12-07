@@ -68,7 +68,6 @@ type Recognizer = (
 );
 
 const RECOGNIZERS: &[Recognizer] = &[
-    ("Agile.NET", agile_net, identify_only),
     ("Babel", babel, identify_only),
     ("CodeVeil", codeveil, identify_only),
     ("CryptoObfuscator", crypto_obfuscator, identify_only),
@@ -99,13 +98,6 @@ fn heuristic_if(hit: bool) -> Detection {
 }
 
 // --- vendor marker attributes applied to the assembly/module (Certain) ---
-
-fn agile_net(m: &Module) -> Detection {
-    certain_if(detect::marker_attribute_contains(
-        m,
-        "SecureTeam.Attributes.ObfuscatedBy",
-    ))
-}
 
 fn babel(m: &Module) -> Detection {
     certain_if(

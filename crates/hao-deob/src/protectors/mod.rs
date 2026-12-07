@@ -7,8 +7,10 @@
 
 pub mod recognisers;
 
+pub mod agile_net;
 pub mod confuserex;
 pub mod haoobf;
 
+pub use agile_net::AgileNet;
 pub use confuserex::ConfuserEx;
 pub use haoobf::HaoObf;
