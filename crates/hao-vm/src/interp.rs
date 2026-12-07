@@ -349,13 +349,13 @@ fn run(
                 pc + 1
             }
             OpCode::Ldsfld => {
-                let value = static_get(statics, field_operand(insn)?);
+                let value = static_get(statics, &field_operand(insn)?);
                 emu.push(value);
                 pc + 1
             }
             OpCode::Stsfld => {
                 let value = emu.pop();
-                static_set(statics, field_operand(insn)?, value);
+                static_set(statics, &field_operand(insn)?, value);
                 pc + 1
             }
             // Instance-field read/write on a modeled object (or a value-type
@@ -363,8 +363,8 @@ fn run(
             OpCode::Ldfld => {
                 let field = field_operand(insn)?;
                 let receiver = emu.pop();
-                let obj = field_receiver(receiver, field, &mut emu)?;
-                let value = obj.borrow().load(field);
+                let obj = field_receiver(receiver, &field, &mut emu)?;
+                let value = obj.borrow().load(&field);
                 emu.push(value);
                 pc + 1
             }
@@ -372,8 +372,8 @@ fn run(
                 let field = field_operand(insn)?;
                 let value = emu.pop();
                 let receiver = emu.pop();
-                let obj = field_receiver(receiver, field, &mut emu)?;
-                obj.borrow_mut().store(field, value);
+                let obj = field_receiver(receiver, &field, &mut emu)?;
+                obj.borrow_mut().store(&field, value);
                 pc + 1
             }
             // `ldflda` — the address of a field, as a FieldRef pointer. Used to
@@ -381,8 +381,8 @@ fn run(
             OpCode::Ldflda => {
                 let field = field_operand(insn)?;
                 let receiver = emu.pop();
-                let obj = field_receiver(receiver, field, &mut emu)?;
-                emu.push(Value::FieldRef(obj, field.clone()));
+                let obj = field_receiver(receiver, &field, &mut emu)?;
+                emu.push(Value::FieldRef(obj, field));
                 pc + 1
             }
             // `box`/`unbox.any` are identity in our (already-unboxed) value model.
@@ -556,14 +556,16 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                         | OpCode::Ldloca_S
                         | OpCode::Initobj
                         | OpCode::Sizeof
-                        // Instance-field access on a modeled object.
-                        | OpCode::Ldfld
-                        | OpCode::Stfld
                 )
+                // Instance-field access on a modeled object, of a field it
+                // can name (a FieldDef, or a MemberRef on an in-module type).
+                || (matches!(i.opcode, OpCode::Ldfld | OpCode::Stfld | OpCode::Ldflda)
+                    && field_operand(i).is_some())
                 || call_ok(i, allow_statics)
                 || opcodes::is_pointer_read(i.opcode)
                 || (allow_statics
-                    && (matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)
+                    && ((matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)
+                        && field_operand(i).is_some())
                         || opcodes::is_pointer_write(i.opcode)))
         })
 }
@@ -603,14 +605,76 @@ fn call_target_ok(insn: &Instruction, allow_statics: bool) -> bool {
     }
 }
 
-/// The field a `ldsfld`/`stsfld` operand refers to.
-fn field_operand(
-    insn: &Instruction,
-) -> Option<&hao::dotnet::entries::Entry<hao::dotnet::entries::Field>> {
+/// The field a field instruction's operand refers to: a FieldDef, or a
+/// MemberRef to a field of an in-module type, as the IL of a generic type
+/// reaches its own fields (`ldfld !0 class Box`1<!T>::Value`).
+fn field_operand(insn: &Instruction) -> Option<Entry<Field>> {
     match &insn.operand {
-        Operand::Token(MemberToken::Field(f)) => Some(f),
+        Operand::Token(token) => field_of(token),
         _ => None,
     }
+}
+
+/// The in-module type a MemberRef's parent names: the type itself, or the
+/// generic definition of an instantiation of it (`Box`1<int>`). A type of
+/// another assembly isn't one: its members are modeled or left unknown.
+fn member_ref_owner(
+    parent: &hao::dotnet::entries::MemberRefParent,
+) -> Option<Entry<hao::dotnet::entries::TypeDef>> {
+    use hao::dotnet::entries::MemberRefParent;
+    match parent {
+        MemberRefParent::TypeDef(t) => Some(t.clone()),
+        MemberRefParent::TypeSpec(spec) => match spec.get().signature.type_def_or_ref()? {
+            TypeDefOrRef::TypeDef(t) => Some(t.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The FieldDef `token` names, directly or through a MemberRef on an
+/// in-module type (see [`member_ref_owner`]).
+fn field_of(token: &MemberToken) -> Option<Entry<Field>> {
+    use hao::dotnet::signature::MemberRefSig;
+    match token {
+        MemberToken::Field(f) => Some(f.clone()),
+        MemberToken::MemberRef(r) => {
+            let r = r.get();
+            if !matches!(r.signature, MemberRefSig::Field(_)) {
+                return None;
+            }
+            let owner = member_ref_owner(&r.parent)?;
+            let owner = owner.get();
+            owner
+                .fields
+                .iter()
+                .find(|f| f.get().name == r.name)
+                .cloned()
+        }
+        _ => None,
+    }
+}
+
+/// The MethodDef a MemberRef to an in-module type's method names: by name,
+/// then the overload with the same parameter count and `this`.
+fn method_of_ref(r: &Entry<hao::dotnet::entries::MemberRef>) -> Option<Entry<Method>> {
+    use hao::dotnet::signature::MemberRefSig;
+    let r = r.get();
+    let MemberRefSig::Method(sig) = &r.signature else {
+        return None;
+    };
+    let owner = member_ref_owner(&r.parent)?;
+    let owner = owner.get();
+    owner
+        .methods
+        .iter()
+        .find(|m| {
+            let m = m.get();
+            m.name == r.name
+                && m.signature.params.len() == sig.params.len()
+                && m.signature.has_this() == sig.has_this()
+        })
+        .cloned()
 }
 
 /// The object a `ldfld`/`stfld` operates on: a modeled object, or a value-type
@@ -683,9 +747,11 @@ pub fn callee_method(
     use hao::dotnet::entries::MethodDefOrRef;
     match token {
         MemberToken::Method(m) => Some(m.clone()),
+        // A method of an in-module generic type, through its instantiation.
+        MemberToken::MemberRef(r) => method_of_ref(r),
         MemberToken::MethodSpec(ms) => match &ms.get().method {
             MethodDefOrRef::Method(m) => Some(m.clone()),
-            MethodDefOrRef::MemberRef(_) => None,
+            MethodDefOrRef::MemberRef(r) => method_of_ref(r),
         },
         _ => None,
     }
@@ -1738,6 +1804,144 @@ mod tests {
             .expect("Box has field V")
             .build();
         assert_eq!(run_method(&get, &[this]), Some(Value::I32(42)));
+    }
+
+    #[test]
+    fn members_of_a_generic_type_through_its_instantiation() {
+        // class Box<T> { T Value; T Get() => this.Value; }
+        // Inside Box<T>, IL names its own members through a MemberRef on
+        // Box`1<!0> (a TypeSpec), not the FieldDef / MethodDef: ldfld and calls
+        // must follow it to the definition.
+        use crate::ObjectBuilder;
+        use hao::dotnet::entries::{MemberRef, MemberRefParent, TypeSpec};
+        use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
+        use hao::dotnet::signature::MemberRefSig;
+        use hao::prelude::well_known::SystemType;
+        use hao::prelude::*;
+
+        let mut module = Module::new("G", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let class = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "G",
+            "Box`1",
+            Some(object),
+        ));
+        class.add_field(Field::new(
+            FieldFlags::Public,
+            "Value",
+            FieldSig {
+                ty: TypeSig::Var(0),
+            },
+        ));
+        let open = Entry::new(TypeSpec {
+            signature: TypeSig::generic_class(
+                TypeDefOrRef::TypeDef(class.clone()),
+                vec![TypeSig::Var(0)],
+            ),
+            custom_attributes: Vec::new(),
+        });
+        let value_ref = Entry::new(MemberRef {
+            parent: MemberRefParent::TypeSpec(open),
+            name: "Value".into(),
+            signature: MemberRefSig::Field(FieldSig {
+                ty: TypeSig::Var(0),
+            }),
+            custom_attributes: Vec::new(),
+        });
+        let get = class.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::HideBySig,
+                "Get",
+                MethodSig::new_instance(TypeSig::Var(0), vec![]),
+            )
+            .with_body(MethodBody {
+                instructions: vec![
+                    Instruction::simple(OpCode::Ldarg_0),
+                    Instruction::new(OpCode::Ldfld, Operand::Token(value_ref.into())),
+                    Instruction::simple(OpCode::Ret),
+                ],
+                ..Default::default()
+            }),
+        );
+        let this = || {
+            ObjectBuilder::new(class.clone())
+                .field_named("Value", Value::I32(10))
+                .expect("Box has Value")
+                .build()
+        };
+        assert_eq!(
+            run_method_explained(&get, &[this()]).unwrap(),
+            Value::I32(10)
+        );
+
+        // static int Twice(Box<int> b) => b.Get() + b.Get();  calls through
+        // a MemberRef on Box`1<int>.
+        let closed = Entry::new(TypeSpec {
+            signature: TypeSig::generic_class(
+                TypeDefOrRef::TypeDef(class.clone()),
+                vec![TypeSig::INT32],
+            ),
+            custom_attributes: Vec::new(),
+        });
+        let get_ref = Entry::new(MemberRef {
+            parent: MemberRefParent::TypeSpec(closed.clone()),
+            name: "Get".into(),
+            signature: MemberRefSig::Method(MethodSig::new_instance(TypeSig::Var(0), vec![])),
+            custom_attributes: Vec::new(),
+        });
+        let twice = class.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::Static,
+                "Twice",
+                MethodSig::new_static(
+                    TypeSig::INT32,
+                    vec![TypeSig::GenericInst {
+                        generic: Box::new(TypeSig::Class(TypeDefOrRef::TypeDef(class.clone()))),
+                        args: vec![TypeSig::INT32],
+                    }],
+                ),
+            )
+            .with_body(MethodBody {
+                instructions: vec![
+                    Instruction::simple(OpCode::Ldarg_0),
+                    Instruction::new(OpCode::Callvirt, Operand::Token(get_ref.clone().into())),
+                    Instruction::simple(OpCode::Ldarg_0),
+                    Instruction::new(OpCode::Callvirt, Operand::Token(get_ref.into())),
+                    Instruction::simple(OpCode::Add),
+                    Instruction::simple(OpCode::Ret),
+                ],
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            run_method_explained(&twice, &[this()]).unwrap(),
+            Value::I32(20)
+        );
+
+        // A field of a type from elsewhere (a TypeRef parent) isn't one it can
+        // read: not interpretable, rather than failing as it runs.
+        let elsewhere = module.corlib_type(SystemType::String).unwrap();
+        let foreign = Entry::new(MemberRef {
+            parent: match elsewhere {
+                TypeDefOrRef::TypeRef(r) => MemberRefParent::TypeRef(r),
+                _ => unreachable!("corlib types are references"),
+            },
+            name: "Empty".into(),
+            signature: MemberRefSig::Field(FieldSig {
+                ty: TypeSig::STRING,
+            }),
+            custom_attributes: Vec::new(),
+        });
+        let body = MethodBody {
+            instructions: vec![
+                Instruction::simple(OpCode::Ldarg_0),
+                Instruction::new(OpCode::Ldfld, Operand::Token(foreign.into())),
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        assert!(!is_interpretable(&body));
     }
 
     #[test]
