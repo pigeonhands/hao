@@ -115,7 +115,7 @@ pub(crate) fn unmodeled_call(
     // Record the callee so a failed run can report what to implement next.
     report.unmodeled_calls.push(token.display_name());
     let sig = token.method_sig()?;
-    let pops = sig.params.len() + usize::from(sig.has_this() && !is_newobj);
+    let pops = insn.arg_count().unwrap_or(0);
     let mut touches_tracked_ref = false;
     for _ in 0..pops {
         if is_mutable_ref(&emu.pop()) {
@@ -148,10 +148,9 @@ fn is_mutable_ref(value: &Value) -> bool {
 /// The declared parameter count (excluding `this`) of a call's target. Shared by
 /// the namespace modules that decode overloads by arity.
 pub(super) fn member_param_count(insn: &Instruction) -> usize {
-    match &insn.operand {
-        Operand::Token(token) => token.method_sig().map_or(0, |s| s.params.len()),
-        _ => 0,
-    }
+    insn.callee()
+        .and_then(|token| token.param_count())
+        .unwrap_or(0)
 }
 
 /// Whether the call target's first declared parameter is exactly `ty`. Tells

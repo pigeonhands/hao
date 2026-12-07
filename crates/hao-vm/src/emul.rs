@@ -530,18 +530,14 @@ fn operand_index(operand: &Operand) -> usize {
 }
 
 fn call_stack_effect(insn: &Instruction) -> (usize, usize) {
-    if let Operand::Token(token) = &insn.operand {
-        if let Some(sig) = token.method_sig() {
-            let mut pop = sig.params.len();
-            if insn.opcode != OpCode::Newobj && sig.has_this() {
-                pop += 1;
-            }
-            let push = usize::from(insn.opcode == OpCode::Newobj || !sig.ret.is_void());
-            return (pop, push);
-        }
-    }
-    // Unknown signature: assume it leaves one result (over-push is harmless here).
-    (0, 1)
+    let Some(pop) = insn.arg_count() else {
+        // Unknown signature: assume it leaves one result (over-push is harmless here).
+        return (0, 1);
+    };
+    let push = usize::from(
+        insn.opcode == OpCode::Newobj || insn.call_sig().is_some_and(|sig| !sig.ret.is_void()),
+    );
+    (pop, push)
 }
 
 #[cfg(test)]

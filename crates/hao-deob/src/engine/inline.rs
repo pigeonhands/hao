@@ -67,8 +67,7 @@ fn try_resolve(
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    let sig = token.method_sig()?;
-    let argc = sig.params.len() + usize::from(sig.has_this());
+    let argc = insn.arg_count()?;
     if e.stack.len() < argc {
         return None;
     }
