@@ -4,10 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use hao::dotnet::il::{Instruction, Operand};
-use hao::prelude::well_known::{FileMethod, MemoryStreamMethod, StreamMethod, WellKnownMethod};
+use hao::prelude::well_known::{
+    AssemblyMethod, FileMethod, MemoryStreamMethod, StreamMethod, WellKnownMethod,
+};
 
 use crate::emul::Emulator;
-use crate::interp::FileIo;
+use crate::interp::{FileIo, ResourceProvider};
 use crate::value::{ByteStream, Native, Value};
 
 use super::member_param_count;
@@ -26,6 +28,9 @@ pub(crate) enum Op {
     ReadFileBytes,
     /// `File.ReadAllText(string)` — the file's contents as a `string` (gated IO).
     ReadFileText,
+    /// `Assembly.GetManifestResourceStream(string)` — a read-only stream over the
+    /// named embedded resource's bytes (via the gated resource provider).
+    ManifestResource,
 }
 
 pub(super) fn recognize(m: StreamMethod) -> Option<Op> {
@@ -46,7 +51,19 @@ pub(super) fn recognize_file(m: FileMethod) -> Option<Op> {
     }
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, io: Option<&dyn FileIo>) -> Option<()> {
+pub(super) fn recognize_assembly(m: AssemblyMethod) -> Option<Op> {
+    match m {
+        AssemblyMethod::GetManifestResourceStream => Some(Op::ManifestResource),
+        _ => None,
+    }
+}
+
+pub(super) fn apply(
+    op: Op,
+    emu: &mut Emulator,
+    io: Option<&dyn FileIo>,
+    resources: Option<&dyn ResourceProvider>,
+) -> Option<()> {
     match op {
         // `File.Read*(path)`: read through the host IO handler if one is
         // installed; with none (the sandboxed default), the path is consumed
@@ -64,6 +81,27 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, io: Option<&dyn FileIo>) -> Opti
                 (Op::ReadFileText, Some(b)) => Value::Str(String::from_utf8_lossy(&b).into_owned()),
                 _ => Value::Unknown,
             });
+        }
+        // `asm.GetManifestResourceStream(name)`: pop the name and the (ignored)
+        // Assembly receiver; with a provider, push a read-only stream over the
+        // named resource's bytes; otherwise (no provider / unknown name) degrade
+        // to `Unknown`, exactly like an unmodeled call.
+        Op::ManifestResource => {
+            let name = emu.pop();
+            let _receiver = emu.pop();
+            let bytes = match name {
+                Value::Str(n) => resources.and_then(|r| r.resource(&n)),
+                _ => None,
+            };
+            match bytes {
+                Some(b) => {
+                    let data = Rc::new(RefCell::new(
+                        b.iter().map(|&x| Value::I32(x as i32)).collect::<Vec<_>>(),
+                    ));
+                    emu.push(Value::Native(Native::new(ByteStream::new(data, false))));
+                }
+                None => emu.push(Value::Unknown),
+            }
         }
         // `Stream.get_Length` returns `i64`.
         Op::StreamLength => {

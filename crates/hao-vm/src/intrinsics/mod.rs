@@ -24,7 +24,7 @@ use hao::dotnet::il::{Instruction, Operand};
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
-use crate::interp::FileIo;
+use crate::interp::{FileIo, ResourceProvider};
 use crate::value::Value;
 
 /// A BCL call the interpreter evaluates itself, grouped by declaring namespace.
@@ -59,6 +59,7 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::Convert(m) => Intrinsic::System(system::convert(m)?),
         W::BitConverter(m) => Intrinsic::System(system::bitconverter(m)?),
         W::File(m) => Intrinsic::Io(io::recognize_file(m)?),
+        W::Assembly(m) => Intrinsic::Io(io::recognize_assembly(m)?),
         W::StringBuilder(m) => Intrinsic::Text(text::recognize_sb(m)?),
         // C#'s interpolated-string lowering, both flavours (now in the catalog).
         W::AppendInterpolatedStringHandler(m) => Intrinsic::Text(text::recognize_interp_nested(m)?),
@@ -79,11 +80,12 @@ pub(crate) fn apply(
     code: &[Instruction],
     pc: usize,
     io: Option<&dyn FileIo>,
+    resources: Option<&dyn ResourceProvider>,
 ) -> Option<()> {
     match intrinsic {
         Intrinsic::RuntimeHelpers(op) => runtime_helpers::apply(op, emu, code, pc),
         Intrinsic::Text(op) => text::apply(op, emu, insn),
-        Intrinsic::Io(op) => io::apply(op, emu, io),
+        Intrinsic::Io(op) => io::apply(op, emu, io, resources),
         Intrinsic::System(op) => system::apply(op, emu, insn),
         Intrinsic::Collections(op) => collections::apply(op, emu),
     }

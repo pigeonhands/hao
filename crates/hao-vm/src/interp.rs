@@ -56,6 +56,19 @@ impl FileIo for StdFileIo {
     }
 }
 
+/// A host for the VM's embedded-resource reads
+/// (`Assembly.GetManifestResourceStream`). Like [`FileIo`], the interpreter calls
+/// through this only when one is supplied in [`VmOptions::resources`], so the
+/// embedder decides what a resource name resolves to — typically a module's
+/// [`ManifestResource`](hao::dotnet::entries::ManifestResource) bytes. With none,
+/// `GetManifestResourceStream` degrades to `Unknown`, like any unmodeled call.
+///
+/// `resource` returns the named resource's raw bytes, or `None` if it is unknown.
+pub trait ResourceProvider {
+    /// The bytes of the manifest resource named `name`, or `None` if unavailable.
+    fn resource(&self, name: &str) -> Option<Vec<u8>>;
+}
+
 /// Tunables for a VM run. Start from [`VmOptions::default`] and adjust fields;
 /// [`eval`] and [`run_method`] use the defaults (sandboxed, no file IO).
 #[derive(Clone, Copy)]
@@ -68,6 +81,11 @@ pub struct VmOptions<'a> {
     /// code whose result genuinely depends on reading a file, and only with a
     /// handler you trust (see [`StdFileIo`] for the native filesystem).
     pub io: Option<&'a dyn FileIo>,
+    /// The embedded-resource host, or `None` (the default). When `None`,
+    /// `Assembly.GetManifestResourceStream` degrades to `Unknown`; set it to
+    /// interpret a decrypter that reads a key/blob from a manifest resource (a
+    /// deobfuscator backs it with the module's own resources).
+    pub resources: Option<&'a dyn ResourceProvider>,
 }
 
 impl Default for VmOptions<'_> {
@@ -75,6 +93,7 @@ impl Default for VmOptions<'_> {
         Self {
             budget: DEFAULT_BUDGET,
             io: None,
+            resources: None,
         }
     }
 }
@@ -84,6 +103,7 @@ impl std::fmt::Debug for VmOptions<'_> {
         f.debug_struct("VmOptions")
             .field("budget", &self.budget)
             .field("io", &self.io.is_some())
+            .field("resources", &self.resources.is_some())
             .finish()
     }
 }
@@ -422,7 +442,7 @@ fn run(
             }
             OpCode::Call | OpCode::Callvirt => {
                 if let Some(intr) = intrinsics::recognize(insn) {
-                    intrinsics::apply(intr, &mut emu, insn, code, pc, opts.io)?;
+                    intrinsics::apply(intr, &mut emu, insn, code, pc, opts.io, opts.resources)?;
                 } else if let Operand::Token(token) = &insn.operand {
                     match callee_method(token) {
                         // An in-module method: interpret its body recursively,
@@ -1071,6 +1091,64 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(eval(&body, &[]), Some(Value::Str("hi".into())));
+    }
+
+    #[test]
+    fn reads_manifest_resource_through_provider() {
+        use hao::dotnet::il::{Emitter, Instruction};
+        use hao::prelude::well_known::{AssemblyMethod, StreamMethod};
+        use hao::prelude::*;
+
+        struct Res;
+        impl ResourceProvider for Res {
+            fn resource(&self, name: &str) -> Option<Vec<u8>> {
+                (name == "res").then(|| vec![7u8, 8, 9])
+            }
+        }
+
+        let mut module = Module::new("R", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let get_exec = module
+            .import_well_known_method(AssemblyMethod::GetExecutingAssembly)
+            .unwrap();
+        let get_stream = module
+            .import_well_known_method(AssemblyMethod::GetManifestResourceStream)
+            .unwrap();
+        let read_byte = module
+            .import_well_known_method(StreamMethod::ReadByte)
+            .unwrap();
+        let holder = module.add_static_class("R", "Holder").unwrap();
+        // static int FirstByte() =>
+        //     Assembly.GetExecutingAssembly().GetManifestResourceStream("res").ReadByte();
+        let first_byte = holder.add_method(
+            Method::public_static("FirstByte", MethodSig::new_static(TypeSig::INT32, vec![]))
+                .with_body(Emitter::build(|e| {
+                    e.emit(Instruction::call(get_exec));
+                    e.ldstr("res");
+                    e.callvirt(get_stream);
+                    e.callvirt(read_byte);
+                    e.ret();
+                })),
+        );
+
+        // With a provider, the first resource byte is read.
+        let mut statics = StaticStore::new();
+        let got = run_method_with_options(
+            &first_byte,
+            &[],
+            &mut statics,
+            VmOptions {
+                resources: Some(&Res),
+                ..VmOptions::default()
+            },
+        );
+        assert_eq!(got, Some(Value::I32(7)));
+
+        // Without one, the resource stream is `Unknown` and the read can't fold.
+        let mut statics = StaticStore::new();
+        assert_eq!(
+            run_method_with_options(&first_byte, &[], &mut statics, VmOptions::default()),
+            None
+        );
     }
 
     #[test]

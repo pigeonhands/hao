@@ -269,6 +269,7 @@ well_known_methods! {
         GetName    = Instance "GetName"  ()       -> { SystemReflectionType::AssemblyName };
         GetTypeStr = Instance "GetType"  (string) -> { SystemType::Type };
         GetTypes   = Instance "GetTypes" ()       -> [{ SystemType::Type }];
+        GetManifestResourceStream = Instance "GetManifestResourceStream" (string) -> { SystemIoType::Stream };
     }
     TypeExt(TypeExtMethod) on SystemType::Type => {
         GetTypeStatic = Static   "GetType"    (string) -> { SystemType::Type };
