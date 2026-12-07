@@ -152,18 +152,22 @@ pub fn eval_with_statics(
     args: &[Value],
     statics: &mut StaticStore,
 ) -> Option<Value> {
+    eval_with_statics_options(body, args, statics, VmOptions::default())
+}
+
+/// [`eval_with_statics`] with explicit [`VmOptions`] — e.g. a
+/// [`resource provider`](VmOptions::resources) so a decrypter (or the `.cctor`
+/// that primes it) can read an embedded manifest resource.
+pub fn eval_with_statics_options(
+    body: &MethodBody,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Option<Value> {
     if !is_interpretable_stateful(body) {
         return None;
     }
-    run(
-        body,
-        args,
-        VmOptions::default(),
-        statics,
-        0,
-        &mut VmReport::default(),
-    )
-    .filter(Value::is_known)
+    run(body, args, opts, statics, 0, &mut VmReport::default()).filter(Value::is_known)
 }
 
 /// Interprets an in-module `method` with concrete `args`, returning the value it

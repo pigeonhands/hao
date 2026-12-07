@@ -15,9 +15,10 @@
 
 use std::cell::{Cell, RefCell};
 
+use hao::dotnet::entries::ResourceData;
 use hao::dotnet::il::{MemberToken, OpCode};
 
-use crate::engine::interp::{self, StaticStore};
+use crate::engine::interp::{self, ResourceProvider, StaticStore, VmOptions};
 use crate::engine::{blocks::Blocks, inline};
 use crate::prelude::*;
 
@@ -27,12 +28,14 @@ use crate::prelude::*;
 /// Folds decrypter/constant calls back to literals across the module, returning
 /// how many calls were inlined.
 pub fn decrypt(module: &Module) -> usize {
+    let resources = ModuleResources { module };
     let mut statics = StaticStore::new();
-    run_initializers(module, &mut statics);
+    run_initializers(module, &mut statics, &resources);
 
     let resolver = DecrypterResolver {
         statics: RefCell::new(statics),
         folded: Cell::new(0),
+        resources,
     };
     for method in module.all_methods() {
         method.edit_body(|body| {
@@ -47,14 +50,18 @@ pub fn decrypt(module: &Module) -> usize {
 
 /// Runs every interpretable static constructor (`.cctor`) once, against the
 /// shared static store — this is what fills ConfuserEx's constant buffer.
-fn run_initializers(module: &Module, statics: &mut StaticStore) {
+fn run_initializers(module: &Module, statics: &mut StaticStore, resources: &dyn ResourceProvider) {
     for ty in module.all_types() {
         let methods = ty.get().methods.clone();
         for method in methods {
             let method = method.get();
             if method.is_cctor() {
                 if let Some(body) = method.body.as_ref() {
-                    interp::eval_with_statics(body, &[], statics);
+                    let opts = VmOptions {
+                        resources: Some(resources),
+                        ..VmOptions::default()
+                    };
+                    interp::eval_with_statics_options(body, &[], statics, opts);
                 }
             }
         }
@@ -62,13 +69,14 @@ fn run_initializers(module: &Module, statics: &mut StaticStore) {
 }
 
 /// Resolves a decrypter call by running the (read-only) decrypter over the
-/// populated static store.
-struct DecrypterResolver {
+/// populated static store, with the module's resources available to it.
+struct DecrypterResolver<'a> {
     statics: RefCell<StaticStore>,
     folded: Cell<usize>,
+    resources: ModuleResources<'a>,
 }
 
-impl inline::CallResolver for DecrypterResolver {
+impl inline::CallResolver for DecrypterResolver<'_> {
     fn resolve(&self, callee: &MemberToken, args: &[Value]) -> Option<Value> {
         // Resolves a generic decrypter (`Decrypt<T>`, a MethodSpec) to its
         // definition too.
@@ -80,11 +88,34 @@ impl inline::CallResolver for DecrypterResolver {
         if !method.is_static() || writes_static(body) {
             return None;
         }
-        let result = interp::eval_with_statics(body, args, &mut self.statics.borrow_mut());
+        let opts = VmOptions {
+            resources: Some(&self.resources),
+            ..VmOptions::default()
+        };
+        let result =
+            interp::eval_with_statics_options(body, args, &mut self.statics.borrow_mut(), opts);
         if result.is_some() {
             self.folded.set(self.folded.get() + 1);
         }
         result
+    }
+}
+
+/// A [`ResourceProvider`] backed by the module's embedded manifest resources, so
+/// a decrypter (or its `.cctor`) can read a key/blob from a resource while it runs.
+struct ModuleResources<'a> {
+    module: &'a Module,
+}
+
+impl ResourceProvider for ModuleResources<'_> {
+    fn resource(&self, name: &str) -> Option<Vec<u8>> {
+        self.module.resources.iter().find_map(|res| {
+            let res = res.get();
+            match &res.data {
+                ResourceData::Embedded(bytes) if res.name == name => Some(bytes.clone()),
+                _ => None,
+            }
+        })
     }
 }
 
