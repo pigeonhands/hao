@@ -34,14 +34,12 @@ mod analysis;
 pub mod callchain;
 mod constant;
 mod emitter;
-pub mod il_body;
 pub mod managed_body;
 mod opcodes;
 mod reader;
 mod writer;
 
 pub use crate::callchain;
-pub use crate::il_body;
 pub use crate::managed_body;
 pub use analysis::CallArg;
 pub use callchain::ChainImports;
