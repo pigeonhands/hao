@@ -49,7 +49,8 @@ impl Protection for OpaqueFieldPredicates {
         let mut rng = cx.rng.stream(self.name());
         // The methods present before we inject the guard type, so its own `.cctor`
         // is never itself guarded.
-        let methods = cx.module.all_methods();
+        // Snapshot before injecting the guard type, so its `.cctor` isn't guarded.
+        let methods: Vec<_> = cx.target_methods().collect();
 
         // `static int K`, set once in the guard type's `.cctor` to a non-zero
         // constant (the `| 1` guarantees the low bit, hence non-zero).

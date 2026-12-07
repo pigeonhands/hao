@@ -40,6 +40,7 @@ pub mod reflect;
 pub mod rng;
 
 pub use error::{Error, Result};
+pub use pipeline::Scope;
 
 use hao::Module;
 use std::any::Any;
@@ -62,7 +63,14 @@ const DEFAULT_SEED: u64 = 0x0068_616F_5F6F_6266;
 #[derive(Debug)]
 pub struct Obfuscator {
     seed: u64,
-    protections: Vec<Box<dyn Protection>>,
+    protections: Vec<Registered>,
+}
+
+/// A registered protection plus the method [`Scope`] it runs against.
+#[derive(Debug)]
+struct Registered {
+    protection: Box<dyn Protection>,
+    scope: Scope,
 }
 
 impl Default for Obfuscator {
@@ -104,7 +112,26 @@ impl Obfuscator {
     /// Appends a protection, run after the ones already added. Works for both
     /// the built-ins ([`protections`](crate::protections)) and your own types.
     pub fn add_protection(mut self, protection: impl Protection + 'static) -> Self {
-        self.protections.push(Box::new(protection));
+        self.protections.push(Registered {
+            protection: Box::new(protection),
+            scope: Scope::All,
+        });
+        self
+    }
+
+    /// Appends a protection that runs only against the methods matching `scope`
+    /// (a [`Scope::named`]/[`Scope::method`]/[`Scope::matching`] predicate). Use
+    /// this to apply a heavy protection — e.g. VM virtualization — to a few
+    /// hand-picked methods instead of the whole module.
+    pub fn add_protection_for(
+        mut self,
+        protection: impl Protection + 'static,
+        scope: Scope,
+    ) -> Self {
+        self.protections.push(Registered {
+            protection: Box::new(protection),
+            scope,
+        });
         self
     }
 
@@ -113,7 +140,7 @@ impl Obfuscator {
     pub fn remove_protection<T: Protection>(mut self) -> Self {
         let target = std::any::TypeId::of::<T>();
         self.protections
-            .retain(|p| Any::type_id(p.as_ref()) != target);
+            .retain(|r| Any::type_id(r.protection.as_ref()) != target);
         self
     }
 
@@ -135,8 +162,11 @@ impl Obfuscator {
     ) -> Result<Report> {
         marker::mark(module)?;
         let mut cx = Context::new(module, self.seed, progress);
-        let protections: Vec<&dyn Protection> =
-            self.protections.iter().map(|p| p.as_ref()).collect();
+        let protections: Vec<(&dyn Protection, &Scope)> = self
+            .protections
+            .iter()
+            .map(|r| (r.protection.as_ref(), &r.scope))
+            .collect();
         pipeline::run_all(&mut cx, &protections)?;
         Ok(Report {
             symbols: cx.symbols,
@@ -151,7 +181,7 @@ impl Obfuscator {
         let mut hooks: Vec<Box<dyn hao::dotnet::WriterHook>> = self
             .protections
             .iter()
-            .filter_map(|p| p.writer_hook())
+            .filter_map(|r| r.protection.writer_hook())
             .collect();
         if hooks.is_empty() {
             return Ok(module.write()?);

@@ -103,7 +103,7 @@ impl Protection for Constants {
         let mut rng = cx.rng.stream(self.name());
         let key = rng.next_u32() as u8;
 
-        let methods = cx.module.all_methods();
+        let methods: Vec<_> = cx.target_methods().collect();
 
         // What needs encrypting?
         let mut any_string = false;

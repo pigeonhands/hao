@@ -51,7 +51,7 @@ impl Protection for ReferenceProxy {
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
         // Collect from a snapshot, so injected forwarders are never proxied.
         let mut sites = Vec::new();
-        for method in cx.module.all_methods() {
+        for method in cx.target_methods() {
             let md = method.get();
             let Some(body) = md.body.as_ref() else {
                 continue;

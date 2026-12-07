@@ -43,7 +43,8 @@ impl Protection for ConstantPool {
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
         // The methods present before we add the pool type — so the pool's own
         // `.cctor` (built from literals) is never itself pooled.
-        let methods = cx.module.all_methods();
+        // Snapshot before injecting the pool type, so its `.cctor` isn't pooled.
+        let methods: Vec<_> = cx.target_methods().collect();
 
         // Collect the distinct integer literals, assigning each a pool slot.
         let mut slot_of: HashMap<i32, usize> = HashMap::new();

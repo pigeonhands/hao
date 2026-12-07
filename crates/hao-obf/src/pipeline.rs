@@ -6,8 +6,11 @@
 //! protection draws from its own named RNG stream, so adding or reordering
 //! protections does not disturb another's choices.
 
+use std::sync::Arc;
+
 use crate::rng::Random;
 use crate::Result;
+use hao::dotnet::entries::{Entry, Method};
 use hao::Module;
 
 /// Something that happens during a run, reported to a [`Progress`] sink.
@@ -78,6 +81,61 @@ pub struct Symbol {
     pub new: String,
 }
 
+/// A predicate selecting methods for a [`Scope::Matching`].
+type MethodPredicate = Arc<dyn Fn(&Entry<Method>) -> bool>;
+
+/// Which methods a protection applies to. A protection registered with a narrow
+/// scope (e.g. the heavy VM virtualization) only touches the methods that match;
+/// the default is [`All`](Scope::All).
+#[derive(Clone, Default)]
+pub enum Scope {
+    /// Every method in the module.
+    #[default]
+    All,
+    /// Only methods for which the predicate returns `true`.
+    Matching(MethodPredicate),
+}
+
+impl Scope {
+    /// Every method (the default).
+    pub fn all() -> Self {
+        Scope::All
+    }
+
+    /// Only methods for which `predicate` returns `true`.
+    pub fn matching(predicate: impl Fn(&Entry<Method>) -> bool + 'static) -> Self {
+        Scope::Matching(Arc::new(predicate))
+    }
+
+    /// Only methods whose simple name equals `name`.
+    pub fn named(name: impl Into<String>) -> Self {
+        let name = name.into();
+        Scope::matching(move |m| m.get().name == name)
+    }
+
+    /// Only the given method, by handle identity.
+    pub fn method(target: Entry<Method>) -> Self {
+        Scope::matching(move |m| m.ptr_eq(&target))
+    }
+
+    /// Whether `method` is in scope.
+    fn includes(&self, method: &Entry<Method>) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Matching(predicate) => predicate(method),
+        }
+    }
+}
+
+impl std::fmt::Debug for Scope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Scope::All => f.write_str("Scope::All"),
+            Scope::Matching(_) => f.write_str("Scope::Matching(..)"),
+        }
+    }
+}
+
 /// The state a protection operates on: the module being obfuscated, the run's
 /// random generator, and a place to record name changes.
 pub struct Context<'a> {
@@ -90,6 +148,9 @@ pub struct Context<'a> {
     pub symbols: Vec<Symbol>,
     /// The progress sink a protection reports to (see [`report`](Self::report)).
     progress: &'a mut dyn Progress,
+    /// The method scope of the currently-running protection (set by
+    /// [`run_all`]); read it via [`target_methods`](Self::target_methods).
+    scope: Scope,
 }
 
 impl<'a> Context<'a> {
@@ -100,7 +161,22 @@ impl<'a> Context<'a> {
             rng: Random::new(seed),
             symbols: Vec::new(),
             progress,
+            scope: Scope::All,
         }
+    }
+
+    /// The methods the current protection should transform: every method in the
+    /// module, filtered by the active [`Scope`]. Per-method protections iterate
+    /// this instead of `module.all_methods()` so a scoped registration narrows
+    /// them; a `Scope::All` registration (the default) yields every method. A
+    /// protection that needs to scan the set more than once, or to snapshot it
+    /// before injecting new methods, collects it into a `Vec` itself.
+    pub fn target_methods(&self) -> impl Iterator<Item = Entry<Method>> + '_ {
+        let scope = &self.scope;
+        self.module
+            .all_methods()
+            .into_iter()
+            .filter(move |m| scope.includes(m))
     }
 
     /// Reports a progress event from the current protection.
@@ -137,12 +213,15 @@ pub trait Protection: std::any::Any + std::fmt::Debug {
     }
 }
 
-/// Applies `protections` to `cx`, reporting to the sink in `cx`.
-pub fn run_all(cx: &mut Context<'_>, protections: &[&dyn Protection]) -> Result<()> {
+/// Applies `protections` (each with its method [`Scope`]) to `cx`, reporting to
+/// the sink in `cx`. The active scope is set on `cx` before each protection runs,
+/// so [`Context::target_methods`] narrows accordingly.
+pub fn run_all(cx: &mut Context<'_>, protections: &[(&dyn Protection, &Scope)]) -> Result<()> {
     cx.report(&ProgressEvent::Begin {
         protections: protections.len(),
     });
-    for &protection in protections {
+    for &(protection, scope) in protections {
+        cx.scope = scope.clone();
         let name = protection.name();
         cx.report(&ProgressEvent::ProtectionBegin {
             name: name.to_owned(),
@@ -152,6 +231,7 @@ pub fn run_all(cx: &mut Context<'_>, protections: &[&dyn Protection]) -> Result<
             name: name.to_owned(),
         });
     }
+    cx.scope = Scope::All;
     cx.report(&ProgressEvent::End);
     Ok(())
 }

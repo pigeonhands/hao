@@ -32,7 +32,7 @@ impl Protection for Arithmetic {
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
         let mut rng = cx.rng.stream(self.name());
         let mut mutated = 0usize;
-        for method in cx.module.all_methods() {
+        for method in cx.target_methods() {
             let mut md = method.get_mut();
             let Some(body) = md.body.as_mut() else {
                 continue;
