@@ -12,10 +12,13 @@
 //! (`ldloc` for classes, `ldloca` for value types) and `call` vs `callvirt`
 //! are decided from those values when the IL is emitted.
 //!
-//! The DSL is deliberately **linear**: straight-line calls plus the `raw`
-//! escape hatch.  Bodies dominated by loops or branching belong on
-//! [`Emitter`] directly (its `while_loop`/`if_else` combinators), or inside
-//! `raw` blocks.
+//! Beyond straight-line calls the DSL also covers the imperative forms an
+//! emitted helper (e.g. a bytecode interpreter) needs: `if`/`for` control
+//! flow, and arithmetic/bitwise statements — `let c: Ty = a + b;`,
+//! `x = a ^ b;`, and compound `x += b;` (operators `+ - * / % & | ^ << >>`,
+//! with each operand a local or an integer literal). Anything not expressed
+//! by a form drops to the `raw | e | { ... }` escape hatch, which hands back
+//! the [`Emitter`] for direct use.
 
 use crate::dotnet::il::{Emitter, MemberToken};
 use crate::dotnet::signature::{PrimitiveType, TypeSig};
@@ -743,6 +746,95 @@ macro_rules! managed_body {
         $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
 
+    // ── arithmetic / bitwise (muncher; place last so the specific `let`/
+    //    assign/call arms above are matched first) ─────────────────────
+    // let dst: Ty = a <op> b;  — binary op into a new local.
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        let $dst:ident : $ty:tt = $a:tt $op:tt $b:tt ; $($rest:tt)*
+    ) => {
+        let $dst: $crate::dotnet::il::ManagedLocal =
+            $crate::dotnet::il::ManagedLocal::declare(
+                $e,
+                $crate::managed_body!(@local_sig $ty),
+            );
+        $crate::managed_body!(@push $e, $a);
+        $crate::managed_body!(@push $e, $b);
+        $e.op($crate::managed_body!(@binop_code $op));
+        $dst.store($e);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    // x = a <op> b;  — binary op into an existing local.
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $x:ident = $a:tt $op:tt $b:tt ; $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@push $e, $a);
+        $crate::managed_body!(@push $e, $b);
+        $e.op($crate::managed_body!(@binop_code $op));
+        $x.store($e);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    // x <op>= b;  — compound assignment (x = x <op> b).
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $x:ident += $b:tt ; $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@compound $e, $x, $b, Add);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $x:ident -= $b:tt ; $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@compound $e, $x, $b, Sub);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $x:ident *= $b:tt ; $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@compound $e, $x, $b, Mul);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $x:ident &= $b:tt ; $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@compound $e, $x, $b, And);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $x:ident |= $b:tt ; $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@compound $e, $x, $b, Or);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $x:ident ^= $b:tt ; $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@compound $e, $x, $b, Xor);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+
+    // Push one operand (a local's value, or an integer literal) onto the stack.
+    (@push $e:ident, $x:ident) => { $x.load($e); };
+    (@push $e:ident, $n:literal) => { $e.ldc_i4($n); };
+
+    // Compound-assign body: x = x <op> b, for an `OpCode` ident.
+    (@compound $e:ident, $x:ident, $b:tt, $op:ident) => {
+        $x.load($e);
+        $crate::managed_body!(@push $e, $b);
+        $e.op($crate::dotnet::il::OpCode::$op);
+        $x.store($e);
+    };
+
+    // Operator token → `OpCode`.
+    (@binop_code +) => { $crate::dotnet::il::OpCode::Add };
+    (@binop_code -) => { $crate::dotnet::il::OpCode::Sub };
+    (@binop_code *) => { $crate::dotnet::il::OpCode::Mul };
+    (@binop_code /) => { $crate::dotnet::il::OpCode::Div };
+    (@binop_code %) => { $crate::dotnet::il::OpCode::Rem };
+    (@binop_code &) => { $crate::dotnet::il::OpCode::And };
+    (@binop_code |) => { $crate::dotnet::il::OpCode::Or };
+    (@binop_code ^) => { $crate::dotnet::il::OpCode::Xor };
+    (@binop_code <<) => { $crate::dotnet::il::OpCode::Shl };
+    (@binop_code >>) => { $crate::dotnet::il::OpCode::Shr };
+
     // ── call arguments: locals, `const <i32 expr>`, or `str "lit"` ───
     (@args $e:ident,) => {};
     (@args $e:ident, str $s:expr) => {
@@ -825,6 +917,39 @@ mod tests {
         assert_eq!(
             receiver_opcode(generic(TypeSig::class(list))),
             OpCode::Ldloc_0
+        );
+    }
+
+    #[test]
+    fn arithmetic_and_compound_lower_to_expected_ops() {
+        // params a, b → locals 0, 1; result local → 2; c → 3; d → 4.
+        let body = managed_body! {
+            params(a: i32, b: i32),
+            result: i32,
+            body {
+                let c: i32 = a + b;   // ldloc.0; ldloc.1; add; stloc.3
+                c += 1;               // ldloc.3; ldc.i4.1; add; stloc.3
+                let d: i32 = c ^ a;   // ldloc.3; ldloc.0; xor; stloc.4
+                return;
+            },
+        };
+        // The op stream after the generated param prologue (ldarg/stloc ×2).
+        let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+        // Isolate the three arithmetic ops in order.
+        let arith: Vec<OpCode> = ops
+            .iter()
+            .copied()
+            .filter(|o| matches!(o, OpCode::Add | OpCode::Xor))
+            .collect();
+        assert_eq!(
+            arith,
+            vec![OpCode::Add, OpCode::Add, OpCode::Xor],
+            "two adds (binop + compound) then the xor, in source order"
+        );
+        // The compound `c += 1` pushes the literal 1 (ldc.i4.1 is the compact form).
+        assert!(
+            ops.iter().any(|o| matches!(o, OpCode::Ldc_I4_1)),
+            "the literal operand is emitted"
         );
     }
 }
