@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use super::ast::{BinOp, CallKind, Const, Expr, UnOp};
 use crate::dotnet::{
-    entries::{Method, MethodDefOrRef, TypeDefOrRef},
+    entries::{Method, TypeDefOrRef},
     il::MemberToken,
     signature::{MemberRefSig, MethodSig, PrimitiveType, TypeSig},
 };
@@ -26,31 +26,12 @@ pub(crate) fn method_sig(token: &MemberToken) -> Option<MethodSig> {
 
 /// The name of a method or field token.
 pub(crate) fn member_name(token: &MemberToken) -> String {
-    match token {
-        MemberToken::Method(m) => m.get().name.clone(),
-        MemberToken::MemberRef(m) => m.get().name.clone(),
-        MemberToken::MethodSpec(m) => m.get().method.name(),
-        MemberToken::Field(f) => f.get().name.clone(),
-        MemberToken::TypeDef(t) => t.get().name.clone(),
-        MemberToken::TypeRef(t) => t.get().name.clone(),
-        MemberToken::TypeSpec(_) => String::new(),
-    }
+    token.name()
 }
 
 /// The type a method or field token belongs to.
 pub(crate) fn declaring_type(token: &MemberToken) -> Option<TypeDefOrRef> {
-    match token {
-        MemberToken::Method(m) => m.get().declaring_type.upgrade().map(TypeDefOrRef::TypeDef),
-        MemberToken::Field(f) => f.get().declaring_type.upgrade().map(TypeDefOrRef::TypeDef),
-        MemberToken::MemberRef(m) => m.get().parent.as_type(),
-        MemberToken::MethodSpec(m) => match &m.get().method {
-            MethodDefOrRef::Method(d) => {
-                d.get().declaring_type.upgrade().map(TypeDefOrRef::TypeDef)
-            }
-            MethodDefOrRef::MemberRef(r) => r.get().parent.as_type(),
-        },
-        _ => None,
-    }
+    token.declaring_type()
 }
 
 /// The type of a field token.

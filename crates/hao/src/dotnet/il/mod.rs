@@ -293,6 +293,39 @@ impl MemberToken {
             _ => false,
         }
     }
+
+    /// The member's simple name (just the method/field/type name, without its
+    /// declaring type or namespace); empty for a [`TypeSpec`](Self::TypeSpec).
+    /// See [`display_name`](Self::display_name) for a qualified form.
+    pub fn name(&self) -> String {
+        match self {
+            Self::Method(m) => m.get().name.clone(),
+            Self::MemberRef(m) => m.get().name.clone(),
+            Self::MethodSpec(m) => m.get().method.name(),
+            Self::Field(f) => f.get().name.clone(),
+            Self::TypeDef(t) => t.get().name.clone(),
+            Self::TypeRef(t) => t.get().name.clone(),
+            Self::TypeSpec(_) => String::new(),
+        }
+    }
+
+    /// The type that declares this member (a method's or field's owning type).
+    /// `None` for type tokens and unresolved parents — use [`as_type`](Self::as_type)
+    /// for the type a type token *is*.
+    pub fn declaring_type(&self) -> Option<TypeDefOrRef> {
+        match self {
+            Self::Method(m) => m.get().declaring_type.upgrade().map(TypeDefOrRef::TypeDef),
+            Self::Field(f) => f.get().declaring_type.upgrade().map(TypeDefOrRef::TypeDef),
+            Self::MemberRef(m) => m.get().parent.as_type(),
+            Self::MethodSpec(m) => match &m.get().method {
+                MethodDefOrRef::Method(d) => {
+                    d.get().declaring_type.upgrade().map(TypeDefOrRef::TypeDef)
+                }
+                MethodDefOrRef::MemberRef(r) => r.get().parent.as_type(),
+            },
+            _ => None,
+        }
+    }
 }
 
 /// An instruction's operand. Which variant an opcode takes is given by its
