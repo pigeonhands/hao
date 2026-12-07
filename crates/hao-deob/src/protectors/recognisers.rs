@@ -67,15 +67,27 @@ type Recognizer = (
     fn(&mut Module, &mut dyn Progress) -> Result<()>,
 );
 
+// Protectors with a self-contained (or field-RVA / embedded-resource keyed)
+// string decrypter the VM can execute have graduated to their own modules —
+// `confuserex`, `haoobf`, `agile_net`, `babel` — alongside the pure static
+// decrypters reversed directly by `passes::run` below. The remaining entries are
+// identify-only; each `// needs:` note says what capability a real deobfuscator
+// would require (not yet modelled by the VM).
 const RECOGNIZERS: &[Recognizer] = &[
+    // needs: a deeper IL fingerprint, then control-flow/string passes.
     ("CodeVeil", codeveil, identify_only),
+    // needs: DES/Deflate over an embedded resource + the assembly PublicKeyToken.
     ("CryptoObfuscator", crypto_obfuscator, identify_only),
     // Pure static string decrypters — the generic passes reverse them.
     ("Dotfuscator", dotfuscator, passes::run),
+    // needs: a PKT-keyed RC4 resource reached through delegate `Invoke` dispatch.
     ("Goliath.NET", goliath_net, identify_only),
     ("Phoenix Protector", phoenix, passes::run),
+    // needs: the per-call delegate-field token + zip/DES/AES resource decryption.
     ("SmartAssembly", smart_assembly, identify_only),
+    // needs: 3DES + QuickLZ over a field-RVA blob (XOR-only variants are closer).
     ("Spices.NET", spices_net, identify_only),
+    // needs: VM-resource decryption of its packed VM payload.
     ("VirtualGuard", virtual_guard, identify_only),
     ("Xenocode", xenocode, passes::run),
 ];
