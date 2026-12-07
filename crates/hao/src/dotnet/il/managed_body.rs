@@ -13,12 +13,20 @@
 //! are decided from those values when the IL is emitted.
 //!
 //! Beyond straight-line calls the DSL also covers the imperative forms an
-//! emitted helper (e.g. a bytecode interpreter) needs: `if`/`for` control
-//! flow, and arithmetic/bitwise statements — `let c: Ty = a + b;`,
-//! `x = a ^ b;`, and compound `x += b;` (operators `+ - * / % & | ^ << >>`,
-//! with each operand a local or an integer literal). Anything not expressed
-//! by a form drops to the `raw | e | { ... }` escape hatch, which hands back
-//! the [`Emitter`] for direct use.
+//! emitted helper (e.g. a bytecode interpreter) needs:
+//!
+//! - **arithmetic/bitwise** — `let c: Ty = a + b;`, `x = a ^ b;`, compound
+//!   `x += b;` (operators `+ - * / % & | ^ << >>`, each operand a local or an
+//!   integer literal);
+//! - **arrays** — `[u8]`/`[i32]`/`[i64]`/`[object]` locals with element load
+//!   `let v: Ty = arr[i];` and store `arr[i] = v;` (the right `ldelem`/`stelem`
+//!   comes from the array local's [`ElemKind`]);
+//! - **control flow** — `if`/`for`, an infinite `loop { .. }` (exited by
+//!   `return;`), and a `switch (idx) { case { .. } .. default { .. } }` jump
+//!   table.
+//!
+//! Anything not expressed by a form drops to the `raw | e | { ... }` escape
+//! hatch, which hands back the [`Emitter`] for direct use.
 
 use crate::dotnet::il::{Emitter, MemberToken, OpCode};
 use crate::dotnet::signature::{PrimitiveType, TypeSig};
@@ -680,6 +688,51 @@ macro_rules! managed_body {
         );
         $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
+    // loop { body }  — infinite loop; exit via `return;` or a branch inside.
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        loop { $($body:tt)* } $($rest:tt)*
+    ) => {
+        $e.while_loop(
+            |__e| {
+                __e.ldc_i4(1);
+            },
+            |__e| {
+                $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($body)*);
+            },
+        );
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    // switch (idx) { case { .. } .. default { .. } }  — a jump table on `idx`
+    // (a local or integer literal). Case k is taken when idx == k, in source
+    // order; `default` is the out-of-range fall-through. Each arm then
+    // continues after the switch.
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        switch ( $idx:tt ) {
+            $( case { $($cb:tt)* } )+
+            default { $($db:tt)* }
+        } $($rest:tt)*
+    ) => {{
+        let __end = $e.label();
+        // One label per case, in source order; __cases[k] is case k's entry.
+        let __cases: ::std::vec::Vec<$crate::dotnet::il::EmitLabel> =
+            ::std::vec![ $( $crate::managed_body!(@case_label $e, $($cb)*) ),+ ];
+        $crate::managed_body!(@push $e, $idx);
+        $e.switch(__cases.clone());
+        // default: the switch falls through here for an out-of-range index.
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($db)*);
+        $e.branch($crate::dotnet::il::OpCode::Br, __end);
+        // each case body at its label, then jump past the remaining cases.
+        let mut __i = 0usize;
+        $(
+            $e.mark(__cases[__i]);
+            __i += 1;
+            $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($cb)*);
+            $e.branch($crate::dotnet::il::OpCode::Br, __end);
+        )+
+        let _ = __i;
+        $e.mark(__end);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    }};
     // if <cond> { ... } [else { ... }]
     (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         if $a:ident == $b:ident { $($then:tt)* } else { $($else:tt)* } $($rest:tt)*
@@ -939,6 +992,9 @@ macro_rules! managed_body {
     (@binop_code <<) => { $crate::dotnet::il::OpCode::Shl };
     (@binop_code >>) => { $crate::dotnet::il::OpCode::Shr };
 
+    // One fresh label per `switch` case; the body tokens only drive the count.
+    (@case_label $e:ident, $($cb:tt)*) => { $e.label() };
+
     // ── call arguments: locals, `const <i32 expr>`, or `str "lit"` ───
     (@args $e:ident,) => {};
     (@args $e:ident, str $s:expr) => {
@@ -1091,5 +1147,41 @@ mod tests {
         ] {
             assert!(ops.contains(&want), "expected {want:?} in {ops:?}");
         }
+    }
+
+    #[test]
+    fn loop_and_switch_build_a_dispatch_table() {
+        // The shape the VM interpreter uses: fetch an opcode from a blob and
+        // dispatch on it, forever, until a handler returns.
+        let body = managed_body! {
+            params(code: [u8], ip: i32),
+            result: i32,
+            body {
+                loop {
+                    let op: i32 = code[ip];   // fetch
+                    ip += 1;                  // advance
+                    switch (op) {
+                        case { result = const 10; return; }   // op == 0
+                        case { result = const 20; return; }   // op == 1
+                        default { return; }                   // trap
+                    }
+                }
+            },
+        };
+        let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+        assert!(
+            ops.contains(&OpCode::Switch),
+            "a switch jump table is emitted"
+        );
+        assert!(
+            ops.contains(&OpCode::Ldelem_U1),
+            "the opcode fetch reads the byte blob"
+        );
+        // Each of the two cases + the default jump past the rest to the shared
+        // end, and the loop has a back-edge: several unconditional branches.
+        assert!(
+            ops.iter().filter(|o| matches!(o, OpCode::Br)).count() >= 3,
+            "cases and loop back-edge branch unconditionally: {ops:?}"
+        );
     }
 }
