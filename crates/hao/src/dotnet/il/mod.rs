@@ -45,7 +45,7 @@ pub use analysis::CallArg;
 pub use callchain::ChainImports;
 pub use constant::Const;
 pub use emitter::{EmitLabel, Emitter};
-pub use managed_body::{CallKind, ManagedLocal, ManagedMethod};
+pub use managed_body::{CallKind, ElemKind, ManagedLocal, ManagedMethod};
 pub use opcodes::*;
 pub(crate) use reader::{BodyReader, BodyResolver};
 pub use writer::compute_max_stack;

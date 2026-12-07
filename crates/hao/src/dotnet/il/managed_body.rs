@@ -20,8 +20,40 @@
 //! by a form drops to the `raw | e | { ... }` escape hatch, which hands back
 //! the [`Emitter`] for direct use.
 
-use crate::dotnet::il::{Emitter, MemberToken};
+use crate::dotnet::il::{Emitter, MemberToken, OpCode};
 use crate::dotnet::signature::{PrimitiveType, TypeSig};
+
+/// The element type of an array [`ManagedLocal`], picking the `ldelem`/`stelem`
+/// opcode used to index it. [`None`](ElemKind::None) is a non-array local.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElemKind {
+    /// Not an array local; indexing it is a bug.
+    None,
+    /// `byte`/`sbyte`/`bool` elements: `ldelem.u1` / `stelem.i1`.
+    U1,
+    /// `int`/`uint` elements: `ldelem.i4` / `stelem.i4`.
+    I4,
+    /// `long`/`ulong` elements: `ldelem.i8` / `stelem.i8`.
+    I8,
+    /// Reference elements (`object`, `string`, classes): `ldelem.ref` / `stelem.ref`.
+    Ref,
+}
+
+/// The element kind of `sig` if it is an sz-array, else [`ElemKind::None`].
+fn elem_kind(sig: &TypeSig) -> ElemKind {
+    let TypeSig::SzArray(inner) = sig else {
+        return ElemKind::None;
+    };
+    match inner.as_ref() {
+        TypeSig::Primitive(PrimitiveType::U1 | PrimitiveType::I1 | PrimitiveType::Boolean) => {
+            ElemKind::U1
+        }
+        TypeSig::Primitive(PrimitiveType::I4 | PrimitiveType::U4) => ElemKind::I4,
+        TypeSig::Primitive(PrimitiveType::I8 | PrimitiveType::U8) => ElemKind::I8,
+        // object, string, classes, generic instances, nested arrays, ...
+        _ => ElemKind::Ref,
+    }
+}
 
 /// A typed IL local declared by [`managed_body!`](crate::managed_body):
 /// its slot index plus whether it holds a value type, which decides how it
@@ -32,6 +64,9 @@ pub struct ManagedLocal {
     pub index: u16,
     /// Whether the local is a value type, so it is loaded with `ldloca` as a receiver.
     pub is_value_type: bool,
+    /// The element kind if this local is an sz-array, for `ldelem`/`stelem`
+    /// (see [`load_elem`](Self::load_elem)); [`ElemKind::None`] otherwise.
+    pub elem: ElemKind,
 }
 
 impl ManagedLocal {
@@ -42,10 +77,38 @@ impl ManagedLocal {
     /// (`Nullable<int>`) count as value types.
     pub fn declare(e: &mut Emitter, sig: TypeSig) -> Self {
         let is_value_type = is_value_type(&sig);
+        let elem = elem_kind(&sig);
         Self {
             index: e.declare_local(sig),
             is_value_type,
+            elem,
         }
+    }
+
+    /// Emits the `ldelem.*` for this array local's [element kind](Self::elem),
+    /// consuming an array reference and an index already on the stack and
+    /// leaving the element. Panics if the local is not an array.
+    pub fn load_elem(&self, e: &mut Emitter) {
+        e.op(match self.elem {
+            ElemKind::U1 => OpCode::Ldelem_U1,
+            ElemKind::I4 => OpCode::Ldelem_I4,
+            ElemKind::I8 => OpCode::Ldelem_I8,
+            ElemKind::Ref => OpCode::Ldelem_Ref,
+            ElemKind::None => panic!("load_elem on a non-array local"),
+        });
+    }
+
+    /// Emits the `stelem.*` for this array local's [element kind](Self::elem),
+    /// consuming an array reference, an index and a value already on the stack.
+    /// Panics if the local is not an array.
+    pub fn store_elem(&self, e: &mut Emitter) {
+        e.op(match self.elem {
+            ElemKind::U1 => OpCode::Stelem_I1,
+            ElemKind::I4 => OpCode::Stelem_I4,
+            ElemKind::I8 => OpCode::Stelem_I8,
+            ElemKind::Ref => OpCode::Stelem_Ref,
+            ElemKind::None => panic!("store_elem on a non-array local"),
+        });
     }
 
     /// Loads the local's value (`ldloc`).
@@ -409,8 +472,11 @@ macro_rules! managed_body {
 
     // ── result handling ──────────────────────────────────────────────
     (@result_decl $e:ident, $r:ident, ()) => {
-        let $r: $crate::dotnet::il::ManagedLocal =
-            $crate::dotnet::il::ManagedLocal { index: 0, is_value_type: false };
+        let $r: $crate::dotnet::il::ManagedLocal = $crate::dotnet::il::ManagedLocal {
+            index: 0,
+            is_value_type: false,
+            elem: $crate::dotnet::il::ElemKind::None,
+        };
         let _ = $r; // void body: no result local
     };
     (@result_decl $e:ident, $r:ident, $rty:tt = $default:literal) => {
@@ -746,6 +812,44 @@ macro_rules! managed_body {
         $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
 
+    // ── array element load / store (before arithmetic: `arr[i]` must not be
+    //    read as a binop) ───────────────────────────────────────────────
+    // let dst: Ty = arr[idx];  — element load into a new local.
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        let $dst:ident : $ty:tt = $arr:ident [ $idx:tt ] ; $($rest:tt)*
+    ) => {
+        let $dst: $crate::dotnet::il::ManagedLocal =
+            $crate::dotnet::il::ManagedLocal::declare(
+                $e,
+                $crate::managed_body!(@local_sig $ty),
+            );
+        $arr.load($e);
+        $crate::managed_body!(@push $e, $idx);
+        $arr.load_elem($e);
+        $dst.store($e);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    // x = arr[idx];  — element load into an existing local.
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $x:ident = $arr:ident [ $idx:tt ] ; $($rest:tt)*
+    ) => {
+        $arr.load($e);
+        $crate::managed_body!(@push $e, $idx);
+        $arr.load_elem($e);
+        $x.store($e);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    // arr[idx] = val;  — element store (val: a local or an integer literal).
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $arr:ident [ $idx:tt ] = $val:tt ; $($rest:tt)*
+    ) => {
+        $arr.load($e);
+        $crate::managed_body!(@push $e, $idx);
+        $crate::managed_body!(@push $e, $val);
+        $arr.store_elem($e);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+
     // ── arithmetic / bitwise (muncher; place last so the specific `let`/
     //    assign/call arms above are matched first) ─────────────────────
     // let dst: Ty = a <op> b;  — binary op into a new local.
@@ -868,7 +972,14 @@ macro_rules! managed_body {
     (@local_sig object) => { $crate::dotnet::signature::TypeSig::OBJECT };
     (@local_sig i32) => { $crate::dotnet::signature::TypeSig::INT32 };
     (@local_sig i64) => { $crate::dotnet::signature::TypeSig::INT64 };
+    (@local_sig u8) => {
+        $crate::dotnet::signature::TypeSig::Primitive($crate::dotnet::signature::PrimitiveType::U1)
+    };
     (@local_sig nint) => { $crate::dotnet::signature::TypeSig::NATIVE_INT };
+    // An sz-array of the element type: `[u8]`, `[i32]`, `[object]`, ...
+    (@local_sig [ $elem:tt ]) => {
+        $crate::dotnet::signature::TypeSig::sz_array($crate::managed_body!(@local_sig $elem))
+    };
     (@local_sig f32) => { $crate::dotnet::signature::TypeSig::Primitive($crate::dotnet::signature::PrimitiveType::R4) };
     (@local_sig f64) => { $crate::dotnet::signature::TypeSig::FLOAT64 };
     (@local_sig bool) => { $crate::dotnet::signature::TypeSig::BOOL };
@@ -951,5 +1062,34 @@ mod tests {
             ops.iter().any(|o| matches!(o, OpCode::Ldc_I4_1)),
             "the literal operand is emitted"
         );
+    }
+
+    #[test]
+    fn array_index_and_store_pick_element_ops() {
+        // Element kind travels on the array local, so each index picks its own
+        // ldelem/stelem. (Every declared local is used, or `-D warnings` trips.)
+        let body = managed_body! {
+            params(code: [u8], nums: [i32], objs: [object], ip: i32),
+            result: i32,
+            body {
+                let b: i32 = code[ip];     // ldelem.u1
+                let n: i32 = nums[ip];     // ldelem.i4
+                let o: object = objs[ip];  // ldelem.ref
+                nums[ip] = b;              // stelem.i4
+                nums[ip] = n;              // stelem.i4 (uses n)
+                objs[ip] = o;              // stelem.ref
+                return;
+            },
+        };
+        let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+        for want in [
+            OpCode::Ldelem_U1,
+            OpCode::Ldelem_I4,
+            OpCode::Ldelem_Ref,
+            OpCode::Stelem_I4,
+            OpCode::Stelem_Ref,
+        ] {
+            assert!(ops.contains(&want), "expected {want:?} in {ops:?}");
+        }
     }
 }
