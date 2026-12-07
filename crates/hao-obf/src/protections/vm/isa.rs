@@ -38,10 +38,9 @@ pub enum VmInstr {
     LdNull,
 
     // ── constants ──
-    /// Push a 32-bit integer immediate.
+    /// Push a 32-bit integer immediate. (v1 is 32-bit only; `i64`/float join a
+    /// later slice.)
     LdcI4(i32),
-    /// Push a 64-bit integer immediate.
-    LdcI8(i64),
 
     // ── arguments / locals (by slot index) ──
     /// Push argument `n`.
@@ -153,60 +152,66 @@ impl std::fmt::Display for IsaError {
 
 impl std::error::Error for IsaError {}
 
-// Opcode tag bytes. Fixed for v1; a later phase remaps these per build.
+// Opcode tag bytes. **Dense (0..N) in VmInstr declaration order**, because the
+// interpreter dispatches with a CIL `switch` on the tag: the jump table is one
+// entry per tag, so gaps would waste a table slot each. Fixed for v1; a later
+// phase remaps these per build.
 mod tag {
-    pub const NOP: u8 = 0x00;
-    pub const POP: u8 = 0x01;
-    pub const DUP: u8 = 0x02;
-    pub const LDNULL: u8 = 0x03;
+    pub const NOP: u8 = 0;
+    pub const POP: u8 = 1;
+    pub const DUP: u8 = 2;
+    pub const LDNULL: u8 = 3;
 
-    pub const LDC_I4: u8 = 0x10;
-    pub const LDC_I8: u8 = 0x11;
+    pub const LDC_I4: u8 = 4;
 
-    pub const LDARG: u8 = 0x20;
-    pub const STARG: u8 = 0x21;
-    pub const LDLOC: u8 = 0x22;
-    pub const STLOC: u8 = 0x23;
+    pub const LDARG: u8 = 5;
+    pub const STARG: u8 = 6;
+    pub const LDLOC: u8 = 7;
+    pub const STLOC: u8 = 8;
 
-    pub const ADD: u8 = 0x30;
-    pub const SUB: u8 = 0x31;
-    pub const MUL: u8 = 0x32;
-    pub const DIV: u8 = 0x33;
-    pub const DIV_UN: u8 = 0x34;
-    pub const REM: u8 = 0x35;
-    pub const REM_UN: u8 = 0x36;
-    pub const AND: u8 = 0x37;
-    pub const OR: u8 = 0x38;
-    pub const XOR: u8 = 0x39;
-    pub const SHL: u8 = 0x3A;
-    pub const SHR: u8 = 0x3B;
-    pub const SHR_UN: u8 = 0x3C;
-    pub const NEG: u8 = 0x3D;
-    pub const NOT: u8 = 0x3E;
+    pub const ADD: u8 = 9;
+    pub const SUB: u8 = 10;
+    pub const MUL: u8 = 11;
+    pub const DIV: u8 = 12;
+    pub const DIV_UN: u8 = 13;
+    pub const REM: u8 = 14;
+    pub const REM_UN: u8 = 15;
+    pub const AND: u8 = 16;
+    pub const OR: u8 = 17;
+    pub const XOR: u8 = 18;
+    pub const SHL: u8 = 19;
+    pub const SHR: u8 = 20;
+    pub const SHR_UN: u8 = 21;
+    pub const NEG: u8 = 22;
+    pub const NOT: u8 = 23;
 
-    pub const CEQ: u8 = 0x40;
-    pub const CGT: u8 = 0x41;
-    pub const CGT_UN: u8 = 0x42;
-    pub const CLT: u8 = 0x43;
-    pub const CLT_UN: u8 = 0x44;
+    pub const CEQ: u8 = 24;
+    pub const CGT: u8 = 25;
+    pub const CGT_UN: u8 = 26;
+    pub const CLT: u8 = 27;
+    pub const CLT_UN: u8 = 28;
 
-    pub const BR: u8 = 0x50;
-    pub const BRTRUE: u8 = 0x51;
-    pub const BRFALSE: u8 = 0x52;
-    pub const BEQ: u8 = 0x53;
-    pub const BNE_UN: u8 = 0x54;
-    pub const BGE: u8 = 0x55;
-    pub const BGE_UN: u8 = 0x56;
-    pub const BGT: u8 = 0x57;
-    pub const BGT_UN: u8 = 0x58;
-    pub const BLE: u8 = 0x59;
-    pub const BLE_UN: u8 = 0x5A;
-    pub const BLT: u8 = 0x5B;
-    pub const BLT_UN: u8 = 0x5C;
-    pub const SWITCH: u8 = 0x5D;
+    pub const BR: u8 = 29;
+    pub const BRTRUE: u8 = 30;
+    pub const BRFALSE: u8 = 31;
+    pub const BEQ: u8 = 32;
+    pub const BNE_UN: u8 = 33;
+    pub const BGE: u8 = 34;
+    pub const BGE_UN: u8 = 35;
+    pub const BGT: u8 = 36;
+    pub const BGT_UN: u8 = 37;
+    pub const BLE: u8 = 38;
+    pub const BLE_UN: u8 = 39;
+    pub const BLT: u8 = 40;
+    pub const BLT_UN: u8 = 41;
+    pub const SWITCH: u8 = 42;
 
-    pub const RET: u8 = 0xFF;
+    pub const RET: u8 = 43;
 }
+
+/// The number of distinct VM opcodes; the interpreter's dispatch table has this
+/// many entries (tags are `0..OPCODE_COUNT`).
+pub const OPCODE_COUNT: usize = (tag::RET as usize) + 1;
 
 impl VmInstr {
     /// The number of bytes [`encode`](Self::encode) appends for this
@@ -215,7 +220,6 @@ impl VmInstr {
     pub fn encoded_len(&self) -> usize {
         match self {
             VmInstr::LdcI4(_) => 1 + 4,
-            VmInstr::LdcI8(_) => 1 + 8,
             VmInstr::Ldarg(_) | VmInstr::Starg(_) | VmInstr::Ldloc(_) | VmInstr::Stloc(_) => 1 + 2,
             VmInstr::Br(_)
             | VmInstr::Brtrue(_)
@@ -246,10 +250,6 @@ impl VmInstr {
 
             VmInstr::LdcI4(v) => {
                 out.push(tag::LDC_I4);
-                out.extend_from_slice(&v.to_le_bytes());
-            }
-            VmInstr::LdcI8(v) => {
-                out.push(tag::LDC_I8);
                 out.extend_from_slice(&v.to_le_bytes());
             }
 
@@ -316,7 +316,6 @@ impl VmInstr {
             tag::LDNULL => VmInstr::LdNull,
 
             tag::LDC_I4 => VmInstr::LdcI4(read_i32(bytes, pos)?),
-            tag::LDC_I8 => VmInstr::LdcI8(read_i64(bytes, pos)?),
 
             tag::LDARG => VmInstr::Ldarg(read_u16(bytes, pos)?),
             tag::STARG => VmInstr::Starg(read_u16(bytes, pos)?),
@@ -418,11 +417,6 @@ fn read_u32(b: &[u8], p: &mut usize) -> Result<u32, IsaError> {
     Ok(u32::from_le_bytes(bytes))
 }
 
-fn read_i64(b: &[u8], p: &mut usize) -> Result<i64, IsaError> {
-    let bytes = read_array::<8>(b, p)?;
-    Ok(i64::from_le_bytes(bytes))
-}
-
 fn read_array<const N: usize>(b: &[u8], p: &mut usize) -> Result<[u8; N], IsaError> {
     let end = p.checked_add(N).ok_or(IsaError::Truncated)?;
     let slice = b.get(*p..end).ok_or(IsaError::Truncated)?;
@@ -445,7 +439,6 @@ mod tests {
             VmInstr::Dup,
             VmInstr::LdNull,
             VmInstr::LdcI4(-123456),
-            VmInstr::LdcI8(0x0102_0304_0506_0708),
             VmInstr::Ldarg(1),
             VmInstr::Starg(2),
             VmInstr::Ldloc(3),
