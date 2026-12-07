@@ -4,6 +4,7 @@
 
 pub mod constants;
 pub mod control_flow;
+pub mod proxies;
 
 use crate::prelude::*;
 
@@ -16,6 +17,8 @@ pub fn run(module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
     if decrypted > 0 {
         progress.event(&ProgressEvent::StringsDecrypted { count: decrypted });
     }
+    // Redirect reference-proxy forwarders back to their direct calls.
+    proxies::inline_forwarders(module);
     let mut unflattened = 0usize;
     for method in module.all_methods() {
         let did = method
