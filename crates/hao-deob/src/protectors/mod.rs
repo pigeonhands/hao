@@ -7,6 +7,7 @@
 
 pub mod catalog;
 pub mod detect;
+pub mod passes;
 
 pub mod confuserex;
 
