@@ -52,8 +52,11 @@ pub fn supported(body: &MethodBody) -> bool {
     body.exception_handlers.is_empty() && body.instructions.iter().all(|i| translate(i).is_ok())
 }
 
-/// Compiles `body`'s CIL into VM bytecode. The method's entry point is offset 0.
-pub fn compile(body: &MethodBody) -> Result<Vec<u8>, CompileError> {
+/// Compiles `body`'s CIL into VM bytecode. `base` is the offset the method's
+/// bytecode will sit at in the shared blob, so branch targets come out as
+/// absolute blob offsets (the method's entry point is `base`); pass 0 for a
+/// standalone method.
+pub fn compile(body: &MethodBody, base: u32) -> Result<Vec<u8>, CompileError> {
     if !body.exception_handlers.is_empty() {
         return Err(CompileError::HasExceptionHandlers);
     }
@@ -64,11 +67,11 @@ pub fn compile(body: &MethodBody) -> Result<Vec<u8>, CompileError> {
         vm.push(translate(insn)?);
     }
 
-    // Pass 2: the bytecode offset each instruction starts at, plus the
+    // Pass 2: the absolute blob offset each instruction starts at, plus the
     // one-past-end offset (index == instructions.len(), a fall-off-the-end
     // branch target).
     let mut offsets: Vec<u32> = Vec::with_capacity(vm.len() + 1);
-    let mut acc: u32 = 0;
+    let mut acc: u32 = base;
     for i in &vm {
         offsets.push(acc);
         acc += i.encoded_len() as u32;
@@ -270,7 +273,7 @@ mod tests {
             e.op(OpCode::Add);
             e.ret();
         });
-        let bc = compile(&body).unwrap();
+        let bc = compile(&body, 0).unwrap();
         assert_eq!(
             decode(&bc),
             vec![
@@ -298,7 +301,7 @@ mod tests {
             e.mark(done);
             e.ret();
         });
-        let bc = compile(&body).unwrap();
+        let bc = compile(&body, 0).unwrap();
         let decoded = decode(&bc);
         // The Brtrue target is the Ret's offset.
         let ret_offset = decode_all(&bc)
@@ -325,7 +328,7 @@ mod tests {
         });
         assert!(!supported(&body2));
         assert_eq!(
-            compile(&body2),
+            compile(&body2, 0),
             Err(CompileError::Unsupported(OpCode::Conv_R8))
         );
     }
