@@ -25,4 +25,4 @@ pub mod reflect;
 
 pub use error::{Error, Result};
 pub use pipeline::{deobfuscate, Deobfuscator, Detection, Pipeline};
-pub use protectors::ConfuserEx;
+pub use protectors::{ConfuserEx, HaoObf};

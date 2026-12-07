@@ -24,7 +24,7 @@ use crate::prelude::*;
 pub fn unflatten(blocks: &mut Blocks) -> bool {
     let dispatchers = find_dispatchers(blocks);
     let mut changed = false;
-    for (disp, state) in dispatchers {
+    for disp in dispatchers {
         let cases = blocks.blocks[disp].targets.clone();
         // Predecessors as of the start of this dispatcher's pass; rewiring one
         // does not affect another's edge to the same dispatcher.
@@ -33,7 +33,7 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
             if p == disp {
                 continue;
             }
-            let Some(k) = final_state(blocks, p, state) else {
+            let Some(k) = dispatch_index(blocks, p, disp) else {
                 continue;
             };
             if let Some(&target) = cases.get(k) {
@@ -49,29 +49,35 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
     changed
 }
 
-/// Every block ending in `ldloc <state>; switch`, with the state local index.
-fn find_dispatchers(blocks: &Blocks) -> Vec<(BlockId, u16)> {
-    let mut out = Vec::new();
-    for (i, b) in blocks.blocks.iter().enumerate() {
-        let n = b.instructions.len();
-        if n >= 2 && b.instructions[n - 1].opcode == OpCode::Switch {
-            if let Some(state) = local_loaded(&b.instructions[n - 2]) {
-                out.push((i, state));
-            }
-        }
-    }
-    out
+/// Every block ending in a `switch` (the dispatchers).
+fn find_dispatchers(blocks: &Blocks) -> Vec<BlockId> {
+    blocks
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.instructions.last().map(|i| i.opcode) == Some(OpCode::Switch))
+        .map(|(i, _)| i)
+        .collect()
 }
 
-/// Emulates block `p` and returns the constant left in local `state`, if known
-/// and usable as a (non-negative) switch index.
-fn final_state(blocks: &Blocks, p: BlockId, state: u16) -> Option<usize> {
+/// The switch index predecessor `p` routes to: emulates `p` and then the
+/// dispatcher's own instructions up to its `switch` (sharing locals), returning
+/// the value that would feed the `switch`, if statically known.
+///
+/// Executing the dispatcher prefix rather than pattern-matching it decodes any
+/// state transform for free — ConfuserEx's plain `ldloc; switch`, hao-obf's
+/// `ldloc; ldc <mask>; xor; switch`, and even the stack-neutral leftovers (a dead
+/// `ldstr; pop`) that constant-folding an encrypted mask leaves behind.
+fn dispatch_index(blocks: &Blocks, p: BlockId, disp: BlockId) -> Option<usize> {
     let mut e = Emulator::new(0, blocks.locals.len());
     for insn in &blocks.blocks[p].instructions {
         e.emulate(insn);
     }
-    let value = e.local(state as usize).as_i32()?;
-    usize::try_from(value).ok()
+    let prefix = &blocks.blocks[disp].instructions;
+    for insn in &prefix[..prefix.len() - 1] {
+        e.emulate(insn);
+    }
+    usize::try_from(e.peek().as_i32()?).ok()
 }
 
 /// Redirects `block`'s edges from `from` to `to`. Returns whether it changed.
@@ -88,21 +94,6 @@ fn rewire(block: &mut Block, from: BlockId, to: BlockId) -> bool {
         }
     }
     changed
-}
-
-/// The local index an `ldloc`-family instruction loads, if any.
-fn local_loaded(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldloc_0 => Some(0),
-        OpCode::Ldloc_1 => Some(1),
-        OpCode::Ldloc_2 => Some(2),
-        OpCode::Ldloc_3 => Some(3),
-        OpCode::Ldloc | OpCode::Ldloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 #[cfg(test)]
@@ -173,6 +164,67 @@ mod tests {
         // The dispatcher (and its switch) is gone...
         assert!(!out.instructions.iter().any(|i| i.opcode == OpCode::Switch));
         // ...and the real work survives: load 10, add 5, return.
+        assert!(out
+            .instructions
+            .iter()
+            .any(|i| matches!(i.operand, Operand::Int32(10))));
+        assert!(out.instructions.iter().any(|i| i.opcode == OpCode::Add));
+        assert!(out.instructions.iter().any(|i| i.opcode == OpCode::Ret));
+    }
+
+    /// The same machine as [`flattened`], but hao-obf's masked dispatcher:
+    /// `switch (state ^ mask)`, with each next-state stored as `slot ^ mask`.
+    fn flattened_masked(mask: i32) -> hao::dotnet::il::MethodBody {
+        let mut e = Emitter::new();
+        let x = e.declare_local(TypeSig::INT32);
+        let state = e.declare_local(TypeSig::INT32);
+        let dispatch = e.label();
+        let (l0, l1, l2) = (e.label(), e.label(), e.label());
+
+        // state = slot(0) ^ mask == mask; goto dispatch;
+        e.ldc_i4(mask);
+        e.stloc(state);
+        e.branch(OpCode::Br, dispatch);
+        // dispatch: switch (state ^ mask) { 0 => l0, 1 => l1, 2 => l2 }
+        e.mark(dispatch);
+        e.ldloc(state);
+        e.ldc_i4(mask);
+        e.op(OpCode::Xor);
+        e.switch(vec![l0, l1, l2]);
+        e.branch(OpCode::Br, dispatch);
+        // l0: x = 10; state = 1 ^ mask;
+        e.mark(l0);
+        e.ldc_i4(10);
+        e.stloc(x);
+        e.ldc_i4(1 ^ mask);
+        e.stloc(state);
+        e.branch(OpCode::Br, dispatch);
+        // l1: x = x + 5; state = 2 ^ mask;
+        e.mark(l1);
+        e.ldloc(x);
+        e.ldc_i4(5);
+        e.op(OpCode::Add);
+        e.stloc(x);
+        e.ldc_i4(2 ^ mask);
+        e.stloc(state);
+        e.branch(OpCode::Br, dispatch);
+        // l2: return x;
+        e.mark(l2);
+        e.ldloc(x);
+        e.ret();
+        e.finish()
+    }
+
+    #[test]
+    fn unflattens_masked_switch_dispatcher() {
+        // hao-obf's `switch (state ^ mask)` form (mask a large per-method constant).
+        let body = flattened_masked(0x7654_3210);
+        let mut blocks = Blocks::from_body(&body);
+        assert!(unflatten(&mut blocks));
+        cflow::simplify(&mut blocks);
+
+        let out = blocks.to_body();
+        assert!(!out.instructions.iter().any(|i| i.opcode == OpCode::Switch));
         assert!(out
             .instructions
             .iter()

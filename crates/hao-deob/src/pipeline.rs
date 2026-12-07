@@ -191,8 +191,10 @@ impl Pipeline {
 /// and by callers (e.g. the CLI) that select or force deobfuscators by
 /// [`name`](Deobfuscator::name).
 pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
-    let mut all: Vec<Box<dyn Deobfuscator>> =
-        vec![Box::new(crate::protectors::confuserex::ConfuserEx)];
+    let mut all: Vec<Box<dyn Deobfuscator>> = vec![
+        Box::new(crate::protectors::confuserex::ConfuserEx),
+        Box::new(crate::protectors::haoobf::HaoObf),
+    ];
     all.extend(crate::protectors::catalog::recognizers());
     all
 }

@@ -10,5 +10,7 @@ pub mod detect;
 pub mod passes;
 
 pub mod confuserex;
+pub mod haoobf;
 
 pub use confuserex::ConfuserEx;
+pub use haoobf::HaoObf;
