@@ -600,6 +600,32 @@ macro_rules! managed_body {
         $dst.store($e);
         $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
+    // let dst: Ty = raw | e | { ... };  — initialize from a raw block that
+    // leaves exactly one value on the stack (for ops with no dedicated form).
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        let $dst:ident : $ty:tt = raw | $re:ident | $body:block ; $($rest:tt)*
+    ) => {
+        let $dst: $crate::dotnet::il::ManagedLocal =
+            $crate::dotnet::il::ManagedLocal::declare(
+                $e,
+                $crate::managed_body!(@local_sig $ty),
+            );
+        {
+            let $re: &mut $crate::dotnet::il::Emitter = &mut *$e;
+            $body
+        }
+        $dst.store($e);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    // result = <local>;  — set the method result to a local's value.
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        result = $src:ident ; $($rest:tt)*
+    ) => {
+        $src.load($e);
+        $crate::managed_body!(@result_conv $e, $rty);
+        $r.store($e);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
     // result = const <expr>;
     (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
         result = const $c:expr ; $($rest:tt)*
@@ -991,6 +1017,10 @@ macro_rules! managed_body {
     (@binop_code ^) => { $crate::dotnet::il::OpCode::Xor };
     (@binop_code <<) => { $crate::dotnet::il::OpCode::Shl };
     (@binop_code >>) => { $crate::dotnet::il::OpCode::Shr };
+    // Comparisons push 0/1 (signed / ordered).
+    (@binop_code ==) => { $crate::dotnet::il::OpCode::Ceq };
+    (@binop_code <) => { $crate::dotnet::il::OpCode::Clt };
+    (@binop_code >) => { $crate::dotnet::il::OpCode::Cgt };
 
     // One fresh label per `switch` case; the body tokens only drive the count.
     (@case_label $e:ident, $($cb:tt)*) => { $e.label() };
@@ -1182,6 +1212,27 @@ mod tests {
         assert!(
             ops.iter().filter(|o| matches!(o, OpCode::Br)).count() >= 3,
             "cases and loop back-edge branch unconditionally: {ops:?}"
+        );
+    }
+
+    #[test]
+    fn comparison_raw_and_result_local_forms() {
+        let body = managed_body! {
+            params(a: i32, b: i32),
+            result: i32,
+            body {
+                let lt: i32 = a < b;                                     // clt
+                let neg: i32 = raw |e| { a.load(e); e.op(OpCode::Neg); }; // -a
+                let s: i32 = lt + neg;                                   // use both
+                result = s;                                              // result local
+                return;
+            },
+        };
+        let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+        assert!(ops.contains(&OpCode::Clt), "a < b lowers to clt: {ops:?}");
+        assert!(
+            ops.contains(&OpCode::Neg),
+            "the raw block emitted neg: {ops:?}"
         );
     }
 }
