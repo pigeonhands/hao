@@ -281,6 +281,7 @@ pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
         Box::new(crate::protectors::confuserex::ConfuserEx),
         Box::new(crate::protectors::haoobf::HaoObf),
         Box::new(crate::protectors::agile_net::AgileNet),
+        Box::new(crate::protectors::babel::Babel),
     ];
     all.extend(crate::protectors::recognisers::recognizers());
     all

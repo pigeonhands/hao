@@ -68,7 +68,6 @@ type Recognizer = (
 );
 
 const RECOGNIZERS: &[Recognizer] = &[
-    ("Babel", babel, identify_only),
     ("CodeVeil", codeveil, identify_only),
     ("CryptoObfuscator", crypto_obfuscator, identify_only),
     // Pure static string decrypters — the generic passes reverse them.
@@ -98,13 +97,6 @@ fn heuristic_if(hit: bool) -> Detection {
 }
 
 // --- vendor marker attributes applied to the assembly/module (Certain) ---
-
-fn babel(m: &Module) -> Detection {
-    certain_if(
-        detect::has_type_named(m, "BabelAttribute")
-            || detect::has_type_named(m, "BabelObfuscatorAttribute"),
-    )
-}
 
 fn crypto_obfuscator(m: &Module) -> Detection {
     certain_if(detect::marker_attribute_contains(

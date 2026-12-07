@@ -8,9 +8,11 @@
 pub mod recognisers;
 
 pub mod agile_net;
+pub mod babel;
 pub mod confuserex;
 pub mod haoobf;
 
 pub use agile_net::AgileNet;
+pub use babel::Babel;
 pub use confuserex::ConfuserEx;
 pub use haoobf::HaoObf;

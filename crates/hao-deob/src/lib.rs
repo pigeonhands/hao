@@ -30,4 +30,4 @@ pub use error::{Error, Result};
 pub use pipeline::{
     deobfuscate, Deobfuscator, Detection, NoProgress, Pipeline, Progress, ProgressEvent,
 };
-pub use protectors::{AgileNet, ConfuserEx, HaoObf};
+pub use protectors::{AgileNet, Babel, ConfuserEx, HaoObf};
