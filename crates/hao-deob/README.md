@@ -154,10 +154,10 @@ impl Deobfuscator for MyProtector {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module) -> Result<()> {
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
         // undo the protection on `module` in place; the engine's control-flow
         // simplification, inlining and cleanup run automatically afterwards
-        let _ = module;
+        let _ = (module, progress);
         Ok(())
     }
 }

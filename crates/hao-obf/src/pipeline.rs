@@ -30,6 +30,15 @@ pub enum ProgressEvent<'a> {
     },
     /// A free-form message from a protection.
     Message(&'a str),
+    /// A protection reports a count of what it did, e.g. `42` `"strings
+    /// encrypted"` — emitted between its [`ProtectionBegin`](Self::ProtectionBegin)
+    /// and [`ProtectionEnd`](Self::ProtectionEnd).
+    Report {
+        /// How many items the protection transformed.
+        count: usize,
+        /// What they were, e.g. `"strings encrypted"` / `"methods flattened"`.
+        detail: &'a str,
+    },
     /// The run has finished.
     End,
 }
@@ -75,15 +84,32 @@ pub struct Context<'a> {
     pub rng: Random,
     /// Name changes recorded during the run (see [`Symbol`]).
     pub symbols: Vec<Symbol>,
+    /// The progress sink a protection reports to (see [`report`](Self::report)).
+    progress: &'a mut dyn Progress,
 }
 
 impl<'a> Context<'a> {
-    /// A context over `module`, seeded with `seed`.
-    pub fn new(module: &'a mut Module, seed: u64) -> Self {
+    /// A context over `module`, seeded with `seed`, reporting to `progress`.
+    pub fn new(module: &'a mut Module, seed: u64, progress: &'a mut dyn Progress) -> Self {
         Self {
             module,
             rng: Random::new(seed),
             symbols: Vec::new(),
+            progress,
+        }
+    }
+
+    /// Reports a progress event from the current protection.
+    pub fn report(&mut self, event: &ProgressEvent<'_>) {
+        self.progress.event(event);
+    }
+
+    /// Reports that the current protection transformed `count` items (nothing if
+    /// `count` is 0), e.g. `cx.report_count(n, "strings encrypted")`.
+    pub fn report_count(&mut self, count: usize, detail: &str) {
+        if count > 0 {
+            self.progress
+                .event(&ProgressEvent::Report { count, detail });
         }
     }
 }
@@ -105,21 +131,17 @@ pub trait Protection: std::any::Any + std::fmt::Debug {
     }
 }
 
-/// Applies `protections` to `cx`, reporting to `progress`.
-pub fn run_all(
-    cx: &mut Context<'_>,
-    protections: &[&dyn Protection],
-    progress: &mut dyn Progress,
-) -> Result<()> {
-    progress.event(&ProgressEvent::Begin {
+/// Applies `protections` to `cx`, reporting to the sink in `cx`.
+pub fn run_all(cx: &mut Context<'_>, protections: &[&dyn Protection]) -> Result<()> {
+    cx.report(&ProgressEvent::Begin {
         protections: protections.len(),
     });
     for &protection in protections {
         let name = protection.name();
-        progress.event(&ProgressEvent::ProtectionBegin { name });
+        cx.report(&ProgressEvent::ProtectionBegin { name });
         protection.run(cx)?;
-        progress.event(&ProgressEvent::ProtectionEnd { name });
+        cx.report(&ProgressEvent::ProtectionEnd { name });
     }
-    progress.event(&ProgressEvent::End);
+    cx.report(&ProgressEvent::End);
     Ok(())
 }

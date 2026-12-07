@@ -5,10 +5,10 @@
 //! them to one variant, so the operation is chosen here from the actual operand
 //! types or argument count (see [`member_param_count`]).
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::{Instruction, Operand};
 use hao::prelude::well_known::{
     BitConverterMethod, BufferMethod, ConvertMethod, EnumMethod, Int32Method, MathMethod,
-    ObjectMethod, StringMethod,
+    ObjectMethod, StringMethod, WellKnownMethod,
 };
 
 use crate::emul::Emulator;
@@ -48,6 +48,7 @@ pub(crate) enum Op {
     Contains,
     Replace,
     Intern,
+    ToCharArray,
     // --- Convert ---
     ToStringConv,
     ToInt32Conv,
@@ -117,6 +118,9 @@ pub(super) fn string(m: StringMethod) -> Option<Op> {
         S::ContainsStr => Op::Contains,
         S::ReplaceStr => Op::Replace,
         S::Intern => Op::Intern,
+        S::ToCharArray | S::ToCharArrayRange => Op::ToCharArray,
+        // The char[] ctors are handled on the `newobj` path (is_string_ctor).
+        S::NewChars | S::NewCharsRange => return None,
         // String.Format needs format parsing we don't model.
         S::FormatObj => return None,
     })
@@ -446,8 +450,76 @@ fn string_apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
         }
         // `string.Intern(s)` returns the same string: leave it on the stack.
         Op::Intern => {}
+        Op::ToCharArray => {
+            // ToCharArray() or ToCharArray(start, len); UTF-16 code units as a char[].
+            let range = if member_param_count(insn) >= 2 {
+                let len = emu.pop().as_i32()?;
+                let start = emu.pop().as_i32()?;
+                Some((start, len))
+            } else {
+                None
+            };
+            let units: Vec<Value> = pop_str(emu)?
+                .encode_utf16()
+                .map(|u| Value::I32(u as i32))
+                .collect();
+            let slice = match range {
+                Some((s, l)) => {
+                    let s = usize::try_from(s).ok()?;
+                    units.get(s..s + usize::try_from(l).ok()?)?.to_vec()
+                }
+                None => units,
+            };
+            emu.push(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+                slice,
+            ))));
+        }
         _ => unreachable!(),
     }
+    Some(())
+}
+
+/// Whether `insn` constructs a `String` from a `char[]` (`new String(char[])` or
+/// `new String(char[], int, int)`). The overloads collapse by name, so both are
+/// matched and the argument count decides.
+pub(crate) fn is_string_ctor(insn: &Instruction) -> bool {
+    use StringMethod as S;
+    matches!(
+        &insn.operand,
+        Operand::Token(t) if matches!(
+            t.well_known_method(),
+            Some(WellKnownMethod::String(S::NewChars | S::NewCharsRange))
+        )
+    )
+}
+
+/// Handles `newobj String(char[])` / `(char[], int, int)`: builds the string from
+/// the array's UTF-16 code units (slicing for the range form). Pushes the string.
+pub(crate) fn newobj_string(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
+    let (start, len) = if member_param_count(insn) >= 3 {
+        let len = emu.pop().as_i32()?;
+        let start = emu.pop().as_i32()?;
+        (Some(start), Some(len))
+    } else {
+        (None, None)
+    };
+    let array = match emu.pop() {
+        Value::Array(a) => a,
+        _ => return None,
+    };
+    let units: Vec<u16> = array
+        .borrow()
+        .iter()
+        .map(|v| v.as_i32().unwrap_or(0) as u16)
+        .collect();
+    let slice = match (start, len) {
+        (Some(s), Some(l)) => {
+            let s = usize::try_from(s).ok()?;
+            units.get(s..s + usize::try_from(l).ok()?)?
+        }
+        _ => &units,
+    };
+    emu.push(Value::Str(String::from_utf16_lossy(slice)));
     Some(())
 }
 

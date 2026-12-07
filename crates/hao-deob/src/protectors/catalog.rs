@@ -13,13 +13,17 @@
 //! RATMalware, Rummage, Skater, DoubleZero) are tracked in the README roadmap.
 
 use crate::prelude::*;
-use crate::protectors::detect;
+use crate::protectors::{detect, passes};
 
-/// A detect-only [`Deobfuscator`]: recognizes a protector from metadata, with no
-/// protector-specific passes yet.
+/// A metadata-fingerprinted [`Deobfuscator`]: detection from a marker, plus an
+/// `action` run on a match. Obfuscators whose strings are a pure static decrypter
+/// (Xenocode, Phoenix, Dotfuscator) use [`passes::run`], which the VM-based
+/// constant fold reverses by executing the decrypter; the rest are identify-only
+/// ([`identify_only`]) until they gain real passes.
 pub struct MarkerProtector {
     name: &'static str,
     detect: fn(&Module) -> Detection,
+    action: fn(&mut Module, &mut dyn Progress) -> Result<()>,
 }
 
 impl Deobfuscator for MarkerProtector {
@@ -31,34 +35,50 @@ impl Deobfuscator for MarkerProtector {
         (self.detect)(module)
     }
 
-    fn deobfuscate(&self, _module: &mut Module) -> Result<()> {
-        // Identification only — the pipeline's engine cleanup still runs.
-        Ok(())
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+        (self.action)(module, progress)
     }
 }
 
-/// Every identification-only recognizer, freshly boxed, in name order.
+/// Every recognizer, freshly boxed, in name order.
 pub fn recognizers() -> Vec<Box<dyn Deobfuscator>> {
     RECOGNIZERS
         .iter()
-        .map(|&(name, detect)| Box::new(MarkerProtector { name, detect }) as Box<dyn Deobfuscator>)
+        .map(|&(name, detect, action)| {
+            Box::new(MarkerProtector {
+                name,
+                detect,
+                action,
+            }) as Box<dyn Deobfuscator>
+        })
         .collect()
 }
 
-type Recognizer = (&'static str, fn(&Module) -> Detection);
+/// Identify-only: no protector-specific passes (the pipeline's engine cleanup
+/// still runs afterwards). The detection itself is surfaced as a `Detected` event.
+fn identify_only(_module: &mut Module, _progress: &mut dyn Progress) -> Result<()> {
+    Ok(())
+}
+
+type Recognizer = (
+    &'static str,
+    fn(&Module) -> Detection,
+    fn(&mut Module, &mut dyn Progress) -> Result<()>,
+);
 
 const RECOGNIZERS: &[Recognizer] = &[
-    ("Agile.NET", agile_net),
-    ("Babel", babel),
-    ("CodeVeil", codeveil),
-    ("CryptoObfuscator", crypto_obfuscator),
-    ("Dotfuscator", dotfuscator),
-    ("Goliath.NET", goliath_net),
-    ("Phoenix Protector", phoenix),
-    ("SmartAssembly", smart_assembly),
-    ("Spices.NET", spices_net),
-    ("VirtualGuard", virtual_guard),
-    ("Xenocode", xenocode),
+    ("Agile.NET", agile_net, identify_only),
+    ("Babel", babel, identify_only),
+    ("CodeVeil", codeveil, identify_only),
+    ("CryptoObfuscator", crypto_obfuscator, identify_only),
+    // Pure static string decrypters — the generic passes reverse them.
+    ("Dotfuscator", dotfuscator, passes::run),
+    ("Goliath.NET", goliath_net, identify_only),
+    ("Phoenix Protector", phoenix, passes::run),
+    ("SmartAssembly", smart_assembly, identify_only),
+    ("Spices.NET", spices_net, identify_only),
+    ("VirtualGuard", virtual_guard, identify_only),
+    ("Xenocode", xenocode, passes::run),
 ];
 
 fn certain_if(hit: bool) -> Detection {

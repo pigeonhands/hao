@@ -49,6 +49,69 @@ impl Detection {
     }
 }
 
+/// Something that happens during a [`Pipeline::run_with`], reported to a
+/// [`Progress`] sink — the deobfuscation counterpart of hao-obf's progress events.
+#[derive(Debug, Clone)]
+pub enum ProgressEvent<'a> {
+    /// The run is starting, with the number of deobfuscators that may run.
+    Begin {
+        /// How many deobfuscators are in the pipeline.
+        deobfuscators: usize,
+    },
+    /// A deobfuscator recognized the module (even if it has no passes yet — this
+    /// is how an identify-only recognizer surfaces its finding).
+    Detected {
+        /// The deobfuscator / protector name.
+        name: &'a str,
+        /// How confident the detection was.
+        confidence: Detection,
+    },
+    /// A deobfuscator is about to run.
+    DeobfuscateBegin {
+        /// The deobfuscator name.
+        name: &'a str,
+    },
+    /// String/constant decryption folded this many decrypter calls back to literals.
+    StringsDecrypted {
+        /// Number of calls inlined to constants.
+        count: usize,
+    },
+    /// Control-flow unflattening recovered this many methods.
+    MethodsUnflattened {
+        /// Number of methods whose dispatcher was removed.
+        count: usize,
+    },
+    /// A deobfuscator has finished.
+    DeobfuscateEnd {
+        /// The deobfuscator name.
+        name: &'a str,
+    },
+    /// The run has finished.
+    End,
+}
+
+/// A receiver of [`ProgressEvent`]s. Attach one to [`Pipeline::run_with`] to
+/// observe a run; [`Pipeline::run`] is silent.
+pub trait Progress {
+    /// Called for each event, in order.
+    fn event(&mut self, event: &ProgressEvent<'_>);
+}
+
+/// A [`Progress`] sink that ignores everything.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoProgress;
+
+impl Progress for NoProgress {
+    fn event(&mut self, _event: &ProgressEvent<'_>) {}
+}
+
+/// A [`Progress`] sink that calls a closure for each event.
+impl<F: FnMut(&ProgressEvent<'_>)> Progress for F {
+    fn event(&mut self, event: &ProgressEvent<'_>) {
+        self(event)
+    }
+}
+
 /// A protector-specific deobfuscator (de4dot's `IDeobfuscator`).
 ///
 /// Implement this to teach the pipeline a new protector, then register it with
@@ -56,7 +119,7 @@ impl Detection {
 ///
 /// ```no_run
 /// use hao::Module;
-/// use hao_deob::{Deobfuscator, Detection, Pipeline, Result};
+/// use hao_deob::{Deobfuscator, Detection, Progress, Pipeline, Result};
 ///
 /// struct MyProtector;
 ///
@@ -72,9 +135,9 @@ impl Detection {
 ///             Detection::NotDetected
 ///         }
 ///     }
-///     fn deobfuscate(&self, module: &mut Module) -> Result<()> {
-///         // undo the protection on `module` in place
-///         let _ = module;
+///     fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+///         // undo the protection on `module` in place, reporting via `progress`
+///         let _ = (module, progress);
 ///         Ok(())
 ///     }
 /// }
@@ -94,8 +157,9 @@ pub trait Deobfuscator {
     /// this is not [`Detection::NotDetected`].
     fn detect(&self, module: &Module) -> Detection;
 
-    /// Applies protector-specific cleanup to `module` in place.
-    fn deobfuscate(&self, module: &mut Module) -> Result<()>;
+    /// Applies protector-specific cleanup to `module` in place, reporting what it
+    /// did through `progress` (counts, messages). Pass [`NoProgress`] to ignore.
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()>;
 }
 
 /// An ordered selection of [`Deobfuscator`]s to run against a module.
@@ -174,13 +238,35 @@ impl Pipeline {
     /// (or was added with [`force`](Self::force)) runs in order, then
     /// protector-agnostic cleanup is applied to every method, and the cleaned
     /// module is returned.
-    pub fn run(&self, mut module: Module) -> Result<Module> {
+    pub fn run(&self, module: Module) -> Result<Module> {
+        self.run_with(module, &mut NoProgress)
+    }
+
+    /// Like [`run`](Self::run), reporting each detection and what each
+    /// deobfuscator did to a [`Progress`] sink (counts of strings decrypted /
+    /// methods unflattened). `progress` may be a closure
+    /// `|e: &ProgressEvent<'_>| { .. }`.
+    pub fn run_with(&self, mut module: Module, progress: &mut dyn Progress) -> Result<Module> {
+        progress.event(&ProgressEvent::Begin {
+            deobfuscators: self.deobfuscators.len(),
+        });
         for r in &self.deobfuscators {
-            if r.forced || r.deobfuscator.detect(&module).is_detected() {
-                r.deobfuscator.deobfuscate(&mut module)?;
+            let confidence = r.deobfuscator.detect(&module);
+            if confidence.is_detected() {
+                progress.event(&ProgressEvent::Detected {
+                    name: r.deobfuscator.name(),
+                    confidence,
+                });
+            }
+            if r.forced || confidence.is_detected() {
+                let name = r.deobfuscator.name();
+                progress.event(&ProgressEvent::DeobfuscateBegin { name });
+                r.deobfuscator.deobfuscate(&mut module, progress)?;
+                progress.event(&ProgressEvent::DeobfuscateEnd { name });
             }
         }
         simplify_methods(&module);
+        progress.event(&ProgressEvent::End);
         Ok(module)
     }
 }
@@ -191,8 +277,10 @@ impl Pipeline {
 /// and by callers (e.g. the CLI) that select or force deobfuscators by
 /// [`name`](Deobfuscator::name).
 pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
-    let mut all: Vec<Box<dyn Deobfuscator>> =
-        vec![Box::new(crate::protectors::confuserex::ConfuserEx)];
+    let mut all: Vec<Box<dyn Deobfuscator>> = vec![
+        Box::new(crate::protectors::confuserex::ConfuserEx),
+        Box::new(crate::protectors::haoobf::HaoObf),
+    ];
     all.extend(crate::protectors::catalog::recognizers());
     all
 }
@@ -265,7 +353,7 @@ mod tests {
         fn detect(&self, _module: &Module) -> Detection {
             Detection::NotDetected
         }
-        fn deobfuscate(&self, _module: &mut Module) -> Result<()> {
+        fn deobfuscate(&self, _module: &mut Module, _progress: &mut dyn Progress) -> Result<()> {
             self.0.set(true);
             Ok(())
         }

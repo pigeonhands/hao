@@ -126,6 +126,10 @@ well_known_methods! {
         ContainsStr   = Instance "Contains"      (string)                 -> bool;
         ReplaceStr    = Instance "Replace"       (string, string)         -> string;
         Intern        = Static   "Intern"        (string)                 -> string;
+        ToCharArray      = Instance "ToCharArray" ()                       -> [char];
+        ToCharArrayRange = Instance "ToCharArray" (i32, i32)               -> [char];
+        NewChars         = Instance ".ctor"       ([char])                 -> void;
+        NewCharsRange    = Instance ".ctor"       ([char], i32, i32)       -> void;
         OpEquality    = Static   "op_Equality"   (string, string)         -> bool;
         OpInequality  = Static   "op_Inequality" (string, string)         -> bool;
         ToUpperInv    = Instance "ToUpperInvariant" ()                    -> string;

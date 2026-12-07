@@ -7,8 +7,7 @@
 //! the protector-agnostic engine ([`crate::engine::cflow`], [`crate::engine::emul`]).
 
 use crate::prelude::*;
-use crate::protectors::detect;
-use crate::protectors::passes::{constants, control_flow};
+use crate::protectors::{detect, passes};
 
 /// Deobfuscator for assemblies protected with ConfuserEx or a derivative.
 pub struct ConfuserEx;
@@ -30,21 +29,10 @@ impl Deobfuscator for ConfuserEx {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module) -> Result<()> {
-        // Constant/string decryption first (it turns decrypter calls back into
-        // literals), then control-flow unflattening per method. The generic
-        // engine cleanup in `pipeline::deobfuscate` runs afterwards.
-        constants::decrypt(module);
-        for method in module.all_methods() {
-            method.edit_body(|body| {
-                let mut blocks = Blocks::from_body(body);
-                if control_flow::unflatten(&mut blocks) {
-                    cflow::simplify(&mut blocks);
-                    *body = blocks.to_body();
-                }
-            });
-        }
-        Ok(())
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+        // The shared static passes (constant/string decryption, then control-flow
+        // unflattening); the generic engine cleanup in the pipeline runs afterwards.
+        passes::run(module, progress)
     }
 }
 

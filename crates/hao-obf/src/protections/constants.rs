@@ -132,6 +132,9 @@ impl Protection for Constants {
 
         let decoders = inject_decoders(cx.module, key, any_string, any_number, any_array)?;
 
+        let mut encrypted = 0usize;
+        let mut arrays_encrypted = 0usize;
+
         // Encrypt each array-initializer field once.
         if any_array {
             let mut seen: Vec<Entry<Field>> = Vec::new();
@@ -149,6 +152,7 @@ impl Protection for Constants {
                         for (i, b) in bytes.iter_mut().enumerate() {
                             *b ^= key.wrapping_add(i as u8);
                         }
+                        arrays_encrypted += 1;
                     }
                 }
             }
@@ -167,6 +171,7 @@ impl Protection for Constants {
                         let encoded = encode(&literal.bytes(), key);
                         body.instructions[i] = Instruction::ldstr(encoded);
                         body.insert(i + 1, [Instruction::call(decode)]);
+                        encrypted += 1;
                     }
                 } else if is_initialize_array(&body.instructions[i]) {
                     if let Some(decode) = &decoders.array {
@@ -177,6 +182,8 @@ impl Protection for Constants {
                 }
             }
         }
+        cx.report_count(encrypted, "literals encrypted");
+        cx.report_count(arrays_encrypted, "arrays encrypted");
         Ok(())
     }
 }

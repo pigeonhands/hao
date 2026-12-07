@@ -201,10 +201,10 @@ fn run(args: Args) -> Result<(), String> {
     let obfuscator = build(&args, &selected);
 
     let report = if args.verbose {
-        let mut sink = |e: &ProgressEvent<'_>| {
-            if let ProgressEvent::ProtectionBegin { name } = e {
-                eprintln!("  {name}");
-            }
+        let mut sink = |e: &ProgressEvent<'_>| match e {
+            ProgressEvent::ProtectionBegin { name } => eprintln!("  {name}"),
+            ProgressEvent::Report { count, detail } => eprintln!("    {count} {detail}"),
+            _ => {}
         };
         obfuscator.obfuscate_with(&mut module, &mut sink)
     } else {

@@ -403,6 +403,11 @@ fn run(
                 intrinsics::newobj_stringbuilder(insn, &mut emu)?;
                 pc + 1
             }
+            // `newobj String(char[])`: build the string from the char array.
+            OpCode::Newobj if intrinsics::is_string_ctor(insn) => {
+                intrinsics::newobj_string(insn, &mut emu)?;
+                pc + 1
+            }
             // `newobj` of an in-module type: allocate the instance and run its
             // constructor over it. A BCL type we can't model yields an `Unknown`
             // instance (its ctor args consumed per the signature).
@@ -561,7 +566,7 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 // can name (a FieldDef, or a MemberRef on an in-module type).
                 || (matches!(i.opcode, OpCode::Ldfld | OpCode::Stfld | OpCode::Ldflda)
                     && field_operand(i).is_some())
-                || call_ok(i, allow_statics)
+                || call_ok(i)
                 || opcodes::is_pointer_read(i.opcode)
                 || (allow_statics
                     && ((matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)
@@ -573,30 +578,33 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
 /// Whether a call-like instruction is admissible: a recognized intrinsic, a
 /// modeled `MemoryStream` ctor, or — via [`call_target_ok`] — an in-module
 /// callee or an unmodeled BCL call handled by the generic fallback.
-fn call_ok(insn: &Instruction, allow_statics: bool) -> bool {
+fn call_ok(insn: &Instruction) -> bool {
     match insn.opcode {
         OpCode::Call | OpCode::Callvirt => {
-            intrinsics::recognize(insn).is_some() || call_target_ok(insn, allow_statics)
+            intrinsics::recognize(insn).is_some() || call_target_ok(insn)
         }
         OpCode::Newobj => {
             intrinsics::is_memorystream_ctor(insn)
                 || intrinsics::is_stringbuilder_ctor(insn)
-                || call_target_ok(insn, allow_statics)
+                || intrinsics::is_string_ctor(insn)
+                || call_target_ok(insn)
         }
         _ => false,
     }
 }
 
-/// For a non-intrinsic call/`newobj` token: an in-module callee is admitted only
-/// in the stateful mode (it may read or write statics); an unmodeled BCL callee
-/// — one with a signature but no in-module body — is admitted in any mode, since
-/// [`intrinsics::unmodeled_call`] handles it without touching static state. The
-/// callee's own interpretability is checked when it runs.
-fn call_target_ok(insn: &Instruction, allow_statics: bool) -> bool {
+/// For a non-intrinsic call/`newobj` token: an in-module callee is always
+/// admitted — it is recurse-interpreted when it runs (in both the stateless and
+/// stateful modes), and its own interpretability, including any static access, is
+/// checked there; whether the *caller* may touch statics directly (`ldsfld`/
+/// `stsfld`) is a separate gate in [`interpretable`]. An unmodeled BCL callee —
+/// one with a signature but no in-module body — is likewise admitted, since
+/// [`intrinsics::unmodeled_call`] handles it without touching static state.
+fn call_target_ok(insn: &Instruction) -> bool {
     match &insn.operand {
         Operand::Token(token) => {
             if callee_method(token).is_some() {
-                allow_statics
+                true
             } else {
                 token.method_sig().is_some()
             }
@@ -1143,12 +1151,56 @@ mod tests {
             ],
             ..Default::default()
         };
-        // Static calls are only followed in the stateful mode.
-        assert_eq!(eval(&caller, &[]), None);
+        // An in-module call is admitted (and recurse-interpreted) in both modes:
+        // the helper is pure, so the stateless `eval` folds it just like the
+        // stateful path. (Only *direct* ldsfld/stsfld in the caller is gated to
+        // the stateful mode — a call is not itself a static access.)
+        assert_eq!(eval(&caller, &[]), Some(Value::I32(42)));
         assert_eq!(
             eval_with_statics(&caller, &[], &mut StaticStore::new()),
             Some(Value::I32(42))
         );
+    }
+
+    #[test]
+    fn in_module_call_is_interpretable() {
+        // Regression: the public `is_interpretable` gate must agree with the
+        // runner. String-encryption rewrites every `ldstr "lit"` into
+        // `ldstr "<enc>"; call Decoder(string)`, where the decoder is an
+        // in-module method. The caller must still report interpretable — the
+        // gate previously rejected any non-intrinsic in-module call, so an
+        // obfuscated-but-runnable method showed as "not interpretable".
+        use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode};
+        use hao::prelude::*;
+
+        let mut module = Module::new("Enc", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("Enc", "Strings").unwrap();
+        // string Decode(string s) => s;  (shape only; the body is irrelevant to
+        // the gate, which does not recurse into the callee).
+        let decode = holder.add_method(
+            Method::public_static(
+                "Decode",
+                MethodSig::new_static(TypeSig::STRING, vec![TypeSig::STRING]),
+            )
+            .with_body(Emitter::build(|e| {
+                e.ldarg(0);
+                e.ret();
+            })),
+        );
+
+        // return Decode("<enc>");
+        let caller = MethodBody {
+            instructions: vec![
+                Instruction::ldstr("<enc>"),
+                Instruction::call(decode),
+                Instruction::simple(OpCode::Ret),
+            ],
+            ..Default::default()
+        };
+        assert!(is_interpretable(&caller));
+        // And it actually folds: the stateless `eval` follows the in-module call
+        // (the identity decoder returns its argument).
+        assert_eq!(eval(&caller, &[]), Some(Value::Str("<enc>".to_owned())));
     }
 
     #[test]
@@ -1259,9 +1311,10 @@ mod tests {
             ],
             ..Default::default()
         };
-        // Object construction is an in-module call, so only the stateful mode
-        // follows it; stateless `eval` declines.
-        assert_eq!(eval(&caller, &[]), None);
+        // Object construction and the getter are in-module calls; both are
+        // now followed in either mode (they touch no statics), so the stateless
+        // `eval` folds the same value as the stateful path.
+        assert_eq!(eval(&caller, &[]), Some(Value::I32(42)));
         assert_eq!(
             eval_with_statics(&caller, &[], &mut StaticStore::new()),
             Some(Value::I32(42))
@@ -2403,5 +2456,44 @@ mod tests {
             Value::I32(12),
         ])));
         assert_eq!(run_method(&sum, &[xs]), Some(Value::I32(42)));
+    }
+
+    #[test]
+    fn string_from_char_array_round_trips() {
+        // return new string("AB".ToCharArray());  => "AB"  — the ToCharArray and
+        // `new String(char[])` intrinsics string decrypters are built on.
+        use hao::dotnet::il::Emitter;
+        use hao::prelude::well_known::StringMethod;
+        use hao::prelude::*;
+
+        let mut module = Module::new("S", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let to_chars = module
+            .import_well_known_method(StringMethod::ToCharArray)
+            .unwrap();
+        let to_chars_range = module
+            .import_well_known_method(StringMethod::ToCharArrayRange)
+            .unwrap();
+        let new_str = module
+            .import_well_known_method(StringMethod::NewChars)
+            .unwrap();
+
+        let body = Emitter::build(|e| {
+            e.ldstr("AB");
+            e.callvirt(to_chars);
+            e.newobj(new_str.clone());
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::Str("AB".into())));
+
+        // new string("ABCD".ToCharArray(1, 2))  => "BC"
+        let body = Emitter::build(|e| {
+            e.ldstr("ABCD");
+            e.ldc_i4(1);
+            e.ldc_i4(2);
+            e.callvirt(to_chars_range);
+            e.newobj(new_str);
+            e.ret();
+        });
+        assert_eq!(eval(&body, &[]), Some(Value::Str("BC".into())));
     }
 }

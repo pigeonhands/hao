@@ -4,3 +4,38 @@
 
 pub mod constants;
 pub mod control_flow;
+
+use crate::prelude::*;
+
+/// Runs the static passes over every method of `module`: constant/string
+/// decryption (turning decrypter calls back into literals) first, then per-method
+/// control-flow unflattening, reporting counts through `progress`. Shared by the
+/// per-protector strategies; the generic engine cleanup in the pipeline runs after.
+pub fn run(module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+    let decrypted = constants::decrypt(module);
+    if decrypted > 0 {
+        progress.event(&ProgressEvent::StringsDecrypted { count: decrypted });
+    }
+    let mut unflattened = 0usize;
+    for method in module.all_methods() {
+        let did = method
+            .edit_body(|body| {
+                let mut blocks = Blocks::from_body(body);
+                if control_flow::unflatten(&mut blocks) {
+                    cflow::simplify(&mut blocks);
+                    *body = blocks.to_body();
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+        if did {
+            unflattened += 1;
+        }
+    }
+    if unflattened > 0 {
+        progress.event(&ProgressEvent::MethodsUnflattened { count: unflattened });
+    }
+    Ok(())
+}
