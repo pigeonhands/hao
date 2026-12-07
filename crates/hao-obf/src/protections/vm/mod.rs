@@ -11,7 +11,9 @@
 //! The pieces:
 //! - [`isa`] — the normalized, call-free VM instruction set and its
 //!   (de)serializer.
-//! - the compiler (`Cfg` → bytecode), interpreter emission and call stub land in
-//!   sibling modules as the phases progress.
+//! - [`compiler`] — a method's CIL → VM bytecode, with the `supported` gate.
+//! - interpreter emission and the call stub land in sibling modules as the
+//!   phases progress.
 
+pub mod compiler;
 pub mod isa;

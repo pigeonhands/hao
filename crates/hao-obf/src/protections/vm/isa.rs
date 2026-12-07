@@ -209,6 +209,33 @@ mod tag {
 }
 
 impl VmInstr {
+    /// The number of bytes [`encode`](Self::encode) appends for this
+    /// instruction. Depends only on the instruction's shape, not on any branch
+    /// target's value, so offsets can be computed before targets are resolved.
+    pub fn encoded_len(&self) -> usize {
+        match self {
+            VmInstr::LdcI4(_) => 1 + 4,
+            VmInstr::LdcI8(_) => 1 + 8,
+            VmInstr::Ldarg(_) | VmInstr::Starg(_) | VmInstr::Ldloc(_) | VmInstr::Stloc(_) => 1 + 2,
+            VmInstr::Br(_)
+            | VmInstr::Brtrue(_)
+            | VmInstr::Brfalse(_)
+            | VmInstr::Beq(_)
+            | VmInstr::BneUn(_)
+            | VmInstr::Bge(_)
+            | VmInstr::BgeUn(_)
+            | VmInstr::Bgt(_)
+            | VmInstr::BgtUn(_)
+            | VmInstr::Ble(_)
+            | VmInstr::BleUn(_)
+            | VmInstr::Blt(_)
+            | VmInstr::BltUn(_) => 1 + 4,
+            VmInstr::Switch(targets) => 1 + 4 + targets.len() * 4,
+            // Every nullary instruction is a lone tag byte.
+            _ => 1,
+        }
+    }
+
     /// Appends this instruction's bytes (tag + little-endian operands) to `out`.
     pub fn encode(&self, out: &mut Vec<u8>) {
         match self {
