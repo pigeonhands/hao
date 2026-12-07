@@ -91,6 +91,28 @@ fn removes_plaintext_and_injects_decoder() {
     );
 }
 
+#[test]
+fn reports_encrypted_count_via_events() {
+    use hao_obf::pipeline::ProgressEvent;
+
+    let mut module = greeting_module();
+    let mut literals = 0usize;
+    Obfuscator::new()
+        .add_protection(Constants::new())
+        .obfuscate_with(&mut module, &mut |e: &ProgressEvent<'_>| {
+            if let ProgressEvent::Report { count, detail } = e {
+                if *detail == "literals encrypted" {
+                    literals += *count;
+                }
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        literals, 2,
+        "both string literals should be reported as encrypted"
+    );
+}
+
 fn run(module: &Module, name: &str) -> Option<String> {
     run_named(module, "Greet", name)
 }

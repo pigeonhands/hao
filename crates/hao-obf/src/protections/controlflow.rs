@@ -54,6 +54,7 @@ impl Protection for ControlFlow {
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
         let mut rng = cx.rng.stream(self.name());
+        let mut flattened_count = 0usize;
         for ty in cx.module.all_types() {
             let methods = ty.get().methods.clone();
             for method in methods {
@@ -76,9 +77,11 @@ impl Protection for ControlFlow {
                 };
                 if let Some(new_body) = flattened {
                     method.get_mut().body = Some(new_body);
+                    flattened_count += 1;
                 }
             }
         }
+        cx.report_count(flattened_count, "methods flattened");
         Ok(())
     }
 }

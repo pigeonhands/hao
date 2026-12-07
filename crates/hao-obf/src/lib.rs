@@ -133,10 +133,10 @@ impl Obfuscator {
         progress: &mut dyn Progress,
     ) -> Result<Report> {
         marker::mark(module)?;
-        let mut cx = Context::new(module, self.seed);
+        let mut cx = Context::new(module, self.seed, progress);
         let protections: Vec<&dyn Protection> =
             self.protections.iter().map(|p| p.as_ref()).collect();
-        pipeline::run_all(&mut cx, &protections, progress)?;
+        pipeline::run_all(&mut cx, &protections)?;
         Ok(Report {
             symbols: cx.symbols,
         })
