@@ -1,0 +1,325 @@
+//! High-level, static analysis over a [`MethodBody`]: recovering the arguments a
+//! call is made with, and a few convenience queries over a body's instructions.
+//!
+//! These read the IL as it stands — no evaluation, no CFG — so they are
+//! best-effort over straight-line code and say so in their return types
+//! (`Option`/empty iterator) rather than guessing.
+
+use crate::error::Result;
+
+use super::{
+    compute_max_stack, Const, FlowControl, Instruction, MemberToken, MethodBody, OpCode, Operand,
+};
+
+/// One argument a call is made with, as recovered by
+/// [`MethodBody::call_arguments`].
+///
+/// A constant argument is returned *as its value* (IL is static, so a
+/// `ldstr`/`ldc` operand is the value); a parameter or local reference is
+/// returned as its slot; anything else is the [`Compute`](CallArg::Compute) run
+/// of instructions that produces it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallArg<'a> {
+    /// A compile-time constant (a single literal push).
+    Static(Const),
+    /// A parameter of the enclosing method — `ldarg.N`. In an instance method,
+    /// `Arg(0)` is the receiver (`this`).
+    Arg(u16),
+    /// A local slot — `ldloc.N`.
+    Local(u16),
+    /// A computed argument: the contiguous run of instructions that produces it,
+    /// and the index of the first one in [`MethodBody::instructions`].
+    Compute {
+        /// Index of the run's first instruction in the body.
+        start: usize,
+        /// The producing instructions, in order.
+        instructions: &'a [Instruction],
+    },
+}
+
+impl MethodBody {
+    /// The arguments the call at `call_index` is made with, recovered by walking
+    /// the stack backwards from the call.
+    ///
+    /// Returns one [`CallArg`] per argument in call order — the receiver first
+    /// for an instance `call`/`callvirt` (a `newobj`'s object is produced, not an
+    /// argument, so it is excluded). A constant argument comes back as
+    /// [`CallArg::Static`] with its value, a bare `ldarg`/`ldloc` as
+    /// [`CallArg::Arg`]/[`CallArg::Local`], and anything else as
+    /// [`CallArg::Compute`].
+    ///
+    /// `None` if `call_index` is not a call, or if the argument-producing prefix
+    /// cannot be balanced statically — a branch or join reaches into it, or the
+    /// stack underflows (not straight-line code).
+    pub fn call_arguments(&self, call_index: usize) -> Option<Vec<CallArg<'_>>> {
+        let call = self.instructions.get(call_index)?;
+        let argc = call.arg_count()?;
+
+        let mut args = Vec::with_capacity(argc);
+        let mut end = call_index; // exclusive upper bound of the run being built
+        for _ in 0..argc {
+            let start = self.arg_run_start(end)?;
+            args.push(classify(&self.instructions[start..end], start));
+            end = start;
+        }
+        args.reverse(); // collected top-of-stack first; return in call order
+        Some(args)
+    }
+
+    /// The start index of the single argument-producing run ending just before
+    /// `end`: the shortest suffix whose net stack effect is exactly `+1`. `None`
+    /// if the walk hits control flow or underflows.
+    fn arg_run_start(&self, end: usize) -> Option<usize> {
+        let mut net = 0i32;
+        let mut start = end;
+        while start > 0 {
+            start -= 1;
+            let insn = &self.instructions[start];
+            // Reconstruction is only sound over straight-line code; a branch,
+            // return or throw inside the run means we cannot trust the arithmetic.
+            match insn.opcode.flow_control() {
+                FlowControl::Branch
+                | FlowControl::CondBranch
+                | FlowControl::Return
+                | FlowControl::Throw => return None,
+                _ => {}
+            }
+            let (pop, push) = insn.stack_delta(false);
+            net += push - pop;
+            if net == 1 {
+                return Some(start);
+            }
+            if net > 1 {
+                return None; // cannot cleanly segment this value
+            }
+        }
+        None
+    }
+
+    /// Every call site in the body, as `(index, instruction)`.
+    pub fn calls(&self) -> impl Iterator<Item = (usize, &Instruction)> {
+        self.instructions
+            .iter()
+            .enumerate()
+            .filter(|(_, insn)| insn.is_call())
+    }
+
+    /// Every string literal loaded by a `ldstr`.
+    pub fn string_literals(&self) -> impl Iterator<Item = &str> {
+        self.instructions
+            .iter()
+            .filter_map(|insn| match &insn.operand {
+                Operand::String(s) => Some(s.as_str()),
+                _ => None,
+            })
+    }
+
+    /// Every type/field/method token referenced by the body's instructions.
+    pub fn referenced_members(&self) -> impl Iterator<Item = &MemberToken> {
+        self.instructions
+            .iter()
+            .filter_map(|insn| match &insn.operand {
+                Operand::Token(token) => Some(token),
+                _ => None,
+            })
+    }
+
+    /// Recomputes and stores [`max_stack`](MethodBody::max_stack) from the current
+    /// instructions. `returns_value` is whether the enclosing method returns a
+    /// value (from its signature).
+    pub fn recompute_max_stack(&mut self, returns_value: bool) -> Result<()> {
+        self.max_stack =
+            compute_max_stack(&self.instructions, &self.exception_handlers, returns_value)?;
+        Ok(())
+    }
+}
+
+/// Classifies a single argument's producing run into a [`CallArg`].
+fn classify(run: &[Instruction], start: usize) -> CallArg<'_> {
+    if let [insn] = run {
+        if let Some(constant) = insn.const_value() {
+            return CallArg::Static(constant);
+        }
+        if let Some(n) = ldarg_index(insn) {
+            return CallArg::Arg(n);
+        }
+        if let Some(n) = ldloc_index(insn) {
+            return CallArg::Local(n);
+        }
+    }
+    CallArg::Compute {
+        start,
+        instructions: run,
+    }
+}
+
+/// The argument slot a `ldarg`/`ldarg.N` loads, if this is one.
+fn ldarg_index(insn: &Instruction) -> Option<u16> {
+    Some(match (insn.opcode, &insn.operand) {
+        (OpCode::Ldarg | OpCode::Ldarg_S, Operand::Arg(n)) => *n,
+        (OpCode::Ldarg_0, _) => 0,
+        (OpCode::Ldarg_1, _) => 1,
+        (OpCode::Ldarg_2, _) => 2,
+        (OpCode::Ldarg_3, _) => 3,
+        _ => return None,
+    })
+}
+
+/// The local slot a `ldloc`/`ldloc.N` loads, if this is one.
+fn ldloc_index(insn: &Instruction) -> Option<u16> {
+    Some(match (insn.opcode, &insn.operand) {
+        (OpCode::Ldloc | OpCode::Ldloc_S, Operand::Local(n)) => *n,
+        (OpCode::Ldloc_0, _) => 0,
+        (OpCode::Ldloc_1, _) => 1,
+        (OpCode::Ldloc_2, _) => 2,
+        (OpCode::Ldloc_3, _) => 3,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dotnet::entries::{Method, TypeDef};
+    use crate::dotnet::il::Emitter;
+    use crate::dotnet::module::{Module, ModuleKind, TargetRuntime};
+    use crate::dotnet::signature::{MethodSig, TypeSig};
+    use crate::prelude::well_known::SystemType;
+    use crate::prelude::TypeAttributes;
+
+    /// A module with a `Program` type; returns the module so callers can add
+    /// methods and an `object` base handle.
+    fn program() -> (Module, crate::dotnet::entries::TypeDefOrRef) {
+        let mut m = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = m.corlib_type(SystemType::Object).unwrap();
+        (m, object)
+    }
+
+    #[test]
+    fn recovers_constant_and_arg_and_computed_arguments() {
+        let (mut m, object) = program();
+        let prog = m.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "",
+            "Program",
+            Some(object),
+        ));
+        // static void Sink(string, int, int)
+        let sink = prog.add_method(Method::public_static(
+            "Sink",
+            MethodSig::new_static(
+                TypeSig::VOID,
+                vec![TypeSig::STRING, TypeSig::INT32, TypeSig::INT32],
+            ),
+        ));
+        // static void Caller(int p) => Sink("hi", 5, p + 1);
+        let body = Emitter::build(|e| {
+            e.ldstr("hi");
+            e.ldc_i4(5);
+            e.ldarg(0);
+            e.ldc_i4(1);
+            e.op(OpCode::Add);
+            e.emit(Instruction::call(sink.clone()));
+            e.ret();
+        });
+        let call_index = body
+            .calls()
+            .find(|(_, i)| i.opcode == OpCode::Call)
+            .unwrap()
+            .0;
+        let args = body.call_arguments(call_index).unwrap();
+        assert_eq!(args.len(), 3);
+        assert_eq!(args[0], CallArg::Static(Const::Str("hi".into())));
+        assert_eq!(args[1], CallArg::Static(Const::I4(5)));
+        // p + 1 is computed: a 3-instruction run (ldarg.0, ldc.i4.1, add).
+        match &args[2] {
+            CallArg::Compute { instructions, .. } => {
+                assert_eq!(instructions.len(), 3);
+                assert_eq!(instructions.last().unwrap().opcode, OpCode::Add);
+            }
+            other => panic!("expected Compute, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn instance_call_puts_receiver_first() {
+        let (mut m, object) = program();
+        let prog = m.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "",
+            "Widget",
+            Some(object),
+        ));
+        // instance void Add(int)
+        let add = prog.add_method(Method::new(
+            crate::prelude::MethodFlags::Public,
+            "Add",
+            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32]),
+        ));
+        // this.Add(7)  ->  ldarg.0 (this); ldc.i4.7; callvirt Add
+        let body = Emitter::build(|e| {
+            e.ldarg(0);
+            e.ldc_i4(7);
+            e.emit(Instruction::callvirt(add.clone()));
+            e.ret();
+        });
+        let call_index = body.calls().next().unwrap().0;
+        let args = body.call_arguments(call_index).unwrap();
+        assert_eq!(args, vec![CallArg::Arg(0), CallArg::Static(Const::I4(7))]);
+    }
+
+    #[test]
+    fn newobj_excludes_the_constructed_object() {
+        let (mut m, object) = program();
+        let prog = m.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "",
+            "Point",
+            Some(object),
+        ));
+        // .ctor(int, int)
+        let ctor = prog.add_method(Method::new(
+            crate::prelude::MethodFlags::Public
+                | crate::prelude::MethodFlags::SpecialName
+                | crate::prelude::MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32, TypeSig::INT32]),
+        ));
+        let body = Emitter::build(|e| {
+            e.ldc_i4(1);
+            e.ldc_i4(2);
+            e.newobj(ctor.clone());
+            e.ret();
+        });
+        let call_index = body.calls().next().unwrap().0;
+        let args = body.call_arguments(call_index).unwrap();
+        // Two ctor args; the new object is not among them.
+        assert_eq!(
+            args,
+            vec![CallArg::Static(Const::I4(1)), CallArg::Static(Const::I4(2))]
+        );
+    }
+
+    #[test]
+    fn body_queries() {
+        let (mut m, object) = program();
+        let prog = m.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "",
+            "P",
+            Some(object),
+        ));
+        let sink = prog.add_method(Method::public_static(
+            "Sink",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::STRING]),
+        ));
+        let body = Emitter::build(|e| {
+            e.ldstr("a");
+            e.emit(Instruction::call(sink.clone()));
+            e.ret();
+        });
+        assert_eq!(body.calls().count(), 1);
+        assert_eq!(body.string_literals().collect::<Vec<_>>(), ["a"]);
+        assert_eq!(body.referenced_members().count(), 1);
+    }
+}

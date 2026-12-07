@@ -30,6 +30,7 @@
 //! [`callchain!`](crate::callchain) and [`managed_body!`](crate::managed_body)
 //! macros build common shapes of body declaratively.
 
+mod analysis;
 pub mod callchain;
 mod constant;
 mod emitter;
@@ -40,6 +41,7 @@ mod writer;
 
 pub use crate::callchain;
 pub use crate::managed_body;
+pub use analysis::CallArg;
 pub use callchain::ChainImports;
 pub use constant::Const;
 pub use emitter::{EmitLabel, Emitter};
