@@ -16,7 +16,7 @@
 use std::cell::{Cell, RefCell};
 
 use hao::dotnet::entries::ResourceData;
-use hao::dotnet::il::{MemberToken, OpCode};
+use hao::dotnet::il::{Const, Instruction, MemberToken, MethodBody, OpCode};
 
 use crate::engine::interp::{self, ResourceProvider, StaticStore, VmOptions};
 use crate::engine::{blocks::Blocks, inline};
@@ -32,6 +32,10 @@ pub fn decrypt(module: &Module) -> usize {
     let mut statics = StaticStore::new();
     run_initializers(module, &mut statics, &resources);
 
+    // Fold constant-pool reads (`ldsfld pool; ldc idx; ldelem`) against the now
+    // populated static store, before the call inlining.
+    let pooled = fold_static_array_reads(module, &mut statics, &resources);
+
     let resolver = DecrypterResolver {
         statics: RefCell::new(statics),
         folded: Cell::new(0),
@@ -45,7 +49,78 @@ pub fn decrypt(module: &Module) -> usize {
             }
         });
     }
-    resolver.folded.get()
+    resolver.folded.get() + pooled
+}
+
+/// Folds integer constant-pool reads — `ldsfld <static array>; ldc idx;
+/// ldelem.*` — back to the literal they load, using the `.cctor`-populated
+/// `statics`. The three instructions are evaluated as a tiny read-only body
+/// (the interpreter already models `ldsfld` against the store and `ldelem`), and
+/// only folded when the result is a known `i32`. Per-block, so branch targets
+/// stay valid. Returns how many reads were folded.
+fn fold_static_array_reads(
+    module: &Module,
+    statics: &mut StaticStore,
+    resources: &dyn ResourceProvider,
+) -> usize {
+    let mut folded = 0usize;
+    for method in module.all_methods() {
+        method.edit_body(|body| {
+            let mut blocks = Blocks::from_body(body);
+            let mut changed = false;
+            for block in &mut blocks.blocks {
+                let code = &mut block.instructions;
+                let mut i = 0;
+                while i + 2 < code.len() {
+                    if code[i].opcode == OpCode::Ldsfld
+                        && matches!(code[i + 1].const_value(), Some(Const::I4(_)))
+                        && is_int_ldelem(code[i + 2].opcode)
+                    {
+                        let synthetic = MethodBody {
+                            instructions: vec![
+                                code[i].clone(),
+                                code[i + 1].clone(),
+                                code[i + 2].clone(),
+                                Instruction::ret(),
+                            ],
+                            ..Default::default()
+                        };
+                        let opts = VmOptions {
+                            resources: Some(resources),
+                            ..VmOptions::default()
+                        };
+                        if let Some(Value::I32(v)) =
+                            interp::eval_with_statics_options(&synthetic, &[], statics, opts)
+                        {
+                            code.splice(i..=i + 2, [Instruction::ldc_i4(v)]);
+                            changed = true;
+                            folded += 1;
+                            continue;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            if changed {
+                *body = blocks.to_body();
+            }
+        });
+    }
+    folded
+}
+
+/// Whether `op` is an `ldelem` that pushes an `i32` (so its result can fold to
+/// `ldc.i4`).
+fn is_int_ldelem(op: OpCode) -> bool {
+    matches!(
+        op,
+        OpCode::Ldelem_I4
+            | OpCode::Ldelem_U4
+            | OpCode::Ldelem_I1
+            | OpCode::Ldelem_U1
+            | OpCode::Ldelem_I2
+            | OpCode::Ldelem_U2
+    )
 }
 
 /// Runs every interpretable static constructor (`.cctor`) once, against the

@@ -8,6 +8,7 @@ pub mod anti_debug;
 pub mod anti_ildasm;
 pub mod anti_tamper;
 pub mod arithmetic;
+pub mod constant_pool;
 pub mod constants;
 pub mod controlflow;
 #[cfg(feature = "integrity")]
