@@ -21,7 +21,7 @@
 use hao::Module;
 
 use crate::engine::blocks::Blocks;
-use crate::engine::{cflow, cleanup, inline};
+use crate::engine::{cflow, cleanup, inline, mba};
 use crate::Result;
 
 /// The outcome of a [`Deobfuscator::detect`] check: whether — and how
@@ -315,9 +315,10 @@ pub fn simplify_methods(module: &Module) {
             // the cleanup then removes, which can expose more — so iterate.
             loop {
                 let inlined = inline::inline_calls(&mut blocks, &resolver);
+                let demba = mba::simplify(&mut blocks);
                 let simplified = cflow::simplify(&mut blocks);
                 let cleaned = cleanup::cleanup(&mut blocks);
-                if inlined || simplified || cleaned {
+                if inlined || demba || simplified || cleaned {
                     changed = true;
                 } else {
                     break;

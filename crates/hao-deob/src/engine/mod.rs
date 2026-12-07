@@ -12,6 +12,7 @@ pub mod blocks;
 pub mod cflow;
 pub mod cleanup;
 pub mod inline;
+pub mod mba;
 pub mod passes;
 
 // The IL evaluator now lives in its own crate; re-export so engine passes and
