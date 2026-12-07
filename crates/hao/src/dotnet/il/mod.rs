@@ -267,6 +267,30 @@ impl MemberToken {
             _ => None,
         }
     }
+
+    /// The number of declared parameters of a method operand, excluding `this`.
+    pub fn param_count(&self) -> Option<usize> {
+        self.method_sig().map(|sig| sig.params.len())
+    }
+
+    /// Whether a method operand has a `this` receiver (an instance method).
+    pub fn has_this(&self) -> bool {
+        self.method_sig().is_some_and(|sig| sig.has_this())
+    }
+
+    /// Whether a method operand returns a value (its return type is not `void`).
+    pub fn returns_value(&self) -> Option<bool> {
+        self.method_sig().map(|sig| !sig.ret.is_void())
+    }
+
+    /// Whether this is a constructor method (named `.ctor`).
+    pub fn is_ctor(&self) -> bool {
+        match self {
+            Self::Method(m) => m.get().is_ctor(),
+            Self::MemberRef(m) => m.get().name == ".ctor",
+            _ => false,
+        }
+    }
 }
 
 /// An instruction's operand. Which variant an opcode takes is given by its
@@ -512,6 +536,114 @@ impl Instruction {
                 _ => 0,
             }
     }
+
+    /// Whether this is a method call: `call`, `callvirt`, `newobj` or `calli`.
+    pub fn is_call(&self) -> bool {
+        matches!(
+            self.opcode,
+            OpCode::Call | OpCode::Callvirt | OpCode::Newobj | OpCode::Calli
+        )
+    }
+
+    /// For a token-based call (`call`/`callvirt`/`newobj`), the method being
+    /// called. `None` for non-calls and for `calli` (which carries a signature,
+    /// not a token).
+    pub fn callee(&self) -> Option<&MemberToken> {
+        match &self.operand {
+            Operand::Token(token) if self.is_call() => Some(token),
+            _ => None,
+        }
+    }
+
+    /// The signature of the method a call targets — from the callee token, or the
+    /// inline signature of `calli`. `None` if this is not a call.
+    pub fn call_sig(&self) -> Option<MethodSig> {
+        match &self.operand {
+            Operand::Token(token) if self.is_call() => token.method_sig(),
+            Operand::Sig(sig) if self.opcode == OpCode::Calli => Some(sig.clone()),
+            _ => None,
+        }
+    }
+
+    /// How a call dispatches: [`Ctor`](CallKind::Ctor) for `newobj`,
+    /// [`Virtual`](CallKind::Virtual) for `callvirt`, and
+    /// [`Instance`](CallKind::Instance)/[`Static`](CallKind::Static) for
+    /// `call`/`calli` depending on whether the signature has a `this`. `None` for
+    /// non-calls.
+    pub fn call_kind(&self) -> Option<CallKind> {
+        Some(match self.opcode {
+            OpCode::Newobj => CallKind::Ctor,
+            OpCode::Callvirt => CallKind::Virtual,
+            OpCode::Call | OpCode::Calli => {
+                if self.call_sig().is_some_and(|sig| sig.has_this()) {
+                    CallKind::Instance
+                } else {
+                    CallKind::Static
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The number of argument values a call consumes from the stack: the declared
+    /// parameters and varargs, plus the receiver for an instance `call`/`callvirt`
+    /// (but not for `newobj`, whose object is produced, not popped). `None` for
+    /// non-calls — this is the count [`MethodBody::call_arguments`] recovers.
+    ///
+    /// [`MethodBody::call_arguments`]: MethodBody::call_arguments
+    pub fn arg_count(&self) -> Option<usize> {
+        let sig = self.call_sig()?;
+        let mut count = sig.params.len() + sig.varargs.len();
+        if self.opcode != OpCode::Newobj && sig.has_this() {
+            count += 1;
+        }
+        Some(count)
+    }
+
+    /// How many values this instruction pops and pushes, as `(pop, push)`. `ret`
+    /// pops one when `returns_value` (the enclosing method returns a value), so
+    /// pass that through from the owning method's signature.
+    pub fn stack_delta(&self, returns_value: bool) -> (i32, i32) {
+        stack_effect(self, returns_value)
+    }
+
+    /// The constant this instruction pushes, if it is a literal push (`ldc.*`,
+    /// `ldstr`, `ldnull`), including the short `ldc.i4.*` forms. `None` otherwise.
+    pub fn const_value(&self) -> Option<Const> {
+        Some(match (self.opcode, &self.operand) {
+            (OpCode::Ldnull, _) => Const::Null,
+            (OpCode::Ldstr, Operand::String(s)) => Const::Str(s.clone()),
+            (OpCode::Ldc_I4 | OpCode::Ldc_I4_S, Operand::Int32(v)) => Const::I4(*v),
+            (OpCode::Ldc_I4_M1, _) => Const::I4(-1),
+            (OpCode::Ldc_I4_0, _) => Const::I4(0),
+            (OpCode::Ldc_I4_1, _) => Const::I4(1),
+            (OpCode::Ldc_I4_2, _) => Const::I4(2),
+            (OpCode::Ldc_I4_3, _) => Const::I4(3),
+            (OpCode::Ldc_I4_4, _) => Const::I4(4),
+            (OpCode::Ldc_I4_5, _) => Const::I4(5),
+            (OpCode::Ldc_I4_6, _) => Const::I4(6),
+            (OpCode::Ldc_I4_7, _) => Const::I4(7),
+            (OpCode::Ldc_I4_8, _) => Const::I4(8),
+            (OpCode::Ldc_I8, Operand::Int64(v)) => Const::I8(*v),
+            (OpCode::Ldc_R4, Operand::Float32(v)) => Const::R4(*v),
+            (OpCode::Ldc_R8, Operand::Float64(v)) => Const::R8(*v),
+            _ => return None,
+        })
+    }
+
+    /// Whether this instruction is a single-target branch (`br`, `brtrue`, `beq`,
+    /// …). `switch` is excluded; it has many targets.
+    pub fn is_branch(&self) -> bool {
+        matches!(self.operand, Operand::Target(_))
+    }
+
+    /// The target of a single-target branch, if any (not `switch`).
+    pub fn branch_target(&self) -> Option<Label> {
+        match self.operand {
+            Operand::Target(label) => Some(label),
+            _ => None,
+        }
+    }
 }
 
 /// Byte offset of every instruction, plus one extra for the end of the code.
@@ -672,6 +804,45 @@ impl MethodBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn const_value_reads_literal_pushes() {
+        assert_eq!(
+            Instruction::ldstr("hi").const_value(),
+            Some(Const::Str("hi".into()))
+        );
+        assert_eq!(
+            Instruction::simple(OpCode::Ldnull).const_value(),
+            Some(Const::Null)
+        );
+        assert_eq!(
+            Instruction::simple(OpCode::Ldc_I4_1).const_value(),
+            Some(Const::I4(1))
+        );
+        assert_eq!(
+            Instruction::simple(OpCode::Ldc_I4_M1).const_value(),
+            Some(Const::I4(-1))
+        );
+        assert_eq!(
+            Instruction::ldc_i4(1000).const_value(),
+            Some(Const::I4(1000))
+        );
+        assert_eq!(
+            Instruction::new(OpCode::Ldc_I8, Operand::Int64(9)).const_value(),
+            Some(Const::I8(9))
+        );
+        assert_eq!(Instruction::simple(OpCode::Add).const_value(), None);
+    }
+
+    #[test]
+    fn branch_helpers() {
+        let br = Instruction::new(OpCode::Br_S, Operand::Target(Label(3)));
+        assert!(br.is_branch());
+        assert_eq!(br.branch_target(), Some(Label(3)));
+        let add = Instruction::simple(OpCode::Add);
+        assert!(!add.is_branch());
+        assert_eq!(add.branch_target(), None);
+    }
 
     #[test]
     fn postfix_runs_before_every_return() {
