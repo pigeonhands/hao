@@ -23,7 +23,7 @@ use crate::protectors::{detect, passes};
 pub struct MarkerProtector {
     name: &'static str,
     detect: fn(&Module) -> Detection,
-    action: fn(&mut Module) -> Result<()>,
+    action: fn(&mut Module, &mut dyn Progress) -> Result<()>,
 }
 
 impl Deobfuscator for MarkerProtector {
@@ -35,8 +35,8 @@ impl Deobfuscator for MarkerProtector {
         (self.detect)(module)
     }
 
-    fn deobfuscate(&self, module: &mut Module) -> Result<()> {
-        (self.action)(module)
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+        (self.action)(module, progress)
     }
 }
 
@@ -55,15 +55,15 @@ pub fn recognizers() -> Vec<Box<dyn Deobfuscator>> {
 }
 
 /// Identify-only: no protector-specific passes (the pipeline's engine cleanup
-/// still runs afterwards).
-fn identify_only(_module: &mut Module) -> Result<()> {
+/// still runs afterwards). The detection itself is surfaced as a `Detected` event.
+fn identify_only(_module: &mut Module, _progress: &mut dyn Progress) -> Result<()> {
     Ok(())
 }
 
 type Recognizer = (
     &'static str,
     fn(&Module) -> Detection,
-    fn(&mut Module) -> Result<()>,
+    fn(&mut Module, &mut dyn Progress) -> Result<()>,
 );
 
 const RECOGNIZERS: &[Recognizer] = &[

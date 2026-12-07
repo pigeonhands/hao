@@ -26,11 +26,11 @@ impl Deobfuscator for HaoObf {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module) -> Result<()> {
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
         // The shared static passes handle hao-obf's masked switch dispatcher and
         // its `HaoStrings`/constant decoders; the pipeline's generic cleanup runs
         // afterwards.
-        passes::run(module)
+        passes::run(module, progress)
     }
 }
 

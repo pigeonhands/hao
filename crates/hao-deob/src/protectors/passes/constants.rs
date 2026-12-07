@@ -13,7 +13,7 @@
 //! statics are run only as initializers (for their effect on the buffer), never
 //! inlined, so no store is ever dropped.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use hao::dotnet::il::{MemberToken, OpCode};
 
@@ -24,29 +24,25 @@ use crate::prelude::*;
 /// Decrypts ConfuserEx constants in `module`: populate the static buffer by
 /// running the initializers, then inline every resolvable decrypter call.
 /// Returns whether anything was inlined.
-pub fn decrypt(module: &Module) -> bool {
+/// Folds decrypter/constant calls back to literals across the module, returning
+/// how many calls were inlined.
+pub fn decrypt(module: &Module) -> usize {
     let mut statics = StaticStore::new();
     run_initializers(module, &mut statics);
 
     let resolver = DecrypterResolver {
         statics: RefCell::new(statics),
+        folded: Cell::new(0),
     };
-    let mut changed = false;
     for method in module.all_methods() {
-        let did = method
-            .edit_body(|body| {
-                let mut blocks = Blocks::from_body(body);
-                if inline::inline_calls(&mut blocks, &resolver) {
-                    *body = blocks.to_body();
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-        changed |= did;
+        method.edit_body(|body| {
+            let mut blocks = Blocks::from_body(body);
+            if inline::inline_calls(&mut blocks, &resolver) {
+                *body = blocks.to_body();
+            }
+        });
     }
-    changed
+    resolver.folded.get()
 }
 
 /// Runs every interpretable static constructor (`.cctor`) once, against the
@@ -69,6 +65,7 @@ fn run_initializers(module: &Module, statics: &mut StaticStore) {
 /// populated static store.
 struct DecrypterResolver {
     statics: RefCell<StaticStore>,
+    folded: Cell<usize>,
 }
 
 impl inline::CallResolver for DecrypterResolver {
@@ -83,7 +80,11 @@ impl inline::CallResolver for DecrypterResolver {
         if !method.is_static() || writes_static(body) {
             return None;
         }
-        interp::eval_with_statics(body, args, &mut self.statics.borrow_mut())
+        let result = interp::eval_with_statics(body, args, &mut self.statics.borrow_mut());
+        if result.is_some() {
+            self.folded.set(self.folded.get() + 1);
+        }
+        result
     }
 }
 

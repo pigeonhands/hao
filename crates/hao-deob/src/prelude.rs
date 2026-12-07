@@ -29,7 +29,8 @@
 //!         }
 //!     }
 //!
-//!     fn deobfuscate(&self, module: &mut Module) -> Result<()> {
+//!     fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+//!         let _ = progress; // report counts/messages here if you like
 //!         for method in module.all_methods() {
 //!             method.edit_body(|body| {
 //!                 let mut blocks = Blocks::from_body(body);
@@ -50,7 +51,9 @@
 // The deobfuscation API: the trait you implement, how you report a match, the
 // pipeline you register on, and the crate's error type.
 pub use crate::error::{Error, Result};
-pub use crate::pipeline::{deobfuscate, Deobfuscator, Detection, Pipeline};
+pub use crate::pipeline::{
+    deobfuscate, Deobfuscator, Detection, NoProgress, Pipeline, Progress, ProgressEvent,
+};
 
 // The engine a strategy drives: the mutable block graph, the emulator, and the
 // value/control-flow passes.

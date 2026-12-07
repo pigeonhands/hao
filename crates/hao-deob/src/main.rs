@@ -80,7 +80,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    let clean = pipe.run(module)?;
+    // Report detections and what each deobfuscator did.
+    let clean = pipe.run_with(module, &mut |e: &pipeline::ProgressEvent<'_>| match e {
+        pipeline::ProgressEvent::Detected { name, confidence } => {
+            eprintln!("hao-deob: detected {name} ({confidence:?})");
+        }
+        pipeline::ProgressEvent::StringsDecrypted { count } => {
+            eprintln!("hao-deob:   decrypted {count} string/constant call(s)");
+        }
+        pipeline::ProgressEvent::MethodsUnflattened { count } => {
+            eprintln!("hao-deob:   unflattened {count} method(s)");
+        }
+        _ => {}
+    })?;
     clean.write_to_path(&out)?;
     eprintln!("hao-deob: wrote {out}");
     Ok(())

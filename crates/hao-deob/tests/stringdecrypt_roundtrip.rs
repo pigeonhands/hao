@@ -119,6 +119,31 @@ fn obfuscated_module() -> Module {
 }
 
 #[test]
+fn reports_detection_and_counts_via_events() {
+    use hao_deob::{Detection, Pipeline, ProgressEvent};
+
+    let mut detected: Vec<(String, Detection)> = Vec::new();
+    let mut strings = 0usize;
+    let _clean = Pipeline::with_builtins()
+        .run_with(obfuscated_module(), &mut |e: &ProgressEvent<'_>| match e {
+            ProgressEvent::Detected { name, confidence } => {
+                detected.push((name.to_string(), *confidence));
+            }
+            ProgressEvent::StringsDecrypted { count } => strings += count,
+            _ => {}
+        })
+        .unwrap();
+
+    assert!(
+        detected
+            .iter()
+            .any(|(n, c)| n == "Xenocode" && *c == Detection::Certain),
+        "Xenocode should be reported as detected: {detected:?}"
+    );
+    assert!(strings >= 1, "should report at least one decrypted string");
+}
+
+#[test]
 fn deobfuscates_static_string_decrypter() {
     let module = hao_deob::deobfuscate(obfuscated_module()).unwrap();
     let get = module
