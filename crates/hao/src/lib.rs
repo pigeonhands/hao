@@ -75,6 +75,7 @@ pub mod error;
 pub mod io;
 pub mod prelude;
 #[cfg(feature = "reflect")]
+#[cfg_attr(docsrs, doc(cfg(feature = "reflect")))]
 pub mod reflect;
 pub mod sync;
 
@@ -84,7 +85,8 @@ pub use dotnet::{
 };
 
 /// Emits a [`MethodBody`](dotnet::il::MethodBody) for an `[UnmanagedCallersOnly]`
-/// native-call chain — see [`dotnet::il::callchain`] for the pattern.
+/// native-call chain — see [`dotnet::il::callchain`](mod@dotnet::il::callchain)
+/// for the pattern.
 ///
 /// # Grammar
 ///
@@ -151,7 +153,8 @@ pub use hao_macros::callchain;
 /// A [`MethodBody`](dotnet::il::MethodBody) of straight-line managed calls with
 /// typed locals plus imperative control flow (`let`, arithmetic, `if`/`for`/
 /// `while`/`loop`/`switch`, `return`, and the `raw |e| { .. }` escape hatch).
-/// See [`dotnet::il::managed_body`] for the full grammar and a worked example.
+/// See [`dotnet::il::managed_body`](mod@dotnet::il::managed_body) for the full
+/// grammar and a worked example.
 ///
 /// ```
 /// // int Double(int n) => n + n;

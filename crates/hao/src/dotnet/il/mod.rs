@@ -485,7 +485,8 @@ impl Instruction {
 
     /// The single instruction that loads `value` onto the stack: an `ldc.i4`/
     /// `ldc.i8`/`ldc.r4`/`ldc.r8` for a numeric or boolean/char constant,
-    /// `ldstr` for a string, or `ldnull` for [`ConstantValue::Null`].
+    /// `ldstr` for a string, or `ldnull` for
+    /// [`ConstantValue::Null`](crate::dotnet::entries::ConstantValue::Null).
     pub fn load_constant(value: &crate::dotnet::entries::ConstantValue) -> Self {
         use crate::dotnet::entries::ConstantValue as C;
         match value {

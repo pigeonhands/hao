@@ -13,8 +13,25 @@ struct EntryInner<T> {
 
 /// A shared handle to a metadata entry (a type, method, field, ...).
 ///
-/// Cloning an `Entry` is cheap and produces another handle to the same value.
-/// Entries compare and hash by identity.
+/// Everything in a [`Module`](crate::Module) is handed out as an `Entry`:
+/// cloning one is cheap and yields another handle to the *same* value (it wraps
+/// `Rc<RefCell<_>>`, or `Arc<RwLock<_>>` with the `sync` feature). Read the value
+/// with [`get`](Entry::get) and edit it in place with [`get_mut`](Entry::get_mut)
+/// — so a reference obtained anywhere sees later edits. Entries compare and hash
+/// by identity.
+///
+/// ```
+/// use hao::prelude::{well_known::SystemType, *};
+///
+/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// let object = module.corlib_type(SystemType::Object)?;
+/// let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Widget", Some(object)));
+///
+/// assert_eq!(ty.get().full_name(), "Demo.Widget"); // read through the handle
+/// ty.get_mut().name = "Gadget".into();              // edit in place
+/// assert_eq!(ty.get().full_name(), "Demo.Gadget");
+/// # Ok::<(), hao::error::HaoError>(())
+/// ```
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Entry<T>(Shared<EntryInner<T>>);
 

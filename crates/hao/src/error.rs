@@ -1,4 +1,11 @@
-//! The [`HaoError`] type returned by every fallible operation, and its [`Result`] alias.
+//! Error handling: every fallible operation in `hao` returns [`Result`], whose
+//! error type is [`HaoError`].
+//!
+//! Loading is strict — malformed metadata, unsupported constructs and I/O
+//! failures surface as a [`HaoError`] instead of being silently skipped, so a
+//! successful parse means the whole module was understood. The same error type
+//! is returned by writing ([`Module::write`](crate::Module::write)) and by the
+//! metadata/IL builders, so one `?` propagates them all.
 
 use thiserror::Error;
 

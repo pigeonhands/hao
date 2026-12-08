@@ -1,4 +1,10 @@
-//! Locating and parsing the raw .NET metadata in a PE image: see [`Metadata`].
+//! Locating and parsing the raw .NET metadata in a PE image.
+//!
+//! [`Metadata`] is the low-level view a [`Module`](crate::Module) is built from:
+//! the metadata root and stream headers plus the parsed tables (`#~`) and heaps
+//! (`#Strings`, `#US`, `#Blob`, `#GUID`). Most code should use
+//! [`Module`](crate::Module) and the typed [`entries`](crate::dotnet::entries)
+//! instead; reach for this only to inspect the tables and heaps directly.
 
 use pewter::pe::sections::cor20::ImageCor20Header;
 
