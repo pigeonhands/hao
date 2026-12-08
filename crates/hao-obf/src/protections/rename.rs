@@ -160,7 +160,7 @@ impl Rename {
 
     fn can_rename_field(&self, ty: &Entry<TypeDef>, field: &Entry<Field>) -> bool {
         let fd = field.get();
-        if fd.name == "value__" {
+        if fd.special_name() == Some(FieldSpecialName::Value) {
             return false;
         }
         if ty.get().is_enum() {

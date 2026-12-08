@@ -287,9 +287,10 @@ impl MemberToken {
 
     /// Whether this is a constructor method (named `.ctor`).
     pub fn is_ctor(&self) -> bool {
+        use crate::dotnet::entries::MethodSpecialName;
         match self {
             Self::Method(m) => m.get().is_ctor(),
-            Self::MemberRef(m) => m.get().name == ".ctor",
+            Self::MemberRef(m) => m.get().name.parse() == Ok(MethodSpecialName::Ctor),
             _ => false,
         }
     }

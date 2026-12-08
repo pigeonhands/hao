@@ -11,7 +11,7 @@ use crate::dotnet::{
     },
     signature::{FieldSig, MethodSig, PropertySig, TypeSig},
 };
-use strum::IntoStaticStr;
+use strum::{EnumString, IntoStaticStr};
 
 /// The broad kind of a [`TypeDef`], named with its C# keyword.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr)]
@@ -348,6 +348,42 @@ impl EntryName for TypeDef {
     }
 }
 
+/// A method name the runtime treats specially (ECMA-335 §II.10.5.1): the
+/// constructors. A method's `name` is an arbitrary string; this is the typed
+/// interpretation of it, via [`Method::special_name`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, EnumString)]
+pub enum MethodSpecialName {
+    /// Instance constructor (`.ctor`).
+    #[strum(serialize = ".ctor")]
+    Ctor,
+    /// Static (type) constructor (`.cctor`).
+    #[strum(serialize = ".cctor")]
+    Cctor,
+}
+
+impl MethodSpecialName {
+    /// The on-metadata name (`.ctor` / `.cctor`).
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
+/// A field name the runtime treats specially. A field's `name` is an arbitrary
+/// string; this is the typed interpretation of it, via [`Field::special_name`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, IntoStaticStr, EnumString)]
+pub enum FieldSpecialName {
+    /// An enum's underlying-value backing field (`value__`).
+    #[strum(serialize = "value__")]
+    Value,
+}
+
+impl FieldSpecialName {
+    /// The on-metadata name (`value__`).
+    pub fn as_str(self) -> &'static str {
+        self.into()
+    }
+}
+
 /// A field defined in this module (II.22.15).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -388,6 +424,11 @@ impl Field {
     /// Whether this is a static field.
     pub fn is_static(&self) -> bool {
         self.flags.contains(FieldFlags::Static)
+    }
+
+    /// The runtime-special meaning of this field's name, if any (`value__`).
+    pub fn special_name(&self) -> Option<FieldSpecialName> {
+        self.name.parse().ok()
     }
 }
 
@@ -456,7 +497,7 @@ impl Method {
                 | MethodFlags::HideBySig
                 | MethodFlags::SpecialName
                 | MethodFlags::RTSpecialName,
-            ".ctor",
+            MethodSpecialName::Ctor.as_str(),
             MethodSig::new_instance(TypeSig::VOID, params),
         )
     }
@@ -469,7 +510,7 @@ impl Method {
                 | MethodFlags::HideBySig
                 | MethodFlags::SpecialName
                 | MethodFlags::RTSpecialName,
-            ".cctor",
+            MethodSpecialName::Cctor.as_str(),
             MethodSig::new_static(TypeSig::VOID, vec![]),
         )
     }
@@ -499,12 +540,20 @@ impl Method {
 
     /// Whether this is an instance constructor (`.ctor`).
     pub fn is_ctor(&self) -> bool {
-        self.flags.contains(MethodFlags::RTSpecialName) && self.name == ".ctor"
+        self.flags.contains(MethodFlags::RTSpecialName)
+            && self.special_name() == Some(MethodSpecialName::Ctor)
     }
 
     /// Whether this is a static constructor (`.cctor`).
     pub fn is_cctor(&self) -> bool {
-        self.flags.contains(MethodFlags::RTSpecialName) && self.name == ".cctor"
+        self.flags.contains(MethodFlags::RTSpecialName)
+            && self.special_name() == Some(MethodSpecialName::Cctor)
+    }
+
+    /// The runtime-special meaning of this method's name, if any
+    /// (`.ctor` / `.cctor`).
+    pub fn special_name(&self) -> Option<MethodSpecialName> {
+        self.name.parse().ok()
     }
 
     /// The `Param` row at `sequence` (0 is the return value, 1 the first parameter).
@@ -686,5 +735,39 @@ mod tests {
         assert!(!cctor.signature.has_this());
         assert_eq!(cctor.signature.ret, TypeSig::VOID);
         assert!(cctor.signature.params.is_empty());
+    }
+
+    #[test]
+    fn special_names_round_trip_and_classify() {
+        // The enum string is the single source of truth for both directions.
+        assert_eq!(MethodSpecialName::Ctor.as_str(), ".ctor");
+        assert_eq!(MethodSpecialName::Cctor.as_str(), ".cctor");
+        assert_eq!(".ctor".parse().ok(), Some(MethodSpecialName::Ctor));
+        assert_eq!(FieldSpecialName::Value.as_str(), "value__");
+        assert_eq!("value__".parse().ok(), Some(FieldSpecialName::Value));
+
+        // The `special_name()` lens classifies a member by its name.
+        assert_eq!(
+            Method::new_ctor(vec![]).special_name(),
+            Some(MethodSpecialName::Ctor)
+        );
+        assert_eq!(
+            Method::new_cctor().special_name(),
+            Some(MethodSpecialName::Cctor)
+        );
+        assert_eq!(
+            Method::public_static("Run", MethodSig::new_static(TypeSig::VOID, vec![]))
+                .special_name(),
+            None
+        );
+        assert_eq!(
+            Field::new(
+                FieldFlags::Public,
+                "value__",
+                FieldSig { ty: TypeSig::INT32 }
+            )
+            .special_name(),
+            Some(FieldSpecialName::Value)
+        );
     }
 }

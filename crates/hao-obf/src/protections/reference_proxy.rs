@@ -99,7 +99,8 @@ fn classify(caller: &Entry<Method>, index: usize, instr: &Instruction) -> Option
             return None;
         };
         let md = m.get();
-        if md.name == ".ctor" || md.name == ".cctor" {
+        if md.special_name().is_some() {
+            // A constructor (`.ctor`/`.cctor`) is never a forwarder.
             return None;
         }
         let declaring = md.declaring_type.upgrade()?;

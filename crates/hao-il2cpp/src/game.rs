@@ -24,7 +24,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use hao::dotnet::{entries::ConstantValue, signature::ElementType};
+use hao::dotnet::{
+    entries::{ConstantValue, FieldSpecialName},
+    signature::ElementType,
+};
 use pewter::image::LoadedImage;
 
 use crate::{
@@ -302,7 +305,7 @@ impl<'g> TypeView<'g> {
     /// synthetic `value__` field is skipped.
     pub fn enum_values(&self) -> Vec<(&'g str, i64)> {
         self.fields()
-            .filter(|f| f.name() != "value__")
+            .filter(|f| f.special_name() != Some(FieldSpecialName::Value))
             .filter_map(|f| Some((f.name(), f.constant()?.as_i64()?)))
             .collect()
     }
@@ -348,6 +351,11 @@ impl<'g> FieldView<'g> {
     /// The field's name.
     pub fn name(&self) -> &'g str {
         self.game.metadata.string(self.field.name_index)
+    }
+
+    /// The runtime-special meaning of this field's name, if any (`value__`).
+    pub fn special_name(&self) -> Option<FieldSpecialName> {
+        self.name().parse().ok()
     }
 
     /// The field's type from the binary's type table, or `None` if its index
