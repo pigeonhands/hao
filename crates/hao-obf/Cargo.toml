@@ -14,16 +14,15 @@ keywords = ["dotnet", "obfuscation", "il", "metadata", "modding"]
 hao = { version = "0.0.22", path = "../hao" }
 thiserror = "2"
 facet = { version = "0.50.0-rc.7", optional = true }
-rsa = { version = "0.9", optional = true }
-sha2 = { version = "0.10", optional = true, features = ["oid"] }
-rand = { version = "0.8", optional = true }
+rsa = { version = "0.10", optional = true, features = ["pkcs1v15"] }
+sha2 = { version = "0.11", optional = true, features = ["oid"] }
 
 [features]
 default = ["integrity"]
 reflect = ["dep:facet", "hao/reflect"]
 # RSA-signed anti-tamper (Integrity). On by default; disable with
 # --no-default-features to drop the crypto deps.
-integrity = ["dep:rsa", "dep:sha2", "dep:rand"]
+integrity = ["dep:rsa", "dep:sha2"]
 
 [package.metadata.docs.rs]
 all-features = true

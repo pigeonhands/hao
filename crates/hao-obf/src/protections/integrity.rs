@@ -1,7 +1,7 @@
 //! The integrity protection (RSA-signed tamper detection).
 //!
 //! At build time the image is SHA-256 hashed and RSA-signed with an ephemeral
-//! key; the 256-byte signature is appended as a trailer and the public key
+//! key; the 384-byte signature is appended as a trailer and the public key
 //! embedded (as RSA XML). An injected `<Module>` cctor check reads the
 //! assembly's own file, re-hashes all but the trailer, and verifies the
 //! signature with the embedded public key via BCL crypto, exiting on mismatch.
@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::traits::PublicKeyParts;
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{Generate, PrivateKey, PublicKey};
 use sha2::{Digest, Sha256};
 
 use crate::pipeline::{Context, Protection};
@@ -32,26 +32,26 @@ use hao::prelude::well_known::{
 };
 use hao::prelude::*;
 
-/// RSA-2048 signature length in bytes (the trailer length).
-const SIG_LEN: i32 = 256;
+/// RSA-3072 signature length in bytes (the trailer length). Matches
+/// [`PrivateKey::DEFAULT_BITS`] (3072) / 8, the size rsa's `generate` produces.
+const SIG_LEN: i32 = 384;
 
 /// An ephemeral RSA key pair for one obfuscation run.
 #[derive(Debug)]
 struct SigningKey {
-    private: RsaPrivateKey,
+    private: PrivateKey,
     /// The public key as an `RSAKeyValue` XML string (for `RSA.FromXmlString`).
     public_xml: String,
 }
 
 impl SigningKey {
     fn generate() -> Self {
-        let mut rng = rand::thread_rng();
-        let private = RsaPrivateKey::new(&mut rng, 2048).expect("rsa keygen");
-        let public = RsaPublicKey::from(&private);
+        let private = PrivateKey::generate();
+        let public = PublicKey::from(&private);
         let public_xml = format!(
             "<RSAKeyValue><Modulus>{}</Modulus><Exponent>{}</Exponent></RSAKeyValue>",
-            base64(&public.n().to_bytes_be()),
-            base64(&public.e().to_bytes_be()),
+            base64(&public.n_bytes()),
+            base64(&public.e_bytes()),
         );
         Self {
             private,
@@ -283,9 +283,9 @@ mod tests {
         let key = SigningKey::generate();
         let data = b"the quick brown fox";
         let sig = key.sign(data);
-        assert_eq!(sig.len(), 256);
+        assert_eq!(sig.len(), 384);
 
-        let public = RsaPublicKey::from(&key.private);
+        let public = PublicKey::from(&key.private);
         let hash = Sha256::digest(data);
         public
             .verify(Pkcs1v15Sign::new::<Sha256>(), &hash, &sig)
