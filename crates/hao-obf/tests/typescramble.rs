@@ -207,6 +207,82 @@ fn widget_module() -> Module {
     module
 }
 
+/// A module exercising Aggressive: two static methods with `int` locals used in
+/// arithmetic, where a scrambled `Driver` calls a scrambled `Compute` (so the
+/// call site must remap through `Driver`'s own generic). Prints `Driver(5)` = 20.
+///   `int Compute(int a, int b) { int t = a*b; return t+a; }`  (5,2 -> 15)
+///   `int Driver(int x)         { int y = Compute(x,2); return y+x; }` (5 -> 20)
+fn compute_driver_module() -> Module {
+    let mut module = Module::new("Agg", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "App",
+        "Program",
+        Some(object),
+    ));
+    let compute = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Compute",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let t = e.declare_local(TypeSig::INT32);
+            e.ldarg(0).ldarg(1).op(OpCode::Mul).stloc(t); // t = a * b
+            e.ldloc(t).ldarg(0).op(OpCode::Add).ret(); // return t + a
+        })),
+    );
+    let driver = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Driver",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let y = e.declare_local(TypeSig::INT32);
+            e.ldarg(0)
+                .ldc_i4(2)
+                .emit(Instruction::call(compute))
+                .stloc(y); // y = Compute(x, 2)
+            e.ldloc(y).ldarg(0).op(OpCode::Add).ret(); // return y + x
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(5)
+                .emit(Instruction::call(driver))
+                .emit(Instruction::call(write_line_int));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
 /// Writes `module` as `asm` and runs it under dotnet, returning stdout (or
 /// `None` when dotnet is absent).
 fn run_module(module: &Module, asm: &str, name: &str) -> Option<String> {
@@ -343,6 +419,58 @@ fn moderate_scrambles_instance_method_mixed_types() {
         "every param scrambled to a method generic, got {:?}",
         combine.signature.params
     );
+}
+
+#[test]
+fn aggressive_genericizes_locals_and_remaps_caller() {
+    let mut module = compute_driver_module();
+    Obfuscator::new()
+        .add_protection(TypeScramble::with_level(Aggression::Aggressive))
+        .obfuscate(&mut module)
+        .unwrap();
+
+    // Both methods scrambled over the single distinct type `int` -> one generic.
+    let compute = find_method(&module, "Compute");
+    assert_eq!(compute.get().signature.generic_param_count, 1);
+
+    // Driver's call to Compute is remapped through Driver's own generic: the
+    // MethodSpec instantiation is !!0 (Driver's), not the concrete int.
+    let driver = find_method(&module, "Driver");
+    let driver = driver.get();
+    let body = driver.body.as_ref().unwrap();
+    let spec = body
+        .instructions
+        .iter()
+        .find_map(|i| match &i.operand {
+            Operand::Token(MemberToken::MethodSpec(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("Driver calls Compute via a MethodSpec");
+    assert_eq!(
+        spec.get().instantiation,
+        vec![TypeSig::MVar(0)],
+        "the call site passes Driver's own generic, not concrete int"
+    );
+}
+
+#[test]
+fn aggressive_scrambled_program_still_runs() {
+    let reference = compute_driver_module();
+    let mut module = compute_driver_module();
+    Obfuscator::new()
+        .add_protection(TypeScramble::with_level(Aggression::Aggressive))
+        .obfuscate(&mut module)
+        .unwrap();
+    match (
+        run_module(&module, "Agg", "scramble_agg"),
+        run_module(&reference, "Agg", "scramble_agg_ref"),
+    ) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "20\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
 }
 
 #[test]
