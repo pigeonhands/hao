@@ -15,6 +15,7 @@ use proc_macro::TokenStream;
 
 mod callchain;
 mod dotnet_class;
+mod dotnet_object;
 mod managed_body;
 
 /// `callchain!` — a `MethodBody` for an `[UnmanagedCallersOnly]` native-call
@@ -41,6 +42,18 @@ pub fn managed_body(input: TokenStream) -> TokenStream {
 pub fn dotnet_class(input: TokenStream) -> TokenStream {
     let class = syn::parse_macro_input!(input as dotnet_class::DotnetClass);
     dotnet_class::expand(&class)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
+
+/// Derives [`hao::dotnet::bind::DotnetObject`] for a struct — maps it to a named
+/// .NET object. `#[dotnet(name = "Ns.Type")]` sets the .NET type (default: the
+/// struct name); `#[dotnet(rename = "F")]` on a field sets its .NET field name.
+/// See `hao::dotnet::bind` for the interface.
+#[proc_macro_derive(DotnetObject, attributes(dotnet))]
+pub fn derive_dotnet_object(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    dotnet_object::expand(input)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }

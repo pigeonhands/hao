@@ -11,6 +11,11 @@
 
 use crate::dotnet::il::Const;
 
+/// Derives [`DotnetObject`] for a struct from its fields. `#[dotnet(name =
+/// "Ns.Type")]` sets the .NET type name (default: the struct name);
+/// `#[dotnet(rename = "F")]` on a field sets its .NET field name.
+pub use hao_macros::DotnetObject;
+
 /// A described .NET object: its type's full name and field values by name. A
 /// consumer resolves `type_name` in a module and builds the real object.
 #[derive(Debug, Clone, PartialEq)]

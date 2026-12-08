@@ -1,20 +1,22 @@
 //! Construct a VM object and pass it as a method argument, three ways:
-//! `ObjectBuilder`, a raw `ObjectState` derived from a `TypeDef`, and the
-//! `vm_object!` macro. Each builds a `Counter { int N; int Get() => N; }` object
-//! and runs `Get` on it. The module is built in memory with `hao` — no input
-//! file. Run with: `cargo run -p hao-vm --example object_input`.
+//! `ObjectBuilder`, a raw `ObjectState` derived from a `TypeDef`, and
+//! `#[derive(DotnetObject)]`. Each builds a `Counter { int N; int Get() => N; }`
+//! object and runs `Get` on it. The module is built in memory with `hao` — no
+//! input file. Run with: `cargo run -p hao-vm --example object_input`.
 
+use hao::dotnet::bind::DotnetObject;
 use hao::dotnet::entries::Entry;
 use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_vm::{run_method, vm_object, IntoVmObject, ObjectBuilder, ObjectState, Value};
+use hao_vm::{run_method, IntoVmObject, ObjectBuilder, ObjectState, Value};
 
-vm_object! {
-    /// Mirrors the in-module `Demo.Counter` type.
-    pub class Counter = "Demo.Counter" {
-        N: i32,
-    }
+/// Mirrors the in-module `Demo.Counter` type.
+#[derive(DotnetObject)]
+#[dotnet(name = "Demo.Counter")]
+#[allow(non_snake_case)]
+struct Counter {
+    N: i32,
 }
 
 /// A module with `Demo.Counter { int N; int Get() => this.N; }`.
@@ -67,10 +69,10 @@ fn main() {
     let arg: Value = state.into_object();
     println!("ObjectState:    Get() => {:?}", run_method(&get, &[arg]));
 
-    // 3. The vm_object! macro — a Rust struct resolved against the module.
+    // 3. #[derive(DotnetObject)] — a Rust struct resolved against the module.
     let counter = Counter { N: 42 };
     let arg = counter
         .into_vm_object(&module)
         .expect("Demo.Counter resolves");
-    println!("vm_object!:     Get() => {:?}", run_method(&get, &[arg]));
+    println!("derive:         Get() => {:?}", run_method(&get, &[arg]));
 }

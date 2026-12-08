@@ -6,10 +6,9 @@
 //! interface, [`hao::dotnet::bind`]: a [`DotnetObject`] describes itself as a
 //! [`DotnetInstance`] (type name + field values), and [`into_vm`] materializes
 //! that against a loaded [`Module`] into a [`Value::Object`] — resolving the
-//! .NET type by name and building each field. The [`vm_object!`](crate::vm_object)
-//! macro (and, going forward, `#[derive(DotnetObject)]`) generates the
-//! `DotnetObject` impl; a blanket impl then gives every `DotnetObject` an
-//! [`IntoVmObject`].
+//! .NET type by name and building each field. Derive the binding with
+//! `#[derive(hao::dotnet::bind::DotnetObject)]`; a blanket impl then gives every
+//! `DotnetObject` an [`IntoVmObject`].
 
 use hao::dotnet::bind::{DotnetInstance, DotnetObject, DotnetValue};
 use hao::dotnet::il::Const;
@@ -25,8 +24,8 @@ pub trait IntoVmValue {
 }
 
 /// A Rust value that maps to a VM object of a named .NET type. Blanket-provided
-/// for every [`DotnetObject`] (which `vm_object!` / `#[derive(DotnetObject)]`
-/// implement); `module` resolves the type.
+/// for every [`DotnetObject`] (derived with
+/// `#[derive(hao::dotnet::bind::DotnetObject)]`); `module` resolves the type.
 pub trait IntoVmObject {
     /// Builds the [`Value::Object`] for `self`, resolving its .NET type and
     /// fields in `module`. Returns `None` if the module has no matching type or
@@ -115,73 +114,4 @@ impl_into_vm_value! {
     f64 => |v| Value::F64(v);
     String => |v| Value::Str(v);
     &str => |v| Value::Str(v.to_owned());
-}
-
-/// Declares Rust structs that mirror .NET types and can be passed to the VM as
-/// object arguments. Each `class` block generates a struct with `pub` fields and
-/// a [`DotnetObject`] impl that describes it by full name (the struct's name by
-/// default, or an explicit `= "Namespace.Type"`) and field values — so a blanket
-/// impl gives it [`IntoVmObject`], and [`into_vm`] resolves and builds it
-/// against a loaded module.
-///
-/// Prefer `#[derive(DotnetObject)]` for new code; this macro is kept for
-/// convenience.
-///
-/// ```
-/// use hao_vm::{vm_object, IntoVmObject};
-///
-/// vm_object! {
-///     /// A player entity.
-///     pub class Player = "Game.Player" {
-///         Health: i32,
-///         Name: String,
-///     }
-/// }
-///
-/// fn build(module: &hao::Module) -> Option<hao_vm::Value> {
-///     let p = Player { Health: 100, Name: "hero".into() };
-///     p.into_vm_object(module) // resolves `Game.Player` in `module`
-/// }
-/// ```
-///
-/// Field types implement [`hao::dotnet::bind::IntoDotnetValue`] (integers,
-/// `bool`, floats, strings, or a pre-built `DotnetValue` for nesting).
-#[macro_export]
-macro_rules! vm_object {
-    (
-        $(
-            $(#[$meta:meta])*
-            $vis:vis class $name:ident $(= $net:literal)? {
-                $( $(#[$fmeta:meta])* $field:ident : $fty:ty ),* $(,)?
-            }
-        )*
-    ) => {
-        $(
-            $(#[$meta])*
-            #[allow(non_snake_case)]
-            $vis struct $name {
-                $( $(#[$fmeta])* pub $field: $fty, )*
-            }
-
-            impl ::hao::dotnet::bind::DotnetObject for $name {
-                fn dotnet_object(self) -> ::hao::dotnet::bind::DotnetInstance {
-                    ::hao::dotnet::bind::DotnetInstance {
-                        type_name: ::core::convert::Into::into(
-                            $crate::vm_object!(@net_name $name $(= $net)?),
-                        ),
-                        fields: ::std::vec![
-                            $(
-                                (
-                                    ::core::convert::Into::into(::core::stringify!($field)),
-                                    ::hao::dotnet::bind::IntoDotnetValue::into_dotnet_value(self.$field),
-                                ),
-                            )*
-                        ],
-                    }
-                }
-            }
-        )*
-    };
-    (@net_name $name:ident = $net:literal) => { $net };
-    (@net_name $name:ident) => { ::core::stringify!($name) };
 }
