@@ -498,18 +498,25 @@ fn emit_params(params: &[(Ident, LocalType)]) -> TokenStream {
 }
 
 fn emit_result_decl(mb: &ManagedBody) -> TokenStream {
-    match (&mb.result, &mb.result_default) {
-        (LocalType::Void, _) => quote! {
+    if let LocalType::Void = mb.result {
+        return quote! {
             let __result: ::hao::dotnet::il::ManagedLocal = ::hao::dotnet::il::ManagedLocal {
                 index: 0,
                 is_value_type: false,
                 elem: ::hao::dotnet::il::ElemKind::None,
             };
             let _ = __result;
-        },
-        (ty, Some(def)) => {
-            let sig = ty.type_sig();
-            let conv = ty.result_conv();
+        };
+    }
+    // A `bind(T)` result reuses the module-resolved sig from the preamble.
+    let sig = if mb.result.bind_type().is_some() {
+        quote!(__boundsig_result.clone())
+    } else {
+        mb.result.type_sig()
+    };
+    match &mb.result_default {
+        Some(def) => {
+            let conv = mb.result.result_conv();
             quote! {
                 let __result: ::hao::dotnet::il::ManagedLocal =
                     ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);
@@ -518,14 +525,11 @@ fn emit_result_decl(mb: &ManagedBody) -> TokenStream {
                 __result.store(__e);
             }
         }
-        (ty, None) => {
-            let sig = ty.type_sig();
-            quote! {
-                #[allow(unused_variables)]
-                let __result: ::hao::dotnet::il::ManagedLocal =
-                    ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);
-            }
-        }
+        None => quote! {
+            #[allow(unused_variables)]
+            let __result: ::hao::dotnet::il::ManagedLocal =
+                ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);
+        },
     }
 }
 
@@ -602,6 +606,17 @@ fn emit_preamble(mb: &ManagedBody) -> syn::Result<TokenStream> {
             let #b: ::hao::dotnet::signature::TypeSig = ::hao::dotnet::signature::TypeSig::class(
                 __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
             );
+        });
+    }
+
+    // A `bind(T)` result type → a resolved `TypeSig` for the return slot.
+    if let Some(t) = mb.result.bind_type() {
+        out.extend(quote! {
+            #[allow(non_snake_case)]
+            let __boundsig_result: ::hao::dotnet::signature::TypeSig =
+                ::hao::dotnet::signature::TypeSig::class(
+                    __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
+                );
         });
     }
 
@@ -709,10 +724,11 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     collect_field_refs(&mb.body, &mut refs);
     let mut constructs = Vec::new();
     collect_constructs(&mb.body, &mut constructs);
-    if !module_present && (uses_bind || !refs.is_empty() || !constructs.is_empty()) {
+    let result_bind = mb.result.bind_type().is_some();
+    if !module_present && (uses_bind || result_bind || !refs.is_empty() || !constructs.is_empty()) {
         return Err(syn::Error::new(
             proc_macro2::Span::call_site(),
-            "`bind(T)` parameters, `obj.Field` access and `construct(..)` require a \
+            "`bind(T)` parameters/results, `obj.Field` access and `construct(..)` require a \
              `module: <expr>` (or a `dotnet_class!` method, which supplies one)",
         ));
     }

@@ -35,7 +35,7 @@ fn main() -> hao::error::Result<()> {
                     return;
                 }
             };
-            fn Fresh() -> object = managed {
+            fn Fresh() -> bind(Player) = managed {
                 body {
                     let p: bind(Player) = new(Player { health: 100 });
                     return p;

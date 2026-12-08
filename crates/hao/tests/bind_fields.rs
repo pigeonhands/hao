@@ -313,3 +313,34 @@ fn as_clause_generates_a_usable_binding() {
         "reads Health via ldfld: {ops:?}"
     );
 }
+
+/// A `managed_body!` may *return* a `bind(T)`: the result slot resolves to the
+/// bound .NET type (so the body can `new` and return one).
+#[test]
+fn bind_result_type_resolves() {
+    use hao::dotnet::il::OpCode;
+
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    hao::dotnet_class! { &mut module =>
+        class "Game".Player { field Health: i32; }
+    }
+    .unwrap();
+
+    let body = hao::managed_body! {
+        module: &mut module,
+        params(),
+        result: bind(Player),
+        body {
+            let p: bind(Player) = new(Player { health: 7 });
+            return p;
+        },
+    }
+    .unwrap();
+
+    let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert!(
+        ops.contains(&OpCode::Newobj),
+        "constructs a Player: {ops:?}"
+    );
+    assert!(ops.contains(&OpCode::Ret), "returns it: {ops:?}");
+}
