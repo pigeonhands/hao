@@ -89,6 +89,22 @@ pub trait DotnetObject {
     fn dotnet_object(self) -> DotnetInstance;
 }
 
+/// Type-level metadata for a [`DotnetObject`] binding: the bound .NET type's
+/// full name and field names, available **without an instance**.
+///
+/// `#[derive(DotnetObject)]` emits this alongside the [`DotnetObject`] impl, so a
+/// consumer can resolve the .NET type and its fields from the Rust type alone.
+/// The IL macros use it: `managed_body!` / `dotnet_class!` resolve a `bind(T)`
+/// argument's .NET type (`DOTNET_NAME`) and fields against a
+/// [`Module`](crate::Module), letting a body read/write those fields or
+/// `construct` the object.
+pub trait DotnetType {
+    /// The bound .NET type's full name, e.g. `"Game.Player"`.
+    const DOTNET_NAME: &'static str;
+    /// The .NET field names, in declaration order.
+    const DOTNET_FIELDS: &'static [&'static str];
+}
+
 /// A pre-built [`DotnetValue`] passes through unchanged, so a field can hold a
 /// nested object or array directly.
 impl IntoDotnetValue for DotnetValue {
@@ -152,6 +168,23 @@ mod tests {
             "hi".into_dotnet_value(),
             DotnetValue::Const(Const::Str("hi".into()))
         );
+    }
+
+    #[test]
+    fn derive_emits_type_level_schema() {
+        // The derive also emits `DotnetType`, so the .NET type name and field
+        // names are reachable from the type alone — no instance required.
+        #[derive(DotnetObject)]
+        #[dotnet(name = "Game.Player")]
+        #[allow(dead_code)]
+        struct Player {
+            #[dotnet(rename = "Health")]
+            health: i32,
+            #[dotnet(rename = "Name")]
+            name: String,
+        }
+        assert_eq!(<Player as DotnetType>::DOTNET_NAME, "Game.Player");
+        assert_eq!(<Player as DotnetType>::DOTNET_FIELDS, &["Health", "Name"]);
     }
 
     #[test]

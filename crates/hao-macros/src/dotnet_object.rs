@@ -80,8 +80,10 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
     };
 
     // One (name, value) entry per field; `#[dotnet(rename = "..")]` overrides the
-    // .NET field name.
+    // .NET field name. `net_names` keeps just the .NET names for the type-level
+    // `DotnetType::DOTNET_FIELDS` schema.
     let mut fields = Vec::new();
+    let mut net_names = Vec::new();
     for field in &named.named {
         let ident = field.ident.as_ref().expect("named field");
         let mut net_name: Option<LitStr> = None;
@@ -110,6 +112,7 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                 ::hao::dotnet::bind::IntoDotnetValue::into_dotnet_value(self.#ident),
             )
         });
+        net_names.push(net_name);
     }
 
     Ok(quote! {
@@ -120,6 +123,11 @@ pub fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
                     fields: ::std::vec![ #(#fields),* ],
                 }
             }
+        }
+
+        impl ::hao::dotnet::bind::DotnetType for #name {
+            const DOTNET_NAME: &'static str = #type_name;
+            const DOTNET_FIELDS: &'static [&'static str] = &[ #(#net_names),* ];
         }
     })
 }
