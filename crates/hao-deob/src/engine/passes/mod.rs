@@ -17,6 +17,11 @@ pub fn run(module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
     if decrypted > 0 {
         progress.event(&ProgressEvent::StringsDecrypted { count: decrypted });
     }
+    // Clean up first: decryption turns opaque-field guards into `ldc K; brtrue`,
+    // which the engine folds to straight-line code. A guard prefix on a proxy
+    // body otherwise hides the thin-forwarder shape, so simplify *before*
+    // inlining forwarders.
+    crate::pipeline::simplify_methods(module);
     // Redirect reference-proxy forwarders back to their direct calls.
     proxies::inline_forwarders(module);
     let mut unflattened = 0usize;
