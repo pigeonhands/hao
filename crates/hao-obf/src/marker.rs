@@ -44,17 +44,7 @@ pub fn mark(module: &mut Module) -> Result<()> {
         e.ldarg(0).emit(Instruction::call(base_ctor));
         e.ret();
     });
-    let ctor = ty.add_method(
-        Method::new(
-            MethodFlags::Public
-                | MethodFlags::HideBySig
-                | MethodFlags::SpecialName
-                | MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )
-        .with_body(body),
-    );
+    let ctor = ty.add_method(Method::new_ctor(vec![]).with_body(body));
 
     module
         .module

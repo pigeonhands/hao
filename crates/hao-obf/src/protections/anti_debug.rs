@@ -62,17 +62,7 @@ impl Protection for AntiDebug {
                         if is_attached() { exit(const 0); }
                     },
                 };
-                global.add_method(
-                    Method::new(
-                        MethodFlags::Static
-                            | MethodFlags::HideBySig
-                            | MethodFlags::SpecialName
-                            | MethodFlags::RTSpecialName,
-                        ".cctor",
-                        MethodSig::new_static(TypeSig::VOID, vec![]),
-                    )
-                    .with_body(body),
-                );
+                global.add_method(Method::new_cctor().with_body(body));
             }
         }
         Ok(())

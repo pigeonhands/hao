@@ -102,17 +102,7 @@ impl Protection for ConstantPool {
             e.stsfld(pool.clone());
             e.ret();
         });
-        holder.add_method(
-            Method::new(
-                MethodFlags::Static
-                    | MethodFlags::HideBySig
-                    | MethodFlags::SpecialName
-                    | MethodFlags::RTSpecialName,
-                ".cctor",
-                MethodSig::new_static(TypeSig::VOID, vec![]),
-            )
-            .with_body(cctor_body),
-        );
+        holder.add_method(Method::new_cctor().with_body(cctor_body));
 
         // Replace each integer load with a pool read.
         let mut pooled = 0usize;

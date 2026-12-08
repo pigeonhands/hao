@@ -50,17 +50,7 @@ pub(crate) fn inject_module_cctor_call(module: &mut Module, method: Entry<Method
                 e.emit(Instruction::call(method));
                 e.ret();
             });
-            global.add_method(
-                Method::new(
-                    MethodFlags::Static
-                        | MethodFlags::HideBySig
-                        | MethodFlags::SpecialName
-                        | MethodFlags::RTSpecialName,
-                    ".cctor",
-                    MethodSig::new_static(TypeSig::VOID, vec![]),
-                )
-                .with_body(body),
-            );
+            global.add_method(Method::new_cctor().with_body(body));
         }
     }
 }

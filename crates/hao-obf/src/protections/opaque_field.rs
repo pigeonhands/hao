@@ -66,17 +66,7 @@ impl Protection for OpaqueFieldPredicates {
             e.stsfld(guard.clone());
             e.ret();
         });
-        holder.add_method(
-            Method::new(
-                MethodFlags::Static
-                    | MethodFlags::HideBySig
-                    | MethodFlags::SpecialName
-                    | MethodFlags::RTSpecialName,
-                ".cctor",
-                MethodSig::new_static(TypeSig::VOID, vec![]),
-            )
-            .with_body(cctor_body),
-        );
+        holder.add_method(Method::new_cctor().with_body(cctor_body));
 
         let mut inserted = 0usize;
         for method in &methods {

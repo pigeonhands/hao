@@ -41,16 +41,6 @@ fn backing_field_flags(is_static: bool) -> TokenStream {
     }
 }
 
-/// `.ctor` method flags (`Public | HideBySig | SpecialName | RTSpecialName`).
-fn ctor_flags() -> TokenStream {
-    quote! {
-        ::hao::dotnet::md::streams::tables_stream::MethodFlags::Public
-            | ::hao::dotnet::md::streams::tables_stream::MethodFlags::HideBySig
-            | ::hao::dotnet::md::streams::tables_stream::MethodFlags::SpecialName
-            | ::hao::dotnet::md::streams::tables_stream::MethodFlags::RTSpecialName
-    }
-}
-
 /// Accessor (`get_`/`set_`) method flags (`Public | HideBySig | SpecialName`,
 /// plus `Static` for a static property).
 fn accessor_flags(is_static: bool) -> TokenStream {
@@ -304,25 +294,16 @@ fn emit_ctor(c: &CtorDecl, idx: usize) -> syn::Result<TokenStream> {
             quote!(#bind)
         }
     };
-    let flags = ctor_flags();
     Ok(quote! {
         __class.add_method(
-            ::hao::dotnet::entries::Method::new(
-                #flags,
-                ".ctor",
-                ::hao::dotnet::signature::MethodSig::new_instance(
-                    ::hao::dotnet::signature::TypeSig::VOID,
-                    ::std::vec![#(#param_tys),*],
-                ),
-            )
-            .with_body(#body_expr),
+            ::hao::dotnet::entries::Method::new_ctor(::std::vec![#(#param_tys),*])
+                .with_body(#body_expr),
         );
     })
 }
 
 /// A parameterless default ctor that chains to `object::.ctor`.
 fn emit_default_ctor() -> TokenStream {
-    let flags = ctor_flags();
     let ldarg0 = op(quote!(Ldarg_0));
     let ret = op(quote!(Ret));
     quote! {
@@ -335,15 +316,8 @@ fn emit_default_ctor() -> TokenStream {
             ),
         )?;
         __class.add_method(
-            ::hao::dotnet::entries::Method::new(
-                #flags,
-                ".ctor",
-                ::hao::dotnet::signature::MethodSig::new_instance(
-                    ::hao::dotnet::signature::TypeSig::VOID,
-                    ::std::vec![],
-                ),
-            )
-            .with_body(::hao::dotnet::il::MethodBody {
+            ::hao::dotnet::entries::Method::new_ctor(::std::vec![])
+                .with_body(::hao::dotnet::il::MethodBody {
                 instructions: ::std::vec![
                     #ldarg0,
                     ::hao::dotnet::il::Instruction::call(__object_ctor),
