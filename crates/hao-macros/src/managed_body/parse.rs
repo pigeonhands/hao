@@ -1,0 +1,697 @@
+//! The `syn` grammar: `Parse` impls and `parse_*` helpers.
+
+use proc_macro2::Span;
+use quote::quote;
+use syn::ext::IdentExt;
+use syn::parse::{Parse, ParseStream};
+use syn::{braced, bracketed, parenthesized, Block, Expr, Ident, LitInt, Token};
+
+use super::model::{
+    Arg, Catch, IfCond, ManagedBody, MethodDecl, Operand, Stmt, TypeDecl, TypeKind, WhileCond,
+};
+use super::ty::LocalType;
+
+pub(super) mod kw {
+    syn::custom_keyword!(exception);
+    syn::custom_keyword!(types);
+    syn::custom_keyword!(methods);
+    syn::custom_keyword!(params);
+    syn::custom_keyword!(result);
+    syn::custom_keyword!(body);
+    syn::custom_keyword!(catch);
+    syn::custom_keyword!(from_class);
+    syn::custom_keyword!(str);
+    syn::custom_keyword!(len);
+    syn::custom_keyword!(raw);
+    syn::custom_keyword!(switch);
+    syn::custom_keyword!(case);
+    syn::custom_keyword!(default);
+}
+
+impl Parse for Operand {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        if input.peek(Ident) {
+            Ok(Operand::Local(input.parse()?))
+        } else {
+            // optional leading `-` then an int literal
+            let mut toks = proc_macro2::TokenStream::new();
+            if input.peek(Token![-]) {
+                let m: Token![-] = input.parse()?;
+                toks.extend(quote!(#m));
+            }
+            let lit: LitInt = input.parse()?;
+            toks.extend(quote!(#lit));
+            Ok(Operand::Int(toks))
+        }
+    }
+}
+
+/// Parse a binop operator token into its `OpCode` ident (`@binop_code`).
+pub(super) fn parse_binop(input: ParseStream) -> syn::Result<Ident> {
+    let name = if input.peek(Token![<<]) {
+        input.parse::<Token![<<]>()?;
+        "Shl"
+    } else if input.peek(Token![>>]) {
+        input.parse::<Token![>>]>()?;
+        "Shr"
+    } else if input.peek(Token![==]) {
+        input.parse::<Token![==]>()?;
+        "Ceq"
+    } else if input.peek(Token![+]) {
+        input.parse::<Token![+]>()?;
+        "Add"
+    } else if input.peek(Token![-]) {
+        input.parse::<Token![-]>()?;
+        "Sub"
+    } else if input.peek(Token![*]) {
+        input.parse::<Token![*]>()?;
+        "Mul"
+    } else if input.peek(Token![/]) {
+        input.parse::<Token![/]>()?;
+        "Div"
+    } else if input.peek(Token![%]) {
+        input.parse::<Token![%]>()?;
+        "Rem"
+    } else if input.peek(Token![&]) {
+        input.parse::<Token![&]>()?;
+        "And"
+    } else if input.peek(Token![|]) {
+        input.parse::<Token![|]>()?;
+        "Or"
+    } else if input.peek(Token![^]) {
+        input.parse::<Token![^]>()?;
+        "Xor"
+    } else if input.peek(Token![<]) {
+        input.parse::<Token![<]>()?;
+        "Clt"
+    } else if input.peek(Token![>]) {
+        input.parse::<Token![>]>()?;
+        "Cgt"
+    } else {
+        return Err(input.error("expected a binary operator"));
+    };
+    Ok(Ident::new(name, Span::call_site()))
+}
+
+pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
+    let content;
+    parenthesized!(content in input);
+    let mut out = Vec::new();
+    while !content.is_empty() {
+        if content.peek(Token![const]) {
+            content.parse::<Token![const]>()?;
+            out.push(Arg::Const(content.parse()?));
+        } else if content.peek(kw::str) {
+            content.parse::<kw::str>()?;
+            out.push(Arg::Str(content.parse()?));
+        } else {
+            out.push(Arg::Local(content.parse()?));
+        }
+        if content.peek(Token![,]) {
+            content.parse::<Token![,]>()?;
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn parse_block_stmts(input: ParseStream) -> syn::Result<Vec<Stmt>> {
+    let content;
+    braced!(content in input);
+    let mut out = Vec::new();
+    while !content.is_empty() {
+        out.push(content.parse()?);
+    }
+    Ok(out)
+}
+
+fn parse_index(input: ParseStream) -> syn::Result<Operand> {
+    let content;
+    bracketed!(content in input);
+    content.parse()
+}
+
+impl Parse for Stmt {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        // `let ...`
+        if input.peek(Token![let]) {
+            return parse_let(input);
+        }
+        // `return;`
+        if input.peek(Token![return]) {
+            input.parse::<Token![return]>()?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::Return);
+        }
+        // `for x: Ty in arr { .. }`
+        if input.peek(Token![for]) {
+            input.parse::<Token![for]>()?;
+            let x: Ident = input.parse()?;
+            input.parse::<Token![:]>()?;
+            let ty: LocalType = input.parse()?;
+            input.parse::<Token![in]>()?;
+            let arr: Ident = input.parse()?;
+            let body = parse_block_stmts(input)?;
+            return Ok(Stmt::For { x, ty, arr, body });
+        }
+        // `loop { .. }`
+        if input.peek(Token![loop]) {
+            input.parse::<Token![loop]>()?;
+            let body = parse_block_stmts(input)?;
+            return Ok(Stmt::Loop { body });
+        }
+        // `while <cond> { .. }`
+        if input.peek(Token![while]) {
+            input.parse::<Token![while]>()?;
+            let a: Ident = input.parse()?;
+            let cond = if input.peek(syn::token::Brace) {
+                WhileCond::Truthy(a)
+            } else {
+                let op = parse_cmp(input)?;
+                let b: Ident = input.parse()?;
+                WhileCond::Cmp { a, op, b }
+            };
+            let body = parse_block_stmts(input)?;
+            return Ok(Stmt::While { cond, body });
+        }
+        // `switch (idx) { case { .. } .. default { .. } }`
+        if input.peek(kw::switch) {
+            input.parse::<kw::switch>()?;
+            let idx_content;
+            parenthesized!(idx_content in input);
+            let idx: Operand = idx_content.parse()?;
+            let body;
+            braced!(body in input);
+            let mut cases = Vec::new();
+            while body.peek(kw::case) {
+                body.parse::<kw::case>()?;
+                cases.push(parse_block_stmts(&body)?);
+            }
+            body.parse::<kw::default>()?;
+            let default = parse_block_stmts(&body)?;
+            return Ok(Stmt::Switch {
+                idx,
+                cases,
+                default,
+            });
+        }
+        // `if <cond> { .. } [else { .. }]`
+        if input.peek(Token![if]) {
+            input.parse::<Token![if]>()?;
+            let cond = parse_if_cond(input)?;
+            let then = parse_block_stmts(input)?;
+            let els = if input.peek(Token![else]) {
+                input.parse::<Token![else]>()?;
+                Some(parse_block_stmts(input)?)
+            } else {
+                None
+            };
+            return Ok(Stmt::If { cond, then, els });
+        }
+        // `raw |e| { .. }` / `raw |e, r| { .. }`
+        if input.peek(kw::raw) {
+            input.parse::<kw::raw>()?;
+            input.parse::<Token![|]>()?;
+            let binding: Ident = input.parse()?;
+            let result_binding = if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+                Some(input.parse::<Ident>()?)
+            } else {
+                None
+            };
+            input.parse::<Token![|]>()?;
+            let body: Block = input.parse()?;
+            return Ok(Stmt::Raw {
+                binding,
+                result_binding,
+                body,
+            });
+        }
+        // `result = ...`
+        if input.peek(kw::result) && input.peek2(Token![=]) {
+            input.parse::<kw::result>()?;
+            input.parse::<Token![=]>()?;
+            if input.peek(Token![const]) {
+                input.parse::<Token![const]>()?;
+                let c: Expr = input.parse()?;
+                input.parse::<Token![;]>()?;
+                return Ok(Stmt::ResultConst { c });
+            }
+            let first: Ident = input.call(Ident::parse_any)?;
+            if input.peek(Token![;]) {
+                input.parse::<Token![;]>()?;
+                return Ok(Stmt::ResultLocal { src: first });
+            }
+            if input.peek(Token![.]) {
+                input.parse::<Token![.]>()?;
+                let m: Ident = input.parse()?;
+                let args = parse_args(input)?;
+                input.parse::<Token![;]>()?;
+                return Ok(Stmt::ResultRecvCall {
+                    recv: first,
+                    m,
+                    args,
+                });
+            }
+            // result = m(args);
+            let args = parse_args(input)?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::ResultCall { m: first, args });
+        }
+        // `_ = [recv.]m(args);`
+        if input.peek(Token![_]) {
+            input.parse::<Token![_]>()?;
+            input.parse::<Token![=]>()?;
+            let first: Ident = input.parse()?;
+            if input.peek(Token![.]) {
+                input.parse::<Token![.]>()?;
+                let m: Ident = input.parse()?;
+                let args = parse_args(input)?;
+                input.parse::<Token![;]>()?;
+                return Ok(Stmt::DiscardRecvCall {
+                    recv: first,
+                    m,
+                    args,
+                });
+            }
+            let args = parse_args(input)?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::DiscardCall { m: first, args });
+        }
+        // Otherwise: starts with an ident `x` — assignment / void call / array store / compound.
+        parse_ident_stmt(input)
+    }
+}
+
+fn parse_cmp(input: ParseStream) -> syn::Result<Ident> {
+    let name = if input.peek(Token![==]) {
+        input.parse::<Token![==]>()?;
+        "Ceq"
+    } else if input.peek(Token![<]) {
+        input.parse::<Token![<]>()?;
+        "Clt"
+    } else if input.peek(Token![>]) {
+        input.parse::<Token![>]>()?;
+        "Cgt"
+    } else {
+        return Err(input.error("expected a comparison (== < >)"));
+    };
+    Ok(Ident::new(name, Span::call_site()))
+}
+
+fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
+    let first: Ident = input.parse()?;
+    if input.peek(Token![==]) {
+        input.parse::<Token![==]>()?;
+        let b: Ident = input.parse()?;
+        return Ok(IfCond::Eq { a: first, b });
+    }
+    if input.peek(Token![<]) {
+        input.parse::<Token![<]>()?;
+        let b: Ident = input.parse()?;
+        return Ok(IfCond::Cmp {
+            a: first,
+            op: Ident::new("Clt", Span::call_site()),
+            b,
+        });
+    }
+    if input.peek(Token![>]) {
+        input.parse::<Token![>]>()?;
+        let b: Ident = input.parse()?;
+        return Ok(IfCond::Cmp {
+            a: first,
+            op: Ident::new("Cgt", Span::call_site()),
+            b,
+        });
+    }
+    if input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        let m: Ident = input.parse()?;
+        let args = parse_args(input)?;
+        return Ok(IfCond::RecvCall {
+            recv: first,
+            m,
+            args,
+        });
+    }
+    if input.peek(syn::token::Paren) {
+        let args = parse_args(input)?;
+        return Ok(IfCond::Call { m: first, args });
+    }
+    Ok(IfCond::Truthy(first))
+}
+
+fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
+    input.parse::<Token![let]>()?;
+    let dst: Ident = input.parse()?;
+    input.parse::<Token![:]>()?;
+    let ty: LocalType = input.parse()?;
+    input.parse::<Token![=]>()?;
+
+    if input.peek(kw::str) {
+        input.parse::<kw::str>()?;
+        let s: Expr = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetStr { dst, ty, s });
+    }
+    if input.peek(kw::raw) {
+        input.parse::<kw::raw>()?;
+        input.parse::<Token![|]>()?;
+        let binding: Ident = input.parse()?;
+        input.parse::<Token![|]>()?;
+        let body: Block = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetRaw {
+            dst,
+            ty,
+            binding,
+            body,
+        });
+    }
+    // `len(arr)` builtin, only for `: i32`.
+    if matches!(ty, LocalType::I32) && input.peek(kw::len) && input.peek2(syn::token::Paren) {
+        input.parse::<kw::len>()?;
+        let content;
+        parenthesized!(content in input);
+        let arr: Ident = content.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetLen { dst, arr });
+    }
+    // RHS starting with an ident: call / recv-call / array-index / binop.
+    if input.peek(Ident) {
+        let first: Ident = input.parse()?;
+        if input.peek(Token![.]) {
+            input.parse::<Token![.]>()?;
+            let m: Ident = input.parse()?;
+            let args = parse_args(input)?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::LetRecvCall {
+                dst,
+                ty,
+                recv: first,
+                m,
+                args,
+            });
+        }
+        if input.peek(syn::token::Paren) {
+            let args = parse_args(input)?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::LetCall {
+                dst,
+                ty,
+                m: first,
+                args,
+            });
+        }
+        if input.peek(syn::token::Bracket) {
+            let idx = parse_index(input)?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::LetArrayIndex {
+                dst,
+                ty,
+                arr: first,
+                idx,
+            });
+        }
+        // binop with a local left operand.
+        let op = parse_binop(input)?;
+        let b: Operand = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetBinop {
+            dst,
+            ty,
+            a: Operand::Local(first),
+            op,
+            b,
+        });
+    }
+    // RHS starting with a literal: bare constant, or binop with a literal left operand.
+    let a: Operand = input.parse()?;
+    if input.peek(Token![;]) {
+        input.parse::<Token![;]>()?;
+        let v = match &a {
+            Operand::Int(toks) => syn::parse2::<LitInt>(toks.clone())?,
+            Operand::Local(_) => unreachable!(),
+        };
+        return Ok(Stmt::LetConst { dst, ty, v });
+    }
+    let op = parse_binop(input)?;
+    let b: Operand = input.parse()?;
+    input.parse::<Token![;]>()?;
+    Ok(Stmt::LetBinop { dst, ty, a, op, b })
+}
+
+fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
+    let x: Ident = input.parse()?;
+    // `recv.m(args);`
+    if input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        let m: Ident = input.parse()?;
+        let args = parse_args(input)?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::VoidRecvCall { recv: x, m, args });
+    }
+    // `m(args);`
+    if input.peek(syn::token::Paren) {
+        let args = parse_args(input)?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::VoidCall { m: x, args });
+    }
+    // `arr[idx] = val;`
+    if input.peek(syn::token::Bracket) {
+        let idx = parse_index(input)?;
+        input.parse::<Token![=]>()?;
+        let val: Operand = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::ArrayStore { arr: x, idx, val });
+    }
+    // compound assignment
+    if let Some(op) = parse_compound(input)? {
+        let b: Operand = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::Compound { x, op, b });
+    }
+    // `x = ...`
+    input.parse::<Token![=]>()?;
+    if input.peek(Ident) {
+        let first: Ident = input.parse()?;
+        if input.peek(Token![.]) {
+            input.parse::<Token![.]>()?;
+            let m: Ident = input.parse()?;
+            let args = parse_args(input)?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::AssignRecvCall {
+                x,
+                recv: first,
+                m,
+                args,
+            });
+        }
+        if input.peek(syn::token::Paren) {
+            let args = parse_args(input)?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::AssignCall { x, m: first, args });
+        }
+        if input.peek(syn::token::Bracket) {
+            let idx = parse_index(input)?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::AssignArrayIndex { x, arr: first, idx });
+        }
+        let op = parse_binop(input)?;
+        let b: Operand = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::AssignBinop {
+            x,
+            a: Operand::Local(first),
+            op,
+            b,
+        });
+    }
+    let a: Operand = input.parse()?;
+    let op = parse_binop(input)?;
+    let b: Operand = input.parse()?;
+    input.parse::<Token![;]>()?;
+    Ok(Stmt::AssignBinop { x, a, op, b })
+}
+
+/// Parse a compound-assignment operator (`+=` etc.), if present.
+fn parse_compound(input: ParseStream) -> syn::Result<Option<Ident>> {
+    let name = if input.peek(Token![+=]) {
+        input.parse::<Token![+=]>()?;
+        "Add"
+    } else if input.peek(Token![-=]) {
+        input.parse::<Token![-=]>()?;
+        "Sub"
+    } else if input.peek(Token![*=]) {
+        input.parse::<Token![*=]>()?;
+        "Mul"
+    } else if input.peek(Token![&=]) {
+        input.parse::<Token![&=]>()?;
+        "And"
+    } else if input.peek(Token![|=]) {
+        input.parse::<Token![|=]>()?;
+        "Or"
+    } else if input.peek(Token![^=]) {
+        input.parse::<Token![^=]>()?;
+        "Xor"
+    } else {
+        return Ok(None);
+    };
+    Ok(Some(Ident::new(name, Span::call_site())))
+}
+
+fn parse_params(input: ParseStream) -> syn::Result<Vec<(Ident, LocalType)>> {
+    let content;
+    parenthesized!(content in input);
+    let mut out = Vec::new();
+    while !content.is_empty() {
+        let name: Ident = content.parse()?;
+        content.parse::<Token![:]>()?;
+        let ty: LocalType = content.parse()?;
+        out.push((name, ty));
+        if content.peek(Token![,]) {
+            content.parse::<Token![,]>()?;
+        }
+    }
+    Ok(out)
+}
+
+fn parse_types(input: ParseStream) -> syn::Result<Vec<TypeDecl>> {
+    let content;
+    braced!(content in input);
+    let mut out = Vec::new();
+    while !content.is_empty() {
+        let name: Ident = content.parse()?;
+        content.parse::<Token![:]>()?;
+        let kind_id: Ident = content.call(Ident::parse_any)?;
+        let kind = match kind_id.to_string().as_str() {
+            "class" => TypeKind::Class,
+            "valuetype" => TypeKind::ValueType,
+            "array" => TypeKind::Array,
+            _ => {
+                return Err(syn::Error::new(
+                    kind_id.span(),
+                    "type kind must be class/valuetype/array",
+                ))
+            }
+        };
+        let inner;
+        parenthesized!(inner in content);
+        let expr: Expr = inner.parse()?;
+        out.push(TypeDecl { name, kind, expr });
+        if content.peek(Token![,]) {
+            content.parse::<Token![,]>()?;
+        }
+    }
+    Ok(out)
+}
+
+fn parse_methods(input: ParseStream) -> syn::Result<Vec<MethodDecl>> {
+    let content;
+    braced!(content in input);
+    let mut out = Vec::new();
+    while !content.is_empty() {
+        let name: Ident = content.parse()?;
+        content.parse::<Token![:]>()?;
+        let kind: Ident = content.call(Ident::parse_any)?;
+        let expr: Expr = content.parse()?;
+        out.push(MethodDecl { name, kind, expr });
+        if content.peek(Token![,]) {
+            content.parse::<Token![,]>()?;
+        }
+    }
+    Ok(out)
+}
+
+impl Parse for ManagedBody {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let mut params = Vec::new();
+        let mut from_class = false;
+        if input.peek(Token![@]) {
+            input.parse::<Token![@]>()?;
+            input.parse::<kw::from_class>()?;
+            input.parse::<kw::params>()?;
+            params = parse_params(input)?;
+            input.parse::<Token![,]>()?;
+            from_class = true;
+        }
+
+        let exception = if input.peek(kw::exception) {
+            input.parse::<kw::exception>()?;
+            input.parse::<Token![:]>()?;
+            let e: Expr = input.parse()?;
+            input.parse::<Token![,]>()?;
+            Some(e)
+        } else {
+            None
+        };
+
+        let mut types = Vec::new();
+        if input.peek(kw::types) {
+            input.parse::<kw::types>()?;
+            types = parse_types(input)?;
+            input.parse::<Token![,]>()?;
+        }
+        let mut methods = Vec::new();
+        if input.peek(kw::methods) {
+            input.parse::<kw::methods>()?;
+            methods = parse_methods(input)?;
+            input.parse::<Token![,]>()?;
+        }
+        if !from_class && input.peek(kw::params) {
+            input.parse::<kw::params>()?;
+            params = parse_params(input)?;
+            input.parse::<Token![,]>()?;
+        }
+
+        input.parse::<kw::result>()?;
+        input.parse::<Token![:]>()?;
+        let result: LocalType = input.parse()?;
+        let result_default = if input.peek(Token![=]) {
+            input.parse::<Token![=]>()?;
+            Some(input.parse::<LitInt>()?)
+        } else {
+            None
+        };
+        input.parse::<Token![,]>()?;
+
+        input.parse::<kw::body>()?;
+        let body = parse_block_stmts(input)?;
+
+        let catch = if input.peek(Token![,]) && input.peek2(kw::catch) {
+            input.parse::<Token![,]>()?;
+            input.parse::<kw::catch>()?;
+            input.parse::<Token![|]>()?;
+            let binding: Ident = input.parse()?;
+            let result_binding = if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+                Some(input.parse::<Ident>()?)
+            } else {
+                None
+            };
+            input.parse::<Token![|]>()?;
+            let body: Block = input.parse()?;
+            Some(Catch {
+                binding,
+                result_binding,
+                body,
+            })
+        } else {
+            None
+        };
+
+        while input.peek(Token![,]) {
+            input.parse::<Token![,]>()?;
+        }
+
+        Ok(ManagedBody {
+            exception,
+            types,
+            methods,
+            params,
+            result,
+            result_default,
+            body,
+            catch,
+        })
+    }
+}

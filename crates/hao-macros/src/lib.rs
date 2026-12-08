@@ -14,6 +14,7 @@
 use proc_macro::TokenStream;
 
 mod callchain;
+mod managed_body;
 
 /// `callchain!` — a `MethodBody` for an `[UnmanagedCallersOnly]` native-call
 /// chain. See `hao::callchain!` for the grammar and examples.
@@ -21,4 +22,13 @@ mod callchain;
 pub fn callchain(input: TokenStream) -> TokenStream {
     let chain = syn::parse_macro_input!(input as callchain::CallChain);
     callchain::expand(&chain).into()
+}
+
+/// `managed_body!` — a `MethodBody` of straight-line managed calls with typed
+/// locals and imperative control flow. See `hao::managed_body!` for the grammar
+/// and examples.
+#[proc_macro]
+pub fn managed_body(input: TokenStream) -> TokenStream {
+    let body = syn::parse_macro_input!(input as managed_body::ManagedBody);
+    managed_body::expand(&body).into()
 }

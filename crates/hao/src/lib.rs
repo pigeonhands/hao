@@ -147,3 +147,23 @@ pub use dotnet::{
 /// assert!(!body.instructions.is_empty());
 /// ```
 pub use hao_macros::callchain;
+
+/// A [`MethodBody`](dotnet::il::MethodBody) of straight-line managed calls with
+/// typed locals plus imperative control flow (`let`, arithmetic, `if`/`for`/
+/// `while`/`loop`/`switch`, `return`, and the `raw |e| { .. }` escape hatch).
+/// See [`dotnet::il::managed_body`] for the full grammar and a worked example.
+///
+/// ```
+/// // int Double(int n) => n + n;
+/// let body = hao::managed_body! {
+///     params(n: i32),
+///     result: i32,
+///     body {
+///         let d: i32 = n + n;
+///         result = d;
+///         return;
+///     },
+/// };
+/// assert!(!body.instructions.is_empty());
+/// ```
+pub use hao_macros::managed_body;

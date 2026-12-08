@@ -1,0 +1,83 @@
+# hao-macros
+
+[![crates.io](https://img.shields.io/crates/v/hao-macros.svg)](https://crates.io/crates/hao-macros) [![docs.rs](https://img.shields.io/docsrs/hao-macros)](https://docs.rs/hao-macros) [![license](https://img.shields.io/crates/l/hao-macros.svg)](https://github.com/pigeonhands/hao)
+
+The procedural macros for authoring .NET IL with [`hao`](../hao):
+`managed_body!`, `dotnet_class!` and `callchain!`. They are re-exported by
+`hao`, so call them as `hao::managed_body!` etc. — you rarely depend on this
+crate directly.
+
+They replace what used to be `macro_rules!` tt-munchers in `hao`; moving to
+`syn`-parsed procedural macros keeps a growing IL DSL readable and gives real,
+spanned error messages.
+
+## `managed_body!`
+
+A `MethodBody` of managed calls with typed locals and imperative control flow —
+`let`, arithmetic, `if`/`while`/`loop`/`for`/`switch`, arrays, and a `raw` escape
+hatch:
+
+```rust
+// int Sum(int n) { int sum = 0; for (int i = 0; i < n; i++) sum += i; return sum; }
+let body = hao::managed_body! {
+    params(n: i32),
+    result: i32,
+    body {
+        let sum: i32 = 0;
+        let i: i32 = 0;
+        while i < n {
+            sum += i;
+            i += 1;
+        }
+        result = sum;
+        return;
+    },
+};
+```
+
+## `dotnet_class!`
+
+Declare a static class and its methods with Rust-shaped signatures; bodies are
+any `MethodBody` expression, an inline `managed { .. }`, or a `chain { .. }`:
+
+```rust
+let class = hao::dotnet_class! { &mut module =>
+    static class "App".MathUtil {
+        fn Add(a: i32, b: i32) -> i32 = add_body;   // any MethodBody expression
+    }
+}?;
+```
+
+## `callchain!`
+
+A `MethodBody` for an `[UnmanagedCallersOnly]` entry point that runs a chain of
+native `calli`s in one cooperative-GC scope (used by `hao-runtime`):
+
+```rust
+let body = hao::callchain! {
+    imports: &imports,
+    methods { get_parent: parent_ptr, get_name: name_ptr },
+    params(node: i64, result_ptr: nint),
+    errors { err_no_parent = 1 },
+    chain {
+        let parent = get_parent(node) else err_no_parent;
+        let name = get_name(parent);
+    },
+    returns result_ptr: NameResult { name: name },
+};
+```
+
+## Using the macros
+
+Because a procedural macro emits absolute paths, the generated code refers to
+hao as `::hao::…`. A crate that invokes these macros therefore needs a **direct**
+`hao` dependency (reaching it only through another crate's re-export is not
+enough), the same way a `serde_derive` user depends on `serde`.
+
+## How it works
+
+Each macro is a `syn` parser plus a `quote!` code generator that emits the same
+`Emitter`-based `MethodBody`-building code the old `macro_rules!` versions did.
+`callchain.rs`, `managed_body/` and `dotnet_class` hold one macro each; the
+parser builds a small AST and the codegen is split into focused `emit_*`
+functions.

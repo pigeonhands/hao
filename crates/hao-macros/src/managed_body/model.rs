@@ -1,0 +1,226 @@
+//! The parsed AST of a `managed_body!` invocation (no parsing or codegen logic).
+
+use proc_macro2::TokenStream;
+use syn::{Block, Expr, Ident, LitInt};
+
+use super::ty::LocalType;
+
+#[derive(Clone)]
+pub(crate) enum TypeKind {
+    Class,
+    ValueType,
+    Array,
+}
+
+pub(crate) struct TypeDecl {
+    pub(crate) name: Ident,
+    pub(crate) kind: TypeKind,
+    pub(crate) expr: Expr,
+}
+
+pub(crate) struct MethodDecl {
+    pub(crate) name: Ident,
+    pub(crate) kind: Ident, // static / instance / virtual / ctor (CallKind variant)
+    pub(crate) expr: Expr,
+}
+
+pub(crate) struct Catch {
+    pub(crate) binding: Ident,
+    pub(crate) result_binding: Option<Ident>,
+    pub(crate) body: Block,
+}
+
+/// A binop/compound/index operand: a local name or an integer literal.
+#[derive(Clone)]
+pub(crate) enum Operand {
+    Local(Ident),
+    Int(TokenStream),
+}
+
+/// Comma-separated call arguments: a local, `const expr`, or `str expr`.
+pub(crate) enum Arg {
+    Local(Ident),
+    Const(Expr),
+    Str(Expr),
+}
+
+pub(crate) enum Stmt {
+    LetStr {
+        dst: Ident,
+        ty: LocalType,
+        s: Expr,
+    },
+    LetLen {
+        dst: Ident,
+        arr: Ident,
+    },
+    LetRecvCall {
+        dst: Ident,
+        ty: LocalType,
+        recv: Ident,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    LetCall {
+        dst: Ident,
+        ty: LocalType,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    LetRaw {
+        dst: Ident,
+        ty: LocalType,
+        binding: Ident,
+        body: Block,
+    },
+    LetArrayIndex {
+        dst: Ident,
+        ty: LocalType,
+        arr: Ident,
+        idx: Operand,
+    },
+    LetConst {
+        dst: Ident,
+        ty: LocalType,
+        v: LitInt,
+    },
+    LetBinop {
+        dst: Ident,
+        ty: LocalType,
+        a: Operand,
+        op: Ident,
+        b: Operand,
+    },
+    ResultLocal {
+        src: Ident,
+    },
+    ResultConst {
+        c: Expr,
+    },
+    ResultRecvCall {
+        recv: Ident,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    ResultCall {
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    DiscardRecvCall {
+        recv: Ident,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    DiscardCall {
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    Return,
+    For {
+        x: Ident,
+        ty: LocalType,
+        arr: Ident,
+        body: Vec<Stmt>,
+    },
+    Loop {
+        body: Vec<Stmt>,
+    },
+    While {
+        cond: WhileCond,
+        body: Vec<Stmt>,
+    },
+    Switch {
+        idx: Operand,
+        cases: Vec<Vec<Stmt>>,
+        default: Vec<Stmt>,
+    },
+    If {
+        cond: IfCond,
+        then: Vec<Stmt>,
+        els: Option<Vec<Stmt>>,
+    },
+    Raw {
+        binding: Ident,
+        result_binding: Option<Ident>,
+        body: Block,
+    },
+    AssignRecvCall {
+        x: Ident,
+        recv: Ident,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    AssignCall {
+        x: Ident,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    AssignArrayIndex {
+        x: Ident,
+        arr: Ident,
+        idx: Operand,
+    },
+    AssignBinop {
+        x: Ident,
+        a: Operand,
+        op: Ident,
+        b: Operand,
+    },
+    Compound {
+        x: Ident,
+        op: Ident,
+        b: Operand,
+    },
+    ArrayStore {
+        arr: Ident,
+        idx: Operand,
+        val: Operand,
+    },
+    VoidRecvCall {
+        recv: Ident,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    VoidCall {
+        m: Ident,
+        args: Vec<Arg>,
+    },
+}
+
+pub(crate) enum WhileCond {
+    Cmp { a: Ident, op: Ident, b: Ident },
+    Truthy(Ident),
+}
+
+pub(crate) enum IfCond {
+    Eq {
+        a: Ident,
+        b: Ident,
+    },
+    Cmp {
+        a: Ident,
+        op: Ident,
+        b: Ident,
+    },
+    RecvCall {
+        recv: Ident,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    Call {
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    Truthy(Ident),
+}
+
+pub(crate) struct ManagedBody {
+    pub(crate) exception: Option<Expr>,
+    pub(crate) types: Vec<TypeDecl>,
+    pub(crate) methods: Vec<MethodDecl>,
+    pub(crate) params: Vec<(Ident, LocalType)>,
+    pub(crate) result: LocalType,
+    pub(crate) result_default: Option<LitInt>,
+    pub(crate) body: Vec<Stmt>,
+    pub(crate) catch: Option<Catch>,
+}
