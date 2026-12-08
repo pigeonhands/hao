@@ -26,6 +26,9 @@ pub(super) enum TyTok {
     /// `bind(T)` — a Rust type `T: DotnetType`, resolved to its .NET type against
     /// the module (so a method can take a `#[derive(DotnetObject)]` value).
     Bind(Box<Type>),
+    /// `register(T)` — like `bind(T)`, but registers `T`'s .NET type first if the
+    /// module lacks it (via its `as`-generated `T::register`).
+    Register(Box<Type>),
     /// `()` — void (return type only).
     Void,
 }
@@ -48,14 +51,20 @@ impl Parse for TyTok {
             }
             Ok(TyTok::Void)
         } else {
-            // `bind(T)` — look ahead for the `bind` keyword + `(`.
+            // `bind(T)` / `register(T)` — look ahead for the keyword + `(`.
             let ahead = input.fork();
             if let Ok(id) = ahead.call(Ident::parse_any) {
-                if id == "bind" && ahead.peek(syn::token::Paren) {
-                    input.call(Ident::parse_any)?; // consume `bind`
+                if (id == "bind" || id == "register") && ahead.peek(syn::token::Paren) {
+                    let is_register = id == "register";
+                    input.call(Ident::parse_any)?; // consume `bind`/`register`
                     let inner;
                     parenthesized!(inner in input);
-                    return Ok(TyTok::Bind(Box::new(inner.parse()?)));
+                    let t: Box<Type> = Box::new(inner.parse()?);
+                    return Ok(if is_register {
+                        TyTok::Register(t)
+                    } else {
+                        TyTok::Bind(t)
+                    });
                 }
             }
             Ok(TyTok::Named(input.parse()?))
@@ -70,6 +79,17 @@ impl TyTok {
             TyTok::Bind(t) => quote!(::hao::dotnet::signature::TypeSig::class(
                 __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?
             )),
+            TyTok::Register(t) => quote!({
+                if __module
+                    .find_type_by_full_name(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)
+                    .is_none()
+                {
+                    <#t>::register(__module)?;
+                }
+                ::hao::dotnet::signature::TypeSig::class(
+                    __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?
+                )
+            }),
             TyTok::Named(id) => {
                 let sig = match id.to_string().as_str() {
                     "i64" => quote!(INT64),
@@ -107,6 +127,7 @@ impl ToTokens for TyTok {
             TyTok::Array(elem) => out.extend(quote!([#elem])),
             TyTok::Expr(e) => out.extend(quote!({ #e })),
             TyTok::Bind(t) => out.extend(quote!(bind(#t))),
+            TyTok::Register(t) => out.extend(quote!(register(#t))),
             TyTok::Void => out.extend(quote!(())),
         }
     }

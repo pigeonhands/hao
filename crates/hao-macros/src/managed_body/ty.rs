@@ -26,6 +26,9 @@ pub(crate) enum LocalType {
     /// `bind(T)` — a Rust type `T: DotnetType`; its .NET type is resolved against
     /// the module at build time. Only valid with a module in scope.
     Bind(Box<Type>),
+    /// `register(T)` — like `bind(T)`, but registers `T`'s .NET type (via its
+    /// `as`-generated `T::register`) first if the module doesn't have it yet.
+    Register(Box<Type>),
     /// `()` — void (result only).
     Void,
 }
@@ -50,16 +53,21 @@ impl Parse for LocalType {
             }
             return Ok(LocalType::Void);
         }
-        // `bind(T)` — a bound Rust type, resolved against the module.
+        // `bind(T)` / `register(T)` — a bound Rust type, resolved against the module.
         if input.peek(Ident) {
             let ahead = input.fork();
             let id: Ident = ahead.call(Ident::parse_any)?;
-            if id == "bind" && ahead.peek(syn::token::Paren) {
-                input.call(Ident::parse_any)?; // consume `bind`
+            if (id == "bind" || id == "register") && ahead.peek(syn::token::Paren) {
+                let is_register = id == "register";
+                input.call(Ident::parse_any)?; // consume `bind`/`register`
                 let content;
                 parenthesized!(content in input);
-                let ty: Type = content.parse()?;
-                return Ok(LocalType::Bind(Box::new(ty)));
+                let ty: Box<Type> = Box::new(content.parse()?);
+                return Ok(if is_register {
+                    LocalType::Register(ty)
+                } else {
+                    LocalType::Bind(ty)
+                });
             }
         }
         let id = input.call(Ident::parse_any)?;
@@ -79,12 +87,18 @@ impl Parse for LocalType {
 }
 
 impl LocalType {
-    /// The bound Rust type `T` if this is `bind(T)`.
+    /// The bound Rust type `T` if this is `bind(T)` or `register(T)`.
     pub(crate) fn bind_type(&self) -> Option<&Type> {
         match self {
-            LocalType::Bind(t) => Some(t),
+            LocalType::Bind(t) | LocalType::Register(t) => Some(t),
             _ => None,
         }
+    }
+
+    /// Whether this bound type should register `T` if the module lacks it
+    /// (`register(T)`), vs merely resolve it (`bind(T)`).
+    pub(crate) fn is_ensure(&self) -> bool {
+        matches!(self, LocalType::Register(_))
     }
 
     /// The `@local_sig`/`@type_sig` expansion for this type.
@@ -111,8 +125,8 @@ impl LocalType {
             LocalType::Named(id) => quote!(#id.clone()),
             // A bound type's signature is resolved against the module in the
             // preamble (see codegen); it is never produced inline.
-            LocalType::Bind(_) => quote!(::core::compile_error!(
-                "bind(T) is only valid as a parameter or `new` target, not here"
+            LocalType::Bind(_) | LocalType::Register(_) => quote!(::core::compile_error!(
+                "bind(T)/register(T) is only valid as a parameter, result or `new` target, not here"
             )),
             LocalType::Void => quote!(::hao::dotnet::signature::TypeSig::VOID),
         }

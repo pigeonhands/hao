@@ -33,7 +33,8 @@
 //!   local, `const <expr>`, or an `[recv.]m(args)` call); `return;` branches to
 //!   the single epilogue; and `return <src>;` is sugar that does both at once.
 //! - **bound args** — with an optional `module: <expr>,` a `bind(T)` param/local
-//!   (`T: DotnetType`) resolves its .NET type against the module, so the body can
+//!   (`T: DotnetType`; or `register(T)`, which registers `T` first if the module
+//!   lacks it) resolves its .NET type against the module, so the body can
 //!   read (`let x: ty = obj.Field;`) and write (`obj.Field = v;` or
 //!   `obj.Field = a <op> b;`) its fields, or (also valid as the `result:` type)
 //!   `new` one (`let p: bind(T) = new(<a T value>);`). A module makes

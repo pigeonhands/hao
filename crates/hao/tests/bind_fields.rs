@@ -344,3 +344,40 @@ fn bind_result_type_resolves() {
     );
     assert!(ops.contains(&OpCode::Ret), "returns it: {ops:?}");
 }
+
+/// A `register(T)` parameter registers `T`'s .NET type if the module lacks it,
+/// then resolves it (so the body can read its fields).
+#[test]
+fn register_param_ensures_the_type() {
+    use hao::dotnet::il::OpCode;
+
+    // An `as`-generated binding (it has an inherent `register`).
+    hao::dotnet_class! {
+        class "Game".Player as PlayerRust { field Health: i32; }
+    }
+
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    assert!(
+        module.find_type_by_full_name("Game.Player").is_none(),
+        "not registered yet"
+    );
+
+    let body = hao::managed_body! {
+        module: &mut module,
+        params(p: register(PlayerRust)),
+        result: i32,
+        body {
+            let h: i32 = p.Health;
+            return h;
+        },
+    }
+    .unwrap();
+
+    // `register(PlayerRust)` created the type during resolution.
+    assert!(
+        module.find_type_by_full_name("Game.Player").is_some(),
+        "register(T) added the type"
+    );
+    let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert!(ops.contains(&OpCode::Ldfld), "reads Health: {ops:?}");
+}

@@ -57,22 +57,37 @@ fn collect_constructs<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
 
 /// Every bound local (`bind(T)`): the `params` plus `construct(..)` targets,
 /// paired with their Rust type `T` (for resolving `.NET` type/fields).
-fn bound_locals(mb: &ManagedBody) -> Vec<(&Ident, &Type)> {
-    let mut out: Vec<(&Ident, &Type)> = mb
+fn bound_locals(mb: &ManagedBody) -> Vec<(&Ident, &Type, bool)> {
+    let mut out: Vec<(&Ident, &Type, bool)> = mb
         .params
         .iter()
-        .filter_map(|(n, ty)| ty.bind_type().map(|t| (n, t)))
+        .filter_map(|(n, ty)| ty.bind_type().map(|t| (n, t, ty.is_ensure())))
         .collect();
     let mut constructs = Vec::new();
     collect_constructs(&mb.body, &mut constructs);
     for s in constructs {
         if let Stmt::Construct { dst, ty, .. } = s {
             if let Some(t) = ty.bind_type() {
-                out.push((dst, t));
+                out.push((dst, t, ty.is_ensure()));
             }
         }
     }
     out
+}
+
+/// The `register(T)` ensure step: create `T`'s .NET type if the module lacks it.
+fn ensure_registered(t: &Type, is_ensure: bool) -> TokenStream {
+    if !is_ensure {
+        return TokenStream::new();
+    }
+    quote! {
+        if __module
+            .find_type_by_full_name(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)
+            .is_none()
+        {
+            <#t>::register(__module)?;
+        }
+    }
 }
 
 impl Operand {
@@ -477,13 +492,13 @@ fn emit_params(params: &[(Ident, LocalType)]) -> TokenStream {
     let mut out = TokenStream::new();
     for (i, (name, ty)) in params.iter().enumerate() {
         let idx = i as u16;
-        // A `bind(T)` param's TypeSig is resolved in the preamble; others inline.
-        let sig = match ty {
-            LocalType::Bind(_) => {
-                let b = boundsig_ident(name);
-                quote!(#b.clone())
-            }
-            _ => ty.type_sig(),
+        // A `bind(T)`/`register(T)` param's TypeSig is resolved in the preamble;
+        // others inline.
+        let sig = if ty.bind_type().is_some() {
+            let b = boundsig_ident(name);
+            quote!(#b.clone())
+        } else {
+            ty.type_sig()
         };
         out.extend(quote! {
             let #name: ::hao::dotnet::il::ManagedLocal = {
@@ -598,10 +613,13 @@ fn emit_preamble(mb: &ManagedBody) -> syn::Result<TokenStream> {
     let mut out = TokenStream::new();
     let bound = bound_locals(mb);
 
-    // Every bound local (param or `construct` target) → a resolved `TypeSig`.
-    for (name, t) in &bound {
+    // Every bound local (param or `construct` target) → a resolved `TypeSig`,
+    // first registering the type (register(T)) if the module lacks it.
+    for (name, t, is_ensure) in &bound {
         let b = boundsig_ident(name);
+        let ensure = ensure_registered(t, *is_ensure);
         out.extend(quote! {
+            #ensure
             #[allow(non_snake_case)]
             let #b: ::hao::dotnet::signature::TypeSig = ::hao::dotnet::signature::TypeSig::class(
                 __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
@@ -609,9 +627,11 @@ fn emit_preamble(mb: &ManagedBody) -> syn::Result<TokenStream> {
         });
     }
 
-    // A `bind(T)` result type → a resolved `TypeSig` for the return slot.
+    // A `bind(T)`/`register(T)` result type → a resolved `TypeSig` for the slot.
     if let Some(t) = mb.result.bind_type() {
+        let ensure = ensure_registered(t, mb.result.is_ensure());
         out.extend(quote! {
+            #ensure
             #[allow(non_snake_case)]
             let __boundsig_result: ::hao::dotnet::signature::TypeSig =
                 ::hao::dotnet::signature::TypeSig::class(
@@ -679,7 +699,7 @@ fn emit_preamble(mb: &ManagedBody) -> syn::Result<TokenStream> {
         }
         let t = bound
             .iter()
-            .find_map(|(n, t)| (*n == obj).then_some(*t))
+            .find_map(|(n, t, _)| (*n == obj).then_some(*t))
             .ok_or_else(|| {
                 syn::Error::new(
                     obj.span(),
@@ -716,10 +736,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     let module_present = mb.module.is_some();
 
     // `bind(T)` params, field access and `construct(..)` need a module.
-    let uses_bind = mb
-        .params
-        .iter()
-        .any(|(_, t)| matches!(t, LocalType::Bind(_)));
+    let uses_bind = mb.params.iter().any(|(_, t)| t.bind_type().is_some());
     let mut refs = Vec::new();
     collect_field_refs(&mb.body, &mut refs);
     let mut constructs = Vec::new();
