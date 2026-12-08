@@ -381,3 +381,80 @@ fn register_param_ensures_the_type() {
     let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
     assert!(ops.contains(&OpCode::Ldfld), "reads Health: {ops:?}");
 }
+
+/// `bind class … as RustName` resolves an existing type (never adds it): its
+/// `bind()` imports the type, `bind(RustName)` reads a resolved field, and a
+/// signature-only `fn` becomes a handle resolver.
+#[test]
+fn bind_class_as_resolves_type_and_methods() {
+    use hao::dotnet::il::{Emitter, OpCode};
+
+    // Resolve-only bindings to existing types (signature-only members).
+    hao::dotnet_class! { bind class "Game".Player as PlayerBound { field Health: i32; } }
+    hao::dotnet_class! { bind class "Game".Logic as LogicBound { fn Compute() -> i32; } }
+
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+
+    // Define the real types first.
+    hao::dotnet_class! { &mut module =>
+        class "Game".Player { field Health: i32; }
+    }
+    .unwrap();
+    hao::dotnet_class! { &mut module =>
+        static class "Game".Logic {
+            fn Compute() -> i32 = Emitter::build(|e| {
+                e.ldc_i4(5).ret();
+            });
+        }
+    }
+    .unwrap();
+
+    // `bind()` resolves the existing Player (it does not create one).
+    assert!(PlayerBound::bind(&mut module).is_ok());
+
+    // `bind(PlayerBound)` reads the resolved `Health` field.
+    let body = hao::managed_body! {
+        module: &mut module,
+        params(p: bind(PlayerBound)),
+        result: i32,
+        body {
+            let h: i32 = p.Health;
+            return h;
+        },
+    }
+    .unwrap();
+    let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert!(ops.contains(&OpCode::Ldfld), "reads Health: {ops:?}");
+
+    // The generated method handle resolves `Compute`.
+    let compute = LogicBound::Compute(&mut module).unwrap();
+    assert_eq!(compute.get().name, "Compute");
+}
+
+/// The `bind class` expression form returns the resolved `Entry<TypeDef>`, and
+/// errors on a missing member or an absent type.
+#[test]
+fn bind_class_expression_resolves_and_errors() {
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    hao::dotnet_class! { &mut module =>
+        class "Game".Player { field Health: i32; }
+    }
+    .unwrap();
+
+    let resolved = hao::dotnet_class! { &mut module =>
+        bind class "Game".Player { field Health: i32; }
+    }
+    .unwrap();
+    assert_eq!(resolved.get().full_name(), "Game.Player");
+
+    let missing_field = hao::dotnet_class! { &mut module =>
+        bind class "Game".Player { field Nope: i32; }
+    };
+    assert!(
+        missing_field.is_err(),
+        "a declared-but-absent field must error"
+    );
+
+    let absent = hao::dotnet_class! { &mut module => bind class "Game".Ghost {} };
+    assert!(absent.is_err(), "an absent type must error");
+}

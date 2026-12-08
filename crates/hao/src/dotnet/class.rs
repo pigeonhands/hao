@@ -51,6 +51,31 @@
 //! let r = LogicRust::bind(&mut module)?;           // ...or resolve an existing one
 //! ```
 //!
+//! # `bind class` — resolve an existing type
+//!
+//! Prefix the class with `bind` to *resolve* an existing .NET type instead of
+//! registering a new one. Its members come from the resolved type, so they are
+//! **signature-only** (no `= body`): `field X: ty;`, `prop P: ty;`,
+//! `fn F(p: ty) -> ret;`. The expression form returns the resolved
+//! `Entry<TypeDef>` (erroring if the type or a declared member is absent); the
+//! `as RustName` form generates a resolve-only binding — `RustName::bind(module)`
+//! plus a handle resolver per declared method — and no `register` (sig-only
+//! members cannot create the type).
+//!
+//! ```text
+//! // resolve + validate, returning the Entry:
+//! let player = dotnet_class! { &mut module => bind class "Game".Player {
+//!     field Health: i32;
+//! } }?;
+//! // or a reusable binding whose declared methods become handle resolvers:
+//! dotnet_class! { bind class "Game".Player as PlayerRust {
+//!     field Health: i32;
+//!     fn Bump(by: i32) -> ();
+//! } }
+//! let bump = PlayerRust::Bump(&mut module)?;       // handle to the resolved method
+//! // ...and `bind(PlayerRust)` reads its fields.
+//! ```
+//!
 //! # Bodies
 //!
 //! Method and ctor bodies are any expression yielding a

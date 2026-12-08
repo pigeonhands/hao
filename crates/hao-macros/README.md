@@ -170,6 +170,20 @@ let player = PlayerRust::register(&mut module)?;   // define the .NET type
 let r = PlayerRust::bind(&mut module)?;            // ...or resolve an existing one
 ```
 
+To work with a type that already exists (loaded, or defined elsewhere), prefix
+the class with `bind`: members are signature-only (no body), the type is
+*resolved* not added, and a `bind class … as RustName` makes a resolve-only
+binding whose declared methods become handle resolvers:
+
+```rust
+hao::dotnet_class! { bind class "Game".Player as PlayerRust {
+    field Health: i32;
+    fn Bump(by: i32) -> ();
+} }
+let bump = PlayerRust::Bump(&mut module)?;   // handle to the existing method
+// bind(PlayerRust) reads its fields; PlayerRust::bind(..) resolves the type.
+```
+
 ## Using the macros
 
 Because a procedural macro emits absolute paths, the generated code refers to

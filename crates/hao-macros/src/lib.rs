@@ -127,6 +127,20 @@ pub fn managed_body(input: TokenStream) -> TokenStream {
 /// let r = PlayerRust::bind(&mut module)?;            // ...or resolve an existing one
 /// // ...then use `bind(PlayerRust)` anywhere a bound arg is taken.
 /// ```
+///
+/// Prefix the class with `bind` to *resolve* an existing type instead of
+/// registering one: members are signature-only (`field X: ty;`, `fn F(..) -> r;`,
+/// no body). The expression form returns the resolved `Entry`; `bind class … as
+/// RustName` makes a resolve-only binding (`RustName::bind` + a handle resolver
+/// per declared method, no `register`):
+///
+/// ```ignore
+/// hao::dotnet_class! { bind class "Game".Player as PlayerRust {
+///     field Health: i32;
+///     fn Bump(by: i32) -> ();
+/// } }
+/// let bump = PlayerRust::Bump(&mut module)?;   // handle to the existing method
+/// ```
 #[proc_macro]
 pub fn dotnet_class(input: TokenStream) -> TokenStream {
     let class = syn::parse_macro_input!(input as dotnet_class::DotnetClass);

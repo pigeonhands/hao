@@ -264,11 +264,15 @@ pub(super) struct MethodDecl {
     pub(super) name: Ident,
     pub(super) params: Vec<(Ident, TyTok)>,
     pub(super) ret: TyTok,
-    pub(super) body: Body,
+    /// `Some` for a defined method (`= body`); `None` in a `bind class`, where
+    /// the method is signature-only (`fn F(..) -> ret;`) and resolved, not built.
+    pub(super) body: Option<Body>,
 }
 
-impl Parse for MethodDecl {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
+impl MethodDecl {
+    /// Parse a method. In `bind` mode the body is omitted (sig-only, ends at `;`);
+    /// otherwise a `= body` is required.
+    fn parse_mode(input: ParseStream, bind: bool) -> syn::Result<Self> {
         // optional `#[unmanaged_callers_only]`
         let mut unmanaged = false;
         if input.peek(Token![#]) {
@@ -294,9 +298,15 @@ impl Parse for MethodDecl {
         let params = parse_params(&content)?;
         input.parse::<Token![->]>()?;
         let ret: TyTok = input.parse()?;
-        input.parse::<Token![=]>()?;
-        let body = parse_body(input)?;
-        input.parse::<Token![;]>()?;
+        let body = if bind {
+            input.parse::<Token![;]>()?;
+            None
+        } else {
+            input.parse::<Token![=]>()?;
+            let b = parse_body(input)?;
+            input.parse::<Token![;]>()?;
+            Some(b)
+        };
         Ok(MethodDecl {
             unmanaged,
             instance,
@@ -319,16 +329,23 @@ pub(super) enum Item {
     Method(MethodDecl),
 }
 
-impl Parse for Item {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
+impl Item {
+    /// Parse a member. `bind` mode has signature-only methods and disallows
+    /// constructors (there's nothing to resolve a `.ctor` body to).
+    fn parse_mode(input: ParseStream, bind: bool) -> syn::Result<Self> {
         if input.peek(kw::field) {
             Ok(Item::Field(input.parse()?))
         } else if input.peek(kw::prop) {
             Ok(Item::Prop(input.parse()?))
         } else if input.peek(kw::ctor) {
+            if bind {
+                return Err(input.error(
+                    "a `ctor` is not supported in a `bind class` — declare methods, fields and props only",
+                ));
+            }
             Ok(Item::Ctor(input.parse()?))
         } else {
-            Ok(Item::Method(input.parse()?))
+            Ok(Item::Method(MethodDecl::parse_mode(input, bind)?))
         }
     }
 }
@@ -343,6 +360,9 @@ pub struct DotnetClass {
     pub(super) module: Option<Expr>,
     /// `static class` → abstract+sealed, all members static (the original form).
     pub(super) is_static: bool,
+    /// `bind class` → resolve an existing type (sig-only members), rather than
+    /// register a new one.
+    pub(super) bind: bool,
     pub(super) namespace: LitStr,
     pub(super) type_name: Ident,
     /// `as RustName` → generate this binding type; `None` is the expression form.
@@ -352,15 +372,15 @@ pub struct DotnetClass {
 
 impl Parse for DotnetClass {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        // The item form starts directly with `[static] class`; the expression
-        // form starts with a `<module> =>` prefix.
-        let item_form = input.peek(Token![static])
+        // The item form starts directly with `[static] [bind] class`; the
+        // expression form starts with a `<module> =>` prefix.
+        let leads_item = input.peek(Token![static])
             || input
                 .fork()
                 .parse::<Ident>()
-                .map(|i| i == "class")
+                .map(|i| i == "class" || i == "bind")
                 .unwrap_or(false);
-        let module = if item_form {
+        let module = if leads_item {
             None
         } else {
             let m: Expr = input.parse()?;
@@ -371,8 +391,13 @@ impl Parse for DotnetClass {
         if is_static {
             input.parse::<Token![static]>()?;
         }
-        // `class` is not a Rust keyword — parse it as a contextual ident.
-        let class_word: Ident = input.parse()?;
+        // `bind`/`class` are not Rust keywords — parse them as contextual idents.
+        let word: Ident = input.parse()?;
+        let (bind, class_word) = if word == "bind" {
+            (true, input.parse::<Ident>()?)
+        } else {
+            (false, word)
+        };
         if class_word != "class" {
             return Err(syn::Error::new(class_word.span(), "expected `class`"));
         }
@@ -391,7 +416,7 @@ impl Parse for DotnetClass {
                 return Err(syn::Error::new(
                     name.span(),
                     "`as <Name>` generates a binding type with its own \
-                     `register(module)`; drop the `<module> =>` prefix",
+                     `register`/`bind` methods; drop the `<module> =>` prefix",
                 ))
             }
             (None, None) => {
@@ -407,11 +432,12 @@ impl Parse for DotnetClass {
         braced!(body in input);
         let mut items = Vec::new();
         while !body.is_empty() {
-            items.push(body.parse::<Item>()?);
+            items.push(Item::parse_mode(&body, bind)?);
         }
         Ok(DotnetClass {
             module,
             is_static,
+            bind,
             namespace,
             type_name,
             rust_name,
