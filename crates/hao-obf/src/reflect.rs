@@ -10,6 +10,7 @@
 use facet::{Facet, Shape};
 
 use crate::pipeline::ProgressEvent;
+use crate::protections::builtin::BuiltinProtection;
 use crate::protections::constants::Constants;
 use crate::protections::controlflow::{ControlFlow, Mode};
 use crate::protections::rename::{NameMode, Rename};
@@ -24,5 +25,6 @@ pub fn roots() -> &'static [&'static Shape] {
         <ControlFlow as Facet>::SHAPE,
         <Mode as Facet>::SHAPE,
         <ProgressEvent as Facet>::SHAPE,
+        <BuiltinProtection as Facet>::SHAPE,
     ]
 }

@@ -5,55 +5,30 @@
 //!
 //!   -o, --output <path>     Output assembly (default: <input> + ".obf" before the extension)
 //!       --seed <n>          Run seed (decimal, or 0x-prefixed hex)
-//!       --only <list>       Comma-separated protections to run (default: all)
-//!       --without <list>    Protections to exclude from the full set
+//!       --only <list>       Comma-separated protections to run (default: the recommended set)
+//!       --without <list>    Protections to exclude from the default set
 //!       --rename-public     Also rename externally-visible members
 //!       --cf-mode <m>       Control-flow mode: switch (default) or jump
 //!       --symbols <path>    Write the rename symbol map to this file
 //!   -v, --verbose           Print each protection as it runs
 //!   -h, --help              Show this help
 //!
-//! Protection names: constants, reference-proxy, rename, anti-debug,
-//! control-flow, typescramble, anti-ildasm.
+//! The protection names come from the reflected
+//! [`BuiltinProtection`](hao_obf::BuiltinProtection) enum; run `--help` for the
+//! current list.
 //! ```
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use hao::Module;
-use hao_obf::pipeline::ProgressEvent;
-#[cfg(feature = "integrity")]
-use hao_obf::protections::integrity::Integrity;
-use hao_obf::protections::{
-    anti_debug::AntiDebug,
-    anti_ildasm::AntiIlDasm,
-    anti_tamper::AntiTamper,
-    constants::Constants,
-    controlflow::{ControlFlow, Mode},
-    reference_proxy::ReferenceProxy,
-    rename::{NameMode, Rename},
-    resources::Resources,
-    typescramble::TypeScramble,
-};
-use hao_obf::Obfuscator;
+use hao_obf::pipeline::{ProgressEvent, Protection};
+use hao_obf::protections::controlflow::{ControlFlow, Mode};
+use hao_obf::protections::rename::{NameMode, Rename};
+use hao_obf::{BuiltinProtection, Obfuscator};
 
-/// The protections, in pipeline order, by CLI name.
-const PROTECTIONS: &[&str] = &[
-    "constants",
-    "reference-proxy",
-    "rename",
-    "anti-debug",
-    "control-flow",
-    "typescramble",
-    "resources",
-    "anti-tamper",
-    #[cfg(feature = "integrity")]
-    "integrity",
-    "anti-ildasm",
-];
-
-/// The default set when no `--only` is given: the always-on built-ins
-/// (`Obfuscator::all`). The opt-in protections are only run when named.
+/// The default set when no `--only` is given — the recommended always-on
+/// protections. The rest (opt-in or heavy, e.g. `vm`) run only when named.
 const DEFAULT_PROTECTIONS: &[&str] = &[
     "constants",
     "reference-proxy",
@@ -64,7 +39,18 @@ const DEFAULT_PROTECTIONS: &[&str] = &[
     "anti-ildasm",
 ];
 
-const HELP: &str = "\
+/// Every protection's CLI name, in pipeline order, from the reflected
+/// [`BuiltinProtection`] catalog — the single source of truth.
+fn protection_names() -> Vec<String> {
+    BuiltinProtection::all()
+        .iter()
+        .map(|p| p.name().to_owned())
+        .collect()
+}
+
+fn help() -> String {
+    format!(
+        "\
 hao-obf — obfuscate a .NET assembly
 
 USAGE:
@@ -73,17 +59,20 @@ USAGE:
 OPTIONS:
     -o, --output <path>    Output assembly (default: <input> + \".obf\")
         --seed <n>         Run seed (decimal or 0x-hex)
-        --only <list>      Comma-separated protections to run (default: all)
-        --without <list>   Protections to exclude from the full set
+        --only <list>      Comma-separated protections to run (default: recommended set)
+        --without <list>   Protections to exclude from the default set
         --rename-public    Also rename externally-visible members
         --cf-mode <m>      Control-flow mode: switch (default) or jump
         --symbols <path>   Write the rename symbol map to this file
     -v, --verbose          Print each protection as it runs
     -h, --help             Show this help
 
-PROTECTIONS: constants, reference-proxy, rename, anti-debug, control-flow,
-             typescramble, anti-ildasm
-OPT-IN (use --only): resources, anti-tamper, integrity";
+PROTECTIONS: {all}
+DEFAULT (no --only): {default}",
+        all = protection_names().join(", "),
+        default = DEFAULT_PROTECTIONS.join(", "),
+    )
+}
 
 struct Args {
     input: PathBuf,
@@ -100,7 +89,7 @@ struct Args {
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.iter().any(|a| a == "-h" || a == "--help") {
-        println!("{HELP}");
+        println!("{}", help());
         return ExitCode::SUCCESS;
     }
     match parse(raw).and_then(run) {
@@ -154,8 +143,9 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
     }
 
     let input = input.ok_or("no input assembly given (try --help)")?;
+    let valid = protection_names();
     for name in only.iter().flatten().chain(without.iter()) {
-        if !PROTECTIONS.contains(&name.as_str()) {
+        if !valid.iter().any(|v| v == name) {
             return Err(format!("unknown protection: {name}"));
         }
     }
@@ -183,19 +173,19 @@ fn run(args: Args) -> Result<(), String> {
     let mut module =
         Module::from_path_no_resolve(&args.input).map_err(|e| format!("reading input: {e}"))?;
 
-    let selected: Vec<&str> = match &args.only {
-        Some(names) => PROTECTIONS
-            .iter()
-            .copied()
-            .filter(|p| names.iter().any(|n| n == p))
-            .collect(),
-        // Default set = the always-on built-ins (Obfuscator::all), minus
-        // --without. The opt-in ones (resources, anti-tamper) run only with --only.
-        None => DEFAULT_PROTECTIONS
-            .iter()
-            .copied()
-            .filter(|p| !args.without.iter().any(|n| n == p))
-            .collect(),
+    // The set of protection names to run (order is applied in pipeline order by
+    // `build`, which walks the catalog).
+    let selected: Vec<String> = match &args.only {
+        Some(names) => names.clone(),
+        None => {
+            let mut v = Vec::new();
+            for &p in DEFAULT_PROTECTIONS {
+                if !args.without.iter().any(|w| w == p) {
+                    v.push(p.to_owned());
+                }
+            }
+            v
+        }
     };
 
     let obfuscator = build(&args, &selected);
@@ -226,30 +216,29 @@ fn run(args: Args) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds the obfuscator from the selected protection names and options.
-fn build(args: &Args, selected: &[&str]) -> Obfuscator {
+/// Builds the obfuscator by walking the [`BuiltinProtection`] catalog in pipeline
+/// order, keeping the `selected` names and applying the CLI's config flags to the
+/// `rename` / `control-flow` passes.
+fn build(args: &Args, selected: &[String]) -> Obfuscator {
     let mut obfuscator = Obfuscator::new();
     if let Some(seed) = args.seed {
         obfuscator = obfuscator.with_seed(seed);
     }
-    for name in selected {
-        obfuscator = match *name {
-            "constants" => obfuscator.add_protection(Constants::new()),
-            "reference-proxy" => obfuscator.add_protection(ReferenceProxy::new()),
-            "rename" => obfuscator.add_protection(Rename {
+    for proto in BuiltinProtection::all() {
+        if !selected.iter().any(|n| n == proto.name()) {
+            continue;
+        }
+        let proto = match proto {
+            BuiltinProtection::Rename(_) => BuiltinProtection::Rename(Rename {
                 mode: NameMode::Short,
                 rename_public: args.rename_public,
             }),
-            "anti-debug" => obfuscator.add_protection(AntiDebug::new()),
-            "control-flow" => obfuscator.add_protection(ControlFlow { mode: args.cf_mode }),
-            "typescramble" => obfuscator.add_protection(TypeScramble::new()),
-            "resources" => obfuscator.add_protection(Resources::new()),
-            "anti-tamper" => obfuscator.add_protection(AntiTamper::new()),
-            #[cfg(feature = "integrity")]
-            "integrity" => obfuscator.add_protection(Integrity::new()),
-            "anti-ildasm" => obfuscator.add_protection(AntiIlDasm::new()),
-            _ => obfuscator,
+            BuiltinProtection::ControlFlow(_) => {
+                BuiltinProtection::ControlFlow(ControlFlow { mode: args.cf_mode })
+            }
+            other => other,
         };
+        obfuscator = obfuscator.add_protection(proto);
     }
     obfuscator
 }
