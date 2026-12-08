@@ -33,11 +33,11 @@ use hao::prelude::*;
 /// gates with `self.level >= Aggression::Moderate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Aggression {
-    /// Static methods, `class` (reference) params/return only. The safe default.
-    #[default]
+    /// Static methods, `class` (reference) params/return only.
     Conservative,
     /// Also instance methods, and every distinct value/enum/primitive/`string`
-    /// signature type — not just `class`.
+    /// signature type — not just `class`. The default.
+    #[default]
     Moderate,
     /// Also genericize body local-variable types (not yet implemented).
     Aggressive,
@@ -48,12 +48,12 @@ pub enum Aggression {
 /// The TypeScramble protection (see [module docs](self)).
 #[derive(Debug, Clone, Default)]
 pub struct TypeScramble {
-    /// How aggressively to scramble. Defaults to [`Aggression::Conservative`].
+    /// How aggressively to scramble. Defaults to [`Aggression::Moderate`].
     pub level: Aggression,
 }
 
 impl TypeScramble {
-    /// A TypeScramble protection at the default ([`Aggression::Conservative`]) level.
+    /// A TypeScramble protection at the default ([`Aggression::Moderate`]) level.
     pub fn new() -> Self {
         Self::default()
     }

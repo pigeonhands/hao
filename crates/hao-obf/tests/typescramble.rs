@@ -496,7 +496,7 @@ fn conservative_skips_instance_methods() {
     // The instance method `Combine` is untouched at the default level.
     let mut module = widget_module();
     Obfuscator::new()
-        .add_protection(TypeScramble::new()) // Conservative
+        .add_protection(TypeScramble::with_level(Aggression::Conservative))
         .obfuscate(&mut module)
         .unwrap();
     let combine = find_method(&module, "Combine");
