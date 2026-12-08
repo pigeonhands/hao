@@ -49,7 +49,7 @@
 //! `#[derive(DotnetObject)]`). The macro resolves its .NET type for the signature
 //! and forwards the module into the `managed { .. }` body, so the body can read
 //! and write the argument's fields (`let h = p.Health; p.Health = h;`) or
-//! `construct` a bound object — see [`managed_body!`](crate::managed_body).
+//! `new` a bound object — see [`managed_body!`](crate::managed_body).
 //!
 //! The macro itself is a procedural macro in the `hao-macros` crate, re-exported
 //! as [`crate::dotnet_class`].

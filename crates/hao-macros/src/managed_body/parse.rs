@@ -22,7 +22,7 @@ pub(super) mod kw {
     syn::custom_keyword!(catch);
     syn::custom_keyword!(from_class);
     syn::custom_keyword!(module);
-    syn::custom_keyword!(construct);
+    syn::custom_keyword!(new);
     syn::custom_keyword!(str);
     syn::custom_keyword!(len);
     syn::custom_keyword!(raw);
@@ -359,9 +359,9 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
     let ty: LocalType = input.parse()?;
     input.parse::<Token![=]>()?;
 
-    // `let dst: bind(T) = construct(<expr>);`
-    if input.peek(kw::construct) {
-        input.parse::<kw::construct>()?;
+    // `let dst: bind(T) = new(<expr>);`
+    if input.peek(kw::new) {
+        input.parse::<kw::new>()?;
         let content;
         parenthesized!(content in input);
         let value: Expr = content.parse()?;

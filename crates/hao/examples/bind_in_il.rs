@@ -1,6 +1,6 @@
 //! Use a `#[derive(DotnetObject)]` type *inside* the IL macros: a `bind(T)`
 //! argument whose .NET type and fields are resolved automatically, so a method
-//! body can read/write them — and `construct` a bound object from a Rust value.
+//! body can read/write them — and `new` a bound object from a Rust value.
 //! Run with: `cargo run -p hao --example bind_in_il`.
 
 use hao::dotnet::bind::DotnetObject;
@@ -36,10 +36,10 @@ fn main() -> hao::error::Result<()> {
                     return;
                 }
             };
-            // `construct(..)` builds a bound object from a Rust value.
+            // `new(..)` builds a bound object from a Rust value.
             fn Fresh() -> object = managed {
                 body {
-                    let p: bind(Player) = construct(Player { health: 100 });
+                    let p: bind(Player) = new(Player { health: 100 });
                     return p;
                 }
             };

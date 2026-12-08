@@ -202,9 +202,9 @@ fn dotnet_class_bind_param_runs_under_dotnet() {
     );
 }
 
-/// `construct(Player { health: 42 })` then read `p.Health` must exit with 42.
+/// `new(Player { health: 42 })` then read `p.Health` must exit with 42.
 #[test]
-fn construct_runs_under_dotnet() {
+fn new_runs_under_dotnet() {
     let mut module = Module::new("App", ModuleKind::Console, TargetRuntime::NetCore(9));
 
     let _player = hao::dotnet_class! { &mut module =>
@@ -215,13 +215,13 @@ fn construct_runs_under_dotnet() {
     .unwrap();
 
     // `static int Main() { var p = new Player(); p.Health = 42; return p.Health; }`,
-    // where the object is built by `construct(..)` from a Rust `Player` value.
+    // where the object is built by `new(..)` from a Rust `Player` value.
     let main_body = hao::managed_body! {
         module: &mut module,
         params(),
         result: i32,
         body {
-            let p: bind(Player) = construct(Player { health: 42 });
+            let p: bind(Player) = new(Player { health: 42 });
             let h: i32 = p.Health;
             return h;
         },
@@ -248,7 +248,7 @@ fn construct_runs_under_dotnet() {
     let bytes = module.write().unwrap();
     Module::from_bytes(&bytes).unwrap();
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bind_construct");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bind_new");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("App.dll"), &bytes).unwrap();
     std::fs::write(

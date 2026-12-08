@@ -112,7 +112,7 @@ impl LocalType {
             // A bound type's signature is resolved against the module in the
             // preamble (see codegen); it is never produced inline.
             LocalType::Bind(_) => quote!(::core::compile_error!(
-                "bind(T) is only valid as a parameter or `construct` target, not here"
+                "bind(T) is only valid as a parameter or `new` target, not here"
             )),
             LocalType::Void => quote!(::hao::dotnet::signature::TypeSig::VOID),
         }

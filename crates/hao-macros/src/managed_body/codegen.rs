@@ -21,7 +21,7 @@ fn field_token_ident(obj: &Ident, field: &Ident) -> Ident {
     format_ident!("__field_{}_{}", obj, field)
 }
 
-/// The preamble `let`s for a `construct(..)` target: its `.ctor` token and the
+/// The preamble `let`s for a `new(..)` target: its `.ctor` token and the
 /// resolved (field token, constant) pairs.
 fn construct_ctor_ident(dst: &Ident) -> Ident {
     format_ident!("__ctor_{}", dst)
@@ -30,7 +30,7 @@ fn construct_fields_ident(dst: &Ident) -> Ident {
     format_ident!("__cfields_{}", dst)
 }
 
-/// Every `construct(..)` statement (walked into nested bodies).
+/// Every `new(..)` statement (walked into nested bodies).
 fn collect_constructs<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
     for s in stmts {
         match s {

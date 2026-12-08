@@ -116,7 +116,7 @@ a bound type from the Rust type alone.
 
 Given a module, `managed_body!` and `dotnet_class!` can take a `bind(T)` argument
 (for `T: DotnetType`), resolve its .NET type automatically, and read, write or
-`construct` its fields — no hand-written `types { .. }` or `raw` `ldfld`:
+`new` its fields — no hand-written `types { .. }` or `raw` `ldfld`:
 
 ```rust
 #[derive(DotnetObject)]
@@ -140,13 +140,13 @@ let heals = hao::dotnet_class! { &mut module =>
     }
 }?;
 
-// standalone managed_body! takes an explicit `module:` and can `construct` one:
+// standalone managed_body! takes an explicit `module:` and can `new` one:
 let make = hao::managed_body! {
     module: &mut module,
     params(),
     result: object,
     body {
-        let p: bind(Player) = construct(Player { health: 100 });  // newobj + stfld
+        let p: bind(Player) = new(Player { health: 100 });  // newobj + stfld
         return p;
     },
 }?;
@@ -154,7 +154,7 @@ let make = hao::managed_body! {
 
 With a module in scope the expansion is `hao::error::Result<MethodBody>` (the
 types/fields are resolved fallibly); without one it stays an infallible
-`MethodBody` and `bind`/field/`construct` are a compile error. `construct`
+`MethodBody` and `bind`/field/`new` are a compile error. `new`
 currently handles constant, flat objects (nested objects/arrays are a follow-up).
 
 ## Using the macros

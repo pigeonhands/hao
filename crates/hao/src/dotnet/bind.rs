@@ -102,7 +102,7 @@ pub trait DotnetObject {
 /// The IL macros use it: `managed_body!` / `dotnet_class!` resolve a `bind(T)`
 /// argument's .NET type (`DOTNET_NAME`) and fields against a
 /// [`Module`](crate::Module), letting a body read/write those fields or
-/// `construct` the object.
+/// `new` the object.
 pub trait DotnetType {
     /// The bound .NET type's full name, e.g. `"Game.Player"`.
     const DOTNET_NAME: &'static str;

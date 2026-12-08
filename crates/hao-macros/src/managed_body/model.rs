@@ -104,7 +104,7 @@ pub(crate) enum Stmt {
         field: Ident,
         val: Operand,
     },
-    /// `let dst: bind(T) = construct(<expr: T value>);` — `newobj` the .NET type
+    /// `let dst: bind(T) = new(<expr: T value>);` — `newobj` the .NET type
     /// and stfld each (constant) field from `expr.dotnet_object()`.
     Construct {
         dst: Ident,

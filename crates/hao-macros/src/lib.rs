@@ -63,7 +63,7 @@ pub fn callchain(input: TokenStream) -> TokenStream {
 ///
 /// With an optional `module: <expr>,`, a `bind(T)` parameter/local (`T:
 /// DotnetType`) resolves its .NET type and fields, so the body can read/write
-/// them or `construct` the object (the expansion is then `Result<MethodBody>`):
+/// them or `new` the object (the expansion is then `Result<MethodBody>`):
 ///
 /// ```ignore
 /// let body = hao::managed_body! {
@@ -101,7 +101,7 @@ pub fn managed_body(input: TokenStream) -> TokenStream {
 ///
 /// A parameter may be `bind(T)` (for `T: DotnetType`): dotnet_class! resolves its
 /// .NET type for the signature and forwards its module into `managed { .. }`
-/// bodies, so they can read/write the argument's fields or `construct` one:
+/// bodies, so they can read/write the argument's fields or `new` one:
 ///
 /// ```ignore
 /// let heals = hao::dotnet_class! { &mut module =>

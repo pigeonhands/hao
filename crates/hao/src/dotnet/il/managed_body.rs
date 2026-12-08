@@ -35,7 +35,7 @@
 //! - **bound args** — with an optional `module: <expr>,` a `bind(T)` param/local
 //!   (`T: DotnetType`) resolves its .NET type against the module, so the body can
 //!   read (`let x: ty = obj.Field;`) and write (`obj.Field = v;`) its fields, or
-//!   `construct` one (`let p: bind(T) = construct(<a T value>);`). A module makes
+//!   `new` one (`let p: bind(T) = new(<a T value>);`). A module makes
 //!   the macro expand to [`Result`](crate::error::Result)`<MethodBody>`.
 //!
 //! Anything not expressed by a form drops to the `raw | e | { ... }` escape
