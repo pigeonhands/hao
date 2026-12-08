@@ -68,7 +68,7 @@ pub mod value;
 mod intrinsics;
 mod opcodes;
 
-pub use convert::{IntoVmObject, IntoVmValue};
+pub use convert::{into_vm, IntoVmObject, IntoVmValue};
 pub use debug::{DebugAction, DebugHook, Frame};
 pub use emul::Emulator;
 #[cfg(feature = "std-fs")]
