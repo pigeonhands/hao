@@ -9,6 +9,9 @@ pub(super) mod kw {
     syn::custom_keyword!(chain);
     syn::custom_keyword!(managed);
     syn::custom_keyword!(unmanaged_callers_only);
+    syn::custom_keyword!(field);
+    syn::custom_keyword!(prop);
+    syn::custom_keyword!(ctor);
 }
 
 /// A Rust type token in a method signature (the `@ty` mapping).
@@ -101,8 +104,124 @@ pub(super) enum Body {
     Expr(Expr),
 }
 
+/// Parse `name: ty, ..` inside already-entered parentheses.
+fn parse_params(content: ParseStream) -> syn::Result<Vec<(Ident, TyTok)>> {
+    let mut out = Vec::new();
+    while !content.is_empty() {
+        let pname: Ident = content.parse()?;
+        content.parse::<Token![:]>()?;
+        let pty: TyTok = content.parse()?;
+        out.push((pname, pty));
+        if content.peek(Token![,]) {
+            content.parse::<Token![,]>()?;
+        }
+    }
+    Ok(out)
+}
+
+/// Parse `chain { .. }` | `managed { .. }` | `<expr>` after the `=`.
+fn parse_body(input: ParseStream) -> syn::Result<Body> {
+    if input.peek(kw::chain) {
+        input.parse::<kw::chain>()?;
+        let inner;
+        braced!(inner in input);
+        Ok(Body::Chain(inner.parse()?))
+    } else if input.peek(kw::managed) {
+        input.parse::<kw::managed>()?;
+        let inner;
+        braced!(inner in input);
+        Ok(Body::Managed(inner.parse()?))
+    } else {
+        Ok(Body::Expr(input.parse()?))
+    }
+}
+
+/// `field N: ty;` — an instance (or, in a static class, static) field.
+pub(super) struct FieldDecl {
+    pub(super) name: Ident,
+    pub(super) ty: TyTok,
+}
+
+impl Parse for FieldDecl {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        input.parse::<kw::field>()?;
+        // optional `pub` (fields are public either way for now)
+        if input.peek(Token![pub]) {
+            input.parse::<Token![pub]>()?;
+        }
+        let name: Ident = input.parse()?;
+        input.parse::<Token![:]>()?;
+        let ty: TyTok = input.parse()?;
+        input.parse::<Token![;]>()?;
+        Ok(FieldDecl { name, ty })
+    }
+}
+
+/// `prop N: ty;` | `prop N: ty { get; [set;] }` — an auto-property.
+pub(super) struct PropDecl {
+    pub(super) name: Ident,
+    pub(super) ty: TyTok,
+    /// Whether a `set` accessor is generated (false for a read-only property).
+    pub(super) has_set: bool,
+}
+
+impl Parse for PropDecl {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        input.parse::<kw::prop>()?;
+        let name: Ident = input.parse()?;
+        input.parse::<Token![:]>()?;
+        let ty: TyTok = input.parse()?;
+        let has_set = if input.peek(syn::token::Brace) {
+            // `{ get; [set;] }`
+            let block;
+            braced!(block in input);
+            let get: Ident = block.parse()?;
+            if get != "get" {
+                return Err(syn::Error::new(get.span(), "expected `get`"));
+            }
+            block.parse::<Token![;]>()?;
+            let mut has_set = false;
+            if !block.is_empty() {
+                let set: Ident = block.parse()?;
+                if set != "set" {
+                    return Err(syn::Error::new(set.span(), "expected `set` or `}`"));
+                }
+                block.parse::<Token![;]>()?;
+                has_set = true;
+            }
+            has_set
+        } else {
+            // `prop N: ty;` → read/write
+            input.parse::<Token![;]>()?;
+            true
+        };
+        Ok(PropDecl { name, ty, has_set })
+    }
+}
+
+/// `ctor(params) = body;` — an instance constructor (`this` is arg 0).
+pub(super) struct CtorDecl {
+    pub(super) params: Vec<(Ident, TyTok)>,
+    pub(super) body: Body,
+}
+
+impl Parse for CtorDecl {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        input.parse::<kw::ctor>()?;
+        let content;
+        parenthesized!(content in input);
+        let params = parse_params(&content)?;
+        input.parse::<Token![=]>()?;
+        let body = parse_body(input)?;
+        input.parse::<Token![;]>()?;
+        Ok(CtorDecl { params, body })
+    }
+}
+
 pub(super) struct MethodDecl {
     pub(super) unmanaged: bool,
+    /// Set when the method has a leading `self` receiver (an instance method).
+    pub(super) instance: bool,
     pub(super) name: Ident,
     pub(super) params: Vec<(Ident, TyTok)>,
     pub(super) ret: TyTok,
@@ -122,40 +241,26 @@ impl Parse for MethodDecl {
         }
         input.parse::<Token![fn]>()?;
         let name: Ident = input.parse()?;
-        let params = {
-            let content;
-            parenthesized!(content in input);
-            let mut out = Vec::new();
-            while !content.is_empty() {
-                let pname: Ident = content.parse()?;
-                content.parse::<Token![:]>()?;
-                let pty: TyTok = content.parse()?;
-                out.push((pname, pty));
-                if content.peek(Token![,]) {
-                    content.parse::<Token![,]>()?;
-                }
+        let content;
+        parenthesized!(content in input);
+        // a leading `self` marks an instance method; it is not a sig param.
+        let mut instance = false;
+        if content.peek(Token![self]) {
+            content.parse::<Token![self]>()?;
+            instance = true;
+            if content.peek(Token![,]) {
+                content.parse::<Token![,]>()?;
             }
-            out
-        };
+        }
+        let params = parse_params(&content)?;
         input.parse::<Token![->]>()?;
         let ret: TyTok = input.parse()?;
         input.parse::<Token![=]>()?;
-        let body = if input.peek(kw::chain) {
-            input.parse::<kw::chain>()?;
-            let inner;
-            braced!(inner in input);
-            Body::Chain(inner.parse()?)
-        } else if input.peek(kw::managed) {
-            input.parse::<kw::managed>()?;
-            let inner;
-            braced!(inner in input);
-            Body::Managed(inner.parse()?)
-        } else {
-            Body::Expr(input.parse()?)
-        };
+        let body = parse_body(input)?;
         input.parse::<Token![;]>()?;
         Ok(MethodDecl {
             unmanaged,
+            instance,
             name,
             params,
             ret,
@@ -164,19 +269,49 @@ impl Parse for MethodDecl {
     }
 }
 
-/// `<module> => static class "Ns".Type { methods }`.
+/// A member of a class body.
+// Every decl embeds a `syn::Expr`/`TyTok`, so the variants are all large and of
+// uneven size; this AST is built and matched once, so boxing buys nothing.
+#[allow(clippy::large_enum_variant)]
+pub(super) enum Item {
+    Field(FieldDecl),
+    Prop(PropDecl),
+    Ctor(CtorDecl),
+    Method(MethodDecl),
+}
+
+impl Parse for Item {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        if input.peek(kw::field) {
+            Ok(Item::Field(input.parse()?))
+        } else if input.peek(kw::prop) {
+            Ok(Item::Prop(input.parse()?))
+        } else if input.peek(kw::ctor) {
+            Ok(Item::Ctor(input.parse()?))
+        } else {
+            Ok(Item::Method(input.parse()?))
+        }
+    }
+}
+
+/// `<module> => [static] class "Ns".Type { items }`.
 pub struct DotnetClass {
     pub(super) module: Expr,
+    /// `static class` → abstract+sealed, all members static (the original form).
+    pub(super) is_static: bool,
     pub(super) namespace: LitStr,
     pub(super) type_name: Ident,
-    pub(super) methods: Vec<MethodDecl>,
+    pub(super) items: Vec<Item>,
 }
 
 impl Parse for DotnetClass {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let module: Expr = input.parse()?;
         input.parse::<Token![=>]>()?;
-        input.parse::<Token![static]>()?;
+        let is_static = input.peek(Token![static]);
+        if is_static {
+            input.parse::<Token![static]>()?;
+        }
         // `class` is not a Rust keyword — parse it as a contextual ident.
         let class_word: Ident = input.parse()?;
         if class_word != "class" {
@@ -187,15 +322,16 @@ impl Parse for DotnetClass {
         let type_name: Ident = input.parse()?;
         let body;
         braced!(body in input);
-        let mut methods = Vec::new();
+        let mut items = Vec::new();
         while !body.is_empty() {
-            methods.push(body.parse::<MethodDecl>()?);
+            items.push(body.parse::<Item>()?);
         }
         Ok(DotnetClass {
             module,
+            is_static,
             namespace,
             type_name,
-            methods,
+            items,
         })
     }
 }

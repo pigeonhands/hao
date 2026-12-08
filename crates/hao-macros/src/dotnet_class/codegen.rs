@@ -1,10 +1,19 @@
 //! `dotnet_class!` code generation.
+//!
+//! The expansion is two-phase (see the module doc): `chain`/`expr` bodies bind
+//! in the caller's context, then every member is registered inside a
+//! `Result<Entry<TypeDef>>` closure. A `static class` keeps the original
+//! `add_static_class` + `public_static` path; a plain `class` builds an instance
+//! `TypeDef` extending `System.Object`, with instance fields/methods, auto-
+//! property accessors (emitted directly as `ldfld`/`stfld` IL, since
+//! `managed_body!` has no field forms), and constructors (auto default ctor when
+//! none is declared).
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::Ident;
 
-use super::parse::{Body, DotnetClass, TyTok};
+use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, PropDecl, TyTok};
 
 /// Reconstruct `params(name: ty, ..)` for forwarding into the body macros.
 fn params_section(params: &[(Ident, TyTok)]) -> TokenStream {
@@ -12,73 +21,415 @@ fn params_section(params: &[(Ident, TyTok)]) -> TokenStream {
     quote!(params(#(#pairs),*))
 }
 
-pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
-    let module = &class.module;
-    let namespace = &class.namespace;
-    let type_name = class.type_name.to_string();
-
-    // Phase 1: bind chain/expr bodies in the caller's context.
-    let mut binds = TokenStream::new();
-    for m in &class.methods {
-        let name = &m.name;
-        match &m.body {
-            Body::Chain(tokens) => {
-                let params = params_section(&m.params);
-                binds.extend(quote! {
-                    #[allow(non_snake_case)]
-                    let #name = ::hao::callchain! { @from_class #params, #tokens };
-                });
-            }
-            Body::Expr(expr) => {
-                binds.extend(quote! {
-                    #[allow(non_snake_case)]
-                    let #name = #expr;
-                });
-            }
-            // managed bodies are built during registration (phase 2).
-            Body::Managed(_) => {}
-        }
+/// `FieldFlags` for a field (`Public`, plus `Static` in a static class).
+fn field_flags(is_static: bool) -> TokenStream {
+    let base = quote!(::hao::dotnet::md::streams::tables_stream::FieldFlags::Public);
+    if is_static {
+        quote!(#base | ::hao::dotnet::md::streams::tables_stream::FieldFlags::Static)
+    } else {
+        base
     }
+}
 
-    // Phase 2: register each method in declaration order.
-    let mut registers = TokenStream::new();
-    for m in &class.methods {
-        let name = &m.name;
-        let name_str = name.to_string();
-        let ret = m.ret.type_sig()?;
-        let param_tys = m
-            .params
-            .iter()
-            .map(|(_, t)| t.type_sig())
-            .collect::<syn::Result<Vec<_>>>()?;
-        let body_expr = match &m.body {
-            Body::Managed(tokens) => {
-                let params = params_section(&m.params);
-                quote!(::hao::managed_body! { @from_class #params, #tokens })
-            }
-            // chain/expr: use the phase-1 binding.
-            Body::Chain(_) | Body::Expr(_) => quote!(#name),
+/// `FieldFlags` for a property's private backing field.
+fn backing_field_flags(is_static: bool) -> TokenStream {
+    let base = quote!(::hao::dotnet::md::streams::tables_stream::FieldFlags::Private);
+    if is_static {
+        quote!(#base | ::hao::dotnet::md::streams::tables_stream::FieldFlags::Static)
+    } else {
+        base
+    }
+}
+
+/// `.ctor` method flags (`Public | HideBySig | SpecialName | RTSpecialName`).
+fn ctor_flags() -> TokenStream {
+    quote! {
+        ::hao::dotnet::md::streams::tables_stream::MethodFlags::Public
+            | ::hao::dotnet::md::streams::tables_stream::MethodFlags::HideBySig
+            | ::hao::dotnet::md::streams::tables_stream::MethodFlags::SpecialName
+            | ::hao::dotnet::md::streams::tables_stream::MethodFlags::RTSpecialName
+    }
+}
+
+/// Accessor (`get_`/`set_`) method flags (`Public | HideBySig | SpecialName`,
+/// plus `Static` for a static property).
+fn accessor_flags(is_static: bool) -> TokenStream {
+    let base = quote! {
+        ::hao::dotnet::md::streams::tables_stream::MethodFlags::Public
+            | ::hao::dotnet::md::streams::tables_stream::MethodFlags::HideBySig
+            | ::hao::dotnet::md::streams::tables_stream::MethodFlags::SpecialName
+    };
+    if is_static {
+        quote!(#base | ::hao::dotnet::md::streams::tables_stream::MethodFlags::Static)
+    } else {
+        base
+    }
+}
+
+/// A field-access instruction `<op> <backing-field-token>`.
+fn field_op(op: TokenStream, backing: &Ident) -> TokenStream {
+    quote! {
+        ::hao::dotnet::il::Instruction::new(
+            ::hao::dotnet::il::OpCode::#op,
+            ::hao::dotnet::il::Operand::Token(#backing.clone().into()),
+        )
+    }
+}
+
+fn op(op: TokenStream) -> TokenStream {
+    quote!(::hao::dotnet::il::Instruction::simple(::hao::dotnet::il::OpCode::#op))
+}
+
+/// Register a field.
+fn emit_field(f: &FieldDecl, is_static: bool) -> syn::Result<TokenStream> {
+    let name = &f.name;
+    let name_str = name.to_string();
+    let ty = f.ty.type_sig()?;
+    let flags = field_flags(is_static);
+    Ok(quote! {
+        #[allow(non_snake_case, unused_variables)]
+        let #name = __class.add_field(::hao::dotnet::entries::Field::new(
+            #flags,
+            #name_str,
+            ::hao::dotnet::signature::FieldSig { ty: #ty },
+        ));
+    })
+}
+
+/// Register an auto-property: a private backing field, a `get_`/`set_`
+/// accessor pair (bodies emitted directly), and a `Property` metadata row.
+fn emit_prop(p: &PropDecl, is_static: bool) -> syn::Result<TokenStream> {
+    let prop_name = p.name.to_string();
+    let ty = p.ty.type_sig()?;
+    let backing = format_ident!("__backing_{}", p.name);
+    let get_bind = format_ident!("__get_{}", p.name);
+    let set_bind = format_ident!("__set_{}", p.name);
+    let get_name = format!("get_{prop_name}");
+    let set_name = format!("set_{prop_name}");
+    let backing_flags = backing_field_flags(is_static);
+    let accessor_flags = accessor_flags(is_static);
+    let has_this = !is_static;
+
+    // getter: `[ldarg.0] ldfld/ldsfld backing; ret`
+    let (get_sig, get_instrs) = if is_static {
+        (
+            quote!(::hao::dotnet::signature::MethodSig::new_static(#ty, ::std::vec![])),
+            {
+                let ldsfld = field_op(quote!(Ldsfld), &backing);
+                let ret = op(quote!(Ret));
+                quote!(::std::vec![#ldsfld, #ret])
+            },
+        )
+    } else {
+        (
+            quote!(::hao::dotnet::signature::MethodSig::new_instance(#ty, ::std::vec![])),
+            {
+                let ldarg0 = op(quote!(Ldarg_0));
+                let ldfld = field_op(quote!(Ldfld), &backing);
+                let ret = op(quote!(Ret));
+                quote!(::std::vec![#ldarg0, #ldfld, #ret])
+            },
+        )
+    };
+
+    // setter: `[ldarg.0] ldarg.N stfld/stsfld backing; ret`
+    let setter = p.has_set.then(|| {
+        let (set_sig, set_instrs) = if is_static {
+            (
+                quote!(::hao::dotnet::signature::MethodSig::new_static(
+                    ::hao::dotnet::signature::TypeSig::VOID,
+                    ::std::vec![#ty]
+                )),
+                {
+                    let ldarg0 = op(quote!(Ldarg_0));
+                    let stsfld = field_op(quote!(Stsfld), &backing);
+                    let ret = op(quote!(Ret));
+                    quote!(::std::vec![#ldarg0, #stsfld, #ret])
+                },
+            )
+        } else {
+            (
+                quote!(::hao::dotnet::signature::MethodSig::new_instance(
+                    ::hao::dotnet::signature::TypeSig::VOID,
+                    ::std::vec![#ty]
+                )),
+                {
+                    let ldarg0 = op(quote!(Ldarg_0));
+                    let ldarg1 = op(quote!(Ldarg_1));
+                    let stfld = field_op(quote!(Stfld), &backing);
+                    let ret = op(quote!(Ret));
+                    quote!(::std::vec![#ldarg0, #ldarg1, #stfld, #ret])
+                },
+            )
         };
-        let attr = m.unmanaged.then(|| quote! {
-            __method = __method.with_attribute(__module.corlib_attribute(
-                ::hao::dotnet::entries::well_known::SystemRuntimeInteropServicesType::UnmanagedCallersOnlyAttribute,
-            )?);
+        quote! {
+            #[allow(non_snake_case)]
+            let #set_bind = __class.add_method(
+                ::hao::dotnet::entries::Method::new(#accessor_flags, #set_name, #set_sig)
+                    .with_body(::hao::dotnet::il::MethodBody {
+                        instructions: #set_instrs,
+                        ..::core::default::Default::default()
+                    }),
+            );
+        }
+    });
+    let setter_handle = if p.has_set {
+        quote!(::core::option::Option::Some(#set_bind.clone()))
+    } else {
+        quote!(::core::option::Option::None)
+    };
+
+    Ok(quote! {
+        #[allow(non_snake_case)]
+        let #backing = __class.add_field(::hao::dotnet::entries::Field::new(
+            #backing_flags,
+            #prop_name,
+            ::hao::dotnet::signature::FieldSig { ty: #ty },
+        ));
+        #[allow(non_snake_case)]
+        let #get_bind = __class.add_method(
+            ::hao::dotnet::entries::Method::new(#accessor_flags, #get_name, #get_sig)
+                .with_body(::hao::dotnet::il::MethodBody {
+                    instructions: #get_instrs,
+                    ..::core::default::Default::default()
+                }),
+        );
+        #setter
+        __class.add_property(::hao::dotnet::entries::Property {
+            name: #prop_name.into(),
+            signature: ::hao::dotnet::signature::PropertySig {
+                has_this: #has_this,
+                ty: #ty,
+                params: ::std::vec![],
+            },
+            getter: ::core::option::Option::Some(#get_bind.clone()),
+            setter: #setter_handle,
+            ..::core::default::Default::default()
         });
-        registers.extend(quote! {
-            #[allow(unused_mut)]
-            let mut __method = ::hao::dotnet::entries::Method::public_static(
+    })
+}
+
+/// Register a method (static via `public_static`, or instance via `new` +
+/// `new_instance` when it has a `self` receiver).
+fn emit_method(m: &MethodDecl, is_static_class: bool) -> syn::Result<TokenStream> {
+    if is_static_class && m.instance {
+        return Err(syn::Error::new(
+            m.name.span(),
+            "an instance method (`self` receiver) is not allowed in a `static class`",
+        ));
+    }
+    let name = &m.name;
+    let name_str = name.to_string();
+    let ret = m.ret.type_sig()?;
+    let param_tys = m
+        .params
+        .iter()
+        .map(|(_, t)| t.type_sig())
+        .collect::<syn::Result<Vec<_>>>()?;
+    let body_expr = match &m.body {
+        Body::Managed(tokens) => {
+            let params = params_section(&m.params);
+            quote!(::hao::managed_body! { @from_class #params, #tokens })
+        }
+        // chain/expr: use the phase-1 binding.
+        Body::Chain(_) | Body::Expr(_) => quote!(#name),
+    };
+    let build = if m.instance {
+        quote! {
+            ::hao::dotnet::entries::Method::new(
+                ::hao::dotnet::md::streams::tables_stream::MethodFlags::Public
+                    | ::hao::dotnet::md::streams::tables_stream::MethodFlags::HideBySig,
+                #name_str,
+                ::hao::dotnet::signature::MethodSig::new_instance(
+                    #ret,
+                    ::std::vec![#(#param_tys),*],
+                ),
+            )
+        }
+    } else {
+        quote! {
+            ::hao::dotnet::entries::Method::public_static(
                 #name_str,
                 ::hao::dotnet::signature::MethodSig::new_static(
                     #ret,
                     ::std::vec![#(#param_tys),*],
                 ),
             )
-            .with_body(#body_expr);
-            #attr
-            #[allow(non_snake_case, unused_variables)]
-            let #name = ::hao::dotnet::il::MemberToken::Method(__class.add_method(__method));
-        });
+        }
+    };
+    let attr = m.unmanaged.then(|| quote! {
+        __method = __method.with_attribute(__module.corlib_attribute(
+            ::hao::dotnet::entries::well_known::SystemRuntimeInteropServicesType::UnmanagedCallersOnlyAttribute,
+        )?);
+    });
+    Ok(quote! {
+        #[allow(unused_mut)]
+        let mut __method = #build.with_body(#body_expr);
+        #attr
+        #[allow(non_snake_case, unused_variables)]
+        let #name = ::hao::dotnet::il::MemberToken::Method(__class.add_method(__method));
+    })
+}
+
+/// Register a constructor. `idx` selects its phase-1 body binding.
+fn emit_ctor(c: &CtorDecl, idx: usize) -> syn::Result<TokenStream> {
+    let param_tys = c
+        .params
+        .iter()
+        .map(|(_, t)| t.type_sig())
+        .collect::<syn::Result<Vec<_>>>()?;
+    let body_expr = match &c.body {
+        Body::Managed(tokens) => {
+            let params = params_section(&c.params);
+            quote!(::hao::managed_body! { @from_class #params, #tokens })
+        }
+        Body::Chain(_) | Body::Expr(_) => {
+            let bind = format_ident!("__ctor_body_{}", idx);
+            quote!(#bind)
+        }
+    };
+    let flags = ctor_flags();
+    Ok(quote! {
+        __class.add_method(
+            ::hao::dotnet::entries::Method::new(
+                #flags,
+                ".ctor",
+                ::hao::dotnet::signature::MethodSig::new_instance(
+                    ::hao::dotnet::signature::TypeSig::VOID,
+                    ::std::vec![#(#param_tys),*],
+                ),
+            )
+            .with_body(#body_expr),
+        );
+    })
+}
+
+/// A parameterless default ctor that chains to `object::.ctor`.
+fn emit_default_ctor() -> TokenStream {
+    let flags = ctor_flags();
+    let ldarg0 = op(quote!(Ldarg_0));
+    let ret = op(quote!(Ret));
+    quote! {
+        let __object_ctor = __module.import_method_on(
+            &__object,
+            ".ctor",
+            ::hao::dotnet::signature::MethodSig::new_instance(
+                ::hao::dotnet::signature::TypeSig::VOID,
+                ::std::vec![],
+            ),
+        )?;
+        __class.add_method(
+            ::hao::dotnet::entries::Method::new(
+                #flags,
+                ".ctor",
+                ::hao::dotnet::signature::MethodSig::new_instance(
+                    ::hao::dotnet::signature::TypeSig::VOID,
+                    ::std::vec![],
+                ),
+            )
+            .with_body(::hao::dotnet::il::MethodBody {
+                instructions: ::std::vec![
+                    #ldarg0,
+                    ::hao::dotnet::il::Instruction::call(__object_ctor),
+                    #ret,
+                ],
+                ..::core::default::Default::default()
+            }),
+        );
     }
+}
+
+pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
+    let module = &class.module;
+    let namespace = &class.namespace;
+    let type_name = class.type_name.to_string();
+    let is_static = class.is_static;
+
+    // Phase 1: bind chain/expr bodies in the caller's context.
+    let mut binds = TokenStream::new();
+    let mut ctor_idx = 0usize;
+    for item in &class.items {
+        match item {
+            Item::Method(m) => match &m.body {
+                Body::Chain(tokens) => {
+                    let name = &m.name;
+                    let params = params_section(&m.params);
+                    binds.extend(quote! {
+                        #[allow(non_snake_case)]
+                        let #name = ::hao::callchain! { @from_class #params, #tokens };
+                    });
+                }
+                Body::Expr(expr) => {
+                    let name = &m.name;
+                    binds.extend(quote! {
+                        #[allow(non_snake_case)]
+                        let #name = #expr;
+                    });
+                }
+                Body::Managed(_) => {}
+            },
+            Item::Ctor(c) => {
+                let bind = format_ident!("__ctor_body_{}", ctor_idx);
+                match &c.body {
+                    Body::Chain(tokens) => {
+                        let params = params_section(&c.params);
+                        binds.extend(quote! {
+                            let #bind = ::hao::callchain! { @from_class #params, #tokens };
+                        });
+                    }
+                    Body::Expr(expr) => {
+                        binds.extend(quote!(let #bind = #expr;));
+                    }
+                    Body::Managed(_) => {}
+                }
+                ctor_idx += 1;
+            }
+            Item::Field(_) | Item::Prop(_) => {}
+        }
+    }
+
+    // Phase 2: register each member in declaration order.
+    let mut members = TokenStream::new();
+    let mut has_ctor = false;
+    let mut ctor_idx = 0usize;
+    for item in &class.items {
+        match item {
+            Item::Field(f) => members.extend(emit_field(f, is_static)?),
+            Item::Prop(p) => members.extend(emit_prop(p, is_static)?),
+            Item::Method(m) => members.extend(emit_method(m, is_static)?),
+            Item::Ctor(c) => {
+                if is_static {
+                    return Err(syn::Error::new(
+                        class.type_name.span(),
+                        "a `ctor` is not allowed in a `static class`",
+                    ));
+                }
+                has_ctor = true;
+                members.extend(emit_ctor(c, ctor_idx)?);
+                ctor_idx += 1;
+            }
+        }
+    }
+
+    // Type creation differs by kind; the instance form also needs `object` for
+    // `extends` and (when auto-generating a default ctor) the base `.ctor`.
+    let create = if is_static {
+        quote!(let __class = __module.add_static_class(#namespace, #type_name)?;)
+    } else {
+        quote! {
+            let __object = __module.corlib_type(
+                ::hao::dotnet::entries::well_known::SystemType::Object,
+            )?;
+            let __class = __module.add_type(::hao::dotnet::entries::TypeDef::new(
+                ::hao::dotnet::md::streams::tables_stream::TypeAttributes::Public
+                    | ::hao::dotnet::md::streams::tables_stream::TypeAttributes::BeforeFieldInit,
+                #namespace,
+                #type_name,
+                ::core::option::Option::Some(__object.clone()),
+            ));
+        }
+    };
+    let default_ctor = (!is_static && !has_ctor).then(emit_default_ctor);
 
     Ok(quote! {{
         #binds
@@ -86,8 +437,9 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
         (move || -> ::hao::error::Result<
             ::hao::dotnet::entries::Entry<::hao::dotnet::entries::TypeDef>,
         > {
-            let __class = __module.add_static_class(#namespace, #type_name)?;
-            #registers
+            #create
+            #members
+            #default_ctor
             Ok(__class)
         })()
     }})
