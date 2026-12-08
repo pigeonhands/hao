@@ -74,12 +74,15 @@ impl Protection for TypeScramble {
         // reference to the resulting closed instantiation, so the method
         // scrambler below then treats e.g. `Holder<int,string>` as an ordinary
         // (closed) type.
-        if self.level >= Aggression::Max {
+        let gens = if self.level >= Aggression::Max {
             let gens = types::genericize_types(cx.module);
             if !gens.is_empty() {
                 rewrite::rewrite_module(cx.module, &gens);
             }
-        }
+            gens
+        } else {
+            Vec::new()
+        };
 
         let methods = cx.module.all_methods();
         let entry = cx.module.entry_point.clone();
@@ -89,6 +92,12 @@ impl Protection for TypeScramble {
         let mut scrambled: Vec<(Entry<Method>, Vec<TypeSig>)> = Vec::new();
         for method in &methods {
             if entry.as_ref().is_some_and(|e| Entry::ptr_eq(e, method)) {
+                continue;
+            }
+            // A method on a genericized type is obfuscated by the type generics
+            // already; method-scrambling it too would need its MethodSpec built
+            // on the type instantiation (deferred), so leave it alone.
+            if types::declared_on_genericized(method, &gens) {
                 continue;
             }
             if let Some(order) = scramble_method(method, self.level) {

@@ -30,9 +30,19 @@ pub struct Genericized {
 /// [`rewrite`](super::rewrite) to fix up references).
 pub fn genericize_types(module: &mut Module) -> Vec<Genericized> {
     let types = module.all_types();
+    // In-module base types: a type here extends another in-module type. A
+    // genericized type must have no in-module subclass (else the subclass's base
+    // reference and inherited layout would need rewriting too — deferred).
+    let subclassed: Vec<Entry<TypeDef>> = types
+        .iter()
+        .filter_map(|t| match &t.get().extends {
+            Some(TypeDefOrRef::TypeDef(base)) => Some(base.clone()),
+            _ => None,
+        })
+        .collect();
     let mut out = Vec::new();
     for ty in &types {
-        let Some(true_types) = plan(ty) else {
+        let Some(true_types) = plan(ty, &subclassed) else {
             continue;
         };
         apply(ty, &true_types);
@@ -53,7 +63,7 @@ pub fn genericize_types(module: &mut Module) -> Vec<Genericized> {
 
 /// The distinct field types to turn into generic params, or `None` if the type
 /// is not an eligible candidate.
-fn plan(ty: &Entry<TypeDef>) -> Option<Vec<TypeSig>> {
+fn plan(ty: &Entry<TypeDef>, subclassed: &[Entry<TypeDef>]) -> Option<Vec<TypeSig>> {
     let td = ty.get();
     if td.is_interface() || td.is_enum() || td.is_value_type() {
         return None;
@@ -61,9 +71,10 @@ fn plan(ty: &Entry<TypeDef>) -> Option<Vec<TypeSig>> {
     if !td.generic_params.is_empty() || td.name == "<Module>" {
         return None;
     }
-    // Sealed reference class only (keeps the instantiation closed, no subclass
-    // whose own layout would need the generics).
-    if !td.flags.contains(TypeAttributes::Sealed) {
+    // Reference class with no in-module subclass (a sealed class trivially
+    // qualifies; a plain class qualifies when nothing here extends it), so the
+    // instantiation stays closed and no subclass layout needs the generics.
+    if subclassed.iter().any(|b| Entry::ptr_eq(b, ty)) {
         return None;
     }
     // No self-referential fields, and every field a scramblable type.
@@ -115,6 +126,17 @@ fn apply(ty: &Entry<TypeDef>, true_types: &[TypeSig]) {
         }
     }
     td.name = format!("{}`{}", td.name, n);
+}
+
+/// Whether `m` is declared on one of the genericized types.
+pub(super) fn declared_on_genericized(m: &Entry<Method>, gens: &[Genericized]) -> bool {
+    gens.iter().any(|g| {
+        g.type_def
+            .get()
+            .methods
+            .iter()
+            .any(|gm| Entry::ptr_eq(gm, m))
+    })
 }
 
 /// Whether `t` mentions the type `ty` (directly or nested).
