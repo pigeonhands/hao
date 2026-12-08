@@ -108,6 +108,55 @@ assert_eq!(instance.type_name, "Game.Player");
 See `hao::dotnet::bind` for the trait and value model, and the `hao-vm`
 `object_input` example for the full round-trip against a module.
 
+The derive also emits `hao::dotnet::bind::DotnetType` (the type-level
+`DOTNET_NAME` + `DOTNET_FIELDS`), which is what lets the IL macros below resolve
+a bound type from the Rust type alone.
+
+## Bound arguments in the IL macros
+
+Given a module, `managed_body!` and `dotnet_class!` can take a `bind(T)` argument
+(for `T: DotnetType`), resolve its .NET type automatically, and read, write or
+`construct` its fields — no hand-written `types { .. }` or `raw` `ldfld`:
+
+```rust
+#[derive(DotnetObject)]
+#[dotnet(name = "Game.Player")]
+struct Player {
+    #[dotnet(rename = "Health")]
+    health: i32,
+}
+
+// dotnet_class! supplies the module; the param type + fields resolve themselves.
+let heals = hao::dotnet_class! { &mut module =>
+    static class "App".Heals {
+        fn Heal(p: bind(Player)) -> () = managed {
+            body {
+                let h: i32 = p.Health;   // ldfld Game.Player::Health
+                let h2: i32 = h + 10;
+                p.Health = h2;           // stfld Game.Player::Health
+                return;
+            }
+        };
+    }
+}?;
+
+// standalone managed_body! takes an explicit `module:` and can `construct` one:
+let make = hao::managed_body! {
+    module: &mut module,
+    params(),
+    result: object,
+    body {
+        let p: bind(Player) = construct(Player { health: 100 });  // newobj + stfld
+        return p;
+    },
+}?;
+```
+
+With a module in scope the expansion is `hao::error::Result<MethodBody>` (the
+types/fields are resolved fallibly); without one it stays an infallible
+`MethodBody` and `bind`/field/`construct` are a compile error. `construct`
+currently handles constant, flat objects (nested objects/arrays are a follow-up).
+
 ## Using the macros
 
 Because a procedural macro emits absolute paths, the generated code refers to

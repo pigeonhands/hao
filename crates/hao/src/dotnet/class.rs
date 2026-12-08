@@ -17,6 +17,8 @@
 //!         ctor(start: i32) = body;    // a constructor (this is arg 0)
 //!         fn Bump(self, by: i32) -> () = body;  // instance method (self = this)
 //!         fn Make() -> object = body;           // static method (no self)
+//!         fn Heal(p: bind(Player)) -> () = body; // bound arg: p's .NET type +
+//!                                                // fields resolve from the Rust type
 //!     }
 //! }
 //! ```
@@ -39,6 +41,15 @@
 //! injected, so the body repeats neither `params(..)` nor `result:` and the
 //! registered signature can never drift out of sync with the body. (Auto-property
 //! accessors need no body: the macro emits their field access directly.)
+//!
+//! # Bound arguments
+//!
+//! A parameter may be `bind(T)`, where `T` is a Rust type implementing
+//! [`DotnetType`](crate::dotnet::bind::DotnetType) (via
+//! `#[derive(DotnetObject)]`). The macro resolves its .NET type for the signature
+//! and forwards the module into the `managed { .. }` body, so the body can read
+//! and write the argument's fields (`let h = p.Health; p.Health = h;`) or
+//! `construct` a bound object — see [`managed_body!`](crate::managed_body).
 //!
 //! The macro itself is a procedural macro in the `hao-macros` crate, re-exported
 //! as [`crate::dotnet_class`].

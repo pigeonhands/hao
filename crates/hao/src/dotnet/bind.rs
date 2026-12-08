@@ -9,6 +9,11 @@
 //! materializes the instance into its own representation. `#[derive(DotnetObject)]`
 //! (in `hao-macros`) generates the impl from a struct's fields.
 //!
+//! The derive also emits [`DotnetType`] — the type's .NET name and field names as
+//! associated consts, reachable without a value — which the IL macros use to
+//! resolve a `bind(T)` argument's type and fields (see
+//! [`managed_body!`](crate::managed_body) / [`dotnet_class!`](crate::dotnet_class)).
+//!
 //! # Example
 //!
 //! Describe a Rust value, then resolve its type against a module built with

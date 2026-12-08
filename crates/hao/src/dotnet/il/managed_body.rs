@@ -32,6 +32,11 @@
 //! - **result/return** — `result = <src>;` writes the return slot (`<src>` is a
 //!   local, `const <expr>`, or an `[recv.]m(args)` call); `return;` branches to
 //!   the single epilogue; and `return <src>;` is sugar that does both at once.
+//! - **bound args** — with an optional `module: <expr>,` a `bind(T)` param/local
+//!   (`T: DotnetType`) resolves its .NET type against the module, so the body can
+//!   read (`let x: ty = obj.Field;`) and write (`obj.Field = v;`) its fields, or
+//!   `construct` one (`let p: bind(T) = construct(<a T value>);`). A module makes
+//!   the macro expand to [`Result`](crate::error::Result)`<MethodBody>`.
 //!
 //! Anything not expressed by a form drops to the `raw | e | { ... }` escape
 //! hatch, which hands back the [`Emitter`] for direct use.

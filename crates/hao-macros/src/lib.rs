@@ -60,6 +60,24 @@ pub fn callchain(input: TokenStream) -> TokenStream {
 ///     },
 /// };
 /// ```
+///
+/// With an optional `module: <expr>,`, a `bind(T)` parameter/local (`T:
+/// DotnetType`) resolves its .NET type and fields, so the body can read/write
+/// them or `construct` the object (the expansion is then `Result<MethodBody>`):
+///
+/// ```ignore
+/// let body = hao::managed_body! {
+///     module: &mut module,
+///     params(p: bind(Player)),
+///     result: (),
+///     body {
+///         let h: i32 = p.Health;   // ldfld
+///         let h2: i32 = h + 10;
+///         p.Health = h2;           // stfld
+///         return;
+///     },
+/// }?;
+/// ```
 #[proc_macro]
 pub fn managed_body(input: TokenStream) -> TokenStream {
     let body = syn::parse_macro_input!(input as managed_body::ManagedBody);
@@ -77,6 +95,20 @@ pub fn managed_body(input: TokenStream) -> TokenStream {
 ///         prop X: i32;                 // backing field + get_X/set_X + a Property row
 ///         ctor(x: i32) = ctor_body;    // else a default ctor is generated
 ///         fn Translate(self, dx: i32) -> () = translate_body;  // instance method
+///     }
+/// }?;
+/// ```
+///
+/// A parameter may be `bind(T)` (for `T: DotnetType`): dotnet_class! resolves its
+/// .NET type for the signature and forwards its module into `managed { .. }`
+/// bodies, so they can read/write the argument's fields or `construct` one:
+///
+/// ```ignore
+/// let heals = hao::dotnet_class! { &mut module =>
+///     static class "App".Heals {
+///         fn Heal(p: bind(Player)) -> () = managed {
+///             body { let h: i32 = p.Health; p.Health = h + 10; return; }
+///         };
 ///     }
 /// }?;
 /// ```
