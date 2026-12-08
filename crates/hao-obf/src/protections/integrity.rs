@@ -237,7 +237,6 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
                     get_pkcs1: static get_pkcs1,
                     exit: static exit,
                 },
-                result: (),
                 body {
                     let asm: Assembly = get_exec();
                     let loc: string = asm.get_loc();

@@ -616,9 +616,18 @@ impl Parse for ManagedBody {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut params = Vec::new();
         let mut from_class = false;
+        // A result type injected by `dotnet_class!` via `@from_class result(ty)`
+        // (from the `fn … -> ty`), so the body omits the usual `result: ty`.
+        let mut injected_result: Option<LocalType> = None;
         if input.peek(Token![@]) {
             input.parse::<Token![@]>()?;
             input.parse::<kw::from_class>()?;
+            if input.peek(kw::result) {
+                input.parse::<kw::result>()?;
+                let content;
+                parenthesized!(content in input);
+                injected_result = Some(content.parse()?);
+            }
             input.parse::<kw::params>()?;
             params = parse_params(input)?;
             input.parse::<Token![,]>()?;
@@ -653,16 +662,27 @@ impl Parse for ManagedBody {
             input.parse::<Token![,]>()?;
         }
 
-        input.parse::<kw::result>()?;
-        input.parse::<Token![:]>()?;
-        let result: LocalType = input.parse()?;
-        let result_default = if input.peek(Token![=]) {
-            input.parse::<Token![=]>()?;
-            Some(input.parse::<LitInt>()?)
+        let (result, result_default) = if input.peek(kw::result) {
+            // An explicit `result: ty [= default]`: required for a standalone
+            // body, and still allowed with an injected type when a slot default
+            // is needed (it wins over the injected type).
+            input.parse::<kw::result>()?;
+            input.parse::<Token![:]>()?;
+            let result: LocalType = input.parse()?;
+            let result_default = if input.peek(Token![=]) {
+                input.parse::<Token![=]>()?;
+                Some(input.parse::<LitInt>()?)
+            } else {
+                None
+            };
+            input.parse::<Token![,]>()?;
+            (result, result_default)
+        } else if let Some(r) = injected_result {
+            // The return type came from the surrounding `fn … -> ty`.
+            (r, None)
         } else {
-            None
+            return Err(input.error("expected `result: <type>`"));
         };
-        input.parse::<Token![,]>()?;
 
         input.parse::<kw::body>()?;
         let body = parse_block_stmts(input)?;

@@ -157,7 +157,6 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
                     read_trailer: static ReadTrailer,
                     exit: static exit,
                 },
-                result: (),
                 body {
                     let asm: Assembly = get_exec();
                     let loc: string = asm.get_loc();

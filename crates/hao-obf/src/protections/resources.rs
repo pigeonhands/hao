@@ -159,7 +159,6 @@ fn inject_decrypt(module: &mut Module, key: u8) -> Result<Entry<Method>> {
                     to_array: virtual to_array,
                     xor: static XorBuf,
                 },
-                result: stream,
                 body {
                     if s {
                         let ms: Mem = new_ms();

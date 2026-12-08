@@ -32,13 +32,12 @@
 //!         fn Offset(self, dx: i32) -> () = offset_body;  // instance method, prebuilt body
 //!
 //!         // A static method with an inline `managed { .. }` body — the `fn`
-//!         // signature supplies `a`/`b`, so the body omits `params(..)`:
+//!         // signature supplies `a`/`b` *and* the `-> i32` return type, so the
+//!         // body omits both `params(..)` and `result: ..`:
 //!         fn Sum(a: i32, b: i32) -> i32 = managed {
-//!             result: i32,
 //!             body {
 //!                 let s: i32 = a + b;
-//!                 result = s;
-//!                 return;
+//!                 return s;
 //!             }
 //!         };
 //!     }

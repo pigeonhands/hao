@@ -229,7 +229,10 @@ fn emit_method(m: &MethodDecl, is_static_class: bool) -> syn::Result<TokenStream
     let body_expr = match &m.body {
         Body::Managed(tokens) => {
             let params = params_section(&m.params);
-            quote!(::hao::managed_body! { @from_class #params, #tokens })
+            // Forward the `fn … -> ty` return type into the body's result slot,
+            // so a `managed { .. }` body never repeats it as `result: ty`.
+            let ret_ty = &m.ret;
+            quote!(::hao::managed_body! { @from_class result(#ret_ty) #params, #tokens })
         }
         // chain/expr: use the phase-1 binding.
         Body::Chain(_) | Body::Expr(_) => quote!(#name),
@@ -281,7 +284,8 @@ fn emit_ctor(c: &CtorDecl, idx: usize) -> syn::Result<TokenStream> {
     let body_expr = match &c.body {
         Body::Managed(tokens) => {
             let params = params_section(&c.params);
-            quote!(::hao::managed_body! { @from_class #params, #tokens })
+            // A constructor returns void; inject `result(())`.
+            quote!(::hao::managed_body! { @from_class result(()) #params, #tokens })
         }
         Body::Chain(_) | Body::Expr(_) => {
             let bind = format_ident!("__ctor_body_{}", idx);

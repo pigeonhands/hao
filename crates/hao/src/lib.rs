@@ -197,11 +197,9 @@ pub use hao_macros::managed_body;
 ///     static class "Example".Entry {
 ///         fn Zero() -> i32 = zero;   // any MethodBody expression
 ///         fn Add(a: i32, b: i32) -> i32 = managed {   // or an inline managed_body!
-///             result: i32,
-///             body {
+///             body {                                   // return type comes from `-> i32`
 ///                 let s: i32 = a + b;
-///                 result = s;
-///                 return;
+///                 return s;
 ///             }
 ///         };
 ///     }
