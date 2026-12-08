@@ -500,7 +500,7 @@ impl Value {
 /// The CLR zero-initialized default for a field of type `ty`: `0` for integers
 /// (and `bool`/`char`), `0.0` for floating point, `null` for reference types,
 /// and [`Value::Unknown`] for anything not modeled (structs, pointers, generics).
-fn zero_default(ty: &TypeSig) -> Value {
+pub(crate) fn zero_default(ty: &TypeSig) -> Value {
     use PrimitiveType as P;
     match ty {
         TypeSig::Primitive(p) => match p {

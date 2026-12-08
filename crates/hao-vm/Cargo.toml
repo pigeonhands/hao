@@ -20,6 +20,9 @@ std-fs = []
 [dependencies]
 hao = { version = "0.0.22", path = "../hao" }
 
+[dev-dependencies]
+hao-obf = { version = "0.0.2", path = "../hao-obf" }
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]

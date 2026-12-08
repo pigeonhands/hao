@@ -3,7 +3,7 @@
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 
 use crate::interp::{is_interpretable_with_statics, run, VmOptions, VmReport, MAX_CALL_DEPTH};
-use crate::value::Value;
+use crate::value::{zero_default, Value};
 
 /// A shared static-field store: each static's value, matched by the field's
 /// identity, and the types whose static constructor has run. Threaded across
@@ -24,13 +24,22 @@ impl StaticStore {
         Self::default()
     }
 
-    /// The value of static `field` (`Unknown` if never written).
+    /// The value of static `field`. A field present in the store reads as its
+    /// stored value. A field *absent* from the store reads as its CLR
+    /// zero-initialized default (`0`/`0.0`/`null`) once its declaring type has
+    /// been initialized — a `.cctor` that ran without writing it leaves it
+    /// implicit-zero, as the runtime guarantees (e.g. an `int` stack pointer).
+    /// Before the type is initialized the value is genuinely unknown (a `.cctor`
+    /// may set it), so it reads as `Unknown` — never a fabricated zero.
     pub fn get(&self, field: &Entry<Field>) -> Value {
-        self.fields
-            .iter()
-            .find(|(f, _)| f.ptr_eq(field))
-            .map(|(_, v)| v.clone())
-            .unwrap_or(Value::Unknown)
+        if let Some((_, v)) = self.fields.iter().find(|(f, _)| f.ptr_eq(field)) {
+            return v.clone();
+        }
+        let fd = field.get();
+        match fd.declaring_type.upgrade() {
+            Some(ty) if self.is_initialized(&ty) => zero_default(&fd.signature.ty),
+            _ => Value::Unknown,
+        }
     }
 
     /// Sets static `field` to `value`.
@@ -266,5 +275,36 @@ mod tests {
         });
         let value = run_method_explained_with(&run, &[], &mut StaticStore::new(), init()).unwrap();
         assert_eq!(value, Value::I32(5));
+    }
+
+    #[test]
+    fn an_initialized_types_unwritten_static_reads_as_zero() {
+        // Mirrors hao-obf's `HaoVm::Sp`: the `.cctor` writes `Base` but leaves the
+        // `int` static `Sp` unwritten, so after initialization `Sp` is implicit
+        // zero. `Run() => Sp` must fold to 0, not `Unknown`.
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let (vm, f) = class(&mut module, "Vm", &["Base", "Sp"]);
+        let base = f[0].clone();
+        let sp = f[1].clone();
+        add_cctor(&vm, |e| {
+            e.ldc_i4(100).stsfld(base.clone());
+        });
+        let run = reader(&mut module, |e| {
+            e.ldsfld(sp.clone());
+        });
+
+        // With init_types on: reading `Sp` runs `Vm::.cctor` (writing `Base`,
+        // marking `Vm` initialized); `Sp` is then a known implicit zero.
+        let mut statics = StaticStore::new();
+        let value = run_method_explained_with(&run, &[], &mut statics, init()).unwrap();
+        assert_eq!(value, Value::I32(0));
+        assert_eq!(statics.get(&base), Value::I32(100));
+
+        // Off (the default), `Vm` is never initialized, so `Sp` stays `Unknown`
+        // (we must not fabricate a zero a `.cctor` might have overwritten) and the
+        // run can't fold.
+        let off =
+            run_method_explained_with(&run, &[], &mut StaticStore::new(), VmOptions::default());
+        assert!(off.is_err());
     }
 }
