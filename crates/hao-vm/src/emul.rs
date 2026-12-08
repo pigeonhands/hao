@@ -70,6 +70,16 @@ impl Emulator {
         self.stack.clear();
     }
 
+    /// The argument slots (the receiver first, for an instance method).
+    pub fn args(&self) -> &[Value] {
+        &self.args
+    }
+
+    /// The local slots.
+    pub fn locals(&self) -> &[Value] {
+        &self.locals
+    }
+
     fn arg(&self, i: usize) -> Value {
         self.args.get(i).cloned().unwrap_or(Value::Unknown)
     }

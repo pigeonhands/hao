@@ -18,6 +18,7 @@ use std::rc::Rc;
 use hao::dotnet::entries::{Entry, Field, Method, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
+use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
 use crate::value::{Object, ObjectState, Value};
 use crate::{intrinsics, opcodes};
@@ -86,6 +87,9 @@ pub struct VmOptions<'a> {
     /// interpret a decrypter that reads a key/blob from a manifest resource (a
     /// deobfuscator backs it with the module's own resources).
     pub resources: Option<&'a dyn ResourceProvider>,
+    /// A debugger, or `None` (the default): sees every instruction before it
+    /// executes and can change the frame, jump, or stop (see [`DebugHook`]).
+    pub debug: Option<&'a dyn DebugHook>,
 }
 
 impl Default for VmOptions<'_> {
@@ -94,6 +98,7 @@ impl Default for VmOptions<'_> {
             budget: DEFAULT_BUDGET,
             io: None,
             resources: None,
+            debug: None,
         }
     }
 }
@@ -104,6 +109,7 @@ impl std::fmt::Debug for VmOptions<'_> {
             .field("budget", &self.budget)
             .field("io", &self.io.is_some())
             .field("resources", &self.resources.is_some())
+            .field("debug", &self.debug.is_some())
             .finish()
     }
 }
@@ -125,6 +131,7 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
         ..VmOptions::default()
     };
     run(
+        None,
         body,
         args,
         opts,
@@ -167,7 +174,7 @@ pub fn eval_with_statics_options(
     if !is_interpretable_stateful(body) {
         return None;
     }
-    run(body, args, opts, statics, 0, &mut VmReport::default()).filter(Value::is_known)
+    run(None, body, args, opts, statics, 0, &mut VmReport::default()).filter(Value::is_known)
 }
 
 /// Interprets an in-module `method` with concrete `args`, returning the value it
@@ -205,7 +212,16 @@ pub fn run_method_with_options(
     if !is_interpretable_stateful(&body) {
         return None;
     }
-    run(&body, args, opts, statics, 0, &mut VmReport::default()).filter(Value::is_known)
+    run(
+        Some(method),
+        &body,
+        args,
+        opts,
+        statics,
+        0,
+        &mut VmReport::default(),
+    )
+    .filter(Value::is_known)
 }
 
 /// What the interpreter collected about why a run produced no foldable value.
@@ -214,6 +230,8 @@ pub struct VmReport {
     /// BCL/intrinsic methods called that the interpreter does not model, in the
     /// order encountered. The first is usually the thing to implement next.
     pub unmodeled_calls: Vec<String>,
+    /// A debugger stopped the run.
+    pub stopped: bool,
 }
 
 /// Why [`run_method_explained`] could not fold a concrete value.
@@ -224,12 +242,15 @@ pub enum VmError {
     /// Interpretation bailed or left only an `Unknown` value; `report` lists the
     /// unmodeled calls encountered along the way.
     Unresolved(VmReport),
+    /// A debugger ([`VmOptions::debug`]) stopped the run.
+    Stopped,
 }
 
 impl std::fmt::Display for VmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             VmError::NotInterpretable => f.write_str("method is not interpretable"),
+            VmError::Stopped => f.write_str("stopped by the debugger"),
             VmError::Unresolved(r) if r.unmodeled_calls.is_empty() => {
                 f.write_str("could not fold a concrete value")
             }
@@ -262,8 +283,9 @@ pub fn run_method_explained_with(
         return Err(VmError::NotInterpretable);
     }
     let mut report = VmReport::default();
-    match run(&body, args, opts, statics, 0, &mut report).filter(Value::is_known) {
+    match run(Some(method), &body, args, opts, statics, 0, &mut report).filter(Value::is_known) {
         Some(v) => Ok(v),
+        None if report.stopped => Err(VmError::Stopped),
         None => Err(VmError::Unresolved(report)),
     }
 }
@@ -272,6 +294,7 @@ pub fn run_method_explained_with(
 const MAX_CALL_DEPTH: usize = 64;
 
 fn run(
+    method: Option<&Entry<Method>>,
     body: &MethodBody,
     args: &[Value],
     opts: VmOptions<'_>,
@@ -279,7 +302,9 @@ fn run(
     depth: usize,
     report: &mut VmReport,
 ) -> Option<Value> {
-    let code = &body.instructions;
+    // With a debugger the frame gets its own copy of the body (made when it's
+    // first changed), so an edit affects this run of this frame only.
+    let mut body = std::borrow::Cow::Borrowed(body);
     let mut emu = Emulator::new(args.len(), body.locals.len());
     for (i, a) in args.iter().enumerate() {
         emu.set_arg(i, a.clone());
@@ -287,11 +312,33 @@ fn run(
 
     let mut pc = 0usize;
     let mut steps = 0usize;
-    while pc < code.len() {
+    while pc < body.instructions.len() {
         steps += 1;
         if steps > opts.budget {
             return None;
         }
+        if let Some(hook) = opts.debug {
+            let mut frame = Frame {
+                method,
+                depth,
+                pc,
+                emu: &mut emu,
+                body: body.to_mut(),
+                statics,
+            };
+            match hook.step(&mut frame) {
+                DebugAction::Continue => {}
+                DebugAction::Jump(to) => {
+                    pc = to;
+                    continue;
+                }
+                DebugAction::Stop => {
+                    report.stopped = true;
+                    return None;
+                }
+            }
+        }
+        let code = &body.instructions;
         let insn = &code[pc];
         pc = match insn.opcode {
             // Reaching `ret` is a successful completion: return the value on the
@@ -840,7 +887,15 @@ fn invoke(
             *arg = emu.local(n);
         }
     }
-    match run(&body, &call_args, opts, statics, depth + 1, report) {
+    match run(
+        Some(method),
+        &body,
+        &call_args,
+        opts,
+        statics,
+        depth + 1,
+        report,
+    ) {
         // A real bail: the method couldn't be fully interpreted, so its side
         // effects are incomplete and any result untrustworthy — abandon the whole
         // evaluation rather than silently proceed with half-applied state.
@@ -896,7 +951,15 @@ fn construct(
     // Run the constructor over the new object. A bail means it couldn't be fully
     // interpreted, so the instance is only partially initialized — abandon rather
     // than push a half-built object whose fields would read as misleading defaults.
-    run(&body, &call_args, opts, statics, depth + 1, report)?;
+    run(
+        Some(&ctor),
+        &body,
+        &call_args,
+        opts,
+        statics,
+        depth + 1,
+        report,
+    )?;
     emu.push(Value::Object(obj));
     Some(())
 }

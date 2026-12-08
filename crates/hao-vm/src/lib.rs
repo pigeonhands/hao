@@ -52,12 +52,15 @@
 //! - [`value`] — the [`Value`] model shared by both layers.
 //! - [`emul`] — the abstract emulator (one straight-line instruction at a time).
 //! - [`interp`] — the concrete, control-flow-following interpreter.
+//! - [`debug`] — a [`DebugHook`] that sees each instruction of a run and can
+//!   change the frame, jump or stop: what a debugger is built on.
 //! - `intrinsics` — the BCL methods the interpreter models directly, one
 //!   submodule per .NET namespace; the extension point for new library support
 //!   (crate-internal). Unmodeled calls fall back to a signature-driven stub.
 //! - `opcodes` — opcode classification driving interpretability (crate-internal).
 
 pub mod convert;
+pub mod debug;
 pub mod emul;
 pub mod interp;
 pub mod value;
@@ -66,6 +69,7 @@ mod intrinsics;
 mod opcodes;
 
 pub use convert::{IntoVmObject, IntoVmValue};
+pub use debug::{DebugAction, DebugHook, Frame};
 pub use emul::Emulator;
 #[cfg(feature = "std-fs")]
 pub use interp::StdFileIo;
