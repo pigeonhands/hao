@@ -197,10 +197,18 @@ pub use hao_macros::managed_body;
 /// let class = hao::dotnet_class! { &mut module =>
 ///     static class "Example".Entry {
 ///         fn Zero() -> i32 = zero;   // any MethodBody expression
+///         fn Add(a: i32, b: i32) -> i32 = managed {   // or an inline managed_body!
+///             result: i32,
+///             body {
+///                 let s: i32 = a + b;
+///                 result = s;
+///                 return;
+///             }
+///         };
 ///     }
 /// }
 /// .unwrap();
-/// assert_eq!(class.get().methods.len(), 1);
+/// assert_eq!(class.get().methods.len(), 2);
 /// ```
 ///
 /// A plain `class` with an auto-property (a backing field, `get_X`/`set_X` and
