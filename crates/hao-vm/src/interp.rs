@@ -21,7 +21,6 @@ use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
 pub use crate::statics::StaticStore;
-use crate::statics::{static_get, static_set};
 use crate::value::{Object, ObjectState, Value};
 use crate::{intrinsics, opcodes};
 
@@ -414,13 +413,13 @@ fn run(
                 pc + 1
             }
             OpCode::Ldsfld => {
-                let value = static_get(statics, &field_operand(insn)?);
+                let value = statics.get(&field_operand(insn)?);
                 emu.push(value);
                 pc + 1
             }
             OpCode::Stsfld => {
                 let value = emu.pop();
-                static_set(statics, &field_operand(insn)?, value);
+                statics.set(&field_operand(insn)?, value);
                 pc + 1
             }
             // Instance-field read/write on a modeled object (or a value-type
