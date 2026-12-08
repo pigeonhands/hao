@@ -20,6 +20,8 @@ use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
+pub use crate::statics::StaticStore;
+use crate::statics::{static_get, static_set};
 use crate::value::{Object, ObjectState, Value};
 use crate::{intrinsics, opcodes};
 
@@ -141,14 +143,6 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
     )
     .filter(Value::is_known)
 }
-
-/// A shared static-field store: `(field, value)` pairs, matched by identity.
-/// Threaded across runs so one method's `stsfld` is visible to another's
-/// `ldsfld` (a decoder populating a buffer that a decrypter later reads).
-pub type StaticStore = Vec<(
-    hao::dotnet::entries::Entry<hao::dotnet::entries::Field>,
-    Value,
-)>;
 
 /// Like [`eval`], but sharing `statics` across calls and permitting `ldsfld`/
 /// `stsfld` (which stateless [`eval`] rejects, since inlining a method that
@@ -790,30 +784,6 @@ fn field_receiver(receiver: Value, field: &Entry<Field>, emu: &mut Emulator) -> 
             Some(obj)
         }
         _ => None,
-    }
-}
-
-/// Reads a static's value from the store (`Unknown` if never written).
-fn static_get(
-    statics: &StaticStore,
-    field: &hao::dotnet::entries::Entry<hao::dotnet::entries::Field>,
-) -> Value {
-    statics
-        .iter()
-        .find(|(f, _)| f.ptr_eq(field))
-        .map(|(_, v)| v.clone())
-        .unwrap_or(Value::Unknown)
-}
-
-/// Writes a static's value into the store.
-fn static_set(
-    statics: &mut StaticStore,
-    field: &hao::dotnet::entries::Entry<hao::dotnet::entries::Field>,
-    value: Value,
-) {
-    match statics.iter_mut().find(|(f, _)| f.ptr_eq(field)) {
-        Some(slot) => slot.1 = value,
-        None => statics.push((field.clone(), value)),
     }
 }
 

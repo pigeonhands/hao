@@ -67,6 +67,7 @@ pub mod value;
 
 mod intrinsics;
 mod opcodes;
+mod statics;
 
 pub use convert::{into_vm, IntoVmObject, IntoVmValue};
 pub use debug::{DebugAction, DebugHook, Frame};
