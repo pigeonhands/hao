@@ -1,10 +1,15 @@
 //! Evaluate IL two ways: abstract emulation of a straight-line run, and concrete
 //! interpretation of a whole method (branches and loops included).
 //!
+//! The two bodies also show when each authoring style fits: the straight-line
+//! stack expression is clearest hand-built with [`Emitter`]; the method with a
+//! real loop reads best as [`managed_body!`](hao::managed_body) — the same macro
+//! the VM uses to emit its own interpreter.
+//!
 //! Run with: `cargo run -p hao-vm --example evaluate`
 
 use hao::dotnet::il::{Emitter, OpCode};
-use hao::dotnet::signature::TypeSig;
+use hao::managed_body;
 use hao_vm::{eval, Emulator, Value};
 
 fn main() {
@@ -29,32 +34,20 @@ fn main() {
 
     // --- Concrete interpretation: a method with a real loop -------------------
     // int sum = 0; for (int i = 0; i < n; i++) sum += i; return sum;   (n = arg0)
-    let loop_body = Emitter::build(|e| {
-        let sum = e.declare_local(TypeSig::INT32);
-        let i = e.declare_local(TypeSig::INT32);
-        let head = e.label();
-        let body_l = e.label();
-        e.ldc_i4(0);
-        e.stloc(sum);
-        e.ldc_i4(0);
-        e.stloc(i);
-        e.branch(OpCode::Br, head);
-        e.mark(body_l);
-        e.ldloc(sum);
-        e.ldloc(i);
-        e.op(OpCode::Add);
-        e.stloc(sum);
-        e.ldloc(i);
-        e.ldc_i4(1);
-        e.op(OpCode::Add);
-        e.stloc(i);
-        e.mark(head);
-        e.ldloc(i);
-        e.ldarg(0);
-        e.branch(OpCode::Blt, body_l);
-        e.ldloc(sum);
-        e.ret();
-    });
+    let loop_body = managed_body! {
+        params(n: i32),
+        result: i32,
+        body {
+            let sum: i32 = 0;
+            let i: i32 = 0;
+            while i < n {
+                sum += i;
+                i += 1;
+            }
+            result = sum;
+            return;
+        },
+    };
     for n in [5, 10] {
         let r = eval(&loop_body, &[Value::I32(n)]);
         println!("concrete:  sum(0..{n})                => {r:?}");
