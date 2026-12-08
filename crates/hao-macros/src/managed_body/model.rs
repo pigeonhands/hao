@@ -91,21 +91,10 @@ pub(crate) enum Stmt {
         op: Ident,
         b: Operand,
     },
-    ResultLocal {
-        src: Ident,
-    },
-    ResultConst {
-        c: Expr,
-    },
-    ResultRecvCall {
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    ResultCall {
-        m: Ident,
-        args: Vec<Arg>,
-    },
+    /// `result = <source>;` — store into the return slot, no exit.
+    SetResult(ResultSource),
+    /// `return <source>;` — store into the return slot, then exit.
+    ReturnValue(ResultSource),
     DiscardRecvCall {
         recv: Ident,
         m: Ident,
@@ -185,6 +174,23 @@ pub(crate) enum Stmt {
         m: Ident,
         args: Vec<Arg>,
     },
+}
+
+/// The right-hand side of `result = <source>;` and `return <source>;`: what to
+/// push and store into the return slot. Shared so both spell the same shapes.
+pub(crate) enum ResultSource {
+    /// `const <expr>` — a constant pushed with `ldc_i4`.
+    Const(Expr),
+    /// a local, loaded.
+    Local(Ident),
+    /// `recv.m(args)` — an instance call.
+    RecvCall {
+        recv: Ident,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    /// `m(args)` — a static/direct call.
+    Call { m: Ident, args: Vec<Arg> },
 }
 
 pub(crate) enum WhileCond {

@@ -160,8 +160,7 @@ pub use hao_macros::callchain;
 ///     result: i32,
 ///     body {
 ///         let d: i32 = n + n;
-///         result = d;
-///         return;
+///         return d;            // sugar for `result = d; return;`
 ///     },
 /// };
 /// assert!(!body.instructions.is_empty());

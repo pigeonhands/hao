@@ -7,7 +7,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::{braced, bracketed, parenthesized, Block, Expr, Ident, LitInt, Token};
 
 use super::model::{
-    Arg, Catch, IfCond, ManagedBody, MethodDecl, Operand, Stmt, TypeDecl, TypeKind, WhileCond,
+    Arg, Catch, IfCond, ManagedBody, MethodDecl, Operand, ResultSource, Stmt, TypeDecl, TypeKind,
+    WhileCond,
 };
 use super::ty::LocalType;
 
@@ -130,17 +131,51 @@ fn parse_index(input: ParseStream) -> syn::Result<Operand> {
     content.parse()
 }
 
+/// Parse the right-hand side shared by `result = <source>;` and
+/// `return <source>;` (consuming the trailing `;`): a `const <expr>`, a bare
+/// local, a `recv.m(args)` instance call, or an `m(args)` direct call.
+fn parse_result_source(input: ParseStream) -> syn::Result<ResultSource> {
+    if input.peek(Token![const]) {
+        input.parse::<Token![const]>()?;
+        let c: Expr = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(ResultSource::Const(c));
+    }
+    let first: Ident = input.call(Ident::parse_any)?;
+    if input.peek(Token![;]) {
+        input.parse::<Token![;]>()?;
+        return Ok(ResultSource::Local(first));
+    }
+    if input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        let m: Ident = input.parse()?;
+        let args = parse_args(input)?;
+        input.parse::<Token![;]>()?;
+        return Ok(ResultSource::RecvCall {
+            recv: first,
+            m,
+            args,
+        });
+    }
+    let args = parse_args(input)?;
+    input.parse::<Token![;]>()?;
+    Ok(ResultSource::Call { m: first, args })
+}
+
 impl Parse for Stmt {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         // `let ...`
         if input.peek(Token![let]) {
             return parse_let(input);
         }
-        // `return;`
+        // `return;` (bare exit) or `return <source>;` (set the slot, then exit)
         if input.peek(Token![return]) {
             input.parse::<Token![return]>()?;
-            input.parse::<Token![;]>()?;
-            return Ok(Stmt::Return);
+            if input.peek(Token![;]) {
+                input.parse::<Token![;]>()?;
+                return Ok(Stmt::Return);
+            }
+            return Ok(Stmt::ReturnValue(parse_result_source(input)?));
         }
         // `for x: Ty in arr { .. }`
         if input.peek(Token![for]) {
@@ -226,36 +261,11 @@ impl Parse for Stmt {
                 body,
             });
         }
-        // `result = ...`
+        // `result = <source>;`
         if input.peek(kw::result) && input.peek2(Token![=]) {
             input.parse::<kw::result>()?;
             input.parse::<Token![=]>()?;
-            if input.peek(Token![const]) {
-                input.parse::<Token![const]>()?;
-                let c: Expr = input.parse()?;
-                input.parse::<Token![;]>()?;
-                return Ok(Stmt::ResultConst { c });
-            }
-            let first: Ident = input.call(Ident::parse_any)?;
-            if input.peek(Token![;]) {
-                input.parse::<Token![;]>()?;
-                return Ok(Stmt::ResultLocal { src: first });
-            }
-            if input.peek(Token![.]) {
-                input.parse::<Token![.]>()?;
-                let m: Ident = input.parse()?;
-                let args = parse_args(input)?;
-                input.parse::<Token![;]>()?;
-                return Ok(Stmt::ResultRecvCall {
-                    recv: first,
-                    m,
-                    args,
-                });
-            }
-            // result = m(args);
-            let args = parse_args(input)?;
-            input.parse::<Token![;]>()?;
-            return Ok(Stmt::ResultCall { m: first, args });
+            return Ok(Stmt::SetResult(parse_result_source(input)?));
         }
         // `_ = [recv.]m(args);`
         if input.peek(Token![_]) {

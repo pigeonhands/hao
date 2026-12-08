@@ -6,7 +6,8 @@ use quote::quote;
 use syn::Ident;
 
 use super::model::{
-    Arg, Catch, IfCond, ManagedBody, MethodDecl, Operand, Stmt, TypeDecl, TypeKind, WhileCond,
+    Arg, Catch, IfCond, ManagedBody, MethodDecl, Operand, ResultSource, Stmt, TypeDecl, TypeKind,
+    WhileCond,
 };
 use super::ty::LocalType;
 
@@ -56,6 +57,26 @@ fn declare_local(dst: &Ident, ty: &LocalType) -> TokenStream {
 
 fn emit_call(m: &Ident) -> TokenStream {
     quote!(#m.emit_call(__e);)
+}
+
+/// Push a [`ResultSource`] and store it into the `__result` slot, applying the
+/// return type's conversion. Shared by `result = <source>;` (store only) and
+/// `return <source>;` (store, then branch to the epilogue).
+fn emit_result_store(src: &ResultSource, conv: &TokenStream) -> TokenStream {
+    match src {
+        ResultSource::Local(s) => quote! { #s.load(__e); #conv __result.store(__e); },
+        ResultSource::Const(c) => quote! { __e.ldc_i4(#c); #conv __result.store(__e); },
+        ResultSource::RecvCall { recv, m, args } => {
+            let a = emit_args(args);
+            let call = emit_call(m);
+            quote! { #recv.load_receiver(__e); #a #call #conv __result.store(__e); }
+        }
+        ResultSource::Call { m, args } => {
+            let a = emit_args(args);
+            let call = emit_call(m);
+            quote! { #a #call #conv __result.store(__e); }
+        }
+    }
 }
 
 fn emit_stmts(stmts: &[Stmt], rty: &LocalType, leave: &TokenStream) -> TokenStream {
@@ -126,17 +147,10 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream) -> TokenStream {
             let (pa, pb) = (a.emit_push(), b.emit_push());
             quote! { #decl #pa #pb __e.op(::hao::dotnet::il::OpCode::#op); #dst.store(__e); }
         }
-        Stmt::ResultLocal { src } => quote! { #src.load(__e); #conv __result.store(__e); },
-        Stmt::ResultConst { c } => quote! { __e.ldc_i4(#c); #conv __result.store(__e); },
-        Stmt::ResultRecvCall { recv, m, args } => {
-            let a = emit_args(args);
-            let call = emit_call(m);
-            quote! { #recv.load_receiver(__e); #a #call #conv __result.store(__e); }
-        }
-        Stmt::ResultCall { m, args } => {
-            let a = emit_args(args);
-            let call = emit_call(m);
-            quote! { #a #call #conv __result.store(__e); }
+        Stmt::SetResult(src) => emit_result_store(src, &conv),
+        Stmt::ReturnValue(src) => {
+            let store = emit_result_store(src, &conv);
+            quote! { #store __e.branch(#leave, __done); }
         }
         Stmt::DiscardRecvCall { recv, m, args } => {
             let a = emit_args(args);

@@ -370,6 +370,35 @@ mod tests {
     }
 
     #[test]
+    fn return_value_sugar_matches_set_then_return() {
+        // `return <expr>;` is just sugar for `result = <expr>; return;` — it must
+        // store the slot and branch to the single epilogue, producing the same IL.
+        let sugar = managed_body! {
+            params(a: i32, b: i32),
+            result: i32,
+            body {
+                let s: i32 = a + b;
+                return s;
+            },
+        };
+        let explicit = managed_body! {
+            params(a: i32, b: i32),
+            result: i32,
+            body {
+                let s: i32 = a + b;
+                result = s;
+                return;
+            },
+        };
+        let sugar_ops: Vec<OpCode> = sugar.instructions.iter().map(|i| i.opcode).collect();
+        let explicit_ops: Vec<OpCode> = explicit.instructions.iter().map(|i| i.opcode).collect();
+        assert_eq!(
+            sugar_ops, explicit_ops,
+            "return <expr>; must lower to the same IL as result = <expr>; return;",
+        );
+    }
+
+    #[test]
     fn while_const_let_and_relational_if_lower() {
         // sum(0..n): bare-constant `let`, relational `while`, compound assign.
         let body = managed_body! {
