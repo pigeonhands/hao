@@ -1,0 +1,116 @@
+//! `managed_body!` with a `module:` + a `bind(T)` parameter whose fields the
+//! body reads and writes. A static `Bump(Game.Player p)` built entirely from the
+//! Rust binding — `p.Health = p.Health + 10;` — compiles to real `ldfld`/`stfld`
+//! against the resolved field, proven by running it under `dotnet` (skipped when
+//! the SDK is absent).
+
+use hao::dotnet::bind::DotnetObject;
+use hao::prelude::well_known::SystemType;
+use hao::prelude::*;
+use std::process::Command;
+
+/// The Rust type bound to the in-module `Game.Player`.
+#[derive(DotnetObject)]
+#[dotnet(name = "Game.Player")]
+#[allow(dead_code)]
+struct Player {
+    #[dotnet(rename = "Health")]
+    health: i32,
+}
+
+/// `new Player(); p.Health = 5; Bump(p); return p.Health;` must exit with 15.
+#[test]
+fn bind_field_read_write_runs_under_dotnet() {
+    let mut module = Module::new("App", ModuleKind::Console, TargetRuntime::NetCore(9));
+
+    // A real `Game.Player { int Health }` (default ctor auto-generated).
+    let player = hao::dotnet_class! { &mut module =>
+        class "Game".Player {
+            field Health: i32;
+        }
+    }
+    .unwrap();
+
+    // `void Bump(Game.Player p) { p.Health = p.Health + 10; }` — the `bind(Player)`
+    // parameter resolves `Game.Player` and its `Health` field from the Rust type.
+    let bump_body = hao::managed_body! {
+        module: &mut module,
+        params(p: bind(Player)),
+        result: (),
+        body {
+            let h: i32 = p.Health;
+            let bumped: i32 = h + 10;
+            p.Health = bumped;
+            return;
+        },
+    }
+    .unwrap();
+
+    let player_sig = TypeSig::class(module.import_type("Game.Player").unwrap());
+
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "App",
+        "Program",
+        Some(object),
+    ));
+    let bump = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Bump",
+            MethodSig::new_static(TypeSig::VOID, vec![player_sig.clone()]),
+        )
+        .with_body(bump_body),
+    );
+
+    // Glue `Main` (prebuilt IL): construct a Player, seed Health, Bump it, read back.
+    let ctor = player.get().find_method(".ctor").unwrap();
+    let health = player.get().find_field("Health").unwrap();
+    let main = program.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+        "Main",
+        MethodSig::new_static(TypeSig::INT32, vec![]),
+    ));
+    main.get_mut().body = Some(MethodBody {
+        instructions: vec![
+            Instruction::newobj(ctor),
+            Instruction::stloc(0),
+            Instruction::ldloc(0),
+            Instruction::ldc_i4(5),
+            Instruction::stfld(health.clone()),
+            Instruction::ldloc(0),
+            Instruction::call(bump),
+            Instruction::ldloc(0),
+            Instruction::ldfld(health),
+            Instruction::ret(),
+        ],
+        locals: vec![player_sig],
+        ..Default::default()
+    });
+    module.entry_point = Some(main);
+
+    let bytes = module.write().unwrap();
+    // The field IL parses back.
+    let reread = Module::from_bytes(&bytes).unwrap();
+    assert!(reread.find_method("App.Program", "Bump").is_some());
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bind_fields");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("App.dll"), &bytes).unwrap();
+    std::fs::write(
+        dir.join("App.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let Ok(output) = Command::new("dotnet").arg(dir.join("App.dll")).output() else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert_eq!(
+        output.status.code(),
+        Some(15),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

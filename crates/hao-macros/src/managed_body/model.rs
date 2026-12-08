@@ -91,6 +91,19 @@ pub(crate) enum Stmt {
         op: Ident,
         b: Operand,
     },
+    /// `let dst: ty = obj.Field;` — load a field of a `bind(T)` local.
+    LetField {
+        dst: Ident,
+        ty: LocalType,
+        obj: Ident,
+        field: Ident,
+    },
+    /// `obj.Field = val;` — store into a field of a `bind(T)` local.
+    FieldStore {
+        obj: Ident,
+        field: Ident,
+        val: Operand,
+    },
     /// `result = <source>;` — store into the return slot, no exit.
     SetResult(ResultSource),
     /// `return <source>;` — store into the return slot, then exit.
@@ -221,6 +234,10 @@ pub(crate) enum IfCond {
 }
 
 pub(crate) struct ManagedBody {
+    /// A `&mut Module` the body resolves bound types/fields against. `Some` makes
+    /// the expansion fallible (`Result<MethodBody>`); `None` keeps today's
+    /// infallible `MethodBody` and forbids `bind(T)` / field access.
+    pub(crate) module: Option<Expr>,
     pub(crate) exception: Option<Expr>,
     pub(crate) types: Vec<TypeDecl>,
     pub(crate) methods: Vec<MethodDecl>,

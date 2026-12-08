@@ -2,7 +2,7 @@
 //! `Emitter::build(..)` body.
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::Ident;
 
 use super::model::{
@@ -10,6 +10,16 @@ use super::model::{
     WhileCond,
 };
 use super::ty::LocalType;
+
+/// The preamble `let` binding a bound param's resolved `TypeSig`.
+fn boundsig_ident(name: &Ident) -> Ident {
+    format_ident!("__boundsig_{}", name)
+}
+
+/// The preamble `let` binding a resolved field token for `obj.field`.
+fn field_token_ident(obj: &Ident, field: &Ident) -> Ident {
+    format_ident!("__field_{}_{}", obj, field)
+}
 
 impl Operand {
     pub(super) fn emit_push(&self) -> TokenStream {
@@ -146,6 +156,21 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream) -> TokenStream {
             let decl = declare_local(dst, ty);
             let (pa, pb) = (a.emit_push(), b.emit_push());
             quote! { #decl #pa #pb __e.op(::hao::dotnet::il::OpCode::#op); #dst.store(__e); }
+        }
+        Stmt::LetField {
+            dst,
+            ty,
+            obj,
+            field,
+        } => {
+            let decl = declare_local(dst, ty);
+            let token = field_token_ident(obj, field);
+            quote! { #decl #obj.load(__e); __e.ldfld(#token.clone()); #dst.store(__e); }
+        }
+        Stmt::FieldStore { obj, field, val } => {
+            let token = field_token_ident(obj, field);
+            let push = val.emit_push();
+            quote! { #obj.load(__e); #push __e.stfld(#token.clone()); }
         }
         Stmt::SetResult(src) => emit_result_store(src, &conv),
         Stmt::ReturnValue(src) => {
@@ -366,7 +391,14 @@ fn emit_params(params: &[(Ident, LocalType)]) -> TokenStream {
     let mut out = TokenStream::new();
     for (i, (name, ty)) in params.iter().enumerate() {
         let idx = i as u16;
-        let sig = ty.type_sig();
+        // A `bind(T)` param's TypeSig is resolved in the preamble; others inline.
+        let sig = match ty {
+            LocalType::Bind(_) => {
+                let b = boundsig_ident(name);
+                quote!(#b.clone())
+            }
+            _ => ty.type_sig(),
+        };
         out.extend(quote! {
             let #name: ::hao::dotnet::il::ManagedLocal = {
                 let __local = ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);
@@ -440,33 +472,135 @@ fn emit_catch(catch: &Option<Catch>) -> TokenStream {
     }
 }
 
+/// Collect every `obj.Field` read/write, so the preamble can pre-resolve each
+/// field token against the module.
+fn collect_field_refs<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Ident, &'a Ident)>) {
+    for s in stmts {
+        match s {
+            Stmt::LetField { obj, field, .. } | Stmt::FieldStore { obj, field, .. } => {
+                out.push((obj, field));
+            }
+            Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {
+                collect_field_refs(body, out);
+            }
+            Stmt::Switch { cases, default, .. } => {
+                for c in cases {
+                    collect_field_refs(c, out);
+                }
+                collect_field_refs(default, out);
+            }
+            Stmt::If { then, els, .. } => {
+                collect_field_refs(then, out);
+                if let Some(els) = els {
+                    collect_field_refs(els, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The preamble that resolves bound params' type signatures and field tokens
+/// against `__module` (fallible — each binding uses `?`).
+fn emit_preamble(mb: &ManagedBody) -> syn::Result<TokenStream> {
+    let mut out = TokenStream::new();
+
+    // Bound params → a resolved `TypeSig::class(..)` (and a lookup for fields).
+    for (name, ty) in &mb.params {
+        if let LocalType::Bind(t) = ty {
+            let b = boundsig_ident(name);
+            out.extend(quote! {
+                #[allow(non_snake_case)]
+                let #b: ::hao::dotnet::signature::TypeSig = ::hao::dotnet::signature::TypeSig::class(
+                    __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
+                );
+            });
+        }
+    }
+
+    // Field tokens for every `obj.Field` access, resolved on the obj's bound type.
+    let mut refs = Vec::new();
+    collect_field_refs(&mb.body, &mut refs);
+    let mut seen = std::collections::HashSet::new();
+    for (obj, field) in refs {
+        if !seen.insert((obj.to_string(), field.to_string())) {
+            continue;
+        }
+        let t = mb
+            .params
+            .iter()
+            .find_map(|(n, ty)| match ty {
+                LocalType::Bind(t) if n == obj => Some(t),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                syn::Error::new(
+                    obj.span(),
+                    format!(
+                        "field access `{obj}.{field}` requires `{obj}` to be a `bind(T)` parameter"
+                    ),
+                )
+            })?;
+        let token = field_token_ident(obj, field);
+        let field_str = field.to_string();
+        out.extend(quote! {
+            #[allow(non_snake_case)]
+            let #token: ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Field> =
+                __module.find_field(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME, #field_str)
+                    .ok_or_else(|| ::hao::error::HaoError::NotFound(::std::format!(
+                        "field `{}` on `{}`",
+                        #field_str,
+                        <#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME,
+                    )))?;
+        });
+    }
+
+    Ok(out)
+}
+
 pub(crate) fn expand(mb: &ManagedBody) -> TokenStream {
-    let types = emit_type_decls(&mb.types);
-    let methods = match emit_method_decls(&mb.methods) {
+    match expand_inner(mb) {
         Ok(t) => t,
-        Err(e) => return e.to_compile_error(),
-    };
+        Err(e) => e.to_compile_error(),
+    }
+}
+
+fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
+    let module_present = mb.module.is_some();
+
+    // `bind(T)` params / field access need a module to resolve against.
+    let uses_bind = mb
+        .params
+        .iter()
+        .any(|(_, t)| matches!(t, LocalType::Bind(_)));
+    let mut refs = Vec::new();
+    collect_field_refs(&mb.body, &mut refs);
+    if !module_present && (uses_bind || !refs.is_empty()) {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "`bind(T)` parameters and `obj.Field` access require a `module: <expr>` \
+             (or a `dotnet_class!` method, which supplies one)",
+        ));
+    }
+
+    let types = emit_type_decls(&mb.types);
+    let methods = emit_method_decls(&mb.methods)?;
     let params = emit_params(&mb.params);
     let result_decl = emit_result_decl(mb);
     let result_ret = emit_result_ret(&mb.result);
 
-    if let Some(exc) = &mb.exception {
+    // The `Emitter::build(..)` expression (the body itself).
+    let build = if let Some(exc) = &mb.exception {
         let leave = quote!(::hao::dotnet::il::OpCode::Leave);
         let stmts = emit_stmts(&mb.body, &mb.result, &leave);
         let catch = emit_catch(&mb.catch);
         quote! {{
             let __exc = #exc;
-            #types
-            #methods
             ::hao::dotnet::il::Emitter::build(|__e| {
                 #params
                 #result_decl
                 let __done = __e.label();
-                __e.try_catch(
-                    __exc,
-                    |__e| { #stmts },
-                    |__e| { #catch },
-                );
+                __e.try_catch(__exc, |__e| { #stmts }, |__e| { #catch });
                 __e.mark(__done);
                 #result_ret
             })
@@ -474,9 +608,7 @@ pub(crate) fn expand(mb: &ManagedBody) -> TokenStream {
     } else {
         let leave = quote!(::hao::dotnet::il::OpCode::Br);
         let stmts = emit_stmts(&mb.body, &mb.result, &leave);
-        quote! {{
-            #types
-            #methods
+        quote! {
             ::hao::dotnet::il::Emitter::build(|__e| {
                 #params
                 #result_decl
@@ -485,6 +617,27 @@ pub(crate) fn expand(mb: &ManagedBody) -> TokenStream {
                 __e.mark(__done);
                 #result_ret
             })
-        }}
+        }
+    };
+
+    if let Some(module) = &mb.module {
+        // Module present → resolve bound tokens in a fallible preamble, so the
+        // whole expansion is `Result<MethodBody>`.
+        let preamble = emit_preamble(mb)?;
+        Ok(quote! {{
+            (|| -> ::hao::error::Result<::hao::dotnet::il::MethodBody> {
+                let __module = #module;
+                #types
+                #methods
+                #preamble
+                ::core::result::Result::Ok(#build)
+            })()
+        }})
+    } else {
+        Ok(quote! {{
+            #types
+            #methods
+            #build
+        }})
     }
 }

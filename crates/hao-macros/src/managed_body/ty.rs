@@ -4,7 +4,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
-use syn::{braced, bracketed, parenthesized, Expr, Ident, LitInt};
+use syn::{braced, bracketed, parenthesized, Expr, Ident, LitInt, Type};
 
 /// A local/param/result type token (`$ty:tt`).
 #[derive(Clone)]
@@ -23,6 +23,9 @@ pub(crate) enum LocalType {
     Expr(Expr),
     /// A `types`-declared name.
     Named(Ident),
+    /// `bind(T)` — a Rust type `T: DotnetType`; its .NET type is resolved against
+    /// the module at build time. Only valid with a module in scope.
+    Bind(Box<Type>),
     /// `()` — void (result only).
     Void,
 }
@@ -46,6 +49,18 @@ impl Parse for LocalType {
                 return Err(content.error("expected `()` for a void result"));
             }
             return Ok(LocalType::Void);
+        }
+        // `bind(T)` — a bound Rust type, resolved against the module.
+        if input.peek(Ident) {
+            let ahead = input.fork();
+            let id: Ident = ahead.call(Ident::parse_any)?;
+            if id == "bind" && ahead.peek(syn::token::Paren) {
+                input.call(Ident::parse_any)?; // consume `bind`
+                let content;
+                parenthesized!(content in input);
+                let ty: Type = content.parse()?;
+                return Ok(LocalType::Bind(Box::new(ty)));
+            }
         }
         let id = input.call(Ident::parse_any)?;
         Ok(match id.to_string().as_str() {
@@ -86,6 +101,11 @@ impl LocalType {
             }
             LocalType::Expr(e) => quote!(#e),
             LocalType::Named(id) => quote!(#id.clone()),
+            // A bound type's signature is resolved against the module in the
+            // preamble (see codegen); it is never produced inline.
+            LocalType::Bind(_) => quote!(::core::compile_error!(
+                "bind(T) is only valid as a parameter or `construct` target, not here"
+            )),
             LocalType::Void => quote!(::hao::dotnet::signature::TypeSig::VOID),
         }
     }

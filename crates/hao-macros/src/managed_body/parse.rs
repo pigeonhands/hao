@@ -21,6 +21,8 @@ pub(super) mod kw {
     syn::custom_keyword!(body);
     syn::custom_keyword!(catch);
     syn::custom_keyword!(from_class);
+    syn::custom_keyword!(module);
+    syn::custom_keyword!(construct);
     syn::custom_keyword!(str);
     syn::custom_keyword!(len);
     syn::custom_keyword!(raw);
@@ -392,14 +394,24 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         if input.peek(Token![.]) {
             input.parse::<Token![.]>()?;
             let m: Ident = input.parse()?;
-            let args = parse_args(input)?;
+            if input.peek(syn::token::Paren) {
+                let args = parse_args(input)?;
+                input.parse::<Token![;]>()?;
+                return Ok(Stmt::LetRecvCall {
+                    dst,
+                    ty,
+                    recv: first,
+                    m,
+                    args,
+                });
+            }
+            // `let x: ty = obj.Field;` — field read (no call parens).
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::LetRecvCall {
+            return Ok(Stmt::LetField {
                 dst,
                 ty,
-                recv: first,
-                m,
-                args,
+                obj: first,
+                field: m,
             });
         }
         if input.peek(syn::token::Paren) {
@@ -452,13 +464,24 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
 
 fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
     let x: Ident = input.parse()?;
-    // `recv.m(args);`
+    // `recv.m(args);` or `obj.Field = val;`
     if input.peek(Token![.]) {
         input.parse::<Token![.]>()?;
         let m: Ident = input.parse()?;
-        let args = parse_args(input)?;
+        if input.peek(syn::token::Paren) {
+            let args = parse_args(input)?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::VoidRecvCall { recv: x, m, args });
+        }
+        // field write: `obj.Field = val;`
+        input.parse::<Token![=]>()?;
+        let val: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::VoidRecvCall { recv: x, m, args });
+        return Ok(Stmt::FieldStore {
+            obj: x,
+            field: m,
+            val,
+        });
     }
     // `m(args);`
     if input.peek(syn::token::Paren) {
@@ -616,12 +639,21 @@ impl Parse for ManagedBody {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut params = Vec::new();
         let mut from_class = false;
+        // A `&mut Module` to resolve bound types/fields against. Either a leading
+        // `module: <expr>,` (standalone) or injected via `@from_class module(..)`.
+        let mut module: Option<Expr> = None;
         // A result type injected by `dotnet_class!` via `@from_class result(ty)`
         // (from the `fn … -> ty`), so the body omits the usual `result: ty`.
         let mut injected_result: Option<LocalType> = None;
         if input.peek(Token![@]) {
             input.parse::<Token![@]>()?;
             input.parse::<kw::from_class>()?;
+            if input.peek(kw::module) {
+                input.parse::<kw::module>()?;
+                let content;
+                parenthesized!(content in input);
+                module = Some(content.parse()?);
+            }
             if input.peek(kw::result) {
                 input.parse::<kw::result>()?;
                 let content;
@@ -632,6 +664,15 @@ impl Parse for ManagedBody {
             params = parse_params(input)?;
             input.parse::<Token![,]>()?;
             from_class = true;
+        }
+
+        // Standalone `module: <expr>,` (not allowed together with @from_class,
+        // which injects its own module).
+        if !from_class && input.peek(kw::module) {
+            input.parse::<kw::module>()?;
+            input.parse::<Token![:]>()?;
+            module = Some(input.parse()?);
+            input.parse::<Token![,]>()?;
         }
 
         let exception = if input.peek(kw::exception) {
@@ -714,6 +755,7 @@ impl Parse for ManagedBody {
         }
 
         Ok(ManagedBody {
+            module,
             exception,
             types,
             methods,
