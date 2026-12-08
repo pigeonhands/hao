@@ -267,3 +267,49 @@ fn new_runs_under_dotnet() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// `dotnet_class! { .. as RustName }` generates a `RustName` binding (its
+/// `DotnetType` schema + `RustName::register(module)`), and that generated type
+/// drives a `bind(RustName)` body — the whole loop with no hand-written struct.
+#[test]
+fn as_clause_generates_a_usable_binding() {
+    use hao::dotnet::bind::DotnetType;
+    use hao::dotnet::il::OpCode;
+
+    // Item form: no `<module> =>` prefix; emits `PlayerRust` + `register`.
+    hao::dotnet_class! {
+        class "Game".Player as PlayerRust {
+            field Health: i32;
+        }
+    }
+
+    // The generated schema binds the (dotted) .NET name to the Rust name.
+    assert_eq!(<PlayerRust as DotnetType>::DOTNET_NAME, "Game.Player");
+    assert_eq!(<PlayerRust as DotnetType>::DOTNET_FIELDS, &["Health"]);
+
+    // `register` builds the real .NET type in a module.
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let player = PlayerRust::register(&mut module).unwrap();
+    assert_eq!(player.get().full_name(), "Game.Player");
+
+    // `bind` resolves the now-defined type as a ref (rather than creating one).
+    assert!(PlayerRust::bind(&mut module).is_ok());
+
+    // And the generated binding is usable as a `bind(T)` param, resolving the
+    // field off the module exactly like a hand-written `#[derive(DotnetObject)]`.
+    let body = hao::managed_body! {
+        module: &mut module,
+        params(p: bind(PlayerRust)),
+        result: i32,
+        body {
+            let h: i32 = p.Health;
+            return h;
+        },
+    }
+    .unwrap();
+    let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert!(
+        ops.contains(&OpCode::Ldfld),
+        "reads Health via ldfld: {ops:?}"
+    );
+}

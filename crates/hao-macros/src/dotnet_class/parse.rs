@@ -312,20 +312,40 @@ impl Parse for Item {
     }
 }
 
-/// `<module> => [static] class "Ns".Type { items }`.
+/// Either `<module> => [static] class "Ns".Type { items }` (expression form,
+/// returns the `Entry<TypeDef>`), or `[static] class "Ns".Type as RustName
+/// { items }` (item form: generates a `RustName` binding type with a
+/// `RustName::register(module)`).
 pub struct DotnetClass {
-    pub(super) module: Expr,
+    /// `Some` in the expression form; `None` in the `as` item form (the module
+    /// is then `register`'s parameter).
+    pub(super) module: Option<Expr>,
     /// `static class` → abstract+sealed, all members static (the original form).
     pub(super) is_static: bool,
     pub(super) namespace: LitStr,
     pub(super) type_name: Ident,
+    /// `as RustName` → generate this binding type; `None` is the expression form.
+    pub(super) rust_name: Option<Ident>,
     pub(super) items: Vec<Item>,
 }
 
 impl Parse for DotnetClass {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let module: Expr = input.parse()?;
-        input.parse::<Token![=>]>()?;
+        // The item form starts directly with `[static] class`; the expression
+        // form starts with a `<module> =>` prefix.
+        let item_form = input.peek(Token![static])
+            || input
+                .fork()
+                .parse::<Ident>()
+                .map(|i| i == "class")
+                .unwrap_or(false);
+        let module = if item_form {
+            None
+        } else {
+            let m: Expr = input.parse()?;
+            input.parse::<Token![=>]>()?;
+            Some(m)
+        };
         let is_static = input.peek(Token![static]);
         if is_static {
             input.parse::<Token![static]>()?;
@@ -338,6 +358,30 @@ impl Parse for DotnetClass {
         let namespace: LitStr = input.parse()?;
         input.parse::<Token![.]>()?;
         let type_name: Ident = input.parse()?;
+        let rust_name = if input.peek(Token![as]) {
+            input.parse::<Token![as]>()?;
+            Some(input.parse::<Ident>()?)
+        } else {
+            None
+        };
+        // `as <Name>` ⇔ no `<module> =>` prefix.
+        match (&module, &rust_name) {
+            (Some(_), Some(name)) => {
+                return Err(syn::Error::new(
+                    name.span(),
+                    "`as <Name>` generates a binding type with its own \
+                     `register(module)`; drop the `<module> =>` prefix",
+                ))
+            }
+            (None, None) => {
+                return Err(syn::Error::new(
+                    type_name.span(),
+                    "expected a `<module> =>` prefix (returns the type), or \
+                     `as <Name>` after the class name (generates a binding type)",
+                ))
+            }
+            _ => {}
+        }
         let body;
         braced!(body in input);
         let mut items = Vec::new();
@@ -349,6 +393,7 @@ impl Parse for DotnetClass {
             is_static,
             namespace,
             type_name,
+            rust_name,
             items,
         })
     }

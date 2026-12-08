@@ -157,6 +157,19 @@ types/fields are resolved fallibly); without one it stays an infallible
 `MethodBody` and `bind`/field/`new` are a compile error. `new`
 currently handles constant, flat objects (nested objects/arrays are a follow-up).
 
+Rather than hand-writing the `#[derive(DotnetObject)]` struct, `dotnet_class!`
+can generate it: name the class `as <RustName>` (and drop the `<module> =>`
+prefix) and it defines `RustName` (a `DotnetType` bound to the .NET class) plus
+`RustName::register(module)` (define the type) and `RustName::bind(module)`
+(resolve an existing one as a `TypeDefOrRef`). `as` only renames the Rust side —
+the .NET target is unchanged — so `bind(RustName)` works with no separate derive:
+
+```rust
+hao::dotnet_class! { class "Game".Player as PlayerRust { field Health: i32; } }
+let player = PlayerRust::register(&mut module)?;   // define the .NET type
+let r = PlayerRust::bind(&mut module)?;            // ...or resolve an existing one
+```
+
 ## Using the macros
 
 Because a procedural macro emits absolute paths, the generated code refers to

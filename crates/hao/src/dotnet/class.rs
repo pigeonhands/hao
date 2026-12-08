@@ -31,6 +31,26 @@
 //! declared, a parameterless default constructor chaining to `object::.ctor` is
 //! generated. A `static class` keeps the original static-only form.
 //!
+//! # `as` — generate a Rust binding type
+//!
+//! Naming the class with `as <RustName>` (and dropping the `<&mut Module> =>`
+//! prefix) switches the macro to *item* form: instead of an expression returning
+//! the `Entry`, it defines a `RustName` type bound to the .NET class (a
+//! [`DotnetType`](crate::dotnet::bind::DotnetType) with its full name + field
+//! names) plus two resolvers: `RustName::register(module)` *defines* the .NET
+//! type (returns its `Entry`), and `RustName::bind(module)` *resolves an
+//! existing* one as a [`TypeDefOrRef`](crate::dotnet::entries::TypeDefOrRef)
+//! (e.g. in a loaded module). `as` only names the Rust side; the .NET binding
+//! target (the dotted class name) is unchanged. The generated type is then
+//! usable as a `bind(RustName)` argument, so no separate `#[derive(DotnetObject)]`
+//! struct is needed:
+//!
+//! ```text
+//! dotnet_class! { static class "Game".Logic as LogicRust { .. } }
+//! let logic = LogicRust::register(&mut module)?;   // define the .NET type
+//! let r = LogicRust::bind(&mut module)?;           // ...or resolve an existing one
+//! ```
+//!
 //! # Bodies
 //!
 //! Method and ctor bodies are any expression yielding a

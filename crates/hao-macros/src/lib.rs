@@ -112,6 +112,21 @@ pub fn managed_body(input: TokenStream) -> TokenStream {
 ///     }
 /// }?;
 /// ```
+///
+/// Naming the class `as <RustName>` (and dropping the `<module> =>` prefix) makes
+/// the macro *generate* that Rust binding instead of returning an `Entry`: it
+/// defines `RustName` (a `DotnetType` bound to the .NET class) plus
+/// `RustName::register(module)` (define the type) and `RustName::bind(module)`
+/// (resolve an existing one as a `TypeDefOrRef`). `as` only renames the Rust
+/// side — the .NET target is unchanged — so `bind(RustName)` works with no
+/// separate `#[derive]`:
+///
+/// ```ignore
+/// hao::dotnet_class! { class "Game".Player as PlayerRust { field Health: i32; } }
+/// let player = PlayerRust::register(&mut module)?;   // define the .NET type
+/// let r = PlayerRust::bind(&mut module)?;            // ...or resolve an existing one
+/// // ...then use `bind(PlayerRust)` anywhere a bound arg is taken.
+/// ```
 #[proc_macro]
 pub fn dotnet_class(input: TokenStream) -> TokenStream {
     let class = syn::parse_macro_input!(input as dotnet_class::DotnetClass);

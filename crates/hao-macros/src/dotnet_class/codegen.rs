@@ -350,7 +350,6 @@ fn emit_default_ctor() -> TokenStream {
 }
 
 pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
-    let module = &class.module;
     let namespace = &class.namespace;
     let type_name = class.type_name.to_string();
     let is_static = class.is_static;
@@ -441,16 +440,73 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
     };
     let default_ctor = (!is_static && !has_ctor).then(emit_default_ctor);
 
-    Ok(quote! {{
-        #binds
-        let __module = #module;
-        (move || -> ::hao::error::Result<
-            ::hao::dotnet::entries::Entry<::hao::dotnet::entries::TypeDef>,
-        > {
-            #create
-            #members
-            #default_ctor
-            Ok(__class)
-        })()
-    }})
+    let result_ty = quote!(
+        ::hao::error::Result<::hao::dotnet::entries::Entry<::hao::dotnet::entries::TypeDef>>
+    );
+    let registration = quote! {
+        #create
+        #members
+        #default_ctor
+        Ok(__class)
+    };
+
+    if let Some(rust_name) = &class.rust_name {
+        // Item form: generate the binding type (its .NET name + field names) plus
+        // `register(module)`, which runs the same registration as the expression
+        // form but takes the module as a parameter.
+        let full_name = format!("{}.{}", namespace.value(), type_name);
+        let field_names: Vec<String> = class
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Field(f) => Some(f.name.to_string()),
+                Item::Prop(p) => Some(p.name.to_string()),
+                _ => None,
+            })
+            .collect();
+        Ok(quote! {
+            #[allow(non_camel_case_types, dead_code)]
+            struct #rust_name;
+            impl ::hao::dotnet::bind::DotnetType for #rust_name {
+                const DOTNET_NAME: &'static str = #full_name;
+                const DOTNET_FIELDS: &'static [&'static str] = &[ #(#field_names),* ];
+            }
+            #[allow(dead_code)]
+            impl #rust_name {
+                /// Define the .NET type in `module`, returning its `Entry`.
+                #[allow(non_snake_case)]
+                fn register(module: &mut ::hao::Module) -> #result_ty {
+                    #binds
+                    let __module = module;
+                    (move || -> #result_ty {
+                        #registration
+                    })()
+                }
+
+                /// Resolve the .NET type as a `TypeDefOrRef` in `module` (importing
+                /// a reference if it is not defined there) — for an existing type,
+                /// where `register` would instead create one.
+                #[allow(non_snake_case)]
+                fn bind(
+                    module: &mut ::hao::Module,
+                ) -> ::hao::error::Result<::hao::dotnet::entries::TypeDefOrRef> {
+                    module.import_type(
+                        <Self as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME,
+                    )
+                }
+            }
+        })
+    } else {
+        let module = class
+            .module
+            .as_ref()
+            .expect("expression form always has a module");
+        Ok(quote! {{
+            #binds
+            let __module = #module;
+            (move || -> #result_ty {
+                #registration
+            })()
+        }})
+    }
 }
