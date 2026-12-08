@@ -2,13 +2,17 @@
 //! expansion (an `Emitter::build(..)` yielding a `MethodBody`) exactly, so the
 //! public behaviour is unchanged.
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{braced, parenthesized, Block, Expr, Ident, LitInt, Token, Type};
 
+use crate::managed_body::{parse_imports, Import};
+
 mod kw {
+    syn::custom_keyword!(module);
+    syn::custom_keyword!(import);
     syn::custom_keyword!(imports);
     syn::custom_keyword!(methods);
     syn::custom_keyword!(consts);
@@ -167,7 +171,14 @@ struct Tail {
 
 /// The whole `callchain!` invocation.
 pub struct CallChain {
-    imports: Expr,
+    /// A `&mut Module` to resolve `ChainImports` against (makes the expansion
+    /// fallible). Mutually exclusive with a pre-built `imports:`.
+    module: Option<Expr>,
+    /// A pre-built `ChainImports` expression (the original form).
+    imports: Option<Expr>,
+    /// `import { type exception/callconv_cdecl/callconv_suppress_gc = <TypeName> }`
+    /// overriding the default `ChainImports` types (requires `module:`).
+    import_types: Vec<Import>,
     methods: Vec<(Ident, Expr)>,
     consts: Vec<(Ident, Expr)>,
     params: Vec<(Ident, ParamKind)>,
@@ -225,10 +236,57 @@ impl Parse for CallChain {
             from_class = true;
         }
 
-        input.parse::<kw::imports>()?;
-        input.parse::<Token![:]>()?;
-        let imports: Expr = input.parse()?;
-        input.parse::<Token![,]>()?;
+        // Optional `module: <&mut Module>,` — callchain resolves `ChainImports`
+        // itself (fallible), instead of the caller passing a pre-built one.
+        let mut module: Option<Expr> = None;
+        if !from_class && input.peek(kw::module) {
+            input.parse::<kw::module>()?;
+            input.parse::<Token![:]>()?;
+            module = Some(input.parse()?);
+            input.parse::<Token![,]>()?;
+        }
+
+        // Optional `import { type <role> = <TypeName>; .. }` overriding the
+        // default ChainImports types (needs a module).
+        let mut import_types = Vec::new();
+        if input.peek(kw::import) {
+            input.parse::<kw::import>()?;
+            import_types = parse_imports(input)?;
+            if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+            }
+        }
+
+        // `imports: <ChainImports>` — the original form; optional when a module
+        // is given.
+        let imports = if input.peek(kw::imports) {
+            input.parse::<kw::imports>()?;
+            input.parse::<Token![:]>()?;
+            let e: Expr = input.parse()?;
+            input.parse::<Token![,]>()?;
+            Some(e)
+        } else {
+            None
+        };
+
+        if imports.is_none() && module.is_none() {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "callchain! needs either `imports: <ChainImports>` or `module: <&mut Module>`",
+            ));
+        }
+        if imports.is_some() && module.is_some() {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "provide `imports:` or `module:` (which resolves ChainImports itself), not both",
+            ));
+        }
+        if !import_types.is_empty() && module.is_none() {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "callchain `import {}` overrides ChainImports types and requires a `module:`",
+            ));
+        }
 
         let mut methods = Vec::new();
         if input.peek(kw::methods) {
@@ -334,7 +392,9 @@ impl Parse for CallChain {
             input.parse::<Token![,]>()?;
         }
         Ok(CallChain {
+            module,
             imports,
+            import_types,
             methods,
             consts,
             params,
@@ -434,8 +494,68 @@ fn emit_chain(chain: &[ChainStmt]) -> TokenStream {
 }
 
 /// The full codegen for a `callchain!` invocation.
+/// The `let __imports = ..;` binding: the caller's pre-built `ChainImports`
+/// (`imports:`), or — with a `module:` — one callchain resolves itself, either
+/// the standard three types (`ChainImports::resolve`) or the `import {}`
+/// overrides. The resolving forms use `?`, so they live in the fallible closure.
+fn imports_decl(cc: &CallChain) -> syn::Result<TokenStream> {
+    if let Some(imp) = &cc.imports {
+        return Ok(quote!(let __imports = #imp;));
+    }
+    if cc.import_types.is_empty() {
+        return Ok(quote!(
+            let __imports = ::hao::dotnet::il::ChainImports::resolve(__module)?;
+        ));
+    }
+    let (mut exception, mut cdecl, mut sup): (Option<&Expr>, Option<&Expr>, Option<&Expr>) =
+        (None, None, None);
+    for im in &cc.import_types {
+        match im {
+            Import::Type { name, ty, .. } => match name.to_string().as_str() {
+                "exception" => exception = Some(ty),
+                "callconv_cdecl" | "cdecl" => cdecl = Some(ty),
+                "callconv_suppress_gc" | "suppress_gc" => sup = Some(ty),
+                other => {
+                    return Err(syn::Error::new(
+                        name.span(),
+                        format!(
+                            "unknown callchain import `{other}`; expected `exception`, \
+                             `callconv_cdecl` or `callconv_suppress_gc`"
+                        ),
+                    ))
+                }
+            },
+            Import::Method { name, .. } => {
+                return Err(syn::Error::new(
+                    name.span(),
+                    "callchain `import {}` takes only `type` entries",
+                ))
+            }
+        }
+    }
+    let need = |o: Option<&Expr>, what: &str| {
+        o.cloned().ok_or_else(|| {
+            syn::Error::new(
+                Span::call_site(),
+                format!("callchain `import {{}}` needs `type {what} = ..`"),
+            )
+        })
+    };
+    let exception = need(exception, "exception")?;
+    let cdecl = need(cdecl, "callconv_cdecl")?;
+    let sup = need(sup, "callconv_suppress_gc")?;
+    Ok(quote!(let __imports = ::hao::dotnet::il::ChainImports {
+        exception: __module.corlib_type(#exception)?,
+        callconv_cdecl: __module.corlib_type(#cdecl)?,
+        callconv_suppress_gc: __module.corlib_type(#sup)?,
+    };))
+}
+
 pub fn expand(cc: &CallChain) -> TokenStream {
-    let imports = &cc.imports;
+    let imports_decl = match imports_decl(cc) {
+        Ok(t) => t,
+        Err(e) => return e.to_compile_error(),
+    };
     let method_names: Vec<&Ident> = cc.methods.iter().map(|(n, _)| n).collect();
     let method_exprs: Vec<&Expr> = cc.methods.iter().map(|(_, e)| e).collect();
     let const_names: Vec<&Ident> = cc.consts.iter().map(|(n, _)| n).collect();
@@ -502,10 +622,7 @@ pub fn expand(cc: &CallChain) -> TokenStream {
         quote! { #(#fields)* #tail }
     });
 
-    quote! {{
-        let __imports = #imports;
-        #( let #method_names: usize = #method_exprs; )*
-        #( let #const_names: i64 = #const_exprs; )*
+    let build_expr = quote! {
         ::hao::dotnet::il::Emitter::build(|__e| {
             // Baked method pointers → NATIVE_INT locals.
             #( let #method_names: u16 = {
@@ -554,5 +671,29 @@ pub fn expand(cc: &CallChain) -> TokenStream {
             __e.mark(__done);
             __e.ldloc(__result).ret();
         })
-    }}
+    };
+
+    // The fn-pointer / constant locals, shared by both forms.
+    let decls = quote! {
+        #imports_decl
+        #( let #method_names: usize = #method_exprs; )*
+        #( let #const_names: i64 = #const_exprs; )*
+    };
+
+    if let Some(module) = &cc.module {
+        // Resolving form: fallible, yields `Result<MethodBody>`.
+        quote! {{
+            (|| -> ::hao::error::Result<::hao::dotnet::il::MethodBody> {
+                let __module = #module;
+                #decls
+                ::core::result::Result::Ok(#build_expr)
+            })()
+        }}
+    } else {
+        // Original form: a pre-built `ChainImports`, infallible `MethodBody`.
+        quote! {{
+            #decls
+            #build_expr
+        }}
+    }
 }

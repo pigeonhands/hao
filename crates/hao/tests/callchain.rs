@@ -19,6 +19,36 @@ fn test_module() -> (Module, ChainImports) {
     (module, imports)
 }
 
+/// The `module:` form (callchain resolves `ChainImports` itself) produces the
+/// same IL as passing a pre-built `imports: &ChainImports`.
+#[test]
+fn module_form_matches_prebuilt_imports() {
+    let (mut module, imports) = test_module();
+
+    // Resolves ChainImports itself (fallible → `Result`), reusing the refs
+    // `test_module` already imported.
+    let generated = hao::callchain! {
+        module: &mut module,
+        methods { fn_ptr: 0x1000usize },
+        params(scalar: i64),
+        errors {},
+        chain { fn_ptr(scalar); },
+    }
+    .unwrap();
+
+    let expected = hao::callchain! {
+        imports: &imports,
+        methods { fn_ptr: 0x1000usize },
+        params(scalar: i64),
+        errors {},
+        chain { fn_ptr(scalar); },
+    };
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+    assert_eq!(generated.exception_handlers, expected.exception_handlers);
+}
+
 #[test]
 fn matches_hand_built_body() {
     let (_module, imports) = test_module();
