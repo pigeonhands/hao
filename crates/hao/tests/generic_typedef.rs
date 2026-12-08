@@ -68,21 +68,13 @@ fn box_module() -> Module {
         },
     ));
     // public Box(T v) { base(); Value = v; }
-    let box_ctor = box_ty.add_method(
-        Method::new(
-            MethodFlags::Public
-                | MethodFlags::HideBySig
-                | MethodFlags::SpecialName
-                | MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::Var(0)]),
-        )
-        .with_body(Emitter::build(|e| {
+    let box_ctor = box_ty.add_method(Method::new_ctor(vec![TypeSig::Var(0)]).with_body(
+        Emitter::build(|e| {
             e.ldarg(0).emit(Instruction::call(object_ctor));
             e.ldarg(0).ldarg(1).stfld(value.clone());
             e.ret();
-        })),
-    );
+        }),
+    ));
     // public T Get() => Value;
     box_ty.add_method(
         Method::new(

@@ -46,20 +46,10 @@ fn box_module() -> Module {
         "Box",
         Some(object.clone()),
     ));
-    let box_ctor = box_ty.add_method(
-        Method::new(
-            MethodFlags::Public
-                | MethodFlags::HideBySig
-                | MethodFlags::SpecialName
-                | MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )
-        .with_body(Emitter::build(|e| {
-            e.ldarg(0).emit(Instruction::call(object_ctor));
-            e.ret();
-        })),
-    );
+    let box_ctor = box_ty.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ldarg(0).emit(Instruction::call(object_ctor));
+        e.ret();
+    })));
     let box_sig = TypeSig::class(TypeDefOrRef::TypeDef(box_ty.clone()));
 
     // static class Program
@@ -147,20 +137,10 @@ fn widget_module() -> Module {
         Some(object.clone()),
     ));
     let widget_sig = TypeSig::class(TypeDefOrRef::TypeDef(widget.clone()));
-    let widget_ctor = widget.add_method(
-        Method::new(
-            MethodFlags::Public
-                | MethodFlags::HideBySig
-                | MethodFlags::SpecialName
-                | MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )
-        .with_body(Emitter::build(|e| {
-            e.ldarg(0).emit(Instruction::call(object_ctor));
-            e.ret();
-        })),
-    );
+    let widget_ctor = widget.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ldarg(0).emit(Instruction::call(object_ctor));
+        e.ret();
+    })));
     // int Combine(int n, string s, Widget other) => n + s.Length;  (arg0 = this)
     widget.add_method(
         Method::new(
@@ -342,20 +322,10 @@ fn holder_module() -> Module {
             ty: TypeSig::STRING,
         },
     ));
-    let holder_ctor = holder.add_method(
-        Method::new(
-            MethodFlags::Public
-                | MethodFlags::HideBySig
-                | MethodFlags::SpecialName
-                | MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )
-        .with_body(Emitter::build(|e| {
-            e.ldarg(0).emit(Instruction::call(object_ctor));
-            e.ret();
-        })),
-    );
+    let holder_ctor = holder.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ldarg(0).emit(Instruction::call(object_ctor));
+        e.ret();
+    })));
     let holder_sig = TypeSig::class(TypeDefOrRef::TypeDef(holder.clone()));
 
     let program = module.add_type(TypeDef::new(

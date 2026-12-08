@@ -134,20 +134,10 @@ fn instance_module() -> Module {
         "Greeter",
         Some(object.clone()),
     ));
-    greeter.add_method(
-        Method::new(
-            MethodFlags::Public
-                | MethodFlags::HideBySig
-                | MethodFlags::SpecialName
-                | MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )
-        .with_body(Emitter::build(|e| {
-            e.ldarg(0).emit(Instruction::call(object_ctor));
-            e.ret();
-        })),
-    );
+    greeter.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ldarg(0).emit(Instruction::call(object_ctor));
+        e.ret();
+    })));
     let hi = greeter.add_method(
         Method::new(
             MethodFlags::Public | MethodFlags::HideBySig,

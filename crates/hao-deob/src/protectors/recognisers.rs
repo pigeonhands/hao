@@ -177,11 +177,7 @@ mod tests {
     fn stamp_attribute(m: &mut Module, ns: &str, name: &str) {
         let object = m.corlib_type(SystemType::Object).unwrap();
         let attr = m.add_type(TypeDef::new(TypeAttributes::Public, ns, name, Some(object)));
-        let ctor = attr.add_method(Method::new(
-            MethodFlags::Public | MethodFlags::SpecialName | MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        ));
+        let ctor = attr.add_method(Method::new_ctor(vec![]));
         m.assembly
             .as_ref()
             .unwrap()

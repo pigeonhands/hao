@@ -274,11 +274,6 @@ fn renames_virtual_override_group_together() {
         )
         .unwrap();
 
-    let ctor_flags = MethodFlags::Public
-        | MethodFlags::HideBySig
-        | MethodFlags::SpecialName
-        | MethodFlags::RTSpecialName;
-
     // internal class Shape { public Shape() {} public virtual int Kind() => 1; }
     let shape = module.add_type(TypeDef::new(
         TypeAttributes::NotPublic | TypeAttributes::BeforeFieldInit,
@@ -286,17 +281,10 @@ fn renames_virtual_override_group_together() {
         "Shape",
         Some(object.clone()),
     ));
-    shape.add_method(
-        Method::new(
-            ctor_flags,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )
-        .with_body(Emitter::build(|e| {
-            e.ldarg(0).emit(Instruction::call(object_ctor.clone()));
-            e.ret();
-        })),
-    );
+    shape.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ldarg(0).emit(Instruction::call(object_ctor.clone()));
+        e.ret();
+    })));
     let shape_kind = shape.add_method(
         Method::new(
             MethodFlags::Public
@@ -319,17 +307,10 @@ fn renames_virtual_override_group_together() {
         "Circle",
         Some(TypeDefOrRef::TypeDef(shape.clone())),
     ));
-    circle.add_method(
-        Method::new(
-            ctor_flags,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )
-        .with_body(Emitter::build(|e| {
-            e.ldarg(0).emit(Instruction::call(shape_ctor));
-            e.ret();
-        })),
-    );
+    circle.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ldarg(0).emit(Instruction::call(shape_ctor));
+        e.ret();
+    })));
     circle.add_method(
         Method::new(
             MethodFlags::Public | MethodFlags::Virtual | MethodFlags::HideBySig,

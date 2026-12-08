@@ -37,12 +37,7 @@ fn main() {
     let fld = || Operand::Token(field.clone().into());
 
     let ctor = class.add_method(
-        Method::new(
-            MethodFlags::Public | MethodFlags::RTSpecialName | MethodFlags::HideBySig,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32]),
-        )
-        .with_body(MethodBody {
+        Method::new_ctor(vec![TypeSig::INT32]).with_body(MethodBody {
             instructions: vec![
                 Instruction::simple(OpCode::Ldarg_0),
                 Instruction::simple(OpCode::Ldarg_1),

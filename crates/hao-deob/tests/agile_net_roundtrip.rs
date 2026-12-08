@@ -35,11 +35,7 @@ fn obfuscated_module() -> Module {
         "ObfuscatedByCliSecureAttribute",
         Some(object.clone()),
     ));
-    let attr_ctor = attr.add_method(Method::new(
-        MethodFlags::Public | MethodFlags::SpecialName | MethodFlags::RTSpecialName,
-        ".ctor",
-        MethodSig::new_instance(TypeSig::VOID, vec![]),
-    ));
+    let attr_ctor = attr.add_method(Method::new_ctor(vec![]));
     m.assembly
         .as_ref()
         .unwrap()

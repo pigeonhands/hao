@@ -1431,12 +1431,7 @@ mod tests {
 
         // .ctor(int x) { this.V = x; }
         let ctor = class.add_method(
-            Method::new(
-                MethodFlags::Public | MethodFlags::RTSpecialName | MethodFlags::HideBySig,
-                ".ctor",
-                MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32]),
-            )
-            .with_body(MethodBody {
+            Method::new_ctor(vec![TypeSig::INT32]).with_body(MethodBody {
                 instructions: vec![
                     Instruction::simple(OpCode::Ldarg_0), // this
                     Instruction::simple(OpCode::Ldarg_1), // x
@@ -1756,16 +1751,9 @@ mod tests {
                 ty: TypeSig::value_type(TypeDefOrRef::TypeDef(inner.clone())),
             },
         ));
-        let ctor = holder.add_method(
-            Method::new(
-                MethodFlags::Public | MethodFlags::RTSpecialName | MethodFlags::HideBySig,
-                ".ctor",
-                MethodSig::new_instance(TypeSig::VOID, vec![]),
-            )
-            .with_body(Emitter::build(|e| {
-                e.ret();
-            })),
-        );
+        let ctor = holder.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+            e.ret();
+        })));
         let i_tok = || Operand::Token(i.clone().into());
         let x_tok = || Operand::Token(x.clone().into());
 

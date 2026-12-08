@@ -278,13 +278,7 @@ mod tests {
             Some(object),
         ));
         // .ctor(int, int)
-        let ctor = prog.add_method(Method::new(
-            crate::prelude::MethodFlags::Public
-                | crate::prelude::MethodFlags::SpecialName
-                | crate::prelude::MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32, TypeSig::INT32]),
-        ));
+        let ctor = prog.add_method(Method::new_ctor(vec![TypeSig::INT32, TypeSig::INT32]));
         let body = Emitter::build(|e| {
             e.ldc_i4(1);
             e.ldc_i4(2);

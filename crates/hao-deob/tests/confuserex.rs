@@ -88,11 +88,7 @@ fn flattened_confused_program() -> Module {
         "ConfusedByAttribute",
         Some(object),
     ));
-    let ctor = attr_type.add_method(Method::new(
-        MethodFlags::Public | MethodFlags::SpecialName | MethodFlags::RTSpecialName,
-        ".ctor",
-        MethodSig::new_instance(TypeSig::VOID, vec![]),
-    ));
+    let ctor = attr_type.add_method(Method::new_ctor(vec![]));
     module
         .assembly
         .as_ref()

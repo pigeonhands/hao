@@ -304,21 +304,13 @@ fn calls_module() -> Module {
         "V",
         FieldSig { ty: TypeSig::INT32 },
     ));
-    let box_ctor = boxt.add_method(
-        Method::new(
-            MethodFlags::Public
-                | MethodFlags::HideBySig
-                | MethodFlags::SpecialName
-                | MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32]),
-        )
-        .with_body(Emitter::build(|e| {
+    let box_ctor = boxt.add_method(Method::new_ctor(vec![TypeSig::INT32]).with_body(
+        Emitter::build(|e| {
             e.ldarg(0).emit(Instruction::call(object_ctor.clone())); // base()
             e.ldarg(0).ldarg(1).stfld(v_field.clone()); // this.V = v
             e.ret();
-        })),
-    );
+        }),
+    ));
     let box_get = boxt.add_method(
         Method::new(
             MethodFlags::Public | MethodFlags::HideBySig,

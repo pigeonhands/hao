@@ -64,15 +64,7 @@ fn hello_world() -> Module {
         },
     ));
 
-    let ctor_flags = MethodFlags::Public
-        | MethodFlags::HideBySig
-        | MethodFlags::SpecialName
-        | MethodFlags::RTSpecialName;
-    let ctor = greeter.add_method(Method::new(
-        ctor_flags,
-        ".ctor",
-        MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::STRING]),
-    ));
+    let ctor = greeter.add_method(Method::new_ctor(vec![TypeSig::STRING]));
     {
         let mut c = ctor.get_mut();
         c.params

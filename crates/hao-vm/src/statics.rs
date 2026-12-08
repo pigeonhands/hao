@@ -164,20 +164,10 @@ mod tests {
 
     /// Gives `ty` a `.cctor` of what `build` emits.
     fn add_cctor(ty: &Entry<TypeDef>, build: impl FnOnce(&mut Emitter)) {
-        ty.add_method(
-            Method::new(
-                MethodFlags::Static
-                    | MethodFlags::HideBySig
-                    | MethodFlags::SpecialName
-                    | MethodFlags::RTSpecialName,
-                ".cctor",
-                MethodSig::new_static(TypeSig::VOID, vec![]),
-            )
-            .with_body(Emitter::build(|e| {
-                build(e);
-                e.ret();
-            })),
-        );
+        ty.add_method(Method::new_cctor().with_body(Emitter::build(|e| {
+            build(e);
+            e.ret();
+        })));
     }
 
     /// `static int Run() { return <read>; }` on a class of its own.

@@ -54,6 +54,8 @@ fn program() -> Module {
         cctor.push(Instruction::simple(OpCode::Stelem_I1));
     }
     cctor.push(Instruction::simple(OpCode::Ret));
+    // Hand-built (not `Method::new_cctor()`): this reproduces real ConfuserEx
+    // output, whose `.cctor` is `private` — the hao-standard cctor is not.
     holder.add_method(
         Method::new(
             MethodFlags::Private

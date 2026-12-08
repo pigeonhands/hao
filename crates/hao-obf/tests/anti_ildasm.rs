@@ -22,20 +22,10 @@ fn tiny_module() -> Module {
         "Thing",
         Some(object),
     ));
-    thing.add_method(
-        Method::new(
-            MethodFlags::Public
-                | MethodFlags::HideBySig
-                | MethodFlags::SpecialName
-                | MethodFlags::RTSpecialName,
-            ".ctor",
-            MethodSig::new_instance(TypeSig::VOID, vec![]),
-        )
-        .with_body(Emitter::build(|e| {
-            e.ldarg(0).emit(Instruction::call(object_ctor));
-            e.ret();
-        })),
-    );
+    thing.add_method(Method::new_ctor(vec![]).with_body(Emitter::build(|e| {
+        e.ldarg(0).emit(Instruction::call(object_ctor));
+        e.ret();
+    })));
     module
 }
 
