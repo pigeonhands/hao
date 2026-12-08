@@ -21,6 +21,9 @@
 //! would break overrides). Arrays, byrefs and pointers in signatures stay
 //! concrete.
 
+mod rewrite;
+mod types;
+
 use crate::pipeline::{Context, Protection};
 use crate::Result;
 use hao::prelude::*;
@@ -67,6 +70,17 @@ impl Protection for TypeScramble {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
+        // Max: genericize eligible type definitions first and rewrite every
+        // reference to the resulting closed instantiation, so the method
+        // scrambler below then treats e.g. `Holder<int,string>` as an ordinary
+        // (closed) type.
+        if self.level >= Aggression::Max {
+            let gens = types::genericize_types(cx.module);
+            if !gens.is_empty() {
+                rewrite::rewrite_module(cx.module, &gens);
+            }
+        }
+
         let methods = cx.module.all_methods();
         let entry = cx.module.entry_point.clone();
 
@@ -258,7 +272,7 @@ fn scramble_method(method: &Entry<Method>, level: Aggression) -> Option<Vec<Type
 /// value types, enums, primitives and `string`/`object` do too. `void`, arrays
 /// (`T[]`), byrefs, pointers and anything already generic (`!0`/`!!0`) never do —
 /// they stay concrete.
-fn scramblable(t: &TypeSig, level: Aggression) -> bool {
+pub(super) fn scramblable(t: &TypeSig, level: Aggression) -> bool {
     if *t == TypeSig::VOID {
         return false;
     }

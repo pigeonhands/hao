@@ -283,6 +283,121 @@ fn compute_driver_module() -> Module {
     module
 }
 
+/// A module with `sealed class Holder { int A; string B; }` used externally
+/// (newobj + field access) and `Run()` returning `h.A + h.B.Length`. Max turns
+/// `Holder` into `` Holder`2<T0,T1> `` and every reference into `Holder<int,string>`.
+///   `Run()`: h.A = 7; h.B = "xy"; return 7 + 2 = 9.
+fn holder_module() -> Module {
+    let mut module = Module::new("Holder", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let object_ctor = module
+        .import_method_on(
+            &object,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+    let string_ty = module.corlib_type(SystemType::String).unwrap();
+    let get_length = module
+        .import_method_on(
+            &string_ty,
+            "get_Length",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    // sealed class Holder { public int A; public string B; public Holder(){} }
+    let holder = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Sealed | TypeAttributes::BeforeFieldInit,
+        "App",
+        "Holder",
+        Some(object.clone()),
+    ));
+    let a_field = holder.add_field(Field::new(
+        FieldFlags::Public,
+        "A",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let b_field = holder.add_field(Field::new(
+        FieldFlags::Public,
+        "B",
+        FieldSig {
+            ty: TypeSig::STRING,
+        },
+    ));
+    let holder_ctor = holder.add_method(
+        Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).emit(Instruction::call(object_ctor));
+            e.ret();
+        })),
+    );
+    let holder_sig = TypeSig::class(TypeDefOrRef::TypeDef(holder.clone()));
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "App",
+        "Program",
+        Some(object),
+    ));
+    let run = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Run",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            let h = e.declare_local(holder_sig.clone());
+            e.emit(Instruction::newobj(holder_ctor.clone())).stloc(h); // h = new Holder()
+            e.ldloc(h).ldc_i4(7).stfld(a_field.clone()); // h.A = 7
+            e.ldloc(h).ldstr("xy").stfld(b_field.clone()); // h.B = "xy"
+            e.ldloc(h).ldfld(a_field.clone()); // h.A
+            e.ldloc(h)
+                .ldfld(b_field.clone())
+                .emit(Instruction::call(get_length)); // h.B.Length
+            e.op(OpCode::Add).ret(); // return h.A + h.B.Length
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.emit(Instruction::call(run))
+                .emit(Instruction::call(write_line_int));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
 /// Writes `module` as `asm` and runs it under dotnet, returning stdout (or
 /// `None` when dotnet is absent).
 fn run_module(module: &Module, asm: &str, name: &str) -> Option<String> {
@@ -419,6 +534,48 @@ fn moderate_scrambles_instance_method_mixed_types() {
         "every param scrambled to a method generic, got {:?}",
         combine.signature.params
     );
+}
+
+#[test]
+fn max_genericizes_a_type_definition() {
+    let mut module = holder_module();
+    Obfuscator::new()
+        .add_protection(TypeScramble::with_level(Aggression::Max))
+        .obfuscate(&mut module)
+        .unwrap();
+
+    // Holder became a generic type `Holder`2<T0, T1>` with its fields as !0/!1.
+    let holder = module
+        .all_types()
+        .into_iter()
+        .find(|t| t.get().name == "Holder`2")
+        .expect("Holder was renamed with its arity");
+    let holder = holder.get();
+    assert_eq!(holder.generic_params.len(), 2);
+    let a = holder.find_field("A").unwrap();
+    let b = holder.find_field("B").unwrap();
+    assert!(matches!(a.get().signature.ty, TypeSig::Var(0)));
+    assert!(matches!(b.get().signature.ty, TypeSig::Var(1)));
+}
+
+#[test]
+fn max_scrambled_program_still_runs() {
+    let reference = holder_module();
+    let mut module = holder_module();
+    Obfuscator::new()
+        .add_protection(TypeScramble::with_level(Aggression::Max))
+        .obfuscate(&mut module)
+        .unwrap();
+    match (
+        run_module(&module, "Holder", "scramble_holder"),
+        run_module(&reference, "Holder", "scramble_holder_ref"),
+    ) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "9\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
 }
 
 #[test]
