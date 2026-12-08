@@ -9,7 +9,7 @@ use crate::dotnet::{
         EventFlags, FieldFlags, GenericParamFlags, MethodFlags, MethodImplFlags, ParamFlags,
         PropertyFlags, TypeAttributes,
     },
-    signature::{FieldSig, MethodSig, PropertySig},
+    signature::{FieldSig, MethodSig, PropertySig, TypeSig},
 };
 use strum::IntoStaticStr;
 
@@ -446,6 +446,34 @@ impl Method {
         )
     }
 
+    /// An instance constructor: `public instance void .ctor(<params>)`. A
+    /// constructor's return is always `void` and it always has a `this`, so only
+    /// the parameter types are given. Chain [`with_body`](Self::with_body) to add
+    /// its body, which typically opens with a base-constructor call.
+    pub fn new_ctor(params: Vec<TypeSig>) -> Self {
+        Self::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, params),
+        )
+    }
+
+    /// A static constructor: `static void .cctor()`. Chain
+    /// [`with_body`](Self::with_body) to add its initialization body.
+    pub fn new_cctor() -> Self {
+        Self::new(
+            MethodFlags::Static
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".cctor",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+    }
+
     /// Sets the IL body.
     pub fn with_body(mut self, body: MethodBody) -> Self {
         self.body = Some(body);
@@ -624,5 +652,39 @@ pub struct GenericParam {
 impl EntryName for GenericParam {
     fn entry_name(&self) -> String {
         self.name.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_ctor_is_a_recognized_instance_constructor() {
+        let ctor = Method::new_ctor(vec![TypeSig::INT32]);
+        assert!(ctor.is_ctor());
+        assert!(!ctor.is_cctor());
+        assert!(!ctor.is_static());
+        assert_eq!(ctor.name, ".ctor");
+        // Instance, void-returning, with the given parameters.
+        assert!(ctor.signature.has_this());
+        assert_eq!(ctor.signature.ret, TypeSig::VOID);
+        assert_eq!(ctor.signature.params, vec![TypeSig::INT32]);
+        assert!(ctor.flags.contains(
+            MethodFlags::SpecialName | MethodFlags::RTSpecialName | MethodFlags::HideBySig
+        ));
+    }
+
+    #[test]
+    fn new_cctor_is_a_recognized_static_constructor() {
+        let cctor = Method::new_cctor();
+        assert!(cctor.is_cctor());
+        assert!(!cctor.is_ctor());
+        assert!(cctor.is_static());
+        assert_eq!(cctor.name, ".cctor");
+        // Static (no `this`), void, parameterless.
+        assert!(!cctor.signature.has_this());
+        assert_eq!(cctor.signature.ret, TypeSig::VOID);
+        assert!(cctor.signature.params.is_empty());
     }
 }
