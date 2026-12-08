@@ -8,6 +8,7 @@ license = "MIT"
 readme = "README.md"
 
 [dependencies]
+hao = { version = "0.0.22", path = "../hao" }
 hao-runtime = { version = "0.0.19", path = "../hao-runtime" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

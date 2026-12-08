@@ -5,5 +5,6 @@ edition = "2021"
 publish = false
 
 [dev-dependencies]
+hao = { path = "../hao" }
 hao-runtime = { path = "../hao-runtime", features = ["coreclr", "mono"] }
 hao-runtime-macros = { path = "../hao-runtime-macros" }

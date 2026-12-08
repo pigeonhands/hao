@@ -65,6 +65,11 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
 
+// The IL-authoring macros live in `hao-macros` and emit absolute `::hao::…`
+// paths; this alias lets those expansions resolve when compiled inside `hao`
+// itself (e.g. the inline macro tests).
+extern crate self as hao;
+
 pub mod dotnet;
 pub mod error;
 pub mod io;
@@ -77,3 +82,68 @@ pub use dotnet::{
     module::{resolver, ModulePe},
     Module,
 };
+
+/// Emits a [`MethodBody`](dotnet::il::MethodBody) for an `[UnmanagedCallersOnly]`
+/// native-call chain — see [`dotnet::il::callchain`] for the pattern.
+///
+/// # Grammar
+///
+/// ```text
+/// callchain! {
+///     imports: <expr: &ChainImports>,         // per-module type imports
+///     methods { name: <expr: usize>, ... },   // resolved entry points, baked into the IL
+///     consts { name: <expr: i64>, ... },      // emit-time constants, baked into the IL
+///     params(name: i64 | nint, ...),          // the method's own parameters, in order
+///     errors { name = code, ... },            // error exits
+///     chain {
+///         let x = f(a, b) else err;   // calli, bind result, brfalse -> err
+///         let x = f(a);               // calli, bind result
+///         f(a, b);                    // calli, discard result
+///         let x = *(base + off);      // 8-byte read (ldind.i8)
+///         let x: i32 = *(base + off); // 4-byte read, widened (ldind.i4 + conv.i8)
+///         raw |e| { ... }             // escape hatch: &mut Emitter
+///     },
+///     returns ptr_param: StructTy {   // optional; emitted on the success path
+///         field: local, ...,          // stores at offset_of!(StructTy, field)
+///         ..copy(src + off, len) within cap else err,  // optional variable tail
+///     },
+/// }
+/// ```
+///
+/// # Example
+///
+/// ```
+/// use hao::dotnet::il::ChainImports;
+/// use hao::dotnet::module::{ModuleKind, TargetRuntime};
+/// use hao::Module;
+///
+/// #[repr(C)]
+/// struct NameResult {
+///     name: i64,
+/// }
+///
+/// let mut module = Module::new(
+///     "Example",
+///     ModuleKind::Dll,
+///     TargetRuntime::NetCoreImplementation(9),
+/// );
+/// let imports = ChainImports::resolve(&mut module).unwrap();
+///
+/// // long NodeParentName(long node, IntPtr resultPtr)
+/// let body = hao::callchain! {
+///     imports: &imports,
+///     methods {
+///         get_parent: 0x1000usize,
+///         get_name: 0x2000usize,
+///     },
+///     params(node: i64, result_ptr: nint),
+///     errors { err_no_parent = 1 },
+///     chain {
+///         let parent = get_parent(node) else err_no_parent;
+///         let name = get_name(parent);
+///     },
+///     returns result_ptr: NameResult { name: name },
+/// };
+/// assert!(!body.instructions.is_empty());
+/// ```
+pub use hao_macros::callchain;
