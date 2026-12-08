@@ -12,6 +12,46 @@ struct OutValue {
     value: i64,
 }
 
+/// A class-level `import {}` imports a well-known method once and every inline
+/// `managed {}` body references it by name — no per-body `methods {}` re-listing.
+#[test]
+fn class_level_import_is_shared_across_bodies() {
+    use hao::prelude::well_known::ConsoleMethod;
+
+    let mut module = Module::new(
+        "ImportTest",
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    let class = hao::dotnet_class! { &mut module =>
+        static class "Import.Test".Logger {
+            import {
+                static write_line = ConsoleMethod::WriteLineStr;
+            }
+            fn First(msg: string) -> () = managed {
+                body { write_line(msg); },
+            };
+            fn Second(msg: string) -> () = managed {
+                body { write_line(msg); },
+            };
+        }
+    }
+    .unwrap();
+    assert_eq!(class.get().methods.len(), 2);
+
+    // Both bodies call the shared import.
+    for name in ["First", "Second"] {
+        let m = module.find_method("Import.Test.Logger", name).unwrap();
+        let body = m.get().body.clone().unwrap();
+        assert!(
+            body.instructions.iter().any(
+                |i| i.is_call() && i.callee().map(|t| t.name()).as_deref() == Some("WriteLine")
+            ),
+            "{name} should call the shared `write_line` import",
+        );
+    }
+}
+
 #[test]
 fn declares_and_round_trips() {
     let mut module = Module::new(

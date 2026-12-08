@@ -7,6 +7,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::{braced, parenthesized, Expr, Ident, LitStr, Token, Type};
 
 pub(super) mod kw {
+    syn::custom_keyword!(import);
     syn::custom_keyword!(chain);
     syn::custom_keyword!(managed);
     syn::custom_keyword!(unmanaged_callers_only);
@@ -367,6 +368,9 @@ pub struct DotnetClass {
     pub(super) type_name: Ident,
     /// `as RustName` → generate this binding type; `None` is the expression form.
     pub(super) rust_name: Option<Ident>,
+    /// Class-level `import {}`: well-known deps imported once and shared by every
+    /// method body (reuses `managed_body!`'s import grammar).
+    pub(super) imports: Vec<crate::managed_body::Import>,
     pub(super) items: Vec<Item>,
 }
 
@@ -430,6 +434,20 @@ impl Parse for DotnetClass {
         }
         let body;
         braced!(body in input);
+        // Optional class-level `import { .. }` (must lead the body; a `bind class`
+        // has no bodies to share with, so it is rejected).
+        let mut imports = Vec::new();
+        if body.peek(kw::import) {
+            if bind {
+                return Err(syn::Error::new(
+                    body.parse::<kw::import>()?.span,
+                    "`import {}` is not allowed in a `bind class` (it resolves an \
+                     existing type and has no method bodies)",
+                ));
+            }
+            body.parse::<kw::import>()?;
+            imports = crate::managed_body::parse_imports(&body)?;
+        }
         let mut items = Vec::new();
         while !body.is_empty() {
             items.push(Item::parse_mode(&body, bind)?);
@@ -441,6 +459,7 @@ impl Parse for DotnetClass {
             namespace,
             type_name,
             rust_name,
+            imports,
             items,
         })
     }

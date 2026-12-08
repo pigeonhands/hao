@@ -14,6 +14,53 @@ use quote::{format_ident, quote};
 use syn::Ident;
 
 use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, PropDecl, TyTok};
+use crate::managed_body::Import;
+
+/// Lowers a class-level `import {}`: a `#import_resolution` that resolves each
+/// well-known dep once into an `__wk_<name>` local (inside the registration
+/// closure, so `__module`/`?` are in scope), and a `#shared_bridge` —
+/// `shared( types(..) methods(..) )` referencing those locals — spliced into
+/// every managed body's `@from_class` so each can name the shared deps.
+fn emit_shared_imports(imports: &[Import]) -> (TokenStream, TokenStream) {
+    let mut resolution = TokenStream::new();
+    let mut type_entries = Vec::new();
+    let mut method_entries = Vec::new();
+    for im in imports {
+        match im {
+            Import::Type {
+                name,
+                value_type,
+                ty,
+            } => {
+                let local = format_ident!("__wk_{}", name);
+                resolution.extend(quote! {
+                    #[allow(non_snake_case)]
+                    let #local = __module.corlib_type(#ty)?;
+                });
+                let kind = if *value_type {
+                    quote!(valuetype)
+                } else {
+                    quote!(class)
+                };
+                type_entries.push(quote!(#name: #kind(#local.clone())));
+            }
+            Import::Method { name, kind, wk } => {
+                let local = format_ident!("__wk_{}", name);
+                resolution.extend(quote! {
+                    #[allow(non_snake_case)]
+                    let #local = __module.import_well_known_method(#wk)?;
+                });
+                method_entries.push(quote!(#name: #kind &#local));
+            }
+        }
+    }
+    let bridge = if type_entries.is_empty() && method_entries.is_empty() {
+        TokenStream::new()
+    } else {
+        quote!(shared( types( #(#type_entries),* ) methods( #(#method_entries),* ) ))
+    };
+    (resolution, bridge)
+}
 
 /// Reconstruct `params(name: ty, ..)` for forwarding into the body macros.
 fn params_section(params: &[(Ident, TyTok)]) -> TokenStream {
@@ -201,7 +248,11 @@ fn emit_prop(p: &PropDecl, is_static: bool) -> syn::Result<TokenStream> {
 
 /// Register a method (static via `public_static`, or instance via `new` +
 /// `new_instance` when it has a `self` receiver).
-fn emit_method(m: &MethodDecl, is_static_class: bool) -> syn::Result<TokenStream> {
+fn emit_method(
+    m: &MethodDecl,
+    is_static_class: bool,
+    shared: &TokenStream,
+) -> syn::Result<TokenStream> {
     if is_static_class && m.instance {
         return Err(syn::Error::new(
             m.name.span(),
@@ -224,7 +275,7 @@ fn emit_method(m: &MethodDecl, is_static_class: bool) -> syn::Result<TokenStream
             // `result:`). A module makes `managed_body!` fallible, hence `?`.
             let ret_ty = &m.ret;
             quote!(::hao::managed_body! {
-                @from_class module(&mut *__module) result(#ret_ty) #params, #tokens
+                @from_class module(&mut *__module) result(#ret_ty) #params #shared, #tokens
             }?)
         }
         // chain/expr: use the phase-1 binding.
@@ -274,7 +325,7 @@ fn emit_method(m: &MethodDecl, is_static_class: bool) -> syn::Result<TokenStream
 }
 
 /// Register a constructor. `idx` selects its phase-1 body binding.
-fn emit_ctor(c: &CtorDecl, idx: usize) -> syn::Result<TokenStream> {
+fn emit_ctor(c: &CtorDecl, idx: usize, shared: &TokenStream) -> syn::Result<TokenStream> {
     let param_tys = c
         .params
         .iter()
@@ -286,7 +337,7 @@ fn emit_ctor(c: &CtorDecl, idx: usize) -> syn::Result<TokenStream> {
             // A constructor returns void; inject `result(())`, and forward the
             // module (fallible → `?`) so the body can use bound args/fields.
             quote!(::hao::managed_body! {
-                @from_class module(&mut *__module) result(()) #params, #tokens
+                @from_class module(&mut *__module) result(()) #params #shared, #tokens
             }?)
         }
         Body::Chain(_) | Body::Expr(_) => {
@@ -380,6 +431,9 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
         }
     }
 
+    // Class-level `import {}`: resolve once, share with every managed body.
+    let (import_resolution, shared_bridge) = emit_shared_imports(&class.imports);
+
     // Phase 2: register each member in declaration order.
     let mut members = TokenStream::new();
     let mut has_ctor = false;
@@ -388,7 +442,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
         match item {
             Item::Field(f) => members.extend(emit_field(f, is_static)?),
             Item::Prop(p) => members.extend(emit_prop(p, is_static)?),
-            Item::Method(m) => members.extend(emit_method(m, is_static)?),
+            Item::Method(m) => members.extend(emit_method(m, is_static, &shared_bridge)?),
             Item::Ctor(c) => {
                 if is_static {
                     return Err(syn::Error::new(
@@ -397,7 +451,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
                     ));
                 }
                 has_ctor = true;
-                members.extend(emit_ctor(c, ctor_idx)?);
+                members.extend(emit_ctor(c, ctor_idx, &shared_bridge)?);
                 ctor_idx += 1;
             }
         }
@@ -428,6 +482,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
     );
     let registration = quote! {
         #create
+        #import_resolution
         #members
         #default_ctor
         Ok(__class)

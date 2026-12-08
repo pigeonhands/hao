@@ -23,6 +23,7 @@ pub(super) mod kw {
     syn::custom_keyword!(from_class);
     syn::custom_keyword!(module);
     syn::custom_keyword!(import);
+    syn::custom_keyword!(shared);
     syn::custom_keyword!(new);
     syn::custom_keyword!(str);
     syn::custom_keyword!(len);
@@ -614,6 +615,13 @@ fn parse_params(input: ParseStream) -> syn::Result<Vec<(Ident, LocalType)>> {
 fn parse_types(input: ParseStream) -> syn::Result<Vec<TypeDecl>> {
     let content;
     braced!(content in input);
+    parse_type_entries(&content)
+}
+
+/// The comma-separated `Name: kind(expr)` entries of a `types` block, from an
+/// already-opened stream (shared by the braced `types {}` and the bridge's
+/// parenthesized `types(..)`).
+pub(super) fn parse_type_entries(content: ParseStream) -> syn::Result<Vec<TypeDecl>> {
     let mut out = Vec::new();
     while !content.is_empty() {
         let name: Ident = content.parse()?;
@@ -642,7 +650,7 @@ fn parse_types(input: ParseStream) -> syn::Result<Vec<TypeDecl>> {
 }
 
 /// `import { type Name [: valuetype] = <TypeName>; <kind> name = <WellKnownMethod>; .. }`
-fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
+pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
     let content;
     braced!(content in input);
     let mut out = Vec::new();
@@ -684,6 +692,13 @@ fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
 fn parse_methods(input: ParseStream) -> syn::Result<Vec<MethodDecl>> {
     let content;
     braced!(content in input);
+    parse_method_entries(&content)
+}
+
+/// The comma-separated `name: kind expr` entries of a `methods` block, from an
+/// already-opened stream (shared by the braced `methods {}` and the bridge's
+/// parenthesized `methods(..)`).
+pub(super) fn parse_method_entries(content: ParseStream) -> syn::Result<Vec<MethodDecl>> {
     let mut out = Vec::new();
     while !content.is_empty() {
         let name: Ident = content.parse()?;
@@ -708,6 +723,11 @@ impl Parse for ManagedBody {
         // A result type injected by `dotnet_class!` via `@from_class result(ty)`
         // (from the `fn … -> ty`), so the body omits the usual `result: ty`.
         let mut injected_result: Option<LocalType> = None;
+        // Shared types/methods injected by `dotnet_class!`'s class-level
+        // `import {}` via `@from_class … shared( types(..) methods(..) )`, so every
+        // method body can reference the once-imported deps.
+        let mut injected_types = Vec::new();
+        let mut injected_methods = Vec::new();
         if input.peek(Token![@]) {
             input.parse::<Token![@]>()?;
             input.parse::<kw::from_class>()?;
@@ -725,6 +745,23 @@ impl Parse for ManagedBody {
             }
             input.parse::<kw::params>()?;
             params = parse_params(input)?;
+            if input.peek(kw::shared) {
+                input.parse::<kw::shared>()?;
+                let sh;
+                parenthesized!(sh in input);
+                if sh.peek(kw::types) {
+                    sh.parse::<kw::types>()?;
+                    let inner;
+                    parenthesized!(inner in sh);
+                    injected_types = parse_type_entries(&inner)?;
+                }
+                if sh.peek(kw::methods) {
+                    sh.parse::<kw::methods>()?;
+                    let inner;
+                    parenthesized!(inner in sh);
+                    injected_methods = parse_method_entries(&inner)?;
+                }
+            }
             input.parse::<Token![,]>()?;
             from_class = true;
         }
@@ -758,16 +795,17 @@ impl Parse for ManagedBody {
             None
         };
 
-        let mut types = Vec::new();
+        // Shared (class-level) imports come first, then the body's own.
+        let mut types = injected_types;
         if input.peek(kw::types) {
             input.parse::<kw::types>()?;
-            types = parse_types(input)?;
+            types.extend(parse_types(input)?);
             input.parse::<Token![,]>()?;
         }
-        let mut methods = Vec::new();
+        let mut methods = injected_methods;
         if input.peek(kw::methods) {
             input.parse::<kw::methods>()?;
-            methods = parse_methods(input)?;
+            methods.extend(parse_methods(input)?);
             input.parse::<Token![,]>()?;
         }
         if !from_class && input.peek(kw::params) {
