@@ -280,6 +280,12 @@ well_known_methods! {
         GetMethodHandle = Instance "get_MethodHandle" () -> (valuetype { SystemType::RuntimeMethodHandle });
         GetParameters   = Instance "GetParameters"    () -> [{ SystemReflectionType::ParameterInfo }];
         GetIsGenericMethodDefinition = Instance "get_IsGenericMethodDefinition" () -> bool;
+        GetMethodFromHandle        = Static "GetMethodFromHandle" ((valuetype { SystemType::RuntimeMethodHandle })) -> { SystemReflectionType::MethodBase };
+        GetMethodFromHandleGeneric = Static "GetMethodFromHandle" ((valuetype { SystemType::RuntimeMethodHandle }), (valuetype { SystemType::RuntimeTypeHandle })) -> { SystemReflectionType::MethodBase };
+    }
+    FieldInfo(FieldInfoMethod) on SystemReflectionType::FieldInfo => {
+        GetFieldFromHandle        = Static "GetFieldFromHandle" ((valuetype { SystemType::RuntimeFieldHandle })) -> { SystemReflectionType::FieldInfo };
+        GetFieldFromHandleGeneric = Static "GetFieldFromHandle" ((valuetype { SystemType::RuntimeFieldHandle }), (valuetype { SystemType::RuntimeTypeHandle })) -> { SystemReflectionType::FieldInfo };
     }
     ParameterInfo(ParameterInfoMethod) on SystemReflectionType::ParameterInfo => {
         GetParameterType = Instance "get_ParameterType" () -> { SystemType::Type };
