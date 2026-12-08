@@ -65,6 +65,16 @@ impl Protection for ConstantPool {
             return Ok(());
         }
 
+        // Randomize the slot assignment so a value's index no longer reveals the
+        // order it was first encountered. Seeded per-protection stream → still
+        // reproducible.
+        let mut rng = cx.rng.stream(self.name());
+        rng.shuffle(&mut values);
+        slot_of.clear();
+        for (i, &v) in values.iter().enumerate() {
+            slot_of.insert(v, i);
+        }
+
         // Build the pool: `static int[] Values`, filled in the type's `.cctor`.
         let int = cx.module.corlib_type(SystemType::Int32)?;
         let holder = cx.module.add_static_class("", POOL_TYPE)?;
@@ -75,13 +85,18 @@ impl Protection for ConstantPool {
                 ty: TypeSig::sz_array(TypeSig::INT32),
             },
         ));
+        // Fill the array in a randomized index order too, so reading the
+        // `.cctor` top-to-bottom doesn't walk the slots 0,1,2,…. The resulting
+        // array is identical — each `pool[idx] = values[idx]` store is independent.
+        let mut fill_order: Vec<usize> = (0..values.len()).collect();
+        rng.shuffle(&mut fill_order);
         let cctor_body = Emitter::build(|e| {
             e.ldc_i4(values.len() as i32);
             e.newarr(int.clone());
-            for (i, &v) in values.iter().enumerate() {
+            for &idx in &fill_order {
                 e.op(OpCode::Dup);
-                e.ldc_i4(i as i32);
-                e.ldc_i4(v);
+                e.ldc_i4(idx as i32);
+                e.ldc_i4(values[idx]);
                 e.op(OpCode::Stelem_I4);
             }
             e.stsfld(pool.clone());
@@ -177,5 +192,71 @@ mod tests {
         );
         // The pool type was injected.
         assert!(module.all_types().iter().any(|t| t.get().name == "HaoPool"));
+    }
+
+    /// With many distinct literals the slot assignment is randomized, and every
+    /// value still round-trips: the `.cctor` fills `pool[idx] = value`, each use
+    /// site reads `pool[slot]`, so `pool[slot]` must equal the original literal.
+    #[test]
+    fn pool_order_is_randomized_and_consistent() {
+        let mut module = Module::new("Pool", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("Pool", "Holder").unwrap();
+        holder.add_method(
+            Method::public_static("Get", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(|e| {
+                    // Load the distinct literals 0..16 in order.
+                    for v in 0..16i32 {
+                        e.ldc_i4(v);
+                        e.op(OpCode::Pop);
+                    }
+                    e.ret();
+                }),
+            ),
+        );
+        let mut progress = NoProgress;
+        let mut cx = Context::new(&mut module, 1, &mut progress);
+        ConstantPool::new().run(&mut cx).unwrap();
+
+        let i4s = |m: &Entry<Method>| -> Vec<i32> {
+            m.get()
+                .body
+                .as_ref()
+                .unwrap()
+                .instructions
+                .iter()
+                .filter_map(|i| match i.const_value() {
+                    Some(Const::I4(v)) => Some(v),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Decode `pool[idx] = value` from the `.cctor` (ldc.i4 stream is
+        // `[len, idx0, val0, idx1, val1, ...]`).
+        let cctor = module.find_method("HaoPool", ".cctor").unwrap();
+        let cctor_i4 = i4s(&cctor);
+        let mut pool = [0i32; 16];
+        let pairs = &cctor_i4[1..];
+        let mut j = 0;
+        while j + 1 < pairs.len() {
+            pool[pairs[j] as usize] = pairs[j + 1];
+            j += 2;
+        }
+
+        // The use-site slots, in source order (the slot chosen for value `k`).
+        let get = module.find_method("Pool.Holder", "Get").unwrap();
+        let slots = i4s(&get);
+        assert_eq!(slots.len(), 16, "one slot per pooled value");
+
+        // Round-trip: `pool[slot_for(k)] == k` for every original literal `k`.
+        for (k, &slot) in slots.iter().enumerate() {
+            assert_eq!(pool[slot as usize], k as i32, "value {k} round-trips");
+        }
+        // Randomized: the slots are not the identity order 0,1,2,...
+        assert_ne!(
+            slots,
+            (0..16).collect::<Vec<i32>>(),
+            "slot order should be randomized, not linear"
+        );
     }
 }
