@@ -172,7 +172,7 @@ pub fn eval_with_statics_options(
     statics: &mut StaticStore,
     opts: VmOptions<'_>,
 ) -> Option<Value> {
-    if !is_interpretable_stateful(body) {
+    if !is_interpretable_with_statics(body) {
         return None;
     }
     run(None, body, args, opts, statics, 0, &mut VmReport::default()).filter(Value::is_known)
@@ -210,7 +210,7 @@ pub fn run_method_with_options(
     opts: VmOptions<'_>,
 ) -> Option<Value> {
     let body = method.get().body.clone()?;
-    if !is_interpretable_stateful(&body) {
+    if !is_interpretable_with_statics(&body) {
         return None;
     }
     run(
@@ -280,7 +280,7 @@ pub fn run_method_explained_with(
     opts: VmOptions<'_>,
 ) -> Result<Value, VmError> {
     let body = method.get().body.clone().ok_or(VmError::NotInterpretable)?;
-    if !is_interpretable_stateful(&body) {
+    if !is_interpretable_with_statics(&body) {
         return Err(VmError::NotInterpretable);
     }
     let mut report = VmReport::default();
@@ -635,14 +635,18 @@ fn target(insn: &Instruction) -> Option<usize> {
 
 /// Whether `body` contains only opcodes the stateless interpreter can execute
 /// with no observable side effects: value computation, local arrays, control
-/// flow, `ret`, `ldtoken`, and calls to recognized pure intrinsics.
+/// flow, `ret`, `ldtoken`, and calls to recognized pure intrinsics. It's what
+/// [`eval`] and [`eval_with_budget`] run; a body reading or writing statics
+/// needs [`is_interpretable_with_statics`].
 pub fn is_interpretable(body: &MethodBody) -> bool {
     interpretable(body, false)
 }
 
 /// Like [`is_interpretable`] but also admitting static-field reads/writes
-/// (`ldsfld`/`stsfld`), for [`eval_with_statics`].
-pub(crate) fn is_interpretable_stateful(body: &MethodBody) -> bool {
+/// (`ldsfld`/`stsfld`): what the runners with a [`StaticStore`] run
+/// ([`run_method`] and its variants, [`eval_with_statics`]), so whether a
+/// method can be run at all.
+pub fn is_interpretable_with_statics(body: &MethodBody) -> bool {
     interpretable(body, true)
 }
 
@@ -1259,8 +1263,23 @@ mod tests {
         };
 
         let mut statics = StaticStore::new();
-        // The general (stateless) path rejects a body touching statics.
+        // The general (stateless) path rejects a body touching statics; the
+        // runners with a store accept it.
         assert_eq!(eval(&reader, &[]), None);
+        assert!(!is_interpretable(&reader));
+        assert!(is_interpretable_with_statics(&reader));
+        // Exception handling stays out of both.
+        let guarded = MethodBody {
+            exception_handlers: vec![hao::dotnet::il::ExceptionHandler {
+                kind: hao::dotnet::il::HandlerKind::Finally,
+                try_start: hao::dotnet::il::Label(0),
+                try_end: hao::dotnet::il::Label(1),
+                handler_start: hao::dotnet::il::Label(1),
+                handler_end: hao::dotnet::il::Label(2),
+            }],
+            ..reader.clone()
+        };
+        assert!(!is_interpretable_with_statics(&guarded));
         // Before the writer runs, the static is unknown.
         assert_eq!(eval_with_statics(&reader, &[], &mut statics), None);
         // Run the writer, then the reader sees 42 and folds to 43.

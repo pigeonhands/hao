@@ -2,7 +2,7 @@
 
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 
-use crate::interp::{is_interpretable_stateful, run, VmOptions, VmReport, MAX_CALL_DEPTH};
+use crate::interp::{is_interpretable_with_statics, run, VmOptions, VmReport, MAX_CALL_DEPTH};
 use crate::value::Value;
 
 /// A shared static-field store: each static's value, matched by the field's
@@ -91,7 +91,7 @@ pub(crate) fn ensure_init(
         return;
     };
     let body = cctor.get().body.clone();
-    if let Some(body) = body.filter(is_interpretable_stateful) {
+    if let Some(body) = body.filter(is_interpretable_with_statics) {
         run(Some(&cctor), &body, &[], opts, statics, depth + 1, report);
     }
 }
