@@ -2,8 +2,12 @@
 //! reimplementing the IL-authoring macros that were previously `macro_rules!`
 //! tt-munchers in the `hao` crate.
 //!
-//! These are re-exported by `hao`, so call them as `hao::callchain!`,
-//! `hao::managed_body!` and `hao::dotnet_class!` — not from here directly.
+//! These are re-exported by `hao`, so use them as `hao::callchain!`,
+//! `hao::managed_body!`, `hao::dotnet_class!` and
+//! `#[derive(hao::dotnet::bind::DotnetObject)]` — not from here directly. The
+//! examples below are illustrative (this crate can't depend on `hao`, so they
+//! can't compile here); the canonical, compiling versions live on the `hao`
+//! re-exports.
 //!
 //! The generated code refers to hao through absolute `::hao::…` paths (this
 //! crate cannot depend on `hao` without a cycle), so `hao` adds
@@ -19,25 +23,63 @@ mod dotnet_object;
 mod managed_body;
 
 /// `callchain!` — a `MethodBody` for an `[UnmanagedCallersOnly]` native-call
-/// chain. See `hao::callchain!` for the grammar and examples.
+/// chain run in one cooperative-GC scope. See `hao::callchain!` for the full
+/// grammar.
+///
+/// ```ignore
+/// let body = hao::callchain! {
+///     imports: &imports,
+///     methods { get_parent: parent_ptr, get_name: name_ptr },
+///     params(node: i64, result_ptr: nint),
+///     errors { err_no_parent = 1 },
+///     chain {
+///         let parent = get_parent(node) else err_no_parent;
+///         let name = get_name(parent);
+///     },
+///     returns result_ptr: NameResult { name: name },
+/// };
+/// ```
 #[proc_macro]
 pub fn callchain(input: TokenStream) -> TokenStream {
     let chain = syn::parse_macro_input!(input as callchain::CallChain);
     callchain::expand(&chain).into()
 }
 
-/// `managed_body!` — a `MethodBody` of straight-line managed calls with typed
-/// locals and imperative control flow. See `hao::managed_body!` for the grammar
-/// and examples.
+/// `managed_body!` — a `MethodBody` of managed calls with typed locals and
+/// imperative control flow (`let`, arithmetic, `if`/`while`/`loop`/`for`/
+/// `switch`, arrays, `return`). See `hao::managed_body!` for the full grammar.
+///
+/// ```ignore
+/// // int Double(int n) => n + n;
+/// let body = hao::managed_body! {
+///     params(n: i32),
+///     result: i32,
+///     body {
+///         let d: i32 = n + n;
+///         return d;
+///     },
+/// };
+/// ```
 #[proc_macro]
 pub fn managed_body(input: TokenStream) -> TokenStream {
     let body = syn::parse_macro_input!(input as managed_body::ManagedBody);
     managed_body::expand(&body).into()
 }
 
-/// `dotnet_class!` — declare a static .NET class and its methods, returning
-/// `hao::error::Result<Entry<TypeDef>>`. See `hao::dotnet_class!` for the grammar
-/// and examples.
+/// `dotnet_class!` — declare a .NET class (a `static class` of static methods,
+/// or an instance `class` with fields, auto-properties and constructors),
+/// returning `hao::error::Result<Entry<TypeDef>>`. See `hao::dotnet_class!` for
+/// the full grammar.
+///
+/// ```ignore
+/// let point = hao::dotnet_class! { &mut module =>
+///     class "App".Point {
+///         prop X: i32;                 // backing field + get_X/set_X + a Property row
+///         ctor(x: i32) = ctor_body;    // else a default ctor is generated
+///         fn Translate(self, dx: i32) -> () = translate_body;  // instance method
+///     }
+/// }?;
+/// ```
 #[proc_macro]
 pub fn dotnet_class(input: TokenStream) -> TokenStream {
     let class = syn::parse_macro_input!(input as dotnet_class::DotnetClass);
@@ -46,10 +88,30 @@ pub fn dotnet_class(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derives `hao::dotnet::bind::DotnetObject` for a struct — maps it to a named
-/// .NET object. `#[dotnet(name = "Ns.Type")]` sets the .NET type (default: the
-/// struct name); `#[dotnet(rename = "F")]` on a field sets its .NET field name.
-/// See `hao::dotnet::bind` for the interface.
+/// Derives `hao::dotnet::bind::DotnetObject` for a struct — the general "bind a
+/// Rust value to a named .NET object" interface, not tied to any one consumer.
+/// `#[dotnet(name = "Ns.Type")]` sets the .NET type (default: the struct name);
+/// `#[dotnet(rename = "F")]` on a field sets its .NET field name.
+///
+/// ```ignore
+/// use hao::dotnet::bind::DotnetObject;
+///
+/// #[derive(DotnetObject)]
+/// #[dotnet(name = "Game.Player")]
+/// struct Player {
+///     #[dotnet(rename = "Health")]
+///     health: i32,
+///     name: String,
+/// }
+///
+/// // Describes the value as a `DotnetInstance` (type full-name + field values);
+/// // a consumer (the VM, an IL emitter, ...) resolves it against a module.
+/// let instance = Player { health: 100, name: "hero".into() }.dotnet_object();
+/// assert_eq!(instance.type_name, "Game.Player");
+/// ```
+///
+/// See `hao::dotnet::bind` for the interface and value model; `hao_vm::IntoVmObject`
+/// is one consumer, resolving the description against a module and running it.
 #[proc_macro_derive(DotnetObject, attributes(dotnet))]
 pub fn derive_dotnet_object(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);

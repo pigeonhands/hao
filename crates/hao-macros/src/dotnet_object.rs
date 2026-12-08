@@ -1,22 +1,39 @@
 //! `#[derive(DotnetObject)]` — generate a `hao::dotnet::bind::DotnetObject`
 //! impl from a struct's fields, replacing the former `vm_object!` function
-//! macro.
+//! macro. `#[dotnet(name = "Ns.Type")]` sets the .NET type's full name (default:
+//! the struct name); `#[dotnet(rename = "F")]` on a field sets its .NET field
+//! name. Each field is converted with `hao::dotnet::bind::IntoDotnetValue`.
+//!
+//! This is a *general* "bind a Rust value to a .NET object" interface — it is
+//! not tied to any one consumer. `dotnet_object(self)` just returns a
+//! `DotnetInstance` (a .NET type full-name plus its field values), which is
+//! plain data. Whatever needs a described .NET object consumes it: `hao-vm`
+//! resolves it against a loaded `Module` and runs methods on the materialized
+//! object, and an IL emitter such as `managed_body!` could use the same
+//! description to construct the object in emitted IL.
 //!
 //! ```ignore
+//! use hao::dotnet::bind::{DotnetObject, DotnetValue};
+//! use hao::dotnet::il::Const;
+//!
 //! #[derive(DotnetObject)]
 //! #[dotnet(name = "Game.Player")]      // optional; defaults to the struct name
 //! struct Player {
 //!     #[dotnet(rename = "Health")]     // optional; defaults to the field name
 //!     health: i32,
-//!     #[dotnet(rename = "Name")]
 //!     name: String,
 //! }
+//!
+//! // The derive only *describes* the value — a type name plus field values:
+//! let instance = Player { health: 100, name: "hero".into() }.dotnet_object();
+//! assert_eq!(instance.type_name, "Game.Player");
+//! assert_eq!(instance.fields[0], ("Health".into(), DotnetValue::Const(Const::I4(100))));
 //! ```
 //!
-//! Each field is converted with `hao::dotnet::bind::IntoDotnetValue`. See
-//! `hao::dotnet::bind` for a runnable example that resolves the derived value
-//! against a `Module`, and the `hao-vm` `object_input` example for the full
-//! round-trip against a loaded module.
+//! See `hao::dotnet::bind` for the interface and a runnable example that
+//! resolves the description against a `Module`; `hao_vm::IntoVmObject` and the
+//! `hao-vm` `object_input` example show one consumer running methods on it.
+//! (This crate can't depend on `hao`, so the snippet above is `ignore`d here.)
 
 use proc_macro2::TokenStream;
 use quote::quote;
