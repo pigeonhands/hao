@@ -41,6 +41,7 @@ pub mod rng;
 
 pub use error::{Error, Result};
 pub use pipeline::Scope;
+pub use protections::builtin::BuiltinProtection;
 
 use hao::Module;
 use std::any::Any;
