@@ -6,7 +6,7 @@ use std::process::Command;
 
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_obf::protections::typescramble::TypeScramble;
+use hao_obf::protections::typescramble::{Aggression, TypeScramble};
 use hao_obf::Obfuscator;
 
 /// A module with `class Box {}`, `static Box Pick(Box a, Box b) => a;` and a
@@ -100,6 +100,137 @@ fn box_module() -> Module {
     module
 }
 
+/// A module with an INSTANCE method `int Widget.Combine(int n, string s, Widget
+/// other) => n + s.Length;` and a `Main` printing `new Widget().Combine(3,
+/// "hello", new Widget())` → 8. Exercises Moderate: an instance method with
+/// `int` + `string` + `class` params.
+fn widget_module() -> Module {
+    let mut module = Module::new("Widget", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let object_ctor = module
+        .import_method_on(
+            &object,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+    let string_ty = module.corlib_type(SystemType::String).unwrap();
+    let get_length = module
+        .import_method_on(
+            &string_ty,
+            "get_Length",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let widget = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::BeforeFieldInit,
+        "App",
+        "Widget",
+        Some(object.clone()),
+    ));
+    let widget_sig = TypeSig::class(TypeDefOrRef::TypeDef(widget.clone()));
+    let widget_ctor = widget.add_method(
+        Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).emit(Instruction::call(object_ctor));
+            e.ret();
+        })),
+    );
+    // int Combine(int n, string s, Widget other) => n + s.Length;  (arg0 = this)
+    widget.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig,
+            "Combine",
+            MethodSig::new_instance(
+                TypeSig::INT32,
+                vec![TypeSig::INT32, TypeSig::STRING, widget_sig.clone()],
+            ),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(1); // n
+            e.ldarg(2); // s
+            e.emit(Instruction::call(get_length)); // s.Length
+            e.op(OpCode::Add);
+            e.ret();
+        })),
+    );
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "App",
+        "Program",
+        Some(object),
+    ));
+    let combine = find_method(&module, "Combine");
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.emit(Instruction::newobj(widget_ctor.clone())); // a (receiver)
+            e.ldc_i4(3);
+            e.ldstr("hello");
+            e.emit(Instruction::newobj(widget_ctor.clone())); // other
+            e.emit(Instruction::call(combine)); // a.Combine(3, "hello", b)
+            e.emit(Instruction::call(write_line_int));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// Writes `module` as `asm` and runs it under dotnet, returning stdout (or
+/// `None` when dotnet is absent).
+fn run_module(module: &Module, asm: &str, name: &str) -> Option<String> {
+    let data = module.write().expect("write");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{asm}.dll")), &data).unwrap();
+    std::fs::write(
+        dir.join(format!("{asm}.runtimeconfig.json")),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let out = Command::new("dotnet")
+        .arg(dir.join(format!("{asm}.dll")))
+        .output()
+        .ok()?;
+    assert!(
+        out.status.success(),
+        "exe failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 fn find_method(module: &Module, name: &str) -> Entry<Method> {
     module
         .all_methods()
@@ -167,4 +298,69 @@ fn scrambled_program_still_runs() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "ok\n");
+}
+
+#[test]
+fn conservative_skips_instance_methods() {
+    // The instance method `Combine` is untouched at the default level.
+    let mut module = widget_module();
+    Obfuscator::new()
+        .add_protection(TypeScramble::new()) // Conservative
+        .obfuscate(&mut module)
+        .unwrap();
+    let combine = find_method(&module, "Combine");
+    assert_eq!(
+        combine.get().signature.generic_param_count,
+        0,
+        "Conservative leaves instance methods concrete"
+    );
+}
+
+#[test]
+fn moderate_scrambles_instance_method_mixed_types() {
+    let mut module = widget_module();
+    Obfuscator::new()
+        .add_protection(TypeScramble::with_level(Aggression::Moderate))
+        .obfuscate(&mut module)
+        .unwrap();
+
+    let combine = find_method(&module, "Combine");
+    let combine = combine.get();
+    // Distinct types int, string, Widget -> three method generics; the return
+    // (int) dedups with the first param, so it is !!0.
+    assert_eq!(
+        combine.signature.generic_param_count, 3,
+        "int, string, Widget"
+    );
+    assert!(combine.signature.flags.contains(SignatureFlags::GENERIC));
+    assert!(matches!(combine.signature.ret, TypeSig::MVar(0)));
+    assert!(
+        combine
+            .signature
+            .params
+            .iter()
+            .all(|p| matches!(p, TypeSig::MVar(_))),
+        "every param scrambled to a method generic, got {:?}",
+        combine.signature.params
+    );
+}
+
+#[test]
+fn moderate_scrambled_instance_method_still_runs() {
+    let reference = widget_module();
+    let mut module = widget_module();
+    Obfuscator::new()
+        .add_protection(TypeScramble::with_level(Aggression::Moderate))
+        .obfuscate(&mut module)
+        .unwrap();
+    match (
+        run_module(&module, "Widget", "scramble_widget"),
+        run_module(&reference, "Widget", "scramble_widget_ref"),
+    ) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "8\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
 }

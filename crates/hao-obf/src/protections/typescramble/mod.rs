@@ -1,34 +1,63 @@
 //! The TypeScramble protection.
 //!
-//! Rewrites a static method's class-typed parameters and return type into method
-//! generic parameters, and rewrites every call site to a `MethodSpec` that
-//! supplies the original concrete types. Signatures become opaque (`!!0`, `!!1`,
-//! …) while behaviour is unchanged — the method is only ever instantiated with
-//! the original types.
+//! Rewrites concrete types in a method's signature into method generic
+//! parameters (`!!0`, `!!1`, …) and rewrites every call site to a `MethodSpec`
+//! that re-supplies the original concrete types. Signatures become opaque while
+//! behaviour is unchanged — each method is only ever instantiated with the
+//! original types. The output is intentionally unverifiable but runs on CoreCLR
+//! (full trust JITs each instantiation).
 //!
-//! First-cut scope (correctness over coverage): only **static**, non-generic,
-//! non-special, non-virtual, non-P/Invoke methods that are not the entry point,
-//! and only **reference (`class`) types** in the signature are scrambled (so
-//! `this`/argument uses stay valid at the single instantiation). Value types,
-//! primitives (incl. `string`/`object`), arrays, locals and body-internal type
-//! references are left alone — follow-ups, not correctness gaps. The output is
-//! intentionally unverifiable but runs on CoreCLR (full trust JITs each
-//! instantiation).
+//! How much is scrambled is set by [`Aggression`]:
+//! - [`Conservative`](Aggression::Conservative): **static**, non-generic,
+//!   non-special, non-virtual, non-P/Invoke methods that are not the entry point,
+//!   and only **reference (`class`) types** in the signature.
+//! - [`Moderate`](Aggression::Moderate): also **instance** methods (the implicit
+//!   `this`/receiver stays concrete), and **every distinct value type, enum,
+//!   primitive and `string`/`object`** in the signature — not just `class`.
+//! - [`Aggressive`](Aggression::Aggressive): also genericize body locals (future).
+//! - [`Max`](Aggression::Max): also genericize type definitions (future).
+//!
+//! Virtual/abstract methods are always skipped (changing a vtable-slot signature
+//! would break overrides). Arrays, byrefs and pointers in signatures stay
+//! concrete.
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
 use hao::prelude::*;
 
-/// The TypeScramble protection.
+/// How aggressively [`TypeScramble`] genericizes. Levels are ordered and
+/// cumulative — each includes the previous level's transforms — so a transform
+/// gates with `self.level >= Aggression::Moderate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum Aggression {
+    /// Static methods, `class` (reference) params/return only. The safe default.
+    #[default]
+    Conservative,
+    /// Also instance methods, and every distinct value/enum/primitive/`string`
+    /// signature type — not just `class`.
+    Moderate,
+    /// Also genericize body local-variable types (not yet implemented).
+    Aggressive,
+    /// Also genericize type definitions themselves (not yet implemented).
+    Max,
+}
+
+/// The TypeScramble protection (see [module docs](self)).
 #[derive(Debug, Clone, Default)]
 pub struct TypeScramble {
-    _private: (),
+    /// How aggressively to scramble. Defaults to [`Aggression::Conservative`].
+    pub level: Aggression,
 }
 
 impl TypeScramble {
-    /// A TypeScramble protection with default settings.
+    /// A TypeScramble protection at the default ([`Aggression::Conservative`]) level.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A TypeScramble protection at `level`.
+    pub fn with_level(level: Aggression) -> Self {
+        Self { level }
     }
 }
 
@@ -47,7 +76,7 @@ impl Protection for TypeScramble {
             if entry.as_ref().is_some_and(|e| Entry::ptr_eq(e, method)) {
                 continue;
             }
-            if let Some(spec) = scramble_method(cx.module, method) {
+            if let Some(spec) = scramble_method(cx.module, method, self.level) {
                 scrambled.push((method.clone(), spec));
             }
         }
@@ -76,14 +105,23 @@ impl Protection for TypeScramble {
 
 /// Scrambles one method if eligible, returning the method-spec that re-supplies
 /// the original types; `None` if it is not a candidate.
-fn scramble_method(module: &mut Module, method: &Entry<Method>) -> Option<Entry<MethodSpec>> {
+fn scramble_method(
+    module: &mut Module,
+    method: &Entry<Method>,
+    level: Aggression,
+) -> Option<Entry<MethodSpec>> {
     // Compute the scramble plan from a read borrow, then apply it.
     let (order, new_ret, new_params) = {
         let md = method.get();
         if md.body.is_none() || md.impl_map.is_some() || !md.generic_params.is_empty() {
             return None;
         }
-        if !md.is_static() || md.flags.contains(MethodFlags::Virtual) {
+        // Virtual/abstract always skipped (vtable-slot signature must be stable).
+        if md.flags.contains(MethodFlags::Virtual) {
+            return None;
+        }
+        // Instance methods only from Moderate up (the receiver stays concrete).
+        if !md.is_static() && level < Aggression::Moderate {
             return None;
         }
         if md
@@ -93,10 +131,10 @@ fn scramble_method(module: &mut Module, method: &Entry<Method>) -> Option<Entry<
             return None;
         }
 
-        // Distinct class types in the signature, in first-seen order.
+        // Distinct scramblable types in the signature, in first-seen order.
         let mut order: Vec<TypeSig> = Vec::new();
         let mut note = |t: &TypeSig| {
-            if matches!(t, TypeSig::Class(_)) && !order.contains(t) {
+            if scramblable(t, level) && !order.contains(t) {
                 order.push(t.clone());
             }
         };
@@ -146,4 +184,24 @@ fn scramble_method(module: &mut Module, method: &Entry<Method>) -> Option<Entry<
     });
     module.method_specs.push(spec.clone());
     Some(spec)
+}
+
+/// Whether a signature type may be turned into a generic parameter at `level`.
+///
+/// `class` (reference) types always qualify. From [`Aggression::Moderate`],
+/// value types, enums, primitives and `string`/`object` do too. `void`, arrays
+/// (`T[]`), byrefs, pointers and anything already generic (`!0`/`!!0`) never do —
+/// they stay concrete.
+fn scramblable(t: &TypeSig, level: Aggression) -> bool {
+    if *t == TypeSig::VOID {
+        return false;
+    }
+    match t {
+        TypeSig::Class(_) => true,
+        TypeSig::ValueType(_) | TypeSig::Primitive(_) | TypeSig::GenericInst { .. } => {
+            level >= Aggression::Moderate
+        }
+        // SzArray, Array, ByRef, Ptr, Var, MVar, FnPtr, … stay concrete.
+        _ => false,
+    }
 }
