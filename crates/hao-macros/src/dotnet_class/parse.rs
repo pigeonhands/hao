@@ -1,30 +1,18 @@
-//! `dotnet_class!` — parse and codegen.
-//!
-//! Declares a static .NET class and its methods with Rust-shaped signatures and
-//! returns `hao::error::Result<Entry<TypeDef>>`. Reproduces the former
-//! `macro_rules!` two-phase expansion: method bodies are bound in the caller's
-//! context (so `?` propagates with the caller's error type and prebuilt-body
-//! `expr`s evaluate there), then the metadata is registered inside a `Result`
-//! closure. A `managed { .. }` body is built during registration so it can name
-//! an earlier sibling method's `MemberToken`.
-//!
-//! `chain { .. }` / `managed { .. }` bodies forward into `hao::callchain!` /
-//! `hao::managed_body!` via their `@from_class` entry, injecting the method's
-//! own parameter list so the registered signature can't drift from the body.
+//! `dotnet_class!` grammar: the parsed AST and its `syn` `Parse` impls.
 
 use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
 use syn::parse::{Parse, ParseStream};
 use syn::{braced, parenthesized, Expr, Ident, LitStr, Token};
 
-mod kw {
+pub(super) mod kw {
     syn::custom_keyword!(chain);
     syn::custom_keyword!(managed);
     syn::custom_keyword!(unmanaged_callers_only);
 }
 
 /// A Rust type token in a method signature (the `@ty` mapping).
-enum TyTok {
+pub(super) enum TyTok {
     /// `i32`/`i64`/`nint`/`f64`/`bool`/`object`/`string`.
     Named(Ident),
     /// `[T]` — a single-dimension array.
@@ -60,7 +48,7 @@ impl Parse for TyTok {
 
 impl TyTok {
     /// The `TypeSig` this token denotes.
-    fn type_sig(&self) -> syn::Result<TokenStream> {
+    pub(super) fn type_sig(&self) -> syn::Result<TokenStream> {
         Ok(match self {
             TyTok::Named(id) => {
                 let sig = match id.to_string().as_str() {
@@ -104,7 +92,7 @@ impl ToTokens for TyTok {
 }
 
 /// How a method's body is written.
-enum Body {
+pub(super) enum Body {
     /// `= chain { .. }`
     Chain(TokenStream),
     /// `= managed { .. }`
@@ -113,12 +101,12 @@ enum Body {
     Expr(Expr),
 }
 
-struct MethodDecl {
-    unmanaged: bool,
-    name: Ident,
-    params: Vec<(Ident, TyTok)>,
-    ret: TyTok,
-    body: Body,
+pub(super) struct MethodDecl {
+    pub(super) unmanaged: bool,
+    pub(super) name: Ident,
+    pub(super) params: Vec<(Ident, TyTok)>,
+    pub(super) ret: TyTok,
+    pub(super) body: Body,
 }
 
 impl Parse for MethodDecl {
@@ -178,10 +166,10 @@ impl Parse for MethodDecl {
 
 /// `<module> => static class "Ns".Type { methods }`.
 pub struct DotnetClass {
-    module: Expr,
-    namespace: LitStr,
-    type_name: Ident,
-    methods: Vec<MethodDecl>,
+    pub(super) module: Expr,
+    pub(super) namespace: LitStr,
+    pub(super) type_name: Ident,
+    pub(super) methods: Vec<MethodDecl>,
 }
 
 impl Parse for DotnetClass {
@@ -210,91 +198,4 @@ impl Parse for DotnetClass {
             methods,
         })
     }
-}
-
-/// Reconstruct `params(name: ty, ..)` for forwarding into the body macros.
-fn params_section(params: &[(Ident, TyTok)]) -> TokenStream {
-    let pairs = params.iter().map(|(n, t)| quote!(#n : #t));
-    quote!(params(#(#pairs),*))
-}
-
-pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
-    let module = &class.module;
-    let namespace = &class.namespace;
-    let type_name = class.type_name.to_string();
-
-    // Phase 1: bind chain/expr bodies in the caller's context.
-    let mut binds = TokenStream::new();
-    for m in &class.methods {
-        let name = &m.name;
-        match &m.body {
-            Body::Chain(tokens) => {
-                let params = params_section(&m.params);
-                binds.extend(quote! {
-                    #[allow(non_snake_case)]
-                    let #name = ::hao::callchain! { @from_class #params, #tokens };
-                });
-            }
-            Body::Expr(expr) => {
-                binds.extend(quote! {
-                    #[allow(non_snake_case)]
-                    let #name = #expr;
-                });
-            }
-            // managed bodies are built during registration (phase 2).
-            Body::Managed(_) => {}
-        }
-    }
-
-    // Phase 2: register each method in declaration order.
-    let mut registers = TokenStream::new();
-    for m in &class.methods {
-        let name = &m.name;
-        let name_str = name.to_string();
-        let ret = m.ret.type_sig()?;
-        let param_tys = m
-            .params
-            .iter()
-            .map(|(_, t)| t.type_sig())
-            .collect::<syn::Result<Vec<_>>>()?;
-        let body_expr = match &m.body {
-            Body::Managed(tokens) => {
-                let params = params_section(&m.params);
-                quote!(::hao::managed_body! { @from_class #params, #tokens })
-            }
-            // chain/expr: use the phase-1 binding.
-            Body::Chain(_) | Body::Expr(_) => quote!(#name),
-        };
-        let attr = m.unmanaged.then(|| quote! {
-            __method = __method.with_attribute(__module.corlib_attribute(
-                ::hao::dotnet::entries::well_known::SystemRuntimeInteropServicesType::UnmanagedCallersOnlyAttribute,
-            )?);
-        });
-        registers.extend(quote! {
-            #[allow(unused_mut)]
-            let mut __method = ::hao::dotnet::entries::Method::public_static(
-                #name_str,
-                ::hao::dotnet::signature::MethodSig::new_static(
-                    #ret,
-                    ::std::vec![#(#param_tys),*],
-                ),
-            )
-            .with_body(#body_expr);
-            #attr
-            #[allow(non_snake_case, unused_variables)]
-            let #name = ::hao::dotnet::il::MemberToken::Method(__class.add_method(__method));
-        });
-    }
-
-    Ok(quote! {{
-        #binds
-        let __module = #module;
-        (move || -> ::hao::error::Result<
-            ::hao::dotnet::entries::Entry<::hao::dotnet::entries::TypeDef>,
-        > {
-            let __class = __module.add_static_class(#namespace, #type_name)?;
-            #registers
-            Ok(__class)
-        })()
-    }})
 }
