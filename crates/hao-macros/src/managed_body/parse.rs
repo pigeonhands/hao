@@ -7,8 +7,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::{braced, bracketed, parenthesized, Block, Expr, Ident, LitInt, Token};
 
 use super::model::{
-    Arg, Catch, IfCond, ManagedBody, MethodDecl, Operand, ResultSource, Stmt, TypeDecl, TypeKind,
-    WhileCond,
+    Arg, Catch, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt, TypeDecl,
+    TypeKind, WhileCond,
 };
 use super::ty::LocalType;
 
@@ -22,6 +22,7 @@ pub(super) mod kw {
     syn::custom_keyword!(catch);
     syn::custom_keyword!(from_class);
     syn::custom_keyword!(module);
+    syn::custom_keyword!(import);
     syn::custom_keyword!(new);
     syn::custom_keyword!(str);
     syn::custom_keyword!(len);
@@ -640,6 +641,46 @@ fn parse_types(input: ParseStream) -> syn::Result<Vec<TypeDecl>> {
     Ok(out)
 }
 
+/// `import { type Name [: valuetype] = <TypeName>; <kind> name = <WellKnownMethod>; .. }`
+fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
+    let content;
+    braced!(content in input);
+    let mut out = Vec::new();
+    while !content.is_empty() {
+        if content.peek(Token![type]) {
+            content.parse::<Token![type]>()?;
+            let name: Ident = content.parse()?;
+            let value_type = if content.peek(Token![:]) {
+                content.parse::<Token![:]>()?;
+                let vt: Ident = content.call(Ident::parse_any)?;
+                if vt != "valuetype" {
+                    return Err(syn::Error::new(vt.span(), "expected `valuetype`"));
+                }
+                true
+            } else {
+                false
+            };
+            content.parse::<Token![=]>()?;
+            let ty: Expr = content.parse()?;
+            out.push(Import::Type {
+                name,
+                value_type,
+                ty,
+            });
+        } else {
+            let kind: Ident = content.call(Ident::parse_any)?;
+            let name: Ident = content.parse()?;
+            content.parse::<Token![=]>()?;
+            let wk: Expr = content.parse()?;
+            out.push(Import::Method { name, kind, wk });
+        }
+        if content.peek(Token![;]) {
+            content.parse::<Token![;]>()?;
+        }
+    }
+    Ok(out)
+}
+
 fn parse_methods(input: ParseStream) -> syn::Result<Vec<MethodDecl>> {
     let content;
     braced!(content in input);
@@ -695,6 +736,16 @@ impl Parse for ManagedBody {
             input.parse::<Token![:]>()?;
             module = Some(input.parse()?);
             input.parse::<Token![,]>()?;
+        }
+
+        // Well-known imports the macro resolves itself (requires a module).
+        let mut imports = Vec::new();
+        if input.peek(kw::import) {
+            input.parse::<kw::import>()?;
+            imports = parse_imports(input)?;
+            if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+            }
         }
 
         let exception = if input.peek(kw::exception) {
@@ -778,6 +829,7 @@ impl Parse for ManagedBody {
 
         Ok(ManagedBody {
             module,
+            imports,
             exception,
             types,
             methods,

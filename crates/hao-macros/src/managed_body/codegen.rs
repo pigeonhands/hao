@@ -6,8 +6,8 @@ use quote::{format_ident, quote};
 use syn::{Ident, Type};
 
 use super::model::{
-    Arg, Catch, IfCond, ManagedBody, MethodDecl, Operand, ResultSource, Stmt, TypeDecl, TypeKind,
-    WhileCond,
+    Arg, Catch, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt, TypeDecl,
+    TypeKind, WhileCond,
 };
 use super::ty::LocalType;
 
@@ -473,6 +473,45 @@ fn emit_type_decls(types: &[TypeDecl]) -> TokenStream {
     out
 }
 
+/// Lowers an `import { .. }` block: each entry is resolved against `__module`
+/// (fallible, so it lives in the module-present closure) and bound to a local of
+/// the same shape the `types {}` / `methods {}` blocks produce — a `TypeSig` for
+/// a type, a `ManagedMethod` for a method — so the body references it identically.
+fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
+    let mut out = TokenStream::new();
+    for im in imports {
+        match im {
+            Import::Type {
+                name,
+                value_type,
+                ty,
+            } => {
+                let sig = if *value_type {
+                    quote!(::hao::dotnet::signature::TypeSig::value_type(__module.corlib_type(#ty)?))
+                } else {
+                    quote!(::hao::dotnet::signature::TypeSig::class(__module.corlib_type(#ty)?))
+                };
+                out.extend(quote! {
+                    #[allow(non_snake_case)]
+                    let #name: ::hao::dotnet::signature::TypeSig = #sig;
+                });
+            }
+            Import::Method { name, kind, wk } => {
+                let k = call_kind(kind)?;
+                out.extend(quote! {
+                    #[allow(non_snake_case)]
+                    let #name: ::hao::dotnet::il::ManagedMethod =
+                        ::hao::dotnet::il::ManagedMethod::new(
+                            __module.import_well_known_method(#wk)?,
+                            #k,
+                        );
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn emit_method_decls(methods: &[MethodDecl]) -> syn::Result<TokenStream> {
     let mut out = TokenStream::new();
     for m in methods {
@@ -742,11 +781,18 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     let mut constructs = Vec::new();
     collect_constructs(&mb.body, &mut constructs);
     let result_bind = mb.result.bind_type().is_some();
-    if !module_present && (uses_bind || result_bind || !refs.is_empty() || !constructs.is_empty()) {
+    if !module_present
+        && (uses_bind
+            || result_bind
+            || !refs.is_empty()
+            || !constructs.is_empty()
+            || !mb.imports.is_empty())
+    {
         return Err(syn::Error::new(
             proc_macro2::Span::call_site(),
-            "`bind(T)` parameters/results, `obj.Field` access and `construct(..)` require a \
-             `module: <expr>` (or a `dotnet_class!` method, which supplies one)",
+            "`import { .. }`, `bind(T)` parameters/results, `obj.Field` access and \
+             `construct(..)` require a `module: <expr>` (or a `dotnet_class!` method, which \
+             supplies one)",
         ));
     }
 
@@ -791,9 +837,11 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         // Module present → resolve bound tokens in a fallible preamble, so the
         // whole expansion is `Result<MethodBody>`.
         let preamble = emit_preamble(mb)?;
+        let import_decls = emit_import_decls(&mb.imports)?;
         Ok(quote! {{
             (|| -> ::hao::error::Result<::hao::dotnet::il::MethodBody> {
                 let __module = #module;
+                #import_decls
                 #types
                 #methods
                 #preamble

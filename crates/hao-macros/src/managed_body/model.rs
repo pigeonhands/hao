@@ -24,6 +24,22 @@ pub(crate) struct MethodDecl {
     pub(crate) expr: Expr,
 }
 
+/// A well-known dependency the macro imports itself (once), rather than the
+/// caller importing and passing a token in. A type resolves via
+/// `Module::corlib_type` (an `impl TypeName`), a method via
+/// `Module::import_well_known_method` (an `impl Into<WellKnownMethod>`). Both
+/// need a module in scope, so an `import { .. }` forces the fallible path.
+pub(crate) enum Import {
+    /// `type Name [: valuetype] = <impl TypeName>` — a type usable in signatures.
+    Type {
+        name: Ident,
+        value_type: bool,
+        ty: Expr,
+    },
+    /// `<kind> name = <impl Into<WellKnownMethod>>` — a callable method.
+    Method { name: Ident, kind: Ident, wk: Expr },
+}
+
 pub(crate) struct Catch {
     pub(crate) binding: Ident,
     pub(crate) result_binding: Option<Ident>,
@@ -253,6 +269,8 @@ pub(crate) struct ManagedBody {
     /// the expansion fallible (`Result<MethodBody>`); `None` keeps today's
     /// infallible `MethodBody` and forbids `bind(T)` / field access.
     pub(crate) module: Option<Expr>,
+    /// Well-known types/methods the macro imports once (requires `module`).
+    pub(crate) imports: Vec<Import>,
     pub(crate) exception: Option<Expr>,
     pub(crate) types: Vec<TypeDecl>,
     pub(crate) methods: Vec<MethodDecl>,

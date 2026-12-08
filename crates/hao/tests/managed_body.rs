@@ -132,6 +132,59 @@ fn matches_hand_built_body() {
     assert_eq!(generated.exception_handlers, expected.exception_handlers);
 }
 
+/// An `import { .. }` block (the macro imports well-known deps itself) lowers to
+/// exactly the same IL as the manual form where the caller pre-imports and passes
+/// the tokens into `types {}` / `methods {}`.
+#[test]
+fn import_block_matches_manual_imports() {
+    let mut module = test_module();
+
+    // The macro imports its deps itself (fallible: `module:` → `Result`).
+    let generated = hao::managed_body! {
+        module: &mut module,
+        import {
+            type Ty = SystemType::Type;
+            static to_string = MarshalMethod::PtrToStringAuto;
+            static get_type = TypeExtMethod::GetTypeStatic;
+        },
+        params(p: nint),
+        result: nint = 0,
+        body {
+            let s: string = to_string(p);
+            let _t: Ty = get_type(s);
+            result = p;
+        },
+    }
+    .unwrap();
+
+    // The manual form: caller imports once (reusing the refs `generated` added),
+    // then threads the tokens through `types {}` / `methods {}`.
+    let type_ty = module.corlib_type(SystemType::Type).unwrap();
+    let to_string = module
+        .import_well_known_method(WellKnownMethod::Marshal(MarshalMethod::PtrToStringAuto))
+        .unwrap();
+    let get_type = module
+        .import_well_known_method(WellKnownMethod::TypeExt(TypeExtMethod::GetTypeStatic))
+        .unwrap();
+    let expected = hao::managed_body! {
+        types { Ty: class(type_ty.clone()) },
+        methods {
+            to_string: static &to_string,
+            get_type: static &get_type,
+        },
+        params(p: nint),
+        result: nint = 0,
+        body {
+            let s: string = to_string(p);
+            let _t: Ty = get_type(s);
+            result = p;
+        },
+    };
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
 #[test]
 fn control_flow_matches_hand_built_body() {
     use hao::dotnet::entries::well_known::{AppDomainMethod, StringExtMethod};
