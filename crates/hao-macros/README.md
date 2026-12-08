@@ -37,8 +37,10 @@ let body = hao::managed_body! {
 
 ## `dotnet_class!`
 
-Declare a static class and its methods with Rust-shaped signatures; bodies are
-any `MethodBody` expression, an inline `managed { .. }`, or a `chain { .. }`:
+Declare a class with Rust-shaped signatures. A `static class` holds static
+methods; a plain `class` builds an instance type (extending `System.Object`)
+with fields, auto-properties and constructors. Bodies are any `MethodBody`
+expression, an inline `managed { .. }`, or a `chain { .. }`:
 
 ```rust
 let class = hao::dotnet_class! { &mut module =>
@@ -46,7 +48,21 @@ let class = hao::dotnet_class! { &mut module =>
         fn Add(a: i32, b: i32) -> i32 = add_body;   // any MethodBody expression
     }
 }?;
+
+let point = hao::dotnet_class! { &mut module =>
+    class "App".Point {
+        field tag: i32;                 // instance field
+        prop X: i32;                    // backing field + get_X/set_X + Property
+        prop Name: string { get; }      // read-only property
+        ctor(x: i32) = ctor_body;       // a constructor (this is arg 0)
+        fn Translate(self, dx: i32) -> () = translate_body;  // instance method
+    }
+}?;
 ```
+
+Each `prop` emits a private backing field, `get_`/`set_` accessors (field
+access emitted directly as IL) and a `Property` row; with no `ctor` declared, a
+default constructor chaining to `object::.ctor` is generated.
 
 ## `callchain!`
 

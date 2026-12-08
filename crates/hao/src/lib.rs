@@ -168,13 +168,19 @@ pub use hao_macros::callchain;
 /// ```
 pub use hao_macros::managed_body;
 
-/// Declares a static .NET class and its methods in a [`Module`], returning
+/// Declares a .NET class in a [`Module`], returning
 /// `Result<`[`Entry`](dotnet::entries::Entry)`<`[`TypeDef`](dotnet::entries::TypeDef)`>>`.
-/// See [`dotnet::class`] for the grammar.
+/// A `static class` holds static methods (abstract + sealed); a plain `class`
+/// builds an instance type extending `System.Object` with fields,
+/// auto-properties (`prop N: ty` → a private backing field, `get_N`/`set_N`
+/// accessors and a [`Property`](dotnet::entries::Property) row) and constructors
+/// (a default ctor chaining to `object::.ctor` is generated when none is
+/// declared). See [`dotnet::class`] for the grammar.
 ///
 /// Method bodies are any [`MethodBody`](dotnet::il::MethodBody) expression, an
 /// inline `managed { .. }` ([`managed_body!`](macro@managed_body)) or a
-/// `chain { .. }` ([`callchain!`](macro@callchain)); parameter/return types are
+/// `chain { .. }` ([`callchain!`](macro@callchain)); a leading `self` parameter
+/// makes a method an instance method. Parameter/return/field/property types are
 /// Rust tokens (`i64`/`i32`/`nint`/`f64`/`bool`/`object`/`string`, `[T]`,
 /// `{ expr }`, `()`), and `#[unmanaged_callers_only]` attaches the corlib
 /// attribute.
@@ -195,5 +201,24 @@ pub use hao_macros::managed_body;
 /// }
 /// .unwrap();
 /// assert_eq!(class.get().methods.len(), 1);
+/// ```
+///
+/// A plain `class` with an auto-property (a backing field, `get_X`/`set_X` and
+/// a default constructor):
+///
+/// ```
+/// use hao::dotnet::module::{ModuleKind, TargetRuntime};
+/// use hao::Module;
+///
+/// let mut module = Module::new("Example", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// let point = hao::dotnet_class! { &mut module =>
+///     class "Example".Point {
+///         prop X: i32;
+///     }
+/// }
+/// .unwrap();
+/// // get_X, set_X and the generated default .ctor.
+/// assert_eq!(point.get().methods.len(), 3);
+/// assert_eq!(point.get().properties.len(), 1);
 /// ```
 pub use hao_macros::dotnet_class;
