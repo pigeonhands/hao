@@ -1,4 +1,4 @@
-//! `#[derive(DotnetObject)]` — generate a [`hao::dotnet::bind::DotnetObject`]
+//! `#[derive(DotnetObject)]` — generate a `hao::dotnet::bind::DotnetObject`
 //! impl from a struct's fields, replacing the former `vm_object!` function
 //! macro.
 //!
@@ -13,7 +13,10 @@
 //! }
 //! ```
 //!
-//! Each field is converted with `hao::dotnet::bind::IntoDotnetValue`.
+//! Each field is converted with `hao::dotnet::bind::IntoDotnetValue`. See
+//! `hao::dotnet::bind` for a runnable example that resolves the derived value
+//! against a `Module`, and the `hao-vm` `object_input` example for the full
+//! round-trip against a loaded module.
 
 use proc_macro2::TokenStream;
 use quote::quote;

@@ -35,9 +35,10 @@
 //! [`MethodBody`](crate::dotnet::il::MethodBody) (prebuilt bodies welcome), an
 //! inline `managed { ... }` ([`managed_body!`](crate::managed_body)), or a
 //! `chain { ... }` ([`callchain!`](crate::callchain)) — the latter two with the
-//! method's own parameter list injected, so the registered signature can never
-//! drift out of sync with the body. (Auto-property accessors need no body: the
-//! macro emits their field access directly.)
+//! method's own parameter list (and, for `managed`, the `-> ty` return type)
+//! injected, so the body repeats neither `params(..)` nor `result:` and the
+//! registered signature can never drift out of sync with the body. (Auto-property
+//! accessors need no body: the macro emits their field access directly.)
 //!
 //! The macro itself is a procedural macro in the `hao-macros` crate, re-exported
 //! as [`crate::dotnet_class`].

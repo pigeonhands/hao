@@ -46,7 +46,7 @@ pub fn dotnet_class(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Derives [`hao::dotnet::bind::DotnetObject`] for a struct — maps it to a named
+/// Derives `hao::dotnet::bind::DotnetObject` for a struct — maps it to a named
 /// .NET object. `#[dotnet(name = "Ns.Type")]` sets the .NET type (default: the
 /// struct name); `#[dotnet(rename = "F")]` on a field sets its .NET field name.
 /// See `hao::dotnet::bind` for the interface.

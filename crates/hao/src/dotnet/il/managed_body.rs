@@ -29,6 +29,9 @@
 //! - **control flow** — `if`/`for`, an infinite `loop { .. }` (exited by
 //!   `return;`), and a `switch (idx) { case { .. } .. default { .. } }` jump
 //!   table.
+//! - **result/return** — `result = <src>;` writes the return slot (`<src>` is a
+//!   local, `const <expr>`, or an `[recv.]m(args)` call); `return;` branches to
+//!   the single epilogue; and `return <src>;` is sugar that does both at once.
 //!
 //! Anything not expressed by a form drops to the `raw | e | { ... }` escape
 //! hatch, which hands back the [`Emitter`] for direct use.

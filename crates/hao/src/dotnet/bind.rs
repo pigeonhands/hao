@@ -8,6 +8,43 @@
 //! VM or a runtime resolves the type against a [`Module`](crate::Module) and
 //! materializes the instance into its own representation. `#[derive(DotnetObject)]`
 //! (in `hao-macros`) generates the impl from a struct's fields.
+//!
+//! # Example
+//!
+//! Describe a Rust value, then resolve its type against a module built with
+//! `hao` (a module loaded via [`Module::from_path`](crate::Module::from_path)
+//! works the same):
+//!
+//! ```
+//! use hao::dotnet::bind::DotnetObject;
+//! use hao::prelude::*;
+//!
+//! let mut module = Module::new("Game", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//! let player_ty = hao::dotnet_class! { &mut module =>
+//!     class "Game".Player {
+//!         field Health: i32;
+//!         field Name: string;
+//!     }
+//! }?;
+//!
+//! // A Rust struct bound to that .NET type.
+//! #[derive(DotnetObject)]
+//! #[dotnet(name = "Game.Player")]
+//! struct Player {
+//!     #[dotnet(rename = "Health")]
+//!     health: i32,
+//!     #[dotnet(rename = "Name")]
+//!     name: String,
+//! }
+//!
+//! let obj = Player { health: 100, name: "hero".into() }.dotnet_object();
+//! assert_eq!(obj.type_name, player_ty.get().full_name()); // resolves in the module
+//! assert_eq!(obj.fields.len(), 2);
+//! # Ok::<(), hao::error::HaoError>(())
+//! ```
+//!
+//! The `hao-vm` `object_input` example shows the full round-trip: resolving the
+//! instance against the module and running a method on the materialized object.
 
 use crate::dotnet::il::Const;
 

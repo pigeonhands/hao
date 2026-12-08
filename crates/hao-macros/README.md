@@ -3,9 +3,10 @@
 [![crates.io](https://img.shields.io/crates/v/hao-macros.svg)](https://crates.io/crates/hao-macros) [![docs.rs](https://img.shields.io/docsrs/hao-macros)](https://docs.rs/hao-macros) [![license](https://img.shields.io/crates/l/hao-macros.svg)](https://github.com/pigeonhands/hao)
 
 The procedural macros for authoring .NET IL with [`hao`](../hao):
-`managed_body!`, `dotnet_class!` and `callchain!`. They are re-exported by
-`hao`, so call them as `hao::managed_body!` etc. — you rarely depend on this
-crate directly.
+`managed_body!`, `dotnet_class!`, `callchain!` and `#[derive(DotnetObject)]`.
+They are re-exported by `hao`, so use them as `hao::managed_body!`,
+`hao::dotnet::bind::DotnetObject` etc. — you rarely depend on this crate
+directly.
 
 They replace what used to be `macro_rules!` tt-munchers in `hao`; moving to
 `syn`-parsed procedural macros keeps a growing IL DSL readable and gives real,
@@ -29,8 +30,7 @@ let body = hao::managed_body! {
             sum += i;
             i += 1;
         }
-        result = sum;
-        return;
+        return sum;            // sugar for `result = sum; return;`
     },
 };
 ```
@@ -83,6 +83,31 @@ let body = hao::callchain! {
 };
 ```
 
+## `#[derive(DotnetObject)]`
+
+Bind a Rust struct to a named .NET class — it describes the value as a
+`hao::dotnet::bind::DotnetInstance` (type full-name + field values), which a
+consumer (e.g. the `hao-vm` interpreter) resolves against a loaded `Module` and
+materializes into its own object model:
+
+```rust
+use hao::dotnet::bind::DotnetObject;
+
+#[derive(DotnetObject)]
+#[dotnet(name = "Game.Player")]      // optional; defaults to the struct name
+struct Player {
+    #[dotnet(rename = "Health")]     // optional; defaults to the field name
+    health: i32,
+    name: String,
+}
+
+let instance = Player { health: 100, name: "hero".into() }.dotnet_object();
+assert_eq!(instance.type_name, "Game.Player");
+```
+
+See `hao::dotnet::bind` for the trait and value model, and the `hao-vm`
+`object_input` example for the full round-trip against a module.
+
 ## Using the macros
 
 Because a procedural macro emits absolute paths, the generated code refers to
@@ -92,8 +117,10 @@ enough), the same way a `serde_derive` user depends on `serde`.
 
 ## How it works
 
-Each macro is a `syn` parser plus a `quote!` code generator that emits the same
-`Emitter`-based `MethodBody`-building code the old `macro_rules!` versions did.
-`callchain.rs`, `managed_body/` and `dotnet_class` hold one macro each; the
-parser builds a small AST and the codegen is split into focused `emit_*`
-functions.
+Each function-like macro is a `syn` parser plus a `quote!` code generator that
+emits `Emitter`-based `MethodBody`-building code. `callchain.rs`, `managed_body/`
+and `dotnet_class/` hold one macro each (the parser builds a small AST; the
+codegen is split into focused `emit_*` functions), and `dotnet_object.rs` is the
+`#[derive(DotnetObject)]` derive. A `dotnet_class!` `managed { .. }` / `chain
+{ .. }` body forwards into `managed_body!` / `callchain!` with the method's
+params and return type injected, so the body states neither twice.
