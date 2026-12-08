@@ -32,6 +32,7 @@ use hao::prelude::*;
 /// cumulative — each includes the previous level's transforms — so a transform
 /// gates with `self.level >= Aggression::Moderate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum Aggression {
     /// Static methods, `class` (reference) params/return only.
     Conservative,
@@ -47,6 +48,7 @@ pub enum Aggression {
 
 /// The TypeScramble protection (see [module docs](self)).
 #[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct TypeScramble {
     /// How aggressively to scramble. Defaults to [`Aggression::Moderate`].
     pub level: Aggression,

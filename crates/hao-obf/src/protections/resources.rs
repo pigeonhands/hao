@@ -19,14 +19,13 @@ const READ_METHOD: &str = "GetManifestResourceStream";
 
 /// The resource-encryption protection.
 #[derive(Debug, Clone, Default)]
-pub struct Resources {
-    _private: (),
-}
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct Resources {}
 
 impl Resources {
     /// A resources protection with default settings.
     pub fn new() -> Self {
-        Self::default()
+        Self {}
     }
 }
 

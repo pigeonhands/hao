@@ -99,7 +99,7 @@ impl Obfuscator {
             .add_protection(rename::Rename::default())
             .add_protection(anti_debug::AntiDebug::default())
             .add_protection(controlflow::ControlFlow::default())
-            .add_protection(opaque::OpaquePredicates)
+            .add_protection(opaque::OpaquePredicates::default())
             .add_protection(typescramble::TypeScramble::default())
             .add_protection(anti_ildasm::AntiIlDasm::default())
     }

@@ -31,12 +31,12 @@ const PROLOGUE: usize = 4;
 /// Field-dependent opaque-predicate injection (see [module docs](self)).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct OpaqueFieldPredicates;
+pub struct OpaqueFieldPredicates {}
 
 impl OpaqueFieldPredicates {
     /// A field-opaque-predicates protection with default settings.
     pub fn new() -> Self {
-        Self
+        Self {}
     }
 }
 

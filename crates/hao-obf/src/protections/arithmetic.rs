@@ -15,12 +15,12 @@ use crate::Result;
 /// Integer constant-to-expression mutation (see [module docs](self)).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct Arithmetic;
+pub struct Arithmetic {}
 
 impl Arithmetic {
     /// An arithmetic protection with default settings.
     pub fn new() -> Self {
-        Self
+        Self {}
     }
 }
 

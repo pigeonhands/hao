@@ -30,12 +30,12 @@ use crate::Result;
 /// MBA operation substitution (see [module docs](self)).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct Mba;
+pub struct Mba {}
 
 impl Mba {
     /// An MBA protection with default settings.
     pub fn new() -> Self {
-        Self
+        Self {}
     }
 }
 

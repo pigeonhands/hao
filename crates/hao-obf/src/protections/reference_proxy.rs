@@ -20,14 +20,13 @@ const PROXY_TYPE: &str = "HaoProxies";
 
 /// The reference-proxy protection.
 #[derive(Debug, Clone, Default)]
-pub struct ReferenceProxy {
-    _private: (),
-}
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct ReferenceProxy {}
 
 impl ReferenceProxy {
     /// A reference-proxy protection with default settings.
     pub fn new() -> Self {
-        Self::default()
+        Self {}
     }
 }
 

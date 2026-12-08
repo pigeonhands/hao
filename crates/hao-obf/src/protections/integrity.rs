@@ -68,7 +68,11 @@ impl SigningKey {
 }
 
 /// The integrity protection.
+///
+/// Its signing key isn't reflectable, so under the `reflect` feature it reflects
+/// as an opaque type (construct it in Rust via [`Integrity::new`]).
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
 pub struct Integrity {
     key: Arc<SigningKey>,
 }

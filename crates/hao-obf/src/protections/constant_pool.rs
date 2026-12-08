@@ -26,12 +26,12 @@ const POOL_TYPE: &str = "HaoPool";
 /// Integer constant pooling (see [module docs](self)).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct ConstantPool;
+pub struct ConstantPool {}
 
 impl ConstantPool {
     /// A constant-pool protection with default settings.
     pub fn new() -> Self {
-        Self
+        Self {}
     }
 }
 

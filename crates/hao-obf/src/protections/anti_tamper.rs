@@ -34,14 +34,13 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 /// The anti-tamper protection.
 #[derive(Debug, Clone, Default)]
-pub struct AntiTamper {
-    _private: (),
-}
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct AntiTamper {}
 
 impl AntiTamper {
     /// An anti-tamper protection with default settings.
     pub fn new() -> Self {
-        Self::default()
+        Self {}
     }
 }
 

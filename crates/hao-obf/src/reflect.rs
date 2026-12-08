@@ -14,6 +14,7 @@ use crate::protections::builtin::BuiltinProtection;
 use crate::protections::constants::Constants;
 use crate::protections::controlflow::{ControlFlow, Mode};
 use crate::protections::rename::{NameMode, Rename};
+use crate::protections::typescramble::{Aggression, TypeScramble};
 
 /// The protection-config structs and enums, plus the [`ProgressEvent`] a run
 /// reports, as facet shapes.
@@ -24,6 +25,8 @@ pub fn roots() -> &'static [&'static Shape] {
         <NameMode as Facet>::SHAPE,
         <ControlFlow as Facet>::SHAPE,
         <Mode as Facet>::SHAPE,
+        <TypeScramble as Facet>::SHAPE,
+        <Aggression as Facet>::SHAPE,
         <ProgressEvent as Facet>::SHAPE,
         <BuiltinProtection as Facet>::SHAPE,
     ]

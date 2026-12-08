@@ -15,14 +15,13 @@ use hao::prelude::*;
 
 /// The anti-debug protection.
 #[derive(Debug, Clone, Default)]
-pub struct AntiDebug {
-    _private: (),
-}
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct AntiDebug {}
 
 impl AntiDebug {
     /// An anti-debug protection with default settings.
     pub fn new() -> Self {
-        Self::default()
+        Self {}
     }
 }
 

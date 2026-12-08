@@ -34,12 +34,13 @@ use crate::Result;
 /// handlers, `int` parameters and an `int` return, whose body uses only the
 /// opcodes [`compiler::supported`] admits. Anything else is left untouched.
 #[derive(Debug, Clone, Default)]
-pub struct Vm;
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct Vm {}
 
 impl Vm {
     /// A VM protection with default settings.
     pub fn new() -> Self {
-        Self
+        Self {}
     }
 }
 

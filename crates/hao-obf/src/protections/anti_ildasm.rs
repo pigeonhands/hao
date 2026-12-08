@@ -14,14 +14,13 @@ const SUPPRESS_ATTRIBUTE: &str = "SuppressIldasmAttribute";
 
 /// The anti-ILDasm protection.
 #[derive(Debug, Clone, Default)]
-pub struct AntiIlDasm {
-    _private: (),
-}
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct AntiIlDasm {}
 
 impl AntiIlDasm {
     /// An anti-ILDasm protection with default settings.
     pub fn new() -> Self {
-        Self::default()
+        Self {}
     }
 }
 
