@@ -167,3 +167,33 @@ pub use hao_macros::callchain;
 /// assert!(!body.instructions.is_empty());
 /// ```
 pub use hao_macros::managed_body;
+
+/// Declares a static .NET class and its methods in a [`Module`], returning
+/// `Result<`[`Entry`](dotnet::entries::Entry)`<`[`TypeDef`](dotnet::entries::TypeDef)`>>`.
+/// See [`dotnet::class`] for the grammar.
+///
+/// Method bodies are any [`MethodBody`](dotnet::il::MethodBody) expression, an
+/// inline `managed { .. }` ([`managed_body!`](macro@managed_body)) or a
+/// `chain { .. }` ([`callchain!`](macro@callchain)); parameter/return types are
+/// Rust tokens (`i64`/`i32`/`nint`/`f64`/`bool`/`object`/`string`, `[T]`,
+/// `{ expr }`, `()`), and `#[unmanaged_callers_only]` attaches the corlib
+/// attribute.
+///
+/// ```
+/// use hao::dotnet::il::Emitter;
+/// use hao::dotnet::module::{ModuleKind, TargetRuntime};
+/// use hao::Module;
+///
+/// let mut module = Module::new("Example", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// let zero = Emitter::build(|e| {
+///     e.ldc_i4(0).ret();
+/// });
+/// let class = hao::dotnet_class! { &mut module =>
+///     static class "Example".Entry {
+///         fn Zero() -> i32 = zero;   // any MethodBody expression
+///     }
+/// }
+/// .unwrap();
+/// assert_eq!(class.get().methods.len(), 1);
+/// ```
+pub use hao_macros::dotnet_class;

@@ -14,6 +14,7 @@
 use proc_macro::TokenStream;
 
 mod callchain;
+mod dotnet_class;
 mod managed_body;
 
 /// `callchain!` — a `MethodBody` for an `[UnmanagedCallersOnly]` native-call
@@ -31,4 +32,15 @@ pub fn callchain(input: TokenStream) -> TokenStream {
 pub fn managed_body(input: TokenStream) -> TokenStream {
     let body = syn::parse_macro_input!(input as managed_body::ManagedBody);
     managed_body::expand(&body).into()
+}
+
+/// `dotnet_class!` — declare a static .NET class and its methods, returning
+/// `hao::error::Result<Entry<TypeDef>>`. See `hao::dotnet_class!` for the grammar
+/// and examples.
+#[proc_macro]
+pub fn dotnet_class(input: TokenStream) -> TokenStream {
+    let class = syn::parse_macro_input!(input as dotnet_class::DotnetClass);
+    dotnet_class::expand(&class)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
 }
