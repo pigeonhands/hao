@@ -91,6 +91,12 @@ pub struct VmOptions<'a> {
     /// A debugger, or `None` (the default): sees every instruction before it
     /// executes and can change the frame, jump, or stop (see [`DebugHook`]).
     pub debug: Option<&'a dyn DebugHook>,
+    /// Initialize types as .NET does (`false` by default): a type's static
+    /// constructor runs on its first use in a run (a static field read or
+    /// written, or a method of it run), once per [`StaticStore`]. Off, statics
+    /// hold only what the caller put there (e.g. by running `.cctor`s itself),
+    /// and a static no one wrote reads as `Unknown`.
+    pub init_types: bool,
 }
 
 impl Default for VmOptions<'_> {
@@ -100,6 +106,7 @@ impl Default for VmOptions<'_> {
             io: None,
             resources: None,
             debug: None,
+            init_types: false,
         }
     }
 }
@@ -111,6 +118,7 @@ impl std::fmt::Debug for VmOptions<'_> {
             .field("io", &self.io.is_some())
             .field("resources", &self.resources.is_some())
             .field("debug", &self.debug.is_some())
+            .field("init_types", &self.init_types)
             .finish()
     }
 }
@@ -284,9 +292,23 @@ pub fn run_method_explained_with(
 }
 
 /// Maximum nested in-module call depth before giving up (guards recursion).
-const MAX_CALL_DEPTH: usize = 64;
+pub(crate) const MAX_CALL_DEPTH: usize = 64;
 
-fn run(
+/// Initializes the type declaring static `field` (see [`VmOptions::init_types`]).
+fn init_owner(
+    field: &Entry<Field>,
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+    depth: usize,
+    report: &mut VmReport,
+) {
+    let owner = field.get().declaring_type.upgrade();
+    if let Some(ty) = owner {
+        crate::statics::ensure_init(&ty, statics, opts, depth, report);
+    }
+}
+
+pub(crate) fn run(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
     args: &[Value],
@@ -297,6 +319,17 @@ fn run(
 ) -> Option<Value> {
     // With a debugger the frame gets its own copy of the body (made when it's
     // first changed), so an edit affects this run of this frame only.
+    // Running a method of a type initializes the type first (its own static
+    // constructor excepted).
+    if let Some(method) = method {
+        let m = method.get();
+        if !m.is_cctor() {
+            if let Some(ty) = m.declaring_type.upgrade() {
+                drop(m);
+                crate::statics::ensure_init(&ty, statics, opts, depth, report);
+            }
+        }
+    }
     let mut body = std::borrow::Cow::Borrowed(body);
     let mut emu = Emulator::new(args.len(), body.locals.len());
     for (i, a) in args.iter().enumerate() {
@@ -413,13 +446,17 @@ fn run(
                 pc + 1
             }
             OpCode::Ldsfld => {
-                let value = statics.get(&field_operand(insn)?);
+                let field = field_operand(insn)?;
+                init_owner(&field, statics, opts, depth, report);
+                let value = statics.get(&field);
                 emu.push(value);
                 pc + 1
             }
             OpCode::Stsfld => {
                 let value = emu.pop();
-                statics.set(&field_operand(insn)?, value);
+                let field = field_operand(insn)?;
+                init_owner(&field, statics, opts, depth, report);
+                statics.set(&field, value);
                 pc + 1
             }
             // Instance-field read/write on a modeled object (or a value-type
@@ -605,7 +642,7 @@ pub fn is_interpretable(body: &MethodBody) -> bool {
 
 /// Like [`is_interpretable`] but also admitting static-field reads/writes
 /// (`ldsfld`/`stsfld`), for [`eval_with_statics`].
-fn is_interpretable_stateful(body: &MethodBody) -> bool {
+pub(crate) fn is_interpretable_stateful(body: &MethodBody) -> bool {
     interpretable(body, true)
 }
 

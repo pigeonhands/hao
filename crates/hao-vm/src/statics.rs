@@ -2,6 +2,7 @@
 
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 
+use crate::interp::{is_interpretable_stateful, run, VmOptions, VmReport, MAX_CALL_DEPTH};
 use crate::value::Value;
 
 /// A shared static-field store: each static's value, matched by the field's
@@ -60,9 +61,47 @@ impl StaticStore {
     }
 }
 
+/// Runs type `ty`'s static constructor against `statics` if the run
+/// initializes types ([`VmOptions::init_types`]) and this store hasn't
+/// started `ty`'s initialization yet.
+///
+/// The type is marked first: as in ECMA-335 (§II.10.5.3.2), an access to it
+/// while its constructor runs (directly or through what it calls) sees the
+/// partly initialized type rather than starting again. What the constructor
+/// wrote stays in the store even if it couldn't run to the end, as a failed
+/// type initializer leaves .NET's statics.
+pub(crate) fn ensure_init(
+    ty: &Entry<TypeDef>,
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+    depth: usize,
+    report: &mut VmReport,
+) {
+    if !opts.init_types || statics.is_initialized(ty) || depth >= MAX_CALL_DEPTH {
+        return;
+    }
+    statics.mark_initialized(ty);
+    let cctor = ty
+        .get()
+        .methods
+        .iter()
+        .find(|m| m.get().is_cctor())
+        .cloned();
+    let Some(cctor) = cctor else {
+        return;
+    };
+    let body = cctor.get().body.clone();
+    if let Some(body) = body.filter(is_interpretable_stateful) {
+        run(Some(&cctor), &body, &[], opts, statics, depth + 1, report);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interp::run_method_explained_with;
+    use hao::dotnet::il::{Emitter, OpCode};
+    use hao::prelude::well_known::SystemType;
     use hao::prelude::*;
 
     #[test]
@@ -86,5 +125,146 @@ mod tests {
         statics.mark_initialized(&holder);
         assert!(statics.is_initialized(&holder));
         assert_eq!(statics.initialized.len(), 1);
+    }
+
+    /// A static class `name` with an int static per `fields` (an `int[]` one
+    /// when the name ends in `s`).
+    fn class(
+        module: &mut Module,
+        name: &str,
+        fields: &[&str],
+    ) -> (Entry<TypeDef>, Vec<Entry<Field>>) {
+        let ty = module.add_static_class("T", name).unwrap();
+        let fields = fields
+            .iter()
+            .map(|f| {
+                let sig = if f.ends_with('s') {
+                    TypeSig::sz_array(TypeSig::INT32)
+                } else {
+                    TypeSig::INT32
+                };
+                ty.add_field(Field::new(
+                    FieldFlags::Public | FieldFlags::Static,
+                    *f,
+                    FieldSig { ty: sig },
+                ))
+            })
+            .collect();
+        (ty, fields)
+    }
+
+    /// Gives `ty` a `.cctor` of what `build` emits.
+    fn add_cctor(ty: &Entry<TypeDef>, build: impl FnOnce(&mut Emitter)) {
+        ty.add_method(
+            Method::new(
+                MethodFlags::Static
+                    | MethodFlags::HideBySig
+                    | MethodFlags::SpecialName
+                    | MethodFlags::RTSpecialName,
+                ".cctor",
+                MethodSig::new_static(TypeSig::VOID, vec![]),
+            )
+            .with_body(Emitter::build(|e| {
+                build(e);
+                e.ret();
+            })),
+        );
+    }
+
+    /// `static int Run() { return <read>; }` on a class of its own.
+    fn reader(module: &mut Module, read: impl FnOnce(&mut Emitter)) -> Entry<Method> {
+        let app = module.add_static_class("T", "App").unwrap();
+        app.add_method(
+            Method::public_static("Run", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+                Emitter::build(|e| {
+                    read(e);
+                    e.ret();
+                }),
+            ),
+        )
+    }
+
+    fn init<'a>() -> VmOptions<'a> {
+        VmOptions {
+            init_types: true,
+            ..VmOptions::default()
+        }
+    }
+
+    #[test]
+    fn a_type_initializes_on_first_use() {
+        // Pool.Values = new int[2] { _, 9 };  Guard.K = Pool.Values[1];
+        // Run() => Guard.K + 1, its first use of either type.
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let int32 = module.corlib_type(SystemType::Int32).unwrap();
+        let (pool, pf) = class(&mut module, "Pool", &["Values"]);
+        let (guard, gf) = class(&mut module, "Guard", &["K"]);
+        let values = pf[0].clone();
+        add_cctor(&pool, |e| {
+            e.ldc_i4(2).newarr(int32).op(OpCode::Dup);
+            e.ldc_i4(1).ldc_i4(9).op(OpCode::Stelem_I4);
+            e.stsfld(values.clone());
+        });
+        let k = gf[0].clone();
+        add_cctor(&guard, |e| {
+            e.ldsfld(values)
+                .ldc_i4(1)
+                .op(OpCode::Ldelem_I4)
+                .stsfld(k.clone());
+        });
+        let run = reader(&mut module, |e| {
+            e.ldsfld(k).ldc_i4(1).op(OpCode::Add);
+        });
+
+        let mut statics = StaticStore::new();
+        let value = run_method_explained_with(&run, &[], &mut statics, init()).unwrap();
+        assert_eq!(value, Value::I32(10));
+        assert!(statics.is_initialized(&pool) && statics.is_initialized(&guard));
+
+        // Off (the default), the statics are only what the caller wrote.
+        let off =
+            run_method_explained_with(&run, &[], &mut StaticStore::new(), VmOptions::default());
+        assert!(off.is_err());
+    }
+
+    #[test]
+    fn a_type_initializes_once_per_store() {
+        // Counter's .cctor: Tally.Count += 1.  Run() => Counter.X; Tally.Count
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let (_, tf) = class(&mut module, "Tally", &["Count"]);
+        let (counter, cf) = class(&mut module, "Counter", &["X"]);
+        let count = tf[0].clone();
+        add_cctor(&counter, |e| {
+            e.ldsfld(count.clone()).ldc_i4(1).op(OpCode::Add);
+            e.stsfld(count.clone());
+        });
+        let x = cf[0].clone();
+        let run = reader(&mut module, |e| {
+            e.ldsfld(x).op(OpCode::Pop).ldsfld(count.clone());
+        });
+
+        let mut statics = StaticStore::new();
+        statics.set(&count, Value::I32(0));
+        for _ in 0..2 {
+            let value = run_method_explained_with(&run, &[], &mut statics, init()).unwrap();
+            assert_eq!(value, Value::I32(1));
+        }
+    }
+
+    #[test]
+    fn a_constructor_reading_its_own_type_doesnt_start_again() {
+        // Self's .cctor: _ = Self.A; Self.A = 5.  Run() => Self.A
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let (this, f) = class(&mut module, "Self", &["A"]);
+        let a = f[0].clone();
+        add_cctor(&this, |e| {
+            e.ldsfld(a.clone()).op(OpCode::Pop);
+            e.ldc_i4(5).stsfld(a.clone());
+        });
+        let run = reader(&mut module, |e| {
+            e.ldsfld(a);
+        });
+        let value = run_method_explained_with(&run, &[], &mut StaticStore::new(), init()).unwrap();
+        assert_eq!(value, Value::I32(5));
     }
 }
