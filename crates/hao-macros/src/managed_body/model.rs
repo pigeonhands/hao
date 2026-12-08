@@ -104,6 +104,14 @@ pub(crate) enum Stmt {
         field: Ident,
         val: Operand,
     },
+    /// `obj.Field = a <op> b;` — `stfld` the result of a binary op.
+    FieldStoreBinop {
+        obj: Ident,
+        field: Ident,
+        a: Operand,
+        op: Ident,
+        b: Operand,
+    },
     /// `let dst: bind(T) = new(<expr: T value>);` — `newobj` the .NET type
     /// and stfld each (constant) field from `expr.dotnet_object()`.
     Construct {

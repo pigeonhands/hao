@@ -226,6 +226,21 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream) -> TokenStream {
             let push = val.emit_push();
             quote! { #obj.load(__e); #push __e.stfld(#token.clone()); }
         }
+        Stmt::FieldStoreBinop {
+            obj,
+            field,
+            a,
+            op,
+            b,
+        } => {
+            let token = field_token_ident(obj, field);
+            let (pa, pb) = (a.emit_push(), b.emit_push());
+            quote! {
+                #obj.load(__e);
+                #pa #pb __e.op(::hao::dotnet::il::OpCode::#op);
+                __e.stfld(#token.clone());
+            }
+        }
         Stmt::Construct { dst, .. } => {
             let boundsig = boundsig_ident(dst);
             let ctor = construct_ctor_ident(dst);
@@ -548,7 +563,9 @@ fn emit_catch(catch: &Option<Catch>) -> TokenStream {
 fn collect_field_refs<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Ident, &'a Ident)>) {
     for s in stmts {
         match s {
-            Stmt::LetField { obj, field, .. } | Stmt::FieldStore { obj, field, .. } => {
+            Stmt::LetField { obj, field, .. }
+            | Stmt::FieldStore { obj, field, .. }
+            | Stmt::FieldStoreBinop { obj, field, .. } => {
                 out.push((obj, field));
             }
             Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {

@@ -483,14 +483,26 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
             input.parse::<Token![;]>()?;
             return Ok(Stmt::VoidRecvCall { recv: x, m, args });
         }
-        // field write: `obj.Field = val;`
+        // field write: `obj.Field = val;` or `obj.Field = a <op> b;`
         input.parse::<Token![=]>()?;
-        let val: Operand = input.parse()?;
+        let a: Operand = input.parse()?;
+        if input.peek(Token![;]) {
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::FieldStore {
+                obj: x,
+                field: m,
+                val: a,
+            });
+        }
+        let op = parse_binop(input)?;
+        let b: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::FieldStore {
+        return Ok(Stmt::FieldStoreBinop {
             obj: x,
             field: m,
-            val,
+            a,
+            op,
+            b,
         });
     }
     // `m(args);`
