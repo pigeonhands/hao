@@ -3,7 +3,7 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::Ident;
+use syn::{Ident, Type};
 
 use super::model::{
     Arg, Catch, IfCond, ManagedBody, MethodDecl, Operand, ResultSource, Stmt, TypeDecl, TypeKind,
@@ -11,7 +11,7 @@ use super::model::{
 };
 use super::ty::LocalType;
 
-/// The preamble `let` binding a bound param's resolved `TypeSig`.
+/// The preamble `let` binding a bound local's resolved `TypeSig`.
 fn boundsig_ident(name: &Ident) -> Ident {
     format_ident!("__boundsig_{}", name)
 }
@@ -19,6 +19,60 @@ fn boundsig_ident(name: &Ident) -> Ident {
 /// The preamble `let` binding a resolved field token for `obj.field`.
 fn field_token_ident(obj: &Ident, field: &Ident) -> Ident {
     format_ident!("__field_{}_{}", obj, field)
+}
+
+/// The preamble `let`s for a `construct(..)` target: its `.ctor` token and the
+/// resolved (field token, constant) pairs.
+fn construct_ctor_ident(dst: &Ident) -> Ident {
+    format_ident!("__ctor_{}", dst)
+}
+fn construct_fields_ident(dst: &Ident) -> Ident {
+    format_ident!("__cfields_{}", dst)
+}
+
+/// Every `construct(..)` statement (walked into nested bodies).
+fn collect_constructs<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
+    for s in stmts {
+        match s {
+            Stmt::Construct { .. } => out.push(s),
+            Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {
+                collect_constructs(body, out)
+            }
+            Stmt::Switch { cases, default, .. } => {
+                for c in cases {
+                    collect_constructs(c, out);
+                }
+                collect_constructs(default, out);
+            }
+            Stmt::If { then, els, .. } => {
+                collect_constructs(then, out);
+                if let Some(els) = els {
+                    collect_constructs(els, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Every bound local (`bind(T)`): the `params` plus `construct(..)` targets,
+/// paired with their Rust type `T` (for resolving `.NET` type/fields).
+fn bound_locals(mb: &ManagedBody) -> Vec<(&Ident, &Type)> {
+    let mut out: Vec<(&Ident, &Type)> = mb
+        .params
+        .iter()
+        .filter_map(|(n, ty)| ty.bind_type().map(|t| (n, t)))
+        .collect();
+    let mut constructs = Vec::new();
+    collect_constructs(&mb.body, &mut constructs);
+    for s in constructs {
+        if let Stmt::Construct { dst, ty, .. } = s {
+            if let Some(t) = ty.bind_type() {
+                out.push((dst, t));
+            }
+        }
+    }
+    out
 }
 
 impl Operand {
@@ -171,6 +225,23 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream) -> TokenStream {
             let token = field_token_ident(obj, field);
             let push = val.emit_push();
             quote! { #obj.load(__e); #push __e.stfld(#token.clone()); }
+        }
+        Stmt::Construct { dst, .. } => {
+            let boundsig = boundsig_ident(dst);
+            let ctor = construct_ctor_ident(dst);
+            let cfields = construct_fields_ident(dst);
+            quote! {
+                #[allow(non_snake_case)]
+                let #dst: ::hao::dotnet::il::ManagedLocal =
+                    ::hao::dotnet::il::ManagedLocal::declare(__e, #boundsig.clone());
+                __e.newobj(#ctor.clone());
+                #dst.store(__e);
+                for (__f, __c) in &#cfields {
+                    #dst.load(__e);
+                    __e.load_const(__c);
+                    __e.stfld(__f.clone());
+                }
+            }
         }
         Stmt::SetResult(src) => emit_result_store(src, &conv),
         Stmt::ReturnValue(src) => {
@@ -500,22 +571,70 @@ fn collect_field_refs<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Ident, &'a Ident
     }
 }
 
-/// The preamble that resolves bound params' type signatures and field tokens
-/// against `__module` (fallible — each binding uses `?`).
+/// The preamble that resolves bound locals' type signatures, `construct(..)`
+/// ctors/fields, and `obj.Field` tokens against `__module` (fallible — `?`).
 fn emit_preamble(mb: &ManagedBody) -> syn::Result<TokenStream> {
     let mut out = TokenStream::new();
+    let bound = bound_locals(mb);
 
-    // Bound params → a resolved `TypeSig::class(..)` (and a lookup for fields).
-    for (name, ty) in &mb.params {
-        if let LocalType::Bind(t) = ty {
-            let b = boundsig_ident(name);
-            out.extend(quote! {
-                #[allow(non_snake_case)]
-                let #b: ::hao::dotnet::signature::TypeSig = ::hao::dotnet::signature::TypeSig::class(
-                    __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
-                );
-            });
-        }
+    // Every bound local (param or `construct` target) → a resolved `TypeSig`.
+    for (name, t) in &bound {
+        let b = boundsig_ident(name);
+        out.extend(quote! {
+            #[allow(non_snake_case)]
+            let #b: ::hao::dotnet::signature::TypeSig = ::hao::dotnet::signature::TypeSig::class(
+                __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
+            );
+        });
+    }
+
+    // Each `construct(dst)`: its `.ctor` token + (field token, constant) pairs
+    // from `value.dotnet_object()`.
+    let mut constructs = Vec::new();
+    collect_constructs(&mb.body, &mut constructs);
+    for s in constructs {
+        let Stmt::Construct { dst, ty, value } = s else {
+            continue;
+        };
+        let t = ty.bind_type().ok_or_else(|| {
+            syn::Error::new(
+                dst.span(),
+                "`construct(..)` requires a `bind(T)` target type",
+            )
+        })?;
+        let ctor = construct_ctor_ident(dst);
+        let cfields = construct_fields_ident(dst);
+        let name = quote!(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME);
+        out.extend(quote! {
+            #[allow(non_snake_case)]
+            let #ctor: ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Method> =
+                __module.find_method(#name, ".ctor").ok_or_else(|| {
+                    ::hao::error::HaoError::NotFound(::std::format!("parameterless `.ctor` on `{}`", #name))
+                })?;
+            #[allow(non_snake_case)]
+            let #cfields: ::std::vec::Vec<(
+                ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Field>,
+                ::hao::dotnet::il::Const,
+            )> = {
+                let mut __v = ::std::vec::Vec::new();
+                for (__name, __val) in ::hao::dotnet::bind::DotnetObject::dotnet_object(#value).fields {
+                    let __c = match __val {
+                        ::hao::dotnet::bind::DotnetValue::Const(c) => c,
+                        _ => return ::core::result::Result::Err(::hao::error::HaoError::NotFound(
+                            ::std::format!(
+                                "construct: field `{}` of `{}` is not a constant (nested objects/arrays are a follow-up)",
+                                __name, #name,
+                            ),
+                        )),
+                    };
+                    let __f = __module.find_field(#name, &__name).ok_or_else(|| {
+                        ::hao::error::HaoError::NotFound(::std::format!("field `{}` on `{}`", __name, #name))
+                    })?;
+                    __v.push((__f, __c));
+                }
+                __v
+            };
+        });
     }
 
     // Field tokens for every `obj.Field` access, resolved on the obj's bound type.
@@ -526,18 +645,14 @@ fn emit_preamble(mb: &ManagedBody) -> syn::Result<TokenStream> {
         if !seen.insert((obj.to_string(), field.to_string())) {
             continue;
         }
-        let t = mb
-            .params
+        let t = bound
             .iter()
-            .find_map(|(n, ty)| match ty {
-                LocalType::Bind(t) if n == obj => Some(t),
-                _ => None,
-            })
+            .find_map(|(n, t)| (*n == obj).then_some(*t))
             .ok_or_else(|| {
                 syn::Error::new(
                     obj.span(),
                     format!(
-                        "field access `{obj}.{field}` requires `{obj}` to be a `bind(T)` parameter"
+                        "field access `{obj}.{field}` requires `{obj}` to be a `bind(T)` local"
                     ),
                 )
             })?;
@@ -568,18 +683,20 @@ pub(crate) fn expand(mb: &ManagedBody) -> TokenStream {
 fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     let module_present = mb.module.is_some();
 
-    // `bind(T)` params / field access need a module to resolve against.
+    // `bind(T)` params, field access and `construct(..)` need a module.
     let uses_bind = mb
         .params
         .iter()
         .any(|(_, t)| matches!(t, LocalType::Bind(_)));
     let mut refs = Vec::new();
     collect_field_refs(&mb.body, &mut refs);
-    if !module_present && (uses_bind || !refs.is_empty()) {
+    let mut constructs = Vec::new();
+    collect_constructs(&mb.body, &mut constructs);
+    if !module_present && (uses_bind || !refs.is_empty() || !constructs.is_empty()) {
         return Err(syn::Error::new(
             proc_macro2::Span::call_site(),
-            "`bind(T)` parameters and `obj.Field` access require a `module: <expr>` \
-             (or a `dotnet_class!` method, which supplies one)",
+            "`bind(T)` parameters, `obj.Field` access and `construct(..)` require a \
+             `module: <expr>` (or a `dotnet_class!` method, which supplies one)",
         ));
     }
 

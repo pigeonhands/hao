@@ -104,6 +104,13 @@ pub(crate) enum Stmt {
         field: Ident,
         val: Operand,
     },
+    /// `let dst: bind(T) = construct(<expr: T value>);` — `newobj` the .NET type
+    /// and stfld each (constant) field from `expr.dotnet_object()`.
+    Construct {
+        dst: Ident,
+        ty: LocalType,
+        value: Expr,
+    },
     /// `result = <source>;` — store into the return slot, no exit.
     SetResult(ResultSource),
     /// `return <source>;` — store into the return slot, then exit.

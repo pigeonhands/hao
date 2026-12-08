@@ -114,3 +114,69 @@ fn bind_field_read_write_runs_under_dotnet() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// `construct(Player { health: 42 })` then read `p.Health` must exit with 42.
+#[test]
+fn construct_runs_under_dotnet() {
+    let mut module = Module::new("App", ModuleKind::Console, TargetRuntime::NetCore(9));
+
+    let _player = hao::dotnet_class! { &mut module =>
+        class "Game".Player {
+            field Health: i32;
+        }
+    }
+    .unwrap();
+
+    // `static int Main() { var p = new Player(); p.Health = 42; return p.Health; }`,
+    // where the object is built by `construct(..)` from a Rust `Player` value.
+    let main_body = hao::managed_body! {
+        module: &mut module,
+        params(),
+        result: i32,
+        body {
+            let p: bind(Player) = construct(Player { health: 42 });
+            let h: i32 = p.Health;
+            return h;
+        },
+    }
+    .unwrap();
+
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "App",
+        "Program",
+        Some(object),
+    ));
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(main_body),
+    );
+    module.entry_point = Some(main);
+
+    let bytes = module.write().unwrap();
+    Module::from_bytes(&bytes).unwrap();
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bind_construct");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("App.dll"), &bytes).unwrap();
+    std::fs::write(
+        dir.join("App.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let Ok(output) = Command::new("dotnet").arg(dir.join("App.dll")).output() else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert_eq!(
+        output.status.code(),
+        Some(42),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

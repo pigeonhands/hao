@@ -254,6 +254,21 @@ impl Emitter {
         self.emit(Instruction::new(OpCode::Ldc_I8, Operand::Int64(value)))
     }
 
+    /// Pushes a [`Const`] with the matching literal instruction (`bool`/`char`
+    /// push as `int32`, since the IL has no separate encoding for them).
+    pub fn load_const(&mut self, value: &Const) -> &mut Self {
+        match value {
+            Const::I4(v) => self.ldc_i4(*v),
+            Const::I8(v) => self.ldc_i8(*v),
+            Const::R4(v) => self.emit(Instruction::new(OpCode::Ldc_R4, Operand::Float32(*v))),
+            Const::R8(v) => self.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(*v))),
+            Const::Str(v) => self.ldstr(v.clone()),
+            Const::Null => self.ldnull(),
+            Const::Bool(v) => self.ldc_i4(i32::from(*v)),
+            Const::Char(v) => self.ldc_i4(i32::from(*v)),
+        }
+    }
+
     /// Returns, with the return value (if any) on the stack.
     pub fn ret(&mut self) -> &mut Self {
         self.emit(Instruction::ret())

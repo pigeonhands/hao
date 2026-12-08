@@ -359,6 +359,16 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
     let ty: LocalType = input.parse()?;
     input.parse::<Token![=]>()?;
 
+    // `let dst: bind(T) = construct(<expr>);`
+    if input.peek(kw::construct) {
+        input.parse::<kw::construct>()?;
+        let content;
+        parenthesized!(content in input);
+        let value: Expr = content.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::Construct { dst, ty, value });
+    }
+
     if input.peek(kw::str) {
         input.parse::<kw::str>()?;
         let s: Expr = input.parse()?;

@@ -79,6 +79,14 @@ impl Parse for LocalType {
 }
 
 impl LocalType {
+    /// The bound Rust type `T` if this is `bind(T)`.
+    pub(crate) fn bind_type(&self) -> Option<&Type> {
+        match self {
+            LocalType::Bind(t) => Some(t),
+            _ => None,
+        }
+    }
+
     /// The `@local_sig`/`@type_sig` expansion for this type.
     pub(crate) fn type_sig(&self) -> TokenStream {
         match self {
