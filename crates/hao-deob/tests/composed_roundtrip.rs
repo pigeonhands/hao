@@ -153,3 +153,66 @@ fn deobfuscates_reference_proxy_under_opaque_field() {
         "the proxied call should be inlined back to Target"
     );
 }
+
+/// anti-debug and anti-tamper inject runtime guards into `<Module>::.cctor`
+/// (a `Debugger.IsAttached` exit and a `HaoIntegrity.Verify` check) plus a
+/// `HaoIntegrity` type. hao-deob must strip the guards and drop the dead
+/// scaffolding + marker, leaving a module that still writes.
+#[test]
+fn strips_injected_cctor_checks_and_scaffolding() {
+    use hao_obf::protections::anti_debug::AntiDebug;
+    use hao_obf::protections::anti_tamper::AntiTamper;
+
+    let mut module = module_with_constant();
+    Obfuscator::new()
+        .with_seed(1)
+        .add_protection(AntiDebug::new())
+        .add_protection(AntiTamper::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    // Obfuscated: anti-tamper injected the `HaoIntegrity` type.
+    assert!(
+        module
+            .all_types()
+            .iter()
+            .any(|t| t.get().name == "HaoIntegrity"),
+        "anti-tamper should inject HaoIntegrity"
+    );
+
+    let module = hao_deob::deobfuscate(module).unwrap();
+
+    // Deobfuscated: no injected scaffolding or marker types remain.
+    let leftover: Vec<String> = module
+        .all_types()
+        .iter()
+        .map(|t| t.get().name.clone())
+        .filter(|n| n.starts_with("Hao") || n.contains("ObfuscatedByHao"))
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "injected types should be removed: {leftover:?}"
+    );
+
+    // No injected guard calls survive anywhere.
+    for m in module.all_methods() {
+        if let Some(body) = m.get().body.clone() {
+            for insn in &body.instructions {
+                if let Some(callee) = insn.callee() {
+                    let name = callee.name();
+                    assert_ne!(
+                        name, "Verify",
+                        "HaoIntegrity::Verify call should be stripped"
+                    );
+                    assert_ne!(
+                        name, "get_IsAttached",
+                        "the anti-debug check should be stripped"
+                    );
+                }
+            }
+        }
+    }
+
+    // The cleaned module still writes a valid image.
+    assert!(module.write().is_ok(), "the cleaned module should write");
+}
