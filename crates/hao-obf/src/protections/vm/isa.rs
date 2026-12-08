@@ -127,9 +127,38 @@ pub enum VmInstr {
     /// through.
     Switch(Vec<u32>),
 
+    // ── calls, fields, strings ──
+    /// Invoke a method (`call`/`callvirt`/`newobj`) by its index in the VM's
+    /// `Methods` table. `argc` is the declared parameter count (not the
+    /// receiver). `flags`: bit0 `HAS_THIS` (pop a receiver), bit1
+    /// `PUSH_RESULT` (push the return value), bit2 `IS_CTOR` (construct a new
+    /// object instead of invoking). The interpreter invokes by reflection.
+    Call {
+        /// Index into the VM's `Methods` table.
+        method: u16,
+        /// The declared parameter count (not counting the receiver).
+        argc: u8,
+        /// `HAS_THIS` | `PUSH_RESULT` | `IS_CTOR` (see [`call_flags`]).
+        flags: u8,
+    },
+    /// Load an instance field: pop the object, push `Fields[field]`'s value.
+    Ldfld(u16),
+    /// Push string literal `Strings[string]`.
+    Ldstr(u16),
+
     // ── return ──
     /// Return (with the top of stack if the method is non-void).
     Ret,
+}
+
+/// `Call` flag bits (on [`VmInstr::Call`]'s `flags`).
+pub mod call_flags {
+    /// Pop a receiver before the arguments (an instance `call`/`callvirt`).
+    pub const HAS_THIS: u8 = 1;
+    /// Push the invocation's return value.
+    pub const PUSH_RESULT: u8 = 2;
+    /// Construct a new object (`newobj`) rather than invoke.
+    pub const IS_CTOR: u8 = 4;
 }
 
 /// Why decoding a bytecode stream failed.
@@ -207,11 +236,15 @@ mod tag {
     pub const SWITCH: u8 = 42;
 
     pub const RET: u8 = 43;
+
+    pub const CALL: u8 = 44;
+    pub const LDFLD: u8 = 45;
+    pub const LDSTR: u8 = 46;
 }
 
 /// The number of distinct VM opcodes; the interpreter's dispatch table has this
 /// many entries (tags are `0..OPCODE_COUNT`).
-pub const OPCODE_COUNT: usize = (tag::RET as usize) + 1;
+pub const OPCODE_COUNT: usize = (tag::LDSTR as usize) + 1;
 
 impl VmInstr {
     /// The number of bytes [`encode`](Self::encode) appends for this
@@ -235,6 +268,8 @@ impl VmInstr {
             | VmInstr::Blt(_)
             | VmInstr::BltUn(_) => 1 + 4,
             VmInstr::Switch(targets) => 1 + 4 + targets.len() * 4,
+            VmInstr::Call { .. } => 1 + 2 + 1 + 1,
+            VmInstr::Ldfld(_) | VmInstr::Ldstr(_) => 1 + 2,
             // Every nullary instruction is a lone tag byte.
             _ => 1,
         }
@@ -301,6 +336,19 @@ impl VmInstr {
                 }
             }
 
+            VmInstr::Call {
+                method,
+                argc,
+                flags,
+            } => {
+                out.push(tag::CALL);
+                out.extend_from_slice(&method.to_le_bytes());
+                out.push(*argc);
+                out.push(*flags);
+            }
+            VmInstr::Ldfld(n) => push_u16(out, tag::LDFLD, *n),
+            VmInstr::Ldstr(n) => push_u16(out, tag::LDSTR, *n),
+
             VmInstr::Ret => out.push(tag::RET),
         }
     }
@@ -365,6 +413,19 @@ impl VmInstr {
                 }
                 VmInstr::Switch(targets)
             }
+
+            tag::CALL => {
+                let method = read_u16(bytes, pos)?;
+                let argc = read_u8(bytes, pos)?;
+                let flags = read_u8(bytes, pos)?;
+                VmInstr::Call {
+                    method,
+                    argc,
+                    flags,
+                }
+            }
+            tag::LDFLD => VmInstr::Ldfld(read_u16(bytes, pos)?),
+            tag::LDSTR => VmInstr::Ldstr(read_u16(bytes, pos)?),
 
             tag::RET => VmInstr::Ret,
 
@@ -477,6 +538,13 @@ mod tests {
             VmInstr::Blt(21),
             VmInstr::BltUn(22),
             VmInstr::Switch(vec![100, 200, 300]),
+            VmInstr::Call {
+                method: 5,
+                argc: 2,
+                flags: call_flags::HAS_THIS | call_flags::PUSH_RESULT,
+            },
+            VmInstr::Ldfld(6),
+            VmInstr::Ldstr(7),
             VmInstr::Ret,
         ]
     }
