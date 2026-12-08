@@ -728,6 +728,55 @@ macro_rules! managed_body {
         );
         $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
+    // while <cond> { body }  — loop while the condition holds: relational
+    // (`a < b` / `a > b` / `a == b`) or truthy (`while flag`).
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        while $a:ident < $b:ident { $($body:tt)* } $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@while_cmp $e, $r, $rty, $d, $lv,
+            $a, $b, Clt, ($($body)*), ($($rest)*));
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        while $a:ident > $b:ident { $($body:tt)* } $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@while_cmp $e, $r, $rty, $d, $lv,
+            $a, $b, Cgt, ($($body)*), ($($rest)*));
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        while $a:ident == $b:ident { $($body:tt)* } $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@while_cmp $e, $r, $rty, $d, $lv,
+            $a, $b, Ceq, ($($body)*), ($($rest)*));
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        while $x:ident { $($body:tt)* } $($rest:tt)*
+    ) => {
+        $e.while_loop(
+            |__e| {
+                $x.load(__e);
+            },
+            |__e| {
+                $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($body)*);
+            },
+        );
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    // Shared lowering for a relational `while`: loop while `a <op> b`.
+    (@while_cmp $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $a:ident, $b:ident, $op:ident, ($($body:tt)*), ($($rest:tt)*)
+    ) => {
+        $e.while_loop(
+            |__e| {
+                $a.load(__e);
+                $b.load(__e);
+                __e.op($crate::dotnet::il::OpCode::$op);
+            },
+            |__e| {
+                $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($body)*);
+            },
+        );
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
     // switch (idx) { case { .. } .. default { .. } }  — a jump table on `idx`
     // (a local or integer literal). Case k is taken when idx == k, in source
     // order; `default` is the out-of-range fall-through. Each arm then
@@ -778,6 +827,53 @@ macro_rules! managed_body {
         $a.load($e);
         $b.load($e);
         $e.op($crate::dotnet::il::OpCode::Ceq);
+        $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); });
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    // Relational `if a < b` / `if a > b` (equality is handled above).
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        if $a:ident < $b:ident { $($then:tt)* } else { $($else:tt)* } $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@if_cmp $e, $r, $rty, $d, $lv, $a, $b, Clt,
+            ($($then)*), ($($else)*), ($($rest)*));
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        if $a:ident < $b:ident { $($then:tt)* } $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@if_then_cmp $e, $r, $rty, $d, $lv, $a, $b, Clt,
+            ($($then)*), ($($rest)*));
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        if $a:ident > $b:ident { $($then:tt)* } else { $($else:tt)* } $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@if_cmp $e, $r, $rty, $d, $lv, $a, $b, Cgt,
+            ($($then)*), ($($else)*), ($($rest)*));
+    };
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        if $a:ident > $b:ident { $($then:tt)* } $($rest:tt)*
+    ) => {
+        $crate::managed_body!(@if_then_cmp $e, $r, $rty, $d, $lv, $a, $b, Cgt,
+            ($($then)*), ($($rest)*));
+    };
+    // Shared lowering for relational `if`/`if-else`.
+    (@if_cmp $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $a:ident, $b:ident, $op:ident, ($($then:tt)*), ($($else:tt)*), ($($rest:tt)*)
+    ) => {
+        $a.load($e);
+        $b.load($e);
+        $e.op($crate::dotnet::il::OpCode::$op);
+        $e.if_else(
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); },
+            |__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($else)*); },
+        );
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+    (@if_then_cmp $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        $a:ident, $b:ident, $op:ident, ($($then:tt)*), ($($rest:tt)*)
+    ) => {
+        $a.load($e);
+        $b.load($e);
+        $e.op($crate::dotnet::il::OpCode::$op);
         $e.if_then(|__e| { $crate::managed_body!(@stmts __e, $r, $rty, $d, $lv, $($then)*); });
         $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
@@ -929,6 +1025,20 @@ macro_rules! managed_body {
         $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
     };
 
+    // let dst: Ty = <literal>;  — a constant local (e.g. `let i: i32 = 0;`).
+    (@stmts $e:ident, $r:ident, $rty:tt, $d:ident, $lv:tt,
+        let $dst:ident : $ty:tt = $v:literal ; $($rest:tt)*
+    ) => {
+        let $dst: $crate::dotnet::il::ManagedLocal =
+            $crate::dotnet::il::ManagedLocal::declare(
+                $e,
+                $crate::managed_body!(@local_sig $ty),
+            );
+        $crate::managed_body!(@push_lit $e, $ty, $v);
+        $dst.store($e);
+        $crate::managed_body!(@stmts $e, $r, $rty, $d, $lv, $($rest)*);
+    };
+
     // ── arithmetic / bitwise (muncher; place last so the specific `let`/
     //    assign/call arms above are matched first) ─────────────────────
     // let dst: Ty = a <op> b;  — binary op into a new local.
@@ -1007,6 +1117,10 @@ macro_rules! managed_body {
     };
 
     // Operator token → `OpCode`.
+    // Push an integer literal of the local's type (`let x: Ty = N`).
+    (@push_lit $e:ident, i32, $v:literal) => { $e.ldc_i4($v); };
+    (@push_lit $e:ident, i64, $v:literal) => { $e.ldc_i8($v); };
+
     (@binop_code +) => { $crate::dotnet::il::OpCode::Add };
     (@binop_code -) => { $crate::dotnet::il::OpCode::Sub };
     (@binop_code *) => { $crate::dotnet::il::OpCode::Mul };
@@ -1233,6 +1347,53 @@ mod tests {
         assert!(
             ops.contains(&OpCode::Neg),
             "the raw block emitted neg: {ops:?}"
+        );
+    }
+
+    #[test]
+    fn while_const_let_and_relational_if_lower() {
+        // sum(0..n): bare-constant `let`, relational `while`, compound assign.
+        let body = managed_body! {
+            params(n: i32),
+            result: i32,
+            body {
+                let sum: i32 = 0;
+                let i: i32 = 0;
+                while i < n {
+                    sum += i;
+                    i += 1;
+                }
+                result = sum;
+                return;
+            },
+        };
+        let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+        assert!(
+            ops.contains(&OpCode::Clt),
+            "while i < n lowers to clt: {ops:?}"
+        );
+        assert!(
+            ops.contains(&OpCode::Br),
+            "the loop has a back-edge branch: {ops:?}"
+        );
+        assert!(
+            ops.iter().filter(|o| matches!(o, OpCode::Add)).count() >= 2,
+            "sum += i and i += 1: {ops:?}"
+        );
+
+        // relational if.
+        let body2 = managed_body! {
+            params(a: i32, b: i32),
+            result: i32,
+            body {
+                if a > b { result = a; } else { result = b; }
+                return;
+            },
+        };
+        let ops2: Vec<OpCode> = body2.instructions.iter().map(|i| i.opcode).collect();
+        assert!(
+            ops2.contains(&OpCode::Cgt),
+            "if a > b lowers to cgt: {ops2:?}"
         );
     }
 }
