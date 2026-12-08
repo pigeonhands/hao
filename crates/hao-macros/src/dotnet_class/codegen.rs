@@ -229,10 +229,13 @@ fn emit_method(m: &MethodDecl, is_static_class: bool) -> syn::Result<TokenStream
     let body_expr = match &m.body {
         Body::Managed(tokens) => {
             let params = params_section(&m.params);
-            // Forward the `fn … -> ty` return type into the body's result slot,
-            // so a `managed { .. }` body never repeats it as `result: ty`.
+            // Forward the module (so the body can use `bind(T)` / field access /
+            // `construct`) and the `fn … -> ty` return type (so it never repeats
+            // `result:`). A module makes `managed_body!` fallible, hence `?`.
             let ret_ty = &m.ret;
-            quote!(::hao::managed_body! { @from_class result(#ret_ty) #params, #tokens })
+            quote!(::hao::managed_body! {
+                @from_class module(&mut *__module) result(#ret_ty) #params, #tokens
+            }?)
         }
         // chain/expr: use the phase-1 binding.
         Body::Chain(_) | Body::Expr(_) => quote!(#name),
@@ -284,8 +287,11 @@ fn emit_ctor(c: &CtorDecl, idx: usize) -> syn::Result<TokenStream> {
     let body_expr = match &c.body {
         Body::Managed(tokens) => {
             let params = params_section(&c.params);
-            // A constructor returns void; inject `result(())`.
-            quote!(::hao::managed_body! { @from_class result(()) #params, #tokens })
+            // A constructor returns void; inject `result(())`, and forward the
+            // module (fallible → `?`) so the body can use bound args/fields.
+            quote!(::hao::managed_body! {
+                @from_class module(&mut *__module) result(()) #params, #tokens
+            }?)
         }
         Body::Chain(_) | Body::Expr(_) => {
             let bind = format_ident!("__ctor_body_{}", idx);

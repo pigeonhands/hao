@@ -115,6 +115,93 @@ fn bind_field_read_write_runs_under_dotnet() {
     );
 }
 
+/// A `dotnet_class!` static method with a `bind(Player)` parameter: the class
+/// resolves the .NET param type and the body reads/writes its field. Exit 15.
+#[test]
+fn dotnet_class_bind_param_runs_under_dotnet() {
+    let mut module = Module::new("App", ModuleKind::Console, TargetRuntime::NetCore(9));
+
+    let player = hao::dotnet_class! { &mut module =>
+        class "Game".Player {
+            field Health: i32;
+        }
+    }
+    .unwrap();
+
+    // `static void Heal(Game.Player p) { p.Health = p.Health + 10; }` — the
+    // `bind(Player)` param type is resolved by dotnet_class! itself.
+    let heals = hao::dotnet_class! { &mut module =>
+        static class "App".Heals {
+            fn Heal(p: bind(Player)) -> () = managed {
+                body {
+                    let h: i32 = p.Health;
+                    let bumped: i32 = h + 10;
+                    p.Health = bumped;
+                    return;
+                }
+            };
+        }
+    }
+    .unwrap();
+
+    let ctor = player.get().find_method(".ctor").unwrap();
+    let health = player.get().find_field("Health").unwrap();
+    let heal = heals.get().find_method("Heal").unwrap();
+    let player_sig = TypeSig::class(module.import_type("Game.Player").unwrap());
+
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "App",
+        "Program",
+        Some(object),
+    ));
+    let main = program.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+        "Main",
+        MethodSig::new_static(TypeSig::INT32, vec![]),
+    ));
+    main.get_mut().body = Some(MethodBody {
+        instructions: vec![
+            Instruction::newobj(ctor),
+            Instruction::stloc(0),
+            Instruction::ldloc(0),
+            Instruction::ldc_i4(5),
+            Instruction::stfld(health.clone()),
+            Instruction::ldloc(0),
+            Instruction::call(heal),
+            Instruction::ldloc(0),
+            Instruction::ldfld(health),
+            Instruction::ret(),
+        ],
+        locals: vec![player_sig],
+        ..Default::default()
+    });
+    module.entry_point = Some(main);
+
+    let bytes = module.write().unwrap();
+    Module::from_bytes(&bytes).unwrap();
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bind_dc_param");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("App.dll"), &bytes).unwrap();
+    std::fs::write(
+        dir.join("App.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let Ok(output) = Command::new("dotnet").arg(dir.join("App.dll")).output() else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert_eq!(
+        output.status.code(),
+        Some(15),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// `construct(Player { health: 42 })` then read `p.Health` must exit with 42.
 #[test]
 fn construct_runs_under_dotnet() {

@@ -2,8 +2,9 @@
 
 use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
+use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
-use syn::{braced, parenthesized, Expr, Ident, LitStr, Token};
+use syn::{braced, parenthesized, Expr, Ident, LitStr, Token, Type};
 
 pub(super) mod kw {
     syn::custom_keyword!(chain);
@@ -22,6 +23,9 @@ pub(super) enum TyTok {
     Array(Box<TyTok>),
     /// `{ expr }` — an arbitrary `TypeSig` expression.
     Expr(Expr),
+    /// `bind(T)` — a Rust type `T: DotnetType`, resolved to its .NET type against
+    /// the module (so a method can take a `#[derive(DotnetObject)]` value).
+    Bind(Box<Type>),
     /// `()` — void (return type only).
     Void,
 }
@@ -44,6 +48,16 @@ impl Parse for TyTok {
             }
             Ok(TyTok::Void)
         } else {
+            // `bind(T)` — look ahead for the `bind` keyword + `(`.
+            let ahead = input.fork();
+            if let Ok(id) = ahead.call(Ident::parse_any) {
+                if id == "bind" && ahead.peek(syn::token::Paren) {
+                    input.call(Ident::parse_any)?; // consume `bind`
+                    let inner;
+                    parenthesized!(inner in input);
+                    return Ok(TyTok::Bind(Box::new(inner.parse()?)));
+                }
+            }
             Ok(TyTok::Named(input.parse()?))
         }
     }
@@ -53,6 +67,9 @@ impl TyTok {
     /// The `TypeSig` this token denotes.
     pub(super) fn type_sig(&self) -> syn::Result<TokenStream> {
         Ok(match self {
+            TyTok::Bind(t) => quote!(::hao::dotnet::signature::TypeSig::class(
+                __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?
+            )),
             TyTok::Named(id) => {
                 let sig = match id.to_string().as_str() {
                     "i64" => quote!(INT64),
@@ -89,6 +106,7 @@ impl ToTokens for TyTok {
             TyTok::Named(id) => id.to_tokens(out),
             TyTok::Array(elem) => out.extend(quote!([#elem])),
             TyTok::Expr(e) => out.extend(quote!({ #e })),
+            TyTok::Bind(t) => out.extend(quote!(bind(#t))),
             TyTok::Void => out.extend(quote!(())),
         }
     }
