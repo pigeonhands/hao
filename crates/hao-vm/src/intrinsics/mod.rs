@@ -12,6 +12,7 @@
 
 mod collections;
 mod io;
+mod reflection;
 mod runtime_helpers;
 mod system;
 mod text;
@@ -35,6 +36,7 @@ pub(crate) enum Intrinsic {
     Io(io::Op),
     System(system::Op),
     Collections(collections::Op),
+    Reflection(reflection::Op),
 }
 
 /// The intrinsic a call targets, by the [`WellKnownMethod`] it resolves to, or
@@ -66,6 +68,8 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::DefaultInterpolatedStringHandler(m) => Intrinsic::Text(text::recognize_interp_flat(m)?),
         W::IEnumerableT(m) => Intrinsic::Collections(collections::recognize_enumerable(m)?),
         W::IEnumeratorT(m) => Intrinsic::Collections(collections::recognize_enumerator(m)?),
+        W::MethodBase(m) => Intrinsic::Reflection(reflection::recognize_methodbase(m)?),
+        W::FieldInfo(m) => Intrinsic::Reflection(reflection::recognize_fieldinfo(m)?),
         _ => return None,
     })
 }
@@ -88,6 +92,7 @@ pub(crate) fn apply(
         Intrinsic::Io(op) => io::apply(op, emu, io, resources),
         Intrinsic::System(op) => system::apply(op, emu, insn),
         Intrinsic::Collections(op) => collections::apply(op, emu),
+        Intrinsic::Reflection(op) => reflection::apply(op, emu, code, pc),
     }
 }
 
