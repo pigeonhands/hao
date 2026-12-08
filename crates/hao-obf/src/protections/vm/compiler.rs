@@ -14,9 +14,25 @@
 //! exception handlers, and every opcode in the v1 integer core. A method that
 //! uses anything else is left unvirtualized, so partial coverage stays correct.
 
-use hao::dotnet::il::{Instruction, Label, MethodBody, OpCode, Operand};
+use hao::dotnet::il::{Instruction, Label, MemberToken, MethodBody, OpCode, Operand};
+use hao::dotnet::signature::TypeSig;
 
-use super::isa::VmInstr;
+use super::isa::{call_flags, VmInstr};
+
+/// The method, field and string references a blob's instructions index into,
+/// shared across every method compiled into one blob. The interpreter builds
+/// `MethodBase`/`FieldInfo` arrays from these (and a `string[]`), and a
+/// `Call`/`Ldfld`/`Ldstr` names an entry by position.
+#[derive(Debug, Clone, Default)]
+pub struct Tables {
+    /// Call/newobj targets, as the operand token (its declaring type comes
+    /// from [`MemberToken::declaring_type`] at emit time).
+    pub methods: Vec<MemberToken>,
+    /// `ldfld` field tokens.
+    pub fields: Vec<MemberToken>,
+    /// `ldstr` literals.
+    pub strings: Vec<String>,
+}
 
 /// Why a method body could not be compiled to VM bytecode.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +45,9 @@ pub enum CompileError {
     BadOperand(OpCode),
     /// A branch target index outside the instruction list (malformed IL).
     BadTarget(usize),
+    /// A call/newobj the VM cannot model: an unresolved signature, a
+    /// by-ref/pointer/vararg parameter, or too many arguments.
+    UnsupportedCall(OpCode),
 }
 
 impl std::fmt::Display for CompileError {
@@ -40,6 +59,9 @@ impl std::fmt::Display for CompileError {
             CompileError::Unsupported(op) => write!(f, "opcode {op:?} is not modeled by the VM"),
             CompileError::BadOperand(op) => write!(f, "opcode {op:?} has an unexpected operand"),
             CompileError::BadTarget(i) => write!(f, "branch target index {i} is out of range"),
+            CompileError::UnsupportedCall(op) => {
+                write!(f, "{op:?} target is not modeled by the VM")
+            }
         }
     }
 }
@@ -49,14 +71,19 @@ impl std::error::Error for CompileError {}
 /// Whether [`compile`] can handle `body`: no exception handlers and every
 /// instruction in the modeled subset.
 pub fn supported(body: &MethodBody) -> bool {
-    body.exception_handlers.is_empty() && body.instructions.iter().all(|i| translate(i).is_ok())
+    let mut scratch = Tables::default();
+    body.exception_handlers.is_empty()
+        && body
+            .instructions
+            .iter()
+            .all(|i| translate(i, &mut scratch).is_ok())
 }
 
 /// Compiles `body`'s CIL into VM bytecode. `base` is the offset the method's
 /// bytecode will sit at in the shared blob, so branch targets come out as
 /// absolute blob offsets (the method's entry point is `base`); pass 0 for a
 /// standalone method.
-pub fn compile(body: &MethodBody, base: u32) -> Result<Vec<u8>, CompileError> {
+pub fn compile(body: &MethodBody, base: u32, tables: &mut Tables) -> Result<Vec<u8>, CompileError> {
     if !body.exception_handlers.is_empty() {
         return Err(CompileError::HasExceptionHandlers);
     }
@@ -64,7 +91,7 @@ pub fn compile(body: &MethodBody, base: u32) -> Result<Vec<u8>, CompileError> {
     // Pass 1: translate, with branch targets still as instruction indices.
     let mut vm: Vec<VmInstr> = Vec::with_capacity(body.instructions.len());
     for insn in &body.instructions {
-        vm.push(translate(insn)?);
+        vm.push(translate(insn, tables)?);
     }
 
     // Pass 2: the absolute blob offset each instruction starts at, plus the
@@ -126,10 +153,27 @@ fn retarget(instr: &mut VmInstr, offsets: &[u32]) -> Result<(), CompileError> {
 
 /// Translates one CIL instruction to a [`VmInstr`], branch targets kept as
 /// instruction indices (resolved to offsets later).
-fn translate(insn: &Instruction) -> Result<VmInstr, CompileError> {
+fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, CompileError> {
     use OpCode as O;
     let op = insn.opcode;
     Ok(match op {
+        // calls, object creation
+        O::Call | O::Callvirt | O::Newobj => return call(insn, tables),
+        // instance field load, string literal
+        O::Ldfld => {
+            let tok = token(insn)?;
+            let idx = push_index(&mut tables.fields, tok)?;
+            VmInstr::Ldfld(idx)
+        }
+        O::Ldstr => {
+            let s = match &insn.operand {
+                Operand::String(s) => s.clone(),
+                _ => return Err(CompileError::BadOperand(op)),
+            };
+            let idx = push_index(&mut tables.strings, s)?;
+            VmInstr::Ldstr(idx)
+        }
+
         // stack
         O::Nop => VmInstr::Nop,
         O::Pop => VmInstr::Pop,
@@ -215,6 +259,58 @@ fn translate(insn: &Instruction) -> Result<VmInstr, CompileError> {
     })
 }
 
+/// Translates a `call`/`callvirt`/`newobj`, recording its target in
+/// `tables.methods` and emitting a [`VmInstr::Call`].
+fn call(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, CompileError> {
+    let op = insn.opcode;
+    let tok = token(insn)?;
+    let sig = tok.method_sig().ok_or(CompileError::UnsupportedCall(op))?;
+    // Reflection can't pass by-ref/out/pointer args or varargs.
+    if !sig.varargs.is_empty()
+        || sig
+            .params
+            .iter()
+            .any(|p| matches!(p.unmodified(), TypeSig::ByRef(_) | TypeSig::Ptr(_)))
+    {
+        return Err(CompileError::UnsupportedCall(op));
+    }
+    let argc = u8::try_from(sig.params.len()).map_err(|_| CompileError::UnsupportedCall(op))?;
+    let newobj = op == OpCode::Newobj;
+    let mut flags = 0u8;
+    if newobj {
+        flags |= call_flags::PUSH_RESULT | call_flags::IS_CTOR;
+    } else {
+        if sig.has_this() {
+            flags |= call_flags::HAS_THIS;
+        }
+        if !sig.ret.is_void() {
+            flags |= call_flags::PUSH_RESULT;
+        }
+    }
+    let method = push_index(&mut tables.methods, tok.clone())?;
+    Ok(VmInstr::Call {
+        method,
+        argc,
+        flags,
+    })
+}
+
+/// Appends `value` to `table` and returns its `u16` index, or an overflow
+/// error if the table has 65536 entries already.
+fn push_index<T>(table: &mut Vec<T>, value: T) -> Result<u16, CompileError> {
+    let idx = u16::try_from(table.len()).map_err(|_| CompileError::BadTarget(table.len()))?;
+    table.push(value);
+    Ok(idx)
+}
+
+/// The `MemberToken` operand of a call/field instruction.
+fn token(insn: &Instruction) -> Result<MemberToken, CompileError> {
+    match &insn.operand {
+        Operand::Token(t) => Ok(t.clone()),
+        _ => Err(CompileError::BadOperand(insn.opcode)),
+    }
+}
+
 fn int32(insn: &Instruction) -> Result<i32, CompileError> {
     match insn.operand {
         Operand::Int32(v) => Ok(v),
@@ -273,7 +369,7 @@ mod tests {
             e.op(OpCode::Add);
             e.ret();
         });
-        let bc = compile(&body, 0).unwrap();
+        let bc = compile(&body, 0, &mut Tables::default()).unwrap();
         assert_eq!(
             decode(&bc),
             vec![
@@ -301,7 +397,7 @@ mod tests {
             e.mark(done);
             e.ret();
         });
-        let bc = compile(&body, 0).unwrap();
+        let bc = compile(&body, 0, &mut Tables::default()).unwrap();
         let decoded = decode(&bc);
         // The Brtrue target is the Ret's offset.
         let ret_offset = decode_all(&bc)
@@ -311,6 +407,81 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(decoded[1], VmInstr::Brtrue(ret_offset));
+    }
+
+    #[test]
+    fn ldstr_fills_the_string_table() {
+        let body = Emitter::build(|e| {
+            e.ldstr("hi");
+            e.op(OpCode::Pop);
+            e.ret();
+        });
+        let mut tables = Tables::default();
+        let bc = compile(&body, 0, &mut tables).unwrap();
+        assert_eq!(decode(&bc)[0], VmInstr::Ldstr(0));
+        assert_eq!(tables.strings, ["hi"]);
+    }
+
+    #[test]
+    fn a_static_call_fills_the_method_table() {
+        use hao::dotnet::module::{Module, ModuleKind, TargetRuntime};
+        use hao::prelude::well_known::SystemType;
+        use hao::prelude::*;
+        let mut m = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = m.corlib_type(SystemType::Object).unwrap();
+        let prog = m.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "",
+            "P",
+            Some(object),
+        ));
+        // static int Id(int x) => x;
+        let id = prog.add_method(Method::public_static(
+            "Id",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        ));
+        // int Caller(int x) => Id(x);
+        let body = Emitter::build(|e| {
+            e.ldarg(0).emit(Instruction::call(id.clone())).ret();
+        });
+        let mut tables = Tables::default();
+        let bc = compile(&body, 0, &mut tables).unwrap();
+        assert_eq!(
+            decode(&bc)[1],
+            VmInstr::Call {
+                method: 0,
+                argc: 1,
+                flags: super::super::isa::call_flags::PUSH_RESULT,
+            }
+        );
+        assert_eq!(tables.methods.len(), 1);
+    }
+
+    #[test]
+    fn a_byref_parameter_call_is_unsupported() {
+        use hao::dotnet::module::{Module, ModuleKind, TargetRuntime};
+        use hao::prelude::well_known::SystemType;
+        use hao::prelude::*;
+        let mut m = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = m.corlib_type(SystemType::Object).unwrap();
+        let prog = m.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "",
+            "P",
+            Some(object),
+        ));
+        // static void Out(ref int x);
+        let out = prog.add_method(Method::public_static(
+            "Out",
+            MethodSig::new_static(
+                TypeSig::VOID,
+                vec![TypeSig::ByRef(Box::new(TypeSig::INT32))],
+            ),
+        ));
+        let body = Emitter::build(|e| {
+            e.emit(Instruction::call(out.clone())).ret();
+        });
+        assert!(!supported(&body));
     }
 
     #[test]
@@ -328,7 +499,7 @@ mod tests {
         });
         assert!(!supported(&body2));
         assert_eq!(
-            compile(&body2, 0),
+            compile(&body2, 0, &mut Tables::default()),
             Err(CompileError::Unsupported(OpCode::Conv_R8))
         );
     }

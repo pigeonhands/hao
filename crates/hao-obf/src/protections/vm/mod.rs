@@ -9,11 +9,16 @@
 //! methods.
 //!
 //! The pieces:
-//! - [`isa`] — the normalized, call-free VM instruction set and its
-//!   (de)serializer.
+//! - [`isa`] — the normalized VM instruction set and its (de)serializer.
 //! - [`compiler`] — a method's CIL → VM bytecode, with the `supported` gate.
-//! - interpreter emission and the call stub land in sibling modules as the
-//!   phases progress.
+//! - [`interp_emit`] — the emitted `HaoVm` interpreter class and its blob.
+//! - [`stub`] — the dispatcher that replaces each virtualized method.
+//!
+//! The modeled subset is the 32-bit integer core (consts, args/locals,
+//! arithmetic/bitwise, comparisons, branches) plus method **calls** — `call`,
+//! `callvirt` and `newobj` invoked by reflection — `ldfld` and `ldstr`. The
+//! outer method signature must still be `int(int…)` (the stub's ABI); anything
+//! the body uses beyond the subset leaves the method unvirtualized.
 
 pub mod compiler;
 pub mod interp_emit;
@@ -30,9 +35,10 @@ use crate::Result;
 /// [`add_protection_for`](crate::Obfuscator::add_protection_for) and a narrow
 /// [`Scope`](crate::Scope).
 ///
-/// v1 virtualizes the call-free 32-bit integer core: methods with no exception
-/// handlers, `int` parameters and an `int` return, whose body uses only the
-/// opcodes [`compiler::supported`] admits. Anything else is left untouched.
+/// Virtualizes static `int(int…)` methods with no exception handlers whose body
+/// uses only the opcodes [`compiler::supported`] admits — the integer core plus
+/// reflection-invoked calls (`call`/`callvirt`/`newobj`), `ldfld` and `ldstr`.
+/// Anything else is left untouched.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Vm {}
@@ -65,8 +71,11 @@ impl Protection for Vm {
         let methods: Vec<Entry<Method>> = cx.target_methods().collect();
 
         // Compile each eligible method into the shared blob; record its entry.
+        // The method/field/string tables are shared too, so a call/ldfld/ldstr
+        // index is global; a method that fails partway is rolled back.
         let mut blob: Vec<u8> = Vec::new();
         let mut entries: Vec<u32> = Vec::new();
+        let mut tables = compiler::Tables::default();
         let mut chosen: Vec<(Entry<Method>, i32)> = Vec::new();
         for m in &methods {
             let md = m.get();
@@ -80,7 +89,15 @@ impl Protection for Vm {
                 continue;
             }
             let base = blob.len() as u32;
-            let Ok(bytecode) = compiler::compile(body, base) else {
+            let saved = (
+                tables.methods.len(),
+                tables.fields.len(),
+                tables.strings.len(),
+            );
+            let Ok(bytecode) = compiler::compile(body, base, &mut tables) else {
+                tables.methods.truncate(saved.0);
+                tables.fields.truncate(saved.1);
+                tables.strings.truncate(saved.2);
                 continue;
             };
             drop(md);
@@ -93,7 +110,7 @@ impl Protection for Vm {
             return Ok(());
         }
 
-        let vm = interp_emit::emit(cx.module, &blob, &entries)?;
+        let vm = interp_emit::emit(cx.module, &blob, &entries, &tables)?;
         for (method, id) in &chosen {
             stub::install(cx.module, method, &vm.run, *id)?;
         }

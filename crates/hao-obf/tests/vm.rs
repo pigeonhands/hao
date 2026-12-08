@@ -249,3 +249,194 @@ fn virtualized_loop_runs_the_same_under_dotnet() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A module exercising the call slice: `Box` (an `int` field `V`, a ctor and an
+/// instance `Get()`), a static `Make(int)` that does `newobj`, `callvirt`,
+/// `ldfld` and `ldstr`+`String.Length`, and mutually recursive `Ping`/`Pong`
+/// (both virtualized, so the shared VM stack must be re-entrant).
+///
+/// `Make(5)` → 5 + 5 + "hi".Length(2) = 12; `Ping(5)` → 5. Main prints "12\n5\n".
+fn calls_module() -> Module {
+    let mut module = Module::new("Calls", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let string_t = module.corlib_type(SystemType::String).unwrap();
+    let string_len = module
+        .import_method_on(
+            &string_t,
+            "get_Length",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .unwrap();
+
+    // class Box { public int V; Box(int v){V=v;} public int Get(){return V;} }
+    let object_ctor = module
+        .import_method_on(
+            &object,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+    let boxt = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "",
+        "Box",
+        Some(object.clone()),
+    ));
+    let v_field = boxt.add_field(Field::new(
+        FieldFlags::Public,
+        "V",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let box_ctor = boxt.add_method(
+        Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).emit(Instruction::call(object_ctor.clone())); // base()
+            e.ldarg(0).ldarg(1).stfld(v_field.clone()); // this.V = v
+            e.ret();
+        })),
+    );
+    let box_get = boxt.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig,
+            "Get",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldfld(v_field.clone()).ret();
+        })),
+    );
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    // static int Make(int x) { var b = new Box(x); return b.Get() + b.V + "hi".Length; }
+    let make = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Make",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let b = e.declare_local(TypeSig::class(TypeDefOrRef::TypeDef(boxt.clone())));
+            e.ldarg(0).newobj(box_ctor.clone()).stloc(b);
+            e.ldloc(b).callvirt(box_get.clone());
+            e.ldloc(b).ldfld(v_field.clone()).op(OpCode::Add);
+            e.ldstr("hi").callvirt(string_len.clone()).op(OpCode::Add);
+            e.ret();
+        })),
+    );
+    // Mutually recursive Ping/Pong (both virtualized) → re-entrant VM stack.
+    let ping = program.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+        "Ping",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+    ));
+    let pong = program.add_method(Method::new(
+        MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+        "Pong",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+    ));
+    // int Ping(int n){ if (n<=0) return 0; return 1 + Pong(n-1); }  (and mirror)
+    let recur = |other: Entry<Method>| {
+        Emitter::build(move |e| {
+            let done = e.label();
+            e.ldarg(0).ldc_i4(0).branch(OpCode::Bgt, done);
+            e.ldc_i4(0).ret();
+            e.mark(done);
+            e.ldc_i4(1)
+                .ldarg(0)
+                .ldc_i4(1)
+                .op(OpCode::Sub)
+                .emit(Instruction::call(other.clone()))
+                .op(OpCode::Add)
+                .ret();
+        })
+    };
+    ping.get_mut().body = Some(recur(pong.clone()));
+    pong.get_mut().body = Some(recur(ping.clone()));
+
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(5)
+                .emit(Instruction::call(make.clone()))
+                .emit(Instruction::call(write_line_int.clone()));
+            e.ldc_i4(5)
+                .emit(Instruction::call(ping.clone()))
+                .emit(Instruction::call(write_line_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+#[test]
+fn virtualized_calls_run_the_same_under_dotnet() {
+    let reference = calls_module();
+    let mut module = calls_module();
+    // All eligible (static int(int…)) methods: Make, Ping, Pong. Get/.ctor/Main
+    // are left alone (instance or non-int).
+    Obfuscator::new()
+        .add_protection(Vm::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module));
+    // Make is virtualized: its newobj/call are gone from its own body.
+    let make = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Make")
+        .unwrap();
+    let body = make.get().body.clone().unwrap();
+    assert!(
+        body.instructions
+            .iter()
+            .any(|i| matches!(&i.operand, Operand::Token(t) if t.name() == "Run")),
+        "Make now calls HaoVm.Run"
+    );
+    assert!(
+        !body.instructions.iter().any(|i| i.opcode == OpCode::Newobj),
+        "Make's newobj moved into the VM"
+    );
+
+    let expected = run_named(&reference, "Calls", "vm_calls_reference");
+    match (run_named(&module, "Calls", "vm_calls"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "12\n5\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}

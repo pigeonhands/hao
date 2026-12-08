@@ -19,7 +19,7 @@ use hao::prelude::*;
 use crate::Result;
 
 /// Operand-stack depth and local-slot count a virtualized method may use.
-pub const STACK_SIZE: i32 = 256;
+pub const STACK_SIZE: i32 = 1024;
 /// Max locals a virtualized method may declare (the per-call `locals` array).
 pub const MAX_LOCALS: i32 = 256;
 
@@ -32,11 +32,54 @@ pub struct HaoVm {
 /// Emits the `HaoVm` type into `module`: the `blob` (all virtualized methods'
 /// bytecode) and `entries` (methodId → entry offset) go into fields built by
 /// the type's `.cctor`. Returns the `Run` handle for the stubs.
-pub fn emit(module: &mut Module, blob: &[u8], entries: &[u32]) -> Result<HaoVm> {
+pub fn emit(
+    module: &mut Module,
+    blob: &[u8],
+    entries: &[u32],
+    tables: &super::compiler::Tables,
+) -> Result<HaoVm> {
     let object = module.corlib_type(SystemType::Object)?;
     let byte = module.corlib_type(SystemType::Byte)?;
     let int = module.corlib_type(SystemType::Int32)?;
+    let string_type = module.corlib_type(SystemType::String)?;
     let byte_sig = TypeSig::value_type(byte.clone());
+
+    // Reflection: resolve methods/fields by handle in the .cctor, then invoke
+    // them (and read fields) at run time.
+    let method_base = module.corlib_type(("System.Reflection", "MethodBase"))?;
+    let ctor_info = module.corlib_type(("System.Reflection", "ConstructorInfo"))?;
+    let field_info = module.corlib_type(("System.Reflection", "FieldInfo"))?;
+    let rmh = TypeSig::value_type(module.corlib_type(("System", "RuntimeMethodHandle"))?);
+    let rth = TypeSig::value_type(module.corlib_type(("System", "RuntimeTypeHandle"))?);
+    let rfh = TypeSig::value_type(module.corlib_type(("System", "RuntimeFieldHandle"))?);
+    let method_base_sig = TypeSig::class(method_base.clone());
+    let field_info_sig = TypeSig::class(field_info.clone());
+    let obj_array = TypeSig::sz_array(TypeSig::OBJECT);
+    let mb_invoke = module.import_method(
+        ("System.Reflection", "MethodBase"),
+        "Invoke",
+        MethodSig::new_instance(TypeSig::OBJECT, vec![TypeSig::OBJECT, obj_array.clone()]),
+    )?;
+    let ctor_invoke = module.import_method(
+        ("System.Reflection", "ConstructorInfo"),
+        "Invoke",
+        MethodSig::new_instance(TypeSig::OBJECT, vec![obj_array.clone()]),
+    )?;
+    let field_get = module.import_method(
+        ("System.Reflection", "FieldInfo"),
+        "GetValue",
+        MethodSig::new_instance(TypeSig::OBJECT, vec![TypeSig::OBJECT]),
+    )?;
+    let get_method = module.import_method(
+        ("System.Reflection", "MethodBase"),
+        "GetMethodFromHandle",
+        MethodSig::new_static(method_base_sig.clone(), vec![rmh, rth.clone()]),
+    )?;
+    let get_field = module.import_method(
+        ("System.Reflection", "FieldInfo"),
+        "GetFieldFromHandle",
+        MethodSig::new_static(field_info_sig.clone(), vec![rfh, rth]),
+    )?;
 
     let holder = module.add_static_class("", "HaoVm")?;
 
@@ -52,6 +95,9 @@ pub fn emit(module: &mut Module, blob: &[u8], entries: &[u32]) -> Result<HaoVm> 
     let entries_f = field("Entries", TypeSig::sz_array(TypeSig::INT32));
     let stack = field("Stack", TypeSig::sz_array(TypeSig::OBJECT));
     let sp = field("Sp", TypeSig::INT32);
+    let methods_f = field("Methods", TypeSig::sz_array(method_base_sig.clone()));
+    let fields_f = field("Fields", TypeSig::sz_array(field_info_sig.clone()));
+    let strings_f = field("Strings", TypeSig::sz_array(TypeSig::STRING));
 
     // ── helper methods (short, raw) ──
     let helper = |name: &str, ret: TypeSig, params: Vec<TypeSig>, body: MethodBody| {
@@ -75,13 +121,22 @@ pub fn emit(module: &mut Module, blob: &[u8], entries: &[u32]) -> Result<HaoVm> 
         ));
     };
 
-    // Sp = 0
-    let reset = helper(
-        "Reset",
-        TypeSig::VOID,
+    // return Sp
+    let get_sp = helper(
+        "GetSp",
+        TypeSig::INT32,
         vec![],
         Emitter::build(|e| {
-            e.ldc_i4(0).stsfld(sp.clone()).ret();
+            e.ldsfld(sp.clone()).ret();
+        }),
+    );
+    // Sp = v
+    let set_sp = helper(
+        "SetSp",
+        TypeSig::VOID,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            e.ldarg(0).stsfld(sp.clone()).ret();
         }),
     );
     // return Entries[id]
@@ -211,11 +266,110 @@ pub fn emit(module: &mut Module, blob: &[u8], entries: &[u32]) -> Result<HaoVm> 
         }),
     );
 
+    // Invoke(idx, argc, flags): pop argc args (reverse) into object[], pop a
+    // receiver when HAS_THIS, invoke Methods[idx] (ctor builds a new object),
+    // push the result when PUSH_RESULT / a ctor.
+    use super::isa::call_flags;
+    let object_for_invoke = object.clone();
+    let invoke = helper(
+        "Invoke",
+        TypeSig::VOID,
+        vec![TypeSig::INT32, TypeSig::INT32, TypeSig::INT32],
+        Emitter::build(|e| {
+            let a = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
+            let i = e.declare_local(TypeSig::INT32);
+            let recv = e.declare_local(TypeSig::OBJECT);
+            let mb = e.declare_local(method_base_sig.clone());
+            // a = new object[argc];
+            e.ldarg(1).newarr(object_for_invoke.clone()).stloc(a);
+            // for (i = argc - 1; i >= 0; i--) a[i] = Pop();
+            e.ldarg(1).ldc_i4(1).op(OpCode::Sub).stloc(i);
+            let top = e.label();
+            let after = e.label();
+            e.mark(top);
+            e.ldloc(i).ldc_i4(0).branch(OpCode::Blt, after);
+            e.ldloc(a).ldloc(i).call(pop.clone()).op(OpCode::Stelem_Ref);
+            e.ldloc(i).ldc_i4(1).op(OpCode::Sub).stloc(i);
+            e.branch(OpCode::Br, top);
+            e.mark(after);
+            // recv = (flags & HAS_THIS) ? Pop() : null;
+            e.ldnull().stloc(recv);
+            let no_this = e.label();
+            e.ldarg(2)
+                .ldc_i4(call_flags::HAS_THIS as i32)
+                .op(OpCode::And)
+                .branch(OpCode::Brfalse, no_this);
+            e.call(pop.clone()).stloc(recv);
+            e.mark(no_this);
+            // mb = Methods[idx];
+            e.ldsfld(methods_f.clone())
+                .ldarg(0)
+                .op(OpCode::Ldelem_Ref)
+                .stloc(mb);
+            let not_ctor = e.label();
+            let done = e.label();
+            e.ldarg(2)
+                .ldc_i4(call_flags::IS_CTOR as i32)
+                .op(OpCode::And)
+                .branch(OpCode::Brfalse, not_ctor);
+            // ((ConstructorInfo)mb).Invoke(a); push(result);
+            e.ldloc(mb)
+                .castclass(ctor_info.clone())
+                .ldloc(a)
+                .callvirt(ctor_invoke.clone())
+                .call(push.clone());
+            e.branch(OpCode::Br, done);
+            e.mark(not_ctor);
+            // r = mb.Invoke(recv, a); if (flags & PUSH_RESULT) push(r);
+            e.ldloc(mb).ldloc(recv).ldloc(a).callvirt(mb_invoke.clone());
+            let r = e.declare_local(TypeSig::OBJECT);
+            e.stloc(r);
+            let no_push = e.label();
+            e.ldarg(2)
+                .ldc_i4(call_flags::PUSH_RESULT as i32)
+                .op(OpCode::And)
+                .branch(OpCode::Brfalse, no_push);
+            e.ldloc(r).call(push.clone());
+            e.mark(no_push);
+            e.mark(done);
+            e.ret();
+        }),
+    );
+    // LoadField(idx): obj = Pop(); Push(Fields[idx].GetValue(obj));
+    let load_field = helper(
+        "LoadField",
+        TypeSig::VOID,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            let obj = e.declare_local(TypeSig::OBJECT);
+            e.call(pop.clone()).stloc(obj);
+            e.ldsfld(fields_f.clone()).ldarg(0).op(OpCode::Ldelem_Ref);
+            e.ldloc(obj)
+                .callvirt(field_get.clone())
+                .call(push.clone())
+                .ret();
+        }),
+    );
+    // LoadStr(idx): Push(Strings[idx]);
+    let load_str = helper(
+        "LoadStr",
+        TypeSig::VOID,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            e.ldsfld(strings_f.clone())
+                .ldarg(0)
+                .op(OpCode::Ldelem_Ref)
+                .call(push.clone())
+                .ret();
+        }),
+    );
+
     // ── the dispatcher, Run(int methodId, object[] args) -> object ──
     let object_for_locals = object.clone();
     let run_body = hao::managed_body! {
         methods {
-            reset: static reset.clone(),
+            get_sp: static get_sp.clone(),
+            set_sp: static set_sp.clone(),
             entry_of: static entry_of.clone(),
             read_byte: static read_byte.clone(),
             read_u16: static read_u16.clone(),
@@ -224,11 +378,14 @@ pub fn emit(module: &mut Module, blob: &[u8], entries: &[u32]) -> Result<HaoVm> 
             pop: static pop.clone(),
             push_i4: static push_i4.clone(),
             pop_i4: static pop_i4.clone(),
+            invoke: static invoke.clone(),
+            load_field: static load_field.clone(),
+            load_str: static load_str.clone(),
         },
         params(method_id: i32, args: [object]),
         result: object,
         body {
-            reset();
+            let base: i32 = get_sp();
             let ip: i32 = entry_of(method_id);
             let locals: [object] = raw |e| {
                 e.ldc_i4(MAX_LOCALS);
@@ -379,7 +536,26 @@ pub fn emit(module: &mut Module, blob: &[u8], entries: &[u32]) -> Result<HaoVm> 
                             ip += skip;
                         }
                     }
-                    case { let r: object = pop(); result = r; return; }         // 43 Ret
+                    case {                                                      // 43 Ret
+                        let r: object = pop();
+                        set_sp(base);
+                        result = r;
+                        return;
+                    }
+                    case {                                                      // 44 Call
+                        let m: i32 = read_u16(ip); ip += 2;
+                        let ac: i32 = read_byte(ip); ip += 1;
+                        let fl: i32 = read_byte(ip); ip += 1;
+                        invoke(m, ac, fl);
+                    }
+                    case {                                                      // 45 Ldfld
+                        let n: i32 = read_u16(ip); ip += 2;
+                        load_field(n);
+                    }
+                    case {                                                      // 46 Ldstr
+                        let n: i32 = read_u16(ip); ip += 2;
+                        load_str(n);
+                    }
                     default { }                                                 // unreachable (supported gate)
                 }
             }
@@ -395,6 +571,30 @@ pub fn emit(module: &mut Module, blob: &[u8], entries: &[u32]) -> Result<HaoVm> 
         )
         .with_body(run_body),
     );
+
+    // The declaring-type token each method/field needs for GetXFromHandle.
+    fn declaring(tok: &MemberToken) -> Result<MemberToken> {
+        use hao::dotnet::entries::TypeDefOrRef;
+        let ty = tok.declaring_type().ok_or_else(|| {
+            crate::Error::Protection(format!("VM: no declaring type for {}", tok.display_name()))
+        })?;
+        Ok(match ty {
+            TypeDefOrRef::TypeDef(t) => MemberToken::TypeDef(t),
+            TypeDefOrRef::TypeRef(t) => MemberToken::TypeRef(t),
+            TypeDefOrRef::TypeSpec(t) => MemberToken::TypeSpec(t),
+        })
+    }
+    let methods_tbl: Vec<(MemberToken, MemberToken)> = tables
+        .methods
+        .iter()
+        .map(|m| Ok((m.clone(), declaring(m)?)))
+        .collect::<Result<_>>()?;
+    let fields_tbl: Vec<(MemberToken, MemberToken)> = tables
+        .fields
+        .iter()
+        .map(|f| Ok((f.clone(), declaring(f)?)))
+        .collect::<Result<_>>()?;
+    let strings_tbl = tables.strings.clone();
 
     // ── the type's .cctor: build Code, Entries, allocate Stack ──
     let blob = blob.to_vec();
@@ -424,6 +624,34 @@ pub fn emit(module: &mut Module, blob: &[u8], entries: &[u32]) -> Result<HaoVm> 
         e.ldc_i4(STACK_SIZE)
             .newarr(object.clone())
             .stsfld(stack.clone());
+        // Methods = new MethodBase[n]; Methods[i] = GetMethodFromHandle(m, t);
+        e.ldc_i4(methods_tbl.len() as i32)
+            .newarr(method_base.clone());
+        for (i, (m, t)) in methods_tbl.iter().enumerate() {
+            e.dup().ldc_i4(i as i32);
+            e.ldtoken(m.clone())
+                .ldtoken(t.clone())
+                .call(get_method.clone());
+            e.op(OpCode::Stelem_Ref);
+        }
+        e.stsfld(methods_f.clone());
+        // Fields = new FieldInfo[n]; Fields[i] = GetFieldFromHandle(f, t);
+        e.ldc_i4(fields_tbl.len() as i32).newarr(field_info.clone());
+        for (i, (f, t)) in fields_tbl.iter().enumerate() {
+            e.dup().ldc_i4(i as i32);
+            e.ldtoken(f.clone())
+                .ldtoken(t.clone())
+                .call(get_field.clone());
+            e.op(OpCode::Stelem_Ref);
+        }
+        e.stsfld(fields_f.clone());
+        // Strings = new string[n]; Strings[i] = "...";
+        e.ldc_i4(strings_tbl.len() as i32)
+            .newarr(string_type.clone());
+        for (i, s) in strings_tbl.iter().enumerate() {
+            e.dup().ldc_i4(i as i32).ldstr(s).op(OpCode::Stelem_Ref);
+        }
+        e.stsfld(strings_f.clone());
         e.ret();
     });
     holder.add_method(
