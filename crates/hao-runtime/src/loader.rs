@@ -4,8 +4,11 @@
 //! that give Rust access to reflection, `Assembly.LoadFrom`, and method
 //! resolution — including overload-safe lookup by parameter count.
 //!
-//! Each method body is emitted in its own function so the IL generation
-//! is easier to follow than a single monolithic builder.
+//! The whole class is one `dotnet_class!` whose class-level `import {}` resolves
+//! every well-known type/method the method bodies need exactly once; each body is
+//! written inline and references those shared names directly. Two bodies that the
+//! managed-body DSL can't express — the `calli` invokers and the `foreach`
+//! materializer — stay hand-built `Emitter` closures.
 
 use hao::prelude::well_known::{
     AppDomainMethod, ArrayListMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags,
@@ -26,520 +29,12 @@ const BINDING_FLAGS: i32 = BindingFlags::INSTANCE
     .union(BindingFlags::NON_PUBLIC)
     .bits();
 
-/// Shared tokens imported once and referenced by every body builder.
-struct Tokens {
-    to_string: MemberToken,
-    exception: TypeDefOrRef,
-    type_ty: TypeDefOrRef,
-    method_info: TypeDefOrRef,
-    handle_ty: TypeDefOrRef,
-    assembly: TypeDefOrRef,
-    assembly_name: TypeDefOrRef,
-    app_domain: TypeDefOrRef,
-    parameter_info: TypeDefOrRef,
-    get_type: MemberToken,
-    get_method: MemberToken,
-    method_handle: MemberToken,
-    prepare: MemberToken,
-    function_pointer: MemberToken,
-    get_current_domain: MemberToken,
-    get_assemblies: MemberToken,
-    get_asm_name: MemberToken,
-    get_name_prop: MemberToken,
-    asm_get_type: MemberToken,
-    asm_get_types: MemberToken,
-    string_equals: MemberToken,
-    string_concat: MemberToken,
-    get_methods: MemberToken,
-    get_member_name: MemberToken,
-    get_parameters: MemberToken,
-    is_generic_definition: MemberToken,
-    parameter_type: MemberToken,
-    type_get_full_name: MemberToken,
-    marshal_to_cotask: MemberToken,
-    get_length: MemberToken,
-    asm_load_from: MemberToken,
-    hresult: MemberToken,
-    gc_try_start: MemberToken,
-    gc_end: MemberToken,
-    // IEnumerable materialization (`Enumerate`).
-    arraylist_type: TypeDefOrRef,
-    ienumerator_type: TypeDefOrRef,
-    arraylist_ctor: MemberToken,
-    arraylist_add: MemberToken,
-    arraylist_to_array: MemberToken,
-    get_enumerator: MemberToken,
-    move_next: MemberToken,
-    get_current: MemberToken,
-}
-
-impl Tokens {
-    /// Imports every type and method the Hao.Loader bodies reference.
-    fn resolve(module: &mut Module) -> hao::error::Result<Self> {
-        let arraylist_type = module.corlib_type(SystemCollectionsType::ArrayList)?;
-        let ienumerator_type = module.corlib_type(SystemCollectionsType::IEnumerator)?;
-        Ok(Self {
-            exception: module.corlib_type(SystemType::Exception)?,
-            type_ty: module.corlib_type(SystemType::Type)?,
-            handle_ty: module.corlib_type(SystemType::RuntimeMethodHandle)?,
-            method_info: module.corlib_type(SystemReflectionType::MethodInfo)?,
-            assembly: module.corlib_type(SystemReflectionType::Assembly)?,
-            assembly_name: module.corlib_type(SystemReflectionType::AssemblyName)?,
-            app_domain: module.corlib_type(SystemType::AppDomain)?,
-            parameter_info: module.corlib_type(SystemReflectionType::ParameterInfo)?,
-            to_string: module.import_well_known_method(WellKnownMethod::Marshal(
-                MarshalMethod::PtrToStringAuto,
-            ))?,
-            hresult: module.import_well_known_method(WellKnownMethod::Exception(
-                ExceptionMethod::GetHResult,
-            ))?,
-            asm_load_from: module
-                .import_well_known_method(WellKnownMethod::Assembly(AssemblyMethod::LoadFrom))?,
-            get_type: module
-                .import_well_known_method(WellKnownMethod::TypeExt(TypeExtMethod::GetTypeStatic))?,
-            get_method: module
-                .import_well_known_method(WellKnownMethod::TypeExt(TypeExtMethod::GetMethodBF))?,
-            method_handle: module.import_well_known_method(WellKnownMethod::MethodBase(
-                MethodBaseMethod::GetMethodHandle,
-            ))?,
-            prepare: module.import_well_known_method(WellKnownMethod::RuntimeHelpers(
-                RuntimeHelpersMethod::PrepareMethod,
-            ))?,
-            function_pointer: module.import_well_known_method(
-                WellKnownMethod::RuntimeMethodHandle(RuntimeMethodHandleMethod::GetFunctionPointer),
-            )?,
-            get_current_domain: module.import_well_known_method(WellKnownMethod::AppDomain(
-                AppDomainMethod::GetCurrentDomain,
-            ))?,
-            get_assemblies: module.import_well_known_method(WellKnownMethod::AppDomain(
-                AppDomainMethod::GetAssemblies,
-            ))?,
-            get_asm_name: module
-                .import_well_known_method(WellKnownMethod::Assembly(AssemblyMethod::GetName))?,
-            get_name_prop: module.import_well_known_method(WellKnownMethod::AssemblyName(
-                AssemblyNameMethod::GetName,
-            ))?,
-            asm_get_type: module
-                .import_well_known_method(WellKnownMethod::Assembly(AssemblyMethod::GetTypeStr))?,
-            string_equals: module.import_well_known_method(WellKnownMethod::StringExt(
-                StringExtMethod::OpEquality,
-            ))?,
-            get_methods: module
-                .import_well_known_method(WellKnownMethod::TypeExt(TypeExtMethod::GetMethodsBF))?,
-            get_member_name: module
-                .import_well_known_method(WellKnownMethod::MemberInfo(MemberInfoMethod::GetName))?,
-            get_parameters: module.import_well_known_method(WellKnownMethod::MethodBase(
-                MethodBaseMethod::GetParameters,
-            ))?,
-            is_generic_definition: module.import_well_known_method(WellKnownMethod::MethodBase(
-                MethodBaseMethod::GetIsGenericMethodDefinition,
-            ))?,
-            parameter_type: module.import_well_known_method(WellKnownMethod::ParameterInfo(
-                ParameterInfoMethod::GetParameterType,
-            ))?,
-            asm_get_types: module
-                .import_well_known_method(WellKnownMethod::Assembly(AssemblyMethod::GetTypes))?,
-            string_concat: module
-                .import_well_known_method(WellKnownMethod::String(StringMethod::Concat2))?,
-            type_get_full_name: module
-                .import_well_known_method(WellKnownMethod::Type(TypeMethod::GetFullName))?,
-            marshal_to_cotask: module.import_well_known_method(WellKnownMethod::Marshal(
-                MarshalMethod::StringToCoTaskMemUni,
-            ))?,
-            get_length: module
-                .import_well_known_method(WellKnownMethod::String(StringMethod::GetLength))?,
-            gc_try_start: module
-                .import_well_known_method(WellKnownMethod::Gc(GcMethod::TryStartNoGCRegion))?,
-            gc_end: module
-                .import_well_known_method(WellKnownMethod::Gc(GcMethod::EndNoGCRegion))?,
-            arraylist_ctor: module
-                .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::New))?,
-            arraylist_add: module
-                .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::Add))?,
-            arraylist_to_array: module
-                .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::ToArray))?,
-            get_enumerator: module.import_well_known_method(WellKnownMethod::IEnumerable(
-                IEnumerableMethod::GetEnumerator,
-            ))?,
-            move_next: module.import_well_known_method(WellKnownMethod::IEnumerator(
-                IEnumeratorMethod::MoveNext,
-            ))?,
-            get_current: module.import_well_known_method(WellKnownMethod::IEnumerator(
-                IEnumeratorMethod::GetCurrent,
-            ))?,
-            arraylist_type,
-            ienumerator_type,
-        })
-    }
-}
-
 // ---------------------------------------------------------------------------
-// Individual method bodies
+// Hand-built method bodies (not expressible in `managed_body!`)
 // ---------------------------------------------------------------------------
 
-/// `int LoadFrom(IntPtr path)`
-///
-/// ```csharp
-/// try { Assembly.LoadFrom(Marshal.PtrToStringAuto(path)); return 0; }
-/// catch (Exception e) { return e.HResult; }
-/// ```
-fn load_from_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
-    hao::managed_body! {
-        exception: t.exception.clone(),
-        methods {
-            to_string: static &t.to_string,
-            load_from: static &t.asm_load_from,
-            hresult: virtual &t.hresult,
-        },
-        params(path: nint),
-        result: i32 = 0,
-        body {
-            let path_str: string = to_string(path);
-            _ = load_from(path_str);
-        },
-        catch |e, r| {
-            hresult.emit_call(e); // the exception object is the receiver
-            r.store(e);
-        },
-    }
-}
-
-/// `IntPtr GetMethod(IntPtr fullName, IntPtr name)`
-///
-/// Resolves via `Type.GetType(fullName).GetMethod(name, flags)`, then
-/// `PrepareMethod` + `GetFunctionPointer`. Returns 0 on any exception.
-fn get_method_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
-    hao::managed_body! {
-        exception: t.exception.clone(),
-        types {
-            Type: class(t.type_ty.clone()),
-            MethodInfo: class(t.method_info.clone()),
-            MethodHandle: valuetype(t.handle_ty.clone()),
-        },
-        methods {
-            to_string: static &t.to_string,
-            get_type: static &t.get_type,
-            get_method: virtual &t.get_method,
-            method_handle: virtual &t.method_handle,
-            prepare: static &t.prepare,
-            function_pointer: instance &t.function_pointer,
-        },
-        params(full_name: nint, name: nint),
-        result: nint = 0,
-        body {
-            let type_str: string = to_string(full_name);
-            let found: Type = get_type(type_str);
-            let name_str: string = to_string(name);
-            let method: MethodInfo = found.get_method(name_str, const BINDING_FLAGS);
-            let handle: MethodHandle = method.method_handle();
-            prepare(handle);
-            result = handle.function_pointer();
-        },
-    }
-}
-
-/// `IntPtr GetMethodFromLoaded(IntPtr typeName, IntPtr methodName, IntPtr asmName)`
-///
-/// Iterates `AppDomain.CurrentDomain.GetAssemblies()`, matches by assembly
-/// name, then uses `Type.GetMethod(name, flags)`. Returns 0 on failure.
-fn get_method_from_loaded_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
-    hao::managed_body! {
-        exception: t.exception.clone(),
-        types {
-            AppDomain: class(t.app_domain.clone()),
-            Assembly: class(t.assembly.clone()),
-            Assemblies: array(Assembly),
-            AssemblyName: class(t.assembly_name.clone()),
-            Type: class(t.type_ty.clone()),
-            MethodInfo: class(t.method_info.clone()),
-            MethodHandle: valuetype(t.handle_ty.clone()),
-        },
-        methods {
-            to_string: static &t.to_string,
-            get_current_domain: static &t.get_current_domain,
-            get_assemblies: virtual &t.get_assemblies,
-            get_asm_name: virtual &t.get_asm_name,
-            get_name_prop: virtual &t.get_name_prop,
-            string_equals: static &t.string_equals,
-            asm_get_type: virtual &t.asm_get_type,
-            get_method: virtual &t.get_method,
-            method_handle: virtual &t.method_handle,
-            prepare: static &t.prepare,
-            function_pointer: instance &t.function_pointer,
-        },
-        params(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint),
-        result: nint = 0,
-        body {
-            let type_name: string = to_string(type_name_ptr);
-            let method_name: string = to_string(method_name_ptr);
-            let asm_name: string = to_string(asm_name_ptr);
-            let domain: AppDomain = get_current_domain();
-            let assemblies: Assemblies = domain.get_assemblies();
-            for current: Assembly in assemblies {
-                let an: AssemblyName = current.get_asm_name();
-                let current_name: string = an.get_name_prop();
-                if string_equals(current_name, asm_name) {
-                    let found: Type = current.asm_get_type(type_name);
-                    if found {
-                        let method: MethodInfo = found.get_method(method_name, const BINDING_FLAGS);
-                        if method {
-                            let handle: MethodHandle = method.method_handle();
-                            prepare(handle);
-                            result = handle.function_pointer();
-                            return;
-                        }
-                    }
-                }
-            }
-        },
-    }
-}
-
-/// `IntPtr FindMethodFromLoaded(IntPtr typeName, IntPtr methodName, IntPtr asmName, int paramCount, IntPtr firstParam)`
-///
-/// Like `GetMethodFromLoaded` but uses `GetMethods()` + name/param-count
-/// filter, so overloaded methods resolve correctly. Generic method
-/// definitions are skipped (they can't be prepared, and GodotSharp declares
-/// `GetChild<T>` before `GetChild`). A non-null `firstParam` (a type full
-/// name, e.g. `System.String`) also requires the first parameter's type.
-fn find_method_from_loaded_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
-    hao::managed_body! {
-        exception: t.exception.clone(),
-        types {
-            AppDomain: class(t.app_domain.clone()),
-            Assembly: class(t.assembly.clone()),
-            Assemblies: array(Assembly),
-            AssemblyName: class(t.assembly_name.clone()),
-            Type: class(t.type_ty.clone()),
-            MethodInfo: class(t.method_info.clone()),
-            Methods: array(MethodInfo),
-            ParameterInfo: class(t.parameter_info.clone()),
-            Parameters: array(ParameterInfo),
-            MethodHandle: valuetype(t.handle_ty.clone()),
-        },
-        methods {
-            to_string: static &t.to_string,
-            get_current_domain: static &t.get_current_domain,
-            get_assemblies: virtual &t.get_assemblies,
-            get_asm_name: virtual &t.get_asm_name,
-            get_name_prop: virtual &t.get_name_prop,
-            string_equals: static &t.string_equals,
-            asm_get_type: virtual &t.asm_get_type,
-            get_methods: virtual &t.get_methods,
-            get_member_name: virtual &t.get_member_name,
-            get_parameters: virtual &t.get_parameters,
-            is_generic_definition: virtual &t.is_generic_definition,
-            parameter_type: virtual &t.parameter_type,
-            type_full_name: virtual &t.type_get_full_name,
-            method_handle: virtual &t.method_handle,
-            prepare: static &t.prepare,
-            function_pointer: instance &t.function_pointer,
-        },
-        params(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint, param_count: i32, first_param_ptr: nint),
-        result: nint = 0,
-        body {
-            let type_name: string = to_string(type_name_ptr);
-            let method_name: string = to_string(method_name_ptr);
-            let asm_name: string = to_string(asm_name_ptr);
-            // Null when `firstParam` is 0: any first parameter matches.
-            let first_param: string = to_string(first_param_ptr);
-            let domain: AppDomain = get_current_domain();
-            let assemblies: Assemblies = domain.get_assemblies();
-            for current: Assembly in assemblies {
-                let an: AssemblyName = current.get_asm_name();
-                let current_name: string = an.get_name_prop();
-                if string_equals(current_name, asm_name) {
-                    let found: Type = current.asm_get_type(type_name);
-                    if found {
-                        let methods: Methods = found.get_methods(const BINDING_FLAGS);
-                        for candidate: MethodInfo in methods {
-                            let candidate_name: string = candidate.get_member_name();
-                            if string_equals(candidate_name, method_name) {
-                                if candidate.is_generic_definition() {
-                                } else {
-                                    let parameters: Parameters = candidate.get_parameters();
-                                    let arity: i32 = len(parameters);
-                                    if arity == param_count {
-                                        // first_ok = first_param == null
-                                        //   || (arity > 0 && parameters[0].ParameterType.FullName == first_param)
-                                        let first_ok: i32 = len(parameters);
-                                        raw |e| {
-                                            first_param.load(e);
-                                            e.if_else(
-                                                |e| {
-                                                    arity.load(e);
-                                                    e.if_else(
-                                                        |e| {
-                                                            parameters.load(e);
-                                                            e.ldc_i4(0);
-                                                            e.op(hao::dotnet::il::OpCode::Ldelem_Ref);
-                                                            parameter_type.emit_call(e);
-                                                            type_full_name.emit_call(e);
-                                                            first_param.load(e);
-                                                            string_equals.emit_call(e);
-                                                            first_ok.store(e);
-                                                        },
-                                                        |e| {
-                                                            e.ldc_i4(0);
-                                                            first_ok.store(e);
-                                                        },
-                                                    );
-                                                },
-                                                |e| {
-                                                    e.ldc_i4(1);
-                                                    first_ok.store(e);
-                                                },
-                                            );
-                                        }
-                                        if first_ok {
-                                            let handle: MethodHandle = candidate.method_handle();
-                                            prepare(handle);
-                                            result = handle.function_pointer();
-                                            return;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    }
-}
-
-/// `IntPtr GetTypeNames(IntPtr asmName)`
-///
-/// Iterates `AppDomain.CurrentDomain.GetAssemblies()`, matches by assembly
-/// name, then returns a CoTaskMem-allocated UTF-16 string of `\n`-separated
-/// type full names.  Returns 0 on failure or if the assembly has no types.
-fn get_type_names_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
-    hao::managed_body! {
-        exception: t.exception.clone(),
-        types {
-            AppDomain: class(t.app_domain.clone()),
-            Assembly: class(t.assembly.clone()),
-            Assemblies: array(Assembly),
-            AssemblyName: class(t.assembly_name.clone()),
-            Type: class(t.type_ty.clone()),
-            Types: array(Type),
-        },
-        methods {
-            to_string: static &t.to_string,
-            get_current_domain: static &t.get_current_domain,
-            get_assemblies: virtual &t.get_assemblies,
-            get_asm_name: virtual &t.get_asm_name,
-            get_name_prop: virtual &t.get_name_prop,
-            string_equals: static &t.string_equals,
-            asm_get_types: virtual &t.asm_get_types,
-            type_get_full_name: virtual &t.type_get_full_name,
-            get_length: virtual &t.get_length,
-            string_concat: static &t.string_concat,
-            marshal_to_cotask: static &t.marshal_to_cotask,
-        },
-        params(asm_name_ptr: nint),
-        result: nint = 0,
-        body {
-            let asm_name: string = to_string(asm_name_ptr);
-            let acc: string = str "";
-            let domain: AppDomain = get_current_domain();
-            let assemblies: Assemblies = domain.get_assemblies();
-            for current: Assembly in assemblies {
-                let an: AssemblyName = current.get_asm_name();
-                let current_name: string = an.get_name_prop();
-                if string_equals(current_name, asm_name) {
-                    // Found the assembly — collect its type full names.
-                    let types: Types = current.asm_get_types();
-                    for ty: Type in types {
-                        let name: string = ty.type_get_full_name();
-                        if name {
-                            if acc.get_length() {
-                                acc = string_concat(acc, str "\n");
-                            }
-                            acc = string_concat(acc, name);
-                        }
-                    }
-                    if acc.get_length() {
-                        result = marshal_to_cotask(acc);
-                    }
-                    return;
-                }
-            }
-        },
-    }
-}
-
-/// `IntPtr GetMethodNames(IntPtr typeName, IntPtr asmName)`
-///
-/// Finds the named type in the specified loaded assembly and returns a
-/// CoTaskMem-allocated UTF-16 string of `\n`-separated method names.
-/// Returns 0 on failure.
-fn get_method_names_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
-    hao::managed_body! {
-        exception: t.exception.clone(),
-        types {
-            AppDomain: class(t.app_domain.clone()),
-            Assembly: class(t.assembly.clone()),
-            Assemblies: array(Assembly),
-            AssemblyName: class(t.assembly_name.clone()),
-            Type: class(t.type_ty.clone()),
-            MethodInfo: class(t.method_info.clone()),
-            Methods: array(MethodInfo),
-        },
-        methods {
-            to_string: static &t.to_string,
-            get_current_domain: static &t.get_current_domain,
-            get_assemblies: virtual &t.get_assemblies,
-            get_asm_name: virtual &t.get_asm_name,
-            get_name_prop: virtual &t.get_name_prop,
-            string_equals: static &t.string_equals,
-            asm_get_type: virtual &t.asm_get_type,
-            get_methods: virtual &t.get_methods,
-            get_member_name: virtual &t.get_member_name,
-            get_length: virtual &t.get_length,
-            string_concat: static &t.string_concat,
-            marshal_to_cotask: static &t.marshal_to_cotask,
-        },
-        params(type_name_ptr: nint, asm_name_ptr: nint),
-        result: nint = 0,
-        body {
-            let type_name: string = to_string(type_name_ptr);
-            let asm_name: string = to_string(asm_name_ptr);
-            let acc: string = str "";
-            let domain: AppDomain = get_current_domain();
-            let assemblies: Assemblies = domain.get_assemblies();
-            for current: Assembly in assemblies {
-                let an: AssemblyName = current.get_asm_name();
-                let current_name: string = an.get_name_prop();
-                if string_equals(current_name, asm_name) {
-                    let found: Type = current.asm_get_type(type_name);
-                    if found {
-                        let methods: Methods = found.get_methods(const BINDING_FLAGS);
-                        for candidate: MethodInfo in methods {
-                            let name: string = candidate.get_member_name();
-                            if acc.get_length() {
-                                acc = string_concat(acc, str "\n");
-                            }
-                            acc = string_concat(acc, name);
-                        }
-                        if acc.get_length() {
-                            result = marshal_to_cotask(acc);
-                        }
-                        return;
-                    }
-                }
-            }
-        },
-    }
-}
-
-/// `long Invoke(IntPtr methodPtr, long a0, long a1, long a2, long a3, long a4, long a5)`
-///
-/// Calls the JIT'd method at `methodPtr` with up to 6 int64 arguments.
-/// Being `[UnmanagedCallersOnly]`, the reverse P/Invoke stub registers the
-/// calling thread with the CLR.  The `calli` uses `SuppressGCTransition` so
-/// the thread stays in cooperative mode — the GC cannot compact while the
-/// target method is running.
+/// `long Invoke(IntPtr methodPtr, long a0..a5)` — a `calli` to the JIT'd method
+/// with `SuppressGCTransition`, so the cooperative-mode thread stays pinned.
 fn invoke_body(imports: &ChainImports) -> hao::dotnet::il::MethodBody {
     Emitter::build(|e| {
         for i in 1..=6u16 {
@@ -556,9 +51,7 @@ fn invoke_body(imports: &ChainImports) -> hao::dotnet::il::MethodBody {
     })
 }
 
-/// `double InvokeFloat(IntPtr methodPtr, long a0, long a1, long a2, long a3, long a4, long a5)`
-///
-/// Same as `Invoke` but returns `double`.
+/// `double InvokeFloat(IntPtr methodPtr, long a0..a5)` — as `Invoke`, returns `double`.
 fn invoke_float_body(imports: &ChainImports) -> hao::dotnet::il::MethodBody {
     Emitter::build(|e| {
         for i in 1..=6u16 {
@@ -575,58 +68,59 @@ fn invoke_float_body(imports: &ChainImports) -> hao::dotnet::il::MethodBody {
     })
 }
 
-/// `long SuppressGC(long budget)`
-///
-/// Calls `GC.TryStartNoGCRegion(budget)` inside a try/catch.  Returns 1 on
-/// success, 0 on failure (not enough memory, or already in a no-GC region).
-fn suppress_gc_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
-    hao::managed_body! {
-        exception: t.exception.clone(),
-        methods { try_start: static &t.gc_try_start },
-        params(budget: i64),
-        result: i64 = 0,
-        body {
-            // TryStartNoGCRegion returns bool; the result store converts to 1/0 i64.
-            result = try_start(budget);
-        },
+/// The type/method handles the hand-built `Enumerate` body needs (its `foreach`
+/// is a loop the managed-body `for` — array-index only — can't express).
+struct EnumImports {
+    exception: TypeDefOrRef,
+    arraylist_type: TypeDefOrRef,
+    ienumerator_type: TypeDefOrRef,
+    arraylist_ctor: MemberToken,
+    arraylist_add: MemberToken,
+    arraylist_to_array: MemberToken,
+    get_enumerator: MemberToken,
+    move_next: MemberToken,
+    get_current: MemberToken,
+}
+
+impl EnumImports {
+    fn resolve(module: &mut Module) -> hao::error::Result<Self> {
+        Ok(Self {
+            exception: module.corlib_type(SystemType::Exception)?,
+            arraylist_type: module.corlib_type(SystemCollectionsType::ArrayList)?,
+            ienumerator_type: module.corlib_type(SystemCollectionsType::IEnumerator)?,
+            arraylist_ctor: module
+                .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::New))?,
+            arraylist_add: module
+                .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::Add))?,
+            arraylist_to_array: module
+                .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::ToArray))?,
+            get_enumerator: module.import_well_known_method(WellKnownMethod::IEnumerable(
+                IEnumerableMethod::GetEnumerator,
+            ))?,
+            move_next: module.import_well_known_method(WellKnownMethod::IEnumerator(
+                IEnumeratorMethod::MoveNext,
+            ))?,
+            get_current: module.import_well_known_method(WellKnownMethod::IEnumerator(
+                IEnumeratorMethod::GetCurrent,
+            ))?,
+        })
     }
 }
 
-/// `void ResumeGC()`
-///
-/// Calls `GC.EndNoGCRegion()` inside a try/catch.  Silently ignores
-/// `InvalidOperationException` when no region is active (the GC already
-/// broke out because allocations exceeded the budget).
-fn resume_gc_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
-    hao::managed_body! {
-        exception: t.exception.clone(),
-        methods { end_no_gc: static &t.gc_end },
-        result: (),
-        body {
-            end_no_gc();
-        },
-    }
-}
-
-/// `object[] Enumerate(object enumerable)`
-///
-/// Materializes any `System.Collections.IEnumerable` (including compiler
-/// generated lazy iterators and LINQ chains, whose concrete layout native code
-/// cannot read) into a plain `object[]` the caller can walk:
+/// `object[] Enumerate(object enumerable)` — materializes any `IEnumerable` into
+/// a plain `object[]` (compiler-generated iterators / LINQ chains have no layout
+/// native code can read):
 ///
 /// ```csharp
-/// try {
-///     var list = new ArrayList();
-///     foreach (var x in (IEnumerable)enumerable) list.Add(x);
-///     return list.ToArray();
-/// } catch (Exception) { return null; }
+/// try { var list = new ArrayList();
+///       foreach (var x in (IEnumerable)enumerable) list.Add(x);
+///       return list.ToArray(); }
+/// catch (Exception) { return null; }
 /// ```
 ///
-/// A hand-built [`Emitter`] body rather than `managed_body!` because the
-/// `foreach` is a loop (the macro's `for` is array-index only). This method is
-/// deliberately NOT `[UnmanagedCallersOnly]` so it stays callable from a
+/// Deliberately NOT `[UnmanagedCallersOnly]`: it stays callable from a
 /// cooperative-mode (game) thread via its JIT entry.
-fn enumerate_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
+fn enumerate_body(t: &EnumImports) -> hao::dotnet::il::MethodBody {
     use hao::dotnet::signature::TypeSig;
     Emitter::build(|e| {
         let list = e.declare_local(TypeSig::class(t.arraylist_type.clone()));
@@ -674,10 +168,8 @@ fn enumerate_body(t: &Tokens) -> hao::dotnet::il::MethodBody {
 ///   IntPtr asmName, int paramCount, IntPtr firstParam)` — overload-safe:
 ///   matches by name, parameter count and (if given) first parameter type
 ///   via `GetMethods()`, skipping generic method definitions.
-/// - `IntPtr GetTypeNames(IntPtr asmName)` — returns CoTaskMem UTF-16
-///   string of `\n`-separated type full names from a loaded assembly.
-/// - `IntPtr GetMethodNames(IntPtr typeName, IntPtr asmName)` — returns
-///   CoTaskMem UTF-16 string of `\n`-separated method names.
+/// - `IntPtr GetTypeNames(IntPtr asmName)` / `GetMethodNames(..)` — CoTaskMem
+///   UTF-16 `\n`-separated names from a loaded assembly.
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(
@@ -686,46 +178,313 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
             TargetRuntime::NetCoreImplementation(major),
         );
 
-        let tokens = Tokens::resolve(&mut module)?;
+        // Resolved outside the macro: the `calli` modifier types (hand-built
+        // invokers), the catch type (every try/catch body), and the handles the
+        // hand-built `Enumerate` needs.
         let imports = ChainImports::resolve(&mut module)?;
+        let exception = module.corlib_type(SystemType::Exception)?;
+        let enum_imports = EnumImports::resolve(&mut module)?;
 
         // ── Assemble the Hao.Loader class ─────────────────────────────────
         hao::dotnet_class! { &mut module =>
             static class "Hao".Loader {
+                // Every well-known type/method the bodies below call, imported
+                // once and shared by all of them.
+                import {
+                    type Type = SystemType::Type;
+                    type MethodInfo = SystemReflectionType::MethodInfo;
+                    type MethodHandle: valuetype = SystemType::RuntimeMethodHandle;
+                    type Assembly = SystemReflectionType::Assembly;
+                    type AssemblyName = SystemReflectionType::AssemblyName;
+                    type AppDomain = SystemType::AppDomain;
+                    type ParameterInfo = SystemReflectionType::ParameterInfo;
+
+                    static   to_string = MarshalMethod::PtrToStringAuto;
+                    virtual  hresult = ExceptionMethod::GetHResult;
+                    static   load_from = AssemblyMethod::LoadFrom;
+                    static   get_type = TypeExtMethod::GetTypeStatic;
+                    virtual  get_method = TypeExtMethod::GetMethodBF;
+                    virtual  method_handle = MethodBaseMethod::GetMethodHandle;
+                    static   prepare = RuntimeHelpersMethod::PrepareMethod;
+                    instance function_pointer = RuntimeMethodHandleMethod::GetFunctionPointer;
+                    static   get_current_domain = AppDomainMethod::GetCurrentDomain;
+                    virtual  get_assemblies = AppDomainMethod::GetAssemblies;
+                    virtual  get_asm_name = AssemblyMethod::GetName;
+                    virtual  get_name_prop = AssemblyNameMethod::GetName;
+                    virtual  asm_get_type = AssemblyMethod::GetTypeStr;
+                    static   string_equals = StringExtMethod::OpEquality;
+                    virtual  get_methods = TypeExtMethod::GetMethodsBF;
+                    virtual  get_member_name = MemberInfoMethod::GetName;
+                    virtual  get_parameters = MethodBaseMethod::GetParameters;
+                    virtual  is_generic_definition = MethodBaseMethod::GetIsGenericMethodDefinition;
+                    virtual  parameter_type = ParameterInfoMethod::GetParameterType;
+                    virtual  type_full_name = TypeMethod::GetFullName;
+                    virtual  asm_get_types = AssemblyMethod::GetTypes;
+                    static   string_concat = StringMethod::Concat2;
+                    static   marshal_to_cotask = MarshalMethod::StringToCoTaskMemUni;
+                    virtual  get_length = StringMethod::GetLength;
+                    static   try_start = GcMethod::TryStartNoGCRegion;
+                    static   end_no_gc = GcMethod::EndNoGCRegion;
+                }
+
+                // `try { Assembly.LoadFrom(PtrToStringAuto(path)); 0 }
+                //  catch (Exception e) { e.HResult }`
                 #[unmanaged_callers_only]
-                fn LoadFrom(path: nint) -> i32 =
-                    load_from_body(&tokens);
+                fn LoadFrom(path: nint) -> i32 = managed {
+                    exception: exception.clone(),
+                    result: i32 = 0,
+                    body {
+                        let path_str: string = to_string(path);
+                        _ = load_from(path_str);
+                    },
+                    catch |e, r| {
+                        hresult.emit_call(e); // the exception object is the receiver
+                        r.store(e);
+                    },
+                };
+
+                // `Type.GetType(full).GetMethod(name, flags)` → PrepareMethod +
+                // GetFunctionPointer. 0 on any exception.
                 #[unmanaged_callers_only]
-                fn GetMethod(full_name: nint, name: nint) -> nint =
-                    get_method_body(&tokens);
+                fn GetMethod(full_name: nint, name: nint) -> nint = managed {
+                    exception: exception.clone(),
+                    result: nint = 0,
+                    body {
+                        let type_str: string = to_string(full_name);
+                        let found: Type = get_type(type_str);
+                        let name_str: string = to_string(name);
+                        let method: MethodInfo = found.get_method(name_str, const BINDING_FLAGS);
+                        let handle: MethodHandle = method.method_handle();
+                        prepare(handle);
+                        result = handle.function_pointer();
+                    },
+                };
+
+                // Iterates `AppDomain.CurrentDomain.GetAssemblies()`, matches by
+                // name, then `Type.GetMethod`. 0 on failure.
                 #[unmanaged_callers_only]
-                fn GetMethodFromLoaded(type_name: nint, method_name: nint, asm_name: nint) -> nint =
-                    get_method_from_loaded_body(&tokens);
+                fn GetMethodFromLoaded(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint) -> nint = managed {
+                    exception: exception.clone(),
+                    types {
+                        Assemblies: array(Assembly),
+                    },
+                    result: nint = 0,
+                    body {
+                        let type_name: string = to_string(type_name_ptr);
+                        let method_name: string = to_string(method_name_ptr);
+                        let asm_name: string = to_string(asm_name_ptr);
+                        let domain: AppDomain = get_current_domain();
+                        let assemblies: Assemblies = domain.get_assemblies();
+                        for current: Assembly in assemblies {
+                            let an: AssemblyName = current.get_asm_name();
+                            let current_name: string = an.get_name_prop();
+                            if string_equals(current_name, asm_name) {
+                                let found: Type = current.asm_get_type(type_name);
+                                if found {
+                                    let method: MethodInfo = found.get_method(method_name, const BINDING_FLAGS);
+                                    if method {
+                                        let handle: MethodHandle = method.method_handle();
+                                        prepare(handle);
+                                        result = handle.function_pointer();
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    },
+                };
+
+                // Like `GetMethodFromLoaded` but `GetMethods()` + name/param-count
+                // (and optional first-parameter-type) filter, so overloads resolve
+                // correctly. Generic method definitions are skipped.
                 #[unmanaged_callers_only]
-                fn FindMethodFromLoaded(type_name: nint, method_name: nint, asm_name: nint, param_count: i32, first_param: nint) -> nint =
-                    find_method_from_loaded_body(&tokens);
+                fn FindMethodFromLoaded(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint, param_count: i32, first_param_ptr: nint) -> nint = managed {
+                    exception: exception.clone(),
+                    types {
+                        Assemblies: array(Assembly),
+                        Methods: array(MethodInfo),
+                        Parameters: array(ParameterInfo),
+                    },
+                    result: nint = 0,
+                    body {
+                        let type_name: string = to_string(type_name_ptr);
+                        let method_name: string = to_string(method_name_ptr);
+                        let asm_name: string = to_string(asm_name_ptr);
+                        // Null when `firstParam` is 0: any first parameter matches.
+                        let first_param: string = to_string(first_param_ptr);
+                        let domain: AppDomain = get_current_domain();
+                        let assemblies: Assemblies = domain.get_assemblies();
+                        for current: Assembly in assemblies {
+                            let an: AssemblyName = current.get_asm_name();
+                            let current_name: string = an.get_name_prop();
+                            if string_equals(current_name, asm_name) {
+                                let found: Type = current.asm_get_type(type_name);
+                                if found {
+                                    let methods: Methods = found.get_methods(const BINDING_FLAGS);
+                                    for candidate: MethodInfo in methods {
+                                        let candidate_name: string = candidate.get_member_name();
+                                        if string_equals(candidate_name, method_name) {
+                                            if candidate.is_generic_definition() {
+                                            } else {
+                                                let parameters: Parameters = candidate.get_parameters();
+                                                let arity: i32 = len(parameters);
+                                                if arity == param_count {
+                                                    // first_ok = first_param == null
+                                                    //   || (arity > 0 && parameters[0].ParameterType.FullName == first_param)
+                                                    let first_ok: i32 = len(parameters);
+                                                    raw |e| {
+                                                        first_param.load(e);
+                                                        e.if_else(
+                                                            |e| {
+                                                                arity.load(e);
+                                                                e.if_else(
+                                                                    |e| {
+                                                                        parameters.load(e);
+                                                                        e.ldc_i4(0);
+                                                                        e.op(hao::dotnet::il::OpCode::Ldelem_Ref);
+                                                                        parameter_type.emit_call(e);
+                                                                        type_full_name.emit_call(e);
+                                                                        first_param.load(e);
+                                                                        string_equals.emit_call(e);
+                                                                        first_ok.store(e);
+                                                                    },
+                                                                    |e| {
+                                                                        e.ldc_i4(0);
+                                                                        first_ok.store(e);
+                                                                    },
+                                                                );
+                                                            },
+                                                            |e| {
+                                                                e.ldc_i4(1);
+                                                                first_ok.store(e);
+                                                            },
+                                                        );
+                                                    }
+                                                    if first_ok {
+                                                        let handle: MethodHandle = candidate.method_handle();
+                                                        prepare(handle);
+                                                        result = handle.function_pointer();
+                                                        return;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                };
+
+                // `\n`-separated type full names from a loaded assembly, as a
+                // CoTaskMem UTF-16 string. 0 on failure / no types.
+                #[unmanaged_callers_only]
+                fn GetTypeNames(asm_name_ptr: nint) -> nint = managed {
+                    exception: exception.clone(),
+                    types {
+                        Assemblies: array(Assembly),
+                        Types: array(Type),
+                    },
+                    result: nint = 0,
+                    body {
+                        let asm_name: string = to_string(asm_name_ptr);
+                        let acc: string = str "";
+                        let domain: AppDomain = get_current_domain();
+                        let assemblies: Assemblies = domain.get_assemblies();
+                        for current: Assembly in assemblies {
+                            let an: AssemblyName = current.get_asm_name();
+                            let current_name: string = an.get_name_prop();
+                            if string_equals(current_name, asm_name) {
+                                let types: Types = current.asm_get_types();
+                                for ty: Type in types {
+                                    let name: string = ty.type_full_name();
+                                    if name {
+                                        if acc.get_length() {
+                                            acc = string_concat(acc, str "\n");
+                                        }
+                                        acc = string_concat(acc, name);
+                                    }
+                                }
+                                if acc.get_length() {
+                                    result = marshal_to_cotask(acc);
+                                }
+                                return;
+                            }
+                        }
+                    },
+                };
+
+                // `\n`-separated method names of a type in a loaded assembly, as a
+                // CoTaskMem UTF-16 string. 0 on failure.
+                #[unmanaged_callers_only]
+                fn GetMethodNames(type_name_ptr: nint, asm_name_ptr: nint) -> nint = managed {
+                    exception: exception.clone(),
+                    types {
+                        Assemblies: array(Assembly),
+                        Methods: array(MethodInfo),
+                    },
+                    result: nint = 0,
+                    body {
+                        let type_name: string = to_string(type_name_ptr);
+                        let asm_name: string = to_string(asm_name_ptr);
+                        let acc: string = str "";
+                        let domain: AppDomain = get_current_domain();
+                        let assemblies: Assemblies = domain.get_assemblies();
+                        for current: Assembly in assemblies {
+                            let an: AssemblyName = current.get_asm_name();
+                            let current_name: string = an.get_name_prop();
+                            if string_equals(current_name, asm_name) {
+                                let found: Type = current.asm_get_type(type_name);
+                                if found {
+                                    let methods: Methods = found.get_methods(const BINDING_FLAGS);
+                                    for candidate: MethodInfo in methods {
+                                        let name: string = candidate.get_member_name();
+                                        if acc.get_length() {
+                                            acc = string_concat(acc, str "\n");
+                                        }
+                                        acc = string_concat(acc, name);
+                                    }
+                                    if acc.get_length() {
+                                        result = marshal_to_cotask(acc);
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                    },
+                };
+
+                // `GC.TryStartNoGCRegion(budget)` in a try/catch; 1 on success, 0
+                // on failure (the result store converts the bool to 1/0).
+                #[unmanaged_callers_only]
+                fn SuppressGC(budget: i64) -> i64 = managed {
+                    exception: exception.clone(),
+                    result: i64 = 0,
+                    body {
+                        result = try_start(budget);
+                    },
+                };
+
+                // `GC.EndNoGCRegion()` in a try/catch; ignores the
+                // `InvalidOperationException` when no region is active.
+                #[unmanaged_callers_only]
+                fn ResumeGC() -> () = managed {
+                    exception: exception.clone(),
+                    body {
+                        end_no_gc();
+                    },
+                };
+
                 #[unmanaged_callers_only]
                 fn Invoke(method_ptr: nint, a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64) -> i64 =
                     invoke_body(&imports);
                 #[unmanaged_callers_only]
                 fn InvokeFloat(method_ptr: nint, a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64) -> f64 =
                     invoke_float_body(&imports);
-                #[unmanaged_callers_only]
-                fn GetTypeNames(asm_name: nint) -> nint =
-                    get_type_names_body(&tokens);
-                #[unmanaged_callers_only]
-                fn GetMethodNames(type_name: nint, asm_name: nint) -> nint =
-                    get_method_names_body(&tokens);
-                #[unmanaged_callers_only]
-                fn SuppressGC(budget: i64) -> i64 =
-                    suppress_gc_body(&tokens);
-                #[unmanaged_callers_only]
-                fn ResumeGC() -> () =
-                    resume_gc_body(&tokens);
                 // NOT unmanaged_callers_only: called from a cooperative-mode
                 // thread via its JIT entry, so it must not carry the UCO prolog.
                 fn Enumerate(enumerable: object) -> [object] =
-                    enumerate_body(&tokens);
+                    enumerate_body(&enum_imports);
             }
         }?;
         module.write()
@@ -737,9 +496,9 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
 mod tests {
     use super::loader_assembly;
 
-    /// The loader (including the hand-emitted `Enumerate` IL body) builds to a
-    /// valid PE image for every supported target runtime. Catches malformed IL
-    /// or bad member tokens at test time, without a live CLR.
+    // The loader (including the hand-emitted `Enumerate` IL body) builds to a
+    // valid PE image for every supported target runtime. Catches malformed IL
+    // or bad member tokens at test time, without a live CLR.
     #[test]
     fn loader_assembly_builds() {
         for major in [8u16, 9, 10] {

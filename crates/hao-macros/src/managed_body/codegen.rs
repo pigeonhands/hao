@@ -466,7 +466,7 @@ fn emit_type_decls(types: &[TypeDecl]) -> TokenStream {
             TypeKind::Array => quote!(::hao::dotnet::signature::TypeSig::sz_array(#expr.clone())),
         };
         out.extend(quote! {
-            #[allow(non_snake_case)]
+            #[allow(non_snake_case, unused_variables)]
             let #name: ::hao::dotnet::signature::TypeSig = #sig;
         });
     }
@@ -492,14 +492,14 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                     quote!(::hao::dotnet::signature::TypeSig::class(__module.corlib_type(#ty)?))
                 };
                 out.extend(quote! {
-                    #[allow(non_snake_case)]
+                    #[allow(non_snake_case, unused_variables)]
                     let #name: ::hao::dotnet::signature::TypeSig = #sig;
                 });
             }
             Import::Method { name, kind, wk } => {
                 let k = call_kind(kind)?;
                 out.extend(quote! {
-                    #[allow(non_snake_case)]
+                    #[allow(non_snake_case, unused_variables)]
                     let #name: ::hao::dotnet::il::ManagedMethod =
                         ::hao::dotnet::il::ManagedMethod::new(
                             __module.import_well_known_method(#wk)?,
@@ -519,7 +519,7 @@ fn emit_method_decls(methods: &[MethodDecl]) -> syn::Result<TokenStream> {
         let expr = &m.expr;
         let kind = call_kind(&m.kind)?;
         out.extend(quote! {
-            #[allow(non_snake_case)]
+            #[allow(non_snake_case, unused_variables)]
             let #name: ::hao::dotnet::il::ManagedMethod =
                 ::hao::dotnet::il::ManagedMethod::new(#expr, #kind);
         });
