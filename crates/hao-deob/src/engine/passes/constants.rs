@@ -204,22 +204,38 @@ fn is_int_ldelem(op: OpCode) -> bool {
     )
 }
 
-/// Runs every interpretable static constructor (`.cctor`) once, against the
-/// shared static store — this is what fills ConfuserEx's constant buffer.
+/// Runs every interpretable static constructor (`.cctor`) against the shared
+/// static store — this is what fills ConfuserEx's constant buffer and hao-obf's
+/// `HaoPool`/`HaoGuard`.
+///
+/// Repeated to a fixpoint: a `.cctor` can depend on a static another `.cctor`
+/// sets (e.g. hao-obf pools the opaque-field guard's value, so `HaoGuard::.cctor`
+/// reads `HaoPool.Values[..]`), and `all_types()` order need not place the
+/// producer first. Each pass propagates one more dependency level; the store
+/// only grows, so iterate until it stops (capped, for safety).
 fn run_initializers(module: &Module, statics: &mut StaticStore, resources: &dyn ResourceProvider) {
-    for ty in module.all_types() {
-        let methods = ty.get().methods.clone();
-        for method in methods {
-            let method = method.get();
-            if method.is_cctor() {
-                if let Some(body) = method.body.as_ref() {
-                    let opts = VmOptions {
-                        resources: Some(resources),
-                        ..VmOptions::default()
-                    };
-                    interp::eval_with_statics_options(body, &[], statics, opts);
+    // Iterate until the store stops growing (a fixpoint); capped so a pathological
+    // `.cctor` can never spin forever.
+    const MAX_PASSES: usize = 16;
+    for _ in 0..MAX_PASSES {
+        let before = statics.iter().count();
+        for ty in module.all_types() {
+            let methods = ty.get().methods.clone();
+            for method in methods {
+                let method = method.get();
+                if method.is_cctor() {
+                    if let Some(body) = method.body.as_ref() {
+                        let opts = VmOptions {
+                            resources: Some(resources),
+                            ..VmOptions::default()
+                        };
+                        interp::eval_with_statics_options(body, &[], statics, opts);
+                    }
                 }
             }
+        }
+        if statics.iter().count() == before {
+            break;
         }
     }
 }
