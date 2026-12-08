@@ -2,6 +2,11 @@
 //! instance methods, then interpret code that news it up, mutates it, and reads
 //! it back. The module is built in memory with `hao` — no input file.
 //!
+//! This stays hand-built on purpose: the ctor and `Inc`/`Get` bodies read and
+//! write the field (`ldfld`/`stfld`), which `dotnet_class!` does not yet emit
+//! for custom method bodies (see `object_input.rs` for the auto-property form
+//! the macro does cover).
+//!
 //! Run with: `cargo run -p hao-vm --example objects`
 
 use hao::dotnet::il::{Instruction, MethodBody, OpCode, Operand};
