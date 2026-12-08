@@ -1,6 +1,7 @@
 //! Everything .NET: the [`Module`] model and its entries, signatures, IL, the raw
 //! metadata, and C# output. The crate root lists what each module is for.
 
+pub mod bind;
 pub mod class;
 pub mod csharp;
 pub mod entries;
