@@ -62,7 +62,7 @@ pub enum Value {
 
 /// Rust-side state for a modeled native (BCL) object — the extension point for
 /// stateful foreign types the interpreter can't run as IL ([`ByteStream`] for
-/// `MemoryStream`, [`StringBuilder`] for the builder, …). Implement it on the
+/// `MemoryStream`, `StringBuilder` for the builder, …). Implement it on the
 /// state struct and the type can live in a [`Value::Native`] without any change
 /// to [`Value`] itself; intrinsics recover the concrete state by downcasting
 /// (see [`Native::with`]/[`Native::with_mut`]).
@@ -274,7 +274,7 @@ impl ObjectBuilder {
     }
 }
 
-/// A modeled [`MemoryStream`](Value::Stream): a shared backing byte buffer (so
+/// A modeled .NET `MemoryStream`: a shared backing byte buffer (so
 /// writes are visible through the `byte[]` it was built over), a read/write
 /// position, and whether it was opened writable.
 #[derive(Debug, Clone, PartialEq)]

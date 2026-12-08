@@ -201,7 +201,7 @@ pub fn run_method_with(
 }
 
 /// [`run_method_with`] under explicit [`VmOptions`] — e.g. to raise the step
-/// budget or set [`allow_io`](VmOptions::allow_io) so the method may read files.
+/// budget or set [`io`](VmOptions::io) so the method may read files.
 pub fn run_method_with_options(
     method: &Entry<Method>,
     args: &[Value],
@@ -605,7 +605,7 @@ fn target(insn: &Instruction) -> Option<usize> {
 
 /// Whether `body` contains only opcodes the stateless interpreter can execute
 /// with no observable side effects: value computation, local arrays, control
-/// flow, `ret`, `ldtoken`, and calls to recognized pure [intrinsics](Intrinsic).
+/// flow, `ret`, `ldtoken`, and calls to recognized pure intrinsics.
 pub fn is_interpretable(body: &MethodBody) -> bool {
     interpretable(body, false)
 }

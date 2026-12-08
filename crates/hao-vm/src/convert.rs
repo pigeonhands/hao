@@ -26,6 +26,36 @@ pub trait IntoVmValue {
 /// A Rust value that maps to a VM object of a named .NET type. Blanket-provided
 /// for every [`DotnetObject`] (derived with
 /// `#[derive(hao::dotnet::bind::DotnetObject)]`); `module` resolves the type.
+///
+/// This is the end-to-end "bind a Rust value to a .NET object and use it"
+/// path: build (or load) the module, derive the binding on a mirroring struct,
+/// resolve it here, then run a method on the resulting object.
+///
+/// ```
+/// use hao::dotnet::bind::DotnetObject;
+/// use hao::prelude::*;
+/// use hao_vm::{run_method, IntoVmObject, Value};
+///
+/// // A module with `Demo.Counter { int N { get; } }` — built here; a module
+/// // loaded with `Module::from_path(..)` works exactly the same.
+/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// let counter = hao::dotnet_class! { &mut module =>
+///     class "Demo".Counter { prop N: i32; }
+/// }?;
+/// let get_n = counter.get().find_method("get_N").unwrap();
+///
+/// #[derive(DotnetObject)]
+/// #[dotnet(name = "Demo.Counter")]
+/// #[allow(non_snake_case)]
+/// struct Counter {
+///     N: i32,
+/// }
+///
+/// // Resolve the Rust value against the module, then call `get_N()` on it.
+/// let obj = Counter { N: 42 }.into_vm_object(&module).unwrap();
+/// assert_eq!(run_method(&get_n, &[obj]), Some(Value::I32(42)));
+/// # Ok::<(), hao::error::HaoError>(())
+/// ```
 pub trait IntoVmObject {
     /// Builds the [`Value::Object`] for `self`, resolving its .NET type and
     /// fields in `module`. Returns `None` if the module has no matching type or
