@@ -278,6 +278,11 @@ impl TypeDef {
         this.add_method(method)
     }
 
+    /// Same as [`Entry::add_property`], for `TypeDef::add_property(&ty, prop)` call style.
+    pub fn add_property(this: &Entry<TypeDef>, property: Property) -> Entry<Property> {
+        this.add_property(property)
+    }
+
     /// Same as [`Entry::add_nested_type`].
     pub fn add_nested_type(this: &Entry<TypeDef>, ty: TypeDef) -> Entry<TypeDef> {
         this.add_nested_type(ty)
@@ -307,6 +312,16 @@ impl Entry<TypeDef> {
         let method = Entry::new(method);
         self.get_mut().methods.push(method.clone());
         method
+    }
+
+    /// Adds `property` to this type and returns its handle. Unlike fields and
+    /// methods, a [`Property`] holds no back-reference to its declaring type, so
+    /// this only pushes the row; wire its `getter`/`setter` to accessor methods
+    /// already added with [`add_method`](Self::add_method).
+    pub fn add_property(&self, property: Property) -> Entry<Property> {
+        let property = Entry::new(property);
+        self.get_mut().properties.push(property.clone());
+        property
     }
 
     /// Nests `ty` inside this type and returns its handle.
