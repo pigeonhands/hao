@@ -233,9 +233,13 @@ impl Parse for Stmt {
                 default,
             });
         }
-        // `if <cond> { .. } [else { .. }]`
+        // `if [!] <cond> { .. } [else { .. }]`
         if input.peek(Token![if]) {
             input.parse::<Token![if]>()?;
+            let not = input.peek(Token![!]);
+            if not {
+                input.parse::<Token![!]>()?;
+            }
             let cond = parse_if_cond(input)?;
             let then = parse_block_stmts(input)?;
             let els = if input.peek(Token![else]) {
@@ -244,7 +248,18 @@ impl Parse for Stmt {
             } else {
                 None
             };
-            return Ok(Stmt::If { cond, then, els });
+            return Ok(Stmt::If {
+                not,
+                cond,
+                then,
+                els,
+            });
+        }
+        // `continue;`
+        if input.peek(Token![continue]) {
+            input.parse::<Token![continue]>()?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::Continue);
         }
         // `raw |e| { .. }` / `raw |e, r| { .. }`
         if input.peek(kw::raw) {
@@ -553,6 +568,14 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
             input.parse::<Token![;]>()?;
             return Ok(Stmt::AssignArrayIndex { x, arr: first, idx });
         }
+        // `x = y;` — a bare local, no operator.
+        if input.peek(Token![;]) {
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::Assign {
+                x,
+                src: Operand::Local(first),
+            });
+        }
         let op = parse_binop(input)?;
         let b: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
@@ -564,6 +587,11 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
         });
     }
     let a: Operand = input.parse()?;
+    // `x = 5;` — a bare integer, no operator.
+    if input.peek(Token![;]) {
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::Assign { x, src: a });
+    }
     let op = parse_binop(input)?;
     let b: Operand = input.parse()?;
     input.parse::<Token![;]>()?;

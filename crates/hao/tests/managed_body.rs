@@ -185,6 +185,58 @@ fn import_block_matches_manual_imports() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// A negated `if !cond` skips its block with `brtrue` (the mirror of a plain
+/// `if`'s `brfalse`), and a bare `x = <int>;` lowers to a constant load + store.
+#[test]
+fn if_not_and_bare_assign() {
+    let body = hao::managed_body! {
+        params(n: i32),
+        result: i32 = 0,
+        body {
+            let x: i32 = 7;
+            if !n { x = 3; }
+            result = x;
+        }
+    };
+    let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert!(
+        ops.contains(&OpCode::Brtrue),
+        "`if !cond` should skip with Brtrue, got {ops:?}"
+    );
+    assert!(
+        ops.contains(&OpCode::Ldc_I4_3),
+        "bare `x = 3;` should load the constant, got {ops:?}"
+    );
+    // A plain `if cond` would instead use Brfalse; the negated form must not.
+    assert!(
+        !ops.contains(&OpCode::Brfalse),
+        "the negated if should not emit Brfalse, got {ops:?}"
+    );
+}
+
+/// `continue;` inside a `while` branches back to the loop's condition check.
+#[test]
+fn continue_in_a_while_loop() {
+    let body = hao::managed_body! {
+        params(n: i32),
+        result: i32 = 0,
+        body {
+            let i: i32 = 0;
+            while i < n {
+                i += 1;
+                if i < n { continue; }
+                result = i;
+            }
+        }
+    };
+    let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    // The loop back-edge plus the `continue` are both unconditional `Br`s.
+    assert!(
+        ops.iter().filter(|o| **o == OpCode::Br).count() >= 2,
+        "continue + loop back-edge should emit at least two Br, got {ops:?}"
+    );
+}
+
 #[test]
 fn control_flow_matches_hand_built_body() {
     use hao::dotnet::entries::well_known::{AppDomainMethod, StringExtMethod};

@@ -149,6 +149,13 @@ pub(crate) enum Stmt {
         args: Vec<Arg>,
     },
     Return,
+    /// `continue;` — branch to the enclosing loop's continue target.
+    Continue,
+    /// `x = <local|int>;` — assign a bare operand to an existing local.
+    Assign {
+        x: Ident,
+        src: Operand,
+    },
     For {
         x: Ident,
         ty: LocalType,
@@ -168,6 +175,8 @@ pub(crate) enum Stmt {
         default: Vec<Stmt>,
     },
     If {
+        /// `true` for `if !<cond>` — the condition is logically negated.
+        not: bool,
         cond: IfCond,
         then: Vec<Stmt>,
         els: Option<Vec<Stmt>>,

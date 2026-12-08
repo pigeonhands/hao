@@ -158,15 +158,17 @@ fn emit_result_store(src: &ResultSource, conv: &TokenStream) -> TokenStream {
     }
 }
 
-fn emit_stmts(stmts: &[Stmt], rty: &LocalType, leave: &TokenStream) -> TokenStream {
+/// `in_loop` is true when these statements are (transitively) inside a `for`/
+/// `while`/`loop` body, so `continue;` has a `__continue` label to branch to.
+fn emit_stmts(stmts: &[Stmt], rty: &LocalType, leave: &TokenStream, in_loop: bool) -> TokenStream {
     let mut out = TokenStream::new();
     for s in stmts {
-        out.extend(emit_stmt(s, rty, leave));
+        out.extend(emit_stmt(s, rty, leave, in_loop));
     }
     out
 }
 
-fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream) -> TokenStream {
+fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> TokenStream {
     let conv = rty.result_conv();
     match s {
         Stmt::LetStr { dst, ty, s } => {
@@ -289,53 +291,80 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream) -> TokenStream {
             quote! { #a #call __e.pop(); }
         }
         Stmt::Return => quote! { __e.branch(#leave, __done); },
+        Stmt::Continue => {
+            if in_loop {
+                quote! { __e.branch(::hao::dotnet::il::OpCode::Br, __continue); }
+            } else {
+                quote! { ::core::compile_error!("`continue;` is only valid inside a loop"); }
+            }
+        }
+        Stmt::Assign { x, src } => {
+            let push = src.emit_push();
+            quote! { #push #x.store(__e); }
+        }
+        // Loops are emitted manually (not via `Emitter::while_loop`) so each has a
+        // `__continue` label a nested `continue;` can branch to. Block-scoped, so
+        // nested loops' `__continue`/`__idx` shadow correctly. A `for`'s
+        // `__continue` precedes the index bump, so `continue;` still advances.
         Stmt::For { x, ty, arr, body } => {
             let xdecl = ty.type_sig();
-            let b = emit_stmts(body, rty, leave);
-            quote! {
+            let b = emit_stmts(body, rty, leave, true);
+            quote! {{
+                let __continue = __e.label();
+                let __top = __e.label();
+                let __end = __e.label();
                 let __idx = ::hao::dotnet::il::ManagedLocal::declare(__e, ::hao::dotnet::signature::TypeSig::INT32);
                 __e.ldc_i4(0);
                 __idx.store(__e);
                 let #x: ::hao::dotnet::il::ManagedLocal =
                     ::hao::dotnet::il::ManagedLocal::declare(__e, #xdecl);
-                __e.while_loop(
-                    |__e| {
-                        __idx.load(__e);
-                        #arr.load(__e);
-                        __e.op(::hao::dotnet::il::OpCode::Ldlen)
-                            .op(::hao::dotnet::il::OpCode::Conv_I4)
-                            .op(::hao::dotnet::il::OpCode::Clt);
-                    },
-                    |__e| {
-                        #arr.load(__e);
-                        __idx.load(__e);
-                        __e.op(::hao::dotnet::il::OpCode::Ldelem_Ref);
-                        #x.store(__e);
-                        #b
-                        __idx.load(__e);
-                        __e.ldc_i4(1).op(::hao::dotnet::il::OpCode::Add);
-                        __idx.store(__e);
-                    },
-                );
-            }
+                __e.mark(__top);
+                __idx.load(__e);
+                #arr.load(__e);
+                __e.op(::hao::dotnet::il::OpCode::Ldlen)
+                    .op(::hao::dotnet::il::OpCode::Conv_I4)
+                    .op(::hao::dotnet::il::OpCode::Clt);
+                __e.branch(::hao::dotnet::il::OpCode::Brfalse, __end);
+                #arr.load(__e);
+                __idx.load(__e);
+                __e.op(::hao::dotnet::il::OpCode::Ldelem_Ref);
+                #x.store(__e);
+                #b
+                __e.mark(__continue);
+                __idx.load(__e);
+                __e.ldc_i4(1).op(::hao::dotnet::il::OpCode::Add);
+                __idx.store(__e);
+                __e.branch(::hao::dotnet::il::OpCode::Br, __top);
+                __e.mark(__end);
+            }}
         }
         Stmt::Loop { body } => {
-            let b = emit_stmts(body, rty, leave);
-            quote! {
-                __e.while_loop(|__e| { __e.ldc_i4(1); }, |__e| { #b });
-            }
+            let b = emit_stmts(body, rty, leave, true);
+            quote! {{
+                let __continue = __e.label();
+                __e.mark(__continue);
+                #b
+                __e.branch(::hao::dotnet::il::OpCode::Br, __continue);
+            }}
         }
         Stmt::While { cond, body } => {
-            let b = emit_stmts(body, rty, leave);
+            let b = emit_stmts(body, rty, leave, true);
             let condtoks = match cond {
                 WhileCond::Cmp { a, op, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
                 },
                 WhileCond::Truthy(x) => quote!(#x.load(__e);),
             };
-            quote! {
-                __e.while_loop(|__e| { #condtoks }, |__e| { #b });
-            }
+            quote! {{
+                let __continue = __e.label();
+                let __end = __e.label();
+                __e.mark(__continue);
+                #condtoks
+                __e.branch(::hao::dotnet::il::OpCode::Brfalse, __end);
+                #b
+                __e.branch(::hao::dotnet::il::OpCode::Br, __continue);
+                __e.mark(__end);
+            }}
         }
         Stmt::Switch {
             idx,
@@ -344,9 +373,9 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream) -> TokenStream {
         } => {
             let push = idx.emit_push();
             let labels = cases.iter().map(|_| quote!(__e.label()));
-            let dflt = emit_stmts(default, rty, leave);
+            let dflt = emit_stmts(default, rty, leave, in_loop);
             let arms = cases.iter().enumerate().map(|(i, case)| {
-                let body = emit_stmts(case, rty, leave);
+                let body = emit_stmts(case, rty, leave, in_loop);
                 quote! {
                     __e.mark(__cases[#i]);
                     #body
@@ -365,8 +394,13 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream) -> TokenStream {
                 __e.mark(__end);
             }}
         }
-        Stmt::If { cond, then, els } => {
-            let t = emit_stmts(then, rty, leave);
+        Stmt::If {
+            not,
+            cond,
+            then,
+            els,
+        } => {
+            let t = emit_stmts(then, rty, leave, in_loop);
             let condtoks = match cond {
                 IfCond::Eq { a, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
@@ -386,17 +420,28 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream) -> TokenStream {
                 }
                 IfCond::Truthy(x) => quote!(#x.load(__e);),
             };
-            match els {
-                Some(els) => {
-                    let e = emit_stmts(els, rty, leave);
-                    quote! {
-                        #condtoks
-                        __e.if_else(|__e| { #t }, |__e| { #e });
-                    }
+            match (not, els) {
+                // `if cond { t } else { e }`
+                (false, Some(els)) => {
+                    let e = emit_stmts(els, rty, leave, in_loop);
+                    quote! { #condtoks __e.if_else(|__e| { #t }, |__e| { #e }); }
                 }
-                None => quote! {
+                (false, None) => quote! { #condtoks __e.if_then(|__e| { #t }); },
+                // `if !cond { t } else { e }` ≡ `if cond { e } else { t }`.
+                (true, Some(els)) => {
+                    let e = emit_stmts(els, rty, leave, in_loop);
+                    quote! { #condtoks __e.if_else(|__e| { #e }, |__e| { #t }); }
+                }
+                // `if !cond { t }` — run `t` when the condition is false (brtrue
+                // skips it when true/non-null), the mirror of `if_then`'s brfalse.
+                (true, None) => quote! {
                     #condtoks
-                    __e.if_then(|__e| { #t });
+                    {
+                        let __skip = __e.label();
+                        __e.branch(::hao::dotnet::il::OpCode::Brtrue, __skip);
+                        #t
+                        __e.mark(__skip);
+                    }
                 },
             }
         }
@@ -805,7 +850,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     // The `Emitter::build(..)` expression (the body itself).
     let build = if let Some(exc) = &mb.exception {
         let leave = quote!(::hao::dotnet::il::OpCode::Leave);
-        let stmts = emit_stmts(&mb.body, &mb.result, &leave);
+        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false);
         let catch = emit_catch(&mb.catch);
         quote! {{
             let __exc = #exc;
@@ -820,7 +865,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         }}
     } else {
         let leave = quote!(::hao::dotnet::il::OpCode::Br);
-        let stmts = emit_stmts(&mb.body, &mb.result, &leave);
+        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false);
         quote! {
             ::hao::dotnet::il::Emitter::build(|__e| {
                 #params
