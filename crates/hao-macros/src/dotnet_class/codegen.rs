@@ -25,6 +25,7 @@ fn emit_shared_imports(imports: &[Import]) -> (TokenStream, TokenStream) {
     let mut resolution = TokenStream::new();
     let mut type_entries = Vec::new();
     let mut method_entries = Vec::new();
+    let mut group_entries = Vec::new();
     for im in imports {
         match im {
             Import::Type {
@@ -52,12 +53,43 @@ fn emit_shared_imports(imports: &[Import]) -> (TokenStream, TokenStream) {
                 });
                 method_entries.push(quote!(#name: #kind &#local));
             }
+            // A `class Type { M, .. }` group: the type (for signatures) + each
+            // static method under a `__g_Type_M` local, plus a `groups(..)` entry
+            // so the body codegen treats `Type.M(..)` as the static call.
+            Import::Group {
+                type_name,
+                ty,
+                methods,
+            } => {
+                let tlocal = format_ident!("__wk_{}", type_name);
+                resolution.extend(quote! {
+                    #[allow(non_snake_case)]
+                    let #tlocal = __module.corlib_type(#ty)?;
+                });
+                type_entries.push(quote!(#type_name: class(#tlocal.clone())));
+                let mut names = Vec::new();
+                for (m, wk) in methods {
+                    let g = format_ident!("__g_{}_{}", type_name, m);
+                    let mlocal = format_ident!("__wkg_{}_{}", type_name, m);
+                    resolution.extend(quote! {
+                        #[allow(non_snake_case)]
+                        let #mlocal = __module.import_well_known_method(#wk)?;
+                    });
+                    method_entries.push(quote!(#g: static &#mlocal));
+                    names.push(m.clone());
+                }
+                group_entries.push(quote!(#type_name: #(#names)*));
+            }
         }
     }
     let bridge = if type_entries.is_empty() && method_entries.is_empty() {
         TokenStream::new()
     } else {
-        quote!(shared( types( #(#type_entries),* ) methods( #(#method_entries),* ) ))
+        quote!(shared(
+            types( #(#type_entries),* )
+            methods( #(#method_entries),* )
+            groups( #(#group_entries),* )
+        ))
     };
     (resolution, bridge)
 }

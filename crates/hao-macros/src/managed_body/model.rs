@@ -38,6 +38,15 @@ pub(crate) enum Import {
     },
     /// `<kind> name = <impl Into<WellKnownMethod>>` — a callable method.
     Method { name: Ident, kind: Ident, wk: Expr },
+    /// `class <TypePath> { <WellKnownMethod>, .. }` — imports the type and its
+    /// (static) methods, callable type-qualified as `<TypeName>.<Method>(..)`.
+    /// `type_name` / each method name are the path's last segment. (Paths, not
+    /// `Expr`, so the trailing `{ .. }` isn't misread as a struct literal.)
+    Group {
+        type_name: Ident,
+        ty: syn::Path,
+        methods: Vec<(Ident, syn::Path)>,
+    },
 }
 
 pub(crate) struct Catch {
@@ -280,6 +289,11 @@ pub(crate) struct ManagedBody {
     pub(crate) module: Option<Expr>,
     /// Well-known types/methods the macro imports once (requires `module`).
     pub(crate) imports: Vec<Import>,
+    /// `(type, method)` pairs for type-qualified group calls injected by
+    /// `dotnet_class!`'s class-level `import {}` (the resolved `__g_*` method
+    /// locals arrive via the shared `methods(..)` channel; these names tell the
+    /// body codegen to treat `Type.Method(..)` as the static group call).
+    pub(crate) bridged_groups: Vec<(Ident, Ident)>,
     pub(crate) exception: Option<Expr>,
     pub(crate) types: Vec<TypeDecl>,
     pub(crate) methods: Vec<MethodDecl>,

@@ -24,6 +24,7 @@ pub(super) mod kw {
     syn::custom_keyword!(module);
     syn::custom_keyword!(import);
     syn::custom_keyword!(shared);
+    syn::custom_keyword!(groups);
     syn::custom_keyword!(new);
     syn::custom_keyword!(str);
     syn::custom_keyword!(len);
@@ -703,6 +704,31 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
                 value_type,
                 ty,
             });
+        } else if content
+            .fork()
+            .call(Ident::parse_any)
+            .map(|i| i == "class")
+            .unwrap_or(false)
+        {
+            // `class <TypePath> { <WellKnownMethod>, .. }`
+            content.call(Ident::parse_any)?; // `class`
+            let ty: syn::Path = content.parse()?;
+            let type_name = last_segment(&ty)?;
+            let group;
+            braced!(group in content);
+            let mut methods = Vec::new();
+            while !group.is_empty() {
+                let wk: syn::Path = group.parse()?;
+                methods.push((last_segment(&wk)?, wk));
+                if group.peek(Token![,]) {
+                    group.parse::<Token![,]>()?;
+                }
+            }
+            out.push(Import::Group {
+                type_name,
+                ty,
+                methods,
+            });
         } else {
             let kind: Ident = content.call(Ident::parse_any)?;
             let name: Ident = content.parse()?;
@@ -715,6 +741,15 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
         }
     }
     Ok(out)
+}
+
+/// The last segment of a path (`Marshal` of `…::Marshal`), as the body-facing
+/// name for a grouped import.
+fn last_segment(path: &syn::Path) -> syn::Result<Ident> {
+    path.segments
+        .last()
+        .map(|s| s.ident.clone())
+        .ok_or_else(|| syn::Error::new_spanned(path, "expected a path with a final segment"))
 }
 
 fn parse_methods(input: ParseStream) -> syn::Result<Vec<MethodDecl>> {
@@ -756,6 +791,7 @@ impl Parse for ManagedBody {
         // method body can reference the once-imported deps.
         let mut injected_types = Vec::new();
         let mut injected_methods = Vec::new();
+        let mut bridged_groups = Vec::new();
         if input.peek(Token![@]) {
             input.parse::<Token![@]>()?;
             input.parse::<kw::from_class>()?;
@@ -788,6 +824,25 @@ impl Parse for ManagedBody {
                     let inner;
                     parenthesized!(inner in sh);
                     injected_methods = parse_method_entries(&inner)?;
+                }
+                // `groups( Type: Method Method, Type2: Method )` — the
+                // type-qualified call names a class-level group import resolved
+                // (the `__g_*` method locals arrive via `methods(..)` above).
+                if sh.peek(kw::groups) {
+                    sh.parse::<kw::groups>()?;
+                    let inner;
+                    parenthesized!(inner in sh);
+                    while !inner.is_empty() {
+                        let ty: Ident = inner.parse()?;
+                        inner.parse::<Token![:]>()?;
+                        while inner.peek(Ident) {
+                            let m: Ident = inner.parse()?;
+                            bridged_groups.push((ty.clone(), m));
+                        }
+                        if inner.peek(Token![,]) {
+                            inner.parse::<Token![,]>()?;
+                        }
+                    }
                 }
             }
             input.parse::<Token![,]>()?;
@@ -896,6 +951,7 @@ impl Parse for ManagedBody {
         Ok(ManagedBody {
             module,
             imports,
+            bridged_groups,
             exception,
             types,
             methods,

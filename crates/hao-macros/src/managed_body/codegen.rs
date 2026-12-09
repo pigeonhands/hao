@@ -141,14 +141,17 @@ fn emit_call(m: &Ident) -> TokenStream {
 /// Push a [`ResultSource`] and store it into the `__result` slot, applying the
 /// return type's conversion. Shared by `result = <source>;` (store only) and
 /// `return <source>;` (store, then branch to the epilogue).
-fn emit_result_store(src: &ResultSource, conv: &TokenStream) -> TokenStream {
+fn emit_result_store(
+    src: &ResultSource,
+    conv: &TokenStream,
+    groups: &std::collections::HashSet<(String, String)>,
+) -> TokenStream {
     match src {
         ResultSource::Local(s) => quote! { #s.load(__e); #conv __result.store(__e); },
         ResultSource::Const(c) => quote! { __e.ldc_i4(#c); #conv __result.store(__e); },
         ResultSource::RecvCall { recv, m, args } => {
-            let a = emit_args(args);
-            let call = emit_call(m);
-            quote! { #recv.load_receiver(__e); #a #call #conv __result.store(__e); }
+            let call = emit_recv_call(recv, m, args, groups);
+            quote! { #call #conv __result.store(__e); }
         }
         ResultSource::Call { m, args } => {
             let a = emit_args(args);
@@ -160,15 +163,27 @@ fn emit_result_store(src: &ResultSource, conv: &TokenStream) -> TokenStream {
 
 /// `in_loop` is true when these statements are (transitively) inside a `for`/
 /// `while`/`loop` body, so `continue;` has a `__continue` label to branch to.
-fn emit_stmts(stmts: &[Stmt], rty: &LocalType, leave: &TokenStream, in_loop: bool) -> TokenStream {
+fn emit_stmts(
+    stmts: &[Stmt],
+    rty: &LocalType,
+    leave: &TokenStream,
+    in_loop: bool,
+    groups: &std::collections::HashSet<(String, String)>,
+) -> TokenStream {
     let mut out = TokenStream::new();
     for s in stmts {
-        out.extend(emit_stmt(s, rty, leave, in_loop));
+        out.extend(emit_stmt(s, rty, leave, in_loop, groups));
     }
     out
 }
 
-fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> TokenStream {
+fn emit_stmt(
+    s: &Stmt,
+    rty: &LocalType,
+    leave: &TokenStream,
+    in_loop: bool,
+    groups: &std::collections::HashSet<(String, String)>,
+) -> TokenStream {
     let conv = rty.result_conv();
     match s {
         Stmt::LetStr { dst, ty, s } => {
@@ -190,9 +205,8 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
             args,
         } => {
             let decl = declare_local(dst, ty);
-            let a = emit_args(args);
-            let call = emit_call(m);
-            quote! { #decl #recv.load_receiver(__e); #a #call #dst.store(__e); }
+            let call = emit_recv_call(recv, m, args, groups);
+            quote! { #decl #call #dst.store(__e); }
         }
         Stmt::LetCall { dst, ty, m, args } => {
             let decl = declare_local(dst, ty);
@@ -275,15 +289,14 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
                 }
             }
         }
-        Stmt::SetResult(src) => emit_result_store(src, &conv),
+        Stmt::SetResult(src) => emit_result_store(src, &conv, groups),
         Stmt::ReturnValue(src) => {
-            let store = emit_result_store(src, &conv);
+            let store = emit_result_store(src, &conv, groups);
             quote! { #store __e.branch(#leave, __done); }
         }
         Stmt::DiscardRecvCall { recv, m, args } => {
-            let a = emit_args(args);
-            let call = emit_call(m);
-            quote! { #recv.load_receiver(__e); #a #call __e.pop(); }
+            let call = emit_recv_call(recv, m, args, groups);
+            quote! { #call __e.pop(); }
         }
         Stmt::DiscardCall { m, args } => {
             let a = emit_args(args);
@@ -308,7 +321,7 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
         // `__continue` precedes the index bump, so `continue;` still advances.
         Stmt::For { x, ty, arr, body } => {
             let xdecl = ty.type_sig();
-            let b = emit_stmts(body, rty, leave, true);
+            let b = emit_stmts(body, rty, leave, true, groups);
             quote! {{
                 let __continue = __e.label();
                 let __top = __e.label();
@@ -339,7 +352,7 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
             }}
         }
         Stmt::Loop { body } => {
-            let b = emit_stmts(body, rty, leave, true);
+            let b = emit_stmts(body, rty, leave, true, groups);
             quote! {{
                 let __continue = __e.label();
                 __e.mark(__continue);
@@ -348,7 +361,7 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
             }}
         }
         Stmt::While { cond, body } => {
-            let b = emit_stmts(body, rty, leave, true);
+            let b = emit_stmts(body, rty, leave, true, groups);
             let condtoks = match cond {
                 WhileCond::Cmp { a, op, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
@@ -373,9 +386,9 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
         } => {
             let push = idx.emit_push();
             let labels = cases.iter().map(|_| quote!(__e.label()));
-            let dflt = emit_stmts(default, rty, leave, in_loop);
+            let dflt = emit_stmts(default, rty, leave, in_loop, groups);
             let arms = cases.iter().enumerate().map(|(i, case)| {
-                let body = emit_stmts(case, rty, leave, in_loop);
+                let body = emit_stmts(case, rty, leave, in_loop, groups);
                 quote! {
                     __e.mark(__cases[#i]);
                     #body
@@ -400,7 +413,7 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
             then,
             els,
         } => {
-            let t = emit_stmts(then, rty, leave, in_loop);
+            let t = emit_stmts(then, rty, leave, in_loop, groups);
             let condtoks = match cond {
                 IfCond::Eq { a, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
@@ -408,11 +421,7 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
                 IfCond::Cmp { a, op, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
                 },
-                IfCond::RecvCall { recv, m, args } => {
-                    let a = emit_args(args);
-                    let call = emit_call(m);
-                    quote! { #recv.load_receiver(__e); #a #call }
-                }
+                IfCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, groups),
                 IfCond::Call { m, args } => {
                     let a = emit_args(args);
                     let call = emit_call(m);
@@ -423,13 +432,13 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
             match (not, els) {
                 // `if cond { t } else { e }`
                 (false, Some(els)) => {
-                    let e = emit_stmts(els, rty, leave, in_loop);
+                    let e = emit_stmts(els, rty, leave, in_loop, groups);
                     quote! { #condtoks __e.if_else(|__e| { #t }, |__e| { #e }); }
                 }
                 (false, None) => quote! { #condtoks __e.if_then(|__e| { #t }); },
                 // `if !cond { t } else { e }` ≡ `if cond { e } else { t }`.
                 (true, Some(els)) => {
-                    let e = emit_stmts(els, rty, leave, in_loop);
+                    let e = emit_stmts(els, rty, leave, in_loop, groups);
                     quote! { #condtoks __e.if_else(|__e| { #e }, |__e| { #t }); }
                 }
                 // `if !cond { t }` — run `t` when the condition is false (brtrue
@@ -462,9 +471,8 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
             },
         },
         Stmt::AssignRecvCall { x, recv, m, args } => {
-            let a = emit_args(args);
-            let call = emit_call(m);
-            quote! { #recv.load_receiver(__e); #a #call #x.store(__e); }
+            let call = emit_recv_call(recv, m, args, groups);
+            quote! { #call #x.store(__e); }
         }
         Stmt::AssignCall { x, m, args } => {
             let a = emit_args(args);
@@ -487,11 +495,7 @@ fn emit_stmt(s: &Stmt, rty: &LocalType, leave: &TokenStream, in_loop: bool) -> T
             let (pi, pv) = (idx.emit_push(), val.emit_push());
             quote! { #arr.load(__e); #pi #pv #arr.store_elem(__e); }
         }
-        Stmt::VoidRecvCall { recv, m, args } => {
-            let a = emit_args(args);
-            let call = emit_call(m);
-            quote! { #recv.load_receiver(__e); #a #call }
-        }
+        Stmt::VoidRecvCall { recv, m, args } => emit_recv_call(recv, m, args, groups),
         Stmt::VoidCall { m, args } => {
             let a = emit_args(args);
             let call = emit_call(m);
@@ -552,9 +556,71 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                         );
                 });
             }
+            // `class Type { M, .. }`: the type (usable in sigs) + each static
+            // method under a type-mangled local the body's `Type.M(..)` resolves to.
+            Import::Group {
+                type_name,
+                ty,
+                methods,
+            } => {
+                out.extend(quote! {
+                    #[allow(non_snake_case, unused_variables)]
+                    let #type_name: ::hao::dotnet::signature::TypeSig =
+                        ::hao::dotnet::signature::TypeSig::class(__module.corlib_type(#ty)?);
+                });
+                for (m, wk) in methods {
+                    let g = format_ident!("__g_{}_{}", type_name, m);
+                    out.extend(quote! {
+                        #[allow(non_snake_case, unused_variables)]
+                        let #g: ::hao::dotnet::il::ManagedMethod =
+                            ::hao::dotnet::il::ManagedMethod::new(
+                                __module.import_well_known_method(#wk)?,
+                                ::hao::dotnet::il::CallKind::Static,
+                            );
+                    });
+                }
+            }
         }
     }
     Ok(out)
+}
+
+/// The `(type, method)` name pairs for type-qualified group calls: the body's
+/// `Type.M(..)` is the static group call `__g_Type_M`, not an instance call.
+fn group_set(mb: &ManagedBody) -> std::collections::HashSet<(String, String)> {
+    let mut set = std::collections::HashSet::new();
+    for im in &mb.imports {
+        if let Import::Group {
+            type_name, methods, ..
+        } = im
+        {
+            for (m, _) in methods {
+                set.insert((type_name.to_string(), m.to_string()));
+            }
+        }
+    }
+    for (t, m) in &mb.bridged_groups {
+        set.insert((t.to_string(), m.to_string()));
+    }
+    set
+}
+
+/// A receiver-method call that is a *static* group call when `(recv, m)` is a
+/// known group, else today's instance call (loads the receiver).
+fn emit_recv_call(
+    recv: &Ident,
+    m: &Ident,
+    args: &[Arg],
+    groups: &std::collections::HashSet<(String, String)>,
+) -> TokenStream {
+    let a = emit_args(args);
+    if groups.contains(&(recv.to_string(), m.to_string())) {
+        let g = format_ident!("__g_{}_{}", recv, m);
+        quote! { #a #g.emit_call(__e); }
+    } else {
+        let call = emit_call(m);
+        quote! { #recv.load_receiver(__e); #a #call }
+    }
 }
 
 fn emit_method_decls(methods: &[MethodDecl]) -> syn::Result<TokenStream> {
@@ -847,10 +913,13 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     let result_decl = emit_result_decl(mb);
     let result_ret = emit_result_ret(&mb.result);
 
+    // Type-qualified group calls (`Type.Method(..)`) → static group-method calls.
+    let groups = group_set(mb);
+
     // The `Emitter::build(..)` expression (the body itself).
     let build = if let Some(exc) = &mb.exception {
         let leave = quote!(::hao::dotnet::il::OpCode::Leave);
-        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false);
+        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false, &groups);
         let catch = emit_catch(&mb.catch);
         quote! {{
             let __exc = #exc;
@@ -865,7 +934,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         }}
     } else {
         let leave = quote!(::hao::dotnet::il::OpCode::Br);
-        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false);
+        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false, &groups);
         quote! {
             ::hao::dotnet::il::Emitter::build(|__e| {
                 #params

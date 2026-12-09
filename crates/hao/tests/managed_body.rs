@@ -185,6 +185,48 @@ fn import_block_matches_manual_imports() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// A grouped `class Type { M }` import + a type-qualified `Type.M(..)` call emit
+/// the same IL as a flat `static m = M;` import called as `m(..)`.
+#[test]
+fn grouped_import_matches_flat_static_call() {
+    use hao::prelude::well_known::SystemRuntimeInteropServicesType;
+
+    let mut module = test_module();
+
+    let generated = hao::managed_body! {
+        module: &mut module,
+        import {
+            class SystemRuntimeInteropServicesType::Marshal {
+                MarshalMethod::PtrToStringAuto,
+            }
+        }
+        params(p: nint),
+        result: string,
+        body {
+            let s: string = Marshal.PtrToStringAuto(p);
+            result = s;
+        },
+    }
+    .unwrap();
+
+    let expected = hao::managed_body! {
+        module: &mut module,
+        import {
+            static to_string = MarshalMethod::PtrToStringAuto;
+        }
+        params(p: nint),
+        result: string,
+        body {
+            let s: string = to_string(p);
+            result = s;
+        },
+    }
+    .unwrap();
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
 /// A negated `if !cond` skips its block with `brtrue` (the mirror of a plain
 /// `if`'s `brfalse`), and a bare `x = <int>;` lowers to a constant load + store.
 #[test]
