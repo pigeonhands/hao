@@ -194,10 +194,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     // Methods call type-qualified (`Type.M(..)`) when static,
                     // `recv.M(..)` when instance; the kind is derived from the
                     // catalog (no prefix) except the value-type receiver below.
-                    class SystemReflectionType::MethodInfo;
                     valuetype SystemType::RuntimeMethodHandle;
-                    class SystemReflectionType::AssemblyName;
-                    class SystemReflectionType::ParameterInfo;
 
                     class SystemType::Type {
                         TypeExtMethod::GetTypeStatic,
@@ -209,15 +206,25 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         AssemblyMethod::LoadFrom,
                         AssemblyMethod::GetTypeStr,
                         AssemblyMethod::GetTypes,
+                        AssemblyMethod::GetName,
+                    }
+                    class SystemReflectionType::AssemblyName {
+                        AssemblyNameMethod::GetName,
                     }
                     class SystemType::AppDomain {
                         AppDomainMethod::GetCurrentDomain,
                         AppDomainMethod::GetAssemblies,
                     }
-                    class SystemReflectionType::MethodBase {
+                    // `MethodBase` methods, keyed under `MethodInfo`: the receivers
+                    // are `MethodInfo`s (which inherit them), so they resolve by the
+                    // receiver's own declared type.
+                    class SystemReflectionType::MethodInfo {
                         MethodBaseMethod::GetMethodHandle,
                         MethodBaseMethod::GetParameters,
                         MethodBaseMethod::GetIsGenericMethodDefinition,
+                    }
+                    class SystemReflectionType::ParameterInfo {
+                        ParameterInfoMethod::GetParameterType,
                     }
                     class SystemRuntimeInteropServicesType::Marshal {
                         MarshalMethod::PtrToStringAuto,
@@ -225,24 +232,23 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     }
                     class SystemType::String {
                         StringMethod::Concat2,
-                        StringMethod::GetLength,
                     }
                     class SystemType::GC {
                         GcMethod::TryStartNoGCRegion,
                         GcMethod::EndNoGCRegion,
                     }
 
-                    // Flat: the three `GetName`s collide on last segment (kept
-                    // aliased), single-method types, and the one value-type
-                    // receiver (`GetFunctionPointer` → `instance`, not callvirt).
-                    get_asm_name = AssemblyMethod::GetName;
-                    get_name_prop = AssemblyNameMethod::GetName;
-                    get_member_name = MemberInfoMethod::GetName;
+                    // Flat: `GetName` on a `MethodInfo` (inherited from `MemberInfo`,
+                    // so it can't resolve by the receiver's type), `GetLength` on a
+                    // primitive `string` receiver, the value-type receiver
+                    // (`GetFunctionPointer` → `instance`, not callvirt), and the
+                    // single-method helpers.
+                    GetName = MemberInfoMethod::GetName;
+                    GetLength = StringMethod::GetLength;
                     string_equals = StringExtMethod::OpEquality;
-                    parameter_type = ParameterInfoMethod::GetParameterType;
                     prepare = RuntimeHelpersMethod::PrepareMethod;
                     hresult = ExceptionMethod::GetHResult;
-                    instance function_pointer = RuntimeMethodHandleMethod::GetFunctionPointer;
+                    instance GetFunctionPointer = RuntimeMethodHandleMethod::GetFunctionPointer;
                 }
 
                 // `try { Assembly.LoadFrom(PtrToStringAuto(path)); 0 }
@@ -274,7 +280,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         let method: MethodInfo = found.GetMethodBF(name_str, const BINDING_FLAGS);
                         let handle: RuntimeMethodHandle = method.GetMethodHandle();
                         prepare(handle);
-                        result = handle.function_pointer();
+                        result = handle.GetFunctionPointer();
                     },
                 };
 
@@ -294,8 +300,8 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
                         let assemblies: Assemblies = domain.GetAssemblies();
                         for current: Assembly in assemblies {
-                            let an: AssemblyName = current.get_asm_name();
-                            let current_name: string = an.get_name_prop();
+                            let an: AssemblyName = current.GetName();
+                            let current_name: string = an.GetName();
                             if !string_equals(current_name, asm_name) { continue; }
                             let found: Type = current.GetTypeStr(type_name);
                             if !found { continue; }
@@ -303,7 +309,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                             if !method { continue; }
                             let handle: RuntimeMethodHandle = method.GetMethodHandle();
                             prepare(handle);
-                            return handle.function_pointer();
+                            return handle.GetFunctionPointer();
                         }
                     },
                 };
@@ -329,14 +335,14 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
                         let assemblies: Assemblies = domain.GetAssemblies();
                         for current: Assembly in assemblies {
-                            let an: AssemblyName = current.get_asm_name();
-                            let current_name: string = an.get_name_prop();
+                            let an: AssemblyName = current.GetName();
+                            let current_name: string = an.GetName();
                             if !string_equals(current_name, asm_name) { continue; }
                             let found: Type = current.GetTypeStr(type_name);
                             if !found { continue; }
                             let methods: Methods = found.GetMethodsBF(const BINDING_FLAGS);
                             for candidate: MethodInfo in methods {
-                                let candidate_name: string = candidate.get_member_name();
+                                let candidate_name: string = candidate.GetName();
                                 if !string_equals(candidate_name, method_name) { continue; }
                                 // Generic method definitions can't be prepared.
                                 if candidate.GetIsGenericMethodDefinition() { continue; }
@@ -350,7 +356,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                                     first_ok = 0;
                                     if arity {
                                         let p0: ParameterInfo = parameters[0];
-                                        let pt: Type = p0.parameter_type();
+                                        let pt: Type = p0.GetParameterType();
                                         let fqn: string = pt.GetFullName();
                                         first_ok = string_equals(fqn, first_param);
                                     }
@@ -358,7 +364,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                                 if !first_ok { continue; }
                                 let handle: RuntimeMethodHandle = candidate.GetMethodHandle();
                                 prepare(handle);
-                                return handle.function_pointer();
+                                return handle.GetFunctionPointer();
                             }
                         }
                     },
@@ -380,8 +386,8 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
                         let assemblies: Assemblies = domain.GetAssemblies();
                         for current: Assembly in assemblies {
-                            let an: AssemblyName = current.get_asm_name();
-                            let current_name: string = an.get_name_prop();
+                            let an: AssemblyName = current.GetName();
+                            let current_name: string = an.GetName();
                             if !string_equals(current_name, asm_name) { continue; }
                             let types: Types = current.GetTypes();
                             for ty: Type in types {
@@ -415,14 +421,14 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
                         let assemblies: Assemblies = domain.GetAssemblies();
                         for current: Assembly in assemblies {
-                            let an: AssemblyName = current.get_asm_name();
-                            let current_name: string = an.get_name_prop();
+                            let an: AssemblyName = current.GetName();
+                            let current_name: string = an.GetName();
                             if !string_equals(current_name, asm_name) { continue; }
                             let found: Type = current.GetTypeStr(type_name);
                             if !found { continue; }
                             let methods: Methods = found.GetMethodsBF(const BINDING_FLAGS);
                             for candidate: MethodInfo in methods {
-                                let name: string = candidate.get_member_name();
+                                let name: string = candidate.GetName();
                                 if acc.GetLength() { acc = String.Concat2(acc, str "\n"); }
                                 acc = String.Concat2(acc, name);
                             }
