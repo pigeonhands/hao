@@ -59,7 +59,7 @@ impl Protection for AntiDebug {
                     },
                     result: (),
                     body {
-                        if is_attached() { exit(const 0); }
+                        if is_attached() { exit(0); }
                     },
                 };
                 global.add_method(Method::new_cctor().with_body(body));

@@ -165,7 +165,7 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
                     let h: i64 = fnv(data, const TRAILER);
                     let stored: i64 = read_trailer(data, const TRAILER);
                     if h == stored { return; }
-                    exit(const 0);
+                    exit(0);
                 },
                 catch |e| {
                     // A short/unreadable file throws: fail closed, don't swallow.

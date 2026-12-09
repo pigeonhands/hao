@@ -250,7 +250,7 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
                     let name: HashName = get_sha256();
                     let pad: Padding = get_pkcs1();
                     if rsa.verify(hash, sig, name, pad) { return; }
-                    exit(const 0);
+                    exit(0);
                 },
                 catch |e| {
                     // A thrown crypto exception means a tampered/broken image:

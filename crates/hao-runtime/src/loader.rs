@@ -172,7 +172,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     string_equals = StringExtMethod::OpEquality;
                     prepare = RuntimeHelpersMethod::PrepareMethod;
                     hresult = ExceptionMethod::GetHResult;
-                    instance GetFunctionPointer = RuntimeMethodHandleMethod::GetFunctionPointer;
+                    GetFunctionPointer = RuntimeMethodHandleMethod::GetFunctionPointer;
                 }
 
                 // `try { Assembly.LoadFrom(PtrToStringAuto(path)); 0 }
@@ -306,7 +306,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     result: nint = 0,
                     body {
                         let asm_name: string = Marshal.PtrToStringAuto(asm_name_ptr);
-                        let acc: string = str "";
+                        let acc: string = "";
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
                         let assemblies: Assemblies = domain.GetAssemblies();
                         for current: Assembly in assemblies {
@@ -317,7 +317,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                             for ty: Type in types {
                                 let name: string = ty.GetFullName();
                                 if !name { continue; }
-                                if acc.GetLength() { acc = String.Concat2(acc, str "\n"); }
+                                if acc.GetLength() { acc = String.Concat2(acc, "\n"); }
                                 acc = String.Concat2(acc, name);
                             }
                             if acc.GetLength() {
@@ -341,7 +341,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     body {
                         let type_name: string = Marshal.PtrToStringAuto(type_name_ptr);
                         let asm_name: string = Marshal.PtrToStringAuto(asm_name_ptr);
-                        let acc: string = str "";
+                        let acc: string = "";
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
                         let assemblies: Assemblies = domain.GetAssemblies();
                         for current: Assembly in assemblies {
@@ -353,7 +353,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                             let methods: Methods = found.GetMethodsBF(const BINDING_FLAGS);
                             for candidate: MethodInfo in methods {
                                 let name: string = candidate.GetName();
-                                if acc.GetLength() { acc = String.Concat2(acc, str "\n"); }
+                                if acc.GetLength() { acc = String.Concat2(acc, "\n"); }
                                 acc = String.Concat2(acc, name);
                             }
                             if acc.GetLength() {
