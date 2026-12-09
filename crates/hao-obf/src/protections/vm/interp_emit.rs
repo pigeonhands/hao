@@ -539,8 +539,7 @@ pub fn emit(
                     case {                                                      // 43 Ret
                         let r: object = pop();
                         set_sp(base);
-                        result = r;
-                        return;
+                        return r;
                     }
                     case {                                                      // 44 Call
                         let m: i32 = read_u16(ip); ip += 2;

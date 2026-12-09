@@ -44,8 +44,7 @@ fn main() {
                 sum += i;
                 i += 1;
             }
-            result = sum;
-            return;
+            return sum;
         },
     };
     for n in [5, 10] {
