@@ -68,91 +68,6 @@ fn invoke_float_body(imports: &ChainImports) -> hao::dotnet::il::MethodBody {
     })
 }
 
-/// The type/method handles the hand-built `Enumerate` body needs (its `foreach`
-/// is a loop the managed-body `for` — array-index only — can't express).
-struct EnumImports {
-    exception: TypeDefOrRef,
-    arraylist_type: TypeDefOrRef,
-    ienumerator_type: TypeDefOrRef,
-    arraylist_ctor: MemberToken,
-    arraylist_add: MemberToken,
-    arraylist_to_array: MemberToken,
-    get_enumerator: MemberToken,
-    move_next: MemberToken,
-    get_current: MemberToken,
-}
-
-impl EnumImports {
-    fn resolve(module: &mut Module) -> hao::error::Result<Self> {
-        Ok(Self {
-            exception: module.corlib_type(SystemType::Exception)?,
-            arraylist_type: module.corlib_type(SystemCollectionsType::ArrayList)?,
-            ienumerator_type: module.corlib_type(SystemCollectionsType::IEnumerator)?,
-            arraylist_ctor: module
-                .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::New))?,
-            arraylist_add: module
-                .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::Add))?,
-            arraylist_to_array: module
-                .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::ToArray))?,
-            get_enumerator: module.import_well_known_method(WellKnownMethod::IEnumerable(
-                IEnumerableMethod::GetEnumerator,
-            ))?,
-            move_next: module.import_well_known_method(WellKnownMethod::IEnumerator(
-                IEnumeratorMethod::MoveNext,
-            ))?,
-            get_current: module.import_well_known_method(WellKnownMethod::IEnumerator(
-                IEnumeratorMethod::GetCurrent,
-            ))?,
-        })
-    }
-}
-
-/// `object[] Enumerate(object enumerable)` — materializes any `IEnumerable` into
-/// a plain `object[]` (compiler-generated iterators / LINQ chains have no layout
-/// native code can read):
-///
-/// ```csharp
-/// try { var list = new ArrayList();
-///       foreach (var x in (IEnumerable)enumerable) list.Add(x);
-///       return list.ToArray(); }
-/// catch (Exception) { return null; }
-/// ```
-///
-/// Deliberately NOT `[UnmanagedCallersOnly]`: it stays callable from a
-/// cooperative-mode (game) thread via its JIT entry.
-fn enumerate_body(t: &EnumImports) -> hao::dotnet::il::MethodBody {
-    use hao::dotnet::signature::TypeSig;
-    Emitter::build(|e| {
-        let list = e.declare_local(TypeSig::class(t.arraylist_type.clone()));
-        let en = e.declare_local(TypeSig::class(t.ienumerator_type.clone()));
-        let result = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
-        e.try_catch(
-            t.exception.clone(),
-            |e| {
-                e.newobj(&t.arraylist_ctor).stloc(list);
-                e.ldarg(0).callvirt(&t.get_enumerator).stloc(en);
-                e.while_loop(
-                    |e| {
-                        e.ldloc(en).callvirt(&t.move_next);
-                    },
-                    |e| {
-                        e.ldloc(list)
-                            .ldloc(en)
-                            .callvirt(&t.get_current)
-                            .callvirt(&t.arraylist_add)
-                            .pop(); // ArrayList.Add returns the insert index
-                    },
-                );
-                e.ldloc(list).callvirt(&t.arraylist_to_array).stloc(result);
-            },
-            |e| {
-                e.pop(); // discard the exception; result stays null
-            },
-        );
-        e.ldloc(result).ret();
-    })
-}
-
 // ---------------------------------------------------------------------------
 // Assembly builder
 // ---------------------------------------------------------------------------
@@ -179,11 +94,9 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
         );
 
         // Resolved outside the macro: the `calli` modifier types (hand-built
-        // invokers), the catch type (every try/catch body), and the handles the
-        // hand-built `Enumerate` needs.
+        // invokers) and the catch type (every try/catch body).
         let imports = ChainImports::resolve(&mut module)?;
         let exception = module.corlib_type(SystemType::Exception)?;
-        let enum_imports = EnumImports::resolve(&mut module)?;
 
         // ── Assemble the Hao.Loader class ─────────────────────────────────
         hao::dotnet_class! { &mut module =>
@@ -237,12 +150,23 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         GcMethod::TryStartNoGCRegion,
                         GcMethod::EndNoGCRegion,
                     }
+                    class SystemCollectionsType::ArrayList {
+                        ctor ArrayListMethod::New,
+                        ArrayListMethod::Add,
+                        ArrayListMethod::ToArray,
+                    }
+                    class SystemCollectionsType::IEnumerator {
+                        IEnumeratorMethod::MoveNext,
+                        IEnumeratorMethod::GetCurrent,
+                    }
 
-                    // Flat: `GetName` on a `MethodInfo` (inherited from `MemberInfo`,
+                    // Flat: `GetEnumerator` on an `object` receiver (not a group
+                    // type), `GetName` on a `MethodInfo` (inherited from `MemberInfo`,
                     // so it can't resolve by the receiver's type), `GetLength` on a
                     // primitive `string` receiver, the value-type receiver
                     // (`GetFunctionPointer` → `instance`, not callvirt), and the
                     // single-method helpers.
+                    get_enumerator = IEnumerableMethod::GetEnumerator;
                     GetName = MemberInfoMethod::GetName;
                     GetLength = StringMethod::GetLength;
                     string_equals = StringExtMethod::OpEquality;
@@ -469,8 +393,24 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     invoke_float_body(&imports);
                 // NOT unmanaged_callers_only: called from a cooperative-mode
                 // thread via its JIT entry, so it must not carry the UCO prolog.
-                fn Enumerate(enumerable: object) -> [object] =
-                    enumerate_body(&enum_imports);
+                //
+                // `try { var list = new ArrayList();
+                //        foreach (var x in (IEnumerable)enumerable) list.Add(x);
+                //        return list.ToArray(); }
+                //  catch (Exception) { return null; }`
+                fn Enumerate(enumerable: object) -> [object] = managed {
+                    exception: exception.clone(),
+                    body {
+                        let list: ArrayList = new ArrayList();
+                        let en: IEnumerator = enumerable.get_enumerator();
+                        while en.MoveNext() {
+                            let cur: object = en.GetCurrent();
+                            _ = list.Add(cur); // ArrayList.Add returns the insert index
+                        }
+                        result = list.ToArray();
+                    },
+                    catch |_e| {}, // discard; result stays null
+                };
             }
         }?;
         module.write()
