@@ -191,19 +191,23 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 // Every well-known type/method the bodies below call, imported
                 // once and shared by all of them.
                 import {
-                    type Type = SystemType::Type;
                     type MethodInfo = SystemReflectionType::MethodInfo;
                     type MethodHandle: valuetype = SystemType::RuntimeMethodHandle;
                     type Assembly = SystemReflectionType::Assembly;
                     type AssemblyName = SystemReflectionType::AssemblyName;
                     type AppDomain = SystemType::AppDomain;
                     type ParameterInfo = SystemReflectionType::ParameterInfo;
+                    // Grouped: `Type.GetTypeStatic(..)` (static) + `found.GetMethodBF(..)`
+                    // / `found.GetMethodsBF(..)` (instance); also the `Type` sig.
+                    class SystemType::Type {
+                        TypeExtMethod::GetTypeStatic,
+                        virtual TypeExtMethod::GetMethodBF,
+                        virtual TypeExtMethod::GetMethodsBF,
+                    }
 
                     static   to_string = MarshalMethod::PtrToStringAuto;
                     virtual  hresult = ExceptionMethod::GetHResult;
                     static   load_from = AssemblyMethod::LoadFrom;
-                    static   get_type = TypeExtMethod::GetTypeStatic;
-                    virtual  get_method = TypeExtMethod::GetMethodBF;
                     virtual  method_handle = MethodBaseMethod::GetMethodHandle;
                     static   prepare = RuntimeHelpersMethod::PrepareMethod;
                     instance function_pointer = RuntimeMethodHandleMethod::GetFunctionPointer;
@@ -213,7 +217,6 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     virtual  get_name_prop = AssemblyNameMethod::GetName;
                     virtual  asm_get_type = AssemblyMethod::GetTypeStr;
                     static   string_equals = StringExtMethod::OpEquality;
-                    virtual  get_methods = TypeExtMethod::GetMethodsBF;
                     virtual  get_member_name = MemberInfoMethod::GetName;
                     virtual  get_parameters = MethodBaseMethod::GetParameters;
                     virtual  is_generic_definition = MethodBaseMethod::GetIsGenericMethodDefinition;
@@ -254,9 +257,9 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     result: nint = 0,
                     body {
                         let type_str: string = to_string(full_name);
-                        let found: Type = get_type(type_str);
+                        let found: Type = Type.GetTypeStatic(type_str);
                         let name_str: string = to_string(name);
-                        let method: MethodInfo = found.get_method(name_str, const BINDING_FLAGS);
+                        let method: MethodInfo = found.GetMethodBF(name_str, const BINDING_FLAGS);
                         let handle: MethodHandle = method.method_handle();
                         prepare(handle);
                         result = handle.function_pointer();
@@ -284,7 +287,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                             if !string_equals(current_name, asm_name) { continue; }
                             let found: Type = current.asm_get_type(type_name);
                             if !found { continue; }
-                            let method: MethodInfo = found.get_method(method_name, const BINDING_FLAGS);
+                            let method: MethodInfo = found.GetMethodBF(method_name, const BINDING_FLAGS);
                             if !method { continue; }
                             let handle: MethodHandle = method.method_handle();
                             prepare(handle);
@@ -319,7 +322,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                             if !string_equals(current_name, asm_name) { continue; }
                             let found: Type = current.asm_get_type(type_name);
                             if !found { continue; }
-                            let methods: Methods = found.get_methods(const BINDING_FLAGS);
+                            let methods: Methods = found.GetMethodsBF(const BINDING_FLAGS);
                             for candidate: MethodInfo in methods {
                                 let candidate_name: string = candidate.get_member_name();
                                 if !string_equals(candidate_name, method_name) { continue; }
@@ -327,25 +330,23 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                                 if candidate.is_generic_definition() { continue; }
                                 let parameters: Parameters = candidate.get_parameters();
                                 let arity: i32 = len(parameters);
-                                if arity == param_count {
-                                    // first_ok = first_param == null
-                                    //   || (arity > 0 && parameters[0].ParameterType.FullName == first_param)
-                                    let first_ok: i32 = 1;
-                                    if first_param {
-                                        first_ok = 0;
-                                        if arity {
-                                            let p0: ParameterInfo = parameters[0];
-                                            let pt: Type = p0.parameter_type();
-                                            let fqn: string = pt.type_full_name();
-                                            first_ok = string_equals(fqn, first_param);
-                                        }
-                                    }
-                                    if first_ok {
-                                        let handle: MethodHandle = candidate.method_handle();
-                                        prepare(handle);
-                                        return handle.function_pointer();
+                                if arity != param_count { continue; }
+                                // first_ok = first_param == null
+                                //   || (arity > 0 && parameters[0].ParameterType.FullName == first_param)
+                                let first_ok: i32 = 1;
+                                if first_param {
+                                    first_ok = 0;
+                                    if arity {
+                                        let p0: ParameterInfo = parameters[0];
+                                        let pt: Type = p0.parameter_type();
+                                        let fqn: string = pt.type_full_name();
+                                        first_ok = string_equals(fqn, first_param);
                                     }
                                 }
+                                if !first_ok { continue; }
+                                let handle: MethodHandle = candidate.method_handle();
+                                prepare(handle);
+                                return handle.function_pointer();
                             }
                         }
                     },
@@ -407,7 +408,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                             if !string_equals(current_name, asm_name) { continue; }
                             let found: Type = current.asm_get_type(type_name);
                             if !found { continue; }
-                            let methods: Methods = found.get_methods(const BINDING_FLAGS);
+                            let methods: Methods = found.GetMethodsBF(const BINDING_FLAGS);
                             for candidate: MethodInfo in methods {
                                 let name: string = candidate.get_member_name();
                                 if acc.get_length() { acc = string_concat(acc, str "\n"); }

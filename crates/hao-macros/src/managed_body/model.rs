@@ -38,14 +38,17 @@ pub(crate) enum Import {
     },
     /// `<kind> name = <impl Into<WellKnownMethod>>` — a callable method.
     Method { name: Ident, kind: Ident, wk: Expr },
-    /// `class <TypePath> { <WellKnownMethod>, .. }` — imports the type and its
-    /// (static) methods, callable type-qualified as `<TypeName>.<Method>(..)`.
-    /// `type_name` / each method name are the path's last segment. (Paths, not
-    /// `Expr`, so the trailing `{ .. }` isn't misread as a struct literal.)
+    /// `class <TypePath> { [kind] <WellKnownMethod>, .. }` — imports the type and
+    /// its methods. A `static` method (the default) is callable type-qualified as
+    /// `<TypeName>.<Method>(..)`; a `virtual`/`instance` one binds a flat
+    /// `<Method>` called on a receiver (`recv.<Method>(..)`). `type_name` / each
+    /// method name are the path's last segment. (Paths, not `Expr`, so the
+    /// trailing `{ .. }` isn't misread as a struct literal.)
     Group {
         type_name: Ident,
         ty: syn::Path,
-        methods: Vec<(Ident, syn::Path)>,
+        /// `(method name, call kind, well-known path)`.
+        methods: Vec<(Ident, Ident, syn::Path)>,
     },
 }
 
@@ -262,6 +265,11 @@ pub(crate) enum WhileCond {
 
 pub(crate) enum IfCond {
     Eq {
+        a: Ident,
+        b: Ident,
+    },
+    /// `a != b` — emitted as `ceq; ldc.i4.0; ceq` (there is no `cne` opcode).
+    Ne {
         a: Ident,
         b: Ident,
     },

@@ -256,6 +256,24 @@ fn if_not_and_bare_assign() {
     );
 }
 
+/// `if a != b` lowers to `ceq; ldc.i4.0; ceq` (there is no `cne` opcode).
+#[test]
+fn ne_condition() {
+    let body = hao::managed_body! {
+        params(a: i32, b: i32),
+        result: i32 = 0,
+        body {
+            if a != b { result = a; }
+        }
+    };
+    let ceqs = body
+        .instructions
+        .iter()
+        .filter(|i| i.opcode == OpCode::Ceq)
+        .count();
+    assert_eq!(ceqs, 2, "`a != b` is two Ceq (equality then negate)");
+}
+
 /// `continue;` inside a `while` branches back to the loop's condition check.
 #[test]
 fn continue_in_a_while_loop() {

@@ -335,6 +335,11 @@ fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
         let b: Ident = input.parse()?;
         return Ok(IfCond::Eq { a: first, b });
     }
+    if input.peek(Token![!=]) {
+        input.parse::<Token![!=]>()?;
+        let b: Ident = input.parse()?;
+        return Ok(IfCond::Ne { a: first, b });
+    }
     if input.peek(Token![<]) {
         input.parse::<Token![<]>()?;
         let b: Ident = input.parse()?;
@@ -718,8 +723,24 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
             braced!(group in content);
             let mut methods = Vec::new();
             while !group.is_empty() {
+                // Optional leading kind (`static` default, or `virtual`/`instance`):
+                // a kind word not followed by `::` (which would start a path).
+                let kind = {
+                    let fork = group.fork();
+                    match fork.call(Ident::parse_any) {
+                        Ok(k)
+                            if matches!(
+                                k.to_string().as_str(),
+                                "static" | "virtual" | "instance"
+                            ) && !fork.peek(Token![::]) =>
+                        {
+                            group.call(Ident::parse_any)?
+                        }
+                        _ => Ident::new("static", proc_macro2::Span::call_site()),
+                    }
+                };
                 let wk: syn::Path = group.parse()?;
-                methods.push((last_segment(&wk)?, wk));
+                methods.push((last_segment(&wk)?, kind, wk));
                 if group.peek(Token![,]) {
                     group.parse::<Token![,]>()?;
                 }

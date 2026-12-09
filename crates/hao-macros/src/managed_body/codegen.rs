@@ -418,6 +418,10 @@ fn emit_stmt(
                 IfCond::Eq { a, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
                 },
+                IfCond::Ne { a, b } => quote! {
+                    #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
+                    __e.ldc_i4(0); __e.op(::hao::dotnet::il::OpCode::Ceq);
+                },
                 IfCond::Cmp { a, op, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
                 },
@@ -556,8 +560,10 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                         );
                 });
             }
-            // `class Type { M, .. }`: the type (usable in sigs) + each static
-            // method under a type-mangled local the body's `Type.M(..)` resolves to.
+            // `class Type { [kind] M, .. }`: the type (usable in sigs) + its
+            // methods. A static method binds a type-mangled `__g_Type_M` the
+            // body's `Type.M(..)` resolves to; an instance/virtual one binds a
+            // flat `M` called `recv.M(..)`.
             Import::Group {
                 type_name,
                 ty,
@@ -568,14 +574,19 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                     let #type_name: ::hao::dotnet::signature::TypeSig =
                         ::hao::dotnet::signature::TypeSig::class(__module.corlib_type(#ty)?);
                 });
-                for (m, wk) in methods {
-                    let g = format_ident!("__g_{}_{}", type_name, m);
+                for (m, kind, wk) in methods {
+                    let k = call_kind(kind)?;
+                    let local = if kind == "static" {
+                        format_ident!("__g_{}_{}", type_name, m)
+                    } else {
+                        m.clone()
+                    };
                     out.extend(quote! {
                         #[allow(non_snake_case, unused_variables)]
-                        let #g: ::hao::dotnet::il::ManagedMethod =
+                        let #local: ::hao::dotnet::il::ManagedMethod =
                             ::hao::dotnet::il::ManagedMethod::new(
                                 __module.import_well_known_method(#wk)?,
-                                ::hao::dotnet::il::CallKind::Static,
+                                #k,
                             );
                     });
                 }
@@ -587,6 +598,7 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
 
 /// The `(type, method)` name pairs for type-qualified group calls: the body's
 /// `Type.M(..)` is the static group call `__g_Type_M`, not an instance call.
+/// (Only `static` group methods; instance/virtual ones are flat `recv.M(..)`.)
 fn group_set(mb: &ManagedBody) -> std::collections::HashSet<(String, String)> {
     let mut set = std::collections::HashSet::new();
     for im in &mb.imports {
@@ -594,8 +606,10 @@ fn group_set(mb: &ManagedBody) -> std::collections::HashSet<(String, String)> {
             type_name, methods, ..
         } = im
         {
-            for (m, _) in methods {
-                set.insert((type_name.to_string(), m.to_string()));
+            for (m, kind, _) in methods {
+                if kind == "static" {
+                    set.insert((type_name.to_string(), m.to_string()));
+                }
             }
         }
     }

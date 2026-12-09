@@ -68,17 +68,25 @@ fn emit_shared_imports(imports: &[Import]) -> (TokenStream, TokenStream) {
                 });
                 type_entries.push(quote!(#type_name: class(#tlocal.clone())));
                 let mut names = Vec::new();
-                for (m, wk) in methods {
-                    let g = format_ident!("__g_{}_{}", type_name, m);
+                for (m, kind, wk) in methods {
                     let mlocal = format_ident!("__wkg_{}_{}", type_name, m);
                     resolution.extend(quote! {
                         #[allow(non_snake_case)]
                         let #mlocal = __module.import_well_known_method(#wk)?;
                     });
-                    method_entries.push(quote!(#g: static &#mlocal));
-                    names.push(m.clone());
+                    if *kind == "static" {
+                        // Type-qualified: `__g_Type_M`, routed via `groups(..)`.
+                        let g = format_ident!("__g_{}_{}", type_name, m);
+                        method_entries.push(quote!(#g: #kind &#mlocal));
+                        names.push(m.clone());
+                    } else {
+                        // Instance/virtual: a flat `M` called `recv.M(..)`.
+                        method_entries.push(quote!(#m: #kind &#mlocal));
+                    }
                 }
-                group_entries.push(quote!(#type_name: #(#names)*));
+                if !names.is_empty() {
+                    group_entries.push(quote!(#type_name: #(#names)*));
+                }
             }
         }
     }
