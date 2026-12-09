@@ -296,6 +296,56 @@ fn grouped_import_matches_flat_static_call() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// A grouped *instance* call resolves by the receiver's declared type: three
+/// `GetName`s — Assembly's, AssemblyName's, and (on an ungrouped receiver) the
+/// inherited MemberInfo's — each bind their own distinct well-known member,
+/// matching the same three reached through unambiguous per-type aliases.
+#[test]
+fn group_instance_calls_resolve_by_receiver_type() {
+    use hao::prelude::well_known::{AssemblyMethod, AssemblyNameMethod, MemberInfoMethod};
+
+    let mut module = test_module();
+
+    let grouped = hao::managed_body! {
+        module: &mut module,
+        import {
+            class SystemReflectionType::Assembly { AssemblyMethod::GetName }
+            class SystemReflectionType::AssemblyName { AssemblyNameMethod::GetName }
+            GetName = MemberInfoMethod::GetName;
+        }
+        params(asm: Assembly, an: AssemblyName, mi: object),
+        result: (),
+        body {
+            let _n1: AssemblyName = asm.GetName(); // Assembly group
+            let _n2: string = an.GetName();        // AssemblyName group
+            let _n3: string = mi.GetName();        // flat (ungrouped receiver)
+        },
+    }
+    .unwrap();
+
+    let explicit = hao::managed_body! {
+        module: &mut module,
+        import {
+            type Assembly = SystemReflectionType::Assembly;
+            type AssemblyName = SystemReflectionType::AssemblyName;
+            asm_name = AssemblyMethod::GetName;
+            an_name = AssemblyNameMethod::GetName;
+            member_name = MemberInfoMethod::GetName;
+        }
+        params(asm: Assembly, an: AssemblyName, mi: object),
+        result: (),
+        body {
+            let _n1: AssemblyName = asm.asm_name();
+            let _n2: string = an.an_name();
+            let _n3: string = mi.member_name();
+        },
+    }
+    .unwrap();
+
+    assert_eq!(grouped.locals, explicit.locals);
+    assert_eq!(grouped.instructions, explicit.instructions);
+}
+
 /// A negated `if !cond` skips its block with `brtrue` (the mirror of a plain
 /// `if`'s `brfalse`), and a bare `x = <int>;` lowers to a constant load + store.
 #[test]

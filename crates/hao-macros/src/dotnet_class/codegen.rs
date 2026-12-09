@@ -14,7 +14,7 @@ use quote::{format_ident, quote};
 use syn::Ident;
 
 use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, PropDecl, TyTok};
-use crate::managed_body::{call_kind, Import};
+use crate::managed_body::{call_kind, group_method_ident, Import};
 
 /// The `CallKind` for an import method: the explicit kind, or — when omitted —
 /// derived from the catalog (`is_instance()` → `Virtual`, else `Static`). The
@@ -36,9 +36,9 @@ fn kind_expr(kind: &Option<syn::Ident>) -> syn::Result<TokenStream> {
 /// in the registration closure — types to a `TypeSig`-ready handle, methods to a
 /// pre-built `__wkm_<name>` `ManagedMethod` (kind derived/explicit) — and a
 /// `#shared_bridge` (`shared( types(..) imported(..) groups(..) )`) spliced into
-/// every managed body so each names the shared deps. Group methods are flat; the
-/// `groups(..)` registry marks which type-qualified `Type.M(..)` calls drop the
-/// receiver.
+/// every managed body so each names the shared deps. Group methods are forwarded
+/// under their `__g_Type_M` names; the `groups(..)` registry lets the body resolve
+/// `Type.M(..)` (no receiver) and `recv.M(..)` (by the receiver's type).
 fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStream)> {
     // Resolve one import method into a `__wkm_<local>` ManagedMethod (its
     // resolution tokens) + an `imported(..)` entry binding `name` to it per body.
@@ -92,8 +92,9 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 imported_entries.push(entry);
             }
             // A `class Type { M, .. }` group: the type (for signatures) + each
-            // method flat, plus a `groups(..)` entry naming its methods so the
-            // body treats `Type.M(..)` as the no-receiver group call.
+            // method bound under the body-facing `__g_Type_M` name (mangled by
+            // type), plus a `groups(..)` entry naming its methods so the body
+            // resolves `Type.M(..)` / `recv.M(..)` to the grouped method.
             Import::Group {
                 type_name,
                 ty,
@@ -107,8 +108,9 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 type_entries.push(quote!(#type_name: class(#tlocal.clone())));
                 let mut names = Vec::new();
                 for (m, kind, wk) in methods {
+                    let gname = group_method_ident(&type_name.to_string(), &m.to_string());
                     let (res, entry) = method(
-                        m,
+                        &gname,
                         &format_ident!("__wkg_{}_{}", type_name, m),
                         kind,
                         quote!(#wk),

@@ -141,16 +141,12 @@ fn emit_call(m: &Ident) -> TokenStream {
 /// Push a [`ResultSource`] and store it into the `__result` slot, applying the
 /// return type's conversion. Shared by `result = <source>;` (store only) and
 /// `return <source>;` (store, then branch to the epilogue).
-fn emit_result_store(
-    src: &ResultSource,
-    conv: &TokenStream,
-    groups: &std::collections::HashSet<(String, String)>,
-) -> TokenStream {
+fn emit_result_store(src: &ResultSource, conv: &TokenStream, ctx: &GroupCtx) -> TokenStream {
     match src {
         ResultSource::Local(s) => quote! { #s.load(__e); #conv __result.store(__e); },
         ResultSource::Const(c) => quote! { __e.ldc_i4(#c); #conv __result.store(__e); },
         ResultSource::RecvCall { recv, m, args } => {
-            let call = emit_recv_call(recv, m, args, groups);
+            let call = emit_recv_call(recv, m, args, ctx);
             quote! { #call #conv __result.store(__e); }
         }
         ResultSource::Call { m, args } => {
@@ -168,11 +164,11 @@ fn emit_stmts(
     rty: &LocalType,
     leave: &TokenStream,
     in_loop: bool,
-    groups: &std::collections::HashSet<(String, String)>,
+    ctx: &GroupCtx,
 ) -> TokenStream {
     let mut out = TokenStream::new();
     for s in stmts {
-        out.extend(emit_stmt(s, rty, leave, in_loop, groups));
+        out.extend(emit_stmt(s, rty, leave, in_loop, ctx));
     }
     out
 }
@@ -182,7 +178,7 @@ fn emit_stmt(
     rty: &LocalType,
     leave: &TokenStream,
     in_loop: bool,
-    groups: &std::collections::HashSet<(String, String)>,
+    ctx: &GroupCtx,
 ) -> TokenStream {
     let conv = rty.result_conv();
     match s {
@@ -205,7 +201,7 @@ fn emit_stmt(
             args,
         } => {
             let decl = declare_local(dst, ty);
-            let call = emit_recv_call(recv, m, args, groups);
+            let call = emit_recv_call(recv, m, args, ctx);
             quote! { #decl #call #dst.store(__e); }
         }
         Stmt::LetCall { dst, ty, m, args } => {
@@ -289,13 +285,13 @@ fn emit_stmt(
                 }
             }
         }
-        Stmt::SetResult(src) => emit_result_store(src, &conv, groups),
+        Stmt::SetResult(src) => emit_result_store(src, &conv, ctx),
         Stmt::ReturnValue(src) => {
-            let store = emit_result_store(src, &conv, groups);
+            let store = emit_result_store(src, &conv, ctx);
             quote! { #store __e.branch(#leave, __done); }
         }
         Stmt::DiscardRecvCall { recv, m, args } => {
-            let call = emit_recv_call(recv, m, args, groups);
+            let call = emit_recv_call(recv, m, args, ctx);
             quote! { #call __e.pop(); }
         }
         Stmt::DiscardCall { m, args } => {
@@ -321,7 +317,7 @@ fn emit_stmt(
         // `__continue` precedes the index bump, so `continue;` still advances.
         Stmt::For { x, ty, arr, body } => {
             let xdecl = ty.type_sig();
-            let b = emit_stmts(body, rty, leave, true, groups);
+            let b = emit_stmts(body, rty, leave, true, ctx);
             quote! {{
                 let __continue = __e.label();
                 let __top = __e.label();
@@ -352,7 +348,7 @@ fn emit_stmt(
             }}
         }
         Stmt::Loop { body } => {
-            let b = emit_stmts(body, rty, leave, true, groups);
+            let b = emit_stmts(body, rty, leave, true, ctx);
             quote! {{
                 let __continue = __e.label();
                 __e.mark(__continue);
@@ -361,7 +357,7 @@ fn emit_stmt(
             }}
         }
         Stmt::While { cond, body } => {
-            let b = emit_stmts(body, rty, leave, true, groups);
+            let b = emit_stmts(body, rty, leave, true, ctx);
             let condtoks = match cond {
                 WhileCond::Cmp { a, op, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
@@ -386,9 +382,9 @@ fn emit_stmt(
         } => {
             let push = idx.emit_push();
             let labels = cases.iter().map(|_| quote!(__e.label()));
-            let dflt = emit_stmts(default, rty, leave, in_loop, groups);
+            let dflt = emit_stmts(default, rty, leave, in_loop, ctx);
             let arms = cases.iter().enumerate().map(|(i, case)| {
-                let body = emit_stmts(case, rty, leave, in_loop, groups);
+                let body = emit_stmts(case, rty, leave, in_loop, ctx);
                 quote! {
                     __e.mark(__cases[#i]);
                     #body
@@ -413,7 +409,7 @@ fn emit_stmt(
             then,
             els,
         } => {
-            let t = emit_stmts(then, rty, leave, in_loop, groups);
+            let t = emit_stmts(then, rty, leave, in_loop, ctx);
             let condtoks = match cond {
                 IfCond::Eq { a, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
@@ -425,7 +421,7 @@ fn emit_stmt(
                 IfCond::Cmp { a, op, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
                 },
-                IfCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, groups),
+                IfCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
                 IfCond::Call { m, args } => {
                     let a = emit_args(args);
                     let call = emit_call(m);
@@ -436,13 +432,13 @@ fn emit_stmt(
             match (not, els) {
                 // `if cond { t } else { e }`
                 (false, Some(els)) => {
-                    let e = emit_stmts(els, rty, leave, in_loop, groups);
+                    let e = emit_stmts(els, rty, leave, in_loop, ctx);
                     quote! { #condtoks __e.if_else(|__e| { #t }, |__e| { #e }); }
                 }
                 (false, None) => quote! { #condtoks __e.if_then(|__e| { #t }); },
                 // `if !cond { t } else { e }` ≡ `if cond { e } else { t }`.
                 (true, Some(els)) => {
-                    let e = emit_stmts(els, rty, leave, in_loop, groups);
+                    let e = emit_stmts(els, rty, leave, in_loop, ctx);
                     quote! { #condtoks __e.if_else(|__e| { #e }, |__e| { #t }); }
                 }
                 // `if !cond { t }` — run `t` when the condition is false (brtrue
@@ -475,7 +471,7 @@ fn emit_stmt(
             },
         },
         Stmt::AssignRecvCall { x, recv, m, args } => {
-            let call = emit_recv_call(recv, m, args, groups);
+            let call = emit_recv_call(recv, m, args, ctx);
             quote! { #call #x.store(__e); }
         }
         Stmt::AssignCall { x, m, args } => {
@@ -499,7 +495,7 @@ fn emit_stmt(
             let (pi, pv) = (idx.emit_push(), val.emit_push());
             quote! { #arr.load(__e); #pi #pv #arr.store_elem(__e); }
         }
-        Stmt::VoidRecvCall { recv, m, args } => emit_recv_call(recv, m, args, groups),
+        Stmt::VoidRecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
         Stmt::VoidCall { m, args } => {
             let a = emit_args(args);
             let call = emit_call(m);
@@ -553,9 +549,11 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                 out.extend(emit_wk_method(name, kind, &quote!(#wk))?);
             }
             // `class Type { [kind] M, .. }`: the type (usable in sigs) + its
-            // methods, each a flat `M` (last segment). The call *form* is decided
-            // at the call site — `Type.M(..)` is a no-receiver group call,
-            // `recv.M(..)` an instance call — so no kind is needed here.
+            // methods, each bound as `__g_Type_M` (mangled by type so same-named
+            // methods of different groups coexist). The call *form* is decided at
+            // the call site — `Type.M(..)` is a no-receiver group call, `recv.M(..)`
+            // a grouped instance call resolved by the receiver's type — so no kind
+            // is needed here.
             Import::Group {
                 type_name,
                 ty,
@@ -567,7 +565,8 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                         ::hao::dotnet::signature::TypeSig::class(__module.corlib_type(#ty)?);
                 });
                 for (m, kind, wk) in methods {
-                    out.extend(emit_wk_method(m, kind, &quote!(#wk))?);
+                    let gid = group_method_ident(&type_name.to_string(), &m.to_string());
+                    out.extend(emit_wk_method(&gid, kind, &quote!(#wk))?);
                 }
             }
         }
@@ -620,42 +619,116 @@ fn emit_imported(imported: &[(Ident, syn::Expr)]) -> TokenStream {
     out
 }
 
-/// The `(type, method)` name pairs for type-qualified group calls: the body's
-/// `Type.M(..)` is a no-receiver group call rather than an instance call.
-fn group_set(mb: &ManagedBody) -> std::collections::HashSet<(String, String)> {
-    let mut set = std::collections::HashSet::new();
-    for im in &mb.imports {
-        if let Import::Group {
-            type_name, methods, ..
-        } = im
-        {
-            for (m, _kind, _) in methods {
-                set.insert((type_name.to_string(), m.to_string()));
-            }
-        }
-    }
-    for (t, m) in &mb.bridged_groups {
-        set.insert((t.to_string(), m.to_string()));
-    }
-    set
+/// Grouped-call resolution: the `(type, method)` name pairs of every grouped
+/// method, plus each local/param's declared (`Named`) type. `Type.M(..)` resolves
+/// to the group's method with no receiver; `recv.M(..)` resolves to the group
+/// method of `recv`'s *own declared type* (an instance call); anything else is a
+/// flat method call on the receiver.
+pub(crate) struct GroupCtx {
+    groups: std::collections::HashSet<(String, String)>,
+    local_types: std::collections::HashMap<String, String>,
 }
 
-/// A receiver-method call. When `(recv, m)` is a type-qualified group call
-/// (`recv` names a group type), emit no receiver — the flat `m` method's own kind
-/// (`Static`) makes it a `call`. Otherwise load the receiver (an instance call).
-fn emit_recv_call(
-    recv: &Ident,
-    m: &Ident,
-    args: &[Arg],
-    groups: &std::collections::HashSet<(String, String)>,
-) -> TokenStream {
-    let a = emit_args(args);
-    let call = emit_call(m);
-    if groups.contains(&(recv.to_string(), m.to_string())) {
-        quote! { #a #call }
-    } else {
-        quote! { #recv.load_receiver(__e); #a #call }
+impl GroupCtx {
+    fn new(mb: &ManagedBody) -> Self {
+        let mut groups = std::collections::HashSet::new();
+        for im in &mb.imports {
+            if let Import::Group {
+                type_name, methods, ..
+            } = im
+            {
+                for (m, _kind, _) in methods {
+                    groups.insert((type_name.to_string(), m.to_string()));
+                }
+            }
+        }
+        for (t, m) in &mb.bridged_groups {
+            groups.insert((t.to_string(), m.to_string()));
+        }
+        let mut local_types = std::collections::HashMap::new();
+        for (name, ty) in &mb.params {
+            note_named(name, ty, &mut local_types);
+        }
+        collect_stmts_local_types(&mb.body, &mut local_types);
+        Self {
+            groups,
+            local_types,
+        }
     }
+}
+
+/// Records `dst: T` when `T` is a `types`/`import`-declared (`Named`) type.
+fn note_named(dst: &Ident, ty: &LocalType, map: &mut std::collections::HashMap<String, String>) {
+    if let LocalType::Named(t) = ty {
+        map.insert(dst.to_string(), t.to_string());
+    }
+}
+
+/// Walks every `let`/`for` declaration (including nested loop/if/switch bodies)
+/// collecting each local's declared `Named` type, so a grouped instance call can
+/// be resolved by its receiver's type.
+fn collect_stmts_local_types(stmts: &[Stmt], map: &mut std::collections::HashMap<String, String>) {
+    for s in stmts {
+        match s {
+            Stmt::LetStr { dst, ty, .. }
+            | Stmt::LetRecvCall { dst, ty, .. }
+            | Stmt::LetCall { dst, ty, .. }
+            | Stmt::LetRaw { dst, ty, .. }
+            | Stmt::LetArrayIndex { dst, ty, .. }
+            | Stmt::LetConst { dst, ty, .. }
+            | Stmt::LetBinop { dst, ty, .. }
+            | Stmt::LetField { dst, ty, .. }
+            | Stmt::Construct { dst, ty, .. } => note_named(dst, ty, map),
+            Stmt::For { x, ty, body, .. } => {
+                note_named(x, ty, map);
+                collect_stmts_local_types(body, map);
+            }
+            Stmt::Loop { body } | Stmt::While { body, .. } => collect_stmts_local_types(body, map),
+            Stmt::Switch { cases, default, .. } => {
+                for c in cases {
+                    collect_stmts_local_types(c, map);
+                }
+                collect_stmts_local_types(default, map);
+            }
+            Stmt::If { then, els, .. } => {
+                collect_stmts_local_types(then, map);
+                if let Some(e) = els {
+                    collect_stmts_local_types(e, map);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The local bound for a grouped method: `__g_<Type>_<M>`, mangled by type so that
+/// same-named methods of different grouped types (e.g. three `GetName`s) coexist.
+/// Shared with `dotnet_class!`'s bridge so the forwarded name matches the body's.
+pub(crate) fn group_method_ident(type_name: &str, m: &str) -> Ident {
+    format_ident!("__g_{}_{}", type_name, m)
+}
+
+/// A receiver-method call, resolved three ways:
+/// - `(recv, m)` is a grouped `(type, method)` → `recv` names the type; emit the
+///   grouped method `__g_recv_m` with no receiver (a type-qualified static call).
+/// - else `recv`'s declared type `T` has a grouped method `m` → emit `__g_T_m` and
+///   load the receiver (a grouped instance call, resolved by the receiver's type).
+/// - else → the flat method `m`, receiver loaded (a non-group / inherited call).
+fn emit_recv_call(recv: &Ident, m: &Ident, args: &[Arg], ctx: &GroupCtx) -> TokenStream {
+    let a = emit_args(args);
+    let (recv_s, m_s) = (recv.to_string(), m.to_string());
+    if ctx.groups.contains(&(recv_s.clone(), m_s.clone())) {
+        let call = emit_call(&group_method_ident(&recv_s, &m_s));
+        return quote! { #a #call };
+    }
+    if let Some(t) = ctx.local_types.get(&recv_s) {
+        if ctx.groups.contains(&(t.clone(), m_s.clone())) {
+            let call = emit_call(&group_method_ident(t, &m_s));
+            return quote! { #recv.load_receiver(__e); #a #call };
+        }
+    }
+    let call = emit_call(m);
+    quote! { #recv.load_receiver(__e); #a #call }
 }
 
 fn emit_method_decls(methods: &[MethodDecl]) -> syn::Result<TokenStream> {
@@ -948,13 +1021,13 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     let result_decl = emit_result_decl(mb);
     let result_ret = emit_result_ret(&mb.result);
 
-    // Type-qualified group calls (`Type.Method(..)`) → static group-method calls.
-    let groups = group_set(mb);
+    // Grouped-call resolution (`Type.M(..)` / `recv.M(..)` by the receiver's type).
+    let ctx = GroupCtx::new(mb);
 
     // The `Emitter::build(..)` expression (the body itself).
     let build = if let Some(exc) = &mb.exception {
         let leave = quote!(::hao::dotnet::il::OpCode::Leave);
-        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false, &groups);
+        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false, &ctx);
         let catch = emit_catch(&mb.catch);
         quote! {{
             let __exc = #exc;
@@ -969,7 +1042,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         }}
     } else {
         let leave = quote!(::hao::dotnet::il::OpCode::Br);
-        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false, &groups);
+        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false, &ctx);
         quote! {
             ::hao::dotnet::il::Emitter::build(|__e| {
                 #params

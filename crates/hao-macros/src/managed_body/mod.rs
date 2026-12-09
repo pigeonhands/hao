@@ -47,7 +47,7 @@ mod model;
 mod parse;
 mod ty;
 
-pub(crate) use codegen::{call_kind, expand};
+pub(crate) use codegen::{call_kind, expand, group_method_ident};
 pub(crate) use model::{Import, ManagedBody};
 // Reused by `dotnet_class!`'s class-level `import {}` (same grammar).
 pub(crate) use parse::parse_imports;
