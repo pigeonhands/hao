@@ -1,0 +1,80 @@
+//! Pins the BCL well-known catalog's observable behaviour so the migration to
+//! `#[derive(TypeRegistry)]` provably preserves it (names, arity, namespaces,
+//! module overrides, and `from_full_name` round-trips).
+
+use hao::dotnet::entries::well_known::{
+    SystemCollectionsType, SystemReflectionType, SystemType, TypeName, WellKnown, WellKnownModule,
+};
+
+#[test]
+fn value_type_flags() {
+    // Structs/handles/enums are value types; classes are not.
+    assert!(SystemType::RuntimeMethodHandle.is_value_type());
+    assert!(SystemType::Int32.is_value_type());
+    assert!(SystemReflectionType::BindingFlags.is_value_type());
+    assert!(!SystemType::Object.is_value_type());
+    assert!(!SystemType::Type.is_value_type());
+    assert!(!SystemReflectionType::MethodInfo.is_value_type());
+}
+
+#[test]
+fn sub_enum_names_and_roundtrip() {
+    assert_eq!(SystemType::Object.metadata_name(), "Object");
+    assert_eq!(SystemType::Object.name(), "Object");
+    assert_eq!(SystemType::from_type_name("Int32"), Some(SystemType::Int32));
+
+    // Generic arity: metadata keeps the suffix, display strips it.
+    assert_eq!(SystemType::Nullable_1.metadata_name(), "Nullable`1");
+    assert_eq!(SystemType::Nullable_1.name(), "Nullable");
+    assert_eq!(
+        SystemType::from_type_name("Nullable`1"),
+        Some(SystemType::Nullable_1)
+    );
+    assert_eq!(SystemType::from_type_name("Nullable"), None);
+
+    assert_eq!(
+        SystemReflectionType::MethodInfo.type_name(),
+        ("System.Reflection".into(), "MethodInfo".into())
+    );
+}
+
+#[test]
+fn aggregate_full_names_and_lookup() {
+    assert_eq!(
+        WellKnown::from_full_name("System", "Object"),
+        Some(WellKnown::System(SystemType::Object))
+    );
+    assert_eq!(
+        WellKnown::System(SystemType::Object).full_name(),
+        ("System", "Object")
+    );
+    assert_eq!(
+        WellKnown::System(SystemType::Nullable_1).metadata_full_name(),
+        ("System", "Nullable`1")
+    );
+    assert_eq!(
+        WellKnown::System(SystemType::Nullable_1).full_name(),
+        ("System", "Nullable")
+    );
+    assert_eq!(WellKnown::from_full_name("System", "Nope"), None);
+    assert_eq!(WellKnown::from_full_name("No.Such.Ns", "Object"), None);
+}
+
+#[test]
+fn module_defaults_and_overrides() {
+    // Default: System types live in System.Runtime.
+    assert_eq!(
+        WellKnown::System(SystemType::Object).module(),
+        WellKnownModule::SystemRuntime
+    );
+    // Override: Console lives in System.Console, not System.Runtime.
+    assert_eq!(
+        WellKnown::System(SystemType::Console).module(),
+        WellKnownModule::SystemConsole
+    );
+    // Override: ArrayList (namespace System.Collections) lives in System.Runtime.
+    assert_eq!(
+        WellKnown::SystemCollections(SystemCollectionsType::ArrayList).module(),
+        WellKnownModule::SystemRuntime
+    );
+}

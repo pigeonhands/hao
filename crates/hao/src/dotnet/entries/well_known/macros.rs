@@ -1,39 +1,29 @@
 //! The table macros for this module:
-//! - `well_known_namespaces!` generates the `WellKnown` enum (with each type's
-//!   namespace and assembly) and, per sub-enum, the `from_type_name`/`name`/
-//!   `TypeName` impls.
+//! - `well_known_namespaces!` generates the central `WellKnown` aggregate from
+//!   the namespace table; each sub-enum (in `types.rs`) carries its own
+//!   namespace/assembly/naming via `#[derive(TypeRegistry)]`.
 //! - `well_known_methods!` (with its `wk_sig_type!`/`wk_is_instance!`
 //!   helpers) generates `WellKnownMethod` and the per-type method sub-enums,
 //!   as static metadata.
 
-/// Declares the well-known namespaces: one row per .NET namespace, naming the
-/// assembly its types live in and the sub-enum (in `types.rs`) that lists them.
+/// Builds the central [`WellKnown`](crate::dotnet::entries::well_known::WellKnown)
+/// aggregate from the namespace table: one enum variant per namespace sub-enum
+/// (plus nested types), and the cross-namespace dispatch (`from_full_name`,
+/// `full_name`, `namespace`, `type_name`, `module`, nesting). Each sub-enum lists
+/// its own types and carries their namespace/assembly/value-type-ness via
+/// `#[derive(TypeRegistry)]` (in `types.rs`), so this macro delegates naming to
+/// `from_type_name`/`name`/`metadata_name`/`module` rather than generating them.
 ///
 /// ```ignore
 /// well_known_namespaces! {
-///     // "<namespace>" in <WellKnownModule> [(<Type> in <WellKnownModule>, ..)] => Variant(SubEnum)
-///     "System" in SystemRuntime (Console in SystemConsole) => System(SystemType),
-///     "System.Reflection" in SystemRuntime => SystemReflection(SystemReflectionType),
+///     // "<namespace>" => Variant(SubEnum) [nested { Enclosing => NVariant(NSub), .. }]
+///     "System" => System(SystemType),
+///     "System.Reflection" => SystemReflection(SystemReflectionType),
 /// }
 /// ```
-///
-/// - `"<namespace>"` is the .NET namespace, e.g. `"System.Collections"`.
-/// - `in <WellKnownModule>` is the .NET (Core) reference assembly the
-///   namespace's types live in.
-/// - `(<Type> in <WellKnownModule>, ..)` (optional) lists the namespace's types
-///   that live in a different assembly, by sub-enum variant: `Console` is in
-///   `System.Console`, not `System.Runtime` like the rest of `System`. Check
-///   the reference pack (`packs/Microsoft.NETCore.App.Ref`) when adding types.
-/// - `Variant(SubEnum)` becomes `WellKnown::Variant(SubEnum)`.
-///
-/// Generated: [`WellKnown`](crate::dotnet::entries::well_known::WellKnown) with
-/// `from_full_name`, `full_name`, `namespace`, `type_name` and `module` (the
-/// type's assembly: its own if listed, otherwise its namespace's), and
-/// per sub-enum `from_type_name`, `name` and `TypeName`.
 macro_rules! well_known_namespaces {
     ( $(
-        $ns:literal in $module:ident $( ( $( $ty:ident in $ty_module:ident ),+ $(,)? ) )?
-            => $variant:ident($sub:ident)
+        $ns:literal => $variant:ident($sub:ident)
             $( nested { $( $encl:ident => $nvariant:ident($nsub:ident) ),+ $(,)? } )?
     ),+ $(,)? ) => {
         /// A well-known .NET type, grouped by namespace. `full_name`,
@@ -63,8 +53,7 @@ macro_rules! well_known_namespaces {
             }
 
             /// The enclosing type of a nested well-known type, or `None` for a
-            /// top-level (namespace) type. `StringBuilder/AppendInterpolatedStringHandler`
-            /// returns `StringBuilder`.
+            /// top-level (namespace) type.
             pub fn enclosing(&self) -> Option<WellKnown> {
                 match self {
                     $(
@@ -75,8 +64,7 @@ macro_rules! well_known_namespaces {
             }
 
             /// The nested well-known type named `name` inside `parent`, if hao
-            /// knows it — the nested analogue of [`from_full_name`](Self::from_full_name),
-            /// used to recognize a nested-type reference by walking its scope chain.
+            /// knows it — the nested analogue of [`from_full_name`](Self::from_full_name).
             pub fn from_nested(parent: WellKnown, name: &str) -> Option<WellKnown> {
                 match parent {
                     $( $( $(
@@ -95,9 +83,7 @@ macro_rules! well_known_namespaces {
             }
 
             /// The `(namespace, name)` pair as it appears in metadata, with a
-            /// generic type's arity suffix: `("System", "Nullable`1")`. This is
-            /// what references and name comparisons use, and what
-            /// [`from_full_name`](Self::from_full_name) parses.
+            /// generic type's arity suffix: `("System", "Nullable`1")`.
             pub fn metadata_full_name(&self) -> (&'static str, &'static str) {
                 match self {
                     $(
@@ -108,8 +94,7 @@ macro_rules! well_known_namespaces {
             }
 
             /// The `(namespace, name)` pair for display, without the arity
-            /// suffix: `("System", "Nullable")`. Use
-            /// [`metadata_full_name`](Self::metadata_full_name) to refer to the type.
+            /// suffix: `("System", "Nullable")`.
             pub fn full_name(&self) -> (&'static str, &'static str) {
                 match self {
                     $(
@@ -129,101 +114,18 @@ macro_rules! well_known_namespaces {
                 self.full_name().1
             }
 
-            /// The well-known (.NET reference) assembly this type lives in: its
-            /// namespace's, unless the namespace table lists the type as living
-            /// elsewhere (`Console` is in `System.Console`, not `System.Runtime`
-            /// like the rest of `System`).
+            /// The well-known (.NET reference) assembly this type lives in —
+            /// delegated to each sub-enum's `#[derive(TypeRegistry)]` `module()`
+            /// (which carries any per-type `#[registry(module = ..)]` override).
             pub fn module(&self) -> WellKnownModule {
                 match self {
                     $(
-                        Self::$variant(ty) => match ty {
-                            $( $( $sub::$ty => WellKnownModule::$ty_module, )+ )?
-                            #[allow(unreachable_patterns)]
-                            _ => WellKnownModule::$module,
-                        },
-                        $( $( Self::$nvariant(_) => WellKnown::$variant($sub::$encl).module(), )+ )?
+                        Self::$variant(ty) => ty.module(),
+                        $( $( Self::$nvariant(ty) => ty.module(), )+ )?
                     )+
                 }
             }
         }
-
-        $(
-            impl $sub {
-                /// Parses a metadata type name into this well-known type. A
-                /// generic type needs its arity suffix (``List`1``).
-                pub fn from_type_name(name: &str) -> Option<Self> {
-                    name.parse().ok()
-                }
-
-                /// The type name without the generic arity suffix, for display.
-                pub fn name(&self) -> &'static str {
-                    strip_arity(self.into())
-                }
-
-                /// The type name as it appears in metadata, with a generic
-                /// type's arity suffix (``List`1``).
-                pub fn metadata_name(&self) -> &'static str {
-                    self.into()
-                }
-
-                /// This type as a [`WellKnown`] — the const counterpart of
-                /// `From`, usable in the static method-signature tables.
-                pub const fn to_well_known(self) -> WellKnown {
-                    WellKnown::$variant(self)
-                }
-            }
-
-            impl TypeName for $sub {
-                fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
-                    let (namespace, name) = WellKnown::$variant(*self).metadata_full_name();
-                    (Cow::Borrowed(namespace), Cow::Borrowed(name))
-                }
-            }
-
-            impl From<$sub> for WellKnown {
-                fn from(ty: $sub) -> Self {
-                    WellKnown::$variant(ty)
-                }
-            }
-
-            $( $(
-                impl $nsub {
-                    /// Parses a metadata type name into this nested well-known type.
-                    pub fn from_type_name(name: &str) -> Option<Self> {
-                        name.parse().ok()
-                    }
-
-                    /// The type name without the generic arity suffix, for display.
-                    pub fn name(&self) -> &'static str {
-                        strip_arity(self.into())
-                    }
-
-                    /// The type name as it appears in metadata.
-                    pub fn metadata_name(&self) -> &'static str {
-                        self.into()
-                    }
-
-                    /// This nested type as a [`WellKnown`] — the const
-                    /// counterpart of `From`, for the signature tables.
-                    pub const fn to_well_known(self) -> WellKnown {
-                        WellKnown::$nvariant(self)
-                    }
-                }
-
-                impl TypeName for $nsub {
-                    fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
-                        let (namespace, name) = WellKnown::$nvariant(*self).metadata_full_name();
-                        (Cow::Borrowed(namespace), Cow::Borrowed(name))
-                    }
-                }
-
-                impl From<$nsub> for WellKnown {
-                    fn from(ty: $nsub) -> Self {
-                        WellKnown::$nvariant(ty)
-                    }
-                }
-            )+ )?
-        )+
     };
 }
 
