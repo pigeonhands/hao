@@ -267,7 +267,22 @@ pub(crate) enum ResultSource {
 }
 
 pub(crate) enum WhileCond {
-    Cmp { a: Ident, op: Ident, b: Ident },
+    Cmp {
+        a: Ident,
+        op: Ident,
+        b: Ident,
+    },
+    /// `recv.m(args)` — the loop runs while the call returns truthy.
+    RecvCall {
+        recv: Ident,
+        m: Ident,
+        args: Vec<Arg>,
+    },
+    /// `m(args)` — a static/direct call condition.
+    Call {
+        m: Ident,
+        args: Vec<Arg>,
+    },
     Truthy(Ident),
 }
 

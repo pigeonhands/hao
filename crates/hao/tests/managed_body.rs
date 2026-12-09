@@ -132,6 +132,53 @@ fn matches_hand_built_body() {
     assert_eq!(generated.exception_handlers, expected.exception_handlers);
 }
 
+/// A `while <call>` condition lowers the call into the loop test: `mark cont;
+/// <call>; brfalse end; <body>; br cont; mark end`.
+#[test]
+fn while_call_condition() {
+    use hao::prelude::well_known::{IEnumeratorMethod, SystemCollectionsType};
+
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        import {
+            class SystemCollectionsType::IEnumerator {
+                IEnumeratorMethod::MoveNext,
+            }
+        }
+        params(en: IEnumerator),
+        result: (),
+        body {
+            while en.MoveNext() {}
+        },
+    }
+    .unwrap();
+
+    let ienum = module
+        .corlib_type(SystemCollectionsType::IEnumerator)
+        .unwrap();
+    let move_next = module
+        .import_well_known_method(WellKnownMethod::IEnumerator(IEnumeratorMethod::MoveNext))
+        .unwrap();
+    let expected = Emitter::build(|e| {
+        let en = e.declare_local(TypeSig::class(ienum.clone()));
+        e.ldarg(0).stloc(en);
+        let done = e.label();
+        let cont = e.label();
+        let end = e.label();
+        e.mark(cont);
+        e.ldloc(en).callvirt(&move_next);
+        e.branch(OpCode::Brfalse, end);
+        e.branch(OpCode::Br, cont);
+        e.mark(end);
+        e.mark(done);
+        e.ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
 /// An `import { .. }` block (the macro imports well-known deps itself) lowers to
 /// exactly the same IL as the manual form where the caller pre-imports and passes
 /// the tokens into `types {}` / `methods {}`.

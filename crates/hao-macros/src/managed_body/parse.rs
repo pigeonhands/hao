@@ -200,12 +200,21 @@ impl Parse for Stmt {
             let body = parse_block_stmts(input)?;
             return Ok(Stmt::Loop { body });
         }
-        // `while <cond> { .. }`
+        // `while <cond> { .. }` — truthy ident, comparison, or a call
+        // (`recv.m(args)` / `m(args)`), mirroring `if`.
         if input.peek(Token![while]) {
             input.parse::<Token![while]>()?;
             let a: Ident = input.parse()?;
             let cond = if input.peek(syn::token::Brace) {
                 WhileCond::Truthy(a)
+            } else if input.peek(Token![.]) {
+                input.parse::<Token![.]>()?;
+                let m: Ident = input.parse()?;
+                let args = parse_args(input)?;
+                WhileCond::RecvCall { recv: a, m, args }
+            } else if input.peek(syn::token::Paren) {
+                let args = parse_args(input)?;
+                WhileCond::Call { m: a, args }
             } else {
                 let op = parse_cmp(input)?;
                 let b: Ident = input.parse()?;

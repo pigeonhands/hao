@@ -362,6 +362,12 @@ fn emit_stmt(
                 WhileCond::Cmp { a, op, b } => quote! {
                     #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
                 },
+                WhileCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
+                WhileCond::Call { m, args } => {
+                    let a = emit_args(args);
+                    let call = emit_call(m);
+                    quote!(#a #call)
+                }
                 WhileCond::Truthy(x) => quote!(#x.load(__e);),
             };
             quote! {{
