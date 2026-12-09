@@ -14,17 +14,57 @@ use quote::{format_ident, quote};
 use syn::Ident;
 
 use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, PropDecl, TyTok};
-use crate::managed_body::Import;
+use crate::managed_body::{call_kind, Import};
 
-/// Lowers a class-level `import {}`: a `#import_resolution` that resolves each
-/// well-known dep once into an `__wk_<name>` local (inside the registration
-/// closure, so `__module`/`?` are in scope), and a `#shared_bridge` —
-/// `shared( types(..) methods(..) )` referencing those locals — spliced into
-/// every managed body's `@from_class` so each can name the shared deps.
-fn emit_shared_imports(imports: &[Import]) -> (TokenStream, TokenStream) {
+/// The `CallKind` for an import method: the explicit kind, or — when omitted —
+/// derived from the catalog (`is_instance()` → `Virtual`, else `Static`). The
+/// derived form reads `__wk`, which the resolution binds before `ManagedMethod::new`.
+fn kind_expr(kind: &Option<syn::Ident>) -> syn::Result<TokenStream> {
+    match kind {
+        Some(k) => call_kind(k),
+        None => Ok(quote!(
+            if ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).is_instance() {
+                ::hao::dotnet::il::CallKind::Virtual
+            } else {
+                ::hao::dotnet::il::CallKind::Static
+            }
+        )),
+    }
+}
+
+/// Lowers a class-level `import {}`: a `#resolution` that resolves each dep once
+/// in the registration closure — types to a `TypeSig`-ready handle, methods to a
+/// pre-built `__wkm_<name>` `ManagedMethod` (kind derived/explicit) — and a
+/// `#shared_bridge` (`shared( types(..) imported(..) groups(..) )`) spliced into
+/// every managed body so each names the shared deps. Group methods are flat; the
+/// `groups(..)` registry marks which type-qualified `Type.M(..)` calls drop the
+/// receiver.
+fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStream)> {
+    // Resolve one import method into a `__wkm_<local>` ManagedMethod (its
+    // resolution tokens) + an `imported(..)` entry binding `name` to it per body.
+    fn method(
+        name: &syn::Ident,
+        local: &syn::Ident,
+        kind: &Option<syn::Ident>,
+        wk: TokenStream,
+    ) -> syn::Result<(TokenStream, TokenStream)> {
+        let k = kind_expr(kind)?;
+        let res = quote! {
+            #[allow(non_snake_case)]
+            let #local = {
+                let __wk = #wk;
+                ::hao::dotnet::il::ManagedMethod::new(
+                    __module.import_well_known_method(__wk)?,
+                    #k,
+                )
+            };
+        };
+        Ok((res, quote!(#name = &#local)))
+    }
+
     let mut resolution = TokenStream::new();
     let mut type_entries = Vec::new();
-    let mut method_entries = Vec::new();
+    let mut imported_entries = Vec::new();
     let mut group_entries = Vec::new();
     for im in imports {
         match im {
@@ -46,16 +86,14 @@ fn emit_shared_imports(imports: &[Import]) -> (TokenStream, TokenStream) {
                 type_entries.push(quote!(#name: #kind(#local.clone())));
             }
             Import::Method { name, kind, wk } => {
-                let local = format_ident!("__wk_{}", name);
-                resolution.extend(quote! {
-                    #[allow(non_snake_case)]
-                    let #local = __module.import_well_known_method(#wk)?;
-                });
-                method_entries.push(quote!(#name: #kind &#local));
+                let (res, entry) =
+                    method(name, &format_ident!("__wkm_{}", name), kind, quote!(#wk))?;
+                resolution.extend(res);
+                imported_entries.push(entry);
             }
             // A `class Type { M, .. }` group: the type (for signatures) + each
-            // static method under a `__g_Type_M` local, plus a `groups(..)` entry
-            // so the body codegen treats `Type.M(..)` as the static call.
+            // method flat, plus a `groups(..)` entry naming its methods so the
+            // body treats `Type.M(..)` as the no-receiver group call.
             Import::Group {
                 type_name,
                 ty,
@@ -69,37 +107,30 @@ fn emit_shared_imports(imports: &[Import]) -> (TokenStream, TokenStream) {
                 type_entries.push(quote!(#type_name: class(#tlocal.clone())));
                 let mut names = Vec::new();
                 for (m, kind, wk) in methods {
-                    let mlocal = format_ident!("__wkg_{}_{}", type_name, m);
-                    resolution.extend(quote! {
-                        #[allow(non_snake_case)]
-                        let #mlocal = __module.import_well_known_method(#wk)?;
-                    });
-                    if *kind == "static" {
-                        // Type-qualified: `__g_Type_M`, routed via `groups(..)`.
-                        let g = format_ident!("__g_{}_{}", type_name, m);
-                        method_entries.push(quote!(#g: #kind &#mlocal));
-                        names.push(m.clone());
-                    } else {
-                        // Instance/virtual: a flat `M` called `recv.M(..)`.
-                        method_entries.push(quote!(#m: #kind &#mlocal));
-                    }
+                    let (res, entry) = method(
+                        m,
+                        &format_ident!("__wkg_{}_{}", type_name, m),
+                        kind,
+                        quote!(#wk),
+                    )?;
+                    resolution.extend(res);
+                    imported_entries.push(entry);
+                    names.push(m.clone());
                 }
-                if !names.is_empty() {
-                    group_entries.push(quote!(#type_name: #(#names)*));
-                }
+                group_entries.push(quote!(#type_name: #(#names)*));
             }
         }
     }
-    let bridge = if type_entries.is_empty() && method_entries.is_empty() {
+    let bridge = if type_entries.is_empty() && imported_entries.is_empty() {
         TokenStream::new()
     } else {
         quote!(shared(
             types( #(#type_entries),* )
-            methods( #(#method_entries),* )
+            imported( #(#imported_entries),* )
             groups( #(#group_entries),* )
         ))
     };
-    (resolution, bridge)
+    Ok((resolution, bridge))
 }
 
 /// Reconstruct `params(name: ty, ..)` for forwarding into the body macros.
@@ -472,7 +503,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
     }
 
     // Class-level `import {}`: resolve once, share with every managed body.
-    let (import_resolution, shared_bridge) = emit_shared_imports(&class.imports);
+    let (import_resolution, shared_bridge) = emit_shared_imports(&class.imports)?;
 
     // Phase 2: register each member in declaration order.
     let mut members = TokenStream::new();

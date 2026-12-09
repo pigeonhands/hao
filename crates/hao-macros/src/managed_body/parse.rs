@@ -25,6 +25,7 @@ pub(super) mod kw {
     syn::custom_keyword!(import);
     syn::custom_keyword!(shared);
     syn::custom_keyword!(groups);
+    syn::custom_keyword!(imported);
     syn::custom_keyword!(new);
     syn::custom_keyword!(str);
     syn::custom_keyword!(len);
@@ -734,9 +735,10 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
                                 "static" | "virtual" | "instance"
                             ) && !fork.peek(Token![::]) =>
                         {
-                            group.call(Ident::parse_any)?
+                            Some(group.call(Ident::parse_any)?)
                         }
-                        _ => Ident::new("static", proc_macro2::Span::call_site()),
+                        // No explicit kind → derived from the catalog.
+                        _ => None,
                     }
                 };
                 let wk: syn::Path = group.parse()?;
@@ -751,8 +753,14 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
                 methods,
             });
         } else {
-            let kind: Ident = content.call(Ident::parse_any)?;
-            let name: Ident = content.parse()?;
+            // `[kind] name = <path>` — kind optional (derived when omitted). With a
+            // kind there are two idents before `=`; without, just the name.
+            let first: Ident = content.call(Ident::parse_any)?;
+            let (kind, name) = if content.peek(Token![=]) {
+                (None, first)
+            } else {
+                (Some(first), content.parse()?)
+            };
             content.parse::<Token![=]>()?;
             let wk: Expr = content.parse()?;
             out.push(Import::Method { name, kind, wk });
@@ -811,8 +819,8 @@ impl Parse for ManagedBody {
         // `import {}` via `@from_class … shared( types(..) methods(..) )`, so every
         // method body can reference the once-imported deps.
         let mut injected_types = Vec::new();
-        let mut injected_methods = Vec::new();
         let mut bridged_groups = Vec::new();
+        let mut imported = Vec::new();
         if input.peek(Token![@]) {
             input.parse::<Token![@]>()?;
             input.parse::<kw::from_class>()?;
@@ -840,15 +848,25 @@ impl Parse for ManagedBody {
                     parenthesized!(inner in sh);
                     injected_types = parse_type_entries(&inner)?;
                 }
-                if sh.peek(kw::methods) {
-                    sh.parse::<kw::methods>()?;
+                // `imported( name = <&ManagedMethod>, .. )` — pre-built import
+                // methods (kind already derived/resolved at class scope).
+                if sh.peek(kw::imported) {
+                    sh.parse::<kw::imported>()?;
                     let inner;
                     parenthesized!(inner in sh);
-                    injected_methods = parse_method_entries(&inner)?;
+                    while !inner.is_empty() {
+                        let name: Ident = inner.parse()?;
+                        inner.parse::<Token![=]>()?;
+                        let expr: Expr = inner.parse()?;
+                        imported.push((name, expr));
+                        if inner.peek(Token![,]) {
+                            inner.parse::<Token![,]>()?;
+                        }
+                    }
                 }
-                // `groups( Type: Method Method, Type2: Method )` — the
-                // type-qualified call names a class-level group import resolved
-                // (the `__g_*` method locals arrive via `methods(..)` above).
+                // `groups( Type: Method Method, Type2: Method )` — type-qualified
+                // call names of class-level group imports (the methods arrive
+                // pre-built via `imported(..)`).
                 if sh.peek(kw::groups) {
                     sh.parse::<kw::groups>()?;
                     let inner;
@@ -906,7 +924,7 @@ impl Parse for ManagedBody {
             types.extend(parse_types(input)?);
             input.parse::<Token![,]>()?;
         }
-        let mut methods = injected_methods;
+        let mut methods = Vec::new();
         if input.peek(kw::methods) {
             input.parse::<kw::methods>()?;
             methods.extend(parse_methods(input)?);
@@ -973,6 +991,7 @@ impl Parse for ManagedBody {
             module,
             imports,
             bridged_groups,
+            imported,
             exception,
             types,
             methods,

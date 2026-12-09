@@ -36,8 +36,14 @@ pub(crate) enum Import {
         value_type: bool,
         ty: Expr,
     },
-    /// `<kind> name = <impl Into<WellKnownMethod>>` — a callable method.
-    Method { name: Ident, kind: Ident, wk: Expr },
+    /// `[kind] name = <impl Into<WellKnownMethod>>` — a callable method. `kind`
+    /// (`static`/`instance`/`virtual`) is optional; when `None` it is derived from
+    /// the catalog (static → `Static`, instance → `Virtual`).
+    Method {
+        name: Ident,
+        kind: Option<Ident>,
+        wk: Expr,
+    },
     /// `class <TypePath> { [kind] <WellKnownMethod>, .. }` — imports the type and
     /// its methods. A `static` method (the default) is callable type-qualified as
     /// `<TypeName>.<Method>(..)`; a `virtual`/`instance` one binds a flat
@@ -47,8 +53,10 @@ pub(crate) enum Import {
     Group {
         type_name: Ident,
         ty: syn::Path,
-        /// `(method name, call kind, well-known path)`.
-        methods: Vec<(Ident, Ident, syn::Path)>,
+        /// `(method name, optional explicit call kind, well-known path)`. The
+        /// call *form* (type-qualified vs receiver) is decided at the call site;
+        /// `None` kind is derived from the catalog.
+        methods: Vec<(Ident, Option<Ident>, syn::Path)>,
     },
 }
 
@@ -298,10 +306,14 @@ pub(crate) struct ManagedBody {
     /// Well-known types/methods the macro imports once (requires `module`).
     pub(crate) imports: Vec<Import>,
     /// `(type, method)` pairs for type-qualified group calls injected by
-    /// `dotnet_class!`'s class-level `import {}` (the resolved `__g_*` method
-    /// locals arrive via the shared `methods(..)` channel; these names tell the
-    /// body codegen to treat `Type.Method(..)` as the static group call).
+    /// `dotnet_class!`'s class-level `import {}` (the method `ManagedMethod`s
+    /// arrive pre-built via `imported(..)`; these names tell the body codegen to
+    /// treat `Type.Method(..)` as the no-receiver group call).
     pub(crate) bridged_groups: Vec<(Ident, Ident)>,
+    /// Pre-built `(name, &ManagedMethod expr)` bindings forwarded by
+    /// `dotnet_class!` — the class resolved each import method once (with its
+    /// derived/explicit kind) and shares it; the body just binds `let name = expr`.
+    pub(crate) imported: Vec<(Ident, Expr)>,
     pub(crate) exception: Option<Expr>,
     pub(crate) types: Vec<TypeDecl>,
     pub(crate) methods: Vec<MethodDecl>,

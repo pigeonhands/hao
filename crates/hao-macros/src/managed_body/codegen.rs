@@ -99,7 +99,7 @@ impl Operand {
     }
 }
 
-fn call_kind(kind: &Ident) -> syn::Result<TokenStream> {
+pub(crate) fn call_kind(kind: &Ident) -> syn::Result<TokenStream> {
     Ok(match kind.to_string().as_str() {
         "static" => quote!(::hao::dotnet::il::CallKind::Static),
         "instance" => quote!(::hao::dotnet::il::CallKind::Instance),
@@ -550,20 +550,12 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                 });
             }
             Import::Method { name, kind, wk } => {
-                let k = call_kind(kind)?;
-                out.extend(quote! {
-                    #[allow(non_snake_case, unused_variables)]
-                    let #name: ::hao::dotnet::il::ManagedMethod =
-                        ::hao::dotnet::il::ManagedMethod::new(
-                            __module.import_well_known_method(#wk)?,
-                            #k,
-                        );
-                });
+                out.extend(emit_wk_method(name, kind, &quote!(#wk))?);
             }
             // `class Type { [kind] M, .. }`: the type (usable in sigs) + its
-            // methods. A static method binds a type-mangled `__g_Type_M` the
-            // body's `Type.M(..)` resolves to; an instance/virtual one binds a
-            // flat `M` called `recv.M(..)`.
+            // methods, each a flat `M` (last segment). The call *form* is decided
+            // at the call site — `Type.M(..)` is a no-receiver group call,
+            // `recv.M(..)` an instance call — so no kind is needed here.
             Import::Group {
                 type_name,
                 ty,
@@ -575,20 +567,7 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                         ::hao::dotnet::signature::TypeSig::class(__module.corlib_type(#ty)?);
                 });
                 for (m, kind, wk) in methods {
-                    let k = call_kind(kind)?;
-                    let local = if kind == "static" {
-                        format_ident!("__g_{}_{}", type_name, m)
-                    } else {
-                        m.clone()
-                    };
-                    out.extend(quote! {
-                        #[allow(non_snake_case, unused_variables)]
-                        let #local: ::hao::dotnet::il::ManagedMethod =
-                            ::hao::dotnet::il::ManagedMethod::new(
-                                __module.import_well_known_method(#wk)?,
-                                #k,
-                            );
-                    });
+                    out.extend(emit_wk_method(m, kind, &quote!(#wk))?);
                 }
             }
         }
@@ -596,9 +575,53 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
     Ok(out)
 }
 
+/// `let name = ManagedMethod::new(import_well_known_method(wk)?, kind)` where
+/// `kind` is the explicit `CallKind` or — when omitted — derived from the catalog
+/// (`is_instance()` → `Virtual`, else `Static`).
+fn emit_wk_method(
+    name: &Ident,
+    kind: &Option<Ident>,
+    wk: &TokenStream,
+) -> syn::Result<TokenStream> {
+    let kind_toks = match kind {
+        Some(k) => {
+            let ck = call_kind(k)?;
+            quote!(#ck)
+        }
+        None => quote!(
+            if ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).is_instance() {
+                ::hao::dotnet::il::CallKind::Virtual
+            } else {
+                ::hao::dotnet::il::CallKind::Static
+            }
+        ),
+    };
+    Ok(quote! {
+        #[allow(non_snake_case, unused_variables)]
+        let #name: ::hao::dotnet::il::ManagedMethod = {
+            let __wk = #wk;
+            ::hao::dotnet::il::ManagedMethod::new(
+                __module.import_well_known_method(__wk)?,
+                #kind_toks,
+            )
+        };
+    })
+}
+
+/// Binds each pre-built import method forwarded by `dotnet_class!`: `let name = expr;`.
+fn emit_imported(imported: &[(Ident, syn::Expr)]) -> TokenStream {
+    let mut out = TokenStream::new();
+    for (name, expr) in imported {
+        out.extend(quote! {
+            #[allow(non_snake_case, unused_variables)]
+            let #name = #expr;
+        });
+    }
+    out
+}
+
 /// The `(type, method)` name pairs for type-qualified group calls: the body's
-/// `Type.M(..)` is the static group call `__g_Type_M`, not an instance call.
-/// (Only `static` group methods; instance/virtual ones are flat `recv.M(..)`.)
+/// `Type.M(..)` is a no-receiver group call rather than an instance call.
 fn group_set(mb: &ManagedBody) -> std::collections::HashSet<(String, String)> {
     let mut set = std::collections::HashSet::new();
     for im in &mb.imports {
@@ -606,10 +629,8 @@ fn group_set(mb: &ManagedBody) -> std::collections::HashSet<(String, String)> {
             type_name, methods, ..
         } = im
         {
-            for (m, kind, _) in methods {
-                if kind == "static" {
-                    set.insert((type_name.to_string(), m.to_string()));
-                }
+            for (m, _kind, _) in methods {
+                set.insert((type_name.to_string(), m.to_string()));
             }
         }
     }
@@ -619,8 +640,9 @@ fn group_set(mb: &ManagedBody) -> std::collections::HashSet<(String, String)> {
     set
 }
 
-/// A receiver-method call that is a *static* group call when `(recv, m)` is a
-/// known group, else today's instance call (loads the receiver).
+/// A receiver-method call. When `(recv, m)` is a type-qualified group call
+/// (`recv` names a group type), emit no receiver — the flat `m` method's own kind
+/// (`Static`) makes it a `call`. Otherwise load the receiver (an instance call).
 fn emit_recv_call(
     recv: &Ident,
     m: &Ident,
@@ -628,11 +650,10 @@ fn emit_recv_call(
     groups: &std::collections::HashSet<(String, String)>,
 ) -> TokenStream {
     let a = emit_args(args);
+    let call = emit_call(m);
     if groups.contains(&(recv.to_string(), m.to_string())) {
-        let g = format_ident!("__g_{}_{}", recv, m);
-        quote! { #a #g.emit_call(__e); }
+        quote! { #a #call }
     } else {
-        let call = emit_call(m);
         quote! { #recv.load_receiver(__e); #a #call }
     }
 }
@@ -966,10 +987,12 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         // whole expansion is `Result<MethodBody>`.
         let preamble = emit_preamble(mb)?;
         let import_decls = emit_import_decls(&mb.imports)?;
+        let imported = emit_imported(&mb.imported);
         Ok(quote! {{
             (|| -> ::hao::error::Result<::hao::dotnet::il::MethodBody> {
                 let __module = #module;
                 #import_decls
+                #imported
                 #types
                 #methods
                 #preamble

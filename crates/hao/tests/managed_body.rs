@@ -185,6 +185,39 @@ fn import_block_matches_manual_imports() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// With no kind on an `import {}` method, the call kind is derived from the
+/// catalog: a static method lowers to `call`, an instance method to `callvirt`.
+#[test]
+fn import_kind_derived_from_catalog() {
+    use hao::prelude::well_known::AssemblyMethod;
+
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import {
+            type Assembly = SystemReflectionType::Assembly;
+            load_from = AssemblyMethod::LoadFrom;   // catalog Static  → `call`
+            get_name  = AssemblyMethod::GetName;    // catalog Instance → `callvirt`
+        }
+        params(path: string),
+        result: (),
+        body {
+            let asm: Assembly = load_from(path);
+            let _n: object = asm.get_name();
+        }
+    }
+    .unwrap();
+    let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert!(
+        ops.contains(&OpCode::Call),
+        "a static import should derive a `call`, got {ops:?}"
+    );
+    assert!(
+        ops.contains(&OpCode::Callvirt),
+        "an instance import should derive a `callvirt`, got {ops:?}"
+    );
+}
+
 /// A grouped `class Type { M }` import + a type-qualified `Type.M(..)` call emit
 /// the same IL as a flat `static m = M;` import called as `m(..)`.
 #[test]
