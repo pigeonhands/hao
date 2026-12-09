@@ -713,13 +713,39 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
         } else if content
             .fork()
             .call(Ident::parse_any)
+            .map(|i| i == "valuetype")
+            .unwrap_or(false)
+        {
+            // `valuetype <TypePath>;` — a value-type import (no methods).
+            content.call(Ident::parse_any)?; // `valuetype`
+            let ty: syn::Path = content.parse()?;
+            out.push(Import::Type {
+                name: last_segment(&ty)?,
+                value_type: true,
+                ty: path_to_expr(ty),
+            });
+        } else if content
+            .fork()
+            .call(Ident::parse_any)
             .map(|i| i == "class")
             .unwrap_or(false)
         {
-            // `class <TypePath> { <WellKnownMethod>, .. }`
             content.call(Ident::parse_any)?; // `class`
             let ty: syn::Path = content.parse()?;
             let type_name = last_segment(&ty)?;
+            // `class <TypePath>;` is a bare class-type import; `class <TypePath>
+            // { .. }` also imports its methods.
+            if !content.peek(syn::token::Brace) {
+                out.push(Import::Type {
+                    name: type_name,
+                    value_type: false,
+                    ty: path_to_expr(ty),
+                });
+                if content.peek(Token![;]) {
+                    content.parse::<Token![;]>()?;
+                }
+                continue;
+            }
             let group;
             braced!(group in content);
             let mut methods = Vec::new();
@@ -770,6 +796,16 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
         }
     }
     Ok(out)
+}
+
+/// A path as an expression (for `corlib_type(<path>)`), so a bare `class
+/// <Path>;` type import reuses the `Import::Type` lowering.
+fn path_to_expr(path: syn::Path) -> Expr {
+    Expr::Path(syn::ExprPath {
+        attrs: Vec::new(),
+        qself: None,
+        path,
+    })
 }
 
 /// The last segment of a path (`Marshal` of `…::Marshal`), as the body-facing

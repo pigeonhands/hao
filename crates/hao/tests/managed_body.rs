@@ -185,6 +185,42 @@ fn import_block_matches_manual_imports() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// A bodyless `class <Path>;` type import (named by the last segment) is
+/// equivalent to the explicit `type Name = <Path>` form.
+#[test]
+fn bodyless_class_type_import() {
+    use hao::prelude::well_known::AssemblyMethod;
+
+    // One module, so both forms reference the same imported tokens.
+    let mut module = test_module();
+    let bodyless = hao::managed_body! {
+        module: &mut module,
+        import {
+            class SystemReflectionType::Assembly;
+            load = AssemblyMethod::LoadFrom;
+        }
+        params(p: string),
+        result: (),
+        body { let _asm: Assembly = load(p); }
+    }
+    .unwrap();
+
+    let explicit = hao::managed_body! {
+        module: &mut module,
+        import {
+            type Assembly = SystemReflectionType::Assembly;
+            load = AssemblyMethod::LoadFrom;
+        }
+        params(p: string),
+        result: (),
+        body { let _asm: Assembly = load(p); }
+    }
+    .unwrap();
+
+    assert_eq!(bodyless.locals, explicit.locals);
+    assert_eq!(bodyless.instructions, explicit.instructions);
+}
+
 /// With no kind on an `import {}` method, the call kind is derived from the
 /// catalog: a static method lowers to `call`, an instance method to `callvirt`.
 #[test]
