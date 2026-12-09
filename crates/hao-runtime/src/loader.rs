@@ -223,8 +223,11 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     static   string_concat = StringMethod::Concat2;
                     static   marshal_to_cotask = MarshalMethod::StringToCoTaskMemUni;
                     virtual  get_length = StringMethod::GetLength;
-                    static   try_start = GcMethod::TryStartNoGCRegion;
-                    static   end_no_gc = GcMethod::EndNoGCRegion;
+                    // Grouped: callable as `GC.TryStartNoGCRegion(..)` etc.
+                    class SystemType::GC {
+                        GcMethod::TryStartNoGCRegion,
+                        GcMethod::EndNoGCRegion,
+                    }
                 }
 
                 // `try { Assembly.LoadFrom(PtrToStringAuto(path)); 0 }
@@ -278,18 +281,14 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         for current: Assembly in assemblies {
                             let an: AssemblyName = current.get_asm_name();
                             let current_name: string = an.get_name_prop();
-                            if string_equals(current_name, asm_name) {
-                                let found: Type = current.asm_get_type(type_name);
-                                if found {
-                                    let method: MethodInfo = found.get_method(method_name, const BINDING_FLAGS);
-                                    if method {
-                                        let handle: MethodHandle = method.method_handle();
-                                        prepare(handle);
-                                        result = handle.function_pointer();
-                                        return;
-                                    }
-                                }
-                            }
+                            if !string_equals(current_name, asm_name) { continue; }
+                            let found: Type = current.asm_get_type(type_name);
+                            if !found { continue; }
+                            let method: MethodInfo = found.get_method(method_name, const BINDING_FLAGS);
+                            if !method { continue; }
+                            let handle: MethodHandle = method.method_handle();
+                            prepare(handle);
+                            return handle.function_pointer();
                         }
                     },
                 };
@@ -317,58 +316,34 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         for current: Assembly in assemblies {
                             let an: AssemblyName = current.get_asm_name();
                             let current_name: string = an.get_name_prop();
-                            if string_equals(current_name, asm_name) {
-                                let found: Type = current.asm_get_type(type_name);
-                                if found {
-                                    let methods: Methods = found.get_methods(const BINDING_FLAGS);
-                                    for candidate: MethodInfo in methods {
-                                        let candidate_name: string = candidate.get_member_name();
-                                        if string_equals(candidate_name, method_name) {
-                                            if candidate.is_generic_definition() {
-                                            } else {
-                                                let parameters: Parameters = candidate.get_parameters();
-                                                let arity: i32 = len(parameters);
-                                                if arity == param_count {
-                                                    // first_ok = first_param == null
-                                                    //   || (arity > 0 && parameters[0].ParameterType.FullName == first_param)
-                                                    let first_ok: i32 = len(parameters);
-                                                    raw |e| {
-                                                        first_param.load(e);
-                                                        e.if_else(
-                                                            |e| {
-                                                                arity.load(e);
-                                                                e.if_else(
-                                                                    |e| {
-                                                                        parameters.load(e);
-                                                                        e.ldc_i4(0);
-                                                                        e.op(hao::dotnet::il::OpCode::Ldelem_Ref);
-                                                                        parameter_type.emit_call(e);
-                                                                        type_full_name.emit_call(e);
-                                                                        first_param.load(e);
-                                                                        string_equals.emit_call(e);
-                                                                        first_ok.store(e);
-                                                                    },
-                                                                    |e| {
-                                                                        e.ldc_i4(0);
-                                                                        first_ok.store(e);
-                                                                    },
-                                                                );
-                                                            },
-                                                            |e| {
-                                                                e.ldc_i4(1);
-                                                                first_ok.store(e);
-                                                            },
-                                                        );
-                                                    }
-                                                    if first_ok {
-                                                        let handle: MethodHandle = candidate.method_handle();
-                                                        prepare(handle);
-                                                        result = handle.function_pointer();
-                                                        return;
-                                                    }
-                                                }
-                                            }
+                            if !string_equals(current_name, asm_name) { continue; }
+                            let found: Type = current.asm_get_type(type_name);
+                            if !found { continue; }
+                            let methods: Methods = found.get_methods(const BINDING_FLAGS);
+                            for candidate: MethodInfo in methods {
+                                let candidate_name: string = candidate.get_member_name();
+                                if !string_equals(candidate_name, method_name) { continue; }
+                                // Generic method definitions can't be prepared.
+                                if candidate.is_generic_definition() { continue; }
+                                let parameters: Parameters = candidate.get_parameters();
+                                let arity: i32 = len(parameters);
+                                if arity == param_count {
+                                    // first_ok = first_param == null
+                                    //   || (arity > 0 && parameters[0].ParameterType.FullName == first_param)
+                                    let first_ok: i32 = 1;
+                                    if first_param {
+                                        first_ok = 0;
+                                        if arity {
+                                            let p0: ParameterInfo = parameters[0];
+                                            let pt: Type = p0.parameter_type();
+                                            let fqn: string = pt.type_full_name();
+                                            first_ok = string_equals(fqn, first_param);
                                         }
+                                    }
+                                    if first_ok {
+                                        let handle: MethodHandle = candidate.method_handle();
+                                        prepare(handle);
+                                        return handle.function_pointer();
                                     }
                                 }
                             }
@@ -394,22 +369,18 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         for current: Assembly in assemblies {
                             let an: AssemblyName = current.get_asm_name();
                             let current_name: string = an.get_name_prop();
-                            if string_equals(current_name, asm_name) {
-                                let types: Types = current.asm_get_types();
-                                for ty: Type in types {
-                                    let name: string = ty.type_full_name();
-                                    if name {
-                                        if acc.get_length() {
-                                            acc = string_concat(acc, str "\n");
-                                        }
-                                        acc = string_concat(acc, name);
-                                    }
-                                }
-                                if acc.get_length() {
-                                    result = marshal_to_cotask(acc);
-                                }
-                                return;
+                            if !string_equals(current_name, asm_name) { continue; }
+                            let types: Types = current.asm_get_types();
+                            for ty: Type in types {
+                                let name: string = ty.type_full_name();
+                                if !name { continue; }
+                                if acc.get_length() { acc = string_concat(acc, str "\n"); }
+                                acc = string_concat(acc, name);
                             }
+                            if acc.get_length() {
+                                result = marshal_to_cotask(acc);
+                            }
+                            return;
                         }
                     },
                 };
@@ -433,23 +404,19 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         for current: Assembly in assemblies {
                             let an: AssemblyName = current.get_asm_name();
                             let current_name: string = an.get_name_prop();
-                            if string_equals(current_name, asm_name) {
-                                let found: Type = current.asm_get_type(type_name);
-                                if found {
-                                    let methods: Methods = found.get_methods(const BINDING_FLAGS);
-                                    for candidate: MethodInfo in methods {
-                                        let name: string = candidate.get_member_name();
-                                        if acc.get_length() {
-                                            acc = string_concat(acc, str "\n");
-                                        }
-                                        acc = string_concat(acc, name);
-                                    }
-                                    if acc.get_length() {
-                                        result = marshal_to_cotask(acc);
-                                    }
-                                    return;
-                                }
+                            if !string_equals(current_name, asm_name) { continue; }
+                            let found: Type = current.asm_get_type(type_name);
+                            if !found { continue; }
+                            let methods: Methods = found.get_methods(const BINDING_FLAGS);
+                            for candidate: MethodInfo in methods {
+                                let name: string = candidate.get_member_name();
+                                if acc.get_length() { acc = string_concat(acc, str "\n"); }
+                                acc = string_concat(acc, name);
                             }
+                            if acc.get_length() {
+                                result = marshal_to_cotask(acc);
+                            }
+                            return;
                         }
                     },
                 };
@@ -461,7 +428,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     exception: exception.clone(),
                     result: i64 = 0,
                     body {
-                        result = try_start(budget);
+                        result = GC.TryStartNoGCRegion(budget);
                     },
                 };
 
@@ -471,7 +438,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 fn ResumeGC() -> () = managed {
                     exception: exception.clone(),
                     body {
-                        end_no_gc();
+                        GC.EndNoGCRegion();
                     },
                 };
 
