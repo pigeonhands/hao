@@ -155,6 +155,14 @@ pub(crate) enum Stmt {
         ty: LocalType,
         value: Expr,
     },
+    /// `let dst: ty = new <Type>(args);` — `newobj` via the ctor declared on the
+    /// `<Type>` group (its `ctor`-kind member); `type_name` names that group.
+    LetNewObj {
+        dst: Ident,
+        ty: LocalType,
+        type_name: Ident,
+        args: Vec<Arg>,
+    },
     /// `result = <source>;` — store into the return slot, no exit.
     SetResult(ResultSource),
     /// `return <source>;` — store into the return slot, then exit.
@@ -325,6 +333,9 @@ pub(crate) struct ManagedBody {
     /// arrive pre-built via `imported(..)`; these names tell the body codegen to
     /// treat `Type.Method(..)` as the no-receiver group call).
     pub(crate) bridged_groups: Vec<(Ident, Ident)>,
+    /// `(type, ctor method)` pairs for group ctors injected by `dotnet_class!` —
+    /// tells the body codegen which member `new <Type>(..)` resolves to.
+    pub(crate) bridged_ctors: Vec<(Ident, Ident)>,
     /// Pre-built `(name, &ManagedMethod expr)` bindings forwarded by
     /// `dotnet_class!` — the class resolved each import method once (with its
     /// derived/explicit kind) and shares it; the body just binds `let name = expr`.

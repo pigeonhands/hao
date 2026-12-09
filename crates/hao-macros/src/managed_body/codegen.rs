@@ -210,6 +210,28 @@ fn emit_stmt(
             let call = emit_call(m);
             quote! { #decl #a #call #dst.store(__e); }
         }
+        Stmt::LetNewObj {
+            dst,
+            ty,
+            type_name,
+            args,
+        } => match ctx.ctors.get(&type_name.to_string()) {
+            // `new <Type>(args)` → `newobj` the group's `ctor` member (bound as a
+            // `Ctor`-kind `ManagedMethod`, so `emit_call` lowers it to `newobj`).
+            Some(ctor) => {
+                let decl = declare_local(dst, ty);
+                let a = emit_args(args);
+                let call = emit_call(&group_method_ident(&type_name.to_string(), ctor));
+                quote! { #decl #a #call #dst.store(__e); }
+            }
+            None => {
+                let msg = format!(
+                    "`new {0}(..)` needs a `ctor` member in the `{0}` group import",
+                    type_name
+                );
+                quote! { ::core::compile_error!(#msg); }
+            }
+        },
         Stmt::LetRaw {
             dst,
             ty,
@@ -633,23 +655,32 @@ fn emit_imported(imported: &[(Ident, syn::Expr)]) -> TokenStream {
 pub(crate) struct GroupCtx {
     groups: std::collections::HashSet<(String, String)>,
     local_types: std::collections::HashMap<String, String>,
+    /// type name → its ctor member name, so `new <Type>(..)` finds the ctor.
+    ctors: std::collections::HashMap<String, String>,
 }
 
 impl GroupCtx {
     fn new(mb: &ManagedBody) -> Self {
         let mut groups = std::collections::HashSet::new();
+        let mut ctors = std::collections::HashMap::new();
         for im in &mb.imports {
             if let Import::Group {
                 type_name, methods, ..
             } = im
             {
-                for (m, _kind, _) in methods {
+                for (m, kind, _) in methods {
                     groups.insert((type_name.to_string(), m.to_string()));
+                    if kind.as_ref().is_some_and(|k| k == "ctor") {
+                        ctors.insert(type_name.to_string(), m.to_string());
+                    }
                 }
             }
         }
         for (t, m) in &mb.bridged_groups {
             groups.insert((t.to_string(), m.to_string()));
+        }
+        for (t, m) in &mb.bridged_ctors {
+            ctors.insert(t.to_string(), m.to_string());
         }
         let mut local_types = std::collections::HashMap::new();
         for (name, ty) in &mb.params {
@@ -659,6 +690,7 @@ impl GroupCtx {
         Self {
             groups,
             local_types,
+            ctors,
         }
     }
 }
@@ -684,7 +716,8 @@ fn collect_stmts_local_types(stmts: &[Stmt], map: &mut std::collections::HashMap
             | Stmt::LetConst { dst, ty, .. }
             | Stmt::LetBinop { dst, ty, .. }
             | Stmt::LetField { dst, ty, .. }
-            | Stmt::Construct { dst, ty, .. } => note_named(dst, ty, map),
+            | Stmt::Construct { dst, ty, .. }
+            | Stmt::LetNewObj { dst, ty, .. } => note_named(dst, ty, map),
             Stmt::For { x, ty, body, .. } => {
                 note_named(x, ty, map);
                 collect_stmts_local_types(body, map);

@@ -179,6 +179,50 @@ fn while_call_condition() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// `new <Type>(args)` lowers to `newobj` via the `ctor` member of the `<Type>`
+/// group, and the `new`-bound local is tracked so a later `recv.M(..)` on it
+/// resolves by its type.
+#[test]
+fn new_object_via_group_ctor() {
+    use hao::prelude::well_known::{ArrayListMethod, SystemCollectionsType};
+
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        import {
+            class SystemCollectionsType::ArrayList {
+                ctor ArrayListMethod::New,
+                ArrayListMethod::ToArray,
+            }
+        }
+        result: (),
+        body {
+            let list: ArrayList = new ArrayList();
+            _ = list.ToArray(); // resolves by the new'd local's type
+        },
+    }
+    .unwrap();
+
+    let arraylist = module
+        .corlib_type(SystemCollectionsType::ArrayList)
+        .unwrap();
+    let ctor = module
+        .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::New))
+        .unwrap();
+    let to_array = module
+        .import_well_known_method(WellKnownMethod::ArrayList(ArrayListMethod::ToArray))
+        .unwrap();
+    let expected = Emitter::build(|e| {
+        let list = e.declare_local(TypeSig::class(arraylist.clone()));
+        e.newobj(&ctor).stloc(list);
+        e.ldloc(list).callvirt(&to_array).pop();
+        e.ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
 /// An `import { .. }` block (the macro imports well-known deps itself) lowers to
 /// exactly the same IL as the manual form where the caller pre-imports and passes
 /// the tokens into `types {}` / `methods {}`.
