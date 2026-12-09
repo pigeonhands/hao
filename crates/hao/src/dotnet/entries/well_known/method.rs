@@ -355,6 +355,28 @@ well_known_methods! {
     }
 }
 
+impl WellKnownMethod {
+    /// The call kind to invoke this method with when none is given explicitly:
+    /// a static method → [`Static`](crate::dotnet::il::CallKind::Static); an
+    /// instance method → [`Instance`](crate::dotnet::il::CallKind::Instance)
+    /// (a plain `call`) when its declaring type is a value type — `callvirt` is
+    /// illegal on a value-type receiver — else
+    /// [`Virtual`](crate::dotnet::il::CallKind::Virtual) (`callvirt`).
+    pub fn default_call_kind(self) -> crate::dotnet::il::CallKind {
+        use crate::dotnet::entries::well_known::TypeName;
+        use crate::dotnet::il::CallKind;
+        if self.is_instance() {
+            if self.declaring().is_value_type() {
+                CallKind::Instance
+            } else {
+                CallKind::Virtual
+            }
+        } else {
+            CallKind::Static
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{SystemCollectionsGenericType, WellKnownModule};

@@ -276,6 +276,42 @@ fn import_block_matches_manual_imports() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// A prefix-free instance-method import derives its call kind from the catalog,
+/// including `Instance` (`call`) for a value-type receiver — so dropping the
+/// `instance` prefix on `GetFunctionPointer` (receiver `RuntimeMethodHandle`, a
+/// value type) produces the same IL as writing `instance` explicitly.
+#[test]
+fn value_type_instance_call_derived() {
+    use hao::prelude::well_known::{RuntimeMethodHandleMethod, SystemType};
+
+    let mut module = test_module();
+    let derived = hao::managed_body! {
+        module: &mut module,
+        import {
+            type H: valuetype = SystemType::RuntimeMethodHandle;
+            GetFunctionPointer = RuntimeMethodHandleMethod::GetFunctionPointer;
+        }
+        params(h: H),
+        result: nint,
+        body { result = h.GetFunctionPointer(); },
+    }
+    .unwrap();
+
+    let explicit = hao::managed_body! {
+        module: &mut module,
+        import {
+            type H: valuetype = SystemType::RuntimeMethodHandle;
+            instance GetFunctionPointer = RuntimeMethodHandleMethod::GetFunctionPointer;
+        }
+        params(h: H),
+        result: nint,
+        body { result = h.GetFunctionPointer(); },
+    }
+    .unwrap();
+
+    assert_eq!(derived.instructions, explicit.instructions);
+}
+
 /// A bodyless `class <Path>;` type import (named by the last segment) is
 /// equivalent to the explicit `type Name = <Path>` form.
 #[test]

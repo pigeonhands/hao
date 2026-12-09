@@ -603,8 +603,10 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
 }
 
 /// `let name = ManagedMethod::new(import_well_known_method(wk)?, kind)` where
-/// `kind` is the explicit `CallKind` or — when omitted — derived from the catalog
-/// (`is_instance()` → `Virtual`, else `Static`).
+/// `kind` is the explicit `CallKind` or — when omitted — derived from the catalog:
+/// a static method → `Static`; an instance method → `Instance` (`call`) when its
+/// declaring type is a value type (callvirt is illegal on a value-type receiver),
+/// else `Virtual` (`callvirt`).
 fn emit_wk_method(
     name: &Ident,
     kind: &Option<Ident>,
@@ -616,11 +618,7 @@ fn emit_wk_method(
             quote!(#ck)
         }
         None => quote!(
-            if ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).is_instance() {
-                ::hao::dotnet::il::CallKind::Virtual
-            } else {
-                ::hao::dotnet::il::CallKind::Static
-            }
+            ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).default_call_kind()
         ),
     };
     Ok(quote! {

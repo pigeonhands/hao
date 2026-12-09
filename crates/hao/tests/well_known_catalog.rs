@@ -15,6 +15,10 @@ fn value_type_flags() {
     assert!(!SystemType::Object.is_value_type());
     assert!(!SystemType::Type.is_value_type());
     assert!(!SystemReflectionType::MethodInfo.is_value_type());
+
+    // The central WellKnown aggregate delegates is_value_type to its sub-enum.
+    assert!(WellKnown::System(SystemType::RuntimeMethodHandle).is_value_type());
+    assert!(!WellKnown::System(SystemType::Object).is_value_type());
 }
 
 #[test]

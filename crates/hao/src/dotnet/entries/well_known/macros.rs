@@ -126,6 +126,27 @@ macro_rules! well_known_namespaces {
                 }
             }
         }
+
+        impl crate::dotnet::entries::well_known::TypeName for WellKnown {
+            fn type_name(&self) -> (::std::borrow::Cow<'_, str>, ::std::borrow::Cow<'_, str>) {
+                let (namespace, name) = self.metadata_full_name();
+                (::std::borrow::Cow::Borrowed(namespace), ::std::borrow::Cow::Borrowed(name))
+            }
+
+            /// Delegated to each sub-enum's `#[derive(TypeRegistry)]` value-type flag.
+            fn is_value_type(&self) -> bool {
+                match self {
+                    $(
+                        Self::$variant(ty) =>
+                            <$sub as crate::dotnet::entries::well_known::TypeName>::is_value_type(ty),
+                        $( $(
+                            Self::$nvariant(ty) =>
+                                <$nsub as crate::dotnet::entries::well_known::TypeName>::is_value_type(ty),
+                        )+ )?
+                    )+
+                }
+            }
+        }
     };
 }
 

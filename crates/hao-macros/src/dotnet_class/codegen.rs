@@ -17,17 +17,15 @@ use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, Pro
 use crate::managed_body::{call_kind, group_method_ident, Import};
 
 /// The `CallKind` for an import method: the explicit kind, or — when omitted —
-/// derived from the catalog (`is_instance()` → `Virtual`, else `Static`). The
-/// derived form reads `__wk`, which the resolution binds before `ManagedMethod::new`.
+/// derived from the catalog via `WellKnownMethod::default_call_kind` (static →
+/// `Static`; instance → `Instance`/`call` on a value-type receiver, else
+/// `Virtual`/`callvirt`). The derived form reads `__wk`, which the resolution
+/// binds before `ManagedMethod::new`.
 fn kind_expr(kind: &Option<syn::Ident>) -> syn::Result<TokenStream> {
     match kind {
         Some(k) => call_kind(k),
         None => Ok(quote!(
-            if ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).is_instance() {
-                ::hao::dotnet::il::CallKind::Virtual
-            } else {
-                ::hao::dotnet::il::CallKind::Static
-            }
+            ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).default_call_kind()
         )),
     }
 }
