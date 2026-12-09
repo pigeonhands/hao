@@ -1,0 +1,7 @@
+//! Derives for *registries* — enums that name the types (and, later, methods) of
+//! one .NET assembly. hao's built-in BCL catalog (`WellKnown`/`SystemType`/…) is
+//! one registry; a user can derive their own for a custom DLL.
+
+mod type_derive;
+
+pub(crate) use type_derive::expand as expand_type_registry;

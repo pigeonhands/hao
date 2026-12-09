@@ -150,6 +150,12 @@ pub use dotnet::{
 /// ```
 pub use hao_macros::callchain;
 
+/// Derive the type-registry surface for an enum naming .NET types — hao's BCL
+/// catalog (`SystemType`, …) and a user's own registry for a custom DLL are the
+/// same kind of thing. See [`dotnet::entries::well_known`] for the trait
+/// (`TypeName` + `is_value_type`) it implements.
+pub use hao_macros::TypeRegistry;
+
 /// A [`MethodBody`](dotnet::il::MethodBody) of straight-line managed calls with
 /// typed locals plus imperative control flow (`let`, arithmetic, `if`/`for`/
 /// `while`/`loop`/`switch`, `return`, and the `raw |e| { .. }` escape hatch).

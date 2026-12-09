@@ -115,6 +115,14 @@ pub trait TypeName {
     /// strip any generic arity suffix (`` HashSet`1 `` → `HashSet`); the `&str`
     /// and tuple implementations pass the name through verbatim.
     fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>);
+
+    /// Whether this names a value type (a struct/enum), so a signature uses
+    /// `valuetype` and an instance call uses `call` (not `callvirt`). Defaults to
+    /// `false`; a `#[derive(TypeRegistry)]` enum reports its `#[registry(value_type)]`
+    /// variants, and a plain string/tuple name can't know, so it stays `false`.
+    fn is_value_type(&self) -> bool {
+        false
+    }
 }
 
 impl TypeName for &str {

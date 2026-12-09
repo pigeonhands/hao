@@ -21,6 +21,7 @@ mod callchain;
 mod dotnet_class;
 mod dotnet_object;
 mod managed_body;
+mod registry;
 
 /// `callchain!` — a `MethodBody` for an `[UnmanagedCallersOnly]` native-call
 /// chain run in one cooperative-GC scope. See `hao::callchain!` for the full
@@ -179,4 +180,17 @@ pub fn derive_dotnet_object(input: TokenStream) -> TokenStream {
     dotnet_object::expand(input)
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
+}
+
+/// Derives the type-registry surface for an enum whose variants name .NET types
+/// (see [`registry`]): `from_type_name`/`name`/`metadata_name`/`module` plus a
+/// `TypeName` impl (with `is_value_type` from `#[registry(value_type)]`). The enum
+/// must also derive `strum::{EnumString, IntoStaticStr}`. `#[registry(namespace =
+/// "..", module = Assembly)]` on the enum; `#[registry(value_type)]` /
+/// `#[registry(module = Assembly)]` on a variant; `#[registry(well_known =
+/// Variant)]` ties it into hao's central `WellKnown` aggregate.
+#[proc_macro_derive(TypeRegistry, attributes(registry))]
+pub fn derive_type_registry(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    registry::expand_type_registry(&input).into()
 }
