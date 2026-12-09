@@ -111,6 +111,12 @@ pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
         } else if content.peek(kw::str) {
             content.parse::<kw::str>()?;
             out.push(Arg::Str(content.parse()?));
+        } else if content.peek(syn::LitStr) {
+            // A bare string literal: no `str` tag needed (it can't be a local).
+            out.push(Arg::Str(content.parse()?));
+        } else if content.peek(syn::LitInt) {
+            // A bare integer literal: no `const` tag needed.
+            out.push(Arg::Const(content.parse()?));
         } else {
             out.push(Arg::Local(content.parse()?));
         }
@@ -416,6 +422,13 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
 
     if input.peek(kw::str) {
         input.parse::<kw::str>()?;
+        let s: Expr = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetStr { dst, ty, s });
+    }
+    // A bare string literal RHS: no `str` tag needed (a bare int RHS already
+    // works via the `Operand` fallback below).
+    if input.peek(syn::LitStr) {
         let s: Expr = input.parse()?;
         input.parse::<Token![;]>()?;
         return Ok(Stmt::LetStr { dst, ty, s });

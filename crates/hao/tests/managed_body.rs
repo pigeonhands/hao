@@ -276,6 +276,48 @@ fn import_block_matches_manual_imports() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// A bare string/integer literal needs no `str`/`const` tag (a literal can't be a
+/// managed local), producing the same IL as the tagged form.
+#[test]
+fn literal_args_infer_str_const() {
+    use hao::prelude::well_known::ConsoleMethod;
+
+    let mut module = test_module();
+    let inferred = hao::managed_body! {
+        module: &mut module,
+        import {
+            write_str = ConsoleMethod::WriteLineStr;
+            write_i32 = ConsoleMethod::WriteLineI32;
+        }
+        result: (),
+        body {
+            let s: string = "hi";
+            write_str(s);
+            write_str("inline");
+            write_i32(7);
+        },
+    }
+    .unwrap();
+
+    let tagged = hao::managed_body! {
+        module: &mut module,
+        import {
+            write_str = ConsoleMethod::WriteLineStr;
+            write_i32 = ConsoleMethod::WriteLineI32;
+        }
+        result: (),
+        body {
+            let s: string = str "hi";
+            write_str(s);
+            write_str(str "inline");
+            write_i32(const 7);
+        },
+    }
+    .unwrap();
+
+    assert_eq!(inferred.instructions, tagged.instructions);
+}
+
 /// A prefix-free instance-method import derives its call kind from the catalog,
 /// including `Instance` (`call`) for a value-type receiver — so dropping the
 /// `instance` prefix on `GetFunctionPointer` (receiver `RuntimeMethodHandle`, a
