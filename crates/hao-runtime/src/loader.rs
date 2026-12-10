@@ -104,10 +104,9 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 // Every well-known type/method the bodies below call, imported
                 // once and shared by all of them.
                 import {
-                    // Methods call type-qualified (`Type.M(..)`) when static,
-                    // `recv.M(..)` when instance; the kind is derived from the
-                    // catalog (no prefix) except the value-type receiver below.
-                    valuetype SystemType::RuntimeMethodHandle;
+                    // Bare `Path;` imports a registry type or method; its
+                    // class/valuetype and call kind are derived from the catalog.
+                    SystemType::RuntimeMethodHandle;
 
                     class SystemType::Type {
                         TypeExtMethod::GetTypeStatic,
@@ -160,19 +159,17 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         IEnumeratorMethod::GetCurrent,
                     }
 
-                    // Flat: `GetEnumerator` on an `object` receiver (not a group
-                    // type), `GetName` on a `MethodInfo` (inherited from `MemberInfo`,
-                    // so it can't resolve by the receiver's type), `GetLength` on a
-                    // primitive `string` receiver, the value-type receiver
-                    // (`GetFunctionPointer` → `instance`, not callvirt), and the
-                    // single-method helpers.
+                    // Single methods: bare where the catalog name is wanted
+                    // (`GetName` on a `MethodInfo` — inherited from `MemberInfo` —
+                    // `GetLength` on a `string`, `GetFunctionPointer` on the
+                    // value-type handle), aliased where a clearer local name helps.
+                    MemberInfoMethod::GetName;
+                    StringMethod::GetLength;
+                    RuntimeMethodHandleMethod::GetFunctionPointer;
                     get_enumerator = IEnumerableMethod::GetEnumerator;
-                    GetName = MemberInfoMethod::GetName;
-                    GetLength = StringMethod::GetLength;
                     string_equals = StringExtMethod::OpEquality;
                     prepare = RuntimeHelpersMethod::PrepareMethod;
                     hresult = ExceptionMethod::GetHResult;
-                    GetFunctionPointer = RuntimeMethodHandleMethod::GetFunctionPointer;
                 }
 
                 // `try { Assembly.LoadFrom(PtrToStringAuto(path)); 0 }

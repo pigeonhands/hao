@@ -124,12 +124,18 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 }
                 group_entries.push(quote!(#type_name: #(#names)*));
             }
-            Import::Bare { name, .. } => {
-                return Err(syn::Error::new_spanned(
-                    name,
-                    "a bare `<Path>;` registry import isn't supported in a class-level \
-                     `import {}` yet; use `type`/`class`/`valuetype` or a flat `name = ..`",
-                ));
+            // A bare `<Path>;` import resolves via `RegistryImport` once in the
+            // registration closure (a `TypeSig` for a type, a `ManagedMethod` for a
+            // method) and is shared with every body by reference, like a method.
+            Import::Bare { name, path } => {
+                let local = format_ident!("__reg_{}", name);
+                resolution.extend(quote! {
+                    #[allow(non_snake_case)]
+                    let #local = ::hao::dotnet::entries::well_known::RegistryImport::import_into(
+                        #path, __module,
+                    )?;
+                });
+                imported_entries.push(quote!(#name = &#local));
             }
         }
     }
