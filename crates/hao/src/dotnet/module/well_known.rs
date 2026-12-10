@@ -3,11 +3,11 @@
 //! the member itself.
 
 use super::Module;
-use crate::dotnet::entries::well_known::{TypeName, WellKnown};
+use crate::dotnet::entries::well_known::{RegistryImport, TypeName, WellKnown};
 use crate::dotnet::entries::{
     ResolutionScope, TypeDefOrRef, WellKnownMethod, WellKnownModule, WellKnownSigType,
 };
-use crate::dotnet::il::MemberToken;
+use crate::dotnet::il::{ManagedMethod, MemberToken};
 use crate::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
 use crate::error::{HaoError, Result};
 
@@ -25,6 +25,19 @@ impl Module {
         let ty = self.import_declaring_type(method)?;
         let signature = self.well_known_method_sig(method)?;
         self.import_method_on(&ty, method.method_name(), signature)
+    }
+
+    /// Imports any *registry* method — a built-in [`WellKnownMethod`] (or its
+    /// sub-enum) or a `#[derive(MethodRegistry)]` method from a custom DLL — in one
+    /// call, returning its member token. The registry-general counterpart of
+    /// [`import_well_known_method`](Self::import_well_known_method); it resolves the
+    /// method through [`RegistryImport`] (so `import_registry_method(MyDll::Foo)`
+    /// works) and drops the call-kind, which the IL macros derive themselves.
+    pub fn import_registry_method<M>(&mut self, method: M) -> Result<MemberToken>
+    where
+        M: RegistryImport<Imported = ManagedMethod>,
+    {
+        Ok(method.import_into(self)?.token)
     }
 
     /// Imports a well-known method in its *instantiated* form — the reference real

@@ -65,6 +65,27 @@ fn aggregate_full_names_and_lookup() {
 }
 
 #[test]
+fn import_registry_method_matches_well_known() {
+    use hao::dotnet::entries::well_known::ConsoleMethod;
+    use hao::prelude::*;
+
+    let mut module = Module::new(
+        "T",
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    // The generic registry importer yields the same member token as the
+    // well-known importer for a built-in method.
+    let via_registry = module
+        .import_registry_method(ConsoleMethod::WriteLineStr)
+        .unwrap();
+    let via_wk = module
+        .import_well_known_method(ConsoleMethod::WriteLineStr)
+        .unwrap();
+    assert_eq!(via_registry, via_wk);
+}
+
+#[test]
 fn module_defaults_and_overrides() {
     // Default: System types live in System.Runtime.
     assert_eq!(
