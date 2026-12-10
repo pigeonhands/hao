@@ -3,14 +3,12 @@
 //! to its [`WellKnown`](super::WellKnown) variant and generates their
 //! `from_type_name`/`name`/[`TypeName`](super::TypeName) impls.
 
-use strum::{EnumString, IntoStaticStr};
-
 use crate::TypeRegistry;
 
 /// Well-known types in the `System` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System", module = SystemRuntime)]
 pub enum SystemType {
@@ -52,7 +50,7 @@ pub enum SystemType {
     #[registry(value_type)]
     UIntPtr,
     Array,
-    #[strum(serialize = "Nullable`1")]
+    #[registry(name = "Nullable`1")]
     #[registry(value_type)]
     Nullable_1,
     #[registry(value_type)]
@@ -84,111 +82,111 @@ pub enum SystemType {
     IFormattable,
     MarshalByRefObject,
     Type,
-    #[strum(serialize = "Func`1")]
+    #[registry(name = "Func`1")]
     Func_1,
-    #[strum(serialize = "Func`2")]
+    #[registry(name = "Func`2")]
     Func_2,
-    #[strum(serialize = "Func`3")]
+    #[registry(name = "Func`3")]
     Func_3,
-    #[strum(serialize = "Func`4")]
+    #[registry(name = "Func`4")]
     Func_4,
-    #[strum(serialize = "Func`5")]
+    #[registry(name = "Func`5")]
     Func_5,
-    #[strum(serialize = "Func`6")]
+    #[registry(name = "Func`6")]
     Func_6,
-    #[strum(serialize = "Func`7")]
+    #[registry(name = "Func`7")]
     Func_7,
-    #[strum(serialize = "Func`8")]
+    #[registry(name = "Func`8")]
     Func_8,
-    #[strum(serialize = "Func`9")]
+    #[registry(name = "Func`9")]
     Func_9,
-    #[strum(serialize = "Func`10")]
+    #[registry(name = "Func`10")]
     Func_10,
-    #[strum(serialize = "Func`11")]
+    #[registry(name = "Func`11")]
     Func_11,
-    #[strum(serialize = "Func`12")]
+    #[registry(name = "Func`12")]
     Func_12,
-    #[strum(serialize = "Func`13")]
+    #[registry(name = "Func`13")]
     Func_13,
-    #[strum(serialize = "Func`14")]
+    #[registry(name = "Func`14")]
     Func_14,
-    #[strum(serialize = "Func`15")]
+    #[registry(name = "Func`15")]
     Func_15,
-    #[strum(serialize = "Func`16")]
+    #[registry(name = "Func`16")]
     Func_16,
-    #[strum(serialize = "Func`17")]
+    #[registry(name = "Func`17")]
     Func_17,
     Action,
-    #[strum(serialize = "Action`1")]
+    #[registry(name = "Action`1")]
     Action_1,
-    #[strum(serialize = "Action`2")]
+    #[registry(name = "Action`2")]
     Action_2,
-    #[strum(serialize = "Action`3")]
+    #[registry(name = "Action`3")]
     Action_3,
-    #[strum(serialize = "Action`4")]
+    #[registry(name = "Action`4")]
     Action_4,
-    #[strum(serialize = "Action`5")]
+    #[registry(name = "Action`5")]
     Action_5,
-    #[strum(serialize = "Action`6")]
+    #[registry(name = "Action`6")]
     Action_6,
-    #[strum(serialize = "Action`7")]
+    #[registry(name = "Action`7")]
     Action_7,
-    #[strum(serialize = "Action`8")]
+    #[registry(name = "Action`8")]
     Action_8,
-    #[strum(serialize = "Action`9")]
+    #[registry(name = "Action`9")]
     Action_9,
-    #[strum(serialize = "Action`10")]
+    #[registry(name = "Action`10")]
     Action_10,
-    #[strum(serialize = "Action`11")]
+    #[registry(name = "Action`11")]
     Action_11,
-    #[strum(serialize = "Action`12")]
+    #[registry(name = "Action`12")]
     Action_12,
-    #[strum(serialize = "Action`13")]
+    #[registry(name = "Action`13")]
     Action_13,
-    #[strum(serialize = "Action`14")]
+    #[registry(name = "Action`14")]
     Action_14,
-    #[strum(serialize = "Action`15")]
+    #[registry(name = "Action`15")]
     Action_15,
-    #[strum(serialize = "Action`16")]
+    #[registry(name = "Action`16")]
     Action_16,
     Activator,
     AttributeUsageAttribute,
     ParamArrayAttribute,
     NonSerializedAttribute,
     STAThreadAttribute,
-    #[strum(serialize = "IEquatable`1")]
+    #[registry(name = "IEquatable`1")]
     IEquatable_1,
     NotSupportedException,
     Environment,
     IFormatProvider,
-    #[strum(serialize = "ValueTuple`1")]
+    #[registry(name = "ValueTuple`1")]
     ValueTuple_1,
-    #[strum(serialize = "ValueTuple`2")]
+    #[registry(name = "ValueTuple`2")]
     ValueTuple_2,
-    #[strum(serialize = "ValueTuple`3")]
+    #[registry(name = "ValueTuple`3")]
     ValueTuple_3,
-    #[strum(serialize = "ValueTuple`4")]
+    #[registry(name = "ValueTuple`4")]
     ValueTuple_4,
-    #[strum(serialize = "ValueTuple`5")]
+    #[registry(name = "ValueTuple`5")]
     ValueTuple_5,
-    #[strum(serialize = "ValueTuple`6")]
+    #[registry(name = "ValueTuple`6")]
     ValueTuple_6,
-    #[strum(serialize = "ValueTuple`7")]
+    #[registry(name = "ValueTuple`7")]
     ValueTuple_7,
-    #[strum(serialize = "ValueTuple`8")]
+    #[registry(name = "ValueTuple`8")]
     ValueTuple_8,
     AppDomain,
     ContextBoundObject,
     SerializableAttribute,
     RuntimeMethodHandleInternal,
-    #[strum(serialize = "ByReference`1")]
+    #[registry(name = "ByReference`1")]
     ByReference_1,
     __ComObject,
     DBNull,
     ObsoleteAttribute,
-    #[strum(serialize = "Span`1")]
+    #[registry(name = "Span`1")]
     Span_1,
-    #[strum(serialize = "ReadOnlySpan`1")]
+    #[registry(name = "ReadOnlySpan`1")]
     ReadOnlySpan_1,
     Index,
     Range,
@@ -211,26 +209,26 @@ pub enum SystemType {
     HashCode,
     EventArgs,
     EventHandler,
-    #[strum(serialize = "EventHandler`1")]
+    #[registry(name = "EventHandler`1")]
     EventHandler_1,
     IComparable,
-    #[strum(serialize = "IComparable`1")]
+    #[registry(name = "IComparable`1")]
     IComparable_1,
     ICloneable,
     WeakReference,
-    #[strum(serialize = "WeakReference`1")]
+    #[registry(name = "WeakReference`1")]
     WeakReference_1,
-    #[strum(serialize = "Lazy`1")]
+    #[registry(name = "Lazy`1")]
     Lazy_1,
-    #[strum(serialize = "Progress`1")]
+    #[registry(name = "Progress`1")]
     Progress_1,
-    #[strum(serialize = "IProgress`1")]
+    #[registry(name = "IProgress`1")]
     IProgress_1,
-    #[strum(serialize = "Comparison`1")]
+    #[registry(name = "Comparison`1")]
     Comparison_1,
-    #[strum(serialize = "Predicate`1")]
+    #[registry(name = "Predicate`1")]
     Predicate_1,
-    #[strum(serialize = "Converter`2")]
+    #[registry(name = "Converter`2")]
     Converter_2,
     StringComparison,
     StringSplitOptions,
@@ -258,7 +256,7 @@ pub enum SystemType {
 /// Well-known types in the `System.Runtime.CompilerServices` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Runtime.CompilerServices", module = SystemRuntime)]
 pub enum SystemRuntimeCompilerServicesType {
@@ -271,9 +269,9 @@ pub enum SystemRuntimeCompilerServicesType {
     CallerArgumentExpressionAttribute,
     ModuleInitializerAttribute,
     SkipLocalsInitAttribute,
-    #[strum(serialize = "StrongBox`1")]
+    #[registry(name = "StrongBox`1")]
     StrongBox_1,
-    #[strum(serialize = "ConditionalWeakTable`2")]
+    #[registry(name = "ConditionalWeakTable`2")]
     ConditionalWeakTable_2,
     IsVolatile,
     FormattableStringFactory,
@@ -296,13 +294,13 @@ pub enum SystemRuntimeCompilerServicesType {
     DynamicAttribute,
     CallSiteBinder,
     CallSite,
-    #[strum(serialize = "CallSite`1")]
+    #[registry(name = "CallSite`1")]
     CallSite_1,
     ICriticalNotifyCompletion,
     IAsyncStateMachine,
     AsyncVoidMethodBuilder,
     AsyncTaskMethodBuilder,
-    #[strum(serialize = "AsyncTaskMethodBuilder`1")]
+    #[registry(name = "AsyncTaskMethodBuilder`1")]
     AsyncTaskMethodBuilder_1,
     AsyncStateMachineAttribute,
     IteratorStateMachineAttribute,
@@ -326,70 +324,70 @@ pub enum SystemRuntimeCompilerServicesType {
 /// Well-known types in the `System.Collections.Generic` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Collections.Generic", module = SystemCollections)]
 pub enum SystemCollectionsGenericType {
-    #[strum(serialize = "HashSet`1")]
+    #[registry(name = "HashSet`1")]
     HashSet_1,
-    #[strum(serialize = "Queue`1")]
+    #[registry(name = "Queue`1")]
     Queue_1,
-    #[strum(serialize = "Stack`1")]
+    #[registry(name = "Stack`1")]
     Stack_1,
-    #[strum(serialize = "LinkedList`1")]
+    #[registry(name = "LinkedList`1")]
     LinkedList_1,
-    #[strum(serialize = "SortedDictionary`2")]
+    #[registry(name = "SortedDictionary`2")]
     SortedDictionary_2,
-    #[strum(serialize = "SortedList`2")]
+    #[registry(name = "SortedList`2")]
     SortedList_2,
-    #[strum(serialize = "SortedSet`1")]
+    #[registry(name = "SortedSet`1")]
     SortedSet_1,
-    #[strum(serialize = "ISet`1")]
+    #[registry(name = "ISet`1")]
     ISet_1,
-    #[strum(serialize = "IReadOnlySet`1")]
+    #[registry(name = "IReadOnlySet`1")]
     IReadOnlySet_1,
-    #[strum(serialize = "IComparer`1")]
+    #[registry(name = "IComparer`1")]
     IComparer_1,
-    #[strum(serialize = "IEqualityComparer`1")]
+    #[registry(name = "IEqualityComparer`1")]
     IEqualityComparer_1,
-    #[strum(serialize = "Comparer`1")]
+    #[registry(name = "Comparer`1")]
     Comparer_1,
-    #[strum(serialize = "IEnumerable`1")]
+    #[registry(name = "IEnumerable`1")]
     #[registry(module = SystemRuntime)]
     IEnumerable_1,
-    #[strum(serialize = "IList`1")]
+    #[registry(name = "IList`1")]
     IList_1,
-    #[strum(serialize = "ICollection`1")]
+    #[registry(name = "ICollection`1")]
     ICollection_1,
-    #[strum(serialize = "IEnumerator`1")]
+    #[registry(name = "IEnumerator`1")]
     #[registry(module = SystemRuntime)]
     IEnumerator_1,
-    #[strum(serialize = "IReadOnlyList`1")]
+    #[registry(name = "IReadOnlyList`1")]
     IReadOnlyList_1,
-    #[strum(serialize = "IReadOnlyCollection`1")]
+    #[registry(name = "IReadOnlyCollection`1")]
     IReadOnlyCollection_1,
-    #[strum(serialize = "EqualityComparer`1")]
+    #[registry(name = "EqualityComparer`1")]
     EqualityComparer_1,
-    #[strum(serialize = "List`1")]
+    #[registry(name = "List`1")]
     List_1,
-    #[strum(serialize = "IDictionary`2")]
+    #[registry(name = "IDictionary`2")]
     IDictionary_2,
-    #[strum(serialize = "Dictionary`2")]
+    #[registry(name = "Dictionary`2")]
     Dictionary_2,
-    #[strum(serialize = "IReadOnlyDictionary`2")]
+    #[registry(name = "IReadOnlyDictionary`2")]
     IReadOnlyDictionary_2,
-    #[strum(serialize = "KeyValuePair`2")]
+    #[registry(name = "KeyValuePair`2")]
     KeyValuePair_2,
-    #[strum(serialize = "IAsyncEnumerable`1")]
+    #[registry(name = "IAsyncEnumerable`1")]
     IAsyncEnumerable_1,
-    #[strum(serialize = "IAsyncEnumerator`1")]
+    #[registry(name = "IAsyncEnumerator`1")]
     IAsyncEnumerator_1,
 }
 
 /// Well-known types in the `System.Collections` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Collections", module = SystemCollections)]
 pub enum SystemCollectionsType {
@@ -414,20 +412,20 @@ pub enum SystemCollectionsType {
 /// Well-known types in the `System.Collections.ObjectModel` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Collections.ObjectModel", module = SystemObjectModel)]
 pub enum SystemCollectionsObjectModelType {
-    #[strum(serialize = "Collection`1")]
+    #[registry(name = "Collection`1")]
     Collection_1,
-    #[strum(serialize = "ReadOnlyCollection`1")]
+    #[registry(name = "ReadOnlyCollection`1")]
     ReadOnlyCollection_1,
 }
 
 /// Well-known types in the `System.Collections.Specialized` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Collections.Specialized", module = SystemCollections)]
 pub enum SystemCollectionsSpecializedType {
@@ -437,7 +435,7 @@ pub enum SystemCollectionsSpecializedType {
 /// Well-known types in the `System.Reflection` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Reflection", module = SystemRuntime)]
 pub enum SystemReflectionType {
@@ -473,7 +471,7 @@ pub enum SystemReflectionType {
 /// Well-known types in the `System.Diagnostics` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Diagnostics", module = SystemRuntime)]
 pub enum SystemDiagnosticsType {
@@ -499,7 +497,7 @@ pub enum SystemDiagnosticsType {
 /// Well-known types in the `System.Runtime.ExceptionServices` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Runtime.ExceptionServices", module = SystemRuntime)]
 pub enum SystemRuntimeExceptionServicesType {
@@ -509,7 +507,7 @@ pub enum SystemRuntimeExceptionServicesType {
 /// Well-known types in the `System.Runtime.InteropServices` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Runtime.InteropServices", module = SystemRuntimeInteropServices)]
 pub enum SystemRuntimeInteropServicesType {
@@ -564,12 +562,12 @@ pub enum SystemRuntimeInteropServicesType {
 /// Well-known types in the `System.Threading.Tasks` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Threading.Tasks", module = SystemThreadingTasks)]
 pub enum SystemThreadingTasksType {
     TaskCompletionSource,
-    #[strum(serialize = "TaskCompletionSource`1")]
+    #[registry(name = "TaskCompletionSource`1")]
     TaskCompletionSource_1,
     TaskScheduler,
     Parallel,
@@ -578,9 +576,9 @@ pub enum SystemThreadingTasksType {
     TaskCreationOptions,
     TaskContinuationOptions,
     Task,
-    #[strum(serialize = "Task`1")]
+    #[registry(name = "Task`1")]
     Task_1,
-    #[strum(serialize = "ValueTask`1")]
+    #[registry(name = "ValueTask`1")]
     ValueTask_1,
     ValueTask,
 }
@@ -588,7 +586,7 @@ pub enum SystemThreadingTasksType {
 /// Well-known types in the `System.Threading` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Threading", module = SystemThreading)]
 pub enum SystemThreadingType {
@@ -615,7 +613,7 @@ pub enum SystemThreadingType {
 /// Well-known types in the `Microsoft.CSharp.RuntimeBinder` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "Microsoft.CSharp.RuntimeBinder", module = MicrosoftCSharp)]
 pub enum MicrosoftCSharpRuntimeBinderType {
@@ -628,7 +626,7 @@ pub enum MicrosoftCSharpRuntimeBinderType {
 /// Well-known types in the `Microsoft.VisualBasic` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "Microsoft.VisualBasic", module = MicrosoftVisualBasic)]
 pub enum MicrosoftVisualBasicType {
@@ -646,7 +644,7 @@ pub enum MicrosoftVisualBasicType {
 /// Well-known types in the `Microsoft.VisualBasic.CompilerServices` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "Microsoft.VisualBasic.CompilerServices", module = MicrosoftVisualBasic)]
 pub enum MicrosoftVisualBasicCompilerServicesType {
@@ -668,7 +666,7 @@ pub enum MicrosoftVisualBasicCompilerServicesType {
 /// Well-known types in the `Microsoft.VisualBasic.ApplicationServices` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "Microsoft.VisualBasic.ApplicationServices", module = MicrosoftVisualBasic)]
 pub enum MicrosoftVisualBasicApplicationServicesType {
@@ -679,12 +677,12 @@ pub enum MicrosoftVisualBasicApplicationServicesType {
 /// Well-known types in the `System.Runtime.InteropServices.WindowsRuntime` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Runtime.InteropServices.WindowsRuntime", module = SystemRuntimeInteropServices)]
 pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
     EventRegistrationToken,
-    #[strum(serialize = "EventRegistrationTokenTable`1")]
+    #[registry(name = "EventRegistrationTokenTable`1")]
     EventRegistrationTokenTable_1,
     WindowsRuntimeMarshal,
     RuntimeClass,
@@ -693,23 +691,23 @@ pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
 /// Well-known types in the `Windows.Foundation` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "Windows.Foundation", module = SystemRuntime)]
 pub enum WindowsFoundationType {
     IAsyncAction,
-    #[strum(serialize = "IAsyncActionWithProgress`1")]
+    #[registry(name = "IAsyncActionWithProgress`1")]
     IAsyncActionWithProgress_1,
-    #[strum(serialize = "IAsyncOperation`1")]
+    #[registry(name = "IAsyncOperation`1")]
     IAsyncOperation_1,
-    #[strum(serialize = "IAsyncOperationWithProgress`2")]
+    #[registry(name = "IAsyncOperationWithProgress`2")]
     IAsyncOperationWithProgress_2,
 }
 
 /// Well-known types in the `System.ComponentModel` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.ComponentModel", module = SystemComponentModelPrimitives)]
 pub enum SystemComponentModelType {
@@ -722,28 +720,28 @@ pub enum SystemComponentModelType {
 /// Well-known types in the `System.Linq` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Linq", module = SystemLinq)]
 pub enum SystemLinqType {
     Enumerable,
     IQueryable,
-    #[strum(serialize = "IQueryable`1")]
+    #[registry(name = "IQueryable`1")]
     IQueryable_1,
     SystemCore_EnumerableDebugView,
-    #[strum(serialize = "SystemCore_EnumerableDebugView`1")]
+    #[registry(name = "SystemCore_EnumerableDebugView`1")]
     SystemCore_EnumerableDebugView_1,
 }
 
 /// Well-known types in the `System.Linq.Expressions` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Linq.Expressions", module = SystemLinqExpressions)]
 pub enum SystemLinqExpressionsType {
     Expression,
-    #[strum(serialize = "Expression`1")]
+    #[registry(name = "Expression`1")]
     Expression_1,
     ParameterExpression,
     ElementInit,
@@ -754,7 +752,7 @@ pub enum SystemLinqExpressionsType {
 /// Well-known types in the `System.Xml.Linq` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Xml.Linq", module = SystemXmlLinq)]
 pub enum SystemXmlLinqType {
@@ -775,7 +773,7 @@ pub enum SystemXmlLinqType {
 /// Well-known types in the `System.Security` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Security", module = SystemRuntime)]
 pub enum SystemSecurityType {
@@ -785,7 +783,7 @@ pub enum SystemSecurityType {
 /// Well-known types in the `System.Security.Permissions` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Security.Permissions", module = SystemRuntime)]
 pub enum SystemSecurityPermissionsType {
@@ -798,7 +796,7 @@ pub enum SystemSecurityPermissionsType {
 /// Well-known types in the `System.Windows.Forms` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Windows.Forms", module = SystemWindowsForms)]
 pub enum SystemWindowsFormsType {
@@ -809,7 +807,7 @@ pub enum SystemWindowsFormsType {
 /// Well-known types in the `System.Runtime` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Runtime", module = SystemRuntime)]
 pub enum SystemRuntimeType {
@@ -819,7 +817,7 @@ pub enum SystemRuntimeType {
 /// Well-known types in the `System.Text` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Text", module = SystemRuntime)]
 pub enum SystemTextType {
@@ -836,7 +834,7 @@ pub enum SystemTextType {
 /// metadata namespace is empty; its enclosing type is given by the `nested`
 /// section of the namespace table (`namespaces.rs`).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "", module = SystemRuntime)]
 pub enum StringBuilderNestedType {
@@ -846,15 +844,15 @@ pub enum StringBuilderNestedType {
 /// Well-known types in the `System.Threading.Tasks.Sources` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Threading.Tasks.Sources", module = SystemThreadingTasks)]
 pub enum SystemThreadingTasksSourcesType {
-    #[strum(serialize = "ManualResetValueTaskSourceCore`1")]
+    #[registry(name = "ManualResetValueTaskSourceCore`1")]
     ManualResetValueTaskSourceCore_1,
     ValueTaskSourceStatus,
     ValueTaskSourceOnCompletedFlags,
-    #[strum(serialize = "IValueTaskSource`1")]
+    #[registry(name = "IValueTaskSource`1")]
     IValueTaskSource_1,
     IValueTaskSource,
 }
@@ -862,7 +860,7 @@ pub enum SystemThreadingTasksSourcesType {
 /// Well-known types in the `System.IO` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.IO", module = SystemRuntime)]
 pub enum SystemIoType {
@@ -892,7 +890,7 @@ pub enum SystemIoType {
 /// Well-known types in the `System.Globalization` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Globalization", module = SystemRuntime)]
 pub enum SystemGlobalizationType {
@@ -909,7 +907,7 @@ pub enum SystemGlobalizationType {
 
 /// Well-known types in the `System.Security.Cryptography` namespace.
 #[allow(non_camel_case_types, missing_docs)]
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, EnumString, IntoStaticStr, TypeRegistry)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Security.Cryptography", module = SystemSecurityCryptography)]
 pub enum SystemSecurityCryptographyType {
