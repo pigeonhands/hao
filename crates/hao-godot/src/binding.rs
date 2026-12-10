@@ -243,4 +243,22 @@ macro_rules! bindings {
             )
             $(.with_first_param($first))?;)*
     };
+    // Method-registry form: assembly, type full name, method name and arity all come
+    // from a `MethodRegistry` variant (the same declaration that resolves against
+    // parsed metadata). An optional first-parameter type disambiguates overloads, as
+    // in the type form.
+    ($($name:ident: $m:path $(, $first:literal)?;)*) => {
+        $(#[doc = concat!(
+            "`", stringify!($m), "` (declaring type, name and arity from its registry)",
+            $(", the first parameter a `", $first, "`",)? "."
+        )]
+        pub static $name: $crate::binding::Binding =
+            $crate::binding::Binding::new(
+                $m.declaring().module(),
+                $m.declaring().full_name(),
+                $m.method_name(),
+                $m.param_count(),
+            )
+            $(.with_first_param($first))?;)*
+    };
 }
