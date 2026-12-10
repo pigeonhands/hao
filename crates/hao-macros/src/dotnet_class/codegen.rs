@@ -60,6 +60,33 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
         Ok((res, quote!(#name = &#local)))
     }
 
+    // Like `method`, but for a method of a generic instance: imported instantiated
+    // for `type_arg_sigs` via `import_well_known_method_generic`.
+    fn method_generic(
+        name: &syn::Ident,
+        local: &syn::Ident,
+        kind: &Option<syn::Ident>,
+        wk: TokenStream,
+        type_arg_sigs: &[TokenStream],
+    ) -> syn::Result<(TokenStream, TokenStream)> {
+        let k = kind_expr(kind)?;
+        let res = quote! {
+            #[allow(non_snake_case)]
+            let #local = {
+                let __wk = #wk;
+                ::hao::dotnet::il::ManagedMethod::new(
+                    __module.import_well_known_method_generic(
+                        __wk,
+                        &[ #(#type_arg_sigs),* ],
+                        &[],
+                    )?,
+                    #k,
+                )
+            };
+        };
+        Ok((res, quote!(#name = &#local)))
+    }
+
     let mut resolution = TokenStream::new();
     let mut type_entries = Vec::new();
     let mut imported_entries = Vec::new();
@@ -99,28 +126,24 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 type_args,
                 methods,
             } => {
-                if !type_args.is_empty() {
-                    return Err(syn::Error::new_spanned(
-                        type_name,
-                        "a generic-instance group (`class Name<Args> = ..`) isn't supported in a \
-                         class-level `import {}` yet — put it in a method's own `import {}`",
-                    ));
-                }
                 let tlocal = format_ident!("__wk_{}", type_name);
+                // The (open, for a generic group) type, usable in signatures and as
+                // the open of a `Name<Args>` local type.
                 resolution.extend(quote! {
                     #[allow(non_snake_case)]
                     let #tlocal = __module.corlib_type(#ty)?;
                 });
                 type_entries.push(quote!(#type_name: class(#tlocal.clone())));
+                let arg_sigs: Vec<TokenStream> = type_args.iter().map(|a| a.type_sig()).collect();
                 let mut names = Vec::new();
                 for (m, kind, wk) in methods {
                     let gname = group_method_ident(&type_name.to_string(), &m.to_string());
-                    let (res, entry) = method(
-                        &gname,
-                        &format_ident!("__wkg_{}_{}", type_name, m),
-                        kind,
-                        quote!(#wk),
-                    )?;
+                    let local = format_ident!("__wkg_{}_{}", type_name, m);
+                    let (res, entry) = if arg_sigs.is_empty() {
+                        method(&gname, &local, kind, quote!(#wk))?
+                    } else {
+                        method_generic(&gname, &local, kind, quote!(#wk), &arg_sigs)?
+                    };
                     resolution.extend(res);
                     imported_entries.push(entry);
                     // Mark the ctor member so the body's `new Type(..)` finds it.

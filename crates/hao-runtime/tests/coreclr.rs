@@ -196,3 +196,12 @@ fn find_method_skips_generic_definitions_and_matches_the_first_param() {
         .find_method_from_loaded_typed("Overloads", "Over.Picks", "Pick", 1, "System.Double")
         .is_err());
 }
+
+/// The loader's `Enumerate` helper is now built with `List<object>` (newobj +
+/// generic `Add`/`ToArray` callvirts). JIT-compiling it proves that
+/// generic-instance IL is valid.
+#[test]
+fn loader_enumerate_with_generic_list_jits() {
+    let runtime = Runtime::coreclr().unwrap();
+    runtime.warm_enumerate().unwrap();
+}

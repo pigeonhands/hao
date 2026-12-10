@@ -11,10 +11,10 @@
 //! materializer — stay hand-built `Emitter` closures.
 
 use hao::prelude::well_known::{
-    AppDomainMethod, ArrayListMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags,
-    ExceptionMethod, GcMethod, IEnumerableMethod, IEnumeratorMethod, MarshalMethod,
-    MemberInfoMethod, MethodBaseMethod, ParameterInfoMethod, RuntimeHelpersMethod,
-    RuntimeMethodHandleMethod, StringExtMethod, StringMethod, SystemCollectionsType,
+    AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionMethod, GcMethod,
+    IEnumerableMethod, IEnumeratorMethod, ListTMethod, MarshalMethod, MemberInfoMethod,
+    MethodBaseMethod, ParameterInfoMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
+    StringExtMethod, StringMethod, SystemCollectionsGenericType, SystemCollectionsType,
     SystemReflectionType, SystemRuntimeInteropServicesType, SystemType, TypeExtMethod, TypeMethod,
 };
 use hao::prelude::*;
@@ -149,10 +149,10 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         GcMethod::TryStartNoGCRegion,
                         GcMethod::EndNoGCRegion,
                     }
-                    class SystemCollectionsType::ArrayList {
-                        ctor ArrayListMethod::New,
-                        ArrayListMethod::Add,
-                        ArrayListMethod::ToArray,
+                    class List<object> = SystemCollectionsGenericType::List_1 {
+                        ctor ListTMethod::New,
+                        ListTMethod::Add,
+                        ListTMethod::ToArray,
                     }
                     class SystemCollectionsType::IEnumerator {
                         IEnumeratorMethod::MoveNext,
@@ -391,18 +391,18 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 // NOT unmanaged_callers_only: called from a cooperative-mode
                 // thread via its JIT entry, so it must not carry the UCO prolog.
                 //
-                // `try { var list = new ArrayList();
+                // `try { var list = new List<object>();
                 //        foreach (var x in (IEnumerable)enumerable) list.Add(x);
                 //        return list.ToArray(); }
                 //  catch (Exception) { return null; }`
                 fn Enumerate(enumerable: object) -> [object] = managed {
                     exception: exception.clone(),
                     body {
-                        let list: ArrayList = new ArrayList();
+                        let list: List<object> = new List<object>();
                         let en: IEnumerator = enumerable.get_enumerator();
                         while en.MoveNext() {
                             let cur: object = en.GetCurrent();
-                            _ = list.Add(cur); // ArrayList.Add returns the insert index
+                            list.Add(cur); // List<object>.Add(object) returns void
                         }
                         result = list.ToArray();
                     },
