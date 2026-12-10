@@ -1,9 +1,13 @@
 //! `#[derive(MethodRegistry)]` — a *method registry* is an enum whose variants
 //! name the methods of one declaring type, each carrying its signature in a
 //! `#[sig(..)]` attribute (the signature can't be an enum discriminant, since
-//! those must be const expressions). The derive generates the naming + call-kind +
-//! signature surface and a `RegistryImport` impl, so a custom DLL's methods import
-//! the same way hao's built-in `WellKnownMethod`s do.
+//! those must be const expressions). One declaration serves two consumers: a
+//! `RegistryImport` impl is the *static/metadata* path (resolve/import the method
+//! against a parsed `Module`, building the full `MethodSig` from the signature), and
+//! inherent `const fn`s — `method_name()`, `param_count()`, `declaring()` — are the
+//! *runtime* path (name a native-pointer lookup with no `Module`). So a custom DLL's
+//! methods import the same way hao's built-in `WellKnownMethod`s do, and the same
+//! enum can drive a runtime binding.
 //!
 //! ```ignore
 //! #[derive(MethodRegistry)]
@@ -251,8 +255,29 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         ));
     };
 
+    // The declaring type, recovered from the `on` *variant* expression (e.g.
+    // `GodotType::GD` → the type `GodotType`), so the runtime accessors can hand it
+    // back for a native-lookup binding. Only when `on` is a path with >= 2 segments;
+    // otherwise `declaring()` is omitted (the metadata/`RegistryImport` path still
+    // works regardless).
+    let declaring_type: Option<syn::Path> = match &on {
+        Expr::Path(ep) if ep.path.segments.len() >= 2 => {
+            let mut p = ep.path.clone();
+            p.segments = p
+                .segments
+                .iter()
+                .take(p.segments.len() - 1)
+                .cloned()
+                .collect();
+            Some(p)
+        }
+        _ => None,
+    };
+
     // Per variant: its `#[sig(..)]`.
     let mut arms = Vec::new();
+    let mut name_arms = Vec::new();
+    let mut count_arms = Vec::new();
     for variant in &data.variants {
         let vname = &variant.ident;
         let sig_attr = variant
@@ -262,6 +287,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             .ok_or_else(|| syn::Error::new_spanned(variant, "each variant needs a `#[sig(..)]`"))?;
         let sig: Sig = sig_attr.parse_args()?;
         let name_lit = &sig.name;
+        // Runtime (native-lookup) data: the method name and its arity (optional
+        // parameters included — the user lists them, as `this` is implicit).
+        let param_count = proc_macro2::Literal::i32_unsuffixed(sig.params.len() as i32);
+        name_arms.push(quote!(Self::#vname => #name_lit,));
+        count_arms.push(quote!(Self::#vname => #param_count,));
         let kind = &sig.kind;
         let call_kind = match kind.to_string().as_str() {
             "static" => quote!(::hao::dotnet::il::CallKind::Static),
@@ -295,7 +325,40 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         });
     }
 
+    // The declaring-type accessor, when `on` is a path we could split (all real
+    // uses are, e.g. `GodotType::GD`). `.module()`/`.full_name()` on the returned
+    // value name the type for a native lookup — `&'static str` for a custom-assembly
+    // registry such as hao-godot's `GodotType`.
+    let declaring_fn = declaring_type.as_ref().map(|ty| {
+        quote! {
+            /// The declaring type (the `on` type) as a value: call `.full_name()` and
+            /// `.module()` on it to name a native lookup. Every variant shares it.
+            pub const fn declaring(&self) -> #ty {
+                #on
+            }
+        }
+    });
+
     Ok(quote! {
+        impl #name {
+            /// The method's metadata name.
+            pub const fn method_name(&self) -> &'static str {
+                match self {
+                    #(#name_arms)*
+                }
+            }
+
+            /// The parameter count (optional parameters included; `this` not counted)
+            /// — the arity used to pick an overload in a runtime lookup.
+            pub const fn param_count(&self) -> i32 {
+                match self {
+                    #(#count_arms)*
+                }
+            }
+
+            #declaring_fn
+        }
+
         impl ::hao::dotnet::entries::well_known::RegistryImport for #name {
             type Imported = ::hao::dotnet::il::ManagedMethod;
             fn import_into(

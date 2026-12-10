@@ -59,7 +59,7 @@ fn custom_type_registry() {
 /// A custom-DLL registry (`assembly = "Name"`): `module()` is the assembly name as a
 /// `&'static str`, and both `full_name()` and `module()` are `const fn` — so they can
 /// seed a `const`/`static`, which is how hao-godot's method bindings use them.
-#[derive(TypeRegistry, Clone, Copy)]
+#[derive(TypeRegistry, Debug, Clone, Copy, PartialEq, Eq)]
 #[registry(namespace = "Godot", assembly = "GodotSharp")]
 enum CustomDllType {
     Node,
@@ -76,4 +76,35 @@ fn custom_assembly_registry_const_usable() {
 
     assert_eq!(CustomDllType::Node2D.full_name(), "Godot.Node2D");
     assert_eq!(CustomDllType::Node2D.module(), "GodotSharp");
+}
+
+/// A `MethodRegistry` on a custom-DLL type exposes the runtime (native-lookup)
+/// surface as `const fn`s — method name, arity, and the declaring type — so a single
+/// declaration can seed a `static` binding (runtime) *and* import against a parsed
+/// module (static, via `RegistryImport`).
+#[derive(hao::MethodRegistry)]
+#[registry(on = CustomDllType::Node)]
+enum NodeMethod {
+    #[sig(instance "GetChild" (i32, bool) -> object)]
+    GetChild,
+    #[sig(instance "get_Name" () -> object)]
+    GetName,
+}
+
+#[test]
+fn method_registry_runtime_accessors() {
+    // The runtime surface is usable in a `const` (what a lazy binding needs).
+    const NAME: &str = NodeMethod::GetChild.method_name();
+    const ARITY: i32 = NodeMethod::GetChild.param_count();
+    const DECL_FULL: &str = NodeMethod::GetChild.declaring().full_name();
+    const DECL_ASM: &str = NodeMethod::GetChild.declaring().module();
+    assert_eq!(NAME, "GetChild");
+    assert_eq!(ARITY, 2); // (i32, bool) — optional params included
+    assert_eq!(DECL_FULL, "Godot.Node");
+    assert_eq!(DECL_ASM, "GodotSharp");
+
+    assert_eq!(NodeMethod::GetName.method_name(), "get_Name");
+    assert_eq!(NodeMethod::GetName.param_count(), 0);
+    // `declaring()` hands back the TypeRegistry value itself.
+    assert_eq!(NodeMethod::GetName.declaring(), CustomDllType::Node);
 }
