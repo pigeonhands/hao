@@ -32,9 +32,33 @@ struct Container {
     ident: Ident,
     data: Data<RegVariant, ()>,
     namespace: String,
-    module: Ident,
+    /// `module = <WellKnownModule>` — a built-in BCL assembly.
+    #[darling(default)]
+    module: Option<Ident>,
+    /// `assembly = "Name"` — a custom DLL's assembly (alternative to `module`).
+    #[darling(default)]
+    assembly: Option<String>,
     #[darling(default)]
     well_known: Option<Ident>,
+}
+
+impl Container {
+    /// The default-assembly expression for `module()`, and whether it is a custom
+    /// (string) assembly. Exactly one of `module`/`assembly` must be set.
+    fn assembly_expr(&self) -> syn::Result<(TokenStream, bool)> {
+        match (&self.module, &self.assembly) {
+            (Some(m), None) => Ok((
+                quote!(::hao::dotnet::entries::well_known::WellKnownModule::#m),
+                false,
+            )),
+            (None, Some(a)) => Ok((quote!(#a), true)),
+            _ => Err(syn::Error::new_spanned(
+                &self.ident,
+                "TypeRegistry needs exactly one of `#[registry(module = <WellKnownModule>)]` \
+                 or `#[registry(assembly = \"Name\")]`",
+            )),
+        }
+    }
 }
 
 #[derive(FromVariant)]
@@ -88,12 +112,16 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         Ok(c) => c,
         Err(e) => return e.write_errors(),
     };
+    let (default_assembly, is_custom) = match container.assembly_expr() {
+        Ok(x) => x,
+        Err(e) => return e.to_compile_error(),
+    };
     let Container {
         ident: name,
         data,
         namespace,
-        module,
         well_known,
+        ..
     } = container;
     let variants = data.take_enum().expect("supports(enum_unit)");
 
@@ -123,12 +151,30 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         quote!(::core::matches!(self, #(#value_types)|*))
     };
 
+    // Per-variant assembly overrides (BCL `WellKnownModule` only). A custom-
+    // assembly registry's `module()` returns `&'static str`, so a WellKnownModule
+    // override there would be a type mismatch — reject it.
+    if is_custom {
+        if let Some(v) = variants.iter().find(|v| v.module.is_some()) {
+            return syn::Error::new_spanned(
+                &v.ident,
+                "a per-variant `#[registry(module = ..)]` override isn't supported with a \
+                 custom `assembly = \"..\"` registry",
+            )
+            .to_compile_error();
+        }
+    }
     let module_overrides = variants.iter().filter_map(|v| {
         let id = &v.ident;
         v.module
             .as_ref()
             .map(|m| quote!(Self::#id => ::hao::dotnet::entries::well_known::WellKnownModule::#m,))
     });
+    let module_ret_ty = if is_custom {
+        quote!(&'static str)
+    } else {
+        quote!(::hao::dotnet::entries::well_known::WellKnownModule)
+    };
 
     // `to_well_known` / `From<Self> for WellKnown` only when the enum is part of
     // hao's central aggregate (a custom registry sets no `well_known`).
@@ -177,12 +223,13 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
                 }
             }
 
-            /// The assembly this type is referenced from.
-            pub fn module(&self) -> ::hao::dotnet::entries::well_known::WellKnownModule {
+            /// The assembly this type is referenced from (a `WellKnownModule` for a
+            /// BCL registry, or the custom DLL's assembly name).
+            pub fn module(&self) -> #module_ret_ty {
                 match self {
                     #(#module_overrides)*
                     #[allow(unreachable_patterns)]
-                    _ => ::hao::dotnet::entries::well_known::WellKnownModule::#module,
+                    _ => #default_assembly,
                 }
             }
         }

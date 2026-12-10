@@ -342,6 +342,54 @@ fn method_registry_type_generics_and_inst() {
     RegistryImport::import_into(EnumeratorTMethod::Wrap, &mut module).unwrap();
 }
 
+/// End to end: a custom DLL's own type registry (`assembly = "MyGame"`) and method
+/// registry on it, imported and called in a body — the full custom-registry story.
+#[derive(hao::TypeRegistry, Clone, Copy)]
+#[registry(namespace = "MyGame.Core", assembly = "MyGame")]
+enum MyGameType {
+    Player,
+    #[registry(value_type)]
+    Vector3,
+}
+
+#[derive(hao::MethodRegistry)]
+#[registry(on = MyGameType::Player)]
+enum MyGamePlayerMethod {
+    #[sig(instance "Respawn" () -> void)]
+    Respawn,
+    #[sig(instance "Move" ({ MyGameType::Vector3 }) -> void)]
+    Move,
+}
+
+#[test]
+fn custom_dll_registry_end_to_end() {
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import {
+            MyGameType::Player;
+            MyGameType::Vector3;
+            MyGamePlayerMethod::Respawn;
+            MyGamePlayerMethod::Move;
+        }
+        params(p: Player, v: Vector3),
+        result: (),
+        body {
+            p.Respawn();
+            p.Move(v);
+        },
+    }
+    .unwrap();
+    // Two instance calls were emitted against the custom type's methods.
+    assert_eq!(
+        body.instructions
+            .iter()
+            .filter(|i| matches!(i.opcode, OpCode::Call | OpCode::Callvirt))
+            .count(),
+        2
+    );
+}
+
 /// A bare `import { <Method>; }` binds the method (via `RegistryImport`) the same
 /// as the flat `name = <Method>` form — same member token, same derived call kind.
 #[test]

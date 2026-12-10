@@ -3,7 +3,7 @@
 //! the member itself.
 
 use super::Module;
-use crate::dotnet::entries::well_known::{RegistryImport, TypeName, WellKnown};
+use crate::dotnet::entries::well_known::{AssemblyName, RegistryImport, TypeName, WellKnown};
 use crate::dotnet::entries::{
     ResolutionScope, TypeDefOrRef, WellKnownMethod, WellKnownModule, WellKnownSigType,
 };
@@ -174,7 +174,7 @@ impl Module {
     pub fn import_type_in(
         &mut self,
         ty: impl TypeName + Copy,
-        assembly: WellKnownModule,
+        assembly: impl AssemblyName + Copy,
     ) -> Result<TypeDefOrRef> {
         if let Ok(existing) = self.import_type(ty) {
             return Ok(existing);
@@ -185,7 +185,10 @@ impl Module {
                 Some(WellKnownModule::SystemRuntime | WellKnownModule::SystemPrivateCoreLib)
             )
         });
-        if net_core && assembly != WellKnownModule::SystemRuntime {
+        // On .NET (Core), a type from any assembly other than corlib's
+        // `System.Runtime` (a BCL assembly OR a custom DLL) is referenced from that
+        // assembly; corlib provides the rest (and everything on .NET Framework).
+        if net_core && assembly.assembly_ref().name != "System.Runtime" {
             self.add_assembly_ref(assembly);
             self.import_type_from(assembly, ty)
         } else {
