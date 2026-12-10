@@ -390,6 +390,30 @@ fn custom_dll_registry_end_to_end() {
     );
 }
 
+/// A generic-instance type (`List<object>`) is usable as a local/param type: it
+/// lowers to a `TypeSig::GenericInst` built inline from the bound open type + args.
+#[test]
+fn generic_instance_local_type() {
+    use hao::dotnet::signature::TypeSig;
+    use hao::prelude::well_known::SystemCollectionsGenericType;
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import { type List = SystemCollectionsGenericType::List_1; }
+        params(_items: List<object>),
+        result: (),
+        body {
+            return;
+        },
+    }
+    .unwrap();
+    // The param local is typed as the generic instance List<object>.
+    assert!(matches!(
+        body.locals.first(),
+        Some(TypeSig::GenericInst { .. })
+    ));
+}
+
 /// A bare `import { <Method>; }` binds the method (via `RegistryImport`) the same
 /// as the flat `name = <Method>` form — same member token, same derived call kind.
 #[test]

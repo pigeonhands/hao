@@ -4,7 +4,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
-use syn::{braced, bracketed, parenthesized, Expr, Ident, LitInt, Type};
+use syn::{braced, bracketed, parenthesized, Expr, Ident, LitInt, Token, Type};
 
 /// A local/param/result type token (`$ty:tt`).
 #[derive(Clone)]
@@ -23,6 +23,13 @@ pub(crate) enum LocalType {
     Expr(Expr),
     /// A `types`-declared name.
     Named(Ident),
+    /// `Open<Arg, ..>` — a generic instance (e.g. `List<object>`), built inline as a
+    /// `TypeSig::GenericInst`. `open` is an import-bound open type (a `TypeSig`); the
+    /// args are ordinary type tokens.
+    Generic {
+        open: Ident,
+        args: Vec<LocalType>,
+    },
     /// `bind(T)` — a Rust type `T: DotnetType`; its .NET type is resolved against
     /// the module at build time. Only valid with a module in scope.
     Bind(Box<Type>),
@@ -81,6 +88,19 @@ impl Parse for LocalType {
             "bool" => LocalType::Bool,
             "string" => LocalType::String,
             "object" => LocalType::Object,
+            // `Open<Arg, ..>` — a generic instance.
+            _ if input.peek(Token![<]) => {
+                input.parse::<Token![<]>()?;
+                let mut args = Vec::new();
+                while !input.peek(Token![>]) {
+                    args.push(input.parse()?);
+                    if input.peek(Token![,]) {
+                        input.parse::<Token![,]>()?;
+                    }
+                }
+                input.parse::<Token![>]>()?;
+                LocalType::Generic { open: id, args }
+            }
             _ => LocalType::Named(id),
         })
     }
@@ -123,6 +143,15 @@ impl LocalType {
             }
             LocalType::Expr(e) => quote!(#e),
             LocalType::Named(id) => quote!(#id.clone()),
+            // A generic instance built inline: the open type is the import-bound
+            // `TypeSig` (cloned), the args are their own type sigs.
+            LocalType::Generic { open, args } => {
+                let args = args.iter().map(|a| a.type_sig());
+                quote!(::hao::dotnet::signature::TypeSig::GenericInst {
+                    generic: ::std::boxed::Box::new(#open.clone()),
+                    args: ::std::vec![ #(#args),* ],
+                })
+            }
             // A bound type's signature is resolved against the module in the
             // preamble (see codegen); it is never produced inline.
             LocalType::Bind(_) | LocalType::Register(_) => quote!(::core::compile_error!(
