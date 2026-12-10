@@ -87,8 +87,9 @@ impl Parse for Sig {
 }
 
 /// A signature type: a primitive, a `[T]` sz-array, `{ expr }` naming a type, a
-/// method/type generic parameter, or a generic instance.
-enum SigType {
+/// method/type generic parameter, or a generic instance. Shared with the
+/// `FieldRegistry` derive (a field type uses the same grammar).
+pub(crate) enum SigType {
     Prim(&'static str),
     Array(Box<SigType>),
     Named(Expr),
@@ -181,7 +182,11 @@ impl SigType {
     /// module via `RegistryImport`, hence fallible). `method_g` / `type_g` are the
     /// method's and declaring type's generic parameter lists, for resolving
     /// `(generic T)` → `MVar` and `(typegeneric T)` → `Var` by index.
-    fn to_type_sig(&self, method_g: &[Ident], type_g: &[Ident]) -> syn::Result<TokenStream> {
+    pub(crate) fn to_type_sig(
+        &self,
+        method_g: &[Ident],
+        type_g: &[Ident],
+    ) -> syn::Result<TokenStream> {
         let index = |name: &Ident, list: &[Ident], what: &str| {
             list.iter()
                 .position(|g| g == name)

@@ -145,6 +145,43 @@ enum NodeMethod {
     Mix,
 }
 
+#[derive(hao::FieldRegistry)]
+#[registry(on = CustomDllType::Node)]
+enum NodeField {
+    #[field("Name" : object)]
+    Name,
+    #[field(static "Count" : i32)]
+    Count,
+}
+
+/// The emit API: a registry method/type/field imports and emits IL straight onto an
+/// `Emitter`, no body macro. Verifies the right opcodes come out.
+#[test]
+fn registry_emit_api() {
+    use hao::dotnet::il::{EmitCall, EmitType, Emitter, OpCode};
+    use hao::dotnet::module::{ModuleKind, TargetRuntime};
+
+    let mut module = hao::Module::new("EmitTest", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let mut e = Emitter::new();
+    e.ldnull(); // stand-in receiver
+    NodeMethod::GetName.emit_call(&mut module, &mut e).unwrap(); // instance -> call
+    e.ldnull();
+    NodeField::Name.emit_load(&mut module, &mut e).unwrap(); // instance field -> ldfld
+    NodeField::Count.emit_load(&mut module, &mut e).unwrap(); // static field -> ldsfld
+    e.ldc_i4(1);
+    CustomDllType::Node
+        .emit_newarr(&mut module, &mut e)
+        .unwrap(); // type -> newarr
+    e.ret();
+    let body = e.finish();
+
+    let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert!(ops.contains(&OpCode::Call));
+    assert!(ops.contains(&OpCode::Ldfld));
+    assert!(ops.contains(&OpCode::Ldsfld));
+    assert!(ops.contains(&OpCode::Newarr));
+}
+
 #[test]
 fn method_registry_runtime_accessors() {
     // The runtime surface is usable in a `const` (what a lazy binding needs).

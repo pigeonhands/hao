@@ -33,6 +33,7 @@
 mod analysis;
 pub mod callchain;
 mod constant;
+mod emit;
 mod emitter;
 pub mod managed_body;
 mod opcodes;
@@ -44,6 +45,7 @@ pub use crate::managed_body;
 pub use analysis::CallArg;
 pub use callchain::ChainImports;
 pub use constant::Const;
+pub use emit::{EmitCall, EmitType};
 pub use emitter::{EmitLabel, Emitter};
 pub use managed_body::{CallKind, ElemKind, ManagedLocal, ManagedMethod};
 pub use opcodes::*;

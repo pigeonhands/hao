@@ -161,6 +161,12 @@ pub use hao_macros::TypeRegistry;
 /// names the declaring type. See [`dotnet::entries::well_known::RegistryImport`].
 pub use hao_macros::MethodRegistry;
 
+/// Derive a *field registry* for an enum naming a type's fields — each variant
+/// carries `#[field(<static?> "name" : <ty>)]`; the enum's `#[registry(on = Type)]`
+/// names the declaring type. Generates `field_name`/`is_static`/`declaring` plus
+/// `emit_load`/`emit_store` (import + emit `ldfld`/`stfld` against an `Emitter`).
+pub use hao_macros::FieldRegistry;
+
 /// A [`MethodBody`](dotnet::il::MethodBody) of straight-line managed calls with
 /// typed locals plus imperative control flow (`let`, arithmetic, `if`/`for`/
 /// `while`/`loop`/`switch`, `return`, and the `raw |e| { .. }` escape hatch).

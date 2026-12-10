@@ -211,3 +211,17 @@ pub fn derive_method_registry(input: TokenStream) -> TokenStream {
         .unwrap_or_else(|e| e.to_compile_error())
         .into()
 }
+
+/// Derives a *field registry* for an enum whose variants name a declaring type's
+/// fields (see [`registry`]). `#[registry(on = <Type>)]` names the declaring type;
+/// each variant carries `#[field(<static?> "<name>" : <ty>)]`. Generates a
+/// `RegistryImport` impl (a field `MemberToken`) plus inherent `field_name()`/
+/// `is_static()`/`declaring()` and `emit_load`/`emit_store` (import + emit
+/// `ldfld`/`stfld` / `ldsfld`/`stsfld` against an `Emitter`, no body macro).
+#[proc_macro_derive(FieldRegistry, attributes(registry, field))]
+pub fn derive_field_registry(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    registry::expand_field_registry(&input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}
