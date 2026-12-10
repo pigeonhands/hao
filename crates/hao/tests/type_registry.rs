@@ -54,6 +54,13 @@ fn custom_type_registry() {
     // `full_name()` concatenates namespace + metadata name (arity suffix kept).
     assert_eq!(MyGameType::Player.full_name(), "MyGame.Core.Player");
     assert_eq!(MyGameType::List.full_name(), "MyGame.Core.List`1");
+
+    // `Into<&'static str>` (the metadata name) — the conversion strum's
+    // `IntoStaticStr` used to provide, now intrinsic to the derive.
+    let by_ref: &'static str = (&MyGameType::List).into();
+    let by_val: &'static str = MyGameType::Player.into();
+    assert_eq!(by_ref, "List`1");
+    assert_eq!(by_val, "Player");
 }
 
 /// A custom-DLL registry (`assembly = "Name"`): `module()` is the assembly name as a

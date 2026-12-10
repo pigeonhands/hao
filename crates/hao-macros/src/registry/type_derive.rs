@@ -253,6 +253,20 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
             }
         }
 
+        // The metadata name as `&'static str` (the conversion `strum`'s
+        // `IntoStaticStr` used to provide), so downstreams keeping that contract
+        // keep working now that the catalog is strum-free.
+        impl ::core::convert::From<&#name> for &'static str {
+            fn from(v: &#name) -> &'static str {
+                v.metadata_name()
+            }
+        }
+        impl ::core::convert::From<#name> for &'static str {
+            fn from(v: #name) -> &'static str {
+                v.metadata_name()
+            }
+        }
+
         // A type import binds a `TypeSig`; its `class`/`valuetype` is derived from
         // the value-type flag. Lets a bare `import { <Type>; }` name this type.
         impl ::hao::dotnet::entries::well_known::RegistryImport for #name {
