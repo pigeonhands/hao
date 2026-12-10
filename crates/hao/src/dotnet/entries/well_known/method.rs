@@ -22,344 +22,731 @@ use super::{
     SystemRuntimeInteropServicesType, SystemSecurityCryptographyType, SystemTextType, SystemType,
     WellKnown,
 };
-/// A type in a well-known method's signature, as static metadata. Importing
-/// the method ([`Module::import_well_known_method`](crate::Module::import_well_known_method))
-/// turns class and value types into references in the module.
-#[derive(Debug, Copy, Clone, PartialEq)]
-pub enum WellKnownSigType {
-    /// `void`, as a return type.
-    Void,
-    /// `bool`.
-    Bool,
-    /// `char`.
-    Char,
-    /// `sbyte`.
-    I1,
-    /// `short`.
-    I2,
-    /// `int`.
-    I32,
-    /// `long`.
-    I64,
-    /// `double`.
-    F64,
-    /// `float`.
-    F32,
-    /// `byte`.
-    U1,
-    /// `ushort`.
-    U2,
-    /// `uint`.
-    U4,
-    /// `ulong`.
-    U8,
-    /// `nint` (`IntPtr`).
-    NInt,
-    /// `string`.
-    String,
-    /// `object`.
-    Object,
-    /// A reference type.
-    Class(WellKnown),
-    /// A value type (struct or enum).
-    ValueType(WellKnown),
-    /// A single-dimensional, zero-based array.
-    Array(&'static WellKnownSigType),
-    /// A generic parameter of the declaring method (`!!0`), by index.
-    MethodGeneric(u32),
-    /// A generic parameter of the declaring type (`!0`), by index.
-    TypeGeneric(u32),
-    /// A generic instantiation, e.g. `IEnumerator<T>`: the open generic type and
-    /// one argument per generic parameter.
-    GenericInst {
-        /// The open generic type (a [`Class`](Self::Class)/[`ValueType`](Self::ValueType)).
-        generic: &'static WellKnownSigType,
-        /// The type arguments.
-        args: &'static [WellKnownSigType],
-    },
+use crate::MethodRegistry;
+
+// The vocabulary. Each group is a `#[derive(MethodRegistry)]` enum; the
+// `well_known_methods_aggregate!` invocation folds them into `WellKnownMethod`.
+// Which assembly a declaring type lives in comes from the type
+// (`WellKnown::module`), not from here.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Console, member_of = WellKnownMethod::Console)]
+pub enum ConsoleMethod {
+    #[sig(static "WriteLine" () -> void)]
+    WriteLine,
+    #[sig(static "WriteLine" (string) -> void)]
+    WriteLineStr,
+    #[sig(static "WriteLine" (object) -> void)]
+    WriteLineObj,
+    #[sig(static "WriteLine" (i32) -> void)]
+    WriteLineI32,
+    #[sig(static "WriteLine" (bool) -> void)]
+    WriteLineBool,
+    #[sig(static "WriteLine" (char) -> void)]
+    WriteLineChar,
+    #[sig(static "Write" (string) -> void)]
+    WriteStr,
+    #[sig(static "ReadLine" () -> string)]
+    ReadLine,
 }
 
-// The vocabulary. Which assembly a declaring type lives in comes from the
-// type (`WellKnown::module`), not from here.
-well_known_methods! {
-    Console(ConsoleMethod) on SystemType::Console => {
-        WriteLine     = Static "WriteLine" ()        -> void;
-        WriteLineStr  = Static "WriteLine" (string)  -> void;
-        WriteLineObj  = Static "WriteLine" (object)  -> void;
-        WriteLineI32  = Static "WriteLine" (i32)     -> void;
-        WriteLineBool = Static "WriteLine" (bool)    -> void;
-        WriteLineChar = Static "WriteLine" (char)    -> void;
-        WriteStr      = Static "Write"     (string)  -> void;
-        ReadLine      = Static "ReadLine"  ()        -> string;
-    }
-    Object(ObjectMethod) on SystemType::Object => {
-        Ctor            = Instance ".ctor"           ()               -> void;
-        ToString        = Instance "ToString"        ()               -> string;
-        GetHashCode     = Instance "GetHashCode"     ()               -> i32;
-        GetType         = Instance "GetType"         ()               -> { SystemType::Type };
-        EqualsObj       = Instance "Equals"          (object)         -> bool;
-        ReferenceEquals = Static   "ReferenceEquals" (object, object) -> bool;
-    }
-    Type(TypeMethod) on SystemType::Type => {
-        GetFullName       = Instance "get_FullName"     ()       -> string;
-        GetName           = Instance "get_Name"         ()       -> string;
-        GetMethodStr      = Instance "GetMethod"        (string) -> { SystemReflectionType::MethodInfo };
-        GetTypeFromHandle = Static   "GetTypeFromHandle" ((valuetype { SystemType::RuntimeTypeHandle })) -> { SystemType::Type };
-        GetElementType    = Instance "GetElementType"   ()       -> { SystemType::Type };
-    }
-    String(StringMethod) on SystemType::String => {
-        Concat2       = Static   "Concat"        (string, string)         -> string;
-        Concat3       = Static   "Concat"        (string, string, string) -> string;
-        FormatObj     = Static   "Format"        (string, object)         -> string;
-        IsNullOrEmpty = Static   "IsNullOrEmpty" (string)                 -> bool;
-        EqualsStr     = Instance "Equals"        (string)                 -> bool;
-        GetLength     = Instance "get_Length"    ()                       -> i32;
-        GetChars      = Instance "get_Chars"     (i32)                    -> char;
-        SubstringI32  = Instance "Substring"     (i32)                    -> string;
-        SubstringLen  = Instance "Substring"     (i32, i32)               -> string;
-        IndexOfStr    = Instance "IndexOf"       (string)                 -> i32;
-        StartsWith    = Instance "StartsWith"    (string)                 -> bool;
-        EndsWith      = Instance "EndsWith"      (string)                 -> bool;
-        Trim          = Instance "Trim"          ()                       -> string;
-        ToUpper       = Instance "ToUpper"       ()                       -> string;
-        ToLower       = Instance "ToLower"       ()                       -> string;
-        ContainsStr   = Instance "Contains"      (string)                 -> bool;
-        ReplaceStr    = Instance "Replace"       (string, string)         -> string;
-        Intern        = Static   "Intern"        (string)                 -> string;
-        ToCharArray      = Instance "ToCharArray" ()                       -> [char];
-        ToCharArrayRange = Instance "ToCharArray" (i32, i32)               -> [char];
-        NewChars         = Instance ".ctor"       ([char])                 -> void;
-        NewCharsRange    = Instance ".ctor"       ([char], i32, i32)       -> void;
-        OpEquality    = Static   "op_Equality"   (string, string)         -> bool;
-        OpInequality  = Static   "op_Inequality" (string, string)         -> bool;
-        ToUpperInv    = Instance "ToUpperInvariant" ()                    -> string;
-        ToLowerInv    = Instance "ToLowerInvariant" ()                    -> string;
-    }
-    Int32(Int32Method) on SystemType::Int32 => {
-        ToString = Instance "ToString" () -> string;
-    }
-    Enum(EnumMethod) on SystemType::Enum => {
-        HasFlag = Instance "HasFlag" ({ SystemType::Enum }) -> bool;
-    }
-    ArrayType(ArrayTypeMethod) on SystemType::Array => {
-        CreateInstance = Static "CreateInstance" ({ SystemType::Type }, i32) -> { SystemType::Array };
-    }
-    Stream(StreamMethod) on SystemIoType::Stream => {
-        GetLength = Instance "get_Length" ()            -> i64;
-        ReadByte  = Instance "ReadByte"   ()            -> i32;
-        Read      = Instance "Read"       ([u8], i32, i32) -> i32;
-        Write     = Instance "Write"      ([u8], i32, i32) -> void;
-        CopyTo    = Instance "CopyTo"     ({ SystemIoType::Stream }) -> void;
-    }
-    MemoryStream(MemoryStreamMethod) on SystemIoType::MemoryStream => {
-        New                  = Instance ".ctor"   ()           -> void;
-        NewBytes             = Instance ".ctor"   ([u8])       -> void;
-        NewFromArrayWritable = Instance ".ctor"   ([u8], bool) -> void;
-        ToArray              = Instance "ToArray" ()           -> [u8];
-    }
-    BitConverter(BitConverterMethod) on SystemType::BitConverter => {
-        ToInt32     = Static "ToInt32"  ([u8], i32) -> i32;
-        ToInt64     = Static "ToInt64"  ([u8], i32) -> i64;
-        ToUInt32    = Static "ToUInt32" ([u8], i32) -> u32;
-        ToUInt64    = Static "ToUInt64" ([u8], i32) -> u64;
-        ToSingle    = Static "ToSingle" ([u8], i32) -> f32;
-        ToDouble    = Static "ToDouble" ([u8], i32) -> f64;
-        GetBytesI32 = Static "GetBytes" (i32)       -> [u8];
-        GetBytesI64 = Static "GetBytes" (i64)       -> [u8];
-    }
-    StringBuilder(StringBuilderMethod) on SystemTextType::StringBuilder => {
-        New           = Instance ".ctor"      ()       -> void;
-        NewStr        = Instance ".ctor"      (string) -> void;
-        AppendStr     = Instance "Append"     (string) -> { SystemTextType::StringBuilder };
-        AppendChar    = Instance "Append"     (char)   -> { SystemTextType::StringBuilder };
-        AppendI32     = Instance "Append"     (i32)    -> { SystemTextType::StringBuilder };
-        AppendObj     = Instance "Append"     (object) -> { SystemTextType::StringBuilder };
-        AppendLineStr = Instance "AppendLine" (string) -> { SystemTextType::StringBuilder };
-        InsertStr     = Instance "Insert"     (i32, string) -> { SystemTextType::StringBuilder };
-        Clear         = Instance "Clear"      ()       -> { SystemTextType::StringBuilder };
-        ToString      = Instance "ToString"   ()       -> string;
-    }
-    AppendInterpolatedStringHandler(AppendInterpolatedStringHandlerMethod)
-        on StringBuilderNestedType::AppendInterpolatedStringHandler => {
-        New              = Instance ".ctor" (i32, i32, { SystemTextType::StringBuilder }) -> void;
-        AppendLiteral    = Instance "AppendLiteral"   (string)        -> void;
-        AppendFormatted  = Instance "AppendFormatted" (object)        -> void;
-        // The generic overload C# emits for `sb.Append($"..{x}..")`: AppendFormatted<T>(T).
-        AppendFormattedT<T> = Instance "AppendFormatted" ((generic T)) -> void;
-    }
-    // The flat handler C# lowers a standalone `$"..{x}.."` to: it accumulates its
-    // own string (not into a StringBuilder) and ends in `ToStringAndClear`. A
-    // top-level value type, so not nested like `AppendInterpolatedStringHandler`.
-    DefaultInterpolatedStringHandler(DefaultInterpolatedStringHandlerMethod)
-        on SystemRuntimeCompilerServicesType::DefaultInterpolatedStringHandler => {
-        New                 = Instance ".ctor"            (i32, i32)    -> void;
-        AppendLiteral       = Instance "AppendLiteral"    (string)      -> void;
-        AppendFormatted     = Instance "AppendFormatted"  (object)      -> void;
-        AppendFormattedT<T> = Instance "AppendFormatted"  ((generic T)) -> void;
-        ToStringAndClear    = Instance "ToStringAndClear" ()            -> string;
-    }
-    // Generic collection interfaces, demonstrating type generics (`Var`) and a
-    // generic instantiation in a return type.
-    IEnumerableT(IEnumerableTMethod)<T> on SystemCollectionsGenericType::IEnumerable_1 => {
-        GetEnumerator = Instance "GetEnumerator" ()
-            -> (inst { SystemCollectionsGenericType::IEnumerator_1 } (typegeneric T));
-    }
-    IEnumeratorT(IEnumeratorTMethod)<T> on SystemCollectionsGenericType::IEnumerator_1 => {
-        GetCurrent = Instance "get_Current" () -> (typegeneric T);
-        MoveNext   = Instance "MoveNext"    () -> bool;
-    }
-    // Generic `List<T>` — a concrete generic collection usable as `new List<T>()`
-    // with `Add`/`ToArray` in a body.
-    ListT(ListTMethod)<T> on SystemCollectionsGenericType::List_1 => {
-        New     = Instance ".ctor"   ()                -> void;
-        Add     = Instance "Add"     ((typegeneric T)) -> void;
-        ToArray = Instance "ToArray" ()                -> [(typegeneric T)];
-    }
-    Encoding(EncodingMethod) on SystemTextType::Encoding => {
-        GetUtf8       = Static   "get_UTF8"    ()                   -> { SystemTextType::Encoding };
-        GetUnicode    = Static   "get_Unicode" ()                   -> { SystemTextType::Encoding };
-        GetAscii      = Static   "get_ASCII"   ()                   -> { SystemTextType::Encoding };
-        GetString     = Instance "GetString"   ([u8]) -> string;
-        GetStringPart = Instance "GetString"   ([u8], i32, i32) -> string;
-        GetBytes      = Instance "GetBytes"     (string) -> [u8];
-    }
-    Math(MathMethod) on SystemType::Math => {
-        MaxI32   = Static "Max"      (i32, i32) -> i32;
-        MinI32   = Static "Min"      (i32, i32) -> i32;
-        AbsI32   = Static "Abs"      (i32)      -> i32;
-        SignI32  = Static "Sign"     (i32)      -> i32;
-        Floor    = Static "Floor"    (f64)      -> f64;
-        Ceiling  = Static "Ceiling"  (f64)      -> f64;
-        Round    = Static "Round"    (f64)      -> f64;
-        Truncate = Static "Truncate" (f64)      -> f64;
-        Sqrt     = Static "Sqrt"     (f64)      -> f64;
-        Pow      = Static "Pow"      (f64, f64) -> f64;
-    }
-    Convert(ConvertMethod) on SystemType::Convert => {
-        ToStringObj      = Static "ToString"         (object) -> string;
-        ToInt32Str       = Static "ToInt32"          (string) -> i32;
-        ToInt64Str       = Static "ToInt64"          (string) -> i64;
-        ToBooleanStr     = Static "ToBoolean"        (string) -> bool;
-        FromBase64String = Static "FromBase64String" (string) -> [u8];
-        ToBase64String   = Static "ToBase64String"   ([u8])   -> string;
-    }
-    Environment(EnvironmentMethod) on SystemType::Environment => {
-        GetNewLine                = Static "get_NewLine"            ()       -> string;
-        GetMachineName            = Static "get_MachineName"        ()       -> string;
-        GetProcessorCount         = Static "get_ProcessorCount"     ()       -> i32;
-        GetEnvironmentVariableStr = Static "GetEnvironmentVariable" (string) -> string;
-        Exit                      = Static "Exit"                   (i32)    -> void;
-    }
-    Gc(GcMethod) on SystemType::GC => {
-        Collect              = Static "Collect"              ()    -> void;
-        CollectGen           = Static "Collect"              (i32) -> void;
-        SuppressFinalize     = Static "SuppressFinalize"     (object) -> void;
-        TryStartNoGCRegion   = Static "TryStartNoGCRegion"  (i64) -> bool;
-        EndNoGCRegion        = Static "EndNoGCRegion"        ()    -> void;
-    }
-    Marshal(MarshalMethod) on SystemRuntimeInteropServicesType::Marshal => {
-        PtrToStringAuto      = Static "PtrToStringAuto"      (nint)   -> string;
-        StringToCoTaskMemUni = Static "StringToCoTaskMemUni" (string) -> nint;
-        FreeCoTaskMem        = Static "FreeCoTaskMem"        (nint)   -> void;
-        UnsafeAddrOfPinnedArrayElement = Static "UnsafeAddrOfPinnedArrayElement" ({ SystemType::Array }, i32) -> nint;
-    }
-    Array(ArrayMethod) on SystemType::Array => {
-        GetLength = Instance "get_Length" () -> i32;
-    }
-    Exception(ExceptionMethod) on SystemType::Exception => {
-        GetHResult = Instance "get_HResult" () -> i32;
-    }
-    Assembly(AssemblyMethod) on SystemReflectionType::Assembly => {
-        GetExecutingAssembly = Static "GetExecutingAssembly" () -> { SystemReflectionType::Assembly };
-        GetLocation          = Instance "get_Location"       () -> string;
-        LoadFrom   = Static   "LoadFrom" (string) -> { SystemReflectionType::Assembly };
-        GetName    = Instance "GetName"  ()       -> { SystemReflectionType::AssemblyName };
-        GetTypeStr = Instance "GetType"  (string) -> { SystemType::Type };
-        GetTypes   = Instance "GetTypes" ()       -> [{ SystemType::Type }];
-        GetManifestResourceStream = Instance "GetManifestResourceStream" (string) -> { SystemIoType::Stream };
-    }
-    TypeExt(TypeExtMethod) on SystemType::Type => {
-        GetTypeStatic = Static   "GetType"    (string) -> { SystemType::Type };
-        GetMethodBF   = Instance "GetMethod"  (string, (valuetype { SystemReflectionType::BindingFlags })) -> { SystemReflectionType::MethodInfo };
-        GetMethodsBF  = Instance "GetMethods" ((valuetype { SystemReflectionType::BindingFlags })) -> [{ SystemReflectionType::MethodInfo }];
-    }
-    MethodBase(MethodBaseMethod) on SystemReflectionType::MethodBase => {
-        GetMethodHandle = Instance "get_MethodHandle" () -> (valuetype { SystemType::RuntimeMethodHandle });
-        GetParameters   = Instance "GetParameters"    () -> [{ SystemReflectionType::ParameterInfo }];
-        GetIsGenericMethodDefinition = Instance "get_IsGenericMethodDefinition" () -> bool;
-        GetMethodFromHandle        = Static "GetMethodFromHandle" ((valuetype { SystemType::RuntimeMethodHandle })) -> { SystemReflectionType::MethodBase };
-        GetMethodFromHandleGeneric = Static "GetMethodFromHandle" ((valuetype { SystemType::RuntimeMethodHandle }), (valuetype { SystemType::RuntimeTypeHandle })) -> { SystemReflectionType::MethodBase };
-    }
-    FieldInfo(FieldInfoMethod) on SystemReflectionType::FieldInfo => {
-        GetFieldFromHandle        = Static "GetFieldFromHandle" ((valuetype { SystemType::RuntimeFieldHandle })) -> { SystemReflectionType::FieldInfo };
-        GetFieldFromHandleGeneric = Static "GetFieldFromHandle" ((valuetype { SystemType::RuntimeFieldHandle }), (valuetype { SystemType::RuntimeTypeHandle })) -> { SystemReflectionType::FieldInfo };
-    }
-    ParameterInfo(ParameterInfoMethod) on SystemReflectionType::ParameterInfo => {
-        GetParameterType = Instance "get_ParameterType" () -> { SystemType::Type };
-    }
-    RuntimeMethodHandle(RuntimeMethodHandleMethod) on SystemType::RuntimeMethodHandle => {
-        GetFunctionPointer = Instance "GetFunctionPointer" () -> nint;
-    }
-    RuntimeHelpers(RuntimeHelpersMethod) on SystemRuntimeCompilerServicesType::RuntimeHelpers => {
-        PrepareMethod   = Static "PrepareMethod"   ((valuetype { SystemType::RuntimeMethodHandle })) -> void;
-        InitializeArray = Static "InitializeArray" ({ SystemType::Array }, (valuetype { SystemType::RuntimeFieldHandle })) -> void;
-    }
-    Buffer(BufferMethod) on SystemType::Buffer => {
-        ByteLength = Static "ByteLength" ({ SystemType::Array })           -> i32;
-        GetByte    = Static "GetByte"    ({ SystemType::Array }, i32)      -> u8;
-        SetByte    = Static "SetByte"    ({ SystemType::Array }, i32, u8)  -> void;
-        BlockCopy  = Static "BlockCopy"  ({ SystemType::Array }, i32, { SystemType::Array }, i32, i32) -> void;
-    }
-    Sha256(Sha256Method) on SystemSecurityCryptographyType::SHA256 => {
-        HashData = Static "HashData" ([u8]) -> [u8];
-    }
-    HashAlgorithmName(HashAlgorithmNameMethod) on SystemSecurityCryptographyType::HashAlgorithmName => {
-        GetSha256 = Static "get_SHA256" () -> (valuetype { SystemSecurityCryptographyType::HashAlgorithmName });
-    }
-    RsaSignaturePadding(RsaSignaturePaddingMethod) on SystemSecurityCryptographyType::RSASignaturePadding => {
-        GetPkcs1 = Static "get_Pkcs1" () -> { SystemSecurityCryptographyType::RSASignaturePadding };
-    }
-    Rsa(RsaMethod) on SystemSecurityCryptographyType::RSA => {
-        Create             = Static   "Create"             ()                                       -> { SystemSecurityCryptographyType::RSA };
-        FromXmlString      = Instance "FromXmlString"      (string)                                 -> void;
-        VerifyHash         = Instance "VerifyHash"         ([u8], [u8], (valuetype { SystemSecurityCryptographyType::HashAlgorithmName }), { SystemSecurityCryptographyType::RSASignaturePadding }) -> bool;
-    }
-    Debugger(DebuggerMethod) on SystemDiagnosticsType::Debugger => {
-        GetIsAttached = Static "get_IsAttached" () -> bool;
-    }
-    StreamReader(StreamReaderMethod) on SystemIoType::StreamReader => {
-        NewStream = Instance ".ctor"     ({ SystemIoType::Stream }) -> void;
-        ReadToEnd = Instance "ReadToEnd" ()                                               -> string;
-    }
-    File(FileMethod) on SystemIoType::File => {
-        ReadAllBytes = Static "ReadAllBytes" (string) -> [u8];
-        ReadAllText = Static "ReadAllText" (string) -> string;
-    }
-    AppDomain(AppDomainMethod) on SystemType::AppDomain => {
-        GetCurrentDomain = Static   "get_CurrentDomain" () -> { SystemType::AppDomain };
-        GetAssemblies    = Instance "GetAssemblies"     () -> [{ SystemReflectionType::Assembly }];
-    }
-    AssemblyName(AssemblyNameMethod) on SystemReflectionType::AssemblyName => {
-        GetName = Instance "get_Name" () -> string;
-    }
-    MemberInfo(MemberInfoMethod) on SystemReflectionType::MemberInfo => {
-        GetName = Instance "get_Name" () -> string;
-    }
-    StringExt(StringExtMethod) on SystemType::String => {
-        OpEquality = Static "op_Equality" (string, string) -> bool;
-    }
-    ArrayList(ArrayListMethod) on SystemCollectionsType::ArrayList => {
-        New     = Instance ".ctor"   ()       -> void;
-        Add     = Instance "Add"     (object) -> i32;
-        ToArray = Instance "ToArray" ()       -> [object];
-    }
-    IEnumerable(IEnumerableMethod) on SystemCollectionsType::IEnumerable => {
-        GetEnumerator = Instance "GetEnumerator" () -> { SystemCollectionsType::IEnumerator };
-    }
-    IEnumerator(IEnumeratorMethod) on SystemCollectionsType::IEnumerator => {
-        MoveNext   = Instance "MoveNext"    () -> bool;
-        GetCurrent = Instance "get_Current" () -> object;
-    }
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Object, member_of = WellKnownMethod::Object)]
+pub enum ObjectMethod {
+    #[sig(instance ".ctor" () -> void)]
+    Ctor,
+    #[sig(instance "ToString" () -> string)]
+    ToString,
+    #[sig(instance "GetHashCode" () -> i32)]
+    GetHashCode,
+    #[sig(instance "GetType" () -> { SystemType::Type })]
+    GetType,
+    #[sig(instance "Equals" (object) -> bool)]
+    EqualsObj,
+    #[sig(static "ReferenceEquals" (object, object) -> bool)]
+    ReferenceEquals,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Type, member_of = WellKnownMethod::Type)]
+pub enum TypeMethod {
+    #[sig(instance "get_FullName" () -> string)]
+    GetFullName,
+    #[sig(instance "get_Name" () -> string)]
+    GetName,
+    #[sig(instance "GetMethod" (string) -> { SystemReflectionType::MethodInfo })]
+    GetMethodStr,
+    #[sig(static "GetTypeFromHandle" ({ SystemType::RuntimeTypeHandle }) -> { SystemType::Type })]
+    GetTypeFromHandle,
+    #[sig(instance "GetElementType" () -> { SystemType::Type })]
+    GetElementType,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::String, member_of = WellKnownMethod::String)]
+pub enum StringMethod {
+    #[sig(static "Concat" (string, string) -> string)]
+    Concat2,
+    #[sig(static "Concat" (string, string, string) -> string)]
+    Concat3,
+    #[sig(static "Format" (string, object) -> string)]
+    FormatObj,
+    #[sig(static "IsNullOrEmpty" (string) -> bool)]
+    IsNullOrEmpty,
+    #[sig(instance "Equals" (string) -> bool)]
+    EqualsStr,
+    #[sig(instance "get_Length" () -> i32)]
+    GetLength,
+    #[sig(instance "get_Chars" (i32) -> char)]
+    GetChars,
+    #[sig(instance "Substring" (i32) -> string)]
+    SubstringI32,
+    #[sig(instance "Substring" (i32, i32) -> string)]
+    SubstringLen,
+    #[sig(instance "IndexOf" (string) -> i32)]
+    IndexOfStr,
+    #[sig(instance "StartsWith" (string) -> bool)]
+    StartsWith,
+    #[sig(instance "EndsWith" (string) -> bool)]
+    EndsWith,
+    #[sig(instance "Trim" () -> string)]
+    Trim,
+    #[sig(instance "ToUpper" () -> string)]
+    ToUpper,
+    #[sig(instance "ToLower" () -> string)]
+    ToLower,
+    #[sig(instance "Contains" (string) -> bool)]
+    ContainsStr,
+    #[sig(instance "Replace" (string, string) -> string)]
+    ReplaceStr,
+    #[sig(static "Intern" (string) -> string)]
+    Intern,
+    #[sig(instance "ToCharArray" () -> [char])]
+    ToCharArray,
+    #[sig(instance "ToCharArray" (i32, i32) -> [char])]
+    ToCharArrayRange,
+    #[sig(instance ".ctor" ([char]) -> void)]
+    NewChars,
+    #[sig(instance ".ctor" ([char], i32, i32) -> void)]
+    NewCharsRange,
+    #[sig(static "op_Equality" (string, string) -> bool)]
+    OpEquality,
+    #[sig(static "op_Inequality" (string, string) -> bool)]
+    OpInequality,
+    #[sig(instance "ToUpperInvariant" () -> string)]
+    ToUpperInv,
+    #[sig(instance "ToLowerInvariant" () -> string)]
+    ToLowerInv,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Int32, member_of = WellKnownMethod::Int32)]
+pub enum Int32Method {
+    #[sig(instance "ToString" () -> string)]
+    ToString,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Enum, member_of = WellKnownMethod::Enum)]
+pub enum EnumMethod {
+    #[sig(instance "HasFlag" ({ SystemType::Enum }) -> bool)]
+    HasFlag,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Array, member_of = WellKnownMethod::ArrayType)]
+pub enum ArrayTypeMethod {
+    #[sig(static "CreateInstance" ({ SystemType::Type }, i32) -> { SystemType::Array })]
+    CreateInstance,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemIoType::Stream, member_of = WellKnownMethod::Stream)]
+pub enum StreamMethod {
+    #[sig(instance "get_Length" () -> i64)]
+    GetLength,
+    #[sig(instance "ReadByte" () -> i32)]
+    ReadByte,
+    #[sig(instance "Read" ([u8], i32, i32) -> i32)]
+    Read,
+    #[sig(instance "Write" ([u8], i32, i32) -> void)]
+    Write,
+    #[sig(instance "CopyTo" ({ SystemIoType::Stream }) -> void)]
+    CopyTo,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemIoType::MemoryStream, member_of = WellKnownMethod::MemoryStream)]
+pub enum MemoryStreamMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance ".ctor" ([u8]) -> void)]
+    NewBytes,
+    #[sig(instance ".ctor" ([u8], bool) -> void)]
+    NewFromArrayWritable,
+    #[sig(instance "ToArray" () -> [u8])]
+    ToArray,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::BitConverter, member_of = WellKnownMethod::BitConverter)]
+pub enum BitConverterMethod {
+    #[sig(static "ToInt32" ([u8], i32) -> i32)]
+    ToInt32,
+    #[sig(static "ToInt64" ([u8], i32) -> i64)]
+    ToInt64,
+    #[sig(static "ToUInt32" ([u8], i32) -> u32)]
+    ToUInt32,
+    #[sig(static "ToUInt64" ([u8], i32) -> u64)]
+    ToUInt64,
+    #[sig(static "ToSingle" ([u8], i32) -> f32)]
+    ToSingle,
+    #[sig(static "ToDouble" ([u8], i32) -> f64)]
+    ToDouble,
+    #[sig(static "GetBytes" (i32) -> [u8])]
+    GetBytesI32,
+    #[sig(static "GetBytes" (i64) -> [u8])]
+    GetBytesI64,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemTextType::StringBuilder, member_of = WellKnownMethod::StringBuilder)]
+pub enum StringBuilderMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance ".ctor" (string) -> void)]
+    NewStr,
+    #[sig(instance "Append" (string) -> { SystemTextType::StringBuilder })]
+    AppendStr,
+    #[sig(instance "Append" (char) -> { SystemTextType::StringBuilder })]
+    AppendChar,
+    #[sig(instance "Append" (i32) -> { SystemTextType::StringBuilder })]
+    AppendI32,
+    #[sig(instance "Append" (object) -> { SystemTextType::StringBuilder })]
+    AppendObj,
+    #[sig(instance "AppendLine" (string) -> { SystemTextType::StringBuilder })]
+    AppendLineStr,
+    #[sig(instance "Insert" (i32, string) -> { SystemTextType::StringBuilder })]
+    InsertStr,
+    #[sig(instance "Clear" () -> { SystemTextType::StringBuilder })]
+    Clear,
+    #[sig(instance "ToString" () -> string)]
+    ToString,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = StringBuilderNestedType::AppendInterpolatedStringHandler, member_of = WellKnownMethod::AppendInterpolatedStringHandler)]
+pub enum AppendInterpolatedStringHandlerMethod {
+    #[sig(instance ".ctor" (i32, i32, { SystemTextType::StringBuilder }) -> void)]
+    New,
+    #[sig(instance "AppendLiteral" (string) -> void)]
+    AppendLiteral,
+    #[sig(instance "AppendFormatted" (object) -> void)]
+    AppendFormatted,
+    #[sig(instance <T> "AppendFormatted" ((generic T)) -> void)]
+    AppendFormattedT,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemRuntimeCompilerServicesType::DefaultInterpolatedStringHandler, member_of = WellKnownMethod::DefaultInterpolatedStringHandler)]
+pub enum DefaultInterpolatedStringHandlerMethod {
+    #[sig(instance ".ctor" (i32, i32) -> void)]
+    New,
+    #[sig(instance "AppendLiteral" (string) -> void)]
+    AppendLiteral,
+    #[sig(instance "AppendFormatted" (object) -> void)]
+    AppendFormatted,
+    #[sig(instance <T> "AppendFormatted" ((generic T)) -> void)]
+    AppendFormattedT,
+    #[sig(instance "ToStringAndClear" () -> string)]
+    ToStringAndClear,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsGenericType::IEnumerable_1, member_of = WellKnownMethod::IEnumerableT, type_generics(T))]
+pub enum IEnumerableTMethod {
+    #[sig(instance "GetEnumerator" () -> (inst { SystemCollectionsGenericType::IEnumerator_1 } (typegeneric T)))]
+    GetEnumerator,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsGenericType::IEnumerator_1, member_of = WellKnownMethod::IEnumeratorT, type_generics(T))]
+pub enum IEnumeratorTMethod {
+    #[sig(instance "get_Current" () -> (typegeneric T))]
+    GetCurrent,
+    #[sig(instance "MoveNext" () -> bool)]
+    MoveNext,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsGenericType::List_1, member_of = WellKnownMethod::ListT, type_generics(T))]
+pub enum ListTMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance "Add" ((typegeneric T)) -> void)]
+    Add,
+    #[sig(instance "ToArray" () -> [(typegeneric T)])]
+    ToArray,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemTextType::Encoding, member_of = WellKnownMethod::Encoding)]
+pub enum EncodingMethod {
+    #[sig(static "get_UTF8" () -> { SystemTextType::Encoding })]
+    GetUtf8,
+    #[sig(static "get_Unicode" () -> { SystemTextType::Encoding })]
+    GetUnicode,
+    #[sig(static "get_ASCII" () -> { SystemTextType::Encoding })]
+    GetAscii,
+    #[sig(instance "GetString" ([u8]) -> string)]
+    GetString,
+    #[sig(instance "GetString" ([u8], i32, i32) -> string)]
+    GetStringPart,
+    #[sig(instance "GetBytes" (string) -> [u8])]
+    GetBytes,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Math, member_of = WellKnownMethod::Math)]
+pub enum MathMethod {
+    #[sig(static "Max" (i32, i32) -> i32)]
+    MaxI32,
+    #[sig(static "Min" (i32, i32) -> i32)]
+    MinI32,
+    #[sig(static "Abs" (i32) -> i32)]
+    AbsI32,
+    #[sig(static "Sign" (i32) -> i32)]
+    SignI32,
+    #[sig(static "Floor" (f64) -> f64)]
+    Floor,
+    #[sig(static "Ceiling" (f64) -> f64)]
+    Ceiling,
+    #[sig(static "Round" (f64) -> f64)]
+    Round,
+    #[sig(static "Truncate" (f64) -> f64)]
+    Truncate,
+    #[sig(static "Sqrt" (f64) -> f64)]
+    Sqrt,
+    #[sig(static "Pow" (f64, f64) -> f64)]
+    Pow,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Convert, member_of = WellKnownMethod::Convert)]
+pub enum ConvertMethod {
+    #[sig(static "ToString" (object) -> string)]
+    ToStringObj,
+    #[sig(static "ToInt32" (string) -> i32)]
+    ToInt32Str,
+    #[sig(static "ToInt64" (string) -> i64)]
+    ToInt64Str,
+    #[sig(static "ToBoolean" (string) -> bool)]
+    ToBooleanStr,
+    #[sig(static "FromBase64String" (string) -> [u8])]
+    FromBase64String,
+    #[sig(static "ToBase64String" ([u8]) -> string)]
+    ToBase64String,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Environment, member_of = WellKnownMethod::Environment)]
+pub enum EnvironmentMethod {
+    #[sig(static "get_NewLine" () -> string)]
+    GetNewLine,
+    #[sig(static "get_MachineName" () -> string)]
+    GetMachineName,
+    #[sig(static "get_ProcessorCount" () -> i32)]
+    GetProcessorCount,
+    #[sig(static "GetEnvironmentVariable" (string) -> string)]
+    GetEnvironmentVariableStr,
+    #[sig(static "Exit" (i32) -> void)]
+    Exit,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::GC, member_of = WellKnownMethod::Gc)]
+pub enum GcMethod {
+    #[sig(static "Collect" () -> void)]
+    Collect,
+    #[sig(static "Collect" (i32) -> void)]
+    CollectGen,
+    #[sig(static "SuppressFinalize" (object) -> void)]
+    SuppressFinalize,
+    #[sig(static "TryStartNoGCRegion" (i64) -> bool)]
+    TryStartNoGCRegion,
+    #[sig(static "EndNoGCRegion" () -> void)]
+    EndNoGCRegion,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemRuntimeInteropServicesType::Marshal, member_of = WellKnownMethod::Marshal)]
+pub enum MarshalMethod {
+    #[sig(static "PtrToStringAuto" (nint) -> string)]
+    PtrToStringAuto,
+    #[sig(static "StringToCoTaskMemUni" (string) -> nint)]
+    StringToCoTaskMemUni,
+    #[sig(static "FreeCoTaskMem" (nint) -> void)]
+    FreeCoTaskMem,
+    #[sig(static "UnsafeAddrOfPinnedArrayElement" ({ SystemType::Array }, i32) -> nint)]
+    UnsafeAddrOfPinnedArrayElement,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Array, member_of = WellKnownMethod::Array)]
+pub enum ArrayMethod {
+    #[sig(instance "get_Length" () -> i32)]
+    GetLength,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Exception, member_of = WellKnownMethod::Exception)]
+pub enum ExceptionMethod {
+    #[sig(instance "get_HResult" () -> i32)]
+    GetHResult,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemReflectionType::Assembly, member_of = WellKnownMethod::Assembly)]
+pub enum AssemblyMethod {
+    #[sig(static "GetExecutingAssembly" () -> { SystemReflectionType::Assembly })]
+    GetExecutingAssembly,
+    #[sig(instance "get_Location" () -> string)]
+    GetLocation,
+    #[sig(static "LoadFrom" (string) -> { SystemReflectionType::Assembly })]
+    LoadFrom,
+    #[sig(instance "GetName" () -> { SystemReflectionType::AssemblyName })]
+    GetName,
+    #[sig(instance "GetType" (string) -> { SystemType::Type })]
+    GetTypeStr,
+    #[sig(instance "GetTypes" () -> [{ SystemType::Type }])]
+    GetTypes,
+    #[sig(instance "GetManifestResourceStream" (string) -> { SystemIoType::Stream })]
+    GetManifestResourceStream,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Type, member_of = WellKnownMethod::TypeExt)]
+pub enum TypeExtMethod {
+    #[sig(static "GetType" (string) -> { SystemType::Type })]
+    GetTypeStatic,
+    #[sig(instance "GetMethod" (string, { SystemReflectionType::BindingFlags }) -> { SystemReflectionType::MethodInfo })]
+    GetMethodBF,
+    #[sig(instance "GetMethods" ({ SystemReflectionType::BindingFlags }) -> [{ SystemReflectionType::MethodInfo }])]
+    GetMethodsBF,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemReflectionType::MethodBase, member_of = WellKnownMethod::MethodBase)]
+pub enum MethodBaseMethod {
+    #[sig(instance "get_MethodHandle" () -> { SystemType::RuntimeMethodHandle })]
+    GetMethodHandle,
+    #[sig(instance "GetParameters" () -> [{ SystemReflectionType::ParameterInfo }])]
+    GetParameters,
+    #[sig(instance "get_IsGenericMethodDefinition" () -> bool)]
+    GetIsGenericMethodDefinition,
+    #[sig(static "GetMethodFromHandle" ({ SystemType::RuntimeMethodHandle }) -> { SystemReflectionType::MethodBase })]
+    GetMethodFromHandle,
+    #[sig(static "GetMethodFromHandle" ({ SystemType::RuntimeMethodHandle }, { SystemType::RuntimeTypeHandle }) -> { SystemReflectionType::MethodBase })]
+    GetMethodFromHandleGeneric,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemReflectionType::FieldInfo, member_of = WellKnownMethod::FieldInfo)]
+pub enum FieldInfoMethod {
+    #[sig(static "GetFieldFromHandle" ({ SystemType::RuntimeFieldHandle }) -> { SystemReflectionType::FieldInfo })]
+    GetFieldFromHandle,
+    #[sig(static "GetFieldFromHandle" ({ SystemType::RuntimeFieldHandle }, { SystemType::RuntimeTypeHandle }) -> { SystemReflectionType::FieldInfo })]
+    GetFieldFromHandleGeneric,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemReflectionType::ParameterInfo, member_of = WellKnownMethod::ParameterInfo)]
+pub enum ParameterInfoMethod {
+    #[sig(instance "get_ParameterType" () -> { SystemType::Type })]
+    GetParameterType,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::RuntimeMethodHandle, member_of = WellKnownMethod::RuntimeMethodHandle)]
+pub enum RuntimeMethodHandleMethod {
+    #[sig(instance "GetFunctionPointer" () -> nint)]
+    GetFunctionPointer,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemRuntimeCompilerServicesType::RuntimeHelpers, member_of = WellKnownMethod::RuntimeHelpers)]
+pub enum RuntimeHelpersMethod {
+    #[sig(static "PrepareMethod" ({ SystemType::RuntimeMethodHandle }) -> void)]
+    PrepareMethod,
+    #[sig(static "InitializeArray" ({ SystemType::Array }, { SystemType::RuntimeFieldHandle }) -> void)]
+    InitializeArray,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::Buffer, member_of = WellKnownMethod::Buffer)]
+pub enum BufferMethod {
+    #[sig(static "ByteLength" ({ SystemType::Array }) -> i32)]
+    ByteLength,
+    #[sig(static "GetByte" ({ SystemType::Array }, i32) -> u8)]
+    GetByte,
+    #[sig(static "SetByte" ({ SystemType::Array }, i32, u8) -> void)]
+    SetByte,
+    #[sig(static "BlockCopy" ({ SystemType::Array }, i32, { SystemType::Array }, i32, i32) -> void)]
+    BlockCopy,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemSecurityCryptographyType::SHA256, member_of = WellKnownMethod::Sha256)]
+pub enum Sha256Method {
+    #[sig(static "HashData" ([u8]) -> [u8])]
+    HashData,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemSecurityCryptographyType::HashAlgorithmName, member_of = WellKnownMethod::HashAlgorithmName)]
+pub enum HashAlgorithmNameMethod {
+    #[sig(static "get_SHA256" () -> { SystemSecurityCryptographyType::HashAlgorithmName })]
+    GetSha256,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemSecurityCryptographyType::RSASignaturePadding, member_of = WellKnownMethod::RsaSignaturePadding)]
+pub enum RsaSignaturePaddingMethod {
+    #[sig(static "get_Pkcs1" () -> { SystemSecurityCryptographyType::RSASignaturePadding })]
+    GetPkcs1,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemSecurityCryptographyType::RSA, member_of = WellKnownMethod::Rsa)]
+pub enum RsaMethod {
+    #[sig(static "Create" () -> { SystemSecurityCryptographyType::RSA })]
+    Create,
+    #[sig(instance "FromXmlString" (string) -> void)]
+    FromXmlString,
+    #[sig(instance "VerifyHash" ([u8], [u8], { SystemSecurityCryptographyType::HashAlgorithmName }, { SystemSecurityCryptographyType::RSASignaturePadding }) -> bool)]
+    VerifyHash,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemDiagnosticsType::Debugger, member_of = WellKnownMethod::Debugger)]
+pub enum DebuggerMethod {
+    #[sig(static "get_IsAttached" () -> bool)]
+    GetIsAttached,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemIoType::StreamReader, member_of = WellKnownMethod::StreamReader)]
+pub enum StreamReaderMethod {
+    #[sig(instance ".ctor" ({ SystemIoType::Stream }) -> void)]
+    NewStream,
+    #[sig(instance "ReadToEnd" () -> string)]
+    ReadToEnd,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemIoType::File, member_of = WellKnownMethod::File)]
+pub enum FileMethod {
+    #[sig(static "ReadAllBytes" (string) -> [u8])]
+    ReadAllBytes,
+    #[sig(static "ReadAllText" (string) -> string)]
+    ReadAllText,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::AppDomain, member_of = WellKnownMethod::AppDomain)]
+pub enum AppDomainMethod {
+    #[sig(static "get_CurrentDomain" () -> { SystemType::AppDomain })]
+    GetCurrentDomain,
+    #[sig(instance "GetAssemblies" () -> [{ SystemReflectionType::Assembly }])]
+    GetAssemblies,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemReflectionType::AssemblyName, member_of = WellKnownMethod::AssemblyName)]
+pub enum AssemblyNameMethod {
+    #[sig(instance "get_Name" () -> string)]
+    GetName,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemReflectionType::MemberInfo, member_of = WellKnownMethod::MemberInfo)]
+pub enum MemberInfoMethod {
+    #[sig(instance "get_Name" () -> string)]
+    GetName,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::String, member_of = WellKnownMethod::StringExt)]
+pub enum StringExtMethod {
+    #[sig(static "op_Equality" (string, string) -> bool)]
+    OpEquality,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsType::ArrayList, member_of = WellKnownMethod::ArrayList)]
+pub enum ArrayListMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance "Add" (object) -> i32)]
+    Add,
+    #[sig(instance "ToArray" () -> [object])]
+    ToArray,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsType::IEnumerable, member_of = WellKnownMethod::IEnumerable)]
+pub enum IEnumerableMethod {
+    #[sig(instance "GetEnumerator" () -> { SystemCollectionsType::IEnumerator })]
+    GetEnumerator,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsType::IEnumerator, member_of = WellKnownMethod::IEnumerator)]
+pub enum IEnumeratorMethod {
+    #[sig(instance "MoveNext" () -> bool)]
+    MoveNext,
+    #[sig(instance "get_Current" () -> object)]
+    GetCurrent,
+}
+
+well_known_methods_aggregate! {
+    Console(ConsoleMethod) on SystemType::Console,
+    Object(ObjectMethod) on SystemType::Object,
+    Type(TypeMethod) on SystemType::Type,
+    String(StringMethod) on SystemType::String,
+    Int32(Int32Method) on SystemType::Int32,
+    Enum(EnumMethod) on SystemType::Enum,
+    ArrayType(ArrayTypeMethod) on SystemType::Array,
+    Stream(StreamMethod) on SystemIoType::Stream,
+    MemoryStream(MemoryStreamMethod) on SystemIoType::MemoryStream,
+    BitConverter(BitConverterMethod) on SystemType::BitConverter,
+    StringBuilder(StringBuilderMethod) on SystemTextType::StringBuilder,
+    AppendInterpolatedStringHandler(AppendInterpolatedStringHandlerMethod) on StringBuilderNestedType::AppendInterpolatedStringHandler,
+    DefaultInterpolatedStringHandler(DefaultInterpolatedStringHandlerMethod) on SystemRuntimeCompilerServicesType::DefaultInterpolatedStringHandler,
+    IEnumerableT(IEnumerableTMethod) on SystemCollectionsGenericType::IEnumerable_1,
+    IEnumeratorT(IEnumeratorTMethod) on SystemCollectionsGenericType::IEnumerator_1,
+    ListT(ListTMethod) on SystemCollectionsGenericType::List_1,
+    Encoding(EncodingMethod) on SystemTextType::Encoding,
+    Math(MathMethod) on SystemType::Math,
+    Convert(ConvertMethod) on SystemType::Convert,
+    Environment(EnvironmentMethod) on SystemType::Environment,
+    Gc(GcMethod) on SystemType::GC,
+    Marshal(MarshalMethod) on SystemRuntimeInteropServicesType::Marshal,
+    Array(ArrayMethod) on SystemType::Array,
+    Exception(ExceptionMethod) on SystemType::Exception,
+    Assembly(AssemblyMethod) on SystemReflectionType::Assembly,
+    TypeExt(TypeExtMethod) on SystemType::Type,
+    MethodBase(MethodBaseMethod) on SystemReflectionType::MethodBase,
+    FieldInfo(FieldInfoMethod) on SystemReflectionType::FieldInfo,
+    ParameterInfo(ParameterInfoMethod) on SystemReflectionType::ParameterInfo,
+    RuntimeMethodHandle(RuntimeMethodHandleMethod) on SystemType::RuntimeMethodHandle,
+    RuntimeHelpers(RuntimeHelpersMethod) on SystemRuntimeCompilerServicesType::RuntimeHelpers,
+    Buffer(BufferMethod) on SystemType::Buffer,
+    Sha256(Sha256Method) on SystemSecurityCryptographyType::SHA256,
+    HashAlgorithmName(HashAlgorithmNameMethod) on SystemSecurityCryptographyType::HashAlgorithmName,
+    RsaSignaturePadding(RsaSignaturePaddingMethod) on SystemSecurityCryptographyType::RSASignaturePadding,
+    Rsa(RsaMethod) on SystemSecurityCryptographyType::RSA,
+    Debugger(DebuggerMethod) on SystemDiagnosticsType::Debugger,
+    StreamReader(StreamReaderMethod) on SystemIoType::StreamReader,
+    File(FileMethod) on SystemIoType::File,
+    AppDomain(AppDomainMethod) on SystemType::AppDomain,
+    AssemblyName(AssemblyNameMethod) on SystemReflectionType::AssemblyName,
+    MemberInfo(MemberInfoMethod) on SystemReflectionType::MemberInfo,
+    StringExt(StringExtMethod) on SystemType::String,
+    ArrayList(ArrayListMethod) on SystemCollectionsType::ArrayList,
+    IEnumerable(IEnumerableMethod) on SystemCollectionsType::IEnumerable,
+    IEnumerator(IEnumeratorMethod) on SystemCollectionsType::IEnumerator,
 }
 
 impl WellKnownMethod {
@@ -603,7 +990,6 @@ mod tests {
         // Static metadata: one method type parameter; the parameter is `!!0`.
         let wk: WellKnownMethod = m.into();
         assert_eq!(wk.generic_param_count(), 1);
-        assert_eq!(wk.params(), &[WellKnownSigType::MethodGeneric(0)]);
         // Imported signature carries the arity and an `MVar(0)` parameter.
         let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
         let MemberToken::MemberRef(r) = module.import_well_known_method(m).unwrap() else {
@@ -624,10 +1010,6 @@ mod tests {
 
         // IEnumerator<T>.get_Current() -> T  (the type's generic param, `!0`).
         let cur = IEnumeratorTMethod::GetCurrent;
-        assert_eq!(
-            WellKnownMethod::from(cur).ret(),
-            WellKnownSigType::TypeGeneric(0)
-        );
         let MemberToken::MemberRef(r) = module.import_well_known_method(cur).unwrap() else {
             panic!("member ref");
         };

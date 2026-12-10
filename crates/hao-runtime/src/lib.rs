@@ -322,7 +322,7 @@ impl Runtime {
                     "System.Private.CoreLib",
                     &full_name,
                     method.method_name(),
-                    method.param_count() as i32,
+                    method.param_count(),
                     None,
                 )
             }
@@ -331,7 +331,7 @@ impl Runtime {
                 namespace,
                 name,
                 method.method_name(),
-                method.param_count() as i32,
+                method.param_count(),
             ),
         }
     }

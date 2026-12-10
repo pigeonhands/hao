@@ -4,11 +4,9 @@
 
 use super::Module;
 use crate::dotnet::entries::well_known::{AssemblyName, RegistryImport, TypeName, WellKnown};
-use crate::dotnet::entries::{
-    ResolutionScope, TypeDefOrRef, WellKnownMethod, WellKnownModule, WellKnownSigType,
-};
+use crate::dotnet::entries::{ResolutionScope, TypeDefOrRef, WellKnownMethod, WellKnownModule};
 use crate::dotnet::il::{ManagedMethod, MemberToken};
-use crate::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
+use crate::dotnet::signature::TypeSig;
 use crate::error::{HaoError, Result};
 
 impl Module {
@@ -21,10 +19,10 @@ impl Module {
         &mut self,
         method: impl Into<WellKnownMethod>,
     ) -> Result<MemberToken> {
-        let method = method.into();
-        let ty = self.import_declaring_type(method)?;
-        let signature = self.well_known_method_sig(method)?;
-        self.import_method_on(&ty, method.method_name(), signature)
+        // The catalog is now ordinary `#[derive(MethodRegistry)]` sub-enums, so this
+        // goes through the one registry import path (dropping the call-kind, which
+        // the IL macros re-derive).
+        self.import_registry_method(method.into())
     }
 
     /// Imports any *registry* method — a built-in [`WellKnownMethod`] (or its
@@ -55,83 +53,19 @@ impl Module {
         method_args: &[TypeSig],
     ) -> Result<MemberToken> {
         let method = method.into();
-        let generic_type = self.import_declaring_type(method)?;
+        let generic_type = self.import_type_or_corlib(method.declaring())?;
         let declaring = if type_args.is_empty() {
             generic_type
         } else {
             self.import_generic_instance(generic_type, type_args.to_vec())
         };
-        let signature = self.well_known_method_sig(method)?;
+        let signature = method.method_sig(self)?;
         let member = self.import_method_on(&declaring, method.method_name(), signature)?;
         if method_args.is_empty() {
             Ok(member)
         } else {
             self.import_method_spec(member, method_args.to_vec())
         }
-    }
-
-    /// Builds a well-known method's signature (return + parameter types, and its
-    /// generic arity). The `GENERIC` flag is derived from `generic_param_count`.
-    fn well_known_method_sig(&mut self, method: WellKnownMethod) -> Result<MethodSig> {
-        let ret = self.import_sig_type(method.ret())?;
-        let params = method
-            .params()
-            .iter()
-            .map(|&p| self.import_sig_type(p))
-            .collect::<Result<Vec<_>>>()?;
-        let mut signature = if method.is_instance() {
-            MethodSig::new_instance(ret, params)
-        } else {
-            MethodSig::new_static(ret, params)
-        };
-        signature.generic_param_count = method.generic_param_count();
-        Ok(signature)
-    }
-
-    /// Imports a well-known method's declaring type. An existing definition or
-    /// reference, or one from a loaded dependency, is used when there is one.
-    /// Otherwise, for a module targeting .NET (Core), the type is referenced
-    /// from the assembly it lives in ([`WellKnown::module`]; `System.Console`
-    /// for `Console`, which neither `System.Runtime` nor
-    /// `System.Private.CoreLib` has); types in `System.Runtime`, and every type
-    /// on .NET Framework, come from corlib.
-    fn import_declaring_type(&mut self, method: WellKnownMethod) -> Result<TypeDefOrRef> {
-        self.import_type_or_corlib(method.declaring())
-    }
-
-    /// A signature type, importing the type it names (an existing reference
-    /// or loaded dependency first, otherwise from corlib).
-    fn import_sig_type(&mut self, ty: WellKnownSigType) -> Result<TypeSig> {
-        Ok(match ty {
-            WellKnownSigType::Void => TypeSig::VOID,
-            WellKnownSigType::Bool => TypeSig::BOOL,
-            WellKnownSigType::Char => TypeSig::CHAR,
-            WellKnownSigType::I1 => TypeSig::Primitive(PrimitiveType::I1),
-            WellKnownSigType::I2 => TypeSig::Primitive(PrimitiveType::I2),
-            WellKnownSigType::I32 => TypeSig::INT32,
-            WellKnownSigType::I64 => TypeSig::INT64,
-            WellKnownSigType::F64 => TypeSig::FLOAT64,
-            WellKnownSigType::F32 => TypeSig::Primitive(PrimitiveType::R4),
-            WellKnownSigType::U1 => TypeSig::Primitive(PrimitiveType::U1),
-            WellKnownSigType::U2 => TypeSig::Primitive(PrimitiveType::U2),
-            WellKnownSigType::U4 => TypeSig::Primitive(PrimitiveType::U4),
-            WellKnownSigType::U8 => TypeSig::Primitive(PrimitiveType::U8),
-            WellKnownSigType::NInt => TypeSig::NATIVE_INT,
-            WellKnownSigType::String => TypeSig::STRING,
-            WellKnownSigType::Object => TypeSig::OBJECT,
-            WellKnownSigType::Class(wk) => TypeSig::Class(self.import_type_or_corlib(wk)?),
-            WellKnownSigType::ValueType(wk) => TypeSig::value_type(self.import_type_or_corlib(wk)?),
-            WellKnownSigType::Array(inner) => TypeSig::sz_array(self.import_sig_type(*inner)?),
-            WellKnownSigType::MethodGeneric(n) => TypeSig::MVar(n),
-            WellKnownSigType::TypeGeneric(n) => TypeSig::Var(n),
-            WellKnownSigType::GenericInst { generic, args } => TypeSig::GenericInst {
-                generic: Box::new(self.import_sig_type(*generic)?),
-                args: args
-                    .iter()
-                    .map(|a| self.import_sig_type(*a))
-                    .collect::<Result<Vec<_>>>()?,
-            },
-        })
     }
 
     /// Imports a well-known type: an already-referenced type if present, else

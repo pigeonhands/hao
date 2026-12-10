@@ -831,13 +831,14 @@ pub enum SystemTextType {
 }
 
 /// Well-known types nested inside `System.Text.StringBuilder`. A nested type's
-/// metadata namespace is empty; its enclosing type is given by the `nested`
-/// section of the namespace table (`namespaces.rs`).
+/// metadata namespace is empty; its enclosing type is given per-variant by
+/// `#[registry(nested_in = ..)]` (a cross-enum path to the enclosing type).
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "", module = SystemRuntime)]
 pub enum StringBuilderNestedType {
+    #[registry(nested_in = SystemTextType::StringBuilder)]
     AppendInterpolatedStringHandler,
 }
 

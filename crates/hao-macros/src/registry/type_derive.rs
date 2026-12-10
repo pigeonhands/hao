@@ -81,11 +81,13 @@ struct RegVariant {
     /// `#[registry(name = "List`1")]` — metadata name if it differs from the variant.
     #[darling(default)]
     name: Option<String>,
-    /// `#[registry(nested_in = Enclosing)]` — this is a nested type, enclosed by the
-    /// `Enclosing` sibling variant of this same enum (e.g. `Image.Format`). A nested
-    /// type has an empty namespace and is referenced through its enclosing type.
+    /// `#[registry(nested_in = Enclosing)]` — this is a nested type, enclosed by
+    /// `Enclosing`. A nested type has an empty namespace and is referenced through its
+    /// enclosing type. `Enclosing` is a sibling variant of this enum (e.g.
+    /// `nested_in = Image` → `Godot.Image/Format`, with a const `full_name()`), or a
+    /// cross-enum path (e.g. `nested_in = SystemTextType::StringBuilder`).
     #[darling(default)]
-    nested_in: Option<Ident>,
+    nested_in: Option<syn::Path>,
     /// Forwarded `#[strum(..)]` attrs, so an enum already carrying
     /// `#[strum(serialize = "List`1")]` migrates without adding `#[registry(name)]`.
     attrs: Vec<Attribute>,
@@ -152,38 +154,47 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         .iter()
         .map(|v| (v.ident.to_string(), v.metadata_name()))
         .collect();
-    // Validate every `nested_in = Enclosing` names a sibling variant of this enum.
+    // A `nested_in` path is a *sibling* enclosing type when it is a single ident
+    // naming another variant of this enum (then `full_name()` can be built as a const
+    // literal); otherwise it is a *cross-enum* path (e.g. `SystemTextType::StringBuilder`).
+    let is_sibling = |p: &syn::Path| {
+        p.get_ident()
+            .is_some_and(|id| meta_by_ident.contains_key(&id.to_string()))
+    };
+    // A single-ident `nested_in` that is not a sibling variant is a typo.
     if let Some(v) = variants.iter().find(|v| {
         v.nested_in
             .as_ref()
-            .is_some_and(|e| !meta_by_ident.contains_key(&e.to_string()))
+            .is_some_and(|p| p.get_ident().is_some() && !is_sibling(p))
     }) {
         let encl = v.nested_in.as_ref().unwrap();
         return syn::Error::new_spanned(
             encl,
-            format!("`nested_in = {encl}` must name a sibling variant of this enum"),
+            "a single-ident `nested_in` must name a sibling variant; use a path \
+             (e.g. `OtherEnum::Variant`) for a cross-enum enclosing type",
         )
         .to_compile_error();
     }
 
     // The full metadata name as a derive-time literal (so `full_name()` stays const).
-    // A nested type is `<enclosing full name>/<name>` (the enclosing is a sibling);
-    // a top-level type is `<namespace>.<name>` (or just the name when the namespace
-    // is empty).
+    // A sibling-nested type is `<enclosing full name>/<name>` (built from the sibling's
+    // name); a cross-enum-nested type uses the bare name (its enclosing's full name is
+    // not known at this expansion); a top-level type is `<namespace>.<name>`.
     let full_name_arms = variants.iter().map(|v| {
         let id = &v.ident;
         let meta = v.metadata_name();
-        let full = if let Some(encl) = &v.nested_in {
-            let encl_meta = &meta_by_ident[&encl.to_string()];
-            if namespace.is_empty() {
-                format!("{encl_meta}/{meta}")
-            } else {
-                format!("{namespace}.{encl_meta}/{meta}")
+        let full = match &v.nested_in {
+            Some(p) if is_sibling(p) => {
+                let encl_meta = &meta_by_ident[&p.get_ident().unwrap().to_string()];
+                if namespace.is_empty() {
+                    format!("{encl_meta}/{meta}")
+                } else {
+                    format!("{namespace}.{encl_meta}/{meta}")
+                }
             }
-        } else if namespace.is_empty() {
-            meta
-        } else {
-            format!("{namespace}.{meta}")
+            Some(_) => meta, // cross-enum: bare name
+            None if namespace.is_empty() => meta,
+            None => format!("{namespace}.{meta}"),
         };
         quote!(Self::#id => #full,)
     });
@@ -195,15 +206,23 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         quote!(Self::#id => "",)
     });
 
-    // `RegistryImport` arms for nested variants: import the enclosing sibling, then a
+    // `RegistryImport` arms for nested variants: import the enclosing type, then a
     // `TypeRef` scoped to it. Non-nested variants fall through to the flat resolver.
+    // The enclosing value is `Self::<Variant>` for a sibling, or the path itself for a
+    // cross-enum enclosing type.
     let nested_import_arms = variants.iter().filter_map(|v| {
         v.nested_in.as_ref().map(|encl| {
             let id = &v.ident;
             let meta = v.metadata_name();
+            let encl_expr = if is_sibling(encl) {
+                let eid = encl.get_ident().unwrap();
+                quote!(Self::#eid)
+            } else {
+                quote!(#encl)
+            };
             quote! {
                 Self::#id => {
-                    let __encl = Self::#encl;
+                    let __encl = #encl_expr;
                     let __er = module.import_type_in(__encl, __encl.module())?;
                     module.import_nested_type(__er, #meta)?
                 }

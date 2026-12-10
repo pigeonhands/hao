@@ -303,11 +303,13 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
 
     // Per variant: its `#[sig(..)]`.
-    let mut arms = Vec::new();
+    let mut sig_arms = Vec::new();
+    let mut callkind_arms = Vec::new();
     let mut name_arms = Vec::new();
     let mut count_arms = Vec::new();
     let mut is_instance_arms = Vec::new();
     let mut generic_count_arms = Vec::new();
+    let mut from_name_arms = Vec::new();
     for variant in &data.variants {
         let vname = &variant.ident;
         let sig_attr = variant
@@ -322,6 +324,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let param_count = proc_macro2::Literal::i32_unsuffixed(sig.params.len() as i32);
         name_arms.push(quote!(Self::#vname => #name_lit,));
         count_arms.push(quote!(Self::#vname => #param_count,));
+        from_name_arms.push(quote!(#name_lit => ::core::option::Option::Some(Self::#vname),));
         let kind = &sig.kind;
         let call_kind = match kind.to_string().as_str() {
             "static" => quote!(::hao::dotnet::il::CallKind::Static),
@@ -348,14 +351,15 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             quote!(::hao::dotnet::signature::MethodSig::new_static)
         };
         let generic_count = sig.generics.len() as u32;
-        arms.push(quote! {
+        callkind_arms.push(quote!(Self::#vname => #call_kind,));
+        sig_arms.push(quote! {
             Self::#vname => {
                 let ret = (#ret)?;
                 let params = ::std::vec![ #( (#params)? ),* ];
                 #[allow(unused_mut)]
                 let mut signature = #sig_ctor(ret, params);
                 signature.generic_param_count = #generic_count;
-                (#name_lit, #call_kind, signature)
+                ::core::result::Result::Ok(signature)
             }
         });
     }
@@ -419,6 +423,34 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
 
+            /// The first method whose metadata name is `name` (overloads share a
+            /// name; the first declared wins — callers disambiguate by arity).
+            pub fn from_name(name: &str) -> ::core::option::Option<Self> {
+                #[allow(unreachable_patterns)]
+                match name {
+                    #(#from_name_arms)*
+                    _ => ::core::option::Option::None,
+                }
+            }
+
+            /// The method's call kind (`static`/`instance`/`virtual`/`ctor`).
+            pub const fn call_kind(&self) -> ::hao::dotnet::il::CallKind {
+                match self {
+                    #(#callkind_arms)*
+                }
+            }
+
+            /// The method's `MethodSig` (return + parameters, generic arity), with its
+            /// named signature types resolved against `module`.
+            pub fn method_sig(
+                &self,
+                module: &mut ::hao::Module,
+            ) -> ::hao::error::Result<::hao::dotnet::signature::MethodSig> {
+                match self {
+                    #(#sig_arms)*
+                }
+            }
+
             #declaring_fn
         }
 
@@ -430,14 +462,26 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 self,
                 module: &mut ::hao::Module,
             ) -> ::hao::error::Result<Self::Imported> {
-                let (name, kind, signature) = match self { #(#arms),* };
-                // Resolve the declaring type (adding its reference) via the smart
-                // registry path, against its own assembly — so a custom DLL's type
-                // resolves correctly, not just BCL/corlib ones.
+                let signature = self.method_sig(module)?;
+                // Resolve the declaring type via its own `RegistryImport` (so a nested
+                // declaring type is scoped correctly, and a custom DLL's resolves
+                // against its assembly), then take the type reference out of the sig.
                 let decl_ty = #on;
-                let declaring = module.import_type_in(decl_ty, decl_ty.module())?;
-                let token = module.import_method_on(&declaring, name, signature)?;
-                ::core::result::Result::Ok(::hao::dotnet::il::ManagedMethod::new(token, kind))
+                let __decl = ::hao::dotnet::entries::well_known::RegistryImport::import_into(
+                    decl_ty, module,
+                )?;
+                let declaring = ::hao::dotnet::signature::TypeSig::type_def_or_ref(&__decl)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ::hao::error::HaoError::Import(
+                            "method's declaring type did not resolve to a type reference".to_owned(),
+                        )
+                    })?;
+                let token = module.import_method_on(&declaring, self.method_name(), signature)?;
+                ::core::result::Result::Ok(::hao::dotnet::il::ManagedMethod::new(
+                    token,
+                    self.call_kind(),
+                ))
             }
         }
     })

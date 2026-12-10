@@ -247,64 +247,6 @@ macro_rules! well_known_modules {
     };
 }
 
-/// `1u32`, consuming one token — to count repetitions (`0u32 $(+ wk_count_one!($x))*`).
-macro_rules! wk_count_one {
-    ($x:tt) => {
-        1u32
-    };
-}
-
-/// Expands a type token to a [`WellKnownSigType`](crate::dotnet::entries::well_known::WellKnownSigType):
-/// static metadata, a constant expression. The two leading `$gt`/`$gm` idents name
-/// the enclosing type's and method's generic-parameter enums (their variant
-/// discriminants are the `Var`/`MVar` indices); they are ignored except by the
-/// `(typegeneric ..)`/`(generic ..)` forms.
-macro_rules! wk_sig_type {
-    ($gt:ident, $gm:ident, void) => { WellKnownSigType::Void };
-    ($gt:ident, $gm:ident, bool) => { WellKnownSigType::Bool };
-    ($gt:ident, $gm:ident, char) => { WellKnownSigType::Char };
-    ($gt:ident, $gm:ident, i8) => { WellKnownSigType::I1 };
-    ($gt:ident, $gm:ident, i16) => { WellKnownSigType::I2 };
-    ($gt:ident, $gm:ident, i32) => { WellKnownSigType::I32 };
-    ($gt:ident, $gm:ident, i64) => { WellKnownSigType::I64 };
-    ($gt:ident, $gm:ident, f64) => { WellKnownSigType::F64 };
-    ($gt:ident, $gm:ident, f32) => { WellKnownSigType::F32 };
-    ($gt:ident, $gm:ident, u8) => { WellKnownSigType::U1 };
-    ($gt:ident, $gm:ident, u16) => { WellKnownSigType::U2 };
-    ($gt:ident, $gm:ident, u32) => { WellKnownSigType::U4 };
-    ($gt:ident, $gm:ident, u64) => { WellKnownSigType::U8 };
-    ($gt:ident, $gm:ident, nint) => { WellKnownSigType::NInt };
-    ($gt:ident, $gm:ident, string) => { WellKnownSigType::String };
-    ($gt:ident, $gm:ident, object) => { WellKnownSigType::Object };
-    // A method generic parameter `(generic T)` -> `!!0` by index of T in the method's `<..>`.
-    ($gt:ident, $gm:ident, (generic $n:ident)) => { WellKnownSigType::MethodGeneric($gm::$n as u32) };
-    // A type generic parameter `(typegeneric T)` -> `!0` by index of T in the type's `<..>`.
-    ($gt:ident, $gm:ident, (typegeneric $n:ident)) => { WellKnownSigType::TypeGeneric($gt::$n as u32) };
-    // A generic instantiation: `(inst { OpenType } arg0 arg1 ..)`.
-    ($gt:ident, $gm:ident, (inst { $open:expr } $($arg:tt)+)) => {
-        WellKnownSigType::GenericInst {
-            generic: &wk_sig_type!($gt, $gm, { $open }),
-            args: &[ $( wk_sig_type!($gt, $gm, $arg) ),+ ],
-        }
-    };
-    // A class type: `{ SystemType::Object }` or a full `{ WellKnown::.. }`
-    // (both `Into<WellKnown>` via the const `to_well_known`).
-    ($gt:ident, $gm:ident, { $wk:expr }) => { WellKnownSigType::Class($wk.to_well_known()) };
-    // A value type, wrapped in parens: (valuetype { SystemType::.. })
-    ($gt:ident, $gm:ident, (valuetype { $wk:expr })) => { WellKnownSigType::ValueType($wk.to_well_known()) };
-    // An array, in brackets: [object], [{ WellKnown::... }]
-    ($gt:ident, $gm:ident, [$($inner:tt)+]) => { WellKnownSigType::Array(&wk_sig_type!($gt, $gm, $($inner)+)) };
-}
-
-macro_rules! wk_is_instance {
-    (Static) => {
-        false
-    };
-    (Instance) => {
-        true
-    };
-}
-
 /// Declares the well-known method vocabulary: a table of method groups, one per
 /// declaring type, each listing methods with their .NET name and signature.
 ///
@@ -355,18 +297,14 @@ macro_rules! wk_is_instance {
 /// - a generic instantiation: `(inst { OpenType } arg0 arg1 ..)`, e.g.
 ///   `(inst { SystemCollectionsGenericType::IEnumerator_1 } (typegeneric T))`
 ///
-/// Generated: [`WellKnownMethod`](crate::dotnet::entries::well_known::WellKnownMethod) with `declaring`,
-/// `method_name`, `is_instance`, `params`, `ret` and `param_count`;
-/// each sub-enum with the same per-method helpers; and
-/// `From<SubEnum> for WellKnownMethod`. All of it is static metadata: nothing
-/// here touches a module. [`Module::import_well_known_method`](crate::dotnet::module::Module::import_well_known_method)
-/// turns a method into references in a module.
-macro_rules! well_known_methods {
-    ( $(
-        $group:ident($sub:ident) $(< $($tp:ident),+ >)? on $declaring:expr => {
-            $( $variant:ident $(< $($mp:ident),+ >)? = $kind:ident $name:literal ( $($param:tt),* $(,)? ) -> $ret:tt ; )+
-        }
-    )+ ) => {
+/// Builds the [`WellKnownMethod`] aggregate from the per-type method sub-enums (each
+/// a `#[derive(MethodRegistry)]`). Each entry is `Group(SubEnum) on <declaring expr>`;
+/// the sub-enum provides `method_name`/`is_instance`/`param_count`/
+/// `generic_param_count`/`from_name` and `From<SubEnum> for WellKnownMethod` (via its
+/// `#[registry(member_of = WellKnownMethod::Group)]`). This replaces the hand-written
+/// `well_known_methods!` catalog macro — the sub-enums are now ordinary registries.
+macro_rules! well_known_methods_aggregate {
+    ( $( $group:ident($sub:ident) on $declaring:expr ),+ $(,)? ) => {
         /// A common BCL method, keyed by declaring type. Each variant wraps a
         /// per-type method sub-enum, e.g.
         /// `WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`.
@@ -385,148 +323,68 @@ macro_rules! well_known_methods {
                 match self { $( Self::$group(_) => $declaring.into(), )+ }
             }
 
-
-            /// The .NET method name, e.g. `"WriteLine"`, `".ctor"`, or a property
-            /// getter like `"get_NewLine"`.
+            /// The .NET method name, e.g. `"WriteLine"`, `".ctor"`, or `"get_Name"`.
             pub fn method_name(self) -> &'static str {
                 match self { $( Self::$group(m) => m.method_name(), )+ }
             }
 
-            /// Whether the method is an instance method (vs. static).
-            /// Constructors are instance methods.
+            /// Whether the method is an instance method (vs. static). Constructors
+            /// are instance methods.
             pub fn is_instance(self) -> bool {
                 match self { $( Self::$group(m) => m.is_instance(), )+ }
             }
 
-            /// The parameter types (`this` not included).
-            pub fn params(self) -> &'static [WellKnownSigType] {
-                match self { $( Self::$group(m) => m.params(), )+ }
-            }
-
-            /// The return type.
-            pub fn ret(self) -> WellKnownSigType {
-                match self { $( Self::$group(m) => m.ret(), )+ }
-            }
-
             /// The number of declared parameters (`this` not counted).
-            pub fn param_count(self) -> usize {
-                self.params().len()
+            pub fn param_count(self) -> i32 {
+                match self { $( Self::$group(m) => m.param_count(), )+ }
             }
 
-            /// The method's generic parameter count (0 for a non-generic method),
-            /// i.e. its signature's `GenParamCount`.
+            /// The method's generic parameter count (0 for a non-generic method).
             pub fn generic_param_count(self) -> u32 {
                 match self { $( Self::$group(m) => m.generic_param_count(), )+ }
             }
 
-            /// The well-known method declared on `declaring` with the given
-            /// `name`, if any — the method-level analogue of
-            /// [`WellKnown::from_full_name`]. When a name is overloaded on a type
-            /// (e.g. `Encoding.GetString`), the first declared overload is
-            /// returned; callers distinguish by parameter count.
-            #[allow(unreachable_patterns)] // overloaded names repeat name+guard; first wins
-            pub fn from_declaring_and_name(declaring: WellKnown, name: &str) -> Option<WellKnownMethod> {
-                match name {
-                    $( $(
-                        $name if declaring == $declaring.into() => {
-                            Some(WellKnownMethod::$group($sub::$variant))
+            /// The method's `MethodSig`, with named signature types resolved against
+            /// `module` (needed for the instantiated/generic import form).
+            pub fn method_sig(
+                self,
+                module: &mut crate::Module,
+            ) -> crate::error::Result<crate::dotnet::signature::MethodSig> {
+                match self { $( Self::$group(m) => m.method_sig(module), )+ }
+            }
+
+            /// The well-known method declared on `declaring` with the given `name`,
+            /// if any — the method-level analogue of [`WellKnown::from_full_name`].
+            /// Overloads share a name; the first declared wins (callers disambiguate
+            /// by parameter count).
+            pub fn from_declaring_and_name(
+                declaring: WellKnown,
+                name: &str,
+            ) -> Option<WellKnownMethod> {
+                $(
+                    if declaring == $declaring.into() {
+                        if let Some(m) = $sub::from_name(name) {
+                            return Some(WellKnownMethod::$group(m));
                         }
-                    )+ )+
-                    _ => None,
-                }
+                    }
+                )+
+                None
             }
         }
 
-        // A bare method sub-enum coerces to its `WellKnownMethod`, so
-        // `import_well_known_method(MathMethod::MaxI32)` works without spelling
-        // out the group (mirroring how a `SystemType` is a `TypeName`).
-        $(
-            impl From<$sub> for WellKnownMethod {
-                fn from(method: $sub) -> Self {
-                    WellKnownMethod::$group(method)
+        // The aggregate imports by dispatching to the wrapped sub-enum's derived
+        // `RegistryImport`, so `import_well_known_method` goes through one path.
+        impl crate::dotnet::entries::well_known::RegistryImport for WellKnownMethod {
+            type Imported = crate::dotnet::il::ManagedMethod;
+            fn import_into(
+                self,
+                module: &mut crate::Module,
+            ) -> crate::error::Result<Self::Imported> {
+                match self {
+                    $( Self::$group(m) =>
+                        crate::dotnet::entries::well_known::RegistryImport::import_into(m, module), )+
                 }
             }
-
-            // A method import binds a `ManagedMethod` (member token + derived call
-            // kind), so a bare `import { <Method>; }` names a method the way a
-            // bare `<Type>;` names a type.
-            impl crate::dotnet::entries::well_known::RegistryImport for $sub {
-                type Imported = crate::dotnet::il::ManagedMethod;
-                fn import_into(
-                    self,
-                    module: &mut crate::Module,
-                ) -> crate::error::Result<Self::Imported> {
-                    let wk: WellKnownMethod = self.into();
-                    ::core::result::Result::Ok(crate::dotnet::il::ManagedMethod::new(
-                        module.import_well_known_method(wk)?,
-                        wk.default_call_kind(),
-                    ))
-                }
-            }
-        )+
-
-        $(
-            #[doc = concat!(
-                "Well-known methods of `", stringify!($group), "`, for [`WellKnownMethod::",
-                stringify!($group), "`]. Each variant's doc is its signature."
-            )]
-            #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-            #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-            pub enum $sub {
-                $(
-                    #[doc = concat!(
-                        stringify!($kind), " `", $name, "(", stringify!($($param),*), ") -> ",
-                        stringify!($ret), "`"
-                    )]
-                    $variant,
-                )+
-            }
-
-            impl $sub {
-                fn method_name(self) -> &'static str {
-                    match self { $( Self::$variant => $name, )+ }
-                }
-                fn is_instance(self) -> bool {
-                    match self { $( Self::$variant => wk_is_instance!($kind), )+ }
-                }
-                fn params(self) -> &'static [WellKnownSigType] {
-                    // A `const` item (not inline `&[..]`) so the elements' const
-                    // `to_well_known()`/generic-index calls const-evaluate rather
-                    // than needing rvalue static promotion (which can't call `fn`).
-                    // GT/GM carry the type's/method's generic params; a param's
-                    // `(typegeneric T)`/`(generic U)` indexes via their discriminants.
-                    // GT is the declaring type's params (one per group); GM is the
-                    // method's (per variant).
-                    #[allow(dead_code, non_camel_case_types)]
-                    enum GT { $($($tp),+)? }
-                    match self { $(
-                        Self::$variant => {
-                            #[allow(dead_code, non_camel_case_types)]
-                            enum GM { $($($mp),+)? }
-                            const P: &[WellKnownSigType] = &[ $( wk_sig_type!(GT, GM, $param) ),* ];
-                            P
-                        }
-                    )+ }
-                }
-                fn ret(self) -> WellKnownSigType {
-                    #[allow(dead_code, non_camel_case_types)]
-                    enum GT { $($($tp),+)? }
-                    match self { $(
-                        Self::$variant => {
-                            #[allow(dead_code, non_camel_case_types)]
-                            enum GM { $($($mp),+)? }
-                            const R: WellKnownSigType = wk_sig_type!(GT, GM, $ret);
-                            R
-                        }
-                    )+ }
-                }
-                /// The method's generic parameter count (its `<..>` arity).
-                fn generic_param_count(self) -> u32 {
-                    match self { $(
-                        Self::$variant => 0u32 $( $( + wk_count_one!($mp) )+ )?,
-                    )+ }
-                }
-            }
-        )+
+        }
     };
 }
