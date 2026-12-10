@@ -276,6 +276,40 @@ fn import_block_matches_manual_imports() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// A bare `import { <Method>; }` binds the method (via `RegistryImport`) the same
+/// as the flat `name = <Method>` form — same member token, same derived call kind.
+#[test]
+fn bare_method_import_matches_flat() {
+    use hao::prelude::well_known::{RuntimeMethodHandleMethod, SystemType};
+
+    let mut module = test_module();
+    let bare = hao::managed_body! {
+        module: &mut module,
+        import {
+            valuetype SystemType::RuntimeMethodHandle;
+            RuntimeMethodHandleMethod::GetFunctionPointer;
+        }
+        params(h: RuntimeMethodHandle),
+        result: nint,
+        body { result = h.GetFunctionPointer(); },
+    }
+    .unwrap();
+
+    let flat = hao::managed_body! {
+        module: &mut module,
+        import {
+            valuetype SystemType::RuntimeMethodHandle;
+            GetFunctionPointer = RuntimeMethodHandleMethod::GetFunctionPointer;
+        }
+        params(h: RuntimeMethodHandle),
+        result: nint,
+        body { result = h.GetFunctionPointer(); },
+    }
+    .unwrap();
+
+    assert_eq!(bare.instructions, flat.instructions);
+}
+
 /// A bare `import { <Path>; }` type import (no `class`/`valuetype`) binds the type
 /// via `RegistryImport`, deriving class/valuetype from the registry — so it equals
 /// the explicit-keyword form (valuetype for a value type, class for a reference).

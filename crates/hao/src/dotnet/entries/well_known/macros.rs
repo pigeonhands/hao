@@ -415,6 +415,23 @@ macro_rules! well_known_methods {
                     WellKnownMethod::$group(method)
                 }
             }
+
+            // A method import binds a `ManagedMethod` (member token + derived call
+            // kind), so a bare `import { <Method>; }` names a method the way a
+            // bare `<Type>;` names a type.
+            impl crate::dotnet::entries::well_known::RegistryImport for $sub {
+                type Imported = crate::dotnet::il::ManagedMethod;
+                fn import_into(
+                    self,
+                    module: &mut crate::Module,
+                ) -> crate::error::Result<Self::Imported> {
+                    let wk: WellKnownMethod = self.into();
+                    ::core::result::Result::Ok(crate::dotnet::il::ManagedMethod::new(
+                        module.import_well_known_method(wk)?,
+                        wk.default_call_kind(),
+                    ))
+                }
+            }
         )+
 
         $(
