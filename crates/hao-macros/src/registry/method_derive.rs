@@ -248,10 +248,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 module: &mut ::hao::Module,
             ) -> ::hao::error::Result<Self::Imported> {
                 let (name, kind, signature) = match self { #(#arms),* };
-                // Resolve the declaring type (adding its reference) before the
-                // member. `corlib_type` covers BCL declaring types; a custom DLL's
-                // own declaring type is resolved by its assembly in later work.
-                let declaring = module.corlib_type(#on)?;
+                // Resolve the declaring type (adding its reference) via the smart
+                // registry path, against its own assembly — so a custom DLL's type
+                // resolves correctly, not just BCL/corlib ones.
+                let decl_ty = #on;
+                let declaring = module.import_type_in(decl_ty, decl_ty.module())?;
                 let token = module.import_method_on(&declaring, name, signature)?;
                 ::core::result::Result::Ok(::hao::dotnet::il::ManagedMethod::new(token, kind))
             }

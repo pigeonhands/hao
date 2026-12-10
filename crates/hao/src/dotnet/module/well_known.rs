@@ -3,7 +3,7 @@
 //! the member itself.
 
 use super::Module;
-use crate::dotnet::entries::well_known::WellKnown;
+use crate::dotnet::entries::well_known::{TypeName, WellKnown};
 use crate::dotnet::entries::{
     ResolutionScope, TypeDefOrRef, WellKnownMethod, WellKnownModule, WellKnownSigType,
 };
@@ -147,10 +147,25 @@ impl Module {
                 name,
             )));
         }
+        self.import_type_in(ty, ty.module())
+    }
+
+    /// Resolve a registry type's reference, adding it if needed: an existing
+    /// reference (or one from a loaded dependency) if present; otherwise, for a
+    /// .NET (Core) module, from `assembly` (the type's own assembly — anything but
+    /// `System.Runtime`, which corlib provides); otherwise from corlib (every type
+    /// on .NET Framework, and `System.Runtime` types). This is the non-nested core
+    /// of [`import_type_or_corlib`](Self::import_type_or_corlib), generalized to any
+    /// [`TypeName`] so `#[derive(TypeRegistry)]` types — BCL or a custom DLL's —
+    /// resolve the same way.
+    pub fn import_type_in(
+        &mut self,
+        ty: impl TypeName + Copy,
+        assembly: WellKnownModule,
+    ) -> Result<TypeDefOrRef> {
         if let Ok(existing) = self.import_type(ty) {
             return Ok(existing);
         }
-        let assembly = ty.module();
         let net_core = self.corlib().is_some_and(|corlib| {
             matches!(
                 WellKnownModule::from_assembly_name(&corlib.get().name),

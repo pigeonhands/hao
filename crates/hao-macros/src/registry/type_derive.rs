@@ -209,7 +209,10 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
                 module: &mut ::hao::Module,
             ) -> ::hao::error::Result<Self::Imported> {
                 let is_vt = ::hao::dotnet::entries::well_known::TypeName::is_value_type(&self);
-                let t = module.corlib_type(self)?;
+                // Smart resolution (existing ref / the type's own assembly / corlib),
+                // the same path the well-known import uses — so a custom DLL's type
+                // resolves against its assembly, not corlib.
+                let t = module.import_type_in(self, self.module())?;
                 ::core::result::Result::Ok(if is_vt {
                     ::hao::dotnet::signature::TypeSig::value_type(t)
                 } else {
