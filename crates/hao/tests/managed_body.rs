@@ -322,6 +322,26 @@ fn method_registry_generic() {
     assert_eq!(m.kind, CallKind::Static);
 }
 
+/// A method registry on a generic declaring type: `(typegeneric T)` references the
+/// type's generic parameter (→ `Var`), and `(inst { G } A)` a generic instance.
+#[derive(hao::MethodRegistry)]
+#[registry(on = hao::prelude::well_known::SystemCollectionsGenericType::IEnumerator_1, type_generics(T))]
+enum EnumeratorTMethod {
+    #[sig(virtual "get_Current" () -> (typegeneric T))]
+    GetCurrent,
+    #[sig(static "wrap" () -> (inst { hao::prelude::well_known::SystemCollectionsGenericType::IEnumerable_1 } i32))]
+    Wrap,
+}
+
+#[test]
+fn method_registry_type_generics_and_inst() {
+    use hao::dotnet::entries::well_known::RegistryImport;
+
+    let mut module = test_module();
+    RegistryImport::import_into(EnumeratorTMethod::GetCurrent, &mut module).unwrap();
+    RegistryImport::import_into(EnumeratorTMethod::Wrap, &mut module).unwrap();
+}
+
 /// A bare `import { <Method>; }` binds the method (via `RegistryImport`) the same
 /// as the flat `name = <Method>` form — same member token, same derived call kind.
 #[test]
