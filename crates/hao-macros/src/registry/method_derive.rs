@@ -143,16 +143,26 @@ impl Parse for SigType {
             };
         }
         let id: Ident = input.parse()?;
+        // Map the primitive keyword to its `PrimitiveType` variant, so every
+        // primitive (not only the ones with a named `TypeSig` const) is expressible.
         let prim = match id.to_string().as_str() {
-            "void" => "VOID",
-            "bool" => "BOOL",
-            "char" => "CHAR",
-            "i32" => "INT32",
-            "i64" => "INT64",
-            "f64" => "FLOAT64",
-            "nint" => "NATIVE_INT",
-            "string" => "STRING",
-            "object" => "OBJECT",
+            "void" => "Void",
+            "bool" => "Boolean",
+            "char" => "Char",
+            "i8" => "I1",
+            "u8" => "U1",
+            "i16" => "I2",
+            "u16" => "U2",
+            "i32" => "I4",
+            "u32" => "U4",
+            "i64" => "I8",
+            "u64" => "U8",
+            "f32" => "R4",
+            "f64" => "R8",
+            "nint" => "I",
+            "nuint" => "U",
+            "string" => "String",
+            "object" => "Object",
             other => {
                 return Err(syn::Error::new(
                     id.span(),
@@ -179,9 +189,13 @@ impl SigType {
                 .ok_or_else(|| syn::Error::new(name.span(), format!("unknown {what} `{name}`")))
         };
         Ok(match self {
-            SigType::Prim(name) => {
-                let id = Ident::new(name, proc_macro2::Span::call_site());
-                quote!(::core::result::Result::Ok(::hao::dotnet::signature::TypeSig::#id))
+            SigType::Prim(variant) => {
+                let v = Ident::new(variant, proc_macro2::Span::call_site());
+                quote!(::core::result::Result::Ok(
+                    ::hao::dotnet::signature::TypeSig::Primitive(
+                        ::hao::dotnet::signature::PrimitiveType::#v
+                    )
+                ))
             }
             SigType::Array(inner) => {
                 let inner = inner.to_type_sig(method_g, type_g)?;

@@ -89,6 +89,9 @@ enum NodeMethod {
     GetChild,
     #[sig(instance "get_Name" () -> object)]
     GetName,
+    // Exercises the extended primitive grammar: f32/u8/u64 (not just f64/i32).
+    #[sig(instance "Mix" (f32, u8, u64) -> f32)]
+    Mix,
 }
 
 #[test]
@@ -107,4 +110,11 @@ fn method_registry_runtime_accessors() {
     assert_eq!(NodeMethod::GetName.param_count(), 0);
     // `declaring()` hands back the TypeRegistry value itself.
     assert_eq!(NodeMethod::GetName.declaring(), CustomDllType::Node);
+
+    // The extended-primitive sig (f32/u8/u64) compiles and imports.
+    assert_eq!(NodeMethod::Mix.param_count(), 3);
+    use hao::dotnet::entries::well_known::RegistryImport;
+    use hao::dotnet::module::{ModuleKind, TargetRuntime};
+    let mut module = hao::Module::new("PrimTest", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    RegistryImport::import_into(NodeMethod::Mix, &mut module).expect("import Mix");
 }
