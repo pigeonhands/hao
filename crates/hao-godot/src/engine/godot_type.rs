@@ -102,4 +102,56 @@ pub enum GodotType {
     /// `Godot.Rid` — a resource ID handle.
     #[registry(value_type)]
     Rid,
+    /// `Godot.Error` — the engine's error enumeration.
+    #[registry(value_type)]
+    Error,
+    /// `Godot.Key` — keyboard key codes.
+    #[registry(value_type)]
+    Key,
+    /// `Godot.MouseButton` — mouse button identifiers.
+    #[registry(value_type)]
+    MouseButton,
+    /// `Godot.Image.Format` — a nested enum of pixel formats.
+    #[registry(name = "Format", nested_in = Image, value_type)]
+    ImageFormat,
+    /// `Godot.Input.MouseModeEnum` — a nested enum of mouse-capture modes.
+    #[registry(name = "MouseModeEnum", nested_in = Input, value_type)]
+    InputMouseModeEnum,
+    /// `Godot.Node.InternalMode` — a nested enum controlling internal-child placement.
+    #[registry(name = "InternalMode", nested_in = Node, value_type)]
+    NodeInternalMode,
+    /// `Godot.Performance.Monitor` — a nested enum of runtime monitors.
+    #[registry(name = "Monitor", nested_in = Performance, value_type)]
+    PerformanceMonitor,
+    /// `Godot.ResourceLoader.CacheMode` — a nested enum of load cache modes.
+    #[registry(name = "CacheMode", nested_in = ResourceLoader, value_type)]
+    ResourceLoaderCacheMode,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GodotType;
+    use hao::dotnet::entries::well_known::RegistryImport;
+    use hao::dotnet::entries::TypeDefOrRef;
+    use hao::prelude::*;
+
+    /// A nested `GodotType` enum (e.g. `Image.Format`) imports as a `TypeRef` scoped
+    /// to its enclosing type — full fidelity, not the earlier `i32` approximation.
+    #[test]
+    fn nested_enum_imports_scoped() {
+        assert_eq!(GodotType::ImageFormat.full_name(), "Godot.Image/Format");
+        let mut module = Module::new("GtTest", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let sig = RegistryImport::import_into(GodotType::ImageFormat, &mut module).unwrap();
+        match sig
+            .type_def_or_ref()
+            .expect("value-type sig has a type ref")
+        {
+            TypeDefOrRef::TypeRef(r) => {
+                let r = r.get();
+                assert_eq!(r.name, "Format"); // nested name only
+                assert_eq!(r.namespace, ""); // nested → empty namespace
+            }
+            other => panic!("expected a nested TypeRef, got {other:?}"),
+        }
+    }
 }

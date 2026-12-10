@@ -22,7 +22,7 @@ enum NodeMethod {
     GetChild,
     #[sig(instance "GetChildCount" (bool) -> i32)]
     GetChildCount,
-    #[sig(instance "AddChild" ({ GodotType::Node }, bool, i32) -> void)]
+    #[sig(instance "AddChild" ({ GodotType::Node }, bool, { GodotType::NodeInternalMode }) -> void)]
     AddChild,
     #[sig(instance "RemoveChild" ({ GodotType::Node }) -> void)]
     RemoveChild,

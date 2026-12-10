@@ -12,13 +12,13 @@ use super::GodotType;
 #[derive(hao::MethodRegistry)]
 #[registry(on = GodotType::Image)]
 enum ImageMethod {
-    #[sig(instance "Decompress" () -> i32)]
+    #[sig(instance "Decompress" () -> { GodotType::Error })]
     Decompress,
-    #[sig(instance "Convert" (i32) -> void)]
+    #[sig(instance "Convert" ({ GodotType::ImageFormat }) -> void)]
     Convert,
     #[sig(instance "GetData" () -> [u8])]
     GetData,
-    #[sig(instance "GetFormat" () -> i32)]
+    #[sig(instance "GetFormat" () -> { GodotType::ImageFormat })]
     GetFormat,
     #[sig(instance "GetWidth" () -> i32)]
     GetWidth,

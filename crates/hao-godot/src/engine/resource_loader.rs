@@ -12,7 +12,7 @@ use super::GodotType;
 #[derive(hao::MethodRegistry)]
 #[registry(on = GodotType::ResourceLoader)]
 enum ResourceLoaderMethod {
-    #[sig(static "Load" (string, string, i32) -> { GodotType::Resource })]
+    #[sig(static "Load" (string, string, { GodotType::ResourceLoaderCacheMode }) -> { GodotType::Resource })]
     Load,
     #[sig(static "Exists" (string, string) -> bool)]
     Exists,

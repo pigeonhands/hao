@@ -16,13 +16,13 @@ enum InputMethod {
     IsActionJustPressed,
     #[sig(static "IsActionJustReleased" ({ GodotType::StringName }, bool) -> bool)]
     IsActionJustReleased,
-    #[sig(static "IsKeyPressed" (i32) -> bool)]
+    #[sig(static "IsKeyPressed" ({ GodotType::Key }) -> bool)]
     IsKeyPressed,
-    #[sig(static "IsMouseButtonPressed" (i32) -> bool)]
+    #[sig(static "IsMouseButtonPressed" ({ GodotType::MouseButton }) -> bool)]
     IsMouseButtonPressed,
-    #[sig(static "set_MouseMode" (i32) -> void)]
+    #[sig(static "set_MouseMode" ({ GodotType::InputMouseModeEnum }) -> void)]
     SetMouseMode,
-    #[sig(static "get_MouseMode" () -> i32)]
+    #[sig(static "get_MouseMode" () -> { GodotType::InputMouseModeEnum })]
     GetMouseMode,
 }
 

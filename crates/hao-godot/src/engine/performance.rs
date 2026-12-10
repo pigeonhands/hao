@@ -10,7 +10,7 @@ use super::GodotType;
 #[derive(hao::MethodRegistry)]
 #[registry(on = GodotType::Performance)]
 enum PerformanceMethod {
-    #[sig(static "GetMonitor" (i32) -> f64)]
+    #[sig(static "GetMonitor" ({ GodotType::PerformanceMonitor }) -> f64)]
     GetMonitor,
 }
 
