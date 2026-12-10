@@ -6,17 +6,45 @@ use crate::math::Vector3;
 
 use super::GodotType;
 
+/// `Godot.Node3D`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Node3D)]
+enum Node3DMethod {
+    #[sig(instance "get_Position" () -> { GodotType::Vector3 })]
+    GetPosition,
+    #[sig(instance "set_Position" ({ GodotType::Vector3 }) -> void)]
+    SetPosition,
+    #[sig(instance "get_Rotation" () -> { GodotType::Vector3 })]
+    GetRotation,
+    #[sig(instance "set_Rotation" ({ GodotType::Vector3 }) -> void)]
+    SetRotation,
+    #[sig(instance "get_Scale" () -> { GodotType::Vector3 })]
+    GetScale,
+    #[sig(instance "set_Scale" ({ GodotType::Vector3 }) -> void)]
+    SetScale,
+    #[sig(instance "get_GlobalPosition" () -> { GodotType::Vector3 })]
+    GetGlobalPosition,
+    #[sig(instance "set_GlobalPosition" ({ GodotType::Vector3 }) -> void)]
+    SetGlobalPosition,
+    #[sig(instance "get_Visible" () -> bool)]
+    GetVisible,
+    #[sig(instance "set_Visible" (bool) -> void)]
+    SetVisible,
+}
+
 crate::bindings! {
-    GET_POSITION:        GodotType::Node3D, "get_Position"       0;
-    SET_POSITION:        GodotType::Node3D, "set_Position"       1;
-    GET_ROTATION:        GodotType::Node3D, "get_Rotation"       0;
-    SET_ROTATION:        GodotType::Node3D, "set_Rotation"       1;
-    GET_SCALE:           GodotType::Node3D, "get_Scale"          0;
-    SET_SCALE:           GodotType::Node3D, "set_Scale"          1;
-    GET_GLOBAL_POSITION: GodotType::Node3D, "get_GlobalPosition" 0;
-    SET_GLOBAL_POSITION: GodotType::Node3D, "set_GlobalPosition" 1;
-    GET_VISIBLE:         GodotType::Node3D, "get_Visible"        0;
-    SET_VISIBLE:         GodotType::Node3D, "set_Visible"        1;
+    GET_POSITION: Node3DMethod::GetPosition;
+    SET_POSITION: Node3DMethod::SetPosition;
+    GET_ROTATION: Node3DMethod::GetRotation;
+    SET_ROTATION: Node3DMethod::SetRotation;
+    GET_SCALE: Node3DMethod::GetScale;
+    SET_SCALE: Node3DMethod::SetScale;
+    GET_GLOBAL_POSITION: Node3DMethod::GetGlobalPosition;
+    SET_GLOBAL_POSITION: Node3DMethod::SetGlobalPosition;
+    GET_VISIBLE: Node3DMethod::GetVisible;
+    SET_VISIBLE: Node3DMethod::SetVisible;
 }
 
 /// Position relative to the parent.

@@ -6,14 +6,36 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
+/// `Godot.GodotObject`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::GodotObject)]
+enum GodotObjectMethod {
+    #[sig(instance "ToString" () -> string)]
+    ToString,
+    #[sig(instance "GetClass" () -> string)]
+    GetClass,
+    #[sig(instance "GetInstanceId" () -> u64)]
+    GetInstanceId,
+    #[sig(instance "IsClass" (string) -> bool)]
+    IsClass,
+    #[sig(instance "SetMeta" ({ GodotType::StringName }, { GodotType::Variant }) -> void)]
+    SetMeta,
+    #[sig(instance "GetMeta" ({ GodotType::StringName }, { GodotType::Variant }) -> { GodotType::Variant })]
+    GetMeta,
+    #[sig(instance "HasMeta" ({ GodotType::StringName }) -> bool)]
+    HasMeta,
+}
+
 crate::bindings! {
-    TO_STRING:       GodotType::GodotObject, "ToString"      0;
-    GET_CLASS:       GodotType::GodotObject, "GetClass"      0;
-    GET_INSTANCE_ID: GodotType::GodotObject, "GetInstanceId" 0;
-    IS_CLASS:        GodotType::GodotObject, "IsClass"       1;
-    SET_META:        GodotType::GodotObject, "SetMeta"       2;
-    GET_META:        GodotType::GodotObject, "GetMeta"       2;
-    HAS_META:        GodotType::GodotObject, "HasMeta"       1;
+    TO_STRING: GodotObjectMethod::ToString;
+    GET_CLASS: GodotObjectMethod::GetClass;
+    GET_INSTANCE_ID: GodotObjectMethod::GetInstanceId;
+    IS_CLASS: GodotObjectMethod::IsClass;
+    SET_META: GodotObjectMethod::SetMeta;
+    GET_META: GodotObjectMethod::GetMeta;
+    HAS_META: GodotObjectMethod::HasMeta;
 }
 
 /// The object's text form, as a managed `string`.

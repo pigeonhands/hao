@@ -6,14 +6,36 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
+/// `Godot.SceneTree`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::SceneTree)]
+enum SceneTreeMethod {
+    #[sig(instance "GetRoot" () -> { GodotType::Window })]
+    GetRoot,
+    #[sig(instance "Quit" (i32) -> void)]
+    Quit,
+    #[sig(instance "get_CurrentScene" () -> { GodotType::Node })]
+    GetCurrentScene,
+    #[sig(instance "set_CurrentScene" ({ GodotType::Node }) -> void)]
+    SetCurrentScene,
+    #[sig(instance "get_Paused" () -> bool)]
+    GetPaused,
+    #[sig(instance "set_Paused" (bool) -> void)]
+    SetPaused,
+    #[sig(instance "GetNodeCount" () -> i32)]
+    GetNodeCount,
+}
+
 crate::bindings! {
-    GET_ROOT:          GodotType::SceneTree, "GetRoot"          0;
-    QUIT:              GodotType::SceneTree, "Quit"             1;
-    GET_CURRENT_SCENE: GodotType::SceneTree, "get_CurrentScene" 0;
-    SET_CURRENT_SCENE: GodotType::SceneTree, "set_CurrentScene" 1;
-    GET_PAUSED:        GodotType::SceneTree, "get_Paused"       0;
-    SET_PAUSED:        GodotType::SceneTree, "set_Paused"       1;
-    GET_NODE_COUNT:    GodotType::SceneTree, "GetNodeCount"     0;
+    GET_ROOT: SceneTreeMethod::GetRoot;
+    QUIT: SceneTreeMethod::Quit;
+    GET_CURRENT_SCENE: SceneTreeMethod::GetCurrentScene;
+    SET_CURRENT_SCENE: SceneTreeMethod::SetCurrentScene;
+    GET_PAUSED: SceneTreeMethod::GetPaused;
+    SET_PAUSED: SceneTreeMethod::SetPaused;
+    GET_NODE_COUNT: SceneTreeMethod::GetNodeCount;
 }
 
 /// The tree's root `Window`, parent of every scene.

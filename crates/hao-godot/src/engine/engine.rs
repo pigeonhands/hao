@@ -6,11 +6,27 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
+/// `Godot.Engine`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Engine)]
+enum EngineMethod {
+    #[sig(static "GetProcessFrames" () -> u64)]
+    GetProcessFrames,
+    #[sig(static "GetPhysicsFrames" () -> u64)]
+    GetPhysicsFrames,
+    #[sig(static "GetMainLoop" () -> { GodotType::MainLoop })]
+    GetMainLoop,
+    #[sig(static "IsEditorHint" () -> bool)]
+    IsEditorHint,
+}
+
 crate::bindings! {
-    GET_PROCESS_FRAMES:  GodotType::Engine, "GetProcessFrames"  0;
-    GET_PHYSICS_FRAMES:  GodotType::Engine, "GetPhysicsFrames"  0;
-    GET_MAIN_LOOP:       GodotType::Engine, "GetMainLoop"       0;
-    IS_EDITOR_HINT:      GodotType::Engine, "IsEditorHint"      0;
+    GET_PROCESS_FRAMES: EngineMethod::GetProcessFrames;
+    GET_PHYSICS_FRAMES: EngineMethod::GetPhysicsFrames;
+    GET_MAIN_LOOP: EngineMethod::GetMainLoop;
+    IS_EDITOR_HINT: EngineMethod::IsEditorHint;
 }
 
 /// Process (idle) frames run since the game started.

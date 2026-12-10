@@ -4,16 +4,42 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
+/// `Godot.Camera3D`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Camera3D)]
+enum Camera3DMethod {
+    #[sig(instance "MakeCurrent" () -> void)]
+    MakeCurrent,
+    #[sig(instance "get_Current" () -> bool)]
+    GetCurrent,
+    #[sig(instance "set_Current" (bool) -> void)]
+    SetCurrent,
+    #[sig(instance "get_Fov" () -> f32)]
+    GetFov,
+    #[sig(instance "set_Fov" (f32) -> void)]
+    SetFov,
+    #[sig(instance "get_Near" () -> f32)]
+    GetNear,
+    #[sig(instance "set_Near" (f32) -> void)]
+    SetNear,
+    #[sig(instance "get_Far" () -> f32)]
+    GetFar,
+    #[sig(instance "set_Far" (f32) -> void)]
+    SetFar,
+}
+
 crate::bindings! {
-    MAKE_CURRENT: GodotType::Camera3D, "MakeCurrent" 0;
-    GET_CURRENT:  GodotType::Camera3D, "get_Current" 0;
-    SET_CURRENT:  GodotType::Camera3D, "set_Current" 1;
-    GET_FOV:      GodotType::Camera3D, "get_Fov"     0;
-    SET_FOV:      GodotType::Camera3D, "set_Fov"     1;
-    GET_NEAR:     GodotType::Camera3D, "get_Near"    0;
-    SET_NEAR:     GodotType::Camera3D, "set_Near"    1;
-    GET_FAR:      GodotType::Camera3D, "get_Far"     0;
-    SET_FAR:      GodotType::Camera3D, "set_Far"     1;
+    MAKE_CURRENT: Camera3DMethod::MakeCurrent;
+    GET_CURRENT: Camera3DMethod::GetCurrent;
+    SET_CURRENT: Camera3DMethod::SetCurrent;
+    GET_FOV: Camera3DMethod::GetFov;
+    SET_FOV: Camera3DMethod::SetFov;
+    GET_NEAR: Camera3DMethod::GetNear;
+    SET_NEAR: Camera3DMethod::SetNear;
+    GET_FAR: Camera3DMethod::GetFar;
+    SET_FAR: Camera3DMethod::SetFar;
 }
 
 /// Make this the active camera of its viewport.

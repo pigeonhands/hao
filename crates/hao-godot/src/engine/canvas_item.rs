@@ -4,14 +4,36 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
+/// `Godot.CanvasItem`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::CanvasItem)]
+enum CanvasItemMethod {
+    #[sig(instance "get_Visible" () -> bool)]
+    GetVisible,
+    #[sig(instance "set_Visible" (bool) -> void)]
+    SetVisible,
+    #[sig(instance "Show" () -> void)]
+    Show,
+    #[sig(instance "Hide" () -> void)]
+    Hide,
+    #[sig(instance "get_Modulate" () -> { GodotType::Color })]
+    GetModulate,
+    #[sig(instance "set_Modulate" ({ GodotType::Color }) -> void)]
+    SetModulate,
+    #[sig(instance "IsVisibleInTree" () -> bool)]
+    IsVisibleInTree,
+}
+
 crate::bindings! {
-    GET_VISIBLE:        GodotType::CanvasItem, "get_Visible"     0;
-    SET_VISIBLE:        GodotType::CanvasItem, "set_Visible"     1;
-    SHOW:               GodotType::CanvasItem, "Show"            0;
-    HIDE:               GodotType::CanvasItem, "Hide"            0;
-    GET_MODULATE:       GodotType::CanvasItem, "get_Modulate"    0;
-    SET_MODULATE:       GodotType::CanvasItem, "set_Modulate"    1;
-    IS_VISIBLE_IN_TREE: GodotType::CanvasItem, "IsVisibleInTree" 0;
+    GET_VISIBLE: CanvasItemMethod::GetVisible;
+    SET_VISIBLE: CanvasItemMethod::SetVisible;
+    SHOW: CanvasItemMethod::Show;
+    HIDE: CanvasItemMethod::Hide;
+    GET_MODULATE: CanvasItemMethod::GetModulate;
+    SET_MODULATE: CanvasItemMethod::SetModulate;
+    IS_VISIBLE_IN_TREE: CanvasItemMethod::IsVisibleInTree;
 }
 
 /// Whether the item is set visible (its own flag, ignoring parents).

@@ -6,13 +6,33 @@ use crate::math::Vector2;
 
 use super::GodotType;
 
+/// `Godot.Camera2D`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Camera2D)]
+enum Camera2DMethod {
+    #[sig(instance "MakeCurrent" () -> void)]
+    MakeCurrent,
+    #[sig(instance "IsCurrent" () -> bool)]
+    IsCurrent,
+    #[sig(instance "get_Zoom" () -> { GodotType::Vector2 })]
+    GetZoom,
+    #[sig(instance "set_Zoom" ({ GodotType::Vector2 }) -> void)]
+    SetZoom,
+    #[sig(instance "get_Offset" () -> { GodotType::Vector2 })]
+    GetOffset,
+    #[sig(instance "set_Offset" ({ GodotType::Vector2 }) -> void)]
+    SetOffset,
+}
+
 crate::bindings! {
-    MAKE_CURRENT: GodotType::Camera2D, "MakeCurrent" 0;
-    IS_CURRENT:   GodotType::Camera2D, "IsCurrent"   0;
-    GET_ZOOM:     GodotType::Camera2D, "get_Zoom"    0;
-    SET_ZOOM:     GodotType::Camera2D, "set_Zoom"    1;
-    GET_OFFSET:   GodotType::Camera2D, "get_Offset"  0;
-    SET_OFFSET:   GodotType::Camera2D, "set_Offset"  1;
+    MAKE_CURRENT: Camera2DMethod::MakeCurrent;
+    IS_CURRENT: Camera2DMethod::IsCurrent;
+    GET_ZOOM: Camera2DMethod::GetZoom;
+    SET_ZOOM: Camera2DMethod::SetZoom;
+    GET_OFFSET: Camera2DMethod::GetOffset;
+    SET_OFFSET: Camera2DMethod::SetOffset;
 }
 
 /// Make this the active camera of its viewport.

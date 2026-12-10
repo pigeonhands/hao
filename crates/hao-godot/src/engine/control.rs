@@ -4,20 +4,54 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
+/// `Godot.Control`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Control)]
+enum ControlMethod {
+    #[sig(instance "get_Position" () -> { GodotType::Vector2 })]
+    GetPosition,
+    #[sig(instance "set_Position" ({ GodotType::Vector2 }) -> void)]
+    SetPosition,
+    #[sig(instance "get_Size" () -> { GodotType::Vector2 })]
+    GetSize,
+    #[sig(instance "set_Size" ({ GodotType::Vector2 }) -> void)]
+    SetSize,
+    #[sig(instance "get_Visible" () -> bool)]
+    GetVisible,
+    #[sig(instance "set_Visible" (bool) -> void)]
+    SetVisible,
+    #[sig(instance "get_CustomMinimumSize" () -> { GodotType::Vector2 })]
+    GetCustomMinimumSize,
+    #[sig(instance "set_CustomMinimumSize" ({ GodotType::Vector2 }) -> void)]
+    SetCustomMinimumSize,
+    #[sig(instance "get_TooltipText" () -> string)]
+    GetTooltipText,
+    #[sig(instance "set_TooltipText" (string) -> void)]
+    SetTooltipText,
+    #[sig(instance "IsVisibleInTree" () -> bool)]
+    IsVisibleInTree,
+    #[sig(instance "GrabFocus" () -> void)]
+    GrabFocus,
+    #[sig(instance "HasFocus" () -> bool)]
+    HasFocus,
+}
+
 crate::bindings! {
-    GET_POSITION:           GodotType::Control, "get_Position"          0;
-    SET_POSITION:           GodotType::Control, "set_Position"          1;
-    GET_SIZE:               GodotType::Control, "get_Size"              0;
-    SET_SIZE:               GodotType::Control, "set_Size"              1;
-    GET_VISIBLE:            GodotType::Control, "get_Visible"           0;
-    SET_VISIBLE:            GodotType::Control, "set_Visible"           1;
-    GET_CUSTOM_MINIMUM_SIZE: GodotType::Control, "get_CustomMinimumSize" 0;
-    SET_CUSTOM_MINIMUM_SIZE: GodotType::Control, "set_CustomMinimumSize" 1;
-    GET_TOOLTIP_TEXT:       GodotType::Control, "get_TooltipText"       0;
-    SET_TOOLTIP_TEXT:       GodotType::Control, "set_TooltipText"       1;
-    IS_VISIBLE_IN_TREE:    GodotType::Control, "IsVisibleInTree"       0;
-    GRAB_FOCUS:            GodotType::Control, "GrabFocus"             0;
-    HAS_FOCUS:             GodotType::Control, "HasFocus"              0;
+    GET_POSITION: ControlMethod::GetPosition;
+    SET_POSITION: ControlMethod::SetPosition;
+    GET_SIZE: ControlMethod::GetSize;
+    SET_SIZE: ControlMethod::SetSize;
+    GET_VISIBLE: ControlMethod::GetVisible;
+    SET_VISIBLE: ControlMethod::SetVisible;
+    GET_CUSTOM_MINIMUM_SIZE: ControlMethod::GetCustomMinimumSize;
+    SET_CUSTOM_MINIMUM_SIZE: ControlMethod::SetCustomMinimumSize;
+    GET_TOOLTIP_TEXT: ControlMethod::GetTooltipText;
+    SET_TOOLTIP_TEXT: ControlMethod::SetTooltipText;
+    IS_VISIBLE_IN_TREE: ControlMethod::IsVisibleInTree;
+    GRAB_FOCUS: ControlMethod::GrabFocus;
+    HAS_FOCUS: ControlMethod::HasFocus;
 }
 
 /// Whether the control is set visible (its own flag, ignoring parents).

@@ -4,9 +4,21 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
+/// `Godot.Time`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Time)]
+enum TimeMethod {
+    #[sig(static "GetTicksMsec" () -> u64)]
+    GetTicksMsec,
+    #[sig(static "GetTicksUsec" () -> u64)]
+    GetTicksUsec,
+}
+
 crate::bindings! {
-    GET_TICKS_MSEC: GodotType::Time, "GetTicksMsec" 0;
-    GET_TICKS_USEC: GodotType::Time, "GetTicksUsec" 0;
+    GET_TICKS_MSEC: TimeMethod::GetTicksMsec;
+    GET_TICKS_USEC: TimeMethod::GetTicksUsec;
 }
 
 /// Milliseconds since the engine started.

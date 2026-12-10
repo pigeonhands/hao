@@ -6,17 +6,45 @@ use crate::math::Vector2;
 
 use super::GodotType;
 
+/// `Godot.Node2D`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Node2D)]
+enum Node2DMethod {
+    #[sig(instance "get_Position" () -> { GodotType::Vector2 })]
+    GetPosition,
+    #[sig(instance "set_Position" ({ GodotType::Vector2 }) -> void)]
+    SetPosition,
+    #[sig(instance "get_Rotation" () -> f32)]
+    GetRotation,
+    #[sig(instance "set_Rotation" (f32) -> void)]
+    SetRotation,
+    #[sig(instance "get_Scale" () -> { GodotType::Vector2 })]
+    GetScale,
+    #[sig(instance "set_Scale" ({ GodotType::Vector2 }) -> void)]
+    SetScale,
+    #[sig(instance "get_GlobalPosition" () -> { GodotType::Vector2 })]
+    GetGlobalPosition,
+    #[sig(instance "set_GlobalPosition" ({ GodotType::Vector2 }) -> void)]
+    SetGlobalPosition,
+    #[sig(instance "get_GlobalRotation" () -> f32)]
+    GetGlobalRotation,
+    #[sig(instance "set_GlobalRotation" (f32) -> void)]
+    SetGlobalRotation,
+}
+
 crate::bindings! {
-    GET_POSITION:        GodotType::Node2D, "get_Position"       0;
-    SET_POSITION:        GodotType::Node2D, "set_Position"       1;
-    GET_ROTATION:        GodotType::Node2D, "get_Rotation"       0;
-    SET_ROTATION:        GodotType::Node2D, "set_Rotation"       1;
-    GET_SCALE:           GodotType::Node2D, "get_Scale"          0;
-    SET_SCALE:           GodotType::Node2D, "set_Scale"          1;
-    GET_GLOBAL_POSITION: GodotType::Node2D, "get_GlobalPosition" 0;
-    SET_GLOBAL_POSITION: GodotType::Node2D, "set_GlobalPosition" 1;
-    GET_GLOBAL_ROTATION: GodotType::Node2D, "get_GlobalRotation" 0;
-    SET_GLOBAL_ROTATION: GodotType::Node2D, "set_GlobalRotation" 1;
+    GET_POSITION: Node2DMethod::GetPosition;
+    SET_POSITION: Node2DMethod::SetPosition;
+    GET_ROTATION: Node2DMethod::GetRotation;
+    SET_ROTATION: Node2DMethod::SetRotation;
+    GET_SCALE: Node2DMethod::GetScale;
+    SET_SCALE: Node2DMethod::SetScale;
+    GET_GLOBAL_POSITION: Node2DMethod::GetGlobalPosition;
+    SET_GLOBAL_POSITION: Node2DMethod::SetGlobalPosition;
+    GET_GLOBAL_ROTATION: Node2DMethod::GetGlobalRotation;
+    SET_GLOBAL_ROTATION: Node2DMethod::SetGlobalRotation;
 }
 
 /// Position relative to the parent.

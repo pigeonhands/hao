@@ -6,11 +6,35 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
+/// `Godot.Texture2D`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Texture2D)]
+enum Texture2DMethod {
+    #[sig(instance "GetImage" () -> { GodotType::Image })]
+    GetImage,
+    #[sig(instance "GetWidth" () -> i32)]
+    GetWidth,
+    #[sig(instance "GetHeight" () -> i32)]
+    GetHeight,
+}
+
+/// `Godot.Resource`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Resource)]
+enum ResourceMethod {
+    #[sig(instance "GetRid" () -> { GodotType::Rid })]
+    GetRid,
+}
+
 crate::bindings! {
-    GET_IMAGE: GodotType::Texture2D, "GetImage" 0;
-    GET_WIDTH: GodotType::Texture2D, "GetWidth" 0;
-    GET_HEIGHT: GodotType::Texture2D, "GetHeight" 0;
-    GET_RID: GodotType::Resource, "GetRid" 0;
+    GET_IMAGE: Texture2DMethod::GetImage;
+    GET_WIDTH: Texture2DMethod::GetWidth;
+    GET_HEIGHT: Texture2DMethod::GetHeight;
+    GET_RID: ResourceMethod::GetRid;
 }
 
 /// Resolve this module's bindings now, so later calls don't do the lookup

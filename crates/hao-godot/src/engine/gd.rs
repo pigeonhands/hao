@@ -13,6 +13,7 @@ use super::GodotType;
 ///
 /// Each method has `(string)` and `(params object[])` overloads; the binding's
 /// first-parameter hint (below) picks the `(string)` one at resolution time.
+#[allow(clippy::enum_variant_names)]
 #[derive(hao::MethodRegistry)]
 #[registry(on = GodotType::GD)]
 enum GdMethod {

@@ -4,15 +4,42 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
+/// `Godot.Input`'s bound methods, with signatures from GodotSharp's
+/// metadata (see [`GodotType`](super::GodotType)).
+#[allow(clippy::enum_variant_names)]
+#[derive(hao::MethodRegistry)]
+#[registry(on = GodotType::Input)]
+enum InputMethod {
+    #[sig(static "IsActionPressed" ({ GodotType::StringName }, bool) -> bool)]
+    IsActionPressed,
+    #[sig(static "IsActionJustPressed" ({ GodotType::StringName }, bool) -> bool)]
+    IsActionJustPressed,
+    #[sig(static "IsActionJustReleased" ({ GodotType::StringName }, bool) -> bool)]
+    IsActionJustReleased,
+    #[sig(static "IsKeyPressed" (i32) -> bool)]
+    IsKeyPressed,
+    #[sig(static "IsMouseButtonPressed" (i32) -> bool)]
+    IsMouseButtonPressed,
+    #[sig(static "set_MouseMode" (i32) -> void)]
+    SetMouseMode,
+    #[sig(static "get_MouseMode" () -> i32)]
+    GetMouseMode,
+}
+
 crate::bindings! {
-    IS_ACTION_PRESSED:       GodotType::Input, "IsActionPressed"       2;
-    IS_ACTION_JUST_PRESSED:  GodotType::Input, "IsActionJustPressed"   2;
-    IS_ACTION_JUST_RELEASED: GodotType::Input, "IsActionJustReleased"  2;
-    IS_KEY_PRESSED:          GodotType::Input, "IsKeyPressed"          1;
-    IS_MOUSE_BUTTON_PRESSED: GodotType::Input, "IsMouseButtonPressed"  1;
+    IS_ACTION_PRESSED: InputMethod::IsActionPressed;
+    IS_ACTION_JUST_PRESSED: InputMethod::IsActionJustPressed;
+    IS_ACTION_JUST_RELEASED: InputMethod::IsActionJustReleased;
+    IS_KEY_PRESSED: InputMethod::IsKeyPressed;
+    IS_MOUSE_BUTTON_PRESSED: InputMethod::IsMouseButtonPressed;
+    SET_MOUSE_MODE: InputMethod::SetMouseMode;
+    GET_MOUSE_MODE: InputMethod::GetMouseMode;
+}
+
+// Pre-existing binding(s) whose declaring type could not be resolved against
+// GodotSharp metadata (left in the type form); see notes.
+crate::bindings! {
     GET_MOUSE_POSITION:      GodotType::Input, "GetGlobalMousePosition" 0;
-    SET_MOUSE_MODE:          GodotType::Input, "set_MouseMode"         1;
-    GET_MOUSE_MODE:          GodotType::Input, "get_MouseMode"         0;
 }
 
 /// Whether the input action named by `action` (a managed `StringName`) is

@@ -71,4 +71,35 @@ pub enum GodotType {
     Resource,
     /// `Godot.ResourceLoader` — the resource-loading singleton.
     ResourceLoader,
+    /// `Godot.StringName` — an interned, immutable string.
+    StringName,
+    /// `Godot.NodePath` — a pre-parsed path to a node or one of its properties.
+    NodePath,
+    /// `Godot.MainLoop` — the application main-loop base type.
+    MainLoop,
+    /// `Godot.World2D` — a 2D world (physics + visual space).
+    World2D,
+    /// `Godot.World3D` — a 3D world (physics + visual space).
+    World3D,
+    /// `Godot.Variant` — the engine's dynamic value type.
+    #[registry(value_type)]
+    Variant,
+    /// `Godot.Vector2` — a 2-component float vector.
+    #[registry(value_type)]
+    Vector2,
+    /// `Godot.Vector2I` — a 2-component integer vector.
+    #[registry(value_type)]
+    Vector2I,
+    /// `Godot.Vector3` — a 3-component float vector.
+    #[registry(value_type)]
+    Vector3,
+    /// `Godot.Rect2` — a 2D axis-aligned rectangle (float).
+    #[registry(value_type)]
+    Rect2,
+    /// `Godot.Color` — an RGBA color.
+    #[registry(value_type)]
+    Color,
+    /// `Godot.Rid` — a resource ID handle.
+    #[registry(value_type)]
+    Rid,
 }
