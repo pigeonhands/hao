@@ -303,6 +303,25 @@ fn custom_method_registry_import() {
         .any(|i| matches!(i.opcode, OpCode::Callvirt)));
 }
 
+/// A method registry can declare a generic method: `<T>` in the `#[sig(..)]`, with
+/// `(generic T)` referencing it (as an `MVar` index). `Array.Empty<T>() -> T[]`.
+#[derive(hao::MethodRegistry)]
+#[registry(on = hao::prelude::well_known::SystemType::Array)]
+enum ArrMethod {
+    #[sig(static <T> "Empty" () -> [(generic T)])]
+    Empty,
+}
+
+#[test]
+fn method_registry_generic() {
+    use hao::dotnet::entries::well_known::RegistryImport;
+    use hao::dotnet::il::CallKind;
+
+    let mut module = test_module();
+    let m = RegistryImport::import_into(ArrMethod::Empty, &mut module).unwrap();
+    assert_eq!(m.kind, CallKind::Static);
+}
+
 /// A bare `import { <Method>; }` binds the method (via `RegistryImport`) the same
 /// as the flat `name = <Method>` form — same member token, same derived call kind.
 #[test]

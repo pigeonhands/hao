@@ -32,6 +32,8 @@ use syn::{braced, bracketed, parenthesized, DeriveInput, Expr, Ident, LitStr, To
 struct Sig {
     kind: Ident,
     name: LitStr,
+    /// Method generic parameters (`<T, U>`), referenced by `(generic T)`.
+    generics: Vec<Ident>,
     params: Vec<SigType>,
     ret: SigType,
 }
@@ -49,6 +51,18 @@ impl Parse for Sig {
                 ))
             }
         }
+        // Optional method generics: `<T, U>`.
+        let mut generics = Vec::new();
+        if input.peek(Token![<]) {
+            input.parse::<Token![<]>()?;
+            while !input.peek(Token![>]) {
+                generics.push(input.parse()?);
+                if input.peek(Token![,]) {
+                    input.parse::<Token![,]>()?;
+                }
+            }
+            input.parse::<Token![>]>()?;
+        }
         let name: LitStr = input.parse()?;
         let content;
         parenthesized!(content in input);
@@ -61,17 +75,20 @@ impl Parse for Sig {
         Ok(Sig {
             kind,
             name,
+            generics,
             params,
             ret,
         })
     }
 }
 
-/// A signature type: a primitive, a `[T]` sz-array, or `{ expr }` naming a type.
+/// A signature type: a primitive, a `[T]` sz-array, `{ expr }` naming a type, or
+/// `(generic T)` a method generic parameter.
 enum SigType {
     Prim(&'static str),
     Array(Box<SigType>),
     Named(Expr),
+    Generic(Ident),
 }
 
 impl Parse for SigType {
@@ -85,6 +102,19 @@ impl Parse for SigType {
             let inner;
             braced!(inner in input);
             return Ok(SigType::Named(inner.parse()?));
+        }
+        // `(generic T)` — a method generic parameter, by name.
+        if input.peek(syn::token::Paren) {
+            let inner;
+            parenthesized!(inner in input);
+            let kw: Ident = inner.parse()?;
+            if kw != "generic" {
+                return Err(syn::Error::new(
+                    kw.span(),
+                    "expected `generic` in `(generic T)`",
+                ));
+            }
+            return Ok(SigType::Generic(inner.parse()?));
         }
         let id: Ident = input.parse()?;
         let prim = match id.to_string().as_str() {
@@ -112,22 +142,29 @@ impl Parse for SigType {
 
 impl SigType {
     /// An expression of type `Result<TypeSig>` (named types resolve against the
-    /// module via `RegistryImport`, hence fallible).
-    fn to_type_sig(&self) -> TokenStream {
-        match self {
+    /// module via `RegistryImport`, hence fallible). `generics` is the method's
+    /// generic parameter list, for resolving `(generic T)` to its `MVar` index.
+    fn to_type_sig(&self, generics: &[Ident]) -> syn::Result<TokenStream> {
+        Ok(match self {
             SigType::Prim(name) => {
                 let id = Ident::new(name, proc_macro2::Span::call_site());
                 quote!(::core::result::Result::Ok(::hao::dotnet::signature::TypeSig::#id))
             }
             SigType::Array(inner) => {
-                let inner = inner.to_type_sig();
+                let inner = inner.to_type_sig(generics)?;
                 quote!((#inner).map(::hao::dotnet::signature::TypeSig::sz_array))
             }
             SigType::Named(expr) => {
                 // A registry type → its TypeSig (class/valuetype derived).
                 quote!(::hao::dotnet::entries::well_known::RegistryImport::import_into(#expr, module))
             }
-        }
+            SigType::Generic(name) => {
+                let idx = generics.iter().position(|g| g == name).ok_or_else(|| {
+                    syn::Error::new(name.span(), format!("unknown method generic `{name}`"))
+                })? as u32;
+                quote!(::core::result::Result::Ok(::hao::dotnet::signature::TypeSig::MVar(#idx)))
+            }
+        })
     }
 }
 
@@ -179,18 +216,26 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             _ => unreachable!("validated in Sig::parse"),
         };
         let has_this = kind != "static";
-        let ret = sig.ret.to_type_sig();
-        let params = sig.params.iter().map(|p| p.to_type_sig());
+        let ret = sig.ret.to_type_sig(&sig.generics)?;
+        let params = sig
+            .params
+            .iter()
+            .map(|p| p.to_type_sig(&sig.generics))
+            .collect::<syn::Result<Vec<_>>>()?;
         let sig_ctor = if has_this {
             quote!(::hao::dotnet::signature::MethodSig::new_instance)
         } else {
             quote!(::hao::dotnet::signature::MethodSig::new_static)
         };
+        let generic_count = sig.generics.len() as u32;
         arms.push(quote! {
             Self::#vname => {
                 let ret = (#ret)?;
                 let params = ::std::vec![ #( (#params)? ),* ];
-                (#name_lit, #call_kind, #sig_ctor(ret, params))
+                #[allow(unused_mut)]
+                let mut signature = #sig_ctor(ret, params);
+                signature.generic_param_count = #generic_count;
+                (#name_lit, #call_kind, signature)
             }
         });
     }
