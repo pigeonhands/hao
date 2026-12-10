@@ -147,6 +147,37 @@ macro_rules! well_known_namespaces {
                 }
             }
         }
+
+        // The variant↔sub-enum binding lives only here (the namespace table), so a
+        // `#[derive(TypeRegistry)]` sub-enum needs no `well_known = ..` attribute:
+        // its `to_well_known()` / `From<Self> for WellKnown` are generated from it.
+        $(
+            impl $sub {
+                /// This type as a [`WellKnown`] — the const counterpart of `From`,
+                /// for the static method-signature tables.
+                pub const fn to_well_known(self) -> WellKnown {
+                    WellKnown::$variant(self)
+                }
+            }
+            impl ::core::convert::From<$sub> for WellKnown {
+                fn from(ty: $sub) -> Self {
+                    WellKnown::$variant(ty)
+                }
+            }
+            $( $(
+                impl $nsub {
+                    /// This nested type as a [`WellKnown`].
+                    pub const fn to_well_known(self) -> WellKnown {
+                        WellKnown::$nvariant(self)
+                    }
+                }
+                impl ::core::convert::From<$nsub> for WellKnown {
+                    fn from(ty: $nsub) -> Self {
+                        WellKnown::$nvariant(ty)
+                    }
+                }
+            )+ )?
+        )+
     };
 }
 

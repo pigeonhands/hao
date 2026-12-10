@@ -183,12 +183,13 @@ pub fn derive_dotnet_object(input: TokenStream) -> TokenStream {
 }
 
 /// Derives the type-registry surface for an enum whose variants name .NET types
-/// (see [`registry`]): `from_type_name`/`name`/`metadata_name`/`module` plus a
-/// `TypeName` impl (with `is_value_type` from `#[registry(value_type)]`). The enum
-/// must also derive `strum::{EnumString, IntoStaticStr}`. `#[registry(namespace =
-/// "..", module = Assembly)]` on the enum; `#[registry(value_type)]` /
-/// `#[registry(module = Assembly)]` on a variant; `#[registry(well_known =
-/// Variant)]` ties it into hao's central `WellKnown` aggregate.
+/// (see [`registry`]): `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`module`,
+/// a `TypeName` impl (with `is_value_type` from `#[registry(value_type)]`), and a
+/// `RegistryImport` impl. Self-contained (no `strum` needed). On the enum,
+/// `#[registry(namespace = "..", module = <WellKnownModule>)]` for a built-in BCL
+/// assembly or `#[registry(namespace = "..", assembly = "Name")]` for a custom DLL;
+/// on a variant, `#[registry(value_type)]`, `#[registry(module = <WellKnownModule>)]`
+/// (assembly override), or `#[registry(name = "List`1")]`. The enum should be `Copy`.
 #[proc_macro_derive(TypeRegistry, attributes(registry))]
 pub fn derive_type_registry(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);

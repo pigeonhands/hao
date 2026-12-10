@@ -14,11 +14,12 @@
 //! }
 //! ```
 //!
-//! Generates inherent `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`module`
-//! (+ `to_well_known` and `From<Self> for WellKnown` when `#[registry(well_known =
-//! Variant)]` ties the enum into hao's central `WellKnown` aggregate), and a
-//! `TypeName` impl whose `is_value_type()` reports the `#[registry(value_type)]`
-//! variants.
+//! Generates inherent `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`module`,
+//! a `TypeName` impl whose `is_value_type()` reports the `#[registry(value_type)]`
+//! variants, and a `RegistryImport` impl. A built-in BCL sub-enum's
+//! `to_well_known`/`From<Self> for WellKnown` are generated separately by
+//! `well_known_namespaces!` from the namespace table, so the derive needs no
+//! knowledge of the central `WellKnown` aggregate.
 
 use darling::ast::Data;
 use darling::{FromDeriveInput, FromVariant};
@@ -38,8 +39,6 @@ struct Container {
     /// `assembly = "Name"` — a custom DLL's assembly (alternative to `module`).
     #[darling(default)]
     assembly: Option<String>,
-    #[darling(default)]
-    well_known: Option<Ident>,
 }
 
 impl Container {
@@ -120,7 +119,6 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         ident: name,
         data,
         namespace,
-        well_known,
         ..
     } = container;
     let variants = data.take_enum().expect("supports(enum_unit)");
@@ -176,24 +174,9 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         quote!(::hao::dotnet::entries::well_known::WellKnownModule)
     };
 
-    // `to_well_known` / `From<Self> for WellKnown` only when the enum is part of
-    // hao's central aggregate (a custom registry sets no `well_known`).
-    let well_known_impls = well_known.map(|wk| {
-        quote! {
-            impl #name {
-                /// This type as a [`WellKnown`](::hao::dotnet::entries::well_known::WellKnown)
-                /// — the const counterpart of `From`, for the signature tables.
-                pub const fn to_well_known(self) -> ::hao::dotnet::entries::well_known::WellKnown {
-                    ::hao::dotnet::entries::well_known::WellKnown::#wk(self)
-                }
-            }
-            impl ::core::convert::From<#name> for ::hao::dotnet::entries::well_known::WellKnown {
-                fn from(ty: #name) -> Self {
-                    ::hao::dotnet::entries::well_known::WellKnown::#wk(ty)
-                }
-            }
-        }
-    });
+    // `to_well_known` / `From<Self> for WellKnown` for a BCL sub-enum are generated
+    // by `well_known_namespaces!` from the namespace table (the single home of the
+    // variant↔sub-enum binding), so the derive needs no `well_known = ..` attribute.
 
     quote! {
         impl #name {
@@ -267,7 +250,5 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
                 })
             }
         }
-
-        #well_known_impls
     }
 }
