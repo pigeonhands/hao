@@ -85,6 +85,50 @@ fn custom_assembly_registry_const_usable() {
     assert_eq!(CustomDllType::Node2D.module(), "GodotSharp");
 }
 
+/// A nested registry type (`#[registry(nested_in = Enclosing)]`): empty namespace,
+/// `Enclosing/Name` full name, and an import that produces a `TypeRef` scoped to the
+/// enclosing type (not a flat `"Ns.Enclosing/Name"` reference).
+#[derive(TypeRegistry, Debug, Clone, Copy, PartialEq, Eq)]
+#[registry(namespace = "Godot", assembly = "GodotSharp")]
+enum NestedDllType {
+    Image,
+    #[registry(name = "Format", nested_in = Image, value_type)]
+    ImageFormat,
+}
+
+#[test]
+fn nested_type_registry() {
+    use hao::dotnet::entries::well_known::RegistryImport;
+    use hao::dotnet::entries::TypeDefOrRef;
+    use hao::dotnet::module::{ModuleKind, TargetRuntime};
+
+    // Naming: the nested type has an empty namespace; full_name is enclosing/nested.
+    assert_eq!(NestedDllType::Image.full_name(), "Godot.Image");
+    assert_eq!(NestedDllType::ImageFormat.full_name(), "Godot.Image/Format");
+    assert_eq!(
+        NestedDllType::ImageFormat.type_name(),
+        ("".into(), "Format".into())
+    );
+
+    // Import produces a TypeRef scoped to the enclosing type: its own name is the
+    // bare "Format" with an empty namespace (a wrong flat import would name it
+    // "Image/Format" in namespace "Godot").
+    let mut module = hao::Module::new("NestedTest", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let sig = RegistryImport::import_into(NestedDllType::ImageFormat, &mut module).unwrap();
+    let tdor = sig
+        .type_def_or_ref()
+        .expect("a value-type sig has a type ref");
+    match tdor {
+        TypeDefOrRef::TypeRef(r) => {
+            let r = r.get();
+            assert_eq!(r.name, "Format");
+            assert_eq!(r.namespace, "");
+        }
+        other => panic!("expected a nested TypeRef, got {other:?}"),
+    }
+    assert_eq!(tdor.full_name(), "Godot.Image/Format");
+}
+
 /// A `MethodRegistry` on a custom-DLL type exposes the runtime (native-lookup)
 /// surface as `const fn`s — method name, arity, and the declaring type — so a single
 /// declaration can seed a `static` binding (runtime) *and* import against a parsed

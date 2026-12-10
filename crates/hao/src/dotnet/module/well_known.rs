@@ -140,27 +140,42 @@ impl Module {
     /// `System.Runtime`).
     fn import_type_or_corlib(&mut self, ty: WellKnown) -> Result<TypeDefOrRef> {
         // A nested well-known type is referenced through its enclosing type: import
-        // that type first, then a `TypeRef` scoped to it (nested types have an empty
-        // namespace), as ECMA-335 requires. Handled before the flat path so a nested
-        // type never collapses to an assembly-scoped, empty-namespace reference.
+        // that type first, then a `TypeRef` scoped to it. Handled before the flat
+        // path so a nested type never collapses to an assembly-scoped, empty-namespace
+        // reference.
         if let Some(parent) = ty.enclosing() {
             let (_, name) = ty.metadata_full_name();
-            let parent_ref = match self.import_type_or_corlib(parent)? {
-                TypeDefOrRef::TypeRef(r) => r,
-                other => {
-                    return Err(HaoError::Import(format!(
-                        "nested type {name}: enclosing type {} did not import as a reference",
-                        other.full_name()
-                    )))
-                }
-            };
-            return Ok(TypeDefOrRef::TypeRef(self.find_or_add_type_ref(
-                ResolutionScope::TypeRef(parent_ref),
-                "",
-                name,
-            )));
+            let parent_ref = self.import_type_or_corlib(parent)?;
+            return self.import_nested_type(parent_ref, name);
         }
         self.import_type_in(ty, ty.module())
+    }
+
+    /// Reference a nested type, given its already-imported enclosing type and its
+    /// (unqualified) nested name: a `TypeRef` scoped to the enclosing reference with
+    /// an empty namespace, as ECMA-335 requires for nested types. The enclosing type
+    /// must import as a reference (not an in-module `TypeDef`). This is the shared
+    /// nested-import step used both by the well-known catalog and by
+    /// `#[derive(TypeRegistry)]` types marked `#[registry(nested_in = ..)]`.
+    pub fn import_nested_type(
+        &mut self,
+        enclosing: TypeDefOrRef,
+        nested_name: &str,
+    ) -> Result<TypeDefOrRef> {
+        let parent_ref = match enclosing {
+            TypeDefOrRef::TypeRef(r) => r,
+            other => {
+                return Err(HaoError::Import(format!(
+                    "nested type {nested_name}: enclosing type {} did not import as a reference",
+                    other.full_name()
+                )))
+            }
+        };
+        Ok(TypeDefOrRef::TypeRef(self.find_or_add_type_ref(
+            ResolutionScope::TypeRef(parent_ref),
+            "",
+            nested_name,
+        )))
     }
 
     /// Resolve a registry type's reference, adding it if needed: an existing

@@ -11,8 +11,14 @@
 //!     Player,
 //!     #[registry(value_type)] Vector3,
 //!     #[registry(name = "List`1")] List,   // metadata name differs from the variant
+//!     Image,
+//!     #[registry(name = "Format", nested_in = Image, value_type)] ImageFormat, // nested
 //! }
 //! ```
+//!
+//! A `#[registry(nested_in = Enclosing)]` variant is a nested type (`Enclosing.Name`),
+//! where `Enclosing` is a sibling variant: it has an empty namespace, its `full_name()`
+//! is `<enclosing full name>/<name>`, and it imports through its enclosing type.
 //!
 //! Generates inherent `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`full_name`
 //! (a `const fn`)/`module` (a `const fn`),
@@ -75,6 +81,11 @@ struct RegVariant {
     /// `#[registry(name = "List`1")]` — metadata name if it differs from the variant.
     #[darling(default)]
     name: Option<String>,
+    /// `#[registry(nested_in = Enclosing)]` — this is a nested type, enclosed by the
+    /// `Enclosing` sibling variant of this same enum (e.g. `Image.Format`). A nested
+    /// type has an empty namespace and is referenced through its enclosing type.
+    #[darling(default)]
+    nested_in: Option<Ident>,
     /// Forwarded `#[strum(..)]` attrs, so an enum already carrying
     /// `#[strum(serialize = "List`1")]` migrates without adding `#[registry(name)]`.
     attrs: Vec<Attribute>,
@@ -135,17 +146,69 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         let s = v.metadata_name();
         quote!(#s => ::core::option::Option::Some(Self::#id),)
     });
-    // `namespace.name` literals built at derive time, so `full_name()` can be a
-    // `const fn` (a nested type's namespace is empty — then it's just the name).
+    // variant ident → metadata name, for resolving an enclosing sibling's name when
+    // building a nested type's full name at derive time (keeps `full_name()` const).
+    let meta_by_ident: std::collections::HashMap<String, String> = variants
+        .iter()
+        .map(|v| (v.ident.to_string(), v.metadata_name()))
+        .collect();
+    // Validate every `nested_in = Enclosing` names a sibling variant of this enum.
+    if let Some(v) = variants.iter().find(|v| {
+        v.nested_in
+            .as_ref()
+            .is_some_and(|e| !meta_by_ident.contains_key(&e.to_string()))
+    }) {
+        let encl = v.nested_in.as_ref().unwrap();
+        return syn::Error::new_spanned(
+            encl,
+            format!("`nested_in = {encl}` must name a sibling variant of this enum"),
+        )
+        .to_compile_error();
+    }
+
+    // The full metadata name as a derive-time literal (so `full_name()` stays const).
+    // A nested type is `<enclosing full name>/<name>` (the enclosing is a sibling);
+    // a top-level type is `<namespace>.<name>` (or just the name when the namespace
+    // is empty).
     let full_name_arms = variants.iter().map(|v| {
         let id = &v.ident;
         let meta = v.metadata_name();
-        let full = if namespace.is_empty() {
+        let full = if let Some(encl) = &v.nested_in {
+            let encl_meta = &meta_by_ident[&encl.to_string()];
+            if namespace.is_empty() {
+                format!("{encl_meta}/{meta}")
+            } else {
+                format!("{namespace}.{encl_meta}/{meta}")
+            }
+        } else if namespace.is_empty() {
             meta
         } else {
             format!("{namespace}.{meta}")
         };
         quote!(Self::#id => #full,)
+    });
+
+    // Per-variant namespace for `type_name()`: a nested type has an empty namespace
+    // (it is scoped through its enclosing type), everything else uses the container's.
+    let namespace_arms = variants.iter().filter(|v| v.nested_in.is_some()).map(|v| {
+        let id = &v.ident;
+        quote!(Self::#id => "",)
+    });
+
+    // `RegistryImport` arms for nested variants: import the enclosing sibling, then a
+    // `TypeRef` scoped to it. Non-nested variants fall through to the flat resolver.
+    let nested_import_arms = variants.iter().filter_map(|v| {
+        v.nested_in.as_ref().map(|encl| {
+            let id = &v.ident;
+            let meta = v.metadata_name();
+            quote! {
+                Self::#id => {
+                    let __encl = Self::#encl;
+                    let __er = module.import_type_in(__encl, __encl.module())?;
+                    module.import_nested_type(__er, #meta)?
+                }
+            }
+        })
     });
 
     let value_types: Vec<_> = variants
@@ -242,8 +305,13 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
 
         impl ::hao::dotnet::entries::well_known::TypeName for #name {
             fn type_name(&self) -> (::std::borrow::Cow<'_, str>, ::std::borrow::Cow<'_, str>) {
+                let __ns = match self {
+                    #(#namespace_arms)*
+                    #[allow(unreachable_patterns)]
+                    _ => #namespace,
+                };
                 (
-                    ::std::borrow::Cow::Borrowed(#namespace),
+                    ::std::borrow::Cow::Borrowed(__ns),
                     ::std::borrow::Cow::Borrowed(self.metadata_name()),
                 )
             }
@@ -276,10 +344,14 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
                 module: &mut ::hao::Module,
             ) -> ::hao::error::Result<Self::Imported> {
                 let is_vt = ::hao::dotnet::entries::well_known::TypeName::is_value_type(&self);
-                // Smart resolution (existing ref / the type's own assembly / corlib),
-                // the same path the well-known import uses — so a custom DLL's type
-                // resolves against its assembly, not corlib.
-                let t = module.import_type_in(self, self.module())?;
+                // A nested type imports through its enclosing type; everything else
+                // uses smart resolution (existing ref / the type's own assembly /
+                // corlib), so a custom DLL's type resolves against its assembly.
+                let t = match self {
+                    #(#nested_import_arms)*
+                    #[allow(unreachable_patterns)]
+                    _ => module.import_type_in(self, self.module())?,
+                };
                 ::core::result::Result::Ok(if is_vt {
                     ::hao::dotnet::signature::TypeSig::value_type(t)
                 } else {
