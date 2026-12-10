@@ -246,6 +246,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     // declaring type, and its generic parameters (referenced by `(typegeneric T)`).
     let mut on: Option<Expr> = None;
     let mut type_generics: Vec<Ident> = Vec::new();
+    // `member_of = <WellKnownMethod variant ctor>` — generate `From<Self>` into that
+    // aggregate (e.g. `member_of = WellKnownMethod::Console`), so a built-in catalog
+    // group folds into `WellKnownMethod` with no hand-written glue.
+    let mut member_of: Option<Expr> = None;
     for attr in &input.attrs {
         if attr.path().is_ident("registry") {
             attr.parse_nested_meta(|meta| {
@@ -257,8 +261,13 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         type_generics.push(g.path.require_ident()?.clone());
                         Ok(())
                     })
+                } else if meta.path.is_ident("member_of") {
+                    member_of = Some(meta.value()?.parse()?);
+                    Ok(())
                 } else {
-                    Err(meta.error("unknown `registry` attribute (expected `on`, `type_generics`)"))
+                    Err(meta.error(
+                        "unknown `registry` attribute (expected `on`, `type_generics`, `member_of`)",
+                    ))
                 }
             })?;
         }
@@ -297,6 +306,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut arms = Vec::new();
     let mut name_arms = Vec::new();
     let mut count_arms = Vec::new();
+    let mut is_instance_arms = Vec::new();
+    let mut generic_count_arms = Vec::new();
     for variant in &data.variants {
         let vname = &variant.ident;
         let sig_attr = variant
@@ -320,6 +331,11 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             _ => unreachable!("validated in Sig::parse"),
         };
         let has_this = kind != "static";
+        // Aggregate-support data: a method is "instance" if it has a receiver
+        // (anything but `static`); its method-generic arity.
+        is_instance_arms.push(quote!(Self::#vname => #has_this,));
+        let gpc = proc_macro2::Literal::u32_unsuffixed(sig.generics.len() as u32);
+        generic_count_arms.push(quote!(Self::#vname => #gpc,));
         let ret = sig.ret.to_type_sig(&sig.generics, &type_generics)?;
         let params = sig
             .params
@@ -358,6 +374,20 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    // `From<Self> for WellKnownMethod`, folding a built-in catalog group into the
+    // aggregate (e.g. `WellKnownMethod::Console(self)`).
+    let member_of_impl = member_of.as_ref().map(|variant| {
+        quote! {
+            impl ::core::convert::From<#name>
+                for ::hao::dotnet::entries::well_known::WellKnownMethod
+            {
+                fn from(v: #name) -> Self {
+                    #variant(v)
+                }
+            }
+        }
+    });
+
     Ok(quote! {
         impl #name {
             /// The method's metadata name.
@@ -375,8 +405,24 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
 
+            /// Whether the method has a receiver (anything but `static`).
+            pub const fn is_instance(&self) -> bool {
+                match self {
+                    #(#is_instance_arms)*
+                }
+            }
+
+            /// The number of method generic parameters.
+            pub const fn generic_param_count(&self) -> u32 {
+                match self {
+                    #(#generic_count_arms)*
+                }
+            }
+
             #declaring_fn
         }
+
+        #member_of_impl
 
         impl ::hao::dotnet::entries::well_known::RegistryImport for #name {
             type Imported = ::hao::dotnet::il::ManagedMethod;

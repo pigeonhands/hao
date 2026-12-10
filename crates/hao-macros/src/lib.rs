@@ -203,7 +203,9 @@ pub fn derive_type_registry(input: TokenStream) -> TokenStream {
 /// ( <ty>, .. ) -> <ty>)]`. Generates a `RegistryImport` impl (the static/metadata
 /// path, so the methods import like hao's built-in `WellKnownMethod`s, including bare
 /// `import { M; }`) plus inherent `const fn`s `method_name()`/`param_count()`/
-/// `declaring()` (the runtime path, to name a native lookup without a `Module`).
+/// `is_instance()`/`generic_param_count()`/`declaring()` (the runtime path, to name a
+/// native lookup without a `Module`). `#[registry(member_of = WellKnownMethod::Group)]`
+/// additionally generates `From<Self>` into that aggregate.
 #[proc_macro_derive(MethodRegistry, attributes(registry, sig))]
 pub fn derive_method_registry(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
