@@ -200,6 +200,24 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
             }
         }
 
+        // A type import binds a `TypeSig`; its `class`/`valuetype` is derived from
+        // the value-type flag. Lets a bare `import { <Type>; }` name this type.
+        impl ::hao::dotnet::entries::well_known::RegistryImport for #name {
+            type Imported = ::hao::dotnet::signature::TypeSig;
+            fn import_into(
+                self,
+                module: &mut ::hao::Module,
+            ) -> ::hao::error::Result<Self::Imported> {
+                let is_vt = ::hao::dotnet::entries::well_known::TypeName::is_value_type(&self);
+                let t = module.corlib_type(self)?;
+                ::core::result::Result::Ok(if is_vt {
+                    ::hao::dotnet::signature::TypeSig::value_type(t)
+                } else {
+                    ::hao::dotnet::signature::TypeSig::class(t)
+                })
+            }
+        }
+
         #well_known_impls
     }
 }

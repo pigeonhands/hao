@@ -125,6 +125,22 @@ pub trait TypeName {
     }
 }
 
+/// Importing a *registry entry* — a type or a method — into a [`Module`], adding
+/// the references it needs. Implemented by `#[derive(TypeRegistry)]` (binds a
+/// [`TypeSig`](crate::dotnet::signature::TypeSig), `class`/`valuetype` chosen from
+/// [`is_value_type`](TypeName::is_value_type)) and, later, `#[derive(MethodRegistry)]`
+/// (binds a [`ManagedMethod`](crate::dotnet::il::ManagedMethod) with the call kind
+/// from the catalog). Because the two produce different `Imported` types, a bare
+/// `import { Path; }` in the IL macros names either a type or a method and the Rust
+/// type picks the impl — no parse-time disambiguation.
+pub trait RegistryImport {
+    /// What the import binds: a `TypeSig` for a type, a `ManagedMethod` for a method.
+    type Imported;
+
+    /// Import this entry into `module`, returning the binding the body uses.
+    fn import_into(self, module: &mut crate::Module) -> crate::error::Result<Self::Imported>;
+}
+
 impl TypeName for &str {
     fn type_name(&self) -> (Cow<'_, str>, Cow<'_, str>) {
         let (namespace, name) = self.rsplit_once('.').unwrap_or(("", self));

@@ -537,6 +537,12 @@ fn imports_decl(cc: &CallChain) -> syn::Result<TokenStream> {
                     "callchain `import {}` takes only `type` entries, not a `class {}` group",
                 ))
             }
+            Import::Bare { name, .. } => {
+                return Err(syn::Error::new(
+                    name.span(),
+                    "callchain `import {}` takes only `type` entries, not a bare `<Path>;`",
+                ))
+            }
         }
     }
     let need = |o: Option<&Expr>, what: &str| {

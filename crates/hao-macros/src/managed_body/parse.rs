@@ -813,17 +813,51 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
                 methods,
             });
         } else {
-            // `[kind] name = <path>` — kind optional (derived when omitted). With a
-            // kind there are two idents before `=`; without, just the name.
-            let first: Ident = content.call(Ident::parse_any)?;
-            let (kind, name) = if content.peek(Token![=]) {
-                (None, first)
-            } else {
-                (Some(first), content.parse()?)
+            // An explicit call-kind keyword (`static`/`virtual`/`instance`/`ctor`,
+            // not followed by `::`) → `<kind> name = <wk>`. `static` is a Rust
+            // keyword, so detect it with `parse_any` before trying a path.
+            let kind = {
+                let fork = content.fork();
+                match fork.call(Ident::parse_any) {
+                    Ok(k)
+                        if matches!(
+                            k.to_string().as_str(),
+                            "static" | "virtual" | "instance" | "ctor"
+                        ) && !fork.peek(Token![::]) =>
+                    {
+                        Some(content.call(Ident::parse_any)?)
+                    }
+                    _ => None,
+                }
             };
-            content.parse::<Token![=]>()?;
-            let wk: Expr = content.parse()?;
-            out.push(Import::Method { name, kind, wk });
+            if let Some(kind) = kind {
+                let name: Ident = content.parse()?;
+                content.parse::<Token![=]>()?;
+                let wk: Expr = content.parse()?;
+                out.push(Import::Method {
+                    name,
+                    kind: Some(kind),
+                    wk,
+                });
+            } else {
+                // `name = <wk>` (flat method, derived kind) or `<Path>;` (bare
+                // registry import), told apart by whether an `=` follows the path.
+                let path: syn::Path = content.parse()?;
+                if content.peek(Token![=]) {
+                    content.parse::<Token![=]>()?;
+                    let wk: Expr = content.parse()?;
+                    out.push(Import::Method {
+                        name: last_segment(&path)?,
+                        kind: None,
+                        wk,
+                    });
+                } else {
+                    out.push(Import::Bare {
+                        name: last_segment(&path)?,
+                        path,
+                    });
+                }
+            }
         }
         if content.peek(Token![;]) {
             content.parse::<Token![;]>()?;

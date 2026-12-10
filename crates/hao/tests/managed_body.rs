@@ -276,6 +276,51 @@ fn import_block_matches_manual_imports() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// A bare `import { <Path>; }` type import (no `class`/`valuetype`) binds the type
+/// via `RegistryImport`, deriving class/valuetype from the registry — so it equals
+/// the explicit-keyword form (valuetype for a value type, class for a reference).
+#[test]
+fn bare_type_import_derives_kind() {
+    use hao::prelude::well_known::{SystemReflectionType, SystemType};
+
+    let mut module = test_module();
+    let bare_vt = hao::managed_body! {
+        module: &mut module,
+        import { SystemType::RuntimeMethodHandle; }
+        params(_h: RuntimeMethodHandle),
+        result: (),
+        body {},
+    }
+    .unwrap();
+    let kw_vt = hao::managed_body! {
+        module: &mut module,
+        import { valuetype SystemType::RuntimeMethodHandle; }
+        params(_h: RuntimeMethodHandle),
+        result: (),
+        body {},
+    }
+    .unwrap();
+    assert_eq!(bare_vt.locals, kw_vt.locals);
+
+    let bare_cls = hao::managed_body! {
+        module: &mut module,
+        import { SystemReflectionType::MethodInfo; }
+        params(_m: MethodInfo),
+        result: (),
+        body {},
+    }
+    .unwrap();
+    let kw_cls = hao::managed_body! {
+        module: &mut module,
+        import { class SystemReflectionType::MethodInfo; }
+        params(_m: MethodInfo),
+        result: (),
+        body {},
+    }
+    .unwrap();
+    assert_eq!(bare_cls.locals, kw_cls.locals);
+}
+
 /// A bare string/integer literal needs no `str`/`const` tag (a literal can't be a
 /// managed local), producing the same IL as the tagged form.
 #[test]

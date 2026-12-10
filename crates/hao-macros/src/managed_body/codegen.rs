@@ -597,6 +597,17 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                     out.extend(emit_wk_method(&gid, kind, &quote!(#wk))?);
                 }
             }
+            // `<Path>;` — bound via `RegistryImport`; a registry type yields a
+            // `TypeSig`, a registry method a `ManagedMethod` (its Rust type picks
+            // the impl). Used identically to a `type`/`class` or flat-method import.
+            Import::Bare { name, path } => {
+                out.extend(quote! {
+                    #[allow(non_snake_case, unused_variables)]
+                    let #name = ::hao::dotnet::entries::well_known::RegistryImport::import_into(
+                        #path, __module,
+                    )?;
+                });
+            }
         }
     }
     Ok(out)

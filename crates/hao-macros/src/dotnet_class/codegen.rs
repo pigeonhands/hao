@@ -124,6 +124,13 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 }
                 group_entries.push(quote!(#type_name: #(#names)*));
             }
+            Import::Bare { name, .. } => {
+                return Err(syn::Error::new_spanned(
+                    name,
+                    "a bare `<Path>;` registry import isn't supported in a class-level \
+                     `import {}` yet; use `type`/`class`/`valuetype` or a flat `name = ..`",
+                ));
+            }
         }
     }
     let bridge = if type_entries.is_empty() && imported_entries.is_empty() {

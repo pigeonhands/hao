@@ -58,6 +58,11 @@ pub(crate) enum Import {
         /// `None` kind is derived from the catalog.
         methods: Vec<(Ident, Option<Ident>, syn::Path)>,
     },
+    /// `<Path>;` — a bare registry import (a type *or* a method), bound via
+    /// `RegistryImport::import_into`; the concrete Rust type of `<Path>` picks the
+    /// impl (type → a `TypeSig`, method → a `ManagedMethod`). `name` is the path's
+    /// last segment.
+    Bare { name: Ident, path: syn::Path },
 }
 
 pub(crate) struct Catch {
