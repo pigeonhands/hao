@@ -414,6 +414,37 @@ fn generic_instance_local_type() {
     ));
 }
 
+/// A generic-instance group: `new List<object>()`, `list.Add(..)`, `list.ToArray()`
+/// resolve against the instantiated `List<object>` (newobj + two callvirts).
+#[test]
+fn generic_list_new_add_toarray() {
+    use hao::prelude::well_known::{ListTMethod, SystemCollectionsGenericType};
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import {
+            class List<object> = SystemCollectionsGenericType::List_1 {
+                ctor ListTMethod::New, ListTMethod::Add, ListTMethod::ToArray,
+            }
+        }
+        params(item: object),
+        result: [object],
+        body {
+            let list: List<object> = new List<object>();
+            list.Add(item);
+            result = list.ToArray();
+        },
+    }
+    .unwrap();
+    let ops: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert!(ops.contains(&OpCode::Newobj), "ctor emits newobj");
+    assert_eq!(
+        ops.iter().filter(|o| matches!(o, OpCode::Callvirt)).count(),
+        2,
+        "Add + ToArray emit callvirt"
+    );
+}
+
 /// A bare `import { <Method>; }` binds the method (via `RegistryImport`) the same
 /// as the flat `name = <Method>` form — same member token, same derived call kind.
 #[test]

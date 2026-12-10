@@ -96,8 +96,16 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
             Import::Group {
                 type_name,
                 ty,
+                type_args,
                 methods,
             } => {
+                if !type_args.is_empty() {
+                    return Err(syn::Error::new_spanned(
+                        type_name,
+                        "a generic-instance group (`class Name<Args> = ..`) isn't supported in a \
+                         class-level `import {}` yet — put it in a method's own `import {}`",
+                    ));
+                }
                 let tlocal = format_ident!("__wk_{}", type_name);
                 resolution.extend(quote! {
                     #[allow(non_snake_case)]

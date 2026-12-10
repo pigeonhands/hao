@@ -409,7 +409,20 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
             return Ok(Stmt::Construct { dst, ty, value });
         }
         // `let dst: ty = new <Type>(args);` — newobj via the `<Type>` group's ctor.
+        // `new List<object>()` is allowed too: the type args are redundant with the
+        // local's own type (`ty`) and the ctor was imported already instantiated, so
+        // the group is keyed by the open name — consume and discard the `<..>`.
         let type_name: Ident = input.parse()?;
+        if input.peek(Token![<]) {
+            input.parse::<Token![<]>()?;
+            while !input.peek(Token![>]) {
+                let _: LocalType = input.parse()?;
+                if input.peek(Token![,]) {
+                    input.parse::<Token![,]>()?;
+                }
+            }
+            input.parse::<Token![>]>()?;
+        }
         let args = parse_args(input)?;
         input.parse::<Token![;]>()?;
         return Ok(Stmt::LetNewObj {
@@ -719,6 +732,36 @@ pub(super) fn parse_type_entries(content: ParseStream) -> syn::Result<Vec<TypeDe
 }
 
 /// `import { type Name [: valuetype] = <TypeName>; <kind> name = <WellKnownMethod>; .. }`
+/// Parse the `{ [kind] <Method>, .. }` body of a `class` group import.
+fn parse_group_methods(group: ParseStream) -> syn::Result<Vec<(Ident, Option<Ident>, syn::Path)>> {
+    let mut methods = Vec::new();
+    while !group.is_empty() {
+        // Optional leading kind (`static` default, or `virtual`/`instance`/`ctor`):
+        // a kind word not followed by `::` (which would start a path).
+        let kind = {
+            let fork = group.fork();
+            match fork.call(Ident::parse_any) {
+                Ok(k)
+                    if matches!(
+                        k.to_string().as_str(),
+                        "static" | "virtual" | "instance" | "ctor"
+                    ) && !fork.peek(Token![::]) =>
+                {
+                    Some(group.call(Ident::parse_any)?)
+                }
+                // No explicit kind → derived from the catalog.
+                _ => None,
+            }
+        };
+        let wk: syn::Path = group.parse()?;
+        methods.push((last_segment(&wk)?, kind, wk));
+        if group.peek(Token![,]) {
+            group.parse::<Token![,]>()?;
+        }
+    }
+    Ok(methods)
+}
+
 pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
     let content;
     braced!(content in input);
@@ -765,6 +808,38 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
             .unwrap_or(false)
         {
             content.call(Ident::parse_any)?; // `class`
+                                             // Generic-instance group: `class Name<Args> = <OpenPath> { methods }`.
+                                             // `Name` is the Rust-side name (and group key), `<Args>` the type
+                                             // arguments, `<OpenPath>` the open generic type; each method is imported
+                                             // instantiated. Detected by an ident immediately followed by `<`.
+            let is_generic_group = {
+                let fork = content.fork();
+                fork.parse::<Ident>().is_ok() && fork.peek(Token![<])
+            };
+            if is_generic_group {
+                let type_name: Ident = content.parse()?;
+                content.parse::<Token![<]>()?;
+                let mut type_args = Vec::new();
+                while !content.peek(Token![>]) {
+                    type_args.push(content.parse()?);
+                    if content.peek(Token![,]) {
+                        content.parse::<Token![,]>()?;
+                    }
+                }
+                content.parse::<Token![>]>()?;
+                content.parse::<Token![=]>()?;
+                let ty: syn::Path = content.parse()?;
+                let group;
+                braced!(group in content);
+                let methods = parse_group_methods(&group)?;
+                out.push(Import::Group {
+                    type_name,
+                    ty,
+                    type_args,
+                    methods,
+                });
+                continue;
+            }
             let ty: syn::Path = content.parse()?;
             let type_name = last_segment(&ty)?;
             // `class <TypePath>;` is a bare class-type import; `class <TypePath>
@@ -782,34 +857,11 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
             }
             let group;
             braced!(group in content);
-            let mut methods = Vec::new();
-            while !group.is_empty() {
-                // Optional leading kind (`static` default, or `virtual`/`instance`):
-                // a kind word not followed by `::` (which would start a path).
-                let kind = {
-                    let fork = group.fork();
-                    match fork.call(Ident::parse_any) {
-                        Ok(k)
-                            if matches!(
-                                k.to_string().as_str(),
-                                "static" | "virtual" | "instance" | "ctor"
-                            ) && !fork.peek(Token![::]) =>
-                        {
-                            Some(group.call(Ident::parse_any)?)
-                        }
-                        // No explicit kind → derived from the catalog.
-                        _ => None,
-                    }
-                };
-                let wk: syn::Path = group.parse()?;
-                methods.push((last_segment(&wk)?, kind, wk));
-                if group.peek(Token![,]) {
-                    group.parse::<Token![,]>()?;
-                }
-            }
+            let methods = parse_group_methods(&group)?;
             out.push(Import::Group {
                 type_name,
                 ty,
+                type_args: Vec::new(),
                 methods,
             });
         } else {

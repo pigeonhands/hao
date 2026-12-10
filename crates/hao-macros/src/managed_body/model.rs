@@ -53,6 +53,11 @@ pub(crate) enum Import {
     Group {
         type_name: Ident,
         ty: syn::Path,
+        /// Type arguments for a generic-instance group
+        /// (`class List<object> = List_1 { .. }`): empty for a plain group. When
+        /// non-empty, `ty` is the *open* type and each method is imported
+        /// instantiated (via `import_well_known_method_generic`).
+        type_args: Vec<LocalType>,
         /// `(method name, optional explicit call kind, well-known path)`. The
         /// call *form* (type-qualified vs receiver) is decided at the call site;
         /// `None` kind is derived from the catalog.

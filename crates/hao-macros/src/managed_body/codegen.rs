@@ -585,16 +585,26 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
             Import::Group {
                 type_name,
                 ty,
+                type_args,
                 methods,
             } => {
+                // Bind the (open, for a generic group) type as a `TypeSig`, usable in
+                // signatures and as the open of a `Name<Args>` local type.
                 out.extend(quote! {
                     #[allow(non_snake_case, unused_variables)]
                     let #type_name: ::hao::dotnet::signature::TypeSig =
                         ::hao::dotnet::signature::TypeSig::class(__module.corlib_type(#ty)?);
                 });
+                let arg_sigs: Vec<TokenStream> = type_args.iter().map(|a| a.type_sig()).collect();
                 for (m, kind, wk) in methods {
                     let gid = group_method_ident(&type_name.to_string(), &m.to_string());
-                    out.extend(emit_wk_method(&gid, kind, &quote!(#wk))?);
+                    if arg_sigs.is_empty() {
+                        out.extend(emit_wk_method(&gid, kind, &quote!(#wk))?);
+                    } else {
+                        // A generic-instance group: each method is imported
+                        // instantiated for the group's type arguments.
+                        out.extend(emit_wk_method_generic(&gid, kind, &quote!(#wk), &arg_sigs)?);
+                    }
                 }
             }
             // `<Path>;` — bound via `RegistryImport`; a registry type yields a
@@ -638,6 +648,40 @@ fn emit_wk_method(
             let __wk = #wk;
             ::hao::dotnet::il::ManagedMethod::new(
                 __module.import_well_known_method(__wk)?,
+                #kind_toks,
+            )
+        };
+    })
+}
+
+/// Like [`emit_wk_method`], but for a method of a *generic instance*: the method is
+/// imported instantiated for `type_arg_sigs` via `import_well_known_method_generic`
+/// (a `MemberRef`/`MethodSpec` on the constructed type).
+fn emit_wk_method_generic(
+    name: &Ident,
+    kind: &Option<Ident>,
+    wk: &TokenStream,
+    type_arg_sigs: &[TokenStream],
+) -> syn::Result<TokenStream> {
+    let kind_toks = match kind {
+        Some(k) => {
+            let ck = call_kind(k)?;
+            quote!(#ck)
+        }
+        None => quote!(
+            ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).default_call_kind()
+        ),
+    };
+    Ok(quote! {
+        #[allow(non_snake_case, unused_variables)]
+        let #name: ::hao::dotnet::il::ManagedMethod = {
+            let __wk = #wk;
+            ::hao::dotnet::il::ManagedMethod::new(
+                __module.import_well_known_method_generic(
+                    __wk,
+                    &[ #(#type_arg_sigs),* ],
+                    &[],
+                )?,
                 #kind_toks,
             )
         };
@@ -706,8 +750,16 @@ impl GroupCtx {
 
 /// Records `dst: T` when `T` is a `types`/`import`-declared (`Named`) type.
 fn note_named(dst: &Ident, ty: &LocalType, map: &mut std::collections::HashMap<String, String>) {
-    if let LocalType::Named(t) = ty {
-        map.insert(dst.to_string(), t.to_string());
+    match ty {
+        LocalType::Named(t) => {
+            map.insert(dst.to_string(), t.to_string());
+        }
+        // A generic-instance local (`list: List<object>`) resolves receiver calls
+        // through its open type's group (keyed by the open name, e.g. `List`).
+        LocalType::Generic { open, .. } => {
+            map.insert(dst.to_string(), open.to_string());
+        }
+        _ => {}
     }
 }
 

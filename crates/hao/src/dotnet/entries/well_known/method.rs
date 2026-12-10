@@ -208,6 +208,13 @@ well_known_methods! {
         GetCurrent = Instance "get_Current" () -> (typegeneric T);
         MoveNext   = Instance "MoveNext"    () -> bool;
     }
+    // Generic `List<T>` — a concrete generic collection usable as `new List<T>()`
+    // with `Add`/`ToArray` in a body.
+    ListT(ListTMethod)<T> on SystemCollectionsGenericType::List_1 => {
+        New     = Instance ".ctor"   ()                -> void;
+        Add     = Instance "Add"     ((typegeneric T)) -> void;
+        ToArray = Instance "ToArray" ()                -> [(typegeneric T)];
+    }
     Encoding(EncodingMethod) on SystemTextType::Encoding => {
         GetUtf8       = Static   "get_UTF8"    ()                   -> { SystemTextType::Encoding };
         GetUnicode    = Static   "get_Unicode" ()                   -> { SystemTextType::Encoding };
