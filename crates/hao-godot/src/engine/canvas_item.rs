@@ -3,6 +3,7 @@
 use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
+use crate::Vector2;
 
 /// `Godot.CanvasItem`'s bound methods, with signatures from GodotSharp's
 /// metadata (see [`GodotType`](super::GodotType)).
@@ -24,6 +25,10 @@ enum CanvasItemMethod {
     SetModulate,
     #[sig(instance "IsVisibleInTree" () -> bool)]
     IsVisibleInTree,
+    #[sig(instance "GetGlobalMousePosition" () -> { GodotType::Vector2 })]
+    GetGlobalMousePosition,
+    #[sig(instance "GetLocalMousePosition" () -> { GodotType::Vector2 })]
+    GetLocalMousePosition,
 }
 
 crate::bindings! {
@@ -34,6 +39,8 @@ crate::bindings! {
     GET_MODULATE: CanvasItemMethod::GetModulate;
     SET_MODULATE: CanvasItemMethod::SetModulate;
     IS_VISIBLE_IN_TREE: CanvasItemMethod::IsVisibleInTree;
+    GET_GLOBAL_MOUSE_POSITION: CanvasItemMethod::GetGlobalMousePosition;
+    GET_LOCAL_MOUSE_POSITION: CanvasItemMethod::GetLocalMousePosition;
 }
 
 /// Whether the item is set visible (its own flag, ignoring parents).
@@ -63,4 +70,14 @@ pub fn hide(rt: &Runtime, instance: usize) -> Result<()> {
 /// visible, and in the tree.
 pub fn is_visible_in_tree(rt: &Runtime, instance: usize) -> Result<bool> {
     Ok(IS_VISIBLE_IN_TREE.call1(rt, instance as u64)? != 0)
+}
+
+/// The mouse position in this item's **world** (global canvas) coordinates.
+pub fn get_global_mouse_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
+    GET_GLOBAL_MOUSE_POSITION.call_vector2(rt, instance as u64)
+}
+
+/// The mouse position in this item's **local** coordinates.
+pub fn get_local_mouse_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
+    GET_LOCAL_MOUSE_POSITION.call_vector2(rt, instance as u64)
 }

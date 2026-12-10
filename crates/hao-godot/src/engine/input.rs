@@ -36,11 +36,9 @@ crate::bindings! {
     GET_MOUSE_MODE: InputMethod::GetMouseMode;
 }
 
-// Pre-existing binding(s) whose declaring type could not be resolved against
-// GodotSharp metadata (left in the type form); see notes.
-crate::bindings! {
-    GET_MOUSE_POSITION:      GodotType::Input, "GetGlobalMousePosition" 0;
-}
+// Note: there is no mouse-position method on `Godot.Input`. Use the real ones:
+// `display_server::mouse_get_position` (screen), `viewport::get_mouse_position`
+// (window), or `canvas_item::get_global_mouse_position` (world).
 
 /// Whether the input action named by `action` (a managed `StringName`) is
 /// held.

@@ -22,6 +22,23 @@ impl Vector2 {
     }
 }
 
+/// `Godot.Vector2I`: a 2D vector of `i32`, e.g. a screen-pixel position or size.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Vector2I {
+    /// The X component.
+    pub x: i32,
+    /// The Y component.
+    pub y: i32,
+}
+
+impl Vector2I {
+    /// A vector with the given components.
+    pub const fn new(x: i32, y: i32) -> Self {
+        Self { x, y }
+    }
+}
+
 /// `Godot.Vector3`: a 3D vector of `f32`, e.g. a 3D position or rotation.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

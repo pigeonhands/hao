@@ -5,6 +5,7 @@ use std::ffi::c_void;
 use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
+use crate::Vector2;
 
 /// `Godot.Viewport`'s bound methods, with signatures from GodotSharp's
 /// metadata (see [`GodotType`](super::GodotType)).
@@ -33,6 +34,11 @@ crate::bindings! {
     GET_CAMERA_3D: ViewportMethod::GetCamera3d;
     GET_WORLD_2D: ViewportMethod::GetWorld2d;
     GET_WORLD_3D: ViewportMethod::GetWorld3d;
+}
+
+/// The mouse position in this viewport's (window) coordinates.
+pub fn get_mouse_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
+    GET_MOUSE_POSITION.call_vector2(rt, instance as u64)
 }
 
 /// The viewport's active `Camera2D`, or null.

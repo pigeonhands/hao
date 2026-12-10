@@ -60,7 +60,7 @@ pub mod reflect;
 pub use hao_runtime::attach::{on_clr_init, ClrHost};
 pub use hao_runtime::Runtime;
 pub use lifecycle::{is_shutting_down, on_process, shutdown};
-pub use math::{Vector2, Vector3};
+pub use math::{Vector2, Vector2I, Vector3};
 
 use std::sync::OnceLock;
 
