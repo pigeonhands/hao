@@ -414,6 +414,29 @@ fn generic_instance_local_type() {
     ));
 }
 
+/// `arr.Length` on an array local emits `ldlen` (the property form of `len(arr)`),
+/// and an inline `[Named]` array type needs no `types { .. array(..) }` block.
+#[test]
+fn array_length_property() {
+    use hao::prelude::well_known::{AssemblyMethod, SystemReflectionType};
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import { class SystemReflectionType::Assembly { AssemblyMethod::GetName, } }
+        params(items: [Assembly]),
+        result: i32 = 0,
+        body {
+            let n: i32 = items.Length;
+            result = n;
+        },
+    }
+    .unwrap();
+    assert!(body
+        .instructions
+        .iter()
+        .any(|i| matches!(i.opcode, OpCode::Ldlen)));
+}
+
 /// A generic-instance group: `new List<object>()`, `list.Add(..)`, `list.ToArray()`
 /// resolve against the instantiated `List<object>` (newobj + two callvirts).
 #[test]

@@ -488,6 +488,11 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
             }
             // `let x: ty = obj.Field;` — field read (no call parens).
             input.parse::<Token![;]>()?;
+            // `obj.Length` is an array's length (`ldlen`) — the property form of
+            // `len(obj)`.
+            if m == "Length" {
+                return Ok(Stmt::LetLen { dst, arr: first });
+            }
             return Ok(Stmt::LetField {
                 dst,
                 ty,

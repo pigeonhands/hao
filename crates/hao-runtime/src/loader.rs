@@ -210,16 +210,13 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 #[unmanaged_callers_only]
                 fn GetMethodFromLoaded(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint) -> nint = managed {
                     exception: exception.clone(),
-                    types {
-                        Assemblies: array(Assembly),
-                    },
                     result: nint = 0,
                     body {
                         let type_name: string = Marshal.PtrToStringAuto(type_name_ptr);
                         let method_name: string = Marshal.PtrToStringAuto(method_name_ptr);
                         let asm_name: string = Marshal.PtrToStringAuto(asm_name_ptr);
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
-                        let assemblies: Assemblies = domain.GetAssemblies();
+                        let assemblies: [Assembly] = domain.GetAssemblies();
                         for current: Assembly in assemblies {
                             let an: AssemblyName = current.GetName();
                             let current_name: string = an.GetName();
@@ -241,11 +238,6 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 #[unmanaged_callers_only]
                 fn FindMethodFromLoaded(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint, param_count: i32, first_param_ptr: nint) -> nint = managed {
                     exception: exception.clone(),
-                    types {
-                        Assemblies: array(Assembly),
-                        Methods: array(MethodInfo),
-                        Parameters: array(ParameterInfo),
-                    },
                     result: nint = 0,
                     body {
                         let type_name: string = Marshal.PtrToStringAuto(type_name_ptr);
@@ -254,21 +246,21 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         // Null when `firstParam` is 0: any first parameter matches.
                         let first_param: string = Marshal.PtrToStringAuto(first_param_ptr);
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
-                        let assemblies: Assemblies = domain.GetAssemblies();
+                        let assemblies: [Assembly] = domain.GetAssemblies();
                         for current: Assembly in assemblies {
                             let an: AssemblyName = current.GetName();
                             let current_name: string = an.GetName();
                             if !string_equals(current_name, asm_name) { continue; }
                             let found: Type = current.GetTypeStr(type_name);
                             if !found { continue; }
-                            let methods: Methods = found.GetMethodsBF(const BINDING_FLAGS);
+                            let methods: [MethodInfo] = found.GetMethodsBF(const BINDING_FLAGS);
                             for candidate: MethodInfo in methods {
                                 let candidate_name: string = candidate.GetName();
                                 if !string_equals(candidate_name, method_name) { continue; }
                                 // Generic method definitions can't be prepared.
                                 if candidate.GetIsGenericMethodDefinition() { continue; }
-                                let parameters: Parameters = candidate.GetParameters();
-                                let arity: i32 = len(parameters);
+                                let parameters: [ParameterInfo] = candidate.GetParameters();
+                                let arity: i32 = parameters.Length;
                                 if arity != param_count { continue; }
                                 // first_ok = first_param == null
                                 //   || (arity > 0 && parameters[0].ParameterType.FullName == first_param)
@@ -296,21 +288,17 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 #[unmanaged_callers_only]
                 fn GetTypeNames(asm_name_ptr: nint) -> nint = managed {
                     exception: exception.clone(),
-                    types {
-                        Assemblies: array(Assembly),
-                        Types: array(Type),
-                    },
                     result: nint = 0,
                     body {
                         let asm_name: string = Marshal.PtrToStringAuto(asm_name_ptr);
                         let acc: string = "";
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
-                        let assemblies: Assemblies = domain.GetAssemblies();
+                        let assemblies: [Assembly] = domain.GetAssemblies();
                         for current: Assembly in assemblies {
                             let an: AssemblyName = current.GetName();
                             let current_name: string = an.GetName();
                             if !string_equals(current_name, asm_name) { continue; }
-                            let types: Types = current.GetTypes();
+                            let types: [Type] = current.GetTypes();
                             for ty: Type in types {
                                 let name: string = ty.GetFullName();
                                 if !name { continue; }
@@ -330,24 +318,20 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 #[unmanaged_callers_only]
                 fn GetMethodNames(type_name_ptr: nint, asm_name_ptr: nint) -> nint = managed {
                     exception: exception.clone(),
-                    types {
-                        Assemblies: array(Assembly),
-                        Methods: array(MethodInfo),
-                    },
                     result: nint = 0,
                     body {
                         let type_name: string = Marshal.PtrToStringAuto(type_name_ptr);
                         let asm_name: string = Marshal.PtrToStringAuto(asm_name_ptr);
                         let acc: string = "";
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
-                        let assemblies: Assemblies = domain.GetAssemblies();
+                        let assemblies: [Assembly] = domain.GetAssemblies();
                         for current: Assembly in assemblies {
                             let an: AssemblyName = current.GetName();
                             let current_name: string = an.GetName();
                             if !string_equals(current_name, asm_name) { continue; }
                             let found: Type = current.GetTypeStr(type_name);
                             if !found { continue; }
-                            let methods: Methods = found.GetMethodsBF(const BINDING_FLAGS);
+                            let methods: [MethodInfo] = found.GetMethodsBF(const BINDING_FLAGS);
                             for candidate: MethodInfo in methods {
                                 let name: string = candidate.GetName();
                                 if acc.GetLength() { acc = String.Concat2(acc, "\n"); }
