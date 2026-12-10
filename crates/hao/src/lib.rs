@@ -156,6 +156,11 @@ pub use hao_macros::callchain;
 /// (`TypeName` + `is_value_type`) it implements.
 pub use hao_macros::TypeRegistry;
 
+/// Derive a *method registry* for an enum naming a type's methods — each variant
+/// carries its signature in `#[sig(..)]`; the enum's `#[registry(on = Type)]`
+/// names the declaring type. See [`dotnet::entries::well_known::RegistryImport`].
+pub use hao_macros::MethodRegistry;
+
 /// A [`MethodBody`](dotnet::il::MethodBody) of straight-line managed calls with
 /// typed locals plus imperative control flow (`let`, arithmetic, `if`/`for`/
 /// `while`/`loop`/`switch`, `return`, and the `raw |e| { .. }` escape hatch).

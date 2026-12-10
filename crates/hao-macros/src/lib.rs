@@ -194,3 +194,16 @@ pub fn derive_type_registry(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     registry::expand_type_registry(&input).into()
 }
+
+/// Derives a *method registry* for an enum whose variants name a declaring type's
+/// methods (see [`registry`]). `#[registry(on = <Type>)]` on the enum names the
+/// declaring type (any `TypeName`); each variant carries `#[sig(<kind> "<name>"
+/// ( <ty>, .. ) -> <ty>)]`. Generates a `RegistryImport` impl so the methods
+/// import like hao's built-in `WellKnownMethod`s (including bare `import { M; }`).
+#[proc_macro_derive(MethodRegistry, attributes(registry, sig))]
+pub fn derive_method_registry(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    registry::expand_method_registry(&input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
+}

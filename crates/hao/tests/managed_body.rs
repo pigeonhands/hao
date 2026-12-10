@@ -276,6 +276,33 @@ fn import_block_matches_manual_imports() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// A user's own method registry (`#[derive(MethodRegistry)]`) imports via the same
+/// `RegistryImport` path and bare `import { M; }` form as the built-in catalog.
+#[derive(hao::MethodRegistry)]
+#[registry(on = hao::prelude::well_known::SystemType::Object)]
+enum ObjMethod {
+    #[sig(virtual "GetHashCode" () -> i32)]
+    GetHashCode,
+}
+
+#[test]
+fn custom_method_registry_import() {
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import { ObjMethod::GetHashCode; }
+        params(o: object),
+        result: i32,
+        body { result = o.GetHashCode(); },
+    }
+    .unwrap();
+    // `virtual` in the sig → callvirt.
+    assert!(body
+        .instructions
+        .iter()
+        .any(|i| matches!(i.opcode, OpCode::Callvirt)));
+}
+
 /// A bare `import { <Method>; }` binds the method (via `RegistryImport`) the same
 /// as the flat `name = <Method>` form — same member token, same derived call kind.
 #[test]
