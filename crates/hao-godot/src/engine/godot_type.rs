@@ -1,0 +1,74 @@
+//! [`GodotType`] — a [`TypeRegistry`](hao::TypeRegistry) for the `GodotSharp`
+//! assembly's engine types.
+//!
+//! Every [`bindings!`](crate::bindings) entry names its declaring type as a variant
+//! of this enum instead of a raw `"Godot.Node"` string. The derive gives each variant
+//! a `const fn full_name()` (`"Godot.Node"`) and `const fn module()` (`"GodotSharp"`),
+//! which is exactly what a [`Binding`](crate::binding::Binding) — a `static` resolved
+//! at first call — needs: the full type name and the assembly to look it up in, both
+//! checked at compile time (a typo is now a build error, not a runtime failure).
+//!
+//! This is hao's custom-DLL registry (`#[registry(assembly = "..")]`) applied to a
+//! real assembly: a game binding its own types declares the same kind of enum for its
+//! assembly and uses it the same way.
+
+/// The `GodotSharp` engine types referenced by hao-godot's bindings.
+///
+/// `GodotType::Node.full_name() == "Godot.Node"` and
+/// `GodotType::Node.module() == "GodotSharp"`, both usable in a `const`.
+#[derive(hao::TypeRegistry, Debug, Clone, Copy, PartialEq, Eq)]
+#[registry(namespace = "Godot", assembly = "GodotSharp")]
+pub enum GodotType {
+    /// `Godot.GodotObject` — the base class of every engine object.
+    GodotObject,
+    /// `Godot.Node` — the scene-graph node base type.
+    Node,
+    /// `Godot.Node2D` — a 2D positioned node.
+    Node2D,
+    /// `Godot.Node3D` — a 3D positioned node.
+    Node3D,
+    /// `Godot.Engine` — global engine state and the main loop.
+    Engine,
+    /// `Godot.GD` — the global utility functions (`Print`, `PushError`, …).
+    GD,
+    /// `Godot.SceneTree` — the active scene tree (the main loop).
+    SceneTree,
+    /// `Godot.Control` — the base type for UI nodes.
+    Control,
+    /// `Godot.CanvasItem` — the base type for 2D drawable nodes.
+    CanvasItem,
+    /// `Godot.Window` — a top-level window/viewport.
+    Window,
+    /// `Godot.Viewport` — a rendering surface and input region.
+    Viewport,
+    /// `Godot.Camera2D` — a 2D camera.
+    Camera2D,
+    /// `Godot.Camera3D` — a 3D camera.
+    Camera3D,
+    /// `Godot.Texture2D` — a 2D texture resource.
+    Texture2D,
+    /// `Godot.AtlasTexture` — a texture that is a region of another texture.
+    AtlasTexture,
+    /// `Godot.Image` — CPU-side pixel data.
+    Image,
+    /// `Godot.AnimationPlayer` — plays back animations.
+    AnimationPlayer,
+    /// `Godot.Timer` — a countdown timer node.
+    Timer,
+    /// `Godot.Input` — the global input singleton.
+    Input,
+    /// `Godot.OS` — the operating-system singleton.
+    OS,
+    /// `Godot.Time` — the time singleton (tick counters).
+    Time,
+    /// `Godot.Performance` — runtime performance monitors.
+    Performance,
+    /// `Godot.DisplayServer` — the low-level display/windowing server.
+    DisplayServer,
+    /// `Godot.RenderingServer` — the low-level rendering server.
+    RenderingServer,
+    /// `Godot.Resource` — the base type for reference-counted resources.
+    Resource,
+    /// `Godot.ResourceLoader` — the resource-loading singleton.
+    ResourceLoader,
+}

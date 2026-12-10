@@ -4,13 +4,15 @@ use hao_runtime::{Result, Runtime};
 
 use crate::math::Vector2;
 
+use super::GodotType;
+
 crate::bindings! {
-    MAKE_CURRENT: "Godot.Camera2D" "MakeCurrent" 0;
-    IS_CURRENT:   "Godot.Camera2D" "IsCurrent"   0;
-    GET_ZOOM:     "Godot.Camera2D" "get_Zoom"    0;
-    SET_ZOOM:     "Godot.Camera2D" "set_Zoom"    1;
-    GET_OFFSET:   "Godot.Camera2D" "get_Offset"  0;
-    SET_OFFSET:   "Godot.Camera2D" "set_Offset"  1;
+    MAKE_CURRENT: GodotType::Camera2D, "MakeCurrent" 0;
+    IS_CURRENT:   GodotType::Camera2D, "IsCurrent"   0;
+    GET_ZOOM:     GodotType::Camera2D, "get_Zoom"    0;
+    SET_ZOOM:     GodotType::Camera2D, "set_Zoom"    1;
+    GET_OFFSET:   GodotType::Camera2D, "get_Offset"  0;
+    SET_OFFSET:   GodotType::Camera2D, "set_Offset"  1;
 }
 
 /// Make this the active camera of its viewport.

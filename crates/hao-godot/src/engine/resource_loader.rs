@@ -4,9 +4,11 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    LOAD:   "Godot.ResourceLoader" "Load"   3;
-    EXISTS: "Godot.ResourceLoader" "Exists" 2;
+    LOAD:   GodotType::ResourceLoader, "Load"   3;
+    EXISTS: GodotType::ResourceLoader, "Exists" 2;
 }
 
 /// `ResourceLoader.CacheMode.Reuse`, `Load`'s default.

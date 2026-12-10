@@ -2,9 +2,11 @@
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_TICKS_MSEC: "Godot.Time" "GetTicksMsec" 0;
-    GET_TICKS_USEC: "Godot.Time" "GetTicksUsec" 0;
+    GET_TICKS_MSEC: GodotType::Time, "GetTicksMsec" 0;
+    GET_TICKS_USEC: GodotType::Time, "GetTicksUsec" 0;
 }
 
 /// Milliseconds since the engine started.

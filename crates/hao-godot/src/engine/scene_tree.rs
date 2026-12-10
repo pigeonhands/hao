@@ -4,14 +4,16 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_ROOT:          "Godot.SceneTree" "GetRoot"          0;
-    QUIT:              "Godot.SceneTree" "Quit"             1;
-    GET_CURRENT_SCENE: "Godot.SceneTree" "get_CurrentScene" 0;
-    SET_CURRENT_SCENE: "Godot.SceneTree" "set_CurrentScene" 1;
-    GET_PAUSED:        "Godot.SceneTree" "get_Paused"       0;
-    SET_PAUSED:        "Godot.SceneTree" "set_Paused"       1;
-    GET_NODE_COUNT:    "Godot.SceneTree" "GetNodeCount"     0;
+    GET_ROOT:          GodotType::SceneTree, "GetRoot"          0;
+    QUIT:              GodotType::SceneTree, "Quit"             1;
+    GET_CURRENT_SCENE: GodotType::SceneTree, "get_CurrentScene" 0;
+    SET_CURRENT_SCENE: GodotType::SceneTree, "set_CurrentScene" 1;
+    GET_PAUSED:        GodotType::SceneTree, "get_Paused"       0;
+    SET_PAUSED:        GodotType::SceneTree, "set_Paused"       1;
+    GET_NODE_COUNT:    GodotType::SceneTree, "GetNodeCount"     0;
 }
 
 /// The tree's root `Window`, parent of every scene.

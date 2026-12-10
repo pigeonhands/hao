@@ -10,13 +10,22 @@
 //!
 //! ```no_run
 //! mod player {
+//!     use hao_godot::engine::GodotType;
 //!     use hao_godot::Vector2;
 //!     use hao_runtime::{Result, Runtime};
 //!
+//!     // A game binds its own assembly's types with its own `TypeRegistry`;
+//!     // engine types come from the built-in `GodotType`.
+//!     #[derive(hao::TypeRegistry, Clone, Copy)]
+//!     #[registry(namespace = "Game", assembly = "MyGame")]
+//!     enum GameType {
+//!         Player,
+//!     }
+//!
 //!     hao_godot::bindings! {
-//!         GET_POSITION: "Godot.Node2D" "get_Position" 0;
-//!         SET_POSITION: "Godot.Node2D" "set_Position" 1;
-//!         GET_HEALTH:   "Game.Player"  "get_Health"   0;
+//!         GET_POSITION: GodotType::Node2D, "get_Position" 0;
+//!         SET_POSITION: GodotType::Node2D, "set_Position" 1;
+//!         GET_HEALTH:   GameType::Player,  "get_Health"   0;
 //!     }
 //!
 //!     pub fn get_position(rt: &Runtime, node: usize) -> Result<Vector2> {
@@ -72,6 +81,8 @@ use hao_runtime::{Result, Runtime};
 /// time it is called and cached after that. Declare these with
 /// [`bindings!`](crate::bindings).
 pub struct Binding {
+    /// The assembly the declaring type lives in, e.g. `"GodotSharp"`.
+    pub assembly: &'static str,
     /// Full name of the declaring C# type, e.g. `"Godot.Node2D"`.
     pub type_name: &'static str,
     /// C# method name; property accessors are `get_X`/`set_X`.
@@ -86,9 +97,17 @@ pub struct Binding {
 }
 
 impl Binding {
-    /// A binding that isn't resolved yet; usable in a `static`.
-    pub const fn new(type_name: &'static str, method: &'static str, param_count: i32) -> Self {
+    /// A binding that isn't resolved yet; usable in a `static`. Prefer the
+    /// [`bindings!`](crate::bindings) macro, which fills `assembly` and `type_name`
+    /// from a [`GodotType`](crate::engine::GodotType) (or any `TypeRegistry` type).
+    pub const fn new(
+        assembly: &'static str,
+        type_name: &'static str,
+        method: &'static str,
+        param_count: i32,
+    ) -> Self {
         Self {
+            assembly,
             type_name,
             method,
             param_count,
@@ -120,14 +139,14 @@ impl Binding {
         );
         let ptr = match self.first_param {
             Some(first) => rt.find_method_from_loaded_typed(
-                "GodotSharp",
+                self.assembly,
                 self.type_name,
                 self.method,
                 self.param_count,
                 first,
             ),
             None => rt.find_method_from_loaded(
-                "GodotSharp",
+                self.assembly,
                 self.type_name,
                 self.method,
                 self.param_count,
@@ -186,31 +205,42 @@ impl Binding {
     }
 }
 
-/// Declares GodotSharp bindings with lazy runtime resolution.
+/// Declares bindings with lazy runtime resolution, naming each declaring type by a
+/// [`TypeRegistry`](hao::TypeRegistry) variant (checked at compile time) rather than
+/// a raw string. Engine types come from [`GodotType`](crate::engine::GodotType); a
+/// game's own types come from a registry it declares for its assembly.
 ///
 /// ```no_run
+/// use hao_godot::engine::GodotType;
 /// hao_godot::bindings! {
-///     ENGINE_GET_MAIN_LOOP: "Godot.Engine" "GetMainLoop" 0;
+///     ENGINE_GET_MAIN_LOOP: GodotType::Engine, "GetMainLoop" 0;
 ///     // Node.GetChild(int idx, bool includeInternal = false)
-///     NODE_GET_CHILD:       "Godot.Node"   "GetChild"    2;
+///     NODE_GET_CHILD:       GodotType::Node,   "GetChild"    2;
 ///     // GD.Print(string), not GD.Print(params object[])
-///     GD_PRINT:             "Godot.GD"     "Print"       1 ("System.String");
+///     GD_PRINT:             GodotType::GD,     "Print"       1 ("System.String");
 /// }
 /// ```
 ///
 /// Each entry becomes a `pub static Binding` resolved on first use via
-/// `find_method_from_loaded`, matching the name and the full parameter
-/// count (optional parameters included), and, when given in parentheses,
-/// the first parameter's type full name.
+/// `find_method_from_loaded`, in the type's assembly (`<Type>.module()`) by its full
+/// name (`<Type>.full_name()`), matching the method name and the full parameter count
+/// (optional parameters included), and, when given in parentheses, the first
+/// parameter's type full name. The registry type must be in scope (a comma separates
+/// it from the method name — a `path` fragment can't be followed by a literal).
 #[macro_export]
 macro_rules! bindings {
-    ($($name:ident: $type_name:literal $method:literal $param_count:literal $(($first:literal))?;)*) => {
+    ($($name:ident: $ty:path, $method:literal $param_count:literal $(($first:literal))?;)*) => {
         $(#[doc = concat!(
-            "`", $type_name, ".", $method, "`, taking ", stringify!($param_count), " parameter(s)",
-            $(", the first a `", $first, "`",)? "."
+            "`", stringify!($ty), "::", $method, "`, taking ", stringify!($param_count),
+            " parameter(s)", $(", the first a `", $first, "`",)? "."
         )]
         pub static $name: $crate::binding::Binding =
-            $crate::binding::Binding::new($type_name, $method, $param_count)
-                $(.with_first_param($first))?;)*
+            $crate::binding::Binding::new(
+                $ty.module(),
+                $ty.full_name(),
+                $method,
+                $param_count,
+            )
+            $(.with_first_param($first))?;)*
     };
 }

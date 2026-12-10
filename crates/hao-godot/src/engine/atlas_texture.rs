@@ -4,9 +4,11 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_ATLAS:  "Godot.AtlasTexture" "get_Atlas"  0;
-    GET_REGION: "Godot.AtlasTexture" "get_Region" 0;
+    GET_ATLAS:  GodotType::AtlasTexture, "get_Atlas"  0;
+    GET_REGION: GodotType::AtlasTexture, "get_Region" 0;
 }
 
 /// Resolve this module's bindings now, so later calls don't do the lookup

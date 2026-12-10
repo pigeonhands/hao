@@ -4,17 +4,19 @@ use hao_runtime::{Result, Runtime};
 
 use crate::math::Vector3;
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_POSITION:        "Godot.Node3D" "get_Position"       0;
-    SET_POSITION:        "Godot.Node3D" "set_Position"       1;
-    GET_ROTATION:        "Godot.Node3D" "get_Rotation"       0;
-    SET_ROTATION:        "Godot.Node3D" "set_Rotation"       1;
-    GET_SCALE:           "Godot.Node3D" "get_Scale"          0;
-    SET_SCALE:           "Godot.Node3D" "set_Scale"          1;
-    GET_GLOBAL_POSITION: "Godot.Node3D" "get_GlobalPosition" 0;
-    SET_GLOBAL_POSITION: "Godot.Node3D" "set_GlobalPosition" 1;
-    GET_VISIBLE:         "Godot.Node3D" "get_Visible"        0;
-    SET_VISIBLE:         "Godot.Node3D" "set_Visible"        1;
+    GET_POSITION:        GodotType::Node3D, "get_Position"       0;
+    SET_POSITION:        GodotType::Node3D, "set_Position"       1;
+    GET_ROTATION:        GodotType::Node3D, "get_Rotation"       0;
+    SET_ROTATION:        GodotType::Node3D, "set_Rotation"       1;
+    GET_SCALE:           GodotType::Node3D, "get_Scale"          0;
+    SET_SCALE:           GodotType::Node3D, "set_Scale"          1;
+    GET_GLOBAL_POSITION: GodotType::Node3D, "get_GlobalPosition" 0;
+    SET_GLOBAL_POSITION: GodotType::Node3D, "set_GlobalPosition" 1;
+    GET_VISIBLE:         GodotType::Node3D, "get_Visible"        0;
+    SET_VISIBLE:         GodotType::Node3D, "set_Visible"        1;
 }
 
 /// Position relative to the parent.

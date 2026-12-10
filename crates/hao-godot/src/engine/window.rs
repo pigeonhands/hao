@@ -4,11 +4,13 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_TITLE: "Godot.Window" "get_Title" 0;
-    SET_TITLE: "Godot.Window" "set_Title" 1;
-    GET_SIZE:  "Godot.Window" "get_Size"  0;
-    SET_SIZE:  "Godot.Window" "set_Size"  1;
+    GET_TITLE: GodotType::Window, "get_Title" 0;
+    SET_TITLE: GodotType::Window, "set_Title" 1;
+    GET_SIZE:  GodotType::Window, "get_Size"  0;
+    SET_SIZE:  GodotType::Window, "set_Size"  1;
 }
 
 /// The window title, as a managed `string`.

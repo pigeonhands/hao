@@ -4,11 +4,13 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_PROCESS_FRAMES:  "Godot.Engine" "GetProcessFrames"  0;
-    GET_PHYSICS_FRAMES:  "Godot.Engine" "GetPhysicsFrames"  0;
-    GET_MAIN_LOOP:       "Godot.Engine" "GetMainLoop"       0;
-    IS_EDITOR_HINT:      "Godot.Engine" "IsEditorHint"      0;
+    GET_PROCESS_FRAMES:  GodotType::Engine, "GetProcessFrames"  0;
+    GET_PHYSICS_FRAMES:  GodotType::Engine, "GetPhysicsFrames"  0;
+    GET_MAIN_LOOP:       GodotType::Engine, "GetMainLoop"       0;
+    IS_EDITOR_HINT:      GodotType::Engine, "IsEditorHint"      0;
 }
 
 /// Process (idle) frames run since the game started.

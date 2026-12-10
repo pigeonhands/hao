@@ -2,16 +2,18 @@
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    MAKE_CURRENT: "Godot.Camera3D" "MakeCurrent" 0;
-    GET_CURRENT:  "Godot.Camera3D" "get_Current" 0;
-    SET_CURRENT:  "Godot.Camera3D" "set_Current" 1;
-    GET_FOV:      "Godot.Camera3D" "get_Fov"     0;
-    SET_FOV:      "Godot.Camera3D" "set_Fov"     1;
-    GET_NEAR:     "Godot.Camera3D" "get_Near"    0;
-    SET_NEAR:     "Godot.Camera3D" "set_Near"    1;
-    GET_FAR:      "Godot.Camera3D" "get_Far"     0;
-    SET_FAR:      "Godot.Camera3D" "set_Far"     1;
+    MAKE_CURRENT: GodotType::Camera3D, "MakeCurrent" 0;
+    GET_CURRENT:  GodotType::Camera3D, "get_Current" 0;
+    SET_CURRENT:  GodotType::Camera3D, "set_Current" 1;
+    GET_FOV:      GodotType::Camera3D, "get_Fov"     0;
+    SET_FOV:      GodotType::Camera3D, "set_Fov"     1;
+    GET_NEAR:     GodotType::Camera3D, "get_Near"    0;
+    SET_NEAR:     GodotType::Camera3D, "set_Near"    1;
+    GET_FAR:      GodotType::Camera3D, "get_Far"     0;
+    SET_FAR:      GodotType::Camera3D, "set_Far"     1;
 }
 
 /// Make this the active camera of its viewport.

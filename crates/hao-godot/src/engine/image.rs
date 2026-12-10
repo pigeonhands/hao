@@ -4,14 +4,16 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    DECOMPRESS:  "Godot.Image" "Decompress" 0;
-    CONVERT:     "Godot.Image" "Convert"    1;
-    GET_DATA:    "Godot.Image" "GetData"    0;
-    GET_FORMAT:  "Godot.Image" "GetFormat"  0;
-    GET_WIDTH:   "Godot.Image" "GetWidth"   0;
-    GET_HEIGHT:  "Godot.Image" "GetHeight"  0;
-    IS_EMPTY:    "Godot.Image" "IsEmpty"    0;
+    DECOMPRESS:  GodotType::Image, "Decompress" 0;
+    CONVERT:     GodotType::Image, "Convert"    1;
+    GET_DATA:    GodotType::Image, "GetData"    0;
+    GET_FORMAT:  GodotType::Image, "GetFormat"  0;
+    GET_WIDTH:   GodotType::Image, "GetWidth"   0;
+    GET_HEIGHT:  GodotType::Image, "GetHeight"  0;
+    IS_EMPTY:    GodotType::Image, "IsEmpty"    0;
 }
 
 /// Godot Image.Format enum values.

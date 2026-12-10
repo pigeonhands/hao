@@ -73,6 +73,9 @@
 //! | [`timer`] | `Godot.Timer` | Start/stop, wait time, one-shot |
 //! | [`animation_player`] | `Godot.AnimationPlayer` | Play/stop, speed scale |
 
+mod godot_type;
+pub use godot_type::GodotType;
+
 pub mod animation_player;
 pub mod atlas_texture;
 pub mod camera2d;

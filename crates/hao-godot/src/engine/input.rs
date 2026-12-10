@@ -2,15 +2,17 @@
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    IS_ACTION_PRESSED:       "Godot.Input" "IsActionPressed"       2;
-    IS_ACTION_JUST_PRESSED:  "Godot.Input" "IsActionJustPressed"   2;
-    IS_ACTION_JUST_RELEASED: "Godot.Input" "IsActionJustReleased"  2;
-    IS_KEY_PRESSED:          "Godot.Input" "IsKeyPressed"          1;
-    IS_MOUSE_BUTTON_PRESSED: "Godot.Input" "IsMouseButtonPressed"  1;
-    GET_MOUSE_POSITION:      "Godot.Input" "GetGlobalMousePosition" 0;
-    SET_MOUSE_MODE:          "Godot.Input" "set_MouseMode"         1;
-    GET_MOUSE_MODE:          "Godot.Input" "get_MouseMode"         0;
+    IS_ACTION_PRESSED:       GodotType::Input, "IsActionPressed"       2;
+    IS_ACTION_JUST_PRESSED:  GodotType::Input, "IsActionJustPressed"   2;
+    IS_ACTION_JUST_RELEASED: GodotType::Input, "IsActionJustReleased"  2;
+    IS_KEY_PRESSED:          GodotType::Input, "IsKeyPressed"          1;
+    IS_MOUSE_BUTTON_PRESSED: GodotType::Input, "IsMouseButtonPressed"  1;
+    GET_MOUSE_POSITION:      GodotType::Input, "GetGlobalMousePosition" 0;
+    SET_MOUSE_MODE:          GodotType::Input, "set_MouseMode"         1;
+    GET_MOUSE_MODE:          GodotType::Input, "get_MouseMode"         0;
 }
 
 /// Whether the input action named by `action` (a managed `StringName`) is

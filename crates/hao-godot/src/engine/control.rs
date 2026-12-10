@@ -2,20 +2,22 @@
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_POSITION:           "Godot.Control" "get_Position"          0;
-    SET_POSITION:           "Godot.Control" "set_Position"          1;
-    GET_SIZE:               "Godot.Control" "get_Size"              0;
-    SET_SIZE:               "Godot.Control" "set_Size"              1;
-    GET_VISIBLE:            "Godot.Control" "get_Visible"           0;
-    SET_VISIBLE:            "Godot.Control" "set_Visible"           1;
-    GET_CUSTOM_MINIMUM_SIZE: "Godot.Control" "get_CustomMinimumSize" 0;
-    SET_CUSTOM_MINIMUM_SIZE: "Godot.Control" "set_CustomMinimumSize" 1;
-    GET_TOOLTIP_TEXT:       "Godot.Control" "get_TooltipText"       0;
-    SET_TOOLTIP_TEXT:       "Godot.Control" "set_TooltipText"       1;
-    IS_VISIBLE_IN_TREE:    "Godot.Control" "IsVisibleInTree"       0;
-    GRAB_FOCUS:            "Godot.Control" "GrabFocus"             0;
-    HAS_FOCUS:             "Godot.Control" "HasFocus"              0;
+    GET_POSITION:           GodotType::Control, "get_Position"          0;
+    SET_POSITION:           GodotType::Control, "set_Position"          1;
+    GET_SIZE:               GodotType::Control, "get_Size"              0;
+    SET_SIZE:               GodotType::Control, "set_Size"              1;
+    GET_VISIBLE:            GodotType::Control, "get_Visible"           0;
+    SET_VISIBLE:            GodotType::Control, "set_Visible"           1;
+    GET_CUSTOM_MINIMUM_SIZE: GodotType::Control, "get_CustomMinimumSize" 0;
+    SET_CUSTOM_MINIMUM_SIZE: GodotType::Control, "set_CustomMinimumSize" 1;
+    GET_TOOLTIP_TEXT:       GodotType::Control, "get_TooltipText"       0;
+    SET_TOOLTIP_TEXT:       GodotType::Control, "set_TooltipText"       1;
+    IS_VISIBLE_IN_TREE:    GodotType::Control, "IsVisibleInTree"       0;
+    GRAB_FOCUS:            GodotType::Control, "GrabFocus"             0;
+    HAS_FOCUS:             GodotType::Control, "HasFocus"              0;
 }
 
 /// Whether the control is set visible (its own flag, ignoring parents).

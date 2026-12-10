@@ -2,14 +2,16 @@
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_VISIBLE:        "Godot.CanvasItem" "get_Visible"     0;
-    SET_VISIBLE:        "Godot.CanvasItem" "set_Visible"     1;
-    SHOW:               "Godot.CanvasItem" "Show"            0;
-    HIDE:               "Godot.CanvasItem" "Hide"            0;
-    GET_MODULATE:       "Godot.CanvasItem" "get_Modulate"    0;
-    SET_MODULATE:       "Godot.CanvasItem" "set_Modulate"    1;
-    IS_VISIBLE_IN_TREE: "Godot.CanvasItem" "IsVisibleInTree" 0;
+    GET_VISIBLE:        GodotType::CanvasItem, "get_Visible"     0;
+    SET_VISIBLE:        GodotType::CanvasItem, "set_Visible"     1;
+    SHOW:               GodotType::CanvasItem, "Show"            0;
+    HIDE:               GodotType::CanvasItem, "Hide"            0;
+    GET_MODULATE:       GodotType::CanvasItem, "get_Modulate"    0;
+    SET_MODULATE:       GodotType::CanvasItem, "set_Modulate"    1;
+    IS_VISIBLE_IN_TREE: GodotType::CanvasItem, "IsVisibleInTree" 0;
 }
 
 /// Whether the item is set visible (its own flag, ignoring parents).

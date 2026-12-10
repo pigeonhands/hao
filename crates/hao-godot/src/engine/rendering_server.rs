@@ -4,8 +4,10 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    TEXTURE_2D_GET: "Godot.RenderingServer" "Texture2DGet" 1;
+    TEXTURE_2D_GET: GodotType::RenderingServer, "Texture2DGet" 1;
 }
 
 /// Resolve this module's bindings now, so later calls don't do the lookup

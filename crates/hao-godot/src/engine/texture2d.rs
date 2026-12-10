@@ -4,11 +4,13 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_IMAGE: "Godot.Texture2D" "GetImage" 0;
-    GET_WIDTH: "Godot.Texture2D" "GetWidth" 0;
-    GET_HEIGHT: "Godot.Texture2D" "GetHeight" 0;
-    GET_RID: "Godot.Resource" "GetRid" 0;
+    GET_IMAGE: GodotType::Texture2D, "GetImage" 0;
+    GET_WIDTH: GodotType::Texture2D, "GetWidth" 0;
+    GET_HEIGHT: GodotType::Texture2D, "GetHeight" 0;
+    GET_RID: GodotType::Resource, "GetRid" 0;
 }
 
 /// Resolve this module's bindings now, so later calls don't do the lookup

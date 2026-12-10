@@ -4,17 +4,19 @@ use hao_runtime::{Result, Runtime};
 
 use crate::math::Vector2;
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_POSITION:        "Godot.Node2D" "get_Position"       0;
-    SET_POSITION:        "Godot.Node2D" "set_Position"       1;
-    GET_ROTATION:        "Godot.Node2D" "get_Rotation"       0;
-    SET_ROTATION:        "Godot.Node2D" "set_Rotation"       1;
-    GET_SCALE:           "Godot.Node2D" "get_Scale"          0;
-    SET_SCALE:           "Godot.Node2D" "set_Scale"          1;
-    GET_GLOBAL_POSITION: "Godot.Node2D" "get_GlobalPosition" 0;
-    SET_GLOBAL_POSITION: "Godot.Node2D" "set_GlobalPosition" 1;
-    GET_GLOBAL_ROTATION: "Godot.Node2D" "get_GlobalRotation" 0;
-    SET_GLOBAL_ROTATION: "Godot.Node2D" "set_GlobalRotation" 1;
+    GET_POSITION:        GodotType::Node2D, "get_Position"       0;
+    SET_POSITION:        GodotType::Node2D, "set_Position"       1;
+    GET_ROTATION:        GodotType::Node2D, "get_Rotation"       0;
+    SET_ROTATION:        GodotType::Node2D, "set_Rotation"       1;
+    GET_SCALE:           GodotType::Node2D, "get_Scale"          0;
+    SET_SCALE:           GodotType::Node2D, "set_Scale"          1;
+    GET_GLOBAL_POSITION: GodotType::Node2D, "get_GlobalPosition" 0;
+    SET_GLOBAL_POSITION: GodotType::Node2D, "set_GlobalPosition" 1;
+    GET_GLOBAL_ROTATION: GodotType::Node2D, "get_GlobalRotation" 0;
+    SET_GLOBAL_ROTATION: GodotType::Node2D, "set_GlobalRotation" 1;
 }
 
 /// Position relative to the parent.

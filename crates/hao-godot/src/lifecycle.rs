@@ -33,8 +33,10 @@ static SCENE_TREE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SCENE_TREE_PATCHED: AtomicBool = AtomicBool::new(false);
 static TICK_LOGGED: AtomicBool = AtomicBool::new(false);
 
+use crate::engine::GodotType;
+
 crate::bindings! {
-    SCENE_TREE_INVOKE: "Godot.SceneTree" "InvokeGodotClassMethod" 3;
+    SCENE_TREE_INVOKE: GodotType::SceneTree, "InvokeGodotClassMethod" 3;
 }
 
 /// Returns `true` after [`shutdown`] has been called.
@@ -102,7 +104,7 @@ pub fn hook_scene_tree(lib_name: &str) {
 
     #[cfg(all(unix, target_arch = "x86_64"))]
     {
-        let ty = "Godot.SceneTree".to_string();
+        let ty = GodotType::SceneTree.full_name().to_string();
         let method = "InvokeGodotClassMethod".to_string();
         let lib = lib_name.to_string();
 

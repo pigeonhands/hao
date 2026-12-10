@@ -4,14 +4,16 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    TO_STRING:       "Godot.GodotObject" "ToString"      0;
-    GET_CLASS:       "Godot.GodotObject" "GetClass"      0;
-    GET_INSTANCE_ID: "Godot.GodotObject" "GetInstanceId" 0;
-    IS_CLASS:        "Godot.GodotObject" "IsClass"       1;
-    SET_META:        "Godot.GodotObject" "SetMeta"       2;
-    GET_META:        "Godot.GodotObject" "GetMeta"       2;
-    HAS_META:        "Godot.GodotObject" "HasMeta"       1;
+    TO_STRING:       GodotType::GodotObject, "ToString"      0;
+    GET_CLASS:       GodotType::GodotObject, "GetClass"      0;
+    GET_INSTANCE_ID: GodotType::GodotObject, "GetInstanceId" 0;
+    IS_CLASS:        GodotType::GodotObject, "IsClass"       1;
+    SET_META:        GodotType::GodotObject, "SetMeta"       2;
+    GET_META:        GodotType::GodotObject, "GetMeta"       2;
+    HAS_META:        GodotType::GodotObject, "HasMeta"       1;
 }
 
 /// The object's text form, as a managed `string`.

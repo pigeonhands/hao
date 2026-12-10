@@ -4,13 +4,15 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_MOUSE_POSITION: "Godot.Viewport" "GetMousePosition" 0;
-    GET_VISIBLE_RECT:   "Godot.Viewport" "GetVisibleRect"   0;
-    GET_CAMERA_2D:      "Godot.Viewport" "GetCamera2D"      0;
-    GET_CAMERA_3D:      "Godot.Viewport" "GetCamera3D"      0;
-    GET_WORLD_2D:       "Godot.Viewport" "get_World2D"      0;
-    GET_WORLD_3D:       "Godot.Viewport" "get_World3D"      0;
+    GET_MOUSE_POSITION: GodotType::Viewport, "GetMousePosition" 0;
+    GET_VISIBLE_RECT:   GodotType::Viewport, "GetVisibleRect"   0;
+    GET_CAMERA_2D:      GodotType::Viewport, "GetCamera2D"      0;
+    GET_CAMERA_3D:      GodotType::Viewport, "GetCamera3D"      0;
+    GET_WORLD_2D:       GodotType::Viewport, "get_World2D"      0;
+    GET_WORLD_3D:       GodotType::Viewport, "get_World3D"      0;
 }
 
 /// The viewport's active `Camera2D`, or null.

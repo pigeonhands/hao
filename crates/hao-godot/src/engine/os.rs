@@ -4,9 +4,11 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_NAME:       "Godot.OS" "GetName"      0;
-    GET_PROCESS_ID: "Godot.OS" "GetProcessId" 0;
+    GET_NAME:       GodotType::OS, "GetName"      0;
+    GET_PROCESS_ID: GodotType::OS, "GetProcessId" 0;
 }
 
 /// The OS name (e.g. `"Linux"`, `"Windows"`), as a managed `string`.

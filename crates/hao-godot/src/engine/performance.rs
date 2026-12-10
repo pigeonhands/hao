@@ -2,8 +2,10 @@
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_MONITOR: "Godot.Performance" "GetMonitor" 1;
+    GET_MONITOR: GodotType::Performance, "GetMonitor" 1;
 }
 
 /// A performance counter's current value; `monitor` is a

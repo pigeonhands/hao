@@ -4,11 +4,13 @@ use hao_runtime::{Result, Runtime};
 
 // Each of these has two one-parameter overloads, `(string)` and
 // `(params object[])`; the first parameter's type picks the `string` one.
+use super::GodotType;
+
 crate::bindings! {
-    PRINT:        "Godot.GD" "Print"       1 ("System.String");
-    PRINT_ERR:    "Godot.GD" "PrintErr"    1 ("System.String");
-    PUSH_ERROR:   "Godot.GD" "PushError"   1 ("System.String");
-    PUSH_WARNING: "Godot.GD" "PushWarning" 1 ("System.String");
+    PRINT:        GodotType::GD, "Print"       1 ("System.String");
+    PRINT_ERR:    GodotType::GD, "PrintErr"    1 ("System.String");
+    PUSH_ERROR:   GodotType::GD, "PushError"   1 ("System.String");
+    PUSH_WARNING: GodotType::GD, "PushWarning" 1 ("System.String");
 }
 
 /// Print a line to Godot's output; `msg` is a managed `string`.

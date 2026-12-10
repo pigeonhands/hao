@@ -4,26 +4,28 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    GET_NAME:          "Godot.Node" "get_Name"        0;
-    SET_NAME:          "Godot.Node" "set_Name"        1;
-    GET_PARENT:        "Godot.Node" "GetParent"       0;
-    GET_CHILD:         "Godot.Node" "GetChild"        2;
-    GET_CHILD_COUNT:   "Godot.Node" "GetChildCount"   1;
-    ADD_CHILD:         "Godot.Node" "AddChild"        3;
-    REMOVE_CHILD:      "Godot.Node" "RemoveChild"     1;
-    QUEUE_FREE:        "Godot.Node" "QueueFree"       0;
-    GET_PATH:          "Godot.Node" "GetPath"         0;
-    GET_TREE:          "Godot.Node" "GetTree"         0;
-    IS_INSIDE_TREE:    "Godot.Node" "IsInsideTree"    0;
-    GET_INDEX:         "Godot.Node" "GetIndex"        1;
-    FIND_CHILD:        "Godot.Node" "FindChild"       3;
-    GET_NODE_OR_NULL:  "Godot.Node" "GetNodeOrNull"   1;
-    SET_PROCESS:       "Godot.Node" "SetProcess"      1;
-    GET_OWNER:         "Godot.Node" "get_Owner"       0;
-    IS_PROCESSING:     "Godot.Node" "IsProcessing"    0;
-    PRINT_TREE:        "Godot.Node" "PrintTree"       0;
-    PRINT_TREE_PRETTY: "Godot.Node" "PrintTreePretty" 0;
+    GET_NAME:          GodotType::Node, "get_Name"        0;
+    SET_NAME:          GodotType::Node, "set_Name"        1;
+    GET_PARENT:        GodotType::Node, "GetParent"       0;
+    GET_CHILD:         GodotType::Node, "GetChild"        2;
+    GET_CHILD_COUNT:   GodotType::Node, "GetChildCount"   1;
+    ADD_CHILD:         GodotType::Node, "AddChild"        3;
+    REMOVE_CHILD:      GodotType::Node, "RemoveChild"     1;
+    QUEUE_FREE:        GodotType::Node, "QueueFree"       0;
+    GET_PATH:          GodotType::Node, "GetPath"         0;
+    GET_TREE:          GodotType::Node, "GetTree"         0;
+    IS_INSIDE_TREE:    GodotType::Node, "IsInsideTree"    0;
+    GET_INDEX:         GodotType::Node, "GetIndex"        1;
+    FIND_CHILD:        GodotType::Node, "FindChild"       3;
+    GET_NODE_OR_NULL:  GodotType::Node, "GetNodeOrNull"   1;
+    SET_PROCESS:       GodotType::Node, "SetProcess"      1;
+    GET_OWNER:         GodotType::Node, "get_Owner"       0;
+    IS_PROCESSING:     GodotType::Node, "IsProcessing"    0;
+    PRINT_TREE:        GodotType::Node, "PrintTree"       0;
+    PRINT_TREE_PRETTY: GodotType::Node, "PrintTreePretty" 0;
 }
 
 /// The node's name, as a managed `StringName` object.

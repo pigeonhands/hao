@@ -4,14 +4,16 @@ use std::ffi::c_void;
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    PLAY:            "Godot.AnimationPlayer" "Play"                 4;
-    STOP:            "Godot.AnimationPlayer" "Stop"                 1;
-    IS_PLAYING:      "Godot.AnimationPlayer" "IsPlaying"            0;
-    GET_CURRENT:     "Godot.AnimationPlayer" "get_CurrentAnimation" 0;
-    SET_CURRENT:     "Godot.AnimationPlayer" "set_CurrentAnimation" 1;
-    GET_SPEED_SCALE: "Godot.AnimationPlayer" "get_SpeedScale"       0;
-    SET_SPEED_SCALE: "Godot.AnimationPlayer" "set_SpeedScale"       1;
+    PLAY:            GodotType::AnimationPlayer, "Play"                 4;
+    STOP:            GodotType::AnimationPlayer, "Stop"                 1;
+    IS_PLAYING:      GodotType::AnimationPlayer, "IsPlaying"            0;
+    GET_CURRENT:     GodotType::AnimationPlayer, "get_CurrentAnimation" 0;
+    SET_CURRENT:     GodotType::AnimationPlayer, "set_CurrentAnimation" 1;
+    GET_SPEED_SCALE: GodotType::AnimationPlayer, "get_SpeedScale"       0;
+    SET_SPEED_SCALE: GodotType::AnimationPlayer, "set_SpeedScale"       1;
 }
 
 /// Play the current animation from where it stopped (or the autoplay one).

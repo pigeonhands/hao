@@ -2,13 +2,15 @@
 
 use hao_runtime::{Result, Runtime};
 
+use super::GodotType;
+
 crate::bindings! {
-    SCREEN_GET_SIZE:     "Godot.DisplayServer" "ScreenGetSize"     1;
-    WINDOW_GET_SIZE:     "Godot.DisplayServer" "WindowGetSize"     1;
-    WINDOW_SET_SIZE:     "Godot.DisplayServer" "WindowSetSize"     2;
-    WINDOW_GET_POSITION: "Godot.DisplayServer" "WindowGetPosition" 1;
-    WINDOW_SET_POSITION: "Godot.DisplayServer" "WindowSetPosition" 2;
-    GET_SCREEN_COUNT:    "Godot.DisplayServer" "GetScreenCount"    0;
+    SCREEN_GET_SIZE:     GodotType::DisplayServer, "ScreenGetSize"     1;
+    WINDOW_GET_SIZE:     GodotType::DisplayServer, "WindowGetSize"     1;
+    WINDOW_SET_SIZE:     GodotType::DisplayServer, "WindowSetSize"     2;
+    WINDOW_GET_POSITION: GodotType::DisplayServer, "WindowGetPosition" 1;
+    WINDOW_SET_POSITION: GodotType::DisplayServer, "WindowSetPosition" 2;
+    GET_SCREEN_COUNT:    GodotType::DisplayServer, "GetScreenCount"    0;
 }
 
 /// Number of connected screens.
