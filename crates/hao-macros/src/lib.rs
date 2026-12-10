@@ -183,7 +183,8 @@ pub fn derive_dotnet_object(input: TokenStream) -> TokenStream {
 }
 
 /// Derives the type-registry surface for an enum whose variants name .NET types
-/// (see [`registry`]): `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`module`,
+/// (see [`registry`]): `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`full_name`
+/// and `module` (both `const fn`),
 /// a `TypeName` impl (with `is_value_type` from `#[registry(value_type)]`), and a
 /// `RegistryImport` impl. Self-contained (no `strum` needed). On the enum,
 /// `#[registry(namespace = "..", module = <WellKnownModule>)]` for a built-in BCL

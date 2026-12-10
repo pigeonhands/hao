@@ -14,7 +14,8 @@
 //! }
 //! ```
 //!
-//! Generates inherent `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`module`,
+//! Generates inherent `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`full_name`
+//! (a `const fn`)/`module` (a `const fn`),
 //! a `TypeName` impl whose `is_value_type()` reports the `#[registry(value_type)]`
 //! variants, and a `RegistryImport` impl. A built-in BCL sub-enum's
 //! `to_well_known`/`From<Self> for WellKnown` are generated separately by
@@ -134,6 +135,18 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         let s = v.metadata_name();
         quote!(#s => ::core::option::Option::Some(Self::#id),)
     });
+    // `namespace.name` literals built at derive time, so `full_name()` can be a
+    // `const fn` (a nested type's namespace is empty — then it's just the name).
+    let full_name_arms = variants.iter().map(|v| {
+        let id = &v.ident;
+        let meta = v.metadata_name();
+        let full = if namespace.is_empty() {
+            meta
+        } else {
+            format!("{namespace}.{meta}")
+        };
+        quote!(Self::#id => #full,)
+    });
 
     let value_types: Vec<_> = variants
         .iter()
@@ -206,9 +219,19 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
                 }
             }
 
+            /// The full metadata name `namespace.name` as one `'static` string
+            /// (just the name for a nested type, whose namespace is empty). `const`
+            /// so it can seed a `static`/`const`, e.g. a lazily-resolved binding.
+            pub const fn full_name(&self) -> &'static str {
+                match self {
+                    #(#full_name_arms)*
+                }
+            }
+
             /// The assembly this type is referenced from (a `WellKnownModule` for a
-            /// BCL registry, or the custom DLL's assembly name).
-            pub fn module(&self) -> #module_ret_ty {
+            /// BCL registry, or the custom DLL's assembly name). `const` so a
+            /// custom registry's assembly name can seed a `static`/`const`.
+            pub const fn module(&self) -> #module_ret_ty {
                 match self {
                     #(#module_overrides)*
                     #[allow(unreachable_patterns)]
