@@ -1,6 +1,6 @@
 [package]
 name = "hao-godot"
-version = "0.0.18"
+version = "0.0.19"
 edition = "2021"
 description = "Attach to a Godot (CoreCLR / .NET) game's runtime for native mods"
 documentation = "https://docs.rs/hao-godot"
@@ -8,8 +8,8 @@ license = "MIT"
 readme = "README.md"
 
 [dependencies]
-hao = { version = "0.0.22", path = "../hao" }
-hao-runtime = { version = "0.0.19", path = "../hao-runtime" }
+hao = { version = "0.0.23", path = "../hao" }
+hao-runtime = { version = "0.0.20", path = "../hao-runtime" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -17,7 +17,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 hooking = "0.8"
 
 [dev-dependencies]
-hao-runtime-macros = { version = "0.0.17", path = "../hao-runtime-macros" }
+hao-runtime-macros = { version = "0.0.18", path = "../hao-runtime-macros" }
 
 [[example]]
 name = "capture"

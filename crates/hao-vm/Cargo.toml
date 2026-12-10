@@ -1,7 +1,7 @@
 [package]
 name = "hao-vm"
 authors = ["Sam M."]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2021"
 description = "A sandboxed static .NET IL evaluator built on hao: abstract and bounded-concrete interpretation of method bodies, with no runtime"
 license = "MIT"
@@ -18,10 +18,10 @@ default = ["std-fs"]
 std-fs = []
 
 [dependencies]
-hao = { version = "0.0.22", path = "../hao" }
+hao = { version = "0.0.23", path = "../hao" }
 
 [dev-dependencies]
-hao-obf = { version = "0.0.2", path = "../hao-obf" }
+hao-obf = { version = "0.0.3", path = "../hao-obf" }
 
 [package.metadata.docs.rs]
 all-features = true
