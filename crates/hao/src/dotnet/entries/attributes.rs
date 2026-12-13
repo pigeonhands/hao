@@ -1,5 +1,9 @@
-use super::{well_known::TypeName, Entry, MemberRef, Method, ModuleRef};
+use super::{
+    well_known::TypeName, CustomAttributeValue, Entry, Event, Field, GenericParam, MemberRef,
+    Method, ModuleRef, Param, Property, TypeDef,
+};
 use crate::dotnet::{il::MemberToken, md::streams::tables_stream::PInvokeMapFlags};
+use crate::error::Result;
 
 /// The constructor a [`CustomAttribute`] is applied with; its declaring type is
 /// the attribute type.
@@ -79,6 +83,67 @@ impl CustomAttribute {
         }
     }
 }
+
+/// An entry that carries custom attributes — a type, field, property, method,
+/// event, parameter or generic parameter. Provides the fluent `with_attribute`
+/// builders so an attribute can be attached while constructing any of them, not
+/// only methods.
+///
+/// ```
+/// use hao::prelude::*;
+///
+/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// // `[Serializable]` on a field, attached while building the field.
+/// let serializable = module.corlib_attribute(("System", "SerializableAttribute"))?;
+/// let field = Field::new(FieldFlags::Public, "value", FieldSig { ty: TypeSig::INT32 })
+///     .with_attribute(serializable);
+/// assert_eq!(field.custom_attributes.len(), 1);
+/// # Ok::<(), hao::error::HaoError>(())
+/// ```
+///
+/// The argument form, [`with_attribute_args`](Self::with_attribute_args), takes a
+/// [`CustomAttributeValue`] built fluently — `CustomAttributeValue::default()`
+/// `.arg(1).arg("x").property("Bar", 2)` encodes `[Foo(1, "x", Bar = 2)]`.
+pub trait HasCustomAttributes: Sized {
+    /// The entry's custom attribute list, for reading or editing in place.
+    fn custom_attributes_mut(&mut self) -> &mut Vec<CustomAttribute>;
+
+    /// Attaches an already-built `attribute`.
+    fn add_attribute(&mut self, attribute: CustomAttribute) {
+        self.custom_attributes_mut().push(attribute);
+    }
+
+    /// Attaches an attribute applied with its parameterless constructor, like
+    /// `[Serializable]`.
+    fn with_attribute(mut self, constructor: CustomAttributeCtor) -> Self {
+        self.add_attribute(CustomAttribute::without_arguments(constructor));
+        self
+    }
+
+    /// Attaches an attribute applied with `constructor` and the positional and
+    /// named arguments in `value`, like `[Foo(1, "x", Bar = 2)]`. Fails only if a
+    /// string or array argument is too long to encode.
+    fn with_attribute_args(
+        mut self,
+        constructor: CustomAttributeCtor,
+        value: &CustomAttributeValue,
+    ) -> Result<Self> {
+        self.add_attribute(CustomAttribute::new(constructor, value)?);
+        Ok(self)
+    }
+}
+
+macro_rules! has_custom_attributes {
+    ($($ty:ty),+ $(,)?) => {$(
+        impl HasCustomAttributes for $ty {
+            fn custom_attributes_mut(&mut self) -> &mut Vec<CustomAttribute> {
+                &mut self.custom_attributes
+            }
+        }
+    )+};
+}
+
+has_custom_attributes!(TypeDef, Field, Property, Method, Event, Param, GenericParam);
 
 /// Declarative security (II.22.11). The permission set is the raw blob.
 #[derive(Debug, Clone, PartialEq, Eq)]
