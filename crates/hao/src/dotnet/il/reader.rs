@@ -105,7 +105,7 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
         let mut raw = Vec::new();
         while self.position < code_end {
             offsets.push((self.position - code_start) as u32);
-            raw.push(self.read_instruction(code_start)?);
+            raw.push(self.read_instruction(code_start, code_end)?);
         }
         if self.position != code_end {
             return Err(self.error("instruction overruns the method body"));
@@ -217,7 +217,11 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
         })
     }
 
-    fn read_instruction(&mut self, code_start: usize) -> Result<(OpCode, RawOperand)> {
+    fn read_instruction(
+        &mut self,
+        code_start: usize,
+        code_end: usize,
+    ) -> Result<(OpCode, RawOperand)> {
         let first = self.u8()? as u16;
         let value = if first == 0xFE {
             0xFE00 | self.u8()? as u16
@@ -260,7 +264,10 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
             }
             OperandType::Switch => {
                 let count = self.u32()? as usize;
-                if count > (self.data.len() - self.position) / 4 {
+                // Bound against the end of the code, not the whole body: the
+                // switch table must fit inside the method's code so it can't
+                // read targets out of the following exception-handler sections.
+                if count > code_end.saturating_sub(self.position) / 4 {
                     return Err(self.error("switch has more targets than data"));
                 }
                 let deltas = (0..count)
@@ -356,6 +363,36 @@ mod tests {
         assert!(
             result.is_err(),
             "overflowing EH offsets should error, not panic"
+        );
+    }
+
+    /// A `switch` whose target count would fit in the whole body (including the
+    /// trailing EH section) but not in the code must be rejected, so it can't
+    /// read its jump table out of the exception-handler data. The count check
+    /// has to bound against `code_end`, not `data.len()`.
+    #[test]
+    fn switch_count_is_bounded_by_the_code_not_the_eh_section() {
+        #[rustfmt::skip]
+        let body: [u8; 40] = [
+            0x0B, 0x30,             // fat header: flags = fat | more_sects, size = 3 dwords
+            0x08, 0x00,             // max_stack = 8
+            0x05, 0x00, 0x00, 0x00, // code_size = 5 (just the switch opcode + count)
+            0x00, 0x00, 0x00, 0x00, // local_var_sig_tok = 0
+            0x45,                   // switch
+            0x02, 0x00, 0x00, 0x00, // count = 2 -> needs 8 bytes of targets past code_end
+            // Bytes a buggy reader would treat as switch targets (padding + a
+            // would-be EH section); only reachable past the 5-byte code.
+            0, 0, 0,                // pad to the 4-byte section boundary
+            0x41, 0x1C, 0x00, 0x00, // section: EH table | fat, size = 28
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let resolver = NoResolver;
+        let err = BodyReader::new(&body, &resolver)
+            .read()
+            .expect_err("switch reaching into the EH section should error");
+        assert!(
+            matches!(err, HaoError::InvalidMethodBody(msg, _) if msg == "switch has more targets than data"),
+            "expected the switch bound to reject it, got {err:?}",
         );
     }
 }
