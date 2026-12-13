@@ -5,12 +5,13 @@
 //! *concrete* arguments, following branches and loops with a program counter
 //! until it hits `ret` — bounded by a step budget so it always terminates.
 //!
-//! It only runs methods that are provably side-effect-free ([`is_interpretable`]):
-//! value computation, local/argument traffic, and control flow, with no calls,
-//! field/array access or exception handling. That makes it safe to replace a
-//! call to such a method with the value it returns, and it is exactly what the
-//! numeric constant decoders obfuscators emit (pure integer math, often with a
-//! loop) reduce to.
+//! It only runs methods that pass [`is_interpretable`]: value computation,
+//! local/argument traffic and control flow, plus the field and array access and
+//! the interpreter-modeled calls it supports (and, via
+//! [`is_interpretable_with_statics`], static fields) — but no exception handling.
+//! That makes it safe to replace a call to such a method with the value it returns,
+//! and it is exactly what the numeric constant decoders obfuscators emit (pure
+//! integer math, often with a loop) reduce to.
 
 use std::cell::RefCell;
 use std::rc::Rc;

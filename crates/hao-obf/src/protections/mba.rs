@@ -53,7 +53,6 @@ impl Protection for Mba {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
-        let _ = cx.rng.stream(self.name()); // reserved for future template choice
         let mut substituted = 0usize;
         for method in cx.target_methods() {
             let mut md = method.get_mut();

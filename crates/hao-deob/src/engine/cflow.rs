@@ -109,7 +109,23 @@ fn make_unconditional(blocks: &mut Blocks, i: BlockId, surviving: BlockId) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hao::dotnet::il::{Emitter, OpCode};
+    use hao::dotnet::il::{Emitter, MethodBody, OpCode};
+    use hao::prelude::*;
+
+    /// Asserts a regenerated body is valid IL: writing a module that contains it
+    /// runs the IL writer (branch-label resolution + max-stack computation), which
+    /// fails on malformed IL — so a silent `to_body()` regression would be caught.
+    fn assert_valid_il(body: &MethodBody) {
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("T", "H").unwrap();
+        holder.add_method(
+            Method::public_static("M", MethodSig::new_static(TypeSig::INT32, vec![]))
+                .with_body(body.clone()),
+        );
+        module
+            .write()
+            .expect("deobfuscated IL must be writable (valid branches/stack)");
+    }
 
     #[test]
     fn resolves_opaque_predicate() {
@@ -137,8 +153,7 @@ mod tests {
         // the else-block (block 2) is now unreachable
         assert!(blocks.blocks[2].sources.is_empty());
 
-        // still produces valid IL
-        let _ = blocks.to_body();
+        assert_valid_il(&blocks.to_body());
     }
 
     #[test]
@@ -209,6 +224,6 @@ mod tests {
         let entry = &blocks.blocks[0];
         assert_eq!(entry.targets.len(), 1);
         assert_eq!(entry.fall_through, None);
-        let _ = blocks.to_body();
+        assert_valid_il(&blocks.to_body());
     }
 }

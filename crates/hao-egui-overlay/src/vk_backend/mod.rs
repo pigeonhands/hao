@@ -1324,9 +1324,3 @@ unsafe extern "C" fn hooked_queue_present(
     }
     (ds.real_queue_present)(queue, present_info)
 }
-
-/// Empty placeholder; the Vulkan entry points are exported from
-/// [`vk_backend`](super) itself.
-pub mod hooks {
-    // vkGetInstanceProcAddr is exported from the parent module.
-}
