@@ -26,6 +26,7 @@ pub mod protectors;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 
+pub use engine::passes::rename::{rename_back, SymbolMap, SymbolRename};
 pub use error::{Error, Result};
 pub use pipeline::{
     deobfuscate, Deobfuscator, Detection, NoProgress, Pipeline, Progress, ProgressEvent,

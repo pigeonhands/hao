@@ -5,6 +5,7 @@
 pub mod constants;
 pub mod control_flow;
 pub mod proxies;
+pub mod rename;
 
 use crate::prelude::*;
 
