@@ -67,10 +67,15 @@ impl<'a> MetadataStreams<'a> {
         let mut user_strings_stream = None;
 
         for stream_header in streams {
-            let stream_reader = pe_image.create_reader(
-                metadata_virtual_address + stream_header.offset,
-                Some(stream_header.stream_size as usize),
-            )?;
+            // `offset` is untrusted, so a plain `u32 + u32` could wrap and point
+            // the reader at an unrelated, in-bounds RVA.
+            let stream_rva = metadata_virtual_address
+                .checked_add(stream_header.offset)
+                .ok_or(HaoError::BadImageFormat(
+                    "stream offset overflows the metadata RVA",
+                ))?;
+            let stream_reader =
+                pe_image.create_reader(stream_rva, Some(stream_header.stream_size as usize))?;
 
             match stream_header.name.as_ref() {
                 "#Strings" => strings_stream = Some(StringsStream::from_reader(stream_reader)?),
