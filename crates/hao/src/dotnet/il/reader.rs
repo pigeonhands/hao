@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use super::*;
 use crate::{
     dotnet::signature::StandAloneSig,
@@ -111,15 +109,21 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
             return Err(self.error("instruction overruns the method body"));
         }
 
-        let mut index_of: HashMap<u32, usize> =
-            offsets.iter().enumerate().map(|(i, o)| (*o, i)).collect();
-        index_of.insert(code_size as u32, offsets.len());
-
+        // `offsets` is strictly increasing (each instruction starts after the
+        // previous one), so a label can be resolved by binary search instead of
+        // a per-body hash map. The one-past-the-end offset (`code_size`) is the
+        // end-of-method label.
         let label = |offset: i64| -> Result<Label> {
             u32::try_from(offset)
                 .ok()
-                .and_then(|o| index_of.get(&o))
-                .map(|i| Label(*i))
+                .and_then(|o| {
+                    if o == code_size as u32 {
+                        Some(offsets.len())
+                    } else {
+                        offsets.binary_search(&o).ok()
+                    }
+                })
+                .map(Label)
                 .ok_or(HaoError::InvalidMethodBody(
                     "branch target is not on an instruction boundary",
                     offset as usize,
@@ -364,6 +368,37 @@ mod tests {
             result.is_err(),
             "overflowing EH offsets should error, not panic"
         );
+    }
+
+    /// Branch targets resolve to the right instruction index, including the
+    /// one-past-the-end (end-of-method) label. Guards the binary-search label
+    /// lookup that replaced the per-body hash map.
+    #[test]
+    fn branch_labels_resolve_by_binary_search() {
+        // Tiny method: br.s +1 ; nop ; ret. The branch targets `ret`.
+        let body = [
+            0x12, // tiny header, code_size = 4
+            0x2B, 0x01, // br.s +1
+            0x00, // nop
+            0x2A, // ret
+        ];
+        let resolver = NoResolver;
+        let parsed = BodyReader::new(&body, &resolver).read().unwrap();
+        assert_eq!(parsed.instructions[0].opcode, OpCode::Br_S);
+        assert_eq!(parsed.instructions[0].operand, Operand::Target(Label(2)));
+        assert_eq!(parsed.instructions[1].opcode, OpCode::Nop);
+        assert_eq!(parsed.instructions[2].opcode, OpCode::Ret);
+
+        // Tiny method: br.s +1 ; ret. The branch targets the end of the method,
+        // i.e. the label equal to `instructions.len()`.
+        let body = [
+            0x0E, // tiny header, code_size = 3
+            0x2B, 0x01, // br.s +1 -> one past the last instruction
+            0x2A, // ret
+        ];
+        let parsed = BodyReader::new(&body, &resolver).read().unwrap();
+        assert_eq!(parsed.instructions[0].operand, Operand::Target(Label(2)));
+        assert_eq!(parsed.instructions.len(), 2);
     }
 
     /// A `switch` whose target count would fit in the whole body (including the
