@@ -5,7 +5,7 @@ use super::{
     resolver::{AssemblyLoadResult, AssemblyResolver, PathAssemblyResolver},
 };
 use crate::{
-    dotnet::{entries::*, metadata::Metadata},
+    dotnet::{entries::*, md::streams::tables_stream::ManifestResourceFlags, metadata::Metadata},
     error::{HaoError, Result},
 };
 
@@ -290,6 +290,48 @@ impl Module {
         self.types.len() != before
     }
 
+    /// Adds a manifest resource and returns its handle.
+    pub fn add_resource(&mut self, resource: ManifestResource) -> Entry<ManifestResource> {
+        let resource = Entry::new(resource);
+        self.resources.push(resource.clone());
+        resource
+    }
+
+    /// Adds an embedded resource (its bytes stored in this module's image) and
+    /// returns its handle. Read it back with
+    /// [`embedded_resource`](Self::embedded_resource).
+    pub fn add_embedded_resource(
+        &mut self,
+        name: impl Into<String>,
+        flags: ManifestResourceFlags,
+        bytes: Vec<u8>,
+    ) -> Entry<ManifestResource> {
+        self.add_resource(ManifestResource {
+            flags,
+            name: name.into(),
+            data: ResourceData::Embedded(bytes),
+            custom_attributes: Vec::new(),
+        })
+    }
+
+    /// The manifest resource named `name`, if any.
+    pub fn find_resource(&self, name: &str) -> Option<Entry<ManifestResource>> {
+        self.resources
+            .iter()
+            .find(|r| r.get().name == name)
+            .cloned()
+    }
+
+    /// The bytes of the embedded resource named `name`, or `None` when there is no
+    /// such resource or it is linked (stored in another file/assembly) rather than
+    /// embedded.
+    pub fn embedded_resource(&self, name: &str) -> Option<Vec<u8>> {
+        match &self.find_resource(name)?.get().data {
+            ResourceData::Embedded(bytes) => Some(bytes.clone()),
+            ResourceData::Linked { .. } => None,
+        }
+    }
+
     /// The bytes of the image this module was loaded from.
     pub fn original_image(&self) -> &[u8] {
         &self.image
@@ -348,7 +390,9 @@ mod tests {
     use crate::dotnet::entries::well_known::SystemType;
     use crate::dotnet::entries::{Field, Method, TypeDef};
     use crate::dotnet::il::Emitter;
-    use crate::dotnet::md::streams::tables_stream::{FieldFlags, TypeAttributes};
+    use crate::dotnet::md::streams::tables_stream::{
+        FieldFlags, ManifestResourceFlags, TypeAttributes,
+    };
     use crate::dotnet::signature::{FieldSig, MethodSig, TypeSig};
     use crate::Module;
 
@@ -409,5 +453,24 @@ mod tests {
         assert!(keep.get().find_field("Kept").is_some());
         assert!(keep.get().find_field("Removed").is_none());
         assert!(keep.get().find_method("Gone").is_none());
+    }
+
+    #[test]
+    fn embedded_resource_round_trips_through_a_write() {
+        let mut module = Module::new("Res", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let bytes = b"hello resource bytes".to_vec();
+        module.add_embedded_resource("greeting.txt", ManifestResourceFlags::Public, bytes.clone());
+
+        // The reader finds it by name; a missing or absent one is `None`.
+        assert_eq!(
+            module.embedded_resource("greeting.txt"),
+            Some(bytes.clone())
+        );
+        assert_eq!(module.embedded_resource("nope"), None);
+
+        // It survives a write + reload.
+        let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
+        assert_eq!(reloaded.embedded_resource("greeting.txt"), Some(bytes));
+        assert!(reloaded.find_resource("greeting.txt").is_some());
     }
 }

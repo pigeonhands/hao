@@ -283,6 +283,11 @@ impl TypeDef {
         this.add_property(property)
     }
 
+    /// Same as [`Entry::add_event`], for `TypeDef::add_event(&ty, event)` call style.
+    pub fn add_event(this: &Entry<TypeDef>, event: Event) -> Entry<Event> {
+        this.add_event(event)
+    }
+
     /// Same as [`Entry::add_nested_type`].
     pub fn add_nested_type(this: &Entry<TypeDef>, ty: TypeDef) -> Entry<TypeDef> {
         this.add_nested_type(ty)
@@ -337,6 +342,16 @@ impl Entry<TypeDef> {
         let property = Entry::new(property);
         self.get_mut().properties.push(property.clone());
         property
+    }
+
+    /// Adds `event` to this type and returns its handle. Like a [`Property`], an
+    /// [`Event`] holds no back-reference to its declaring type, so this only
+    /// pushes the row; wire its `add`/`remove` accessors to methods already added
+    /// with [`add_method`](Self::add_method).
+    pub fn add_event(&self, event: Event) -> Entry<Event> {
+        let event = Entry::new(event);
+        self.get_mut().events.push(event.clone());
+        event
     }
 
     /// Nests `ty` inside this type and returns its handle.
@@ -846,6 +861,28 @@ mod tests {
         assert_eq!(method.generic_params.len(), 1);
         assert_eq!(method.generic_params[0].get().name, "T");
         assert_eq!(method.signature.generic_param_count, 1);
+    }
+
+    #[test]
+    fn add_event_pushes_the_row() {
+        let ty = Entry::new(TypeDef::new(TypeAttributes::Public, "Ns", "Button", None));
+        let event = ty.add_event(Event {
+            name: "Click".into(),
+            ..Default::default()
+        });
+        assert_eq!(ty.get().events.len(), 1);
+        assert!(ty.get().events[0].ptr_eq(&event));
+        assert_eq!(ty.get().events[0].get().name, "Click");
+        // The static-call form resolves to the same helper.
+        let e2 = TypeDef::add_event(
+            &ty,
+            Event {
+                name: "DoubleClick".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(ty.get().events.len(), 2);
+        assert_eq!(e2.get().name, "DoubleClick");
     }
 
     #[test]
