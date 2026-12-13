@@ -654,7 +654,11 @@ pub enum AssemblyNameMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemReflectionType::MemberInfo, member_of = WellKnownMethod::MemberInfo)]
 pub enum MemberInfoMethod {
-    #[sig(instance "get_Name" () -> string)]
+    // `MemberInfo.Name` is an *abstract* property, so it must be invoked with
+    // `callvirt`; marking it `virtual` makes `call_kind()` `Virtual` even on the
+    // bare-import path (which uses `call_kind()` directly, not `default_call_kind`).
+    // A plain `call` to it is invalid IL ("Bad IL format").
+    #[sig(virtual "get_Name" () -> string)]
     GetName,
 }
 

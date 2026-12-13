@@ -319,6 +319,12 @@ pub fn compute_max_stack(
                 break;
             }
             heights[index] = Some(height);
+            // Capture the height on *entry* to this instruction too, not just after
+            // it. A catch/filter handler begins with the exception already on the
+            // stack (seeded height 1); if its first instruction pops it, the depth-1
+            // entry is the method's true peak and must be counted — otherwise
+            // `maxstack` is undercounted and the CLR rejects the body.
+            max = max.max(height);
             let instruction = &instructions[index];
             let (pop, push) = stack_effect(instruction, returns_value);
             height = (height - pop).max(0) + push;
