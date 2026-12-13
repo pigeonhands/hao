@@ -332,7 +332,7 @@ pub(crate) fn run(
         }
     }
     let mut body = std::borrow::Cow::Borrowed(body);
-    let mut emu = Emulator::new(args.len(), body.locals.len());
+    let mut emu = Emulator::with_max_stack(args.len(), body.locals.len(), body.max_stack as usize);
     for (i, a) in args.iter().enumerate() {
         emu.set_arg(i, a.clone());
     }

@@ -29,8 +29,14 @@ pub struct Emulator {
 impl Emulator {
     /// A fresh emulator with `num_args` and `num_locals` unknown slots.
     pub fn new(num_args: usize, num_locals: usize) -> Self {
+        Self::with_max_stack(num_args, num_locals, 0)
+    }
+
+    /// Like [`new`](Self::new), but pre-reserving the model stack to `max_stack`
+    /// (a method body's declared maximum depth) so pushes don't reallocate.
+    pub fn with_max_stack(num_args: usize, num_locals: usize, max_stack: usize) -> Self {
         Self {
-            stack: Vec::new(),
+            stack: Vec::with_capacity(max_stack),
             args: vec![Value::Unknown; num_args],
             locals: vec![Value::Unknown; num_locals],
         }
@@ -637,7 +643,8 @@ mod tests {
     /// Emulate a straight-line body (no branches) and return the final stack top.
     fn eval(args: &[Value], build: impl FnOnce(&mut Emitter)) -> Value {
         let body = Emitter::build(build);
-        let mut e = Emulator::new(args.len(), body.locals.len());
+        let mut e =
+            Emulator::with_max_stack(args.len(), body.locals.len(), body.max_stack as usize);
         for (i, a) in args.iter().enumerate() {
             e.set_arg(i, a.clone());
         }

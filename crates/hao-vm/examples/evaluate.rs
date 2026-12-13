@@ -22,7 +22,7 @@ fn main() {
         e.op(OpCode::Add);
         e.ret();
     });
-    let mut emu = Emulator::new(1, 0);
+    let mut emu = Emulator::with_max_stack(1, 0, body.max_stack as usize);
     emu.set_arg(0, Value::I32(4));
     for insn in &body.instructions {
         if insn.opcode == OpCode::Ret {
