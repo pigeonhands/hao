@@ -178,10 +178,49 @@ impl Emulator {
             Conv::I4 => as_i64.map(|i| Value::I32(i as i32)),
             Conv::U4 => as_i64.map(|i| Value::I32(i as u32 as i32)),
             Conv::I8 => as_i64.map(Value::I64),
-            Conv::U8 => as_i64.map(Value::I64),
+            // `conv.u8` zero-extends a 32-bit source (treats it as unsigned), unlike
+            // `conv.i8` which sign-extends; from int64 it is the identity.
+            Conv::U8 => match &v {
+                Value::I32(x) => Some(Value::I64((*x as u32) as i64)),
+                Value::I64(x) => Some(Value::I64(*x)),
+                _ => None,
+            },
             Conv::R => as_f.map(Value::F64),
         };
         self.push(r.unwrap_or(Value::Unknown));
+    }
+
+    /// Overflow-checked conversion (`conv.ovf.*`). .NET throws `OverflowException`
+    /// when the source doesn't fit the target, so this folds only when the value is
+    /// provably in range and otherwise *declines* (pushes `Unknown`) — never the
+    /// silent truncation of [`conv`](Self::conv). `src_unsigned` is the `.un` form,
+    /// where the source bits are read as unsigned.
+    fn conv_ovf(&mut self, kind: Conv, src_unsigned: bool) {
+        let v = self.pop();
+        // Only a known integer source can be range-checked; floats/unknown decline.
+        let src: Option<i128> = match (&v, src_unsigned) {
+            (Value::I32(x), false) => Some(*x as i128),
+            (Value::I64(x), false) => Some(*x as i128),
+            (Value::I32(x), true) => Some(*x as u32 as i128),
+            (Value::I64(x), true) => Some(*x as u64 as i128),
+            _ => None,
+        };
+        let (Some(s), Some((lo, hi))) = (src, conv_range(kind)) else {
+            self.push(Value::Unknown);
+            return;
+        };
+        if s < lo || s > hi {
+            self.push(Value::Unknown); // out of range: the CLR would throw here.
+            return;
+        }
+        let r = match kind {
+            Conv::I1 | Conv::U1 | Conv::I2 | Conv::U2 | Conv::I4 => Value::I32(s as i32),
+            Conv::U4 => Value::I32(s as u32 as i32),
+            Conv::I8 => Value::I64(s as i64),
+            Conv::U8 => Value::I64(s as u64 as i64),
+            Conv::R => unreachable!("conv.ovf has no floating-point target"),
+        };
+        self.push(r);
     }
 
     /// Emulates a single instruction, updating the stack/locals/args.
@@ -279,20 +318,41 @@ impl Emulator {
                 self.set_local(operand_index(&insn.operand), Value::Unknown);
                 self.push(Value::Unknown);
             }
-            O::Add | O::Add_Ovf | O::Add_Ovf_Un => self.bin(
+            // The `.ovf` forms trap on overflow in .NET, so a faithful evaluator
+            // must *decline to fold* (push `Unknown`) rather than wrap — otherwise a
+            // folded constant would differ from what the CLR produces (it throws).
+            O::Add => self.bin(
                 |a, b| Some(a.wrapping_add(b)),
                 |a, b| Some(a.wrapping_add(b)),
                 |a, b| Some(a + b),
             ),
-            O::Sub | O::Sub_Ovf | O::Sub_Ovf_Un => self.bin(
+            O::Add_Ovf => self.bin(i32::checked_add, i64::checked_add, |_, _| None),
+            O::Add_Ovf_Un => self.bin(
+                |a, b| (a as u32).checked_add(b as u32).map(|v| v as i32),
+                |a, b| (a as u64).checked_add(b as u64).map(|v| v as i64),
+                |_, _| None,
+            ),
+            O::Sub => self.bin(
                 |a, b| Some(a.wrapping_sub(b)),
                 |a, b| Some(a.wrapping_sub(b)),
                 |a, b| Some(a - b),
             ),
-            O::Mul | O::Mul_Ovf | O::Mul_Ovf_Un => self.bin(
+            O::Sub_Ovf => self.bin(i32::checked_sub, i64::checked_sub, |_, _| None),
+            O::Sub_Ovf_Un => self.bin(
+                |a, b| (a as u32).checked_sub(b as u32).map(|v| v as i32),
+                |a, b| (a as u64).checked_sub(b as u64).map(|v| v as i64),
+                |_, _| None,
+            ),
+            O::Mul => self.bin(
                 |a, b| Some(a.wrapping_mul(b)),
                 |a, b| Some(a.wrapping_mul(b)),
                 |a, b| Some(a * b),
+            ),
+            O::Mul_Ovf => self.bin(i32::checked_mul, i64::checked_mul, |_, _| None),
+            O::Mul_Ovf_Un => self.bin(
+                |a, b| (a as u32).checked_mul(b as u32).map(|v| v as i32),
+                |a, b| (a as u64).checked_mul(b as u64).map(|v| v as i64),
+                |_, _| None,
             ),
             O::Div => self.bin(
                 |a, b| (b != 0).then(|| a.wrapping_div(b)),
@@ -337,24 +397,31 @@ impl Emulator {
                     _ => Value::Unknown,
                 });
             }
-            O::Conv_I1 | O::Conv_Ovf_I1 | O::Conv_Ovf_I1_Un => self.conv(Conv::I1),
-            O::Conv_U1 | O::Conv_Ovf_U1 | O::Conv_Ovf_U1_Un => self.conv(Conv::U1),
-            O::Conv_I2 | O::Conv_Ovf_I2 | O::Conv_Ovf_I2_Un => self.conv(Conv::I2),
-            O::Conv_U2 | O::Conv_Ovf_U2 | O::Conv_Ovf_U2_Un => self.conv(Conv::U2),
-            O::Conv_I4
-            | O::Conv_I
-            | O::Conv_Ovf_I4
-            | O::Conv_Ovf_I4_Un
-            | O::Conv_Ovf_I
-            | O::Conv_Ovf_I_Un => self.conv(Conv::I4),
-            O::Conv_U4
-            | O::Conv_U
-            | O::Conv_Ovf_U4
-            | O::Conv_Ovf_U4_Un
-            | O::Conv_Ovf_U
-            | O::Conv_Ovf_U_Un => self.conv(Conv::U4),
-            O::Conv_I8 | O::Conv_Ovf_I8 | O::Conv_Ovf_I8_Un => self.conv(Conv::I8),
-            O::Conv_U8 | O::Conv_Ovf_U8 | O::Conv_Ovf_U8_Un => self.conv(Conv::U8),
+            O::Conv_I1 => self.conv(Conv::I1),
+            O::Conv_Ovf_I1 => self.conv_ovf(Conv::I1, false),
+            O::Conv_Ovf_I1_Un => self.conv_ovf(Conv::I1, true),
+            O::Conv_U1 => self.conv(Conv::U1),
+            O::Conv_Ovf_U1 => self.conv_ovf(Conv::U1, false),
+            O::Conv_Ovf_U1_Un => self.conv_ovf(Conv::U1, true),
+            O::Conv_I2 => self.conv(Conv::I2),
+            O::Conv_Ovf_I2 => self.conv_ovf(Conv::I2, false),
+            O::Conv_Ovf_I2_Un => self.conv_ovf(Conv::I2, true),
+            O::Conv_U2 => self.conv(Conv::U2),
+            O::Conv_Ovf_U2 => self.conv_ovf(Conv::U2, false),
+            O::Conv_Ovf_U2_Un => self.conv_ovf(Conv::U2, true),
+            // `conv.i`/`conv.u` (native int) are modeled as 32-bit, as elsewhere here.
+            O::Conv_I4 | O::Conv_I => self.conv(Conv::I4),
+            O::Conv_Ovf_I4 | O::Conv_Ovf_I => self.conv_ovf(Conv::I4, false),
+            O::Conv_Ovf_I4_Un | O::Conv_Ovf_I_Un => self.conv_ovf(Conv::I4, true),
+            O::Conv_U4 | O::Conv_U => self.conv(Conv::U4),
+            O::Conv_Ovf_U4 | O::Conv_Ovf_U => self.conv_ovf(Conv::U4, false),
+            O::Conv_Ovf_U4_Un | O::Conv_Ovf_U_Un => self.conv_ovf(Conv::U4, true),
+            O::Conv_I8 => self.conv(Conv::I8),
+            O::Conv_Ovf_I8 => self.conv_ovf(Conv::I8, false),
+            O::Conv_Ovf_I8_Un => self.conv_ovf(Conv::I8, true),
+            O::Conv_U8 => self.conv(Conv::U8),
+            O::Conv_Ovf_U8 => self.conv_ovf(Conv::U8, false),
+            O::Conv_Ovf_U8_Un => self.conv_ovf(Conv::U8, true),
             O::Conv_R4 | O::Conv_R8 | O::Conv_R_Un => self.conv(Conv::R),
             O::Ceq => self.compare(Cmp::Eq, false),
             O::Cgt => self.compare(Cmp::Gt, false),
@@ -512,6 +579,22 @@ enum Conv {
     R,
 }
 
+/// The inclusive target range of an integer conversion, for `conv.ovf` range
+/// checks. `None` for [`Conv::R`], which has no integer target.
+fn conv_range(kind: Conv) -> Option<(i128, i128)> {
+    Some(match kind {
+        Conv::I1 => (i8::MIN as i128, i8::MAX as i128),
+        Conv::U1 => (0, u8::MAX as i128),
+        Conv::I2 => (i16::MIN as i128, i16::MAX as i128),
+        Conv::U2 => (0, u16::MAX as i128),
+        Conv::I4 => (i32::MIN as i128, i32::MAX as i128),
+        Conv::U4 => (0, u32::MAX as i128),
+        Conv::I8 => (i64::MIN as i128, i64::MAX as i128),
+        Conv::U8 => (0, u64::MAX as i128),
+        Conv::R => return None,
+    })
+}
+
 fn cmp_ints(a: i64, b: i64, op: Cmp, unsigned: bool, bits: u32) -> bool {
     match op {
         Cmp::Eq => a == b,
@@ -613,5 +696,49 @@ mod tests {
             e.op(OpCode::Ceq);
         });
         assert_eq!(top, Value::I32(1));
+    }
+
+    #[test]
+    fn add_ovf_declines_on_overflow_but_folds_in_range() {
+        // i32::MAX + 1 overflows -> .NET throws, so we must not fold.
+        let overflow = eval(&[], |e| {
+            e.ldc_i4(i32::MAX);
+            e.ldc_i4(1);
+            e.op(OpCode::Add_Ovf);
+        });
+        assert_eq!(overflow, Value::Unknown);
+        // In range still folds normally.
+        let ok = eval(&[], |e| {
+            e.ldc_i4(2);
+            e.ldc_i4(3);
+            e.op(OpCode::Add_Ovf);
+        });
+        assert_eq!(ok, Value::I32(5));
+    }
+
+    #[test]
+    fn conv_u8_zero_extends_negative_int() {
+        // conv.u8 of int32 -1 is 0x0000_0000_FFFF_FFFF, not -1 (that is conv.i8).
+        let top = eval(&[], |e| {
+            e.ldc_i4(-1);
+            e.op(OpCode::Conv_U8);
+        });
+        assert_eq!(top, Value::I64(0xFFFF_FFFF));
+    }
+
+    #[test]
+    fn conv_ovf_range_checks() {
+        // 300 does not fit a signed byte -> would throw -> decline.
+        let overflow = eval(&[], |e| {
+            e.ldc_i4(300);
+            e.op(OpCode::Conv_Ovf_I1);
+        });
+        assert_eq!(overflow, Value::Unknown);
+        // 100 fits -> folds.
+        let ok = eval(&[], |e| {
+            e.ldc_i4(100);
+            e.op(OpCode::Conv_Ovf_I1);
+        });
+        assert_eq!(ok, Value::I32(100));
     }
 }
