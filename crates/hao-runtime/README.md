@@ -36,6 +36,30 @@ let runtime = Runtime::mono(&MonoOptions {
   on Mono). IL you patch before loading takes effect when the method is compiled. Unlike
   `function_pointer` it has no trailing exception argument, so a managed exception crosses it
   unhandled.
+- `call` is a typed, marshalling call over such a pointer: the argument tuple and return type are
+  ordinary Rust types, dispatched through a correctly typed `extern "C"` function, so `f32`/`f64`
+  arguments land in floating-point registers — unlike the raw `invoke`, which packs every argument
+  into integer slots and so can't pass floats. It marshals every integer width, `f32`/`f64`,
+  `bool`, raw pointers and `ClrObject` (a managed object by address); `new_managed_string` /
+  `read_managed_string` convert strings. Arbitrary value-type structs are out of scope.
+
+  ```rust
+  let add = runtime.method_pointer("MyLib", "MyLib.Exports", "Mix")? as usize;
+  let sum: f64 = runtime.call(add, (2i32, 3.5f64, 1.25f32))?;
+  ```
+- `hook_method` (CoreCLR, x86-64) hooks a method that is *already compiled*, by name: it resolves
+  `Ns.Type::Method`, JIT-compiles it, follows the precode to its native body and inline-hooks it
+  with a typed closure that gets the arguments (the instance first for instance methods) and an
+  `Original` for calling the original code — the same ergonomics as
+  [`hao-il2cpp-runtime`](../hao-il2cpp-runtime)'s `method.hook`. This complements the pre-load IL
+  rewrite (`rewrite`, the `hook_managed` example), which edits a method before it is ever compiled.
+
+  ```rust
+  let hook = runtime.hook_method(
+      "Game", "Game.Player", "TakeDamage",
+      |health: i32, amount: i32, original: Original<_, i32>| original.call((health, amount / 4)),
+  )?;
+  ```
 - `load_assembly_bytes` loads an assembly from memory, and `load_module` (the `hao` feature, on
   with `coreclr`) loads a [`hao`](../hao) `Module` you built or edited without writing a file.
 - CoreCLR is configured in memory: nothing is written to disk, and no `.runtimeconfig.json` is
@@ -59,6 +83,8 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 
 | | |
 | --- | --- |
+| [`call`](https://docs.rs/hao-runtime/latest/hao_runtime/call/index.html) | typed, marshalling calls into managed methods |
+| [`hook`](https://docs.rs/hao-runtime/latest/hao_runtime/hook/index.html) | by-name typed hooking of already-compiled methods (CoreCLR, x86-64) |
 | [`attach`](https://docs.rs/hao-runtime/latest/hao_runtime/attach/index.html) | attach to a game's already-running CoreCLR from a native mod |
 | [`rewrite`](https://docs.rs/hao-runtime/latest/hao_runtime/rewrite/index.html) | rewrite an assembly's IL with hao before the runtime JITs it |
 | [`jit`](https://docs.rs/hao-runtime/latest/hao_runtime/jit/index.html) | call JIT'd methods and resolve precode |
