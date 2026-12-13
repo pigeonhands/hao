@@ -109,7 +109,11 @@ impl CodedTokenSizes {
     pub fn from_header(rows: &TableRows) -> Self {
         fn size_from_rows(bits: usize, rows: &[TableRowCount]) -> ValueSize {
             let max_row = rows.iter().map(|i| i.0).max().unwrap_or(0);
-            if (max_row << bits) > u16::MAX as u32 {
+            // A column is Big once `max_row << bits` no longer fits in 16 bits.
+            // Compared the other way around (`max_row > 0xFFFF >> bits`) so a
+            // huge, attacker-controlled `max_row` can't overflow the shift and
+            // wrap to a value that mis-sizes the column as Small.
+            if max_row > (u16::MAX as u32 >> bits) {
                 ValueSize::Big
             } else {
                 ValueSize::Small
@@ -697,5 +701,62 @@ impl CodedTokenTarget for HasCustomDebugInformationToken {
     const BITS: usize = 5;
     fn token_size(sizes: &CodedTokenSizes) -> ValueSize {
         sizes.has_custom_debug_information
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dotnet::md::streams::tables_stream::metadata::{TableRowCount, TableRows};
+
+    /// A row count large enough that `max_row << bits` overflows `u32` (so the
+    /// old shift would panic in debug / wrap to Small in release). The size must
+    /// be computed without the overflowing shift and come out Big.
+    #[test]
+    fn huge_row_count_sizes_coded_column_as_big_without_overflow() {
+        // `TypeDefOrRef` has a 2-bit tag; 0x4000_0000 << 2 == 0x1_0000_0000,
+        // which does not fit in a `u32`.
+        let rows = TableRows {
+            type_def: TableRowCount(0x4000_0000),
+            ..TableRows::default()
+        };
+
+        assert_eq!(
+            CodedTokenSizes::from_header(&rows).type_def_or_ref,
+            ValueSize::Big,
+        );
+    }
+
+    /// The boundary is exact: `0xFFFF >> bits` rows stay Small, one more is Big.
+    #[test]
+    fn coded_column_size_boundary_is_exact() {
+        for bits in 0..=5u32 {
+            let largest_small = u16::MAX as u32 >> bits;
+
+            let small = TableRows {
+                type_def: TableRowCount(largest_small),
+                ..TableRows::default()
+            };
+            let big = TableRows {
+                type_def: TableRowCount(largest_small + 1),
+                ..TableRows::default()
+            };
+
+            // Reuse the inner helper via `TypeDefOrRef` only when `bits == 2`;
+            // for the rest assert the pure arithmetic the fix relies on.
+            if bits == TypeDefOrRefToken::BITS as u32 {
+                assert_eq!(
+                    CodedTokenSizes::from_header(&small).type_def_or_ref,
+                    ValueSize::Small,
+                );
+                assert_eq!(
+                    CodedTokenSizes::from_header(&big).type_def_or_ref,
+                    ValueSize::Big,
+                );
+            }
+
+            assert!((largest_small << bits) <= u16::MAX as u32);
+            assert!(((largest_small as u64 + 1) << bits) > u16::MAX as u64);
+        }
     }
 }
