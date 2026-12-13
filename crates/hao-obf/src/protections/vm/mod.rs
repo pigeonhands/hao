@@ -28,6 +28,7 @@ pub mod stub;
 use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
 
+use self::isa::{TagPermutation, OPCODE_COUNT};
 use crate::pipeline::{Context, Protection};
 use crate::Result;
 
@@ -70,6 +71,17 @@ impl Protection for Vm {
         // never themselves virtualized.
         let methods: Vec<Entry<Method>> = cx.target_methods().collect();
 
+        // Per-build hardening: a shuffled opcode-tag alphabet and an encryption
+        // key for the bytecode blob, both drawn from this run's RNG.
+        let mut rng = cx.rng.stream(self.name());
+        let mut forward = [0u8; OPCODE_COUNT];
+        for (i, slot) in forward.iter_mut().enumerate() {
+            *slot = i as u8;
+        }
+        rng.shuffle(&mut forward);
+        let perm = TagPermutation::new(forward);
+        let key = rng.next_u32() as i32;
+
         // Compile each eligible method into the shared blob; record its entry.
         // The method/field/string tables are shared too, so a call/ldfld/ldstr
         // index is global; a method that fails partway is rolled back.
@@ -94,7 +106,7 @@ impl Protection for Vm {
                 tables.fields.len(),
                 tables.strings.len(),
             );
-            let Ok(bytecode) = compiler::compile(body, base, &mut tables) else {
+            let Ok(bytecode) = compiler::compile_with(body, base, &mut tables, &perm) else {
                 tables.methods.truncate(saved.0);
                 tables.fields.truncate(saved.1);
                 tables.strings.truncate(saved.2);
@@ -110,7 +122,7 @@ impl Protection for Vm {
             return Ok(());
         }
 
-        let vm = interp_emit::emit(cx.module, &blob, &entries, &tables)?;
+        let vm = interp_emit::emit(cx.module, &blob, &entries, &tables, &perm, key)?;
         for (method, id) in &chosen {
             stub::install(cx.module, method, &vm.run, *id)?;
         }

@@ -11,17 +11,45 @@
 //!
 //! Scope matches [`compiler`](super::compiler): the 32-bit integer core. The
 //! operand stack holds boxed `int`s; `int`-typed args/locals move as `object`.
+//!
+//! The blob is stored xor-encrypted (an LCG keystream, [`encrypt_blob`]) with
+//! its opcode tags already permuted by the compiler; the `.cctor` decrypts
+//! `Code` in place at VM startup and builds the tag-inverse `OpMap` the
+//! dispatcher consults, so a static dump of the type shows neither the
+//! plaintext bytecode nor the canonical opcode table.
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 
+use super::isa::{TagPermutation, OPCODE_COUNT};
 use crate::Result;
 
 /// Operand-stack depth and local-slot count a virtualized method may use.
 pub const STACK_SIZE: i32 = 1024;
 /// Max locals a virtualized method may declare (the per-call `locals` array).
 pub const MAX_LOCALS: i32 = 256;
+
+/// Multiplier of the LCG keystream that encrypts the bytecode blob. The blob is
+/// stored xor'd with `(state & 0xff)`, `state` advancing `state = state*A + C`
+/// (32-bit wrapping) per byte; the `.cctor` decrypts it at VM startup. Shared by
+/// the Rust-side encryption and the emitted decrypt loop so they stay in step.
+const LCG_A: i32 = 1_103_515_245;
+/// Increment of the keystream LCG (see [`LCG_A`]).
+const LCG_C: i32 = 12_345;
+
+/// Encrypts `blob` with the LCG keystream seeded by `key` (the inverse of the
+/// decrypt loop the `.cctor` emits).
+fn encrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
+    let mut state = key as u32;
+    blob.iter()
+        .map(|&b| {
+            let ks = (state & 0xff) as u8;
+            state = state.wrapping_mul(LCG_A as u32).wrapping_add(LCG_C as u32);
+            b ^ ks
+        })
+        .collect()
+}
 
 /// Handles into the emitted VM that the call stub needs.
 pub struct HaoVm {
@@ -37,6 +65,8 @@ pub fn emit(
     blob: &[u8],
     entries: &[u32],
     tables: &super::compiler::Tables,
+    perm: &TagPermutation,
+    key: i32,
 ) -> Result<HaoVm> {
     let object = module.corlib_type(SystemType::Object)?;
     let byte = module.corlib_type(SystemType::Byte)?;
@@ -91,7 +121,8 @@ pub fn emit(
             FieldSig { ty },
         ))
     };
-    let code = field("Code", TypeSig::sz_array(byte_sig));
+    let code = field("Code", TypeSig::sz_array(byte_sig.clone()));
+    let op_map = field("OpMap", TypeSig::sz_array(byte_sig));
     let entries_f = field("Entries", TypeSig::sz_array(TypeSig::INT32));
     let stack = field("Stack", TypeSig::sz_array(TypeSig::OBJECT));
     let sp = field("Sp", TypeSig::INT32);
@@ -158,6 +189,18 @@ pub fn emit(
         vec![TypeSig::INT32],
         Emitter::build(|e| {
             e.ldsfld(code.clone()).ldarg(0).op(OpCode::Ldelem_U1).ret();
+        }),
+    );
+    // return OpMap[tag]: the canonical opcode for a (permuted) tag byte.
+    let map_op = helper(
+        "MapOp",
+        TypeSig::INT32,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            e.ldsfld(op_map.clone())
+                .ldarg(0)
+                .op(OpCode::Ldelem_U1)
+                .ret();
         }),
     );
     // return Code[ip] | Code[ip+1]<<8
@@ -372,6 +415,7 @@ pub fn emit(
             set_sp: static set_sp.clone(),
             entry_of: static entry_of.clone(),
             read_byte: static read_byte.clone(),
+            map_op: static map_op.clone(),
             read_u16: static read_u16.clone(),
             read_i4: static read_i4.clone(),
             push: static push.clone(),
@@ -392,8 +436,9 @@ pub fn emit(
                 e.newarr(object_for_locals.clone());
             };
             loop {
-                let op: i32 = read_byte(ip);
+                let raw: i32 = read_byte(ip);
                 ip += 1;
+                let op: i32 = map_op(raw);
                 switch (op) {
                     case { }                                                    // 0  Nop
                     case { _ = pop(); }                                         // 1  Pop
@@ -596,19 +641,62 @@ pub fn emit(
     let strings_tbl = tables.strings.clone();
 
     // ── the type's .cctor: build Code, Entries, allocate Stack ──
-    let blob = blob.to_vec();
+    // The blob is stored xor-encrypted (LCG keystream) and the tag bytes are
+    // already permuted by the compiler; the cctor decrypts Code in place and
+    // builds the tag-inverse `OpMap` the dispatcher reads.
+    let encrypted = encrypt_blob(blob, key);
+    let inverse = *perm.inverse_table();
     let entries = entries.to_vec();
+    let byte_for_map = byte.clone();
     let cctor_body = Emitter::build(|e| {
-        // Code = new byte[blob.len()]; Code[i] = blob[i];
-        e.ldc_i4(blob.len() as i32);
+        // Code = new byte[len]; Code[i] = encrypted[i];
+        e.ldc_i4(encrypted.len() as i32);
         e.newarr(byte.clone());
-        for (i, &b) in blob.iter().enumerate() {
+        for (i, &b) in encrypted.iter().enumerate() {
             e.dup()
                 .ldc_i4(i as i32)
                 .ldc_i4(b as i32)
                 .op(OpCode::Stelem_I1);
         }
         e.stsfld(code.clone());
+        // Decrypt Code in place: for (i=0; i<Code.Length; i++) {
+        //   Code[i] ^= (byte)(state & 0xff); state = state*A + C; }
+        let state = e.declare_local(TypeSig::INT32);
+        let di = e.declare_local(TypeSig::INT32);
+        e.ldc_i4(key).stloc(state);
+        e.ldc_i4(0).stloc(di);
+        let top = e.label();
+        let done = e.label();
+        e.mark(top);
+        e.ldloc(di)
+            .ldsfld(code.clone())
+            .op(OpCode::Ldlen)
+            .op(OpCode::Conv_I4)
+            .branch(OpCode::Bge, done);
+        // Code[di] = (Code[di] ^ (state & 0xff))
+        e.ldsfld(code.clone()).ldloc(di); // array, index
+        e.ldsfld(code.clone()).ldloc(di).op(OpCode::Ldelem_U1); // Code[di]
+        e.ldloc(state).ldc_i4(0xff).op(OpCode::And);
+        e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
+        // state = state * A + C
+        e.ldloc(state)
+            .ldc_i4(LCG_A)
+            .op(OpCode::Mul)
+            .ldc_i4(LCG_C)
+            .op(OpCode::Add)
+            .stloc(state);
+        e.ldloc(di).ldc_i4(1).op(OpCode::Add).stloc(di);
+        e.branch(OpCode::Br, top);
+        e.mark(done);
+        // OpMap = new byte[OPCODE_COUNT]; OpMap[i] = inverse[i];
+        e.ldc_i4(OPCODE_COUNT as i32).newarr(byte_for_map.clone());
+        for (i, &canonical) in inverse.iter().enumerate() {
+            e.dup()
+                .ldc_i4(i as i32)
+                .ldc_i4(canonical as i32)
+                .op(OpCode::Stelem_I1);
+        }
+        e.stsfld(op_map.clone());
         // Entries = new int[entries.len()]; Entries[i] = off;
         e.ldc_i4(entries.len() as i32);
         e.newarr(int.clone());
@@ -656,4 +744,32 @@ pub fn emit(
     holder.add_method(Method::new_cctor().with_body(cctor_body));
 
     Ok(HaoVm { run })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The emitted `.cctor` decrypt loop is the exact inverse of
+    /// [`encrypt_blob`]; mirror it in Rust to confirm it recovers the plaintext,
+    /// and that the stored bytes are not the plaintext.
+    #[test]
+    fn encrypt_blob_round_trips() {
+        let blob: Vec<u8> = (0u8..=200).cycle().take(777).collect();
+        let key = 0x1234_5678;
+        let enc = encrypt_blob(&blob, key);
+        assert_ne!(enc, blob, "stored bytes are encrypted");
+
+        // The decrypt the cctor emits: Code[i] ^= state & 0xff; state = state*A + C.
+        let mut state = key as u32;
+        let dec: Vec<u8> = enc
+            .iter()
+            .map(|&b| {
+                let out = b ^ (state & 0xff) as u8;
+                state = state.wrapping_mul(LCG_A as u32).wrapping_add(LCG_C as u32);
+                out
+            })
+            .collect();
+        assert_eq!(dec, blob);
+    }
 }
