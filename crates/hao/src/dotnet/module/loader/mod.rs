@@ -617,7 +617,14 @@ impl<'a> Loader<'a> {
 
     fn embedded_resource(&self, offset: u32) -> Result<Vec<u8>> {
         let dir = &self.md.cor20_header.resources;
-        let rva = dir.virtual_address + offset;
+        // `offset` comes from an untrusted ManifestResource row, so a plain
+        // `u32 + u32` could wrap and point at an unrelated, in-bounds RVA.
+        let rva = dir
+            .virtual_address
+            .checked_add(offset)
+            .ok_or(HaoError::BadImageFormat(
+                "resource offset overflows the resource directory RVA",
+            ))?;
         let mut reader = self.md.pe_image.create_reader(rva, None)?;
         let len: u32 = reader.read()?;
         Ok(reader.read_slice(len as usize)?.to_vec())
