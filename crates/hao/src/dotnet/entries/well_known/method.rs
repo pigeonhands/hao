@@ -19,8 +19,8 @@
 use super::{
     StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
     SystemDiagnosticsType, SystemIoType, SystemReflectionType, SystemRuntimeCompilerServicesType,
-    SystemRuntimeInteropServicesType, SystemSecurityCryptographyType, SystemTextType, SystemType,
-    WellKnown,
+    SystemRuntimeInteropServicesType, SystemSecurityCryptographyType, SystemTextType,
+    SystemThreadingTasksType, SystemThreadingType, SystemType, WellKnown,
 };
 use crate::MethodRegistry;
 
@@ -316,8 +316,56 @@ pub enum ListTMethod {
     New,
     #[sig(instance "Add" ((typegeneric T)) -> void)]
     Add,
+    #[sig(instance "get_Item" (i32) -> (typegeneric T))]
+    GetItem,
+    #[sig(instance "get_Count" () -> i32)]
+    GetCount,
     #[sig(instance "ToArray" () -> [(typegeneric T)])]
     ToArray,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsGenericType::Dictionary_2, member_of = WellKnownMethod::DictionaryT, type_generics(TKey, TValue))]
+pub enum DictionaryTMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance "set_Item" ((typegeneric TKey), (typegeneric TValue)) -> void)]
+    SetItem,
+    #[sig(instance "get_Item" ((typegeneric TKey)) -> (typegeneric TValue))]
+    GetItem,
+    #[sig(instance "ContainsKey" ((typegeneric TKey)) -> bool)]
+    ContainsKey,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemThreadingTasksType::Task, member_of = WellKnownMethod::Task)]
+pub enum TaskMethod {
+    #[sig(instance "Wait" () -> void)]
+    Wait,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemThreadingTasksType::Task_1, member_of = WellKnownMethod::TaskT, type_generics(T))]
+pub enum TaskTMethod {
+    #[sig(instance "get_Result" () -> (typegeneric T))]
+    GetResult,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemThreadingType::Monitor, member_of = WellKnownMethod::Monitor)]
+pub enum MonitorMethod {
+    #[sig(static "Enter" (object) -> void)]
+    Enter,
+    #[sig(static "Exit" (object) -> void)]
+    Exit,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -702,6 +750,19 @@ pub enum IEnumeratorMethod {
     MoveNext,
     #[sig(instance "get_Current" () -> object)]
     GetCurrent,
+    // `IEnumerator.Reset` is an interface method, so `virtual` → `callvirt`.
+    #[sig(virtual "Reset" () -> void)]
+    Reset,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::IDisposable, member_of = WellKnownMethod::IDisposable)]
+pub enum IDisposableMethod {
+    // `IDisposable.Dispose` is an interface method, so `virtual` → `callvirt`.
+    #[sig(virtual "Dispose" () -> void)]
+    Dispose,
 }
 
 well_known_methods_aggregate! {
@@ -721,6 +782,10 @@ well_known_methods_aggregate! {
     IEnumerableT(IEnumerableTMethod) on SystemCollectionsGenericType::IEnumerable_1,
     IEnumeratorT(IEnumeratorTMethod) on SystemCollectionsGenericType::IEnumerator_1,
     ListT(ListTMethod) on SystemCollectionsGenericType::List_1,
+    DictionaryT(DictionaryTMethod) on SystemCollectionsGenericType::Dictionary_2,
+    Task(TaskMethod) on SystemThreadingTasksType::Task,
+    TaskT(TaskTMethod) on SystemThreadingTasksType::Task_1,
+    Monitor(MonitorMethod) on SystemThreadingType::Monitor,
     Encoding(EncodingMethod) on SystemTextType::Encoding,
     Math(MathMethod) on SystemType::Math,
     Convert(ConvertMethod) on SystemType::Convert,
@@ -751,6 +816,7 @@ well_known_methods_aggregate! {
     ArrayList(ArrayListMethod) on SystemCollectionsType::ArrayList,
     IEnumerable(IEnumerableMethod) on SystemCollectionsType::IEnumerable,
     IEnumerator(IEnumeratorMethod) on SystemCollectionsType::IEnumerator,
+    IDisposable(IDisposableMethod) on SystemType::IDisposable,
 }
 
 impl WellKnownMethod {
@@ -944,6 +1010,52 @@ mod tests {
             WellKnownMethod::Environment(EnvironmentMethod::GetNewLine).method_name(),
             "get_NewLine"
         );
+    }
+
+    #[test]
+    fn everyday_codegen_targets_are_catalogued() {
+        use crate::dotnet::il::CallKind;
+
+        // Collections: List<T> item/count accessors, Dictionary<K,V> ops.
+        assert_eq!(ListTMethod::GetItem.method_name(), "get_Item");
+        assert_eq!(ListTMethod::GetItem.param_count(), 1);
+        assert_eq!(ListTMethod::GetCount.method_name(), "get_Count");
+        assert_eq!(DictionaryTMethod::SetItem.method_name(), "set_Item");
+        assert_eq!(DictionaryTMethod::SetItem.param_count(), 2);
+        assert_eq!(DictionaryTMethod::ContainsKey.method_name(), "ContainsKey");
+        assert!(DictionaryTMethod::ContainsKey.is_instance());
+
+        // Tasks.
+        assert_eq!(TaskMethod::Wait.method_name(), "Wait");
+        assert_eq!(TaskTMethod::GetResult.method_name(), "get_Result");
+
+        // Monitor's Enter/Exit are static.
+        assert!(!MonitorMethod::Enter.is_instance());
+        assert!(!MonitorMethod::Exit.is_instance());
+        assert_eq!(MonitorMethod::Enter.param_count(), 1);
+
+        // Interface members are `virtual` so they invoke with `callvirt`.
+        assert_eq!(IDisposableMethod::Dispose.call_kind(), CallKind::Virtual);
+        assert_eq!(IEnumeratorMethod::Reset.call_kind(), CallKind::Virtual);
+
+        // The aggregate recognizes a new declaring type + name.
+        assert_eq!(
+            WellKnownMethod::from_declaring_and_name(
+                SystemThreadingType::Monitor.to_well_known(),
+                "Enter"
+            ),
+            Some(WellKnownMethod::Monitor(MonitorMethod::Enter))
+        );
+
+        // A non-generic static member imports end to end.
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let token = module
+            .import_well_known_method(MonitorMethod::Enter)
+            .expect("Monitor.Enter imports");
+        assert!(matches!(
+            token,
+            MemberToken::MemberRef(_) | MemberToken::Method(_)
+        ));
     }
 
     #[test]
