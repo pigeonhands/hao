@@ -192,10 +192,13 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
                     };
                     exception_handlers.push(ExceptionHandler {
                         kind,
+                        // Widen before summing: these are attacker-controlled `u32`s in
+                        // a fat clause, so `offset + length` would overflow (debug panic /
+                        // release wrap) on a malformed body. `label` range-checks the sum.
                         try_start: label(try_offset as i64)?,
-                        try_end: label((try_offset + try_length) as i64)?,
+                        try_end: label(try_offset as i64 + try_length as i64)?,
                         handler_start: label(handler_offset as i64)?,
-                        handler_end: label((handler_offset + handler_length) as i64)?,
+                        handler_end: label(handler_offset as i64 + handler_length as i64)?,
                     });
                 }
                 if kind & SECT_MORE_SECTS == 0 {
@@ -305,5 +308,54 @@ fn var_operand(opcode: OpCode, index: u16) -> Operand {
         | OpCode::Ldarga
         | OpCode::Starg => Operand::Arg(index),
         _ => Operand::Local(index),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoResolver;
+    impl BodyResolver for NoResolver {
+        fn member_token(&self, _: u32) -> Result<MemberToken> {
+            Err(HaoError::InvalidMethodBody("no resolver in test", 0))
+        }
+        fn user_string(&self, _: u32) -> Result<String> {
+            Err(HaoError::InvalidMethodBody("no resolver in test", 0))
+        }
+        fn stand_alone_sig(&self, _: u32) -> Result<StandAloneSig> {
+            Err(HaoError::InvalidMethodBody("no resolver in test", 0))
+        }
+    }
+
+    /// A fat method body with a fat EH clause whose `try_offset + try_length`
+    /// overflows `u32`. The sum must be widened before adding, or this panics in
+    /// debug (release would wrap); either way it must resolve to a clean `Err`,
+    /// never a panic, on this malformed (attacker-controlled) input.
+    #[test]
+    fn fat_eh_offset_overflow_is_an_error_not_a_panic() {
+        #[rustfmt::skip]
+        let body: [u8; 44] = [
+            0x0B, 0x30,             // fat header: flags = fat | more_sects, size = 3 dwords
+            0x08, 0x00,             // max_stack = 8
+            0x01, 0x00, 0x00, 0x00, // code_size = 1
+            0x00, 0x00, 0x00, 0x00, // local_var_sig_tok = 0 (no resolver call)
+            0x2A,                   // code: ret
+            0x00, 0x00, 0x00,       // pad to the 4-byte section boundary
+            0x41,                   // section kind: EH table | fat
+            0x1C, 0x00, 0x00,       // data size = 28 (4 header + 24 clause)
+            0x02, 0x00, 0x00, 0x00, // clause flags = Finally (no class token to resolve)
+            0x01, 0x00, 0x00, 0x00, // try_offset = 1 (a valid boundary, so try_start is Ok)
+            0xFF, 0xFF, 0xFF, 0xFF, // try_length = u32::MAX -> try_offset + try_length overflows
+            0x00, 0x00, 0x00, 0x00, // handler_offset = 0
+            0x00, 0x00, 0x00, 0x00, // handler_length = 0
+            0x00, 0x00, 0x00, 0x00, // class_or_filter
+        ];
+        let resolver = NoResolver;
+        let result = BodyReader::new(&body, &resolver).read();
+        assert!(
+            result.is_err(),
+            "overflowing EH offsets should error, not panic"
+        );
     }
 }

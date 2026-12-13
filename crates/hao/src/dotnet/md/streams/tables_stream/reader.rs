@@ -80,10 +80,19 @@ where
         header: &'a TablesStreamsHeader,
         location: TableLocation,
     ) -> Result<Self> {
-        let length = location.rows.0 as usize * location.row_size;
+        // Checked throughout: `start_offset` may have saturated to `usize::MAX` in the
+        // calculator on a corrupt header, so `rows * row_size` and `start + length`
+        // must not overflow (debug panic / release wrap) — a corrupt layout errors.
+        let length = (location.rows.0 as usize)
+            .checked_mul(location.row_size)
+            .ok_or(HaoError::InvalidStreamIndex("#~", usize::MAX))?;
+        let end = location
+            .start_offset
+            .checked_add(length)
+            .ok_or(HaoError::InvalidStreamIndex("#~", usize::MAX))?;
         let slice = heap_data
-            .get(location.start_offset..location.start_offset + length)
-            .ok_or_else(|| HaoError::InvalidStreamIndex("#~", location.start_offset + length))?;
+            .get(location.start_offset..end)
+            .ok_or(HaoError::InvalidStreamIndex("#~", end))?;
 
         Ok(Self {
             reader: TablesStreamReader::new(slice, header),
