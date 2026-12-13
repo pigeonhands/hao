@@ -1,7 +1,7 @@
 //! The opaque-predicates protection.
 //!
-//! Each eligible method is prefixed with an always-true predicate that guards the
-//! real entry, with a dead junk block on the never-taken edge:
+//! Each eligible method is prefixed with an always-taken predicate that guards
+//! the real entry, with a dead junk block on the never-taken edge, e.g.:
 //!
 //! ```text
 //!   ldc.i4 a        ; a is random
@@ -13,18 +13,100 @@
 //! L: <original code>
 //! ```
 //!
-//! A reader (or a scanner) sees a branch and an unreachable block; the predicate
-//! is deliberately foldable, so hao-deob's control-flow simplification resolves
-//! the branch and drops the junk. Methods with exception handlers are skipped —
-//! the guard would branch into a protected region, which is invalid IL.
+//! Rather than always emitting that one shape, a distinct predicate **form** is
+//! chosen per site from a small catalogue (see [`Form`]): some are always-true
+//! (`brtrue` taken), some always-false (`brfalse` taken), each keyed by a random
+//! constant so no two sites read identically. A reader (or a scanner) sees a
+//! branch and an unreachable block; the predicate is deliberately foldable, so
+//! hao-deob's control-flow simplification resolves the branch and drops the
+//! junk. Methods with exception handlers are skipped — the guard would branch
+//! into a protected region, which is invalid IL.
 
 use hao::dotnet::il::{Instruction, Label, OpCode, Operand};
 
 use crate::pipeline::{Context, Protection};
+use crate::rng::Random;
 use crate::Result;
 
-/// Length of the injected prologue; the original code begins at this index.
-const PROLOGUE: usize = 6;
+/// One always-taken predicate shape. Every form pushes a value whose sign/zero
+/// status is known at build time, then branches past a dead junk block: the
+/// true forms with `brtrue` (value non-zero), the false forms with `brfalse`
+/// (value zero). All are provably constant for every 32-bit input, so they are
+/// invariant at runtime yet look data-dependent to a reader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// `a | 1` is odd, hence non-zero -> `brtrue`.
+    OrOne,
+    /// `a == a` is 1 -> `brtrue`.
+    SelfEq,
+    /// `a ^ a` is 0 -> `brfalse`.
+    SelfXor,
+    /// `a - a` is 0 -> `brfalse`.
+    SelfSub,
+}
+
+impl Form {
+    /// The forms, indexed by [`Random::below`].
+    const ALL: [Form; 4] = [Form::OrOne, Form::SelfEq, Form::SelfXor, Form::SelfSub];
+
+    /// Builds this form's guard prologue, keyed by random `a`/`junk`. The branch
+    /// is always taken and targets the first original instruction, which — after
+    /// the prologue is prepended — sits at index `prologue.len()`.
+    fn prologue(self, a: i32, junk: i32) -> Vec<Instruction> {
+        let dup = || Instruction::simple(OpCode::Dup);
+        let (mut instrs, branch_op) = match self {
+            Form::OrOne => (
+                vec![
+                    Instruction::ldc_i4(a),
+                    Instruction::ldc_i4(1),
+                    Instruction::simple(OpCode::Or),
+                ],
+                OpCode::Brtrue,
+            ),
+            Form::SelfEq => (
+                vec![
+                    Instruction::ldc_i4(a),
+                    dup(),
+                    Instruction::simple(OpCode::Ceq),
+                ],
+                OpCode::Brtrue,
+            ),
+            Form::SelfXor => (
+                vec![
+                    Instruction::ldc_i4(a),
+                    dup(),
+                    Instruction::simple(OpCode::Xor),
+                ],
+                OpCode::Brfalse,
+            ),
+            Form::SelfSub => (
+                vec![
+                    Instruction::ldc_i4(a),
+                    dup(),
+                    Instruction::simple(OpCode::Sub),
+                ],
+                OpCode::Brfalse,
+            ),
+        };
+        let branch = instrs.len();
+        instrs.push(Instruction::new(branch_op, Operand::Target(Label(0))));
+        instrs.push(Instruction::ldc_i4(junk));
+        instrs.push(Instruction::simple(OpCode::Pop));
+        let target = instrs.len();
+        if let Operand::Target(l) = &mut instrs[branch].operand {
+            l.0 = target;
+        }
+        instrs
+    }
+}
+
+/// Picks a form and builds its keyed guard prologue.
+fn guard_prologue(rng: &mut Random) -> Vec<Instruction> {
+    let a = rng.next_u32() as i32;
+    let junk = rng.next_u32() as i32;
+    let form = Form::ALL[rng.below(Form::ALL.len() as u32) as usize];
+    form.prologue(a, junk)
+}
 
 /// Opaque-predicate injection (see [module docs](self)).
 #[derive(Debug, Clone, Default)]
@@ -56,16 +138,7 @@ impl Protection for OpaquePredicates {
             if !body.exception_handlers.is_empty() || body.instructions.is_empty() {
                 continue;
             }
-            let a = rng.next_u32() as i32;
-            let junk = rng.next_u32() as i32;
-            body.prefix([
-                Instruction::ldc_i4(a),
-                Instruction::ldc_i4(1),
-                Instruction::simple(OpCode::Or),
-                Instruction::new(OpCode::Brtrue, Operand::Target(Label(PROLOGUE))),
-                Instruction::ldc_i4(junk),
-                Instruction::simple(OpCode::Pop),
-            ]);
+            body.prefix(guard_prologue(&mut rng));
             inserted += 1;
         }
         cx.report_count(inserted, "opaque predicates inserted");
@@ -75,9 +148,10 @@ impl Protection for OpaquePredicates {
 
 #[cfg(test)]
 mod tests {
-    use super::OpaquePredicates;
+    use super::{Form, OpaquePredicates};
     use crate::pipeline::{Context, NoProgress, Protection};
-    use hao::dotnet::il::OpCode;
+    use crate::rng::Random;
+    use hao::dotnet::il::{OpCode, Operand};
     use hao::prelude::*;
 
     fn module_with_method() -> Module {
@@ -101,14 +175,52 @@ mod tests {
         let mut progress = NoProgress;
         let mut cx = Context::new(&mut module, 1, &mut progress);
         OpaquePredicates::new().run(&mut cx).unwrap();
-        assert_eq!(method_len(&module), before + super::PROLOGUE);
+        assert!(method_len(&module) > before, "a guard prologue is injected");
         assert!(
-            module.all_methods().iter().any(|m| m
-                .get()
-                .body
-                .as_ref()
-                .is_some_and(|b| b.instructions.iter().any(|i| i.opcode == OpCode::Brtrue))),
+            module
+                .all_methods()
+                .iter()
+                .any(|m| m.get().body.as_ref().is_some_and(|b| b
+                    .instructions
+                    .iter()
+                    .any(|i| matches!(i.opcode, OpCode::Brtrue | OpCode::Brfalse)))),
             "a guard branch should be injected"
+        );
+    }
+
+    /// Every form's branch is always taken and jumps exactly past its own
+    /// prologue (to the first original instruction).
+    #[test]
+    fn each_form_branches_past_its_prologue() {
+        for form in Form::ALL {
+            let p = form.prologue(0x1234_5678, 0x55);
+            let branch = p
+                .iter()
+                .position(|i| matches!(i.opcode, OpCode::Brtrue | OpCode::Brfalse))
+                .expect("a guard branch");
+            let Operand::Target(target) = &p[branch].operand else {
+                panic!("branch has a target operand");
+            };
+            assert_eq!(target.0, p.len(), "{form:?} jumps to first original instr");
+        }
+    }
+
+    /// Across many sites more than one predicate shape is emitted (variety),
+    /// not the single fixed form the pass used to always inject.
+    #[test]
+    fn picks_a_variety_of_forms() {
+        let mut rng = Random::new(99);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..200 {
+            // Signature of a prologue: the opcode sequence up to the branch.
+            let p = super::guard_prologue(&mut rng);
+            let shape: Vec<OpCode> = p.iter().map(|i| i.opcode).collect();
+            seen.insert(shape);
+        }
+        assert!(
+            seen.len() >= 3,
+            "expected several distinct predicate shapes, saw {}",
+            seen.len()
         );
     }
 
