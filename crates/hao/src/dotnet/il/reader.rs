@@ -99,8 +99,12 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
             return Err(self.error("code size is larger than the available data"));
         }
 
-        let mut offsets = Vec::new();
-        let mut raw = Vec::new();
+        // Most IL instructions are one or two bytes, so `code_size / 2` is a
+        // reasonable estimate of the instruction count and avoids repeated
+        // reallocation while reading a large body.
+        let estimated = code_size / 2;
+        let mut offsets = Vec::with_capacity(estimated);
+        let mut raw = Vec::with_capacity(estimated);
         while self.position < code_end {
             offsets.push((self.position - code_start) as u32);
             raw.push(self.read_instruction(code_start, code_end)?);
