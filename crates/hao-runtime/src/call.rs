@@ -1,0 +1,161 @@
+//! Typed, marshalling calls into managed methods.
+//!
+//! [`Runtime::call`](crate::Runtime::call) wraps a native method pointer (from
+//! [`Runtime::method_pointer`](crate::Runtime::method_pointer) and friends) in a
+//! typed, ABI-correct call: the argument tuple and the return type are ordinary
+//! Rust types dispatched through a correctly typed `extern "C"` function, so
+//! integers, floats, bools and pointers land in the right registers.
+//!
+//! This is the typed counterpart to the raw
+//! [`Runtime::invoke`](crate::Runtime::invoke), which packs every argument into
+//! six integer slots and so cannot pass floating-point arguments at all. The raw
+//! path still exists unchanged for callers that want the GC-transition-suppressed
+//! `calli` (e.g. on a cooperative-mode game thread).
+//!
+//! Marshalled argument/return types: every integer width, `f32`/`f64`, `bool`,
+//! raw pointers, and [`ClrObject`] (a managed object reference held by address).
+//! Managed strings are made with
+//! [`Runtime::new_managed_string`](crate::Runtime::new_managed_string) and read
+//! back with [`Runtime::read_managed_string`](crate::Runtime::read_managed_string),
+//! and travel through a typed call as a [`ClrObject`]. Marshalling of arbitrary
+//! value-type structs, and of `ref`/`out` parameters beyond a raw pointer, is not
+//! handled — build those arguments by hand and pass them as pointers.
+
+use std::ffi::c_void;
+
+/// A managed object reference carried by its raw address, so it can be passed to
+/// and returned from a typed [`call`](crate::Runtime::call) as a single machine
+/// word — exactly how the managed calling convention passes a reference-type
+/// argument.
+///
+/// The address is a bare GC pointer, not a pinned handle: it is only valid until
+/// the next managed allocation or garbage collection may move the object, the
+/// same raw-pointer contract as
+/// [`Runtime::enumerate`](crate::Runtime::enumerate). Use it promptly.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ClrObject(pub usize);
+
+impl ClrObject {
+    /// The null reference.
+    pub const NULL: ClrObject = ClrObject(0);
+
+    /// Whether this is the null reference.
+    pub fn is_null(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The raw object address.
+    pub fn addr(self) -> usize {
+        self.0
+    }
+}
+
+/// A Rust type that is passed to or returned from managed code with the same
+/// register representation as the matching managed type, so it can be an argument
+/// or the return type of a typed [`call`](crate::Runtime::call).
+///
+/// # Safety
+/// Implementors must have the exact size and register class (integer vs.
+/// floating-point vs. pointer) of the managed type they stand in for, so that a
+/// transmuted `extern "C"` function pointer passes them correctly.
+pub unsafe trait ClrAbi: Copy {}
+
+macro_rules! clr_abi {
+    ($($t:ty),* $(,)?) => {$( unsafe impl ClrAbi for $t {} )*};
+}
+
+// Unit is the void return type; the rest cover the marshalled value kinds.
+clr_abi!(
+    (),
+    bool,
+    i8,
+    u8,
+    i16,
+    u16,
+    i32,
+    u32,
+    i64,
+    u64,
+    isize,
+    usize,
+    f32,
+    f64,
+    ClrObject,
+);
+unsafe impl ClrAbi for *const c_void {}
+unsafe impl ClrAbi for *mut c_void {}
+
+/// A tuple of [`ClrAbi`] arguments for a typed [`call`](crate::Runtime::call).
+///
+/// Implemented for tuples of arity 0 through 6, matching the managed calling
+/// convention's register arguments on x86-64.
+pub trait CallArgs {
+    /// Calls the managed method at `code` with `self`, interpreting the return
+    /// value as `R`.
+    ///
+    /// # Safety
+    /// `code` must be a native-callable pointer to a managed method whose
+    /// parameter and return types pass exactly like `Self`'s elements and `R`.
+    unsafe fn call<R: ClrAbi>(self, code: usize) -> R;
+}
+
+macro_rules! call_args {
+    ($($t:ident $v:ident),*) => {
+        impl<$($t: ClrAbi,)*> CallArgs for ($($t,)*) {
+            #[allow(clippy::unused_unit, non_snake_case)]
+            unsafe fn call<R: ClrAbi>(self, code: usize) -> R {
+                let ($($v,)*) = self;
+                let f: extern "C" fn($($t,)*) -> R =
+                    unsafe { std::mem::transmute::<usize, extern "C" fn($($t,)*) -> R>(code) };
+                f($($v,)*)
+            }
+        }
+    };
+}
+
+call_args!();
+call_args!(A a);
+call_args!(A a, B b);
+call_args!(A a, B b, C c);
+call_args!(A a, B b, C c, D d);
+call_args!(A a, B b, C c, D d, E e);
+call_args!(A a, B b, C c, D d, E e, G g);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A plain `extern "C"` function stands in for a JIT'd managed method: the
+    // typed dispatch has to route integers, floats and pointers to the right
+    // registers, which a wrong-ABI transmute would scramble.
+    extern "C" fn mix(a: i32, b: f64, c: f32) -> f64 {
+        a as f64 + b + c as f64
+    }
+
+    extern "C" fn identity_obj(o: ClrObject) -> ClrObject {
+        o
+    }
+
+    extern "C" fn no_args() -> i32 {
+        7
+    }
+
+    #[test]
+    fn dispatches_mixed_integer_and_float_arguments() {
+        let r: f64 = unsafe { (2i32, 3.5f64, 1.25f32).call(mix as *const () as usize) };
+        assert_eq!(r, 6.75);
+    }
+
+    #[test]
+    fn round_trips_an_object_reference() {
+        let r: ClrObject = unsafe { (ClrObject(0xABCD),).call(identity_obj as *const () as usize) };
+        assert_eq!(r, ClrObject(0xABCD));
+    }
+
+    #[test]
+    fn calls_a_zero_argument_method() {
+        let r: i32 = unsafe { ().call(no_args as *const () as usize) };
+        assert_eq!(r, 7);
+    }
+}
