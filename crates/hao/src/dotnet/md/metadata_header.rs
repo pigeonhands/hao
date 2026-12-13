@@ -116,21 +116,24 @@ impl<'a> StreamHeader<'a> {
         let name = {
             let str_view = r.view_slice(32)?;
 
-            let stream_name = {
-                let terminator = str_view
-                    .iter()
-                    .position(|c| *c == 0)
-                    .unwrap_or(str_view.len());
-                String::from_utf8_lossy(&str_view[..terminator])
-            };
+            let terminator = str_view
+                .iter()
+                .position(|c| *c == 0)
+                .unwrap_or(str_view.len());
+            let stream_name = String::from_utf8_lossy(&str_view[..terminator]);
 
-            let offset = if stream_name.len() != str_view.len() {
-                (stream_name.len() + 1 + 3) & (!3)
+            // Advance by the real on-disk length: the raw name bytes plus the
+            // NUL, rounded up to a 4-byte boundary. This must use the raw byte
+            // count (`terminator`), not `stream_name.len()`: lossy UTF-8 expands
+            // any byte >= 0x80 to U+FFFD (3 bytes), which would over-advance and
+            // desync every later stream header.
+            let on_disk_len = if terminator != str_view.len() {
+                (terminator + 1 + 3) & !3
             } else {
                 str_view.len()
             };
 
-            r.offset(offset)?;
+            r.offset(on_disk_len)?;
             stream_name
         };
 
@@ -139,5 +142,44 @@ impl<'a> StreamHeader<'a> {
             stream_size,
             name,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::DataReader;
+
+    /// A stream name containing bytes >= 0x80 must advance by its raw on-disk
+    /// length, not its lossy-UTF-8 length. If it over-advances, the next stream
+    /// header is read from the wrong place; reading two back to back catches it.
+    #[test]
+    fn high_byte_name_does_not_desync_following_header() {
+        #[rustfmt::skip]
+        let data: [u8; 52] = [
+            // Header A: offset, size, 4-byte name [0x80, 0x80, 0x80, NUL].
+            0x11, 0x11, 0x11, 0x11,
+            0x22, 0x22, 0x22, 0x22,
+            0x80, 0x80, 0x80, 0x00,
+            // Header B: offset, size, name "#~\0\0".
+            0x33, 0x33, 0x33, 0x33,
+            0x44, 0x44, 0x44, 0x44,
+            0x23, 0x7E, 0x00, 0x00,
+            // Padding so the 32-byte `view_slice` has data for both headers.
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+
+        let mut r = DataReader::new(&data);
+        let a = StreamHeader::from_reader(&mut r).unwrap();
+        assert_eq!(a.offset, 0x1111_1111);
+        assert_eq!(a.stream_size, 0x2222_2222);
+
+        // Only correct if header A advanced by 12 (8 + 4), not by its lossy
+        // length (8 + 12).
+        let b = StreamHeader::from_reader(&mut r).unwrap();
+        assert_eq!(b.offset, 0x3333_3333);
+        assert_eq!(b.stream_size, 0x4444_4444);
+        assert_eq!(b.name, "#~");
     }
 }
