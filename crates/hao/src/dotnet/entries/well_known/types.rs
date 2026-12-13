@@ -914,6 +914,10 @@ pub enum SystemGlobalizationType {
 pub enum SystemSecurityCryptographyType {
     RSA,
     SHA256,
+    /// `HashAlgorithmName` is a `readonly struct`, so it must emit as `valuetype`;
+    /// otherwise `get_SHA256`'s return type (and `RSA.VerifyHash`'s parameter) carry
+    /// `class` and the member refs fail to bind at runtime (`MissingMethodException`).
+    #[registry(value_type)]
     HashAlgorithmName,
     RSASignaturePadding,
 }
