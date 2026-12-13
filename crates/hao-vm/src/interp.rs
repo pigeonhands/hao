@@ -210,13 +210,17 @@ pub fn run_method_with_options(
     statics: &mut StaticStore,
     opts: VmOptions<'_>,
 ) -> Option<Value> {
-    let body = method.get().body.clone()?;
-    if !is_interpretable_with_statics(&body) {
+    // Borrow the body straight from the entry: `run` only needs an owned copy when
+    // a debugger edits it, which it makes itself (its `Cow`), so the common path
+    // avoids deep-cloning the whole body.
+    let guard = method.get();
+    let body = guard.body.as_ref()?;
+    if !is_interpretable_with_statics(body) {
         return None;
     }
     run(
         Some(method),
-        &body,
+        body,
         args,
         opts,
         statics,
@@ -280,12 +284,13 @@ pub fn run_method_explained_with(
     statics: &mut StaticStore,
     opts: VmOptions<'_>,
 ) -> Result<Value, VmError> {
-    let body = method.get().body.clone().ok_or(VmError::NotInterpretable)?;
-    if !is_interpretable_with_statics(&body) {
+    let guard = method.get();
+    let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
+    if !is_interpretable_with_statics(body) {
         return Err(VmError::NotInterpretable);
     }
     let mut report = VmReport::default();
-    match run(Some(method), &body, args, opts, statics, 0, &mut report).filter(Value::is_known) {
+    match run(Some(method), body, args, opts, statics, 0, &mut report).filter(Value::is_known) {
         Some(v) => Ok(v),
         None if report.stopped => Err(VmError::Stopped),
         None => Err(VmError::Unresolved(report)),
@@ -876,13 +881,15 @@ fn invoke(
     if depth >= MAX_CALL_DEPTH {
         return CallEval::Unevaluable;
     }
+    // Hold the entry borrowed and pass `&body` into `run` rather than cloning the
+    // whole body on every (nested) dispatch; `run` clones lazily only under a
+    // debugger. `emu`/`statics` are independent of this borrow.
     let m = method.get();
-    let Some(body) = m.body.clone() else {
+    let Some(body) = m.body.as_ref() else {
         return CallEval::Unevaluable;
     };
     let argc = m.signature.params.len() + usize::from(!m.is_static());
     let returns_value = !m.signature.ret.is_void();
-    drop(m);
 
     // The arguments sit on top of the stack and the receiver beneath them, so a
     // single reverse-order pop fills `[this, params..]` (the receiver last).
@@ -900,7 +907,7 @@ fn invoke(
     }
     match run(
         Some(method),
-        &body,
+        body,
         &call_args,
         opts,
         statics,
@@ -942,14 +949,14 @@ fn construct(
         return None;
     };
     let ctor = callee_method(token)?;
+    // Borrow the ctor's body for the nested `run` instead of deep-cloning it.
     let m = ctor.get();
     if m.is_static() {
         return None; // a constructor is an instance method
     }
-    let body = m.body.clone()?;
+    let body = m.body.as_ref()?;
     let nparams = m.signature.params.len();
     let ty = m.declaring_type.upgrade()?;
-    drop(m);
 
     let obj = Rc::new(RefCell::new(ObjectState::new(ty)));
     // The receiver is the freshly-made object (argument 0); only the declared
@@ -964,7 +971,7 @@ fn construct(
     // than push a half-built object whose fields would read as misleading defaults.
     run(
         Some(&ctor),
-        &body,
+        body,
         &call_args,
         opts,
         statics,
