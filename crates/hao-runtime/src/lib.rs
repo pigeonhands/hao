@@ -40,6 +40,8 @@ pub mod console;
 #[cfg(feature = "coreclr")]
 mod coreclr;
 mod error;
+#[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
+pub mod hook;
 pub mod jit;
 // Only CoreCLR consumes the `Hao.Loader` helper assembly; the `coreclr`
 // feature always enables `hao`, so this is where it belongs.
@@ -59,6 +61,8 @@ use std::{ffi::c_void, path::Path, sync::Arc};
 pub use bindings::{BoundAssembly, Object};
 pub use call::{CallArgs, ClrAbi, ClrObject};
 pub use error::{Error, Result};
+#[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
+pub use hook::{HookCallback, MethodHook, Original};
 
 /// The `hao` assembly-editing crate, re-exported so downstream crates can
 /// build modules to load with [`Runtime::load_module`] without pinning
