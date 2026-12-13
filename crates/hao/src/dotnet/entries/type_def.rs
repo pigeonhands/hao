@@ -288,6 +288,21 @@ impl TypeDef {
         this.add_nested_type(ty)
     }
 
+    /// Same as [`Entry::remove_field`], for `TypeDef::remove_field(&ty, f)` call style.
+    pub fn remove_field(this: &Entry<TypeDef>, field: &Entry<Field>) -> bool {
+        this.remove_field(field)
+    }
+
+    /// Same as [`Entry::remove_method`], for `TypeDef::remove_method(&ty, m)` call style.
+    pub fn remove_method(this: &Entry<TypeDef>, method: &Entry<Method>) -> bool {
+        this.remove_method(method)
+    }
+
+    /// Same as [`Entry::remove_nested_type`].
+    pub fn remove_nested_type(this: &Entry<TypeDef>, ty: &Entry<TypeDef>) -> bool {
+        this.remove_nested_type(ty)
+    }
+
     /// This type and all nested types, depth first.
     pub fn with_nested(this: &Entry<TypeDef>) -> Vec<Entry<TypeDef>> {
         this.with_nested()
@@ -339,6 +354,33 @@ impl Entry<TypeDef> {
             out.extend(nested.with_nested());
         }
         out
+    }
+
+    /// Removes `field` from this type (the inverse of [`add_field`](Self::add_field)),
+    /// returning whether it was present. Compared by identity.
+    pub fn remove_field(&self, field: &Entry<Field>) -> bool {
+        let mut this = self.get_mut();
+        let before = this.fields.len();
+        this.fields.retain(|f| !f.ptr_eq(field));
+        this.fields.len() != before
+    }
+
+    /// Removes `method` from this type (the inverse of [`add_method`](Self::add_method)),
+    /// returning whether it was present. Compared by identity.
+    pub fn remove_method(&self, method: &Entry<Method>) -> bool {
+        let mut this = self.get_mut();
+        let before = this.methods.len();
+        this.methods.retain(|m| !m.ptr_eq(method));
+        this.methods.len() != before
+    }
+
+    /// Removes nested type `ty` (the inverse of [`add_nested_type`](Self::add_nested_type)),
+    /// returning whether it was present. Compared by identity.
+    pub fn remove_nested_type(&self, ty: &Entry<TypeDef>) -> bool {
+        let mut this = self.get_mut();
+        let before = this.nested_types.len();
+        this.nested_types.retain(|t| !t.ptr_eq(ty));
+        this.nested_types.len() != before
     }
 }
 

@@ -279,6 +279,17 @@ impl Module {
         self.types.first().cloned()
     }
 
+    /// Removes a top-level type (the inverse of
+    /// [`add_type`](crate::Module::add_type)), returning whether it was present.
+    /// Compared by identity. For a nested type use
+    /// [`Entry::<TypeDef>::remove_nested_type`] on its declaring type; references
+    /// to the removed type elsewhere (type refs, signatures) are left untouched.
+    pub fn remove_type(&mut self, ty: &Entry<TypeDef>) -> bool {
+        let before = self.types.len();
+        self.types.retain(|t| !t.ptr_eq(ty));
+        self.types.len() != before
+    }
+
     /// The bytes of the image this module was loaded from.
     pub fn original_image(&self) -> &[u8] {
         &self.image
@@ -328,5 +339,75 @@ impl Drop for Module {
         if let Some(a) = &self.assembly {
             a.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ModuleKind, TargetRuntime};
+    use crate::dotnet::entries::well_known::SystemType;
+    use crate::dotnet::entries::{Field, Method, TypeDef};
+    use crate::dotnet::il::Emitter;
+    use crate::dotnet::md::streams::tables_stream::{FieldFlags, TypeAttributes};
+    use crate::dotnet::signature::{FieldSig, MethodSig, TypeSig};
+    use crate::Module;
+
+    #[test]
+    fn remove_type_method_and_field_round_trip_and_are_not_written() {
+        let mut module = Module::new("Rm", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+
+        let keep = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Rm",
+            "Keep",
+            Some(object.clone()),
+        ));
+        let drop_ty = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Rm",
+            "Drop",
+            Some(object.clone()),
+        ));
+
+        let kept_field = keep.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "Kept",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let removed_field = keep.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "Removed",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let removed_method = keep.add_method(
+            Method::public_static("Gone", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(|e| {
+                    e.ret();
+                }),
+            ),
+        );
+
+        // add-then-remove round-trips: the entries are gone, present ones stay.
+        assert!(keep.remove_field(&removed_field));
+        assert!(!keep.remove_field(&removed_field)); // second removal is a no-op
+        assert!(keep.remove_method(&removed_method));
+        assert!(module.remove_type(&drop_ty));
+        assert!(!module.remove_type(&drop_ty));
+
+        assert_eq!(keep.get().fields.len(), 1);
+        assert!(keep.get().fields[0].ptr_eq(&kept_field));
+        assert!(keep.get().methods.is_empty());
+        assert!(!module.types.iter().any(|t| t.ptr_eq(&drop_ty)));
+
+        // A written and reloaded module omits them.
+        let written = module.write().unwrap();
+        let reloaded = Module::from_bytes(&written).unwrap();
+        assert!(reloaded.find_type("Rm", "Keep").is_some());
+        assert!(reloaded.find_type("Rm", "Drop").is_none());
+        let keep = reloaded.find_type("Rm", "Keep").unwrap();
+        assert!(keep.get().find_field("Kept").is_some());
+        assert!(keep.get().find_field("Removed").is_none());
+        assert!(keep.get().find_method("Gone").is_none());
     }
 }
