@@ -39,7 +39,7 @@ fn module_with_named_members() -> Module {
     m
 }
 
-fn find_type<'a>(module: &'a Module, namespace: &str, name: &str) -> Option<Entry<TypeDef>> {
+fn find_type(module: &Module, namespace: &str, name: &str) -> Option<Entry<TypeDef>> {
     module
         .all_types()
         .into_iter()
