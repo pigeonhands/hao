@@ -45,6 +45,8 @@
 mod codegen;
 mod model;
 mod parse;
+#[cfg(test)]
+mod tests;
 mod ty;
 
 pub(crate) use codegen::{call_kind, expand, group_method_ident};

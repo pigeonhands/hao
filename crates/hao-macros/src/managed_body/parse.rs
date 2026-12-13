@@ -7,8 +7,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::{braced, bracketed, parenthesized, Block, Expr, Ident, LitInt, Token};
 
 use super::model::{
-    Arg, Catch, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt, TypeDecl,
-    TypeKind, WhileCond,
+    Arg, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
+    TypeDecl, TypeKind,
 };
 use super::ty::LocalType;
 
@@ -38,14 +38,19 @@ pub(super) mod kw {
 impl Parse for Operand {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         if input.peek(Ident) {
-            Ok(Operand::Local(input.parse()?))
+            return Ok(Operand::Local(input.parse()?));
+        }
+        // optional leading `-` then an integer or floating-point literal
+        let mut toks = proc_macro2::TokenStream::new();
+        if input.peek(Token![-]) {
+            let m: Token![-] = input.parse()?;
+            toks.extend(quote!(#m));
+        }
+        if input.peek(syn::LitFloat) {
+            let lit: syn::LitFloat = input.parse()?;
+            toks.extend(quote!(#lit));
+            Ok(Operand::Float(toks))
         } else {
-            // optional leading `-` then an int literal
-            let mut toks = proc_macro2::TokenStream::new();
-            if input.peek(Token![-]) {
-                let m: Token![-] = input.parse()?;
-                toks.extend(quote!(#m));
-            }
             let lit: LitInt = input.parse()?;
             toks.extend(quote!(#lit));
             Ok(Operand::Int(toks))
@@ -206,26 +211,11 @@ impl Parse for Stmt {
             let body = parse_block_stmts(input)?;
             return Ok(Stmt::Loop { body });
         }
-        // `while <cond> { .. }` — truthy ident, comparison, or a call
-        // (`recv.m(args)` / `m(args)`), mirroring `if`.
+        // `while <cond> { .. }` — the same composable condition grammar as `if`
+        // (truthy ident, comparison, call, `!`/`&&`/`||`, parentheses).
         if input.peek(Token![while]) {
             input.parse::<Token![while]>()?;
-            let a: Ident = input.parse()?;
-            let cond = if input.peek(syn::token::Brace) {
-                WhileCond::Truthy(a)
-            } else if input.peek(Token![.]) {
-                input.parse::<Token![.]>()?;
-                let m: Ident = input.parse()?;
-                let args = parse_args(input)?;
-                WhileCond::RecvCall { recv: a, m, args }
-            } else if input.peek(syn::token::Paren) {
-                let args = parse_args(input)?;
-                WhileCond::Call { m: a, args }
-            } else {
-                let op = parse_cmp(input)?;
-                let b: Ident = input.parse()?;
-                WhileCond::Cmp { a, op, b }
-            };
+            let cond = parse_cond(input)?;
             let body = parse_block_stmts(input)?;
             return Ok(Stmt::While { cond, body });
         }
@@ -250,14 +240,11 @@ impl Parse for Stmt {
                 default,
             });
         }
-        // `if [!] <cond> { .. } [else { .. }]`
+        // `if <cond> { .. } [else { .. }]` — `<cond>` composes with `!`/`&&`/`||`
+        // and parentheses over the leaf comparison / call / truthy forms.
         if input.peek(Token![if]) {
             input.parse::<Token![if]>()?;
-            let not = input.peek(Token![!]);
-            if not {
-                input.parse::<Token![!]>()?;
-            }
-            let cond = parse_if_cond(input)?;
+            let cond = parse_cond(input)?;
             let then = parse_block_stmts(input)?;
             let els = if input.peek(Token![else]) {
                 input.parse::<Token![else]>()?;
@@ -265,12 +252,7 @@ impl Parse for Stmt {
             } else {
                 None
             };
-            return Ok(Stmt::If {
-                not,
-                cond,
-                then,
-                els,
-            });
+            return Ok(Stmt::If { cond, then, els });
         }
         // `continue;`
         if input.peek(Token![continue]) {
@@ -328,20 +310,49 @@ impl Parse for Stmt {
     }
 }
 
-fn parse_cmp(input: ParseStream) -> syn::Result<Ident> {
-    let name = if input.peek(Token![==]) {
-        input.parse::<Token![==]>()?;
-        "Ceq"
-    } else if input.peek(Token![<]) {
-        input.parse::<Token![<]>()?;
-        "Clt"
-    } else if input.peek(Token![>]) {
-        input.parse::<Token![>]>()?;
-        "Cgt"
+/// A composable `if`/`while` condition: leaves joined by `&&`/`||` (with `||`
+/// binding looser), negated with `!`, and grouped with parentheses.
+fn parse_cond(input: ParseStream) -> syn::Result<Cond> {
+    parse_cond_or(input)
+}
+
+fn parse_cond_or(input: ParseStream) -> syn::Result<Cond> {
+    let mut left = parse_cond_and(input)?;
+    while input.peek(Token![||]) {
+        input.parse::<Token![||]>()?;
+        let right = parse_cond_and(input)?;
+        left = Cond::Or(Box::new(left), Box::new(right));
+    }
+    Ok(left)
+}
+
+fn parse_cond_and(input: ParseStream) -> syn::Result<Cond> {
+    let mut left = parse_cond_leaf(input)?;
+    while input.peek(Token![&&]) {
+        input.parse::<Token![&&]>()?;
+        let right = parse_cond_leaf(input)?;
+        left = Cond::And(Box::new(left), Box::new(right));
+    }
+    Ok(left)
+}
+
+/// A single condition term: an optional `!`, then either a parenthesized
+/// sub-condition or a leaf comparison/call/truthy test.
+fn parse_cond_leaf(input: ParseStream) -> syn::Result<Cond> {
+    let not = input.peek(Token![!]);
+    if not {
+        input.parse::<Token![!]>()?;
+    }
+    // A leading `(` groups a sub-condition; a call leaf (`m(args)`) starts with an
+    // ident, so it never reaches here.
+    let cond = if input.peek(syn::token::Paren) {
+        let content;
+        parenthesized!(content in input);
+        parse_cond(&content)?
     } else {
-        return Err(input.error("expected a comparison (== < >)"));
+        Cond::Leaf(parse_if_cond(input)?)
     };
-    Ok(Ident::new(name, Span::call_site()))
+    Ok(if not { Cond::Not(Box::new(cond)) } else { cond })
 }
 
 fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
@@ -536,11 +547,8 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
     let a: Operand = input.parse()?;
     if input.peek(Token![;]) {
         input.parse::<Token![;]>()?;
-        let v = match &a {
-            Operand::Int(toks) => syn::parse2::<LitInt>(toks.clone())?,
-            Operand::Local(_) => unreachable!(),
-        };
-        return Ok(Stmt::LetConst { dst, ty, v });
+        // A bare numeric constant (int or float); the declared type picks the load.
+        return Ok(Stmt::LetConst { dst, ty, v: a });
     }
     let op = parse_binop(input)?;
     let b: Operand = input.parse()?;

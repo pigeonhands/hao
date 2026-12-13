@@ -4,7 +4,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
-use syn::{braced, bracketed, parenthesized, Expr, Ident, LitInt, Token, Type};
+use syn::{braced, bracketed, parenthesized, Expr, Ident, Token, Type};
 
 /// A local/param/result type token (`$ty:tt`).
 #[derive(Clone)]
@@ -167,15 +167,6 @@ impl LocalType {
             LocalType::I64 => quote!(__e.op(::hao::dotnet::il::OpCode::Conv_I8);),
             LocalType::Nint => quote!(__e.op(::hao::dotnet::il::OpCode::Conv_I);),
             _ => quote!(),
-        }
-    }
-
-    /// `@push_lit`: push a constant of this type.
-    pub(crate) fn push_lit(&self, v: &LitInt) -> TokenStream {
-        match self {
-            LocalType::I64 => quote!(__e.ldc_i8(#v);),
-            // i32 (and anything else that was valid under @push_lit i32)
-            _ => quote!(__e.ldc_i4(#v);),
         }
     }
 }

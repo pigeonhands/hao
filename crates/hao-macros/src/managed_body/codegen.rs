@@ -6,8 +6,8 @@ use quote::{format_ident, quote};
 use syn::{Ident, Type};
 
 use super::model::{
-    Arg, Catch, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt, TypeDecl,
-    TypeKind, WhileCond,
+    Arg, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
+    TypeDecl, TypeKind,
 };
 use super::ty::LocalType;
 
@@ -95,7 +95,39 @@ impl Operand {
         match self {
             Operand::Local(id) => quote!(#id.load(__e);),
             Operand::Int(toks) => quote!(__e.ldc_i4(#toks);),
+            // A float operand pushes an `r8` constant; the stack's unified `F`
+            // type lets it mix with `r4`/`r8` locals in arithmetic.
+            Operand::Float(toks) => {
+                quote!(__e.load_const(&::hao::dotnet::il::Const::R8(#toks as f64));)
+            }
         }
+    }
+}
+
+/// Push a bare numeric constant into a local of declared type `ty`: an `r4`/`r8`
+/// load for a float target, `ldc.i8`/`ldc.i4` for an integer one. The operand is
+/// a literal (never a local — the parser guarantees it for a bare constant).
+fn emit_const(ty: &LocalType, v: &Operand) -> TokenStream {
+    let toks = match v {
+        Operand::Int(toks) | Operand::Float(toks) => toks,
+        Operand::Local(_) => return quote!(::core::compile_error!("a bare constant is a literal");),
+    };
+    match (ty, v) {
+        (LocalType::F32, _) => {
+            quote!(__e.load_const(&::hao::dotnet::il::Const::R4(#toks as f32));)
+        }
+        (LocalType::F64, _) => {
+            quote!(__e.load_const(&::hao::dotnet::il::Const::R8(#toks as f64));)
+        }
+        // A float literal with an integer target still narrows through the `as`.
+        (LocalType::I64, Operand::Int(_)) => quote!(__e.ldc_i8(#toks);),
+        (_, Operand::Int(_)) => quote!(__e.ldc_i4(#toks);),
+        // A float literal assigned to an integer local: push `r8` (user error is
+        // caught by the verifier rather than silently truncated here).
+        (_, Operand::Float(_)) => {
+            quote!(__e.load_const(&::hao::dotnet::il::Const::R8(#toks as f64));)
+        }
+        (_, Operand::Local(_)) => unreachable!(),
     }
 }
 
@@ -252,7 +284,7 @@ fn emit_stmt(
         }
         Stmt::LetConst { dst, ty, v } => {
             let decl = declare_local(dst, ty);
-            let push = ty.push_lit(v);
+            let push = emit_const(ty, v);
             quote! { #decl #push #dst.store(__e); }
         }
         Stmt::LetBinop { dst, ty, a, op, b } => {
@@ -380,28 +412,38 @@ fn emit_stmt(
         }
         Stmt::While { cond, body } => {
             let b = emit_stmts(body, rty, leave, true, ctx);
-            let condtoks = match cond {
-                WhileCond::Cmp { a, op, b } => quote! {
-                    #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
-                },
-                WhileCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
-                WhileCond::Call { m, args } => {
-                    let a = emit_args(args);
-                    let call = emit_call(m);
-                    quote!(#a #call)
+            match cond {
+                // A single (possibly-negated-leaf lowers verbatim as the former
+                // single-condition loop test: `cond; brfalse end`.
+                Cond::Leaf(leaf) => {
+                    let condtoks = emit_cond_value(leaf, ctx);
+                    quote! {{
+                        let __continue = __e.label();
+                        let __end = __e.label();
+                        __e.mark(__continue);
+                        #condtoks
+                        __e.branch(::hao::dotnet::il::OpCode::Brfalse, __end);
+                        #b
+                        __e.branch(::hao::dotnet::il::OpCode::Br, __continue);
+                        __e.mark(__end);
+                    }}
                 }
-                WhileCond::Truthy(x) => quote!(#x.load(__e);),
-            };
-            quote! {{
-                let __continue = __e.label();
-                let __end = __e.label();
-                __e.mark(__continue);
-                #condtoks
-                __e.branch(::hao::dotnet::il::OpCode::Brfalse, __end);
-                #b
-                __e.branch(::hao::dotnet::il::OpCode::Br, __continue);
-                __e.mark(__end);
-            }}
+                // A composed condition short-circuits to the loop exit when false.
+                _ => {
+                    let mut n: u32 = 0;
+                    let end = cond_label(&mut n);
+                    let bf = emit_branch_if_false(cond, &end, ctx, &mut n);
+                    quote! {{
+                        let __continue = __e.label();
+                        let #end = __e.label();
+                        __e.mark(__continue);
+                        #bf
+                        #b
+                        __e.branch(::hao::dotnet::il::OpCode::Br, __continue);
+                        __e.mark(#end);
+                    }}
+                }
+            }
         }
         Stmt::Switch {
             idx,
@@ -431,57 +473,19 @@ fn emit_stmt(
                 __e.mark(__end);
             }}
         }
-        Stmt::If {
-            not,
-            cond,
-            then,
-            els,
-        } => {
-            let t = emit_stmts(then, rty, leave, in_loop, ctx);
-            let condtoks = match cond {
-                IfCond::Eq { a, b } => quote! {
-                    #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
-                },
-                IfCond::Ne { a, b } => quote! {
-                    #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
-                    __e.ldc_i4(0); __e.op(::hao::dotnet::il::OpCode::Ceq);
-                },
-                IfCond::Cmp { a, op, b } => quote! {
-                    #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
-                },
-                IfCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
-                IfCond::Call { m, args } => {
-                    let a = emit_args(args);
-                    let call = emit_call(m);
-                    quote! { #a #call }
-                }
-                IfCond::Truthy(x) => quote!(#x.load(__e);),
-            };
-            match (not, els) {
-                // `if cond { t } else { e }`
-                (false, Some(els)) => {
-                    let e = emit_stmts(els, rty, leave, in_loop, ctx);
-                    quote! { #condtoks __e.if_else(|__e| { #t }, |__e| { #e }); }
-                }
-                (false, None) => quote! { #condtoks __e.if_then(|__e| { #t }); },
-                // `if !cond { t } else { e }` ≡ `if cond { e } else { t }`.
-                (true, Some(els)) => {
-                    let e = emit_stmts(els, rty, leave, in_loop, ctx);
-                    quote! { #condtoks __e.if_else(|__e| { #e }, |__e| { #t }); }
-                }
-                // `if !cond { t }` — run `t` when the condition is false (brtrue
-                // skips it when true/non-null), the mirror of `if_then`'s brfalse.
-                (true, None) => quote! {
-                    #condtoks
-                    {
-                        let __skip = __e.label();
-                        __e.branch(::hao::dotnet::il::OpCode::Brtrue, __skip);
-                        #t
-                        __e.mark(__skip);
-                    }
-                },
+        // A bare leaf (or a negated leaf) keeps the former single-condition
+        // lowering verbatim (`if_then`/`if_else`, or the `brtrue`-skip for `!`);
+        // `&&`/`||` build a short-circuit branch chain instead.
+        Stmt::If { cond, then, els } => match cond {
+            Cond::Leaf(leaf) => emit_leaf_if(leaf, false, then, els, rty, leave, in_loop, ctx),
+            Cond::Not(inner) if matches!(**inner, Cond::Leaf(_)) => {
+                let Cond::Leaf(leaf) = &**inner else {
+                    unreachable!()
+                };
+                emit_leaf_if(leaf, true, then, els, rty, leave, in_loop, ctx)
             }
-        }
+            _ => emit_composed_if(cond, then, els, rty, leave, in_loop, ctx),
+        },
         Stmt::Raw {
             binding,
             result_binding,
@@ -528,6 +532,185 @@ fn emit_stmt(
             let a = emit_args(args);
             let call = emit_call(m);
             quote! { #a #call }
+        }
+    }
+}
+
+/// Emit the IL that pushes a leaf condition's truth value onto the stack (an
+/// `i4` 0/1 for a comparison, or the raw call/local result for a truthiness
+/// test). Shared by the single-condition lowering and the short-circuit chains.
+fn emit_cond_value(cond: &IfCond, ctx: &GroupCtx) -> TokenStream {
+    match cond {
+        IfCond::Eq { a, b } => quote! {
+            #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
+        },
+        IfCond::Ne { a, b } => quote! {
+            #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
+            __e.ldc_i4(0); __e.op(::hao::dotnet::il::OpCode::Ceq);
+        },
+        IfCond::Cmp { a, op, b } => quote! {
+            #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
+        },
+        IfCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
+        IfCond::Call { m, args } => {
+            let a = emit_args(args);
+            let call = emit_call(m);
+            quote! { #a #call }
+        }
+        IfCond::Truthy(x) => quote!(#x.load(__e);),
+    }
+}
+
+/// The former single-condition `if` lowering: a leaf (optionally negated by a
+/// single `!`) via `if_then`/`if_else`, with `if !cond { t }` emitting the
+/// `brtrue`-skip. Kept verbatim so a plain `if`/`else` emits identical IL.
+#[allow(clippy::too_many_arguments)]
+fn emit_leaf_if(
+    leaf: &IfCond,
+    not: bool,
+    then: &[Stmt],
+    els: &Option<Vec<Stmt>>,
+    rty: &LocalType,
+    leave: &TokenStream,
+    in_loop: bool,
+    ctx: &GroupCtx,
+) -> TokenStream {
+    let t = emit_stmts(then, rty, leave, in_loop, ctx);
+    let condtoks = emit_cond_value(leaf, ctx);
+    match (not, els) {
+        // `if cond { t } else { e }`
+        (false, Some(els)) => {
+            let e = emit_stmts(els, rty, leave, in_loop, ctx);
+            quote! { #condtoks __e.if_else(|__e| { #t }, |__e| { #e }); }
+        }
+        (false, None) => quote! { #condtoks __e.if_then(|__e| { #t }); },
+        // `if !cond { t } else { e }` ≡ `if cond { e } else { t }`.
+        (true, Some(els)) => {
+            let e = emit_stmts(els, rty, leave, in_loop, ctx);
+            quote! { #condtoks __e.if_else(|__e| { #e }, |__e| { #t }); }
+        }
+        // `if !cond { t }` — run `t` when the condition is false (brtrue skips it
+        // when true/non-null), the mirror of `if_then`'s brfalse.
+        (true, None) => quote! {
+            #condtoks
+            {
+                let __skip = __e.label();
+                __e.branch(::hao::dotnet::il::OpCode::Brtrue, __skip);
+                #t
+                __e.mark(__skip);
+            }
+        },
+    }
+}
+
+/// A fresh label ident for a short-circuit branch chain (`__cc_<n>`); unique per
+/// `if`/`while`, so nested chains in the same block never collide.
+fn cond_label(n: &mut u32) -> Ident {
+    let id = format_ident!("__cc_{}", *n);
+    *n += 1;
+    id
+}
+
+/// Emit code that evaluates `cond` with short-circuit semantics and branches to
+/// `target` when the whole condition is **false** (falling through when true).
+fn emit_branch_if_false(cond: &Cond, target: &Ident, ctx: &GroupCtx, n: &mut u32) -> TokenStream {
+    match cond {
+        Cond::Leaf(leaf) => {
+            let v = emit_cond_value(leaf, ctx);
+            quote! { #v __e.branch(::hao::dotnet::il::OpCode::Brfalse, #target); }
+        }
+        Cond::Not(inner) => emit_branch_if_true(inner, target, ctx, n),
+        // `l && r` false ⇐ either operand false: short-circuit on the first.
+        Cond::And(l, r) => {
+            let a = emit_branch_if_false(l, target, ctx, n);
+            let b = emit_branch_if_false(r, target, ctx, n);
+            quote! { #a #b }
+        }
+        // `l || r` false ⇐ both false: if `l` is true, skip past `r` (fall through
+        // to the true continuation); otherwise test `r`.
+        Cond::Or(l, r) => {
+            let keep = cond_label(n);
+            let a = emit_branch_if_true(l, &keep, ctx, n);
+            let b = emit_branch_if_false(r, target, ctx, n);
+            quote! {
+                let #keep = __e.label();
+                #a
+                #b
+                __e.mark(#keep);
+            }
+        }
+    }
+}
+
+/// The dual of [`emit_branch_if_false`]: branch to `target` when `cond` is
+/// **true**, falling through when false.
+fn emit_branch_if_true(cond: &Cond, target: &Ident, ctx: &GroupCtx, n: &mut u32) -> TokenStream {
+    match cond {
+        Cond::Leaf(leaf) => {
+            let v = emit_cond_value(leaf, ctx);
+            quote! { #v __e.branch(::hao::dotnet::il::OpCode::Brtrue, #target); }
+        }
+        Cond::Not(inner) => emit_branch_if_false(inner, target, ctx, n),
+        // `l || r` true ⇐ either operand true: short-circuit on the first.
+        Cond::Or(l, r) => {
+            let a = emit_branch_if_true(l, target, ctx, n);
+            let b = emit_branch_if_true(r, target, ctx, n);
+            quote! { #a #b }
+        }
+        // `l && r` true ⇐ both true: if `l` is false, skip past `r`; else test `r`.
+        Cond::And(l, r) => {
+            let skip = cond_label(n);
+            let a = emit_branch_if_false(l, &skip, ctx, n);
+            let b = emit_branch_if_true(r, target, ctx, n);
+            quote! {
+                let #skip = __e.label();
+                #a
+                #b
+                __e.mark(#skip);
+            }
+        }
+    }
+}
+
+/// A composed `if` (`&&`/`||`/`!`/parentheses): evaluate the condition with
+/// short-circuit branches to an `else`/skip label, then the arm bodies.
+#[allow(clippy::too_many_arguments)]
+fn emit_composed_if(
+    cond: &Cond,
+    then: &[Stmt],
+    els: &Option<Vec<Stmt>>,
+    rty: &LocalType,
+    leave: &TokenStream,
+    in_loop: bool,
+    ctx: &GroupCtx,
+) -> TokenStream {
+    let t = emit_stmts(then, rty, leave, in_loop, ctx);
+    let mut n: u32 = 0;
+    let elsel = cond_label(&mut n);
+    match els {
+        None => {
+            let bf = emit_branch_if_false(cond, &elsel, ctx, &mut n);
+            quote! {{
+                let #elsel = __e.label();
+                #bf
+                #t
+                __e.mark(#elsel);
+            }}
+        }
+        Some(els) => {
+            let e = emit_stmts(els, rty, leave, in_loop, ctx);
+            let endl = cond_label(&mut n);
+            let bf = emit_branch_if_false(cond, &elsel, ctx, &mut n);
+            quote! {{
+                let #elsel = __e.label();
+                let #endl = __e.label();
+                #bf
+                #t
+                __e.branch(::hao::dotnet::il::OpCode::Br, #endl);
+                __e.mark(#elsel);
+                #e
+                __e.mark(#endl);
+            }}
         }
     }
 }

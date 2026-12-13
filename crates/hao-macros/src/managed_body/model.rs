@@ -76,11 +76,16 @@ pub(crate) struct Catch {
     pub(crate) body: Block,
 }
 
-/// A binop/compound/index operand: a local name or an integer literal.
+/// A binop/compound/index operand: a local name, an integer literal, or a
+/// floating-point literal.
 #[derive(Clone)]
 pub(crate) enum Operand {
     Local(Ident),
     Int(TokenStream),
+    /// A float literal (`ldc.r8`). The stack's unified `F` type lets an `r8`
+    /// literal mix with `r4`/`r8` locals in arithmetic, so a single variant
+    /// suffices; a typed bare constant (`let x: f32 = …;`) narrows to `r4`.
+    Float(TokenStream),
 }
 
 /// Comma-separated call arguments: a local, `const expr`, or `str expr`.
@@ -128,7 +133,9 @@ pub(crate) enum Stmt {
     LetConst {
         dst: Ident,
         ty: LocalType,
-        v: LitInt,
+        /// A bare numeric constant RHS (an [`Operand::Int`] or [`Operand::Float`],
+        /// never a local); pushed with a load matching the declared type.
+        v: Operand,
     },
     LetBinop {
         dst: Ident,
@@ -204,7 +211,7 @@ pub(crate) enum Stmt {
         body: Vec<Stmt>,
     },
     While {
-        cond: WhileCond,
+        cond: Cond,
         body: Vec<Stmt>,
     },
     Switch {
@@ -213,9 +220,7 @@ pub(crate) enum Stmt {
         default: Vec<Stmt>,
     },
     If {
-        /// `true` for `if !<cond>` — the condition is logically negated.
-        not: bool,
-        cond: IfCond,
+        cond: Cond,
         then: Vec<Stmt>,
         els: Option<Vec<Stmt>>,
     },
@@ -284,24 +289,18 @@ pub(crate) enum ResultSource {
     Call { m: Ident, args: Vec<Arg> },
 }
 
-pub(crate) enum WhileCond {
-    Cmp {
-        a: Ident,
-        op: Ident,
-        b: Ident,
-    },
-    /// `recv.m(args)` — the loop runs while the call returns truthy.
-    RecvCall {
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    /// `m(args)` — a static/direct call condition.
-    Call {
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    Truthy(Ident),
+/// A composable boolean condition for `if`/`while`. A bare [`Cond::Leaf`] (or a
+/// negated leaf) lowers exactly like the former single-condition form; `&&`/`||`
+/// (and `!`/parentheses) build a tree lowered to a short-circuit branch chain.
+pub(crate) enum Cond {
+    /// A single comparison / call / truthy test.
+    Leaf(IfCond),
+    /// `!<cond>` — logical negation (swaps the branch sense when lowered).
+    Not(Box<Cond>),
+    /// `<a> && <b>` — short-circuit conjunction.
+    And(Box<Cond>, Box<Cond>),
+    /// `<a> || <b>` — short-circuit disjunction.
+    Or(Box<Cond>, Box<Cond>),
 }
 
 pub(crate) enum IfCond {

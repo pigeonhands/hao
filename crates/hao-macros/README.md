@@ -15,8 +15,8 @@ spanned error messages.
 ## `managed_body!`
 
 A `MethodBody` of managed calls with typed locals and imperative control flow —
-`let`, arithmetic, `if`/`while`/`loop`/`for`/`switch`, arrays, and a `raw` escape
-hatch:
+`let`, integer and floating-point arithmetic, `if`/`while`/`loop`/`for`/`switch`,
+arrays, and a `raw` escape hatch:
 
 ```rust
 // int Sum(int n) { int sum = 0; for (int i = 0; i < n; i++) sum += i; return sum; }
@@ -31,6 +31,41 @@ let body = hao::managed_body! {
             i += 1;
         }
         return sum;            // sugar for `result = sum; return;`
+    },
+};
+```
+
+Arithmetic works on `f32`/`f64` locals with the same operators — float literals
+load as the right `ldc.r4`/`ldc.r8` constant, so no `raw` escape is needed:
+
+```rust
+// double Scale(double x) { double y = x * 1.5; return y + 0.5; }
+let body = hao::managed_body! {
+    params(x: f64),
+    result: f64,
+    body {
+        let y: f64 = x * 1.5;
+        let z: f64 = y + 0.5;
+        return z;
+    },
+};
+```
+
+`if` and `while` conditions compose with `&&`, `||`, `!` and parentheses, and
+lower to a short-circuit branch chain (a bare comparison keeps its original
+single-branch lowering):
+
+```rust
+// if (a < b && !(c == d)) result = a;  else  result = b;
+let body = hao::managed_body! {
+    params(a: i32, b: i32, c: i32, d: i32),
+    result: i32 = 0,
+    body {
+        if a < b && !(c == d) {
+            result = a;
+        } else {
+            result = b;
+        }
     },
 };
 ```
