@@ -40,9 +40,18 @@ impl<'a> PEImage<'a> {
         self.pe.sections.find_rva(rva as usize)
     }
 
-    /// Not implemented: always panics.
-    pub fn rva_to_file_offset_(&self, _rva: u32) -> Result<usize> {
-        todo!()
+    /// The file offset that `rva` maps to, via the section that contains it.
+    ///
+    /// Fails with [`BadRva`](HaoError::BadRva) when no section contains `rva`, or
+    /// when it falls in a section's zero-filled tail (addresses backed by no bytes
+    /// on disk, i.e. `virtual_size` beyond `size_of_raw_data`).
+    pub fn rva_to_file_offset(&self, rva: u32) -> Result<usize> {
+        let section = self.rva_to_section(rva).ok_or(HaoError::BadRva(rva))?;
+        let (start, end) = section.get_data_range(rva as usize);
+        if start >= end {
+            return Err(HaoError::BadRva(rva));
+        }
+        Ok(start)
     }
 
     /// A reader over the section data starting at `rva`, cut to `size` bytes if
