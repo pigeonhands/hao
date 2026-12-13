@@ -114,12 +114,21 @@ impl<'a> StreamHeader<'a> {
         let stream_size: u32 = r.read()?;
 
         let name = {
-            let str_view = r.view_slice(32)?;
+            // The name is a null-terminated string padded to a 4-byte boundary,
+            // at most 32 bytes. Only require what is actually present: a valid
+            // final stream header's padded name can end fewer than 32 bytes
+            // before the stream data, so insisting on a full 32-byte view would
+            // reject it.
+            let max = r.remaining().min(32);
+            let str_view = r.view_slice(max)?;
 
-            let terminator = str_view
-                .iter()
-                .position(|c| *c == 0)
-                .unwrap_or(str_view.len());
+            let terminator =
+                str_view
+                    .iter()
+                    .position(|c| *c == 0)
+                    .ok_or(HaoError::BadImageFormat(
+                        "metadata stream name is not null-terminated",
+                    ))?;
             let stream_name = String::from_utf8_lossy(&str_view[..terminator]);
 
             // Advance by the real on-disk length: the raw name bytes plus the
@@ -127,13 +136,7 @@ impl<'a> StreamHeader<'a> {
             // count (`terminator`), not `stream_name.len()`: lossy UTF-8 expands
             // any byte >= 0x80 to U+FFFD (3 bytes), which would over-advance and
             // desync every later stream header.
-            let on_disk_len = if terminator != str_view.len() {
-                (terminator + 1 + 3) & !3
-            } else {
-                str_view.len()
-            };
-
-            r.offset(on_disk_len)?;
+            r.offset((terminator + 1 + 3) & !3)?;
             stream_name
         };
 
@@ -181,5 +184,39 @@ mod tests {
         assert_eq!(b.offset, 0x3333_3333);
         assert_eq!(b.stream_size, 0x4444_4444);
         assert_eq!(b.name, "#~");
+    }
+
+    /// A final stream header whose padded name ends fewer than 32 bytes before
+    /// the end of the buffer must still read: requiring a full 32-byte view
+    /// would reject an otherwise valid header.
+    #[test]
+    fn short_final_header_is_accepted() {
+        #[rustfmt::skip]
+        let data: [u8; 12] = [
+            0x55, 0x55, 0x55, 0x55, // offset
+            0x66, 0x66, 0x66, 0x66, // size
+            0x23, 0x7E, 0x00, 0x00, // name "#~\0\0", no trailing bytes
+        ];
+
+        let mut r = DataReader::new(&data);
+        let h = StreamHeader::from_reader(&mut r).unwrap();
+        assert_eq!(h.offset, 0x5555_5555);
+        assert_eq!(h.stream_size, 0x6666_6666);
+        assert_eq!(h.name, "#~");
+        assert_eq!(r.position(), 12);
+    }
+
+    /// A name with no NUL within the available bytes is malformed and must be a
+    /// clean error, not a panic.
+    #[test]
+    fn unterminated_name_is_an_error() {
+        #[rustfmt::skip]
+        let data: [u8; 12] = [
+            0x00, 0x00, 0x00, 0x00, // offset
+            0x00, 0x00, 0x00, 0x00, // size
+            0x41, 0x41, 0x41, 0x41, // name bytes with no NUL
+        ];
+        let mut r = DataReader::new(&data);
+        assert!(StreamHeader::from_reader(&mut r).is_err());
     }
 }
