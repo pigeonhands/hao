@@ -12,6 +12,7 @@ pub mod builtin;
 pub mod constant_pool;
 pub mod constants;
 pub mod controlflow;
+pub mod field_proxy;
 #[cfg(feature = "integrity")]
 pub mod integrity;
 pub mod mba;

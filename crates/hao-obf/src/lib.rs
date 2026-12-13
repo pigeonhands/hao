@@ -51,7 +51,8 @@ use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection, Symbol};
 use protections::{
-    anti_debug, anti_ildasm, constants, controlflow, opaque, reference_proxy, rename, typescramble,
+    anti_debug, anti_ildasm, constants, controlflow, field_proxy, opaque, reference_proxy, rename,
+    typescramble,
 };
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
@@ -95,8 +96,8 @@ impl Obfuscator {
 
     /// An obfuscator with a curated subset of the built-in protections, at
     /// their default settings, in the recommended order (constants, reference
-    /// proxy, rename, anti-debug, control-flow, opaque predicates, type
-    /// scramble, anti-ILDASM).
+    /// proxy, field proxy, rename, anti-debug, control-flow, opaque predicates,
+    /// type scramble, anti-ILDASM).
     ///
     /// This is deliberately *not* every protection: the heavy or opt-in ones —
     /// VM virtualization ([`protections::vm`]), RSA-signed
@@ -108,6 +109,7 @@ impl Obfuscator {
         Self::new()
             .add_protection(constants::Constants::default())
             .add_protection(reference_proxy::ReferenceProxy::default())
+            .add_protection(field_proxy::FieldProxy::default())
             .add_protection(rename::Rename::default())
             .add_protection(anti_debug::AntiDebug::default())
             .add_protection(controlflow::ControlFlow::default())
