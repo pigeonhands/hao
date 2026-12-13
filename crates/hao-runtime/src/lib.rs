@@ -35,6 +35,7 @@
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod attach;
 pub mod bindings;
+pub mod call;
 pub mod console;
 #[cfg(feature = "coreclr")]
 mod coreclr;
@@ -56,6 +57,7 @@ pub mod rewrite;
 use std::{ffi::c_void, path::Path, sync::Arc};
 
 pub use bindings::{BoundAssembly, Object};
+pub use call::{CallArgs, ClrAbi, ClrObject};
 pub use error::{Error, Result};
 
 /// The `hao` assembly-editing crate, re-exported so downstream crates can
@@ -407,6 +409,71 @@ impl Runtime {
             Inner::CoreClr(clr) => clr.invoke_float(ptr, args),
             #[cfg(feature = "mono")]
             Inner::Mono(_) => Ok(unsafe { jit::call_native_float(ptr, args) }),
+        }
+    }
+
+    /// Calls the managed method at `method` (a native pointer from
+    /// [`method_pointer`](Self::method_pointer) and friends, as a `usize`) with a
+    /// typed argument tuple, marshalling the arguments and return value.
+    ///
+    /// Unlike the raw [`invoke`](Self::invoke), which packs every argument into
+    /// integer slots, this dispatches through a correctly typed `extern "C"`
+    /// function, so `f32`/`f64` arguments are passed in floating-point registers
+    /// and the return type can be any [`ClrAbi`] type. See the [`call`](crate::call)
+    /// module for the marshalled types and their limits.
+    ///
+    /// ```no_run
+    /// # use hao_runtime::{Runtime, ClrObject};
+    /// # fn f(runtime: &Runtime, method: usize) -> hao_runtime::Result<()> {
+    /// let sum: f64 = runtime.call(method, (2i32, 3.5f64, 1.25f32))?;
+    /// # let _ = sum;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Safety note
+    /// The argument and return types are not checked against the method's real
+    /// signature (hao-runtime does not reflect it here); a mismatch is undefined
+    /// behaviour, exactly like calling a wrongly transmuted
+    /// [`method_pointer`](Self::method_pointer).
+    pub fn call<Args: CallArgs, R: ClrAbi>(&self, method: usize, args: Args) -> Result<R> {
+        // A no-op on CoreCLR; registers the thread with the GC on Mono.
+        self.attach_thread();
+        Ok(unsafe { args.call::<R>(method) })
+    }
+
+    /// Allocates a managed `System.String` holding `value` and returns its
+    /// address as a [`ClrObject`], ready to pass to a typed [`call`](Self::call).
+    ///
+    /// The address is a bare GC pointer with the same "use before the next
+    /// allocation or collection" contract as [`enumerate`](Self::enumerate);
+    /// pass it into the call that needs it right away.
+    ///
+    /// CoreCLR only: on Mono it returns [`Error::Other`].
+    pub fn new_managed_string(&self, value: &str) -> Result<ClrObject> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(clr) => clr.alloc_string(value).map(ClrObject),
+            #[cfg(feature = "mono")]
+            Inner::Mono(_) => Err(Error::Other(
+                "new_managed_string isn't supported on Mono".into(),
+            )),
+        }
+    }
+
+    /// Reads a managed `System.String` at `object`'s address into a Rust
+    /// [`String`], or `None` for the null reference.
+    ///
+    /// `object` must be a `System.String` returned from managed code (e.g. by a
+    /// typed [`call`](Self::call)) and still live. CoreCLR only: on Mono it
+    /// returns [`Error::Other`].
+    pub fn read_managed_string(&self, object: ClrObject) -> Result<Option<String>> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(clr) => Ok(clr.read_string(object.0)),
+            #[cfg(feature = "mono")]
+            Inner::Mono(_) => Err(Error::Other(
+                "read_managed_string isn't supported on Mono".into(),
+            )),
         }
     }
 

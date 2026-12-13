@@ -84,6 +84,10 @@ type ResumeGC = unsafe extern "system" fn();
 /// so it is callable from a cooperative-mode thread; both the argument and the
 /// returned `object[]` cross as the object's address.
 type Enumerate = unsafe extern "system" fn(usize) -> usize;
+/// `Hao.Loader::AllocString` — `object AllocString(IntPtr utf16)`. Non-`[UnmanagedCallersOnly]`
+/// (it allocates), so it is called from a cooperative-mode thread; the returned
+/// string crosses back as its raw object address.
+type AllocString = unsafe extern "system" fn(usize) -> usize;
 
 /// `GetFunctionPointer`'s sentinel for a `[UnmanagedCallersOnly]` method.
 const UNMANAGED_CALLERS_ONLY: *const CharT = usize::MAX as *const CharT;
@@ -317,6 +321,8 @@ pub(crate) struct CoreClr {
     // Resolution is `[UnmanagedCallersOnly]`-based and must happen off a
     // cooperative-mode thread; the cached pointer is then callable on one.
     enumerate: OnceLock<usize>,
+    // `Hao.Loader::AllocString`, JIT-compiled and cached on first use.
+    alloc_string: OnceLock<usize>,
 }
 
 // The ComponentActivator delegates are thread safe.
@@ -337,6 +343,7 @@ impl CoreClr {
             loader: OnceLock::new(),
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
+            alloc_string: OnceLock::new(),
             _coreclr: Some(coreclr),
         })
     }
@@ -365,6 +372,7 @@ impl CoreClr {
             loader: OnceLock::new(),
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
+            alloc_string: OnceLock::new(),
             _coreclr: None,
         })
     }
@@ -644,6 +652,54 @@ impl CoreClr {
             out.push(unsafe { std::ptr::read((array + 16 + i * 8) as *const usize) });
         }
         Ok(out)
+    }
+
+    /// Allocates a managed `System.String` from `value` and returns its raw
+    /// object address. Resolves and caches the `Hao.Loader::AllocString` helper
+    /// on first use (JIT-compiled via `method_pointer`, like `Enumerate`).
+    ///
+    /// The returned address is a live GC pointer with the same contract as
+    /// [`enumerate`](Self::enumerate): valid until the next managed allocation or
+    /// collection may move it.
+    pub fn alloc_string(&self, value: &str) -> Result<usize> {
+        let ptr = match self.alloc_string.get() {
+            Some(ptr) => *ptr,
+            None => {
+                let ptr = self.method_pointer(LOADER, "Hao.Loader", "AllocString")? as usize;
+                let _ = self.alloc_string.set(ptr);
+                ptr
+            }
+        };
+        // `AllocString` reads the buffer with `Marshal.PtrToStringAuto`, so it
+        // must be encoded the same way as the loader's other string arguments.
+        let buffer = wide(value);
+        let func: AllocString = unsafe { std::mem::transmute::<usize, AllocString>(ptr) };
+        let object = unsafe { func(buffer.as_ptr() as usize) };
+        if object == 0 {
+            return Err(Error::Other(format!(
+                "could not allocate a managed string for {value:?}"
+            )));
+        }
+        Ok(object)
+    }
+
+    /// Reads a managed `System.String` at `addr` into a Rust [`String`], or
+    /// `None` for the null reference. `addr` must be a live `System.String`.
+    ///
+    /// The CoreCLR string layout on 64-bit is `[MethodTable:8][length:i32 @ +8]
+    /// [chars:u16... @ +12]`.
+    pub fn read_string(&self, addr: usize) -> Option<String> {
+        if addr == 0 {
+            return None;
+        }
+        let len = unsafe { std::ptr::read((addr + 8) as *const i32) };
+        if len < 0 {
+            return None;
+        }
+        let len = len as usize;
+        let chars = (addr + 12) as *const u16;
+        let slice = unsafe { std::slice::from_raw_parts(chars, len) };
+        Some(String::from_utf16_lossy(slice))
     }
 
     /// The .NET major version this runtime was started or attached with.

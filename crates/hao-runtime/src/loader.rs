@@ -392,6 +392,22 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     },
                     catch |_e| {}, // discard; result stays null
                 };
+
+                // Allocates a managed string from a native `char_t` buffer and
+                // returns the object itself, so its address crosses back to Rust
+                // like `Enumerate`'s array does. NOT unmanaged_callers_only: it
+                // allocates, so it runs on a cooperative-mode thread via its JIT
+                // entry, resolved with `method_pointer`.
+                //
+                // `result` is typed `object` so the string reference is returned
+                // as its raw address; the catch leaves it null on failure.
+                fn AllocString(utf16: nint) -> object = managed {
+                    exception: exception.clone(),
+                    body {
+                        result = Marshal.PtrToStringAuto(utf16);
+                    },
+                    catch |_e| {},
+                };
             }
         }?;
         module.write()
