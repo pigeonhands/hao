@@ -507,18 +507,15 @@ pub(crate) fn register<F: Any + Send + Sync>(stub: usize, callback: F) {
         .push((stub, callback));
 }
 
-fn callback<F: Any>(stub: usize) -> &'static F {
+fn callback<F: Any>(stub: usize) -> Option<&'static F> {
     let callbacks = CALLBACKS.read().unwrap_or_else(|e| e.into_inner());
+    // The callbacks are `Box::leak`'d, so the `&F` is genuinely `'static` and
+    // outlives this read guard.
     callbacks
         .iter()
         .rev()
         .find(|(s, _)| *s == stub)
         .and_then(|(_, c)| c.downcast_ref::<F>())
-        .unwrap_or_else(|| {
-            tracing::error!("no callback registered for hook {:#x}, aborting", stub);
-            eprintln!("[hao] no callback registered for hook {:#x}", stub);
-            std::process::abort()
-        })
 }
 
 macro_rules! arity {
@@ -546,8 +543,23 @@ macro_rules! arity {
         {
             // Must come first: the hook passes the original code in registers.
             let code = hooking::original_function_ptr().map_or(std::ptr::null_mut(), |p| p.as_ptr());
-            let callback = callback::<F>(code as usize);
-            callback($($v,)* Original { code, method, _marker: PhantomData })
+            match callback::<F>(code as usize) {
+                Some(callback) => callback($($v,)* Original { code, method, _marker: PhantomData }),
+                // The hook fired before its callback was registered: call the
+                // original rather than aborting the whole game process.
+                None if !code.is_null() => {
+                    let original: extern "C-unwind" fn($($t,)* MethodInfo) -> R =
+                        unsafe { std::mem::transmute(code) };
+                    original($($v,)* method)
+                }
+                None => {
+                    tracing::error!(
+                        "hao-il2cpp-runtime: no callback or original for hook {:#x}",
+                        code as usize
+                    );
+                    std::process::abort()
+                }
+            }
         }
 
         impl<$($t: Il2CppValue,)*> MethodArgs for ($($t,)*) {
@@ -1025,7 +1037,10 @@ extern "C" fn generic_hook_dispatch(
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
 ) -> hooking::DispatchResult {
-    let entry = callback::<GenericHookEntry>(original);
+    let Some(entry) = callback::<GenericHookEntry>(original) else {
+        // No callback registered yet: let the original run.
+        return hooking::DispatchResult::Passthrough;
+    };
     let regs = hooking::SavedRegs { int_regs, sse_regs };
 
     let action = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1044,7 +1059,9 @@ extern "C" fn generic_hook_dispatch(
 /// Looks up the block flag for the hook whose original function stub is at
 /// `original`. Called from the naked trampoline.
 extern "C" fn void_block_check(original: usize) -> bool {
-    let state_ptr = callback::<usize>(original);
+    let Some(state_ptr) = callback::<usize>(original) else {
+        return false; // no block-state registered: don't block.
+    };
     let state = unsafe { &*(*state_ptr as *const std::sync::atomic::AtomicBool) };
     state.load(std::sync::atomic::Ordering::Relaxed)
 }

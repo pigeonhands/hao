@@ -49,8 +49,13 @@ pub(crate) fn install() {
 }
 
 unsafe extern "C" fn hooked_dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void {
-    let original = hooking::original_function_ptr().expect("original in dlsym hook");
-    let original: DlsymFn = std::mem::transmute(original.as_ptr());
+    // Never panic across this `extern "C"` boundary (UB when unwinding into the
+    // caller): if the trampoline isn't available yet, defer to the real dlsym,
+    // which itself falls back to libc's `dlsym`.
+    let Some(original_ptr) = hooking::original_function_ptr() else {
+        return real_dlsym(handle, symbol);
+    };
+    let original: DlsymFn = std::mem::transmute(original_ptr.as_ptr());
     REAL_DLSYM.get_or_init(|| original);
 
     // RTLD_NEXT (-1) and RTLD_DEFAULT (0) are our own code looking up real

@@ -261,7 +261,11 @@ mod intercept {
     }
 
     extern "C" fn open_detour(path: *const c_char, flags: c_int, mode: c_int) -> c_int {
-        let original = hooking::original_function_ptr().expect("original! inside the open hook");
+        // Never panic across this `extern "C"` boundary (UB in the game's libc call
+        // path). Without the trampoline there is no real open to forward to, so fail.
+        let Some(original) = hooking::original_function_ptr() else {
+            return -1;
+        };
         let original: unsafe extern "C" fn(*const c_char, c_int, c_int) -> c_int =
             unsafe { std::mem::transmute(original.as_ptr()) };
         match redirect(path) {
@@ -276,7 +280,10 @@ mod intercept {
         flags: c_int,
         mode: c_int,
     ) -> c_int {
-        let original = hooking::original_function_ptr().expect("original! inside the openat hook");
+        // See `open_detour`: fail rather than unwind if the trampoline is missing.
+        let Some(original) = hooking::original_function_ptr() else {
+            return -1;
+        };
         let original: unsafe extern "C" fn(c_int, *const c_char, c_int, c_int) -> c_int =
             unsafe { std::mem::transmute(original.as_ptr()) };
         match redirect(path) {

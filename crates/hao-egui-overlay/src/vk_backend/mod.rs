@@ -1284,8 +1284,16 @@ unsafe extern "C" fn hooked_queue_present(
     queue: vk::Queue,
     present_info: *const vk::PresentInfoKHR,
 ) -> vk::Result {
-    let ds_guard = DEVICE_MAP.lock().unwrap();
-    let ds = ds_guard.as_ref().unwrap();
+    // Graceful lookups instead of `unwrap`: this is an `extern "C"` boundary, so a
+    // panic unwinding into the Vulkan driver is UB. If the device map isn't ready
+    // we have no real-present pointer to forward to, so report success and drop the
+    // frame rather than crash.
+    let Ok(ds_guard) = DEVICE_MAP.lock() else {
+        return vk::Result::SUCCESS;
+    };
+    let Some(ds) = ds_guard.as_ref() else {
+        return vk::Result::SUCCESS;
+    };
     let info = &*present_info;
 
     let wait_sems = if info.wait_semaphore_count > 0 {
@@ -1296,27 +1304,25 @@ unsafe extern "C" fn hooked_queue_present(
     let image_indices =
         std::slice::from_raw_parts(info.p_image_indices, info.swapchain_count as usize);
 
-    let mut state = STATE.lock().unwrap();
-    let mut our_sem = vk::Semaphore::null();
-    if let Some(overlay) = state.as_mut() {
-        if info.swapchain_count > 0 {
-            our_sem = overlay.render_frame(ds, image_indices[0], wait_sems);
-        }
-    }
-    drop(state);
+    // Render the overlay under a panic firewall. Any panic in egui/Vulkan rendering
+    // is contained here (no overlay this frame) and never unwinds into the driver.
+    let our_sem = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut state = STATE.lock().ok()?;
+        let overlay = state.as_mut()?;
+        (info.swapchain_count > 0).then(|| overlay.render_frame(ds, image_indices[0], wait_sems))
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(vk::Semaphore::null());
 
+    // Always forward to the real present, with our semaphore spliced in if we drew.
     if our_sem != vk::Semaphore::null() {
         let mut modified = *info;
         modified.wait_semaphore_count = 1;
         modified.p_wait_semaphores = &our_sem;
-        let result = (ds.real_queue_present)(queue, &modified);
-        drop(ds_guard);
-        return result;
+        return (ds.real_queue_present)(queue, &modified);
     }
-
-    let result = (ds.real_queue_present)(queue, present_info);
-    drop(ds_guard);
-    result
+    (ds.real_queue_present)(queue, present_info)
 }
 
 /// Empty placeholder; the Vulkan entry points are exported from

@@ -30,20 +30,19 @@ pub fn install() {
     tracing::info!("hao-egui-overlay: OpenGL hooks ready (via symbol export)");
 }
 
-fn get_real_swap() -> GlXSwapBuffersFn {
-    let mut guard = REAL_SWAP.lock().unwrap();
+fn get_real_swap() -> Option<GlXSwapBuffersFn> {
+    let mut guard = REAL_SWAP.lock().ok()?;
     if let Some(f) = *guard {
-        return f;
+        return Some(f);
     }
-    let f = unsafe {
-        let sym = libc::dlsym(libc::RTLD_NEXT, c"glXSwapBuffers".as_ptr() as _);
-        if sym.is_null() {
-            panic!("hao-egui-overlay: could not find real glXSwapBuffers");
-        }
-        std::mem::transmute::<*mut libc::c_void, GlXSwapBuffersFn>(sym)
-    };
+    let sym = unsafe { libc::dlsym(libc::RTLD_NEXT, c"glXSwapBuffers".as_ptr() as _) };
+    if sym.is_null() {
+        tracing::error!("hao-egui-overlay: could not find real glXSwapBuffers");
+        return None;
+    }
+    let f = unsafe { std::mem::transmute::<*mut libc::c_void, GlXSwapBuffersFn>(sym) };
     *guard = Some(f);
-    f
+    Some(f)
 }
 
 fn ensure_state() {
@@ -121,7 +120,11 @@ unsafe fn frame_gl() {
 /// Called by the OpenGL loader; `dpy` and `drawable` must be valid.
 #[no_mangle]
 pub unsafe extern "C" fn glXSwapBuffers(dpy: *mut Display, drawable: GLXDrawable) {
-    frame_gl();
-    let real = get_real_swap();
-    real(dpy, drawable);
+    // Contain any panic in overlay rendering: unwinding out of this `extern "C"`
+    // frame into the game's GL loop is UB. On a panic we just skip the overlay for
+    // this frame; the game's buffer swap below must still happen either way.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| frame_gl()));
+    if let Some(real) = get_real_swap() {
+        real(dpy, drawable);
+    }
 }
