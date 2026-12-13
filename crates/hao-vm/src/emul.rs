@@ -354,21 +354,17 @@ impl Emulator {
                 |a, b| (a as u64).checked_mul(b as u64).map(|v| v as i64),
                 |_, _| None,
             ),
-            O::Div => self.bin(
-                |a, b| (b != 0).then(|| a.wrapping_div(b)),
-                |a, b| (b != 0).then(|| a.wrapping_div(b)),
-                |a, b| Some(a / b),
-            ),
+            // Signed `div`/`rem` trap on both `b == 0` and `MIN / -1` in .NET
+            // (`DivideByZeroException`/`OverflowException`), so fold via
+            // `checked_div`/`checked_rem`, which decline (return `None`) in exactly
+            // those cases — matching the `.ovf` ops above rather than wrapping.
+            O::Div => self.bin(i32::checked_div, i64::checked_div, |a, b| Some(a / b)),
             O::Div_Un => self.bin(
                 |a, b| (b != 0).then(|| ((a as u32) / (b as u32)) as i32),
                 |a, b| (b != 0).then(|| ((a as u64) / (b as u64)) as i64),
                 |a, b| Some(a / b),
             ),
-            O::Rem => self.bin(
-                |a, b| (b != 0).then(|| a.wrapping_rem(b)),
-                |a, b| (b != 0).then(|| a.wrapping_rem(b)),
-                |a, b| Some(a % b),
-            ),
+            O::Rem => self.bin(i32::checked_rem, i64::checked_rem, |a, b| Some(a % b)),
             O::Rem_Un => self.bin(
                 |a, b| (b != 0).then(|| ((a as u32) % (b as u32)) as i32),
                 |a, b| (b != 0).then(|| ((a as u64) % (b as u64)) as i64),
@@ -724,6 +720,70 @@ mod tests {
             e.op(OpCode::Conv_U8);
         });
         assert_eq!(top, Value::I64(0xFFFF_FFFF));
+    }
+
+    #[test]
+    fn div_declines_on_min_over_minus_one_but_folds_normally() {
+        // i32::MIN / -1 overflows -> .NET throws OverflowException, so decline.
+        let overflow = eval(&[], |e| {
+            e.ldc_i4(i32::MIN);
+            e.ldc_i4(-1);
+            e.op(OpCode::Div);
+        });
+        assert_eq!(overflow, Value::Unknown);
+        // i64::MIN / -1 likewise.
+        let overflow64 = eval(&[], |e| {
+            e.ldc_i8(i64::MIN);
+            e.ldc_i8(-1);
+            e.op(OpCode::Div);
+        });
+        assert_eq!(overflow64, Value::Unknown);
+        // Division by zero still declines.
+        let by_zero = eval(&[], |e| {
+            e.ldc_i4(10);
+            e.ldc_i4(0);
+            e.op(OpCode::Div);
+        });
+        assert_eq!(by_zero, Value::Unknown);
+        // Normal division still folds.
+        let ok = eval(&[], |e| {
+            e.ldc_i4(20);
+            e.ldc_i4(4);
+            e.op(OpCode::Div);
+        });
+        assert_eq!(ok, Value::I32(5));
+    }
+
+    #[test]
+    fn rem_declines_on_min_over_minus_one_but_folds_normally() {
+        // i32::MIN % -1 overflows in .NET (same trap as div), so decline.
+        let overflow = eval(&[], |e| {
+            e.ldc_i4(i32::MIN);
+            e.ldc_i4(-1);
+            e.op(OpCode::Rem);
+        });
+        assert_eq!(overflow, Value::Unknown);
+        // i64::MIN % -1 likewise.
+        let overflow64 = eval(&[], |e| {
+            e.ldc_i8(i64::MIN);
+            e.ldc_i8(-1);
+            e.op(OpCode::Rem);
+        });
+        assert_eq!(overflow64, Value::Unknown);
+        // Remainder by zero still declines.
+        let by_zero = eval(&[], |e| {
+            e.ldc_i4(10);
+            e.ldc_i4(0);
+            e.op(OpCode::Rem);
+        });
+        assert_eq!(by_zero, Value::Unknown);
+        // Normal remainder still folds.
+        let ok = eval(&[], |e| {
+            e.ldc_i4(23);
+            e.ldc_i4(5);
+            e.op(OpCode::Rem);
+        });
+        assert_eq!(ok, Value::I32(3));
     }
 
     #[test]
