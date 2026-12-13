@@ -179,6 +179,87 @@ fn full_pipeline_rename_and_flatten_runs() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "15\n55\n");
 }
 
+fn count_opcode(module: &Module, name: &str, opcode: OpCode) -> usize {
+    module
+        .all_methods()
+        .iter()
+        .find(|m| m.get().name == name)
+        .and_then(|m| {
+            m.get()
+                .body
+                .as_ref()
+                .map(|b| b.instructions.iter().filter(|i| i.opcode == opcode).count())
+        })
+        .unwrap_or(0)
+}
+
+/// The keyed (default) mode chains the dispatcher state through the register
+/// (`state ^= delta`) on every edge, so a flattened method has many `xor`s — one
+/// per transition plus the dispatcher's — not the single dispatcher `xor` of the
+/// absolute `Switch` mode.
+#[test]
+fn keyed_mode_chains_state_through_xor() {
+    use hao_obf::protections::controlflow::Mode;
+
+    let mut keyed = sum_module();
+    Obfuscator::new()
+        .add_protection(ControlFlow {
+            mode: Mode::KeyedSwitch,
+        })
+        .obfuscate(&mut keyed)
+        .unwrap();
+
+    let mut absolute = sum_module();
+    Obfuscator::new()
+        .add_protection(ControlFlow { mode: Mode::Switch })
+        .obfuscate(&mut absolute)
+        .unwrap();
+
+    assert!(method_has_switch(&keyed, "SumTo"));
+    assert!(method_has_switch(&absolute, "SumTo"));
+    let keyed_xors = count_opcode(&keyed, "SumTo", OpCode::Xor);
+    let absolute_xors = count_opcode(&absolute, "SumTo", OpCode::Xor);
+    assert_eq!(
+        absolute_xors, 1,
+        "absolute Switch only xors in the dispatcher"
+    );
+    assert!(
+        keyed_xors > absolute_xors + 1,
+        "keyed mode adds a per-edge xor (keyed={keyed_xors}, absolute={absolute_xors})"
+    );
+}
+
+/// The absolute `Switch` mode still flattens and runs correctly.
+#[test]
+fn absolute_switch_mode_runs() {
+    use hao_obf::protections::controlflow::Mode;
+    let mut module = sum_module();
+    Obfuscator::new()
+        .add_protection(ControlFlow { mode: Mode::Switch })
+        .obfuscate(&mut module)
+        .unwrap();
+    let data = module.write().expect("write");
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cflow_switch");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Sum.dll"), &data).unwrap();
+    std::fs::write(
+        dir.join("Sum.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let Ok(output) = Command::new("dotnet").arg(dir.join("Sum.dll")).output() else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "absolute-switch exe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "15\n55\n");
+}
+
 #[test]
 fn jump_mode_preserves_behaviour() {
     use hao_obf::protections::controlflow::Mode;

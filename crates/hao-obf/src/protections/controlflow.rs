@@ -22,10 +22,22 @@ use hao::prelude::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum Mode {
-    /// Flatten each method into a `switch` dispatcher (strongest; only methods
-    /// whose block boundaries are all at stack height 0 and with no exception
-    /// handlers or `switch` instruction).
+    /// Flatten into a `switch` dispatcher with a **keyed, chained** transition:
+    /// each edge updates the state register in place (`state ^= delta`) rather
+    /// than overwriting it with the next state's constant. Because the stored
+    /// delta depends on both the source and target block, the next state is a
+    /// function of the previous one, so a static pass that recognises the
+    /// "store a constant next-state" shape cannot read the dispatch off the
+    /// operands — it must track the register as an accumulator across the whole
+    /// CFG. The default, and the strongest. Same eligibility as
+    /// [`Switch`](Self::Switch).
     #[default]
+    KeyedSwitch,
+    /// Flatten into a `switch` dispatcher that stores each edge's next state as
+    /// a plain (xor-masked) constant. Only methods whose block boundaries are
+    /// all at stack height 0, with no exception handlers or `switch`
+    /// instruction. Simpler than [`KeyedSwitch`](Self::KeyedSwitch), and
+    /// trivially round-tripped by a constant-propagating unflattener.
     Switch,
     /// Physically shuffle the basic blocks and reconnect them with explicit
     /// branches (applies more broadly: any handler-free method with >= 3 blocks).
@@ -41,7 +53,7 @@ pub struct ControlFlow {
 }
 
 impl ControlFlow {
-    /// A control-flow protection with default settings (`Mode::Switch`).
+    /// A control-flow protection with default settings (`Mode::KeyedSwitch`).
     pub fn new() -> Self {
         Self::default()
     }
@@ -64,10 +76,12 @@ impl Protection for ControlFlow {
                         Some(body) => {
                             let returns_value = !md.signature.ret.is_void();
                             match self.mode {
-                                // Fall back to Jump for methods Switch can't
+                                // Fall back to Jump for methods a switch can't
                                 // flatten (exception handlers, non-empty stack
                                 // boundaries), so they are still obfuscated.
-                                Mode::Switch => flatten(body, returns_value, &mut rng)
+                                Mode::KeyedSwitch => flatten(body, returns_value, true, &mut rng)
+                                    .or_else(|| jumble(body, &mut rng)),
+                                Mode::Switch => flatten(body, returns_value, false, &mut rng)
                                     .or_else(|| jumble(body, &mut rng)),
                                 Mode::Jump => jumble(body, &mut rng),
                             }
@@ -103,7 +117,19 @@ enum Terminator {
 }
 
 /// Flattens `body`, or returns `None` if it is not a safe/eligible candidate.
-fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<MethodBody> {
+///
+/// With `keyed`, each edge updates the state register in place (`state ^=
+/// delta`, where `delta = enc(from) ^ enc(to)`); since `state == enc(from)` when
+/// the source block runs, this leaves `enc(to)` in the register. The stored
+/// delta thus depends on the current block, so the dispatch is not readable from
+/// a single operand. Without it, each edge overwrites the register with the
+/// absolute (masked) next state.
+fn flatten(
+    body: &MethodBody,
+    returns_value: bool,
+    keyed: bool,
+    rng: &mut Random,
+) -> Option<MethodBody> {
     if !body.exception_handlers.is_empty() {
         return None;
     }
@@ -168,8 +194,10 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
 
     // Opaque-predicate key transform: give each block a random distinct switch
     // slot (a permutation, so slot order reveals neither block ids nor physical
-    // order) and an xor mask, so the stored state is `slot ^ mask` and the
-    // dispatcher recovers the slot with a single `xor`.
+    // order) and an xor mask, so the encoded state is `slot ^ mask` and the
+    // dispatcher recovers the slot with a single `xor`. When `keyed`, edges
+    // reach a block's encoded state by chaining through the register rather than
+    // storing it outright (see [`goto_block`]).
     let mut slot_of: Vec<u32> = (0..n as u32).collect();
     rng.shuffle(&mut slot_of);
     let mask = rng.next_u32();
@@ -208,6 +236,10 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
     for &i in &order {
         e.mark(block_label[i]);
         let block = &blocks[i];
+        // `goto` from this block `i`: the keyed delta uses this block's encoding.
+        let goto = |e: &mut Emitter, to: usize| {
+            goto_block(e, state, keyed, encoded(i), encoded(to), dispatch);
+        };
         match &terms[i] {
             Terminator::Leaves => {
                 for instr in &block.instructions {
@@ -218,13 +250,13 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
                 for instr in &block.instructions {
                     e.emit(instr.clone());
                 }
-                goto_block(&mut e, state, encoded(*next), dispatch);
+                goto(&mut e, *next);
             }
             Terminator::Branch(target) => {
                 for instr in &block.instructions[..block.instructions.len() - 1] {
                     e.emit(instr.clone());
                 }
-                goto_block(&mut e, state, encoded(*target), dispatch);
+                goto(&mut e, *target);
             }
             Terminator::Cond {
                 opcode,
@@ -236,9 +268,9 @@ fn flatten(body: &MethodBody, returns_value: bool, rng: &mut Random) -> Option<M
                 }
                 let on_true = e.label();
                 e.branch(*opcode, on_true);
-                goto_block(&mut e, state, encoded(*fall), dispatch); // false path
+                goto(&mut e, *fall); // false path
                 e.mark(on_true);
-                goto_block(&mut e, state, encoded(*target), dispatch); // true path
+                goto(&mut e, *target); // true path
             }
         }
     }
@@ -297,9 +329,28 @@ fn jumble(body: &MethodBody, rng: &mut Random) -> Option<MethodBody> {
     Some(cfg.generate(&order))
 }
 
-/// Emits `state = value; goto dispatch`.
-fn goto_block(e: &mut Emitter, state: u16, value: i32, dispatch: EmitLabel) {
-    e.ldc_i4(value).stloc(state).branch(OpCode::Br, dispatch);
+/// Emits the transition to a block whose encoded state is `to_enc`, from a block
+/// whose encoded state is `from_enc`, then `goto dispatch`.
+///
+/// `keyed` chains through the register (`state ^= from_enc ^ to_enc`, which maps
+/// the live `from_enc` to `to_enc`); otherwise it overwrites (`state = to_enc`).
+fn goto_block(
+    e: &mut Emitter,
+    state: u16,
+    keyed: bool,
+    from_enc: i32,
+    to_enc: i32,
+    dispatch: EmitLabel,
+) {
+    if keyed {
+        e.ldloc(state)
+            .ldc_i4(from_enc ^ to_enc)
+            .op(OpCode::Xor)
+            .stloc(state)
+            .branch(OpCode::Br, dispatch);
+    } else {
+        e.ldc_i4(to_enc).stloc(state).branch(OpCode::Br, dispatch);
+    }
 }
 
 /// The evaluation-stack height on entry to each instruction (`None` if the
