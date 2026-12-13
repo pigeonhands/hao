@@ -14,8 +14,10 @@
 //! - [`Moderate`](Aggression::Moderate): also **instance** methods (the implicit
 //!   `this`/receiver stays concrete), and **every distinct value type, enum,
 //!   primitive and `string`/`object`** in the signature — not just `class`.
-//! - [`Aggressive`](Aggression::Aggressive): also genericize body locals (future).
-//! - [`Max`](Aggression::Max): also genericize type definitions (future).
+//! - [`Aggressive`](Aggression::Aggressive): also genericize body local-variable
+//!   types, remapping a caller's own generic params through to a scrambled callee.
+//! - [`Max`](Aggression::Max): also genericize eligible type definitions
+//!   themselves, rewriting every reference to the original concrete type.
 //!
 //! Virtual/abstract methods are always skipped (changing a vtable-slot signature
 //! would break overrides). Arrays, byrefs and pointers in signatures stay
@@ -40,9 +42,10 @@ pub enum Aggression {
     /// signature type — not just `class`. The default.
     #[default]
     Moderate,
-    /// Also genericize body local-variable types (not yet implemented).
+    /// Also genericize body local-variable types, remapping a caller's generic
+    /// params through to a scrambled callee.
     Aggressive,
-    /// Also genericize type definitions themselves (not yet implemented).
+    /// Also genericize eligible type definitions themselves.
     Max,
 }
 
