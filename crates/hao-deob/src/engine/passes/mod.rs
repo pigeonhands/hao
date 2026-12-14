@@ -4,7 +4,9 @@
 
 pub mod constants;
 pub mod control_flow;
+pub mod deadcode;
 pub mod proxies;
+pub mod rename;
 
 use crate::prelude::*;
 
@@ -45,5 +47,9 @@ pub fn run(module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
     if unflattened > 0 {
         progress.event(&ProgressEvent::MethodsUnflattened { count: unflattened });
     }
+    // Drop any non-visible helper types the passes above stranded (decrypter
+    // types, forwarder holders, …). Conservative: only unreachable, non-visible
+    // types go — see [`deadcode`].
+    deadcode::remove_unreachable_types(module);
     Ok(())
 }

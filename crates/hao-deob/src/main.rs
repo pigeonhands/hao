@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use hao::Module;
-use hao_deob::{pipeline, Pipeline};
+use hao_deob::{pipeline, Pipeline, SymbolMap};
 
 fn main() -> ExitCode {
     match run() {
@@ -26,6 +26,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out: Option<String> = None;
     let mut only: Vec<String> = Vec::new();
     let mut force = false;
+    let mut symbols: Option<String> = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -41,6 +42,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             "-o" | "--out" => out = Some(args.next().ok_or("-o/--out needs a path")?),
             "--only" => only.push(args.next().ok_or("--only needs a deobfuscator name")?),
+            "--symbols" => symbols = Some(args.next().ok_or("--symbols needs a path")?),
             "--force" => force = true,
             other if other.starts_with('-') => {
                 return Err(format!("unknown option '{other}' (try --help)").into());
@@ -93,6 +95,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => {}
     })?;
+
+    // Opt-in symbol recovery: restore original names from an hao-obf symbols.map.
+    if let Some(path) = &symbols {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("reading symbols map '{path}': {e}"))?;
+        let map = SymbolMap::parse(&text);
+        let restored = hao_deob::rename_back(&clean, &map);
+        eprintln!("hao-deob:   restored {restored} name(s) from {path}");
+    }
+
     clean.write_to_path(&out)?;
     eprintln!("hao-deob: wrote {out}");
     Ok(())
@@ -126,6 +138,7 @@ fn print_help() {
          OPTIONS:\n\
          \u{20}   -o, --out <path>   output path (default: <input>.clean.<ext>)\n\
          \u{20}   --only <name>      run only the named deobfuscator(s); repeatable, case-insensitive\n\
+         \u{20}   --symbols <path>   restore original names from an hao-obf symbols.map\n\
          \u{20}   --force            run the selected deobfuscators even if they don't detect the module\n\
          \u{20}   --list             list the available deobfuscators and exit\n\
          \u{20}   -h, --help         show this help\n\

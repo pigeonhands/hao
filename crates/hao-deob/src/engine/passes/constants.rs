@@ -14,8 +14,9 @@
 //! inlined, so no store is ever dropped.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 
-use hao::dotnet::entries::{Entry, Field, ResourceData};
+use hao::dotnet::entries::{Entry, Field, Method, ResourceData};
 use hao::dotnet::il::{Const, Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::engine::interp::{self, ResourceProvider, StaticStore, VmOptions};
@@ -27,25 +28,32 @@ use crate::prelude::*;
 /// Returns whether anything was inlined.
 /// Folds decrypter/constant calls back to literals across the module, returning
 /// how many calls were inlined.
+// `Entry<Field>` keys below carry interior mutability but hash/compare purely by
+// pointer identity (see hao's `Entry` impls), so `mutable_key_type` is a false
+// positive here — the key's observable hash never changes.
+#[allow(clippy::mutable_key_type)]
 pub fn decrypt(module: &Module) -> usize {
     let resources = ModuleResources { module };
     let mut statics = StaticStore::new();
     run_initializers(module, &mut statics, &resources);
 
+    // The method set is walked by several passes below; compute it once.
+    let methods = module.all_methods();
+
     // Fold constant-pool reads (`ldsfld pool; ldc idx; ldelem`) and reads of
     // cctor-only (effectively readonly) static scalars against the now populated
     // static store, before the call inlining — this turns field-keyed opaque
     // guards back into constant ones for the later control-flow simplification.
-    let pooled = fold_static_array_reads(module, &mut statics, &resources);
-    let written = runtime_written_statics(module);
-    let scalars = fold_readonly_static_scalars(module, &mut statics, &resources, &written);
+    let pooled = fold_static_array_reads(&methods, &mut statics, &resources);
+    let written = runtime_written_statics(&methods);
+    let scalars = fold_readonly_static_scalars(&methods, &mut statics, &resources, &written);
 
     let resolver = DecrypterResolver {
         statics: RefCell::new(statics),
         folded: Cell::new(0),
         resources,
     };
-    for method in module.all_methods() {
+    for method in &methods {
         method.edit_body(|body| {
             let mut blocks = Blocks::from_body(body);
             if inline::inline_calls(&mut blocks, &resolver) {
@@ -57,10 +65,13 @@ pub fn decrypt(module: &Module) -> usize {
 }
 
 /// Static fields written outside any `.cctor` — i.e. mutated at runtime, so NOT
-/// safe to fold their `ldsfld` to a single cctor-time value.
-fn runtime_written_statics(module: &Module) -> Vec<Entry<Field>> {
-    let mut written: Vec<Entry<Field>> = Vec::new();
-    for method in module.all_methods() {
+/// safe to fold their `ldsfld` to a single cctor-time value. An identity
+/// [`HashSet`] (`Entry` hashes/compares by pointer) so dedup and later lookups
+/// are O(1).
+#[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
+fn runtime_written_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
+    let mut written: HashSet<Entry<Field>> = HashSet::new();
+    for method in methods {
         let md = method.get();
         if md.is_cctor() {
             continue;
@@ -69,9 +80,7 @@ fn runtime_written_statics(module: &Module) -> Vec<Entry<Field>> {
             for insn in &body.instructions {
                 if insn.opcode == OpCode::Stsfld {
                     if let Operand::Token(MemberToken::Field(f)) = &insn.operand {
-                        if !written.iter().any(|g| g.ptr_eq(f)) {
-                            written.push(f.clone());
-                        }
+                        written.insert(f.clone());
                     }
                 }
             }
@@ -85,14 +94,15 @@ fn runtime_written_statics(module: &Module) -> Vec<Entry<Field>> {
 /// value is a known `i32` in `statics`. This reverses field-keyed opaque
 /// predicates: the guard's `ldsfld` becomes a constant, which the control-flow
 /// pass then resolves. Per-block, so branch targets stay valid.
+#[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 fn fold_readonly_static_scalars(
-    module: &Module,
+    methods: &[Entry<Method>],
     statics: &mut StaticStore,
     resources: &dyn ResourceProvider,
-    written: &[Entry<Field>],
+    written: &HashSet<Entry<Field>>,
 ) -> usize {
     let mut folded = 0usize;
-    for method in module.all_methods() {
+    for method in methods {
         method.edit_body(|body| {
             let mut blocks = Blocks::from_body(body);
             let mut changed = false;
@@ -105,7 +115,7 @@ fn fold_readonly_static_scalars(
                         Operand::Token(MemberToken::Field(f)) => f.clone(),
                         _ => continue,
                     };
-                    if written.iter().any(|g| g.ptr_eq(&field)) {
+                    if written.contains(&field) {
                         continue; // mutated at runtime — not a constant
                     }
                     let synthetic = MethodBody {
@@ -140,12 +150,12 @@ fn fold_readonly_static_scalars(
 /// only folded when the result is a known `i32`. Per-block, so branch targets
 /// stay valid. Returns how many reads were folded.
 fn fold_static_array_reads(
-    module: &Module,
+    methods: &[Entry<Method>],
     statics: &mut StaticStore,
     resources: &dyn ResourceProvider,
 ) -> usize {
     let mut folded = 0usize;
-    for method in module.all_methods() {
+    for method in methods {
         method.edit_body(|body| {
             let mut blocks = Blocks::from_body(body);
             let mut changed = false;

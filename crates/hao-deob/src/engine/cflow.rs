@@ -11,6 +11,7 @@ use hao::dotnet::il::{FlowControl, Instruction, OpCode, Operand};
 
 use crate::engine::blocks::{BlockId, Blocks};
 use crate::engine::emul::Emulator;
+use crate::engine::value::Value;
 
 /// Runs the control-flow cleanup to a fixpoint: resolve statically-known
 /// branches, then drop the blocks that resolution stranded, repeating until
@@ -66,25 +67,101 @@ fn resolve_block(blocks: &Blocks, i: BlockId) -> Option<BlockId> {
         e.emulate(insn);
     }
     let fall_through = block.fall_through?;
+    let taken = *block.targets.first()?;
 
     match last.opcode {
         OpCode::Brtrue | OpCode::Brtrue_S => Some(if e.peek().as_bool()? {
-            *block.targets.first()?
+            taken
         } else {
             fall_through
         }),
         OpCode::Brfalse | OpCode::Brfalse_S => Some(if e.peek().as_bool()? {
             fall_through
         } else {
-            *block.targets.first()?
+            taken
         }),
         OpCode::Switch => {
             let index = e.peek().as_i32()?;
             let index = usize::try_from(index).ok()?;
             Some(block.targets.get(index).copied().unwrap_or(fall_through))
         }
-        _ => None,
+        // Two-operand comparison branches (`beq`/`bge`/…): when both operands are
+        // statically known, fold to the taken or not-taken edge. The second
+        // operand is on top of the stack, the first below it.
+        op => {
+            let n = e.stack.len();
+            if n < 2 {
+                return None;
+            }
+            let a = &e.stack[n - 2];
+            let b = &e.stack[n - 1];
+            Some(if compare_branch(op.long_branch().unwrap_or(op), a, b)? {
+                taken
+            } else {
+                fall_through
+            })
+        }
     }
+}
+
+/// Whether a two-operand comparison branch (long form) is taken, given its two
+/// known operands `a` (first pushed) and `b` (second pushed). `None` if the
+/// opcode is not such a branch or the operands are not comparable as known
+/// numbers of a single width.
+fn compare_branch(op: OpCode, a: &Value, b: &Value) -> Option<bool> {
+    use std::cmp::Ordering;
+
+    // Ordered comparison of two same-width known numbers. `None` for floats that
+    // are unordered (a NaN operand); the caller treats that per the `.un` suffix.
+    let ordered = |a: &Value, b: &Value| -> Option<Option<Ordering>> {
+        Some(match (a, b) {
+            (Value::I32(x), Value::I32(y)) => Some(x.cmp(y)),
+            (Value::I64(x), Value::I64(y)) => Some(x.cmp(y)),
+            (Value::F64(x), Value::F64(y)) => x.partial_cmp(y),
+            _ => return None,
+        })
+    };
+    // Unsigned ordered comparison (for the `.un` integer forms).
+    let unsigned = |a: &Value, b: &Value| -> Option<Ordering> {
+        Some(match (a, b) {
+            (Value::I32(x), Value::I32(y)) => (*x as u32).cmp(&(*y as u32)),
+            (Value::I64(x), Value::I64(y)) => (*x as u64).cmp(&(*y as u64)),
+            _ => return None,
+        })
+    };
+
+    Some(match op {
+        OpCode::Beq => ordered(a, b)? == Some(Ordering::Equal),
+        // `bne.un` is "not equal, or unordered" — true when the ordered compare is
+        // anything but definitely equal (a NaN operand makes it unordered -> true).
+        OpCode::Bne_Un => ordered(a, b)? != Some(Ordering::Equal),
+        OpCode::Bge => matches!(ordered(a, b)?, Some(Ordering::Greater | Ordering::Equal)),
+        OpCode::Bgt => ordered(a, b)? == Some(Ordering::Greater),
+        OpCode::Ble => matches!(ordered(a, b)?, Some(Ordering::Less | Ordering::Equal)),
+        OpCode::Blt => ordered(a, b)? == Some(Ordering::Less),
+        // `.un` forms: unsigned for integers; "unordered or <rel>" for floats.
+        OpCode::Bge_Un => match (a, b) {
+            (Value::F64(_), Value::F64(_)) => !matches!(ordered(a, b)?, Some(Ordering::Less)),
+            _ => matches!(unsigned(a, b)?, Ordering::Greater | Ordering::Equal),
+        },
+        OpCode::Bgt_Un => match (a, b) {
+            (Value::F64(_), Value::F64(_)) => {
+                ordered(a, b)? != Some(Ordering::Less) && ordered(a, b)? != Some(Ordering::Equal)
+            }
+            _ => unsigned(a, b)? == Ordering::Greater,
+        },
+        OpCode::Ble_Un => match (a, b) {
+            (Value::F64(_), Value::F64(_)) => !matches!(ordered(a, b)?, Some(Ordering::Greater)),
+            _ => matches!(unsigned(a, b)?, Ordering::Less | Ordering::Equal),
+        },
+        OpCode::Blt_Un => match (a, b) {
+            (Value::F64(_), Value::F64(_)) => {
+                ordered(a, b)? != Some(Ordering::Greater) && ordered(a, b)? != Some(Ordering::Equal)
+            }
+            _ => unsigned(a, b)? == Ordering::Less,
+        },
+        _ => return None,
+    })
 }
 
 /// Rewrites block `i` to branch unconditionally to `surviving`: drop the
@@ -194,6 +271,96 @@ mod tests {
             e.ret();
             e.mark(skip);
             e.ldc_i4(0);
+            e.ret();
+        });
+        let mut blocks = Blocks::from_body(&body);
+        assert!(!resolve_branches(&mut blocks));
+        assert!(blocks.blocks[0].fall_through.is_some());
+    }
+
+    #[test]
+    fn resolves_two_operand_beq() {
+        // ldc 5; ldc 5; beq hit;  <miss>  hit: <taken>
+        // 5 == 5, so `beq` is always taken — the entry becomes an unconditional
+        // jump to the hit-block and the fall-through (miss) is stranded.
+        let body = Emitter::build(|e| {
+            let hit = e.label();
+            e.ldc_i4(5);
+            e.ldc_i4(5);
+            e.branch(OpCode::Beq, hit);
+            e.ldc_i4(0);
+            e.ret();
+            e.mark(hit);
+            e.ldc_i4(1);
+            e.ret();
+        });
+
+        let mut blocks = Blocks::from_body(&body);
+        assert!(resolve_branches(&mut blocks));
+        let entry = &blocks.blocks[0];
+        assert_eq!(entry.fall_through, None);
+        assert_eq!(entry.targets, vec![2]); // the hit-block
+        assert_eq!(entry.instructions.last().unwrap().opcode, OpCode::Br);
+        assert!(blocks.blocks[1].sources.is_empty()); // miss-block stranded
+        assert_valid_il(&blocks.to_body());
+    }
+
+    #[test]
+    fn resolves_two_operand_blt_not_taken() {
+        // ldc 7; ldc 3; blt hit;  7 < 3 is false, so the not-taken (fall-through)
+        // edge survives.
+        let body = Emitter::build(|e| {
+            let hit = e.label();
+            e.ldc_i4(7);
+            e.ldc_i4(3);
+            e.branch(OpCode::Blt, hit);
+            e.ldc_i4(0);
+            e.ret();
+            e.mark(hit);
+            e.ldc_i4(1);
+            e.ret();
+        });
+        let mut blocks = Blocks::from_body(&body);
+        assert!(resolve_branches(&mut blocks));
+        let entry = &blocks.blocks[0];
+        assert_eq!(entry.fall_through, None);
+        assert_eq!(entry.targets, vec![1]); // fall-through (not-taken) block
+        assert_valid_il(&blocks.to_body());
+    }
+
+    #[test]
+    fn resolves_two_operand_unsigned() {
+        // ldc.i4 -1 (0xFFFFFFFF); ldc 1; bgt.un hit; unsigned -1 > 1 is true.
+        let body = Emitter::build(|e| {
+            let hit = e.label();
+            e.ldc_i4(-1);
+            e.ldc_i4(1);
+            e.branch(OpCode::Bgt_Un, hit);
+            e.ldc_i4(0);
+            e.ret();
+            e.mark(hit);
+            e.ldc_i4(1);
+            e.ret();
+        });
+        let mut blocks = Blocks::from_body(&body);
+        assert!(resolve_branches(&mut blocks));
+        let entry = &blocks.blocks[0];
+        assert_eq!(entry.targets, vec![2]); // the hit-block (unsigned compare)
+        assert_valid_il(&blocks.to_body());
+    }
+
+    #[test]
+    fn leaves_unknown_two_operand_alone() {
+        // arg0 vs constant -> not statically known -> untouched.
+        let body = Emitter::build(|e| {
+            let hit = e.label();
+            e.ldarg(0);
+            e.ldc_i4(3);
+            e.branch(OpCode::Beq, hit);
+            e.ldc_i4(0);
+            e.ret();
+            e.mark(hit);
+            e.ldc_i4(1);
             e.ret();
         });
         let mut blocks = Blocks::from_body(&body);
