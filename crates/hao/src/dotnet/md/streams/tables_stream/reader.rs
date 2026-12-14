@@ -116,4 +116,48 @@ where
         self.index += 1;
         Some(self.reader.read())
     }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.rows - self.index;
+        (remaining, Some(remaining))
+    }
+}
+
+impl<'a, T> ExactSizeIterator for TableRowsIterator<'a, T> where TablesStreamReader<'a>: ReadData<T> {}
+
+#[cfg(test)]
+mod tests {
+    use super::super::metadata::TableRowCount;
+    use super::*;
+    use crate::io::DataReader;
+
+    /// A `#~` header with no valid tables: 4-byte reserved, version/flags/log2rid
+    /// (4 bytes), then empty valid and sorted masks (8 bytes each). The header is
+    /// not consulted when reading primitive rows, so the empty layout is enough.
+    fn empty_header() -> TablesStreamsHeader {
+        let bytes = [0u8; 24];
+        DataReader::new(&bytes)
+            .read()
+            .expect("minimal header parses")
+    }
+
+    #[test]
+    fn row_iterator_reports_exact_remaining_len() {
+        let header = empty_header();
+        // Four `u16` rows, little-endian: 1, 2, 3, 4.
+        let data: [u8; 8] = [1, 0, 2, 0, 3, 0, 4, 0];
+        let location = TableLocation {
+            start_offset: 0,
+            rows: TableRowCount(4),
+            row_size: 2,
+        };
+        let mut it = TableRowsIterator::<u16>::new(&data, &header, location).unwrap();
+        assert_eq!(it.len(), 4);
+        assert_eq!(it.size_hint(), (4, Some(4)));
+        assert_eq!(it.next().unwrap().unwrap(), 1);
+        assert_eq!(it.len(), 3);
+        assert_eq!(it.size_hint(), (3, Some(3)));
+        let rest: Vec<u16> = it.map(Result::unwrap).collect();
+        assert_eq!(rest, vec![2, 3, 4]);
+    }
 }
