@@ -46,9 +46,13 @@
 //!
 //! Pick the call that matches the method's managed signature:
 //!
-//! - [`call0`](Binding::call0)…[`call3`](Binding::call3) and
-//!   [`call_ptr`](Binding::call_ptr) pass and return integers, `bool`s,
-//!   enums and object references, all of which use integer registers.
+//! - [`call0`](Binding::call0)…[`call5`](Binding::call5) pass and return
+//!   integers, `bool`s, enums and object references, all of which use integer
+//!   registers. [`call_n`](Binding::call_n) takes a slice (for more than five
+//!   arguments, or an arity known only at runtime), and
+//!   [`call_as`](Binding::call_as) also converts the integer return register to
+//!   a typed scalar (`i64`, `bool`, a raw pointer, …); [`call_ptr`](Binding::call_ptr)
+//!   is the pointer-returning special case.
 //! - [`call_f32`](Binding::call_f32), [`call_f64`](Binding::call_f64),
 //!   [`call_vector2`](Binding::call_vector2),
 //!   [`call_vector3`](Binding::call_vector3) and the `call_with_*` calls
@@ -189,11 +193,44 @@ impl Binding {
         Ok(unsafe { hao_runtime::jit::call_native(ptr, &[a, b, c]) })
     }
 
+    /// Call with four arguments (`this` and three parameters, usually).
+    pub fn call4(&self, rt: &Runtime, a: u64, b: u64, c: u64, d: u64) -> Result<u64> {
+        self.call_as(rt, &[a, b, c, d])
+    }
+
+    /// Call with five arguments (`this` and four parameters, usually).
+    pub fn call5(&self, rt: &Runtime, a: u64, b: u64, c: u64, d: u64, e: u64) -> Result<u64> {
+        self.call_as(rt, &[a, b, c, d, e])
+    }
+
+    /// Call with a slice of up to six integer/pointer arguments, returning the
+    /// raw integer register. The slice-based generalization of
+    /// [`call0`](Self::call0)…[`call5`](Self::call5) for methods whose arity is
+    /// known only at runtime (and the way to pass more than five arguments).
+    pub fn call_n(&self, rt: &Runtime, args: &[u64]) -> Result<u64> {
+        self.call_as(rt, args)
+    }
+
+    /// Call with a slice of up to six integer/pointer arguments and convert the
+    /// integer return register to any [`FromReturnRegister`] type — a sized
+    /// integer, `bool`, `()` or a raw pointer. This is the typed-return
+    /// generalization of [`call0`](Self::call0)…[`call5`](Self::call5),
+    /// [`call_n`](Self::call_n) and [`call_ptr`](Self::call_ptr); e.g.
+    /// `b.call_as::<i64>(rt, &[this])` or `b.call_as::<bool>(rt, &[this])`.
+    ///
+    /// For a `float`/`double`/`Vector*` return use the `call_f32`/`call_f64`/
+    /// `call_vector*` calls instead — those travel in vector registers.
+    pub fn call_as<R: FromReturnRegister>(&self, rt: &Runtime, args: &[u64]) -> Result<R> {
+        let ptr = self.resolve(rt)?;
+        Ok(R::from_return_register(unsafe {
+            hao_runtime::jit::call_native(ptr, args)
+        }))
+    }
+
     /// Call with up to six integer/pointer arguments and return the result as
     /// a pointer, for methods returning a managed object.
     pub fn call_ptr(&self, rt: &Runtime, args: &[u64]) -> Result<*const c_void> {
-        let ptr = self.resolve(rt)?;
-        Ok(unsafe { hao_runtime::jit::call_native(ptr, args) } as *const c_void)
+        self.call_as(rt, args)
     }
 
     /// Call the method and read a 4×f32 struct return (e.g. Rect2, Vector4)
@@ -202,6 +239,59 @@ impl Binding {
     pub fn call_f32x4(&self, rt: &Runtime, args: &[u64]) -> Result<[f32; 4]> {
         let ptr = self.resolve(rt)?;
         Ok(unsafe { hao_runtime::jit::call_native_f32x4(ptr, args) })
+    }
+}
+
+/// A value reconstructed from the integer return register (`rax` on x86-64) of
+/// a native call, so [`Binding::call_as`] can return a typed scalar — a sized
+/// integer, `bool`, `()` or a raw pointer — instead of a bare `u64`. It is for
+/// results that come back in an integer register only; a `float`/`double`/
+/// `Vector*` return travels in a vector register and uses the `call_f*` /
+/// `call_vector*` calls instead.
+pub trait FromReturnRegister {
+    /// Reinterpret the raw 64-bit return register as `Self`.
+    fn from_return_register(raw: u64) -> Self;
+}
+
+/// Implement [`FromReturnRegister`] for an integer type by truncating/`as`-casting
+/// the raw register (the managed convention zero/sign-extends sub-width results).
+macro_rules! from_return_register_int {
+    ($($t:ty),* $(,)?) => {
+        $(impl FromReturnRegister for $t {
+            #[inline]
+            fn from_return_register(raw: u64) -> Self {
+                raw as $t
+            }
+        })*
+    };
+}
+
+from_return_register_int!(u64, u32, u16, u8, i64, i32, i16, i8, usize, isize);
+
+impl FromReturnRegister for bool {
+    #[inline]
+    fn from_return_register(raw: u64) -> Self {
+        // A managed `bool` return is 0/1 in the low byte; any non-zero is true.
+        raw & 0xff != 0
+    }
+}
+
+impl FromReturnRegister for () {
+    #[inline]
+    fn from_return_register(_raw: u64) -> Self {}
+}
+
+impl FromReturnRegister for *const c_void {
+    #[inline]
+    fn from_return_register(raw: u64) -> Self {
+        raw as *const c_void
+    }
+}
+
+impl FromReturnRegister for *mut c_void {
+    #[inline]
+    fn from_return_register(raw: u64) -> Self {
+        raw as *mut c_void
     }
 }
 
@@ -261,4 +351,73 @@ macro_rules! bindings {
             )
             $(.with_first_param($first))?;)*
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integer_returns_convert_from_the_register() {
+        assert_eq!(
+            u64::from_return_register(0xdead_beef_cafe_babe),
+            0xdead_beef_cafe_babe
+        );
+        // Sub-width integers take the low bits.
+        assert_eq!(u32::from_return_register(0x1_0000_0001), 1);
+        assert_eq!(u8::from_return_register(0x1ff), 0xff);
+        // Signed values round-trip through the register bit pattern.
+        assert_eq!(i64::from_return_register((-5i64) as u64), -5);
+        assert_eq!(i32::from_return_register((-5i64) as u64), -5);
+        assert_eq!(usize::from_return_register(42), 42);
+    }
+
+    #[test]
+    fn bool_return_reads_the_low_byte() {
+        assert!(bool::from_return_register(1));
+        assert!(bool::from_return_register(0x101)); // low byte 0x01
+        assert!(!bool::from_return_register(0));
+        assert!(!bool::from_return_register(0x100)); // low byte 0x00
+    }
+
+    #[test]
+    fn unit_and_pointer_returns() {
+        // A `()` return discards the register.
+        <() as FromReturnRegister>::from_return_register(7);
+        assert_eq!(
+            <*const c_void>::from_return_register(0x1234),
+            0x1234usize as *const c_void
+        );
+        assert_eq!(
+            <*mut c_void>::from_return_register(0x5678),
+            0x5678usize as *mut c_void
+        );
+    }
+
+    /// The >3-argument slice dispatch and typed conversion that `call4`/`call5`/
+    /// `call_n`/`call_as` compose: a slice is passed through `call_native` to a
+    /// stand-in managed method, then the raw register is reinterpreted via
+    /// [`FromReturnRegister`]. (`Binding::call*` itself also resolves against a
+    /// live `Runtime`, which a unit test has no CoreCLR for.)
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn slice_dispatch_for_four_and_five_args() {
+        extern "C" fn sum4(a: u64, b: u64, c: u64, d: u64) -> u64 {
+            a + b + c + d
+        }
+        extern "C" fn sub5(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+            a.wrapping_sub(b)
+                .wrapping_sub(c)
+                .wrapping_sub(d)
+                .wrapping_sub(e)
+        }
+
+        let raw4 =
+            unsafe { hao_runtime::jit::call_native(sum4 as *const () as usize, &[1, 2, 3, 4]) };
+        assert_eq!(u64::from_return_register(raw4), 10);
+
+        let raw5 =
+            unsafe { hao_runtime::jit::call_native(sub5 as *const () as usize, &[10, 1, 2, 3, 4]) };
+        assert_eq!(i64::from_return_register(raw5), 0);
+    }
 }
