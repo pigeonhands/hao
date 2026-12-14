@@ -212,10 +212,16 @@ fn inline_delegate_dispatch(module: &Module) -> usize {
     redirected
 }
 
-/// Maps each static delegate field that is bound exactly once — by the canonical
-/// `ldnull; ldftn target; newobj …::.ctor; stsfld F` sequence over a *static*
-/// target — to that target. A field bound more than once, or by any other
-/// sequence, is excluded (it is not a provably-constant static dispatcher).
+/// Maps each static delegate field that is bound exactly once, **in a `.cctor`**,
+/// by the canonical `ldnull; ldftn target; newobj …::.ctor; stsfld F` sequence
+/// over a *static* target — to that target. A field bound more than once, by any
+/// other sequence, or outside a `.cctor` is excluded.
+///
+/// The `.cctor` restriction preserves the pre-binding null window: a field bound
+/// in an ordinary method is null until that method runs, so an `Invoke` before
+/// the binding would throw — folding it to a direct call would change behaviour.
+/// A `.cctor` runs before any use of the type, so its binding dominates every
+/// `Invoke` site and the field is genuinely a constant dispatcher.
 #[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity, so interior mutability is irrelevant here.
 fn static_delegate_targets(module: &Module) -> HashMap<Entry<Field>, MemberToken> {
     let mut targets: HashMap<Entry<Field>, MemberToken> = HashMap::new();
@@ -235,15 +241,16 @@ fn static_delegate_targets(module: &Module) -> HashMap<Entry<Field>, MemberToken
                 continue;
             };
             match delegate_binding(code, k) {
-                Some(target) if targets.contains_key(field) => {
-                    // A second binding — can't treat the field as constant.
-                    let _ = target;
-                    ineligible.insert(field.clone());
+                // A single canonical binding inside a `.cctor`: the field is a
+                // constant dispatcher. A second one makes it ineligible.
+                Some(target) if md.is_cctor() => {
+                    if targets.insert(field.clone(), target).is_some() {
+                        ineligible.insert(field.clone());
+                    }
                 }
-                Some(target) => {
-                    targets.insert(field.clone(), target);
-                }
-                None => {
+                // Bound outside a `.cctor` (a pre-binding null window), or stored
+                // by any other sequence: not a provably-constant dispatcher.
+                _ => {
                     ineligible.insert(field.clone());
                 }
             }
@@ -582,5 +589,90 @@ mod tests {
         assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Call
             && i.callee().map(|t| t.name()).as_deref() == Some("Target")));
         assert_valid(&module);
+    }
+
+    #[test]
+    fn leaves_non_cctor_delegate_binding_alone() {
+        // The same static-delegate shape, but bound in an ordinary static method
+        // instead of a `.cctor`. The field is null until `Init` runs, so an
+        // `Invoke` before it would throw — the dispatch is not a constant and
+        // must not be folded to a direct call.
+        let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+
+        let del = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "App",
+            "D",
+            Some(object.clone()),
+        ));
+        let del_ctor = del.add_method(Method::new_ctor(vec![TypeSig::OBJECT, TypeSig::NATIVE_INT]));
+        let invoke = del.add_method(Method::new(
+            MethodFlags::Public | MethodFlags::Virtual | MethodFlags::NewSlot,
+            "Invoke",
+            MethodSig::new_instance(TypeSig::INT32, vec![TypeSig::INT32]),
+        ));
+
+        let holder = module.add_static_class("App", "P").unwrap();
+        let target = holder.add_method(
+            Method::public_static(
+                "Target",
+                MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+            )
+            .with_body(Emitter::build(|e| {
+                e.ldarg(0);
+                e.ret();
+            })),
+        );
+        let field = holder.add_field(Field::new(
+            FieldFlags::Private | FieldFlags::Static,
+            "d",
+            FieldSig {
+                ty: TypeSig::class(TypeDefOrRef::TypeDef(del.clone())),
+            },
+        ));
+        // A plain static `Init` (not a `.cctor`) binds the delegate.
+        holder.add_method(
+            Method::public_static("Init", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build({
+                    let (target, del_ctor, field) = (target.clone(), del_ctor, field.clone());
+                    move |e| {
+                        e.ldnull();
+                        e.emit(Instruction::new(
+                            OpCode::Ldftn,
+                            Operand::Token(target.clone().into()),
+                        ));
+                        e.newobj(del_ctor.clone());
+                        e.stsfld(field.clone());
+                        e.ret();
+                    }
+                }),
+            ),
+        );
+        let caller = holder.add_method(
+            Method::public_static(
+                "Caller",
+                MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+            )
+            .with_body(Emitter::build({
+                let (field, invoke) = (field.clone(), invoke.clone());
+                move |e| {
+                    e.ldsfld(field.clone());
+                    e.ldarg(0);
+                    e.callvirt(invoke.clone());
+                    e.ret();
+                }
+            })),
+        );
+
+        assert_eq!(inline_forwarders(&module), 0);
+        // The dispatch is untouched: the field load and the Invoke remain.
+        let body = caller.get().body.clone().unwrap();
+        assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Ldsfld));
+        assert!(body
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Callvirt
+                && i.callee().map(|t| t.name()).as_deref() == Some("Invoke")));
     }
 }
