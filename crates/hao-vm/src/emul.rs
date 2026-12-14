@@ -15,6 +15,14 @@ use hao::dotnet::il::{Instruction, OpCode, Operand};
 
 use crate::value::Value;
 
+/// The largest `newarr` length the emulator will actually allocate. The length
+/// is a constant folded from attacker/obfuscator-controlled IL, so an unbounded
+/// `newarr` is a denial-of-service vector (a `0x7FFFFFFF` length is tens of
+/// gigabytes); beyond this cap the array is modeled as [`Value::Unknown`] rather
+/// than allocated. A few million elements covers every real decoder buffer while
+/// keeping the worst-case allocation bounded.
+pub const MAX_MODELED_ARRAY_LEN: i32 = 4 * 1024 * 1024;
+
 /// The emulator state: a model evaluation stack plus known argument and local
 /// slots. Build one, seed known args/locals, then [`emulate`](Self::emulate)
 /// each instruction of a straight-line run.
@@ -431,7 +439,12 @@ impl Emulator {
             O::Newarr => {
                 let len = self.pop();
                 self.push(match len.as_i32() {
-                    Some(n) if n >= 0 => {
+                    // The length is constant-folded from attacker-controlled IL, so
+                    // an outsized `newarr` (e.g. `ldc.i4 0x7FFFFFFF`) would try to
+                    // allocate gigabytes and OOM while deobfuscating untrusted input.
+                    // Model an over-cap array as `Unknown` instead of allocating;
+                    // folding stops there rather than crashing the host.
+                    Some(n) if (0..=MAX_MODELED_ARRAY_LEN).contains(&n) => {
                         Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![
                             Value::I32(0);
                             n as usize
@@ -714,6 +727,41 @@ mod tests {
             e.op(OpCode::Add_Ovf);
         });
         assert_eq!(ok, Value::I32(5));
+    }
+
+    #[test]
+    fn newarr_caps_outsized_length() {
+        // `ldc.i4 0x7FFFFFFF; newarr` must not try to allocate ~gigabytes of
+        // elements from attacker-controlled IL; over the cap it folds to Unknown.
+        let huge = eval(&[], |e| {
+            e.ldc_i4(i32::MAX);
+            e.op(OpCode::Newarr);
+        });
+        assert_eq!(huge, Value::Unknown);
+
+        // Exactly at the cap still allocates (and has that length).
+        let at_cap = eval(&[], |e| {
+            e.ldc_i4(MAX_MODELED_ARRAY_LEN);
+            e.op(OpCode::Newarr);
+        });
+        assert!(matches!(
+            at_cap,
+            Value::Array(a) if a.borrow().len() == MAX_MODELED_ARRAY_LEN as usize
+        ));
+
+        // One past the cap declines.
+        let over_cap = eval(&[], |e| {
+            e.ldc_i4(MAX_MODELED_ARRAY_LEN + 1);
+            e.op(OpCode::Newarr);
+        });
+        assert_eq!(over_cap, Value::Unknown);
+
+        // A small, ordinary length is unaffected.
+        let small = eval(&[], |e| {
+            e.ldc_i4(4);
+            e.op(OpCode::Newarr);
+        });
+        assert!(matches!(small, Value::Array(a) if a.borrow().len() == 4));
     }
 
     #[test]

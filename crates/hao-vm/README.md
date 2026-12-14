@@ -26,6 +26,11 @@ Two layers share one [`Value`] model:
 This is a *static-analysis* evaluator, not a conformant CLR: no GC, threading, reflection or
 exception semantics, and it models only the BCL surface analysis needs.
 
+Because the input IL is untrusted, resource use is bounded: interpretation stops after a step
+budget (so loops always terminate), and a `newarr` whose constant-folded length exceeds
+`MAX_MODELED_ARRAY_LEN` (a few million) is modeled as `Unknown` rather than allocated, so a
+hostile `ldc.i4 0x7FFFFFFF; newarr` can't OOM the host.
+
 ## Abstract emulation — fold a straight-line run
 
 Seed the known arguments, emulate each instruction, and read the top of the model stack.
