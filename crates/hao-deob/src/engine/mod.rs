@@ -12,6 +12,7 @@ pub mod blocks;
 pub mod cflow;
 pub mod cleanup;
 pub mod inline;
+pub mod locals;
 pub mod mba;
 pub mod passes;
 

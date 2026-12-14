@@ -26,6 +26,8 @@ has no runtime dependency. First target: **ConfuserEx**.
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
       stores, push/pop)
+- [x] local/`nop` pruning (`locals`): after the fixpoint, drop locals nothing references any
+      more (renumbering the survivors) and remove residual `nop`s — pinned (`fixed`) locals kept
 - [x] proxy-call restoration (`passes::proxies`): static and non-virtual instance thin
       forwarders, and static-delegate (`ldsfld F; … ; callvirt Invoke`) dispatch, rewritten back
       to direct calls — including delegate-based reference proxies, where the call site is folded
