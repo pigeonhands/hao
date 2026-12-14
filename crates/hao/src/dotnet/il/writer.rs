@@ -189,7 +189,7 @@ fn write_exception_handlers(
             out.extend_from_slice(&c.class_or_filter.to_le_bytes());
         }
     } else {
-        let size = (clauses.len() * 24 + 4) as u32;
+        let size = fat_eh_section_size(clauses.len())?;
         out.push(SECT_EH_TABLE | SECT_FAT_FORMAT);
         out.extend_from_slice(&size.to_le_bytes()[..3]);
         for c in clauses {
@@ -206,6 +206,20 @@ fn write_exception_handlers(
         }
     }
     Ok(())
+}
+
+/// The byte size of a fat exception-handler section holding `clause_count`
+/// clauses (each 24 bytes, plus a 4-byte header). The section's `DataSize` is a
+/// 3-byte field, so this errors rather than silently truncating a size over
+/// `0xFFFFFF`.
+fn fat_eh_section_size(clause_count: usize) -> Result<u32> {
+    let size = clause_count * 24 + 4;
+    if size > 0xFF_FFFF {
+        return Err(HaoError::WriteError(format!(
+            "fat exception handler section is {size} bytes, over the 0xFFFFFF limit"
+        )));
+    }
+    Ok(size as u32)
 }
 
 fn long_var_form(opcode: OpCode) -> Option<OpCode> {
@@ -353,4 +367,17 @@ pub fn compute_max_stack(
         }
     }
     u16::try_from(max).map_err(|_| HaoError::WriteError("max stack overflow".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fat_eh_section_size_errors_past_the_3_byte_limit() {
+        // 699050 clauses -> 16_777_204 bytes, the largest that still fits 0xFFFFFF.
+        assert_eq!(fat_eh_section_size(699_050).unwrap(), 0x00FF_FFF4);
+        // One more clause overflows the 3-byte DataSize field: error, not truncate.
+        assert!(fat_eh_section_size(699_051).is_err());
+    }
 }
