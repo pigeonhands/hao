@@ -1021,10 +1021,16 @@ fn emit_method_decls(methods: &[MethodDecl]) -> syn::Result<TokenStream> {
         let name = &m.name;
         let expr = &m.expr;
         let kind = call_kind(&m.kind)?;
+        // Clone the token rather than move it, so the same declared method can be
+        // referenced by several bodies (and, for `dotnet_class!`, still flow into
+        // the returned handle struct). Method tokens are cheap-`Clone` handles.
         out.extend(quote! {
             #[allow(non_snake_case, unused_variables)]
             let #name: ::hao::dotnet::il::ManagedMethod =
-                ::hao::dotnet::il::ManagedMethod::new(#expr, #kind);
+                ::hao::dotnet::il::ManagedMethod::new(
+                    ::core::clone::Clone::clone(&#expr),
+                    #kind,
+                );
         });
     }
     Ok(out)

@@ -31,7 +31,7 @@ fn counter_module() -> (Module, Entry<TypeDef>, Entry<Field>, Entry<Method>) {
     .unwrap();
     let n = class.get().find_field("N").expect("backing field N");
     let get = class.get().find_method("get_N").expect("getter get_N");
-    (module, class, n, get)
+    (module, class.into(), n, get)
 }
 
 fn main() {

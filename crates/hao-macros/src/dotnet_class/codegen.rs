@@ -673,6 +673,52 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
         Ok(__class)
     };
 
+    // The expression form returns a handle struct instead of a bare
+    // `Entry<TypeDef>`: it `Deref`s to the type (so `.get()`/`.add_method()` etc.
+    // keep working) and carries one field per declared method (its `MemberToken`),
+    // so a caller writes `class.Scrub` instead of searching `class.get().methods`.
+    // The method bindings it names are the `let #name = MemberToken::Method(..)`
+    // that `emit_method` already produces. Block-local, so the fixed name is
+    // unique per expansion.
+    let method_names: Vec<&Ident> = class
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Method(m) => Some(&m.name),
+            _ => None,
+        })
+        .collect();
+    let entry_ty = quote!(::hao::dotnet::entries::Entry<::hao::dotnet::entries::TypeDef>);
+    let handle_def = quote! {
+        #[allow(non_camel_case_types, non_snake_case, dead_code)]
+        struct __DotnetClass {
+            ty: #entry_ty,
+            #(#method_names: ::hao::dotnet::il::MemberToken,)*
+        }
+        impl ::core::ops::Deref for __DotnetClass {
+            type Target = #entry_ty;
+            fn deref(&self) -> &Self::Target { &self.ty }
+        }
+        impl ::core::ops::DerefMut for __DotnetClass {
+            fn deref_mut(&mut self) -> &mut Self::Target { &mut self.ty }
+        }
+        impl ::core::convert::From<__DotnetClass> for #entry_ty {
+            fn from(c: __DotnetClass) -> Self { c.ty }
+        }
+    };
+    let handle_result_ty = quote!(::hao::error::Result<__DotnetClass>);
+    let handle_registration = quote! {
+        #create
+        #import_resolution
+        #members
+        #default_ctor
+        Ok(__DotnetClass {
+            ty: __class,
+            // Field-init shorthand: each method is a local of the same name.
+            #(#method_names,)*
+        })
+    };
+
     if let Some(rust_name) = &class.rust_name {
         // Item form: generate the binding type (its .NET name + field names) plus
         // `register(module)`, which runs the same registration as the expression
@@ -726,9 +772,10 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
             .expect("expression form always has a module");
         Ok(quote! {{
             #binds
+            #handle_def
             let __module = #module;
-            (move || -> #result_ty {
-                #registration
+            (move || -> #handle_result_ty {
+                #handle_registration
             })()
         }})
     }
