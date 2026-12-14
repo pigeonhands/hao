@@ -6,7 +6,7 @@ use crate::protections::integrity::Integrity;
 use crate::protections::{
     anti_debug::AntiDebug, anti_ildasm::AntiIlDasm, anti_tamper::AntiTamper,
     arithmetic::Arithmetic, constant_pool::ConstantPool, constants::Constants,
-    controlflow::ControlFlow, mba::Mba, opaque::OpaquePredicates,
+    controlflow::ControlFlow, field_proxy::FieldProxy, mba::Mba, opaque::OpaquePredicates,
     opaque_field::OpaqueFieldPredicates, reference_proxy::ReferenceProxy, rename::Rename,
     resources::Resources, typescramble::TypeScramble, vm::Vm,
 };
@@ -95,6 +95,8 @@ builtin_protections! {
     ControlFlow(ControlFlow),
     /// Route calls through generated proxy methods.
     ReferenceProxy(ReferenceProxy),
+    /// Route field accesses through generated get/set proxy methods.
+    FieldProxy(FieldProxy),
     /// Genericize methods' signature types (see [`TypeScramble`]).
     TypeScramble(TypeScramble),
     /// Exit when a debugger is attached.

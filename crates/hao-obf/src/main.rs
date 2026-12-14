@@ -8,7 +8,7 @@
 //!       --only <list>       Comma-separated protections to run (default: the recommended set)
 //!       --without <list>    Protections to exclude from the default set
 //!       --rename-public     Also rename externally-visible members
-//!       --cf-mode <m>       Control-flow mode: switch (default) or jump
+//!       --cf-mode <m>       Control-flow mode: keyed (default), switch or jump
 //!       --symbols <path>    Write the rename symbol map to this file
 //!   -v, --verbose           Print each protection as it runs
 //!   -h, --help              Show this help
@@ -32,9 +32,11 @@ use hao_obf::{BuiltinProtection, Obfuscator};
 const DEFAULT_PROTECTIONS: &[&str] = &[
     "constants",
     "reference-proxy",
+    "field-proxy",
     "rename",
     "anti-debug",
     "control-flow",
+    "opaque-predicates",
     "typescramble",
     "anti-ildasm",
 ];
@@ -62,7 +64,7 @@ OPTIONS:
         --only <list>      Comma-separated protections to run (default: recommended set)
         --without <list>   Protections to exclude from the default set
         --rename-public    Also rename externally-visible members
-        --cf-mode <m>      Control-flow mode: switch (default) or jump
+        --cf-mode <m>      Control-flow mode: keyed (default), switch or jump
         --symbols <path>   Write the rename symbol map to this file
     -v, --verbose          Print each protection as it runs
     -h, --help             Show this help
@@ -105,7 +107,7 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
     let (mut input, mut output, mut seed) = (None, None, None);
     let (mut only, mut without) = (None, Vec::new());
     let (mut rename_public, mut cf_mode, mut symbols, mut verbose) =
-        (false, Mode::Switch, None, false);
+        (false, Mode::KeyedSwitch, None, false);
 
     let mut it = raw.into_iter();
     while let Some(arg) = it.next() {
@@ -126,6 +128,7 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
             "--rename-public" => rename_public = true,
             "--cf-mode" => {
                 cf_mode = match value("--cf-mode")?.as_str() {
+                    "keyed" => Mode::KeyedSwitch,
                     "switch" => Mode::Switch,
                     "jump" => Mode::Jump,
                     other => return Err(format!("invalid --cf-mode: {other}")),

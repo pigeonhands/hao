@@ -20,8 +20,11 @@
 //! in later slices; a method using anything not yet modeled is simply left
 //! unvirtualized (see the `supported` gate, added with the compiler).
 //!
-//! The tag bytes are fixed here. Per-build opcode permutation (Phase C) will
-//! remap the tag at the encode/decode boundary without changing [`VmInstr`].
+//! The canonical tag bytes are fixed here, but a build does not have to use
+//! them: [`TagPermutation`] remaps the leading tag byte at the encode/decode
+//! boundary (via [`encode_with`](VmInstr::encode_with) /
+//! [`decode_with`](VmInstr::decode_with)) without changing [`VmInstr`], so each
+//! obfuscation run ships a shuffled tag alphabet.
 
 /// A single decoded VM instruction. Branch operands are absolute offsets into
 /// the bytecode stream.
@@ -183,8 +186,9 @@ impl std::error::Error for IsaError {}
 
 // Opcode tag bytes. **Dense (0..N) in VmInstr declaration order**, because the
 // interpreter dispatches with a CIL `switch` on the tag: the jump table is one
-// entry per tag, so gaps would waste a table slot each. Fixed for v1; a later
-// phase remaps these per build.
+// entry per tag, so gaps would waste a table slot each. These are the canonical
+// values; a build remaps them per [`TagPermutation`] and the interpreter maps
+// each fetched tag back through its `OpMap` before this switch.
 mod tag {
     pub const NOP: u8 = 0;
     pub const POP: u8 = 1;
@@ -245,6 +249,53 @@ mod tag {
 /// The number of distinct VM opcodes; the interpreter's dispatch table has this
 /// many entries (tags are `0..OPCODE_COUNT`).
 pub const OPCODE_COUNT: usize = (tag::LDSTR as usize) + 1;
+
+/// A per-build remapping of the opcode tag byte.
+///
+/// The canonical tags above are fixed in the source, but each obfuscation run
+/// writes the blob with a shuffled tag alphabet so two builds of the same method
+/// look different and a reader cannot match tags against this table. Only the
+/// leading tag byte of each instruction is remapped; operands are untouched. The
+/// emitted interpreter carries the [`inverse`](Self::inverse) table (as its
+/// `OpMap` field) and maps each fetched tag back to its canonical index before
+/// dispatching.
+#[derive(Debug, Clone)]
+pub struct TagPermutation {
+    /// `forward[canonical] = tag byte written to the blob`.
+    forward: [u8; OPCODE_COUNT],
+    /// `inverse[tag byte] = canonical opcode index`.
+    inverse: [u8; OPCODE_COUNT],
+}
+
+impl TagPermutation {
+    /// The identity mapping (tags unchanged).
+    pub fn identity() -> Self {
+        let mut t = [0u8; OPCODE_COUNT];
+        for (i, slot) in t.iter_mut().enumerate() {
+            *slot = i as u8;
+        }
+        Self {
+            forward: t,
+            inverse: t,
+        }
+    }
+
+    /// Builds a permutation from `forward`, which must be a permutation of
+    /// `0..OPCODE_COUNT` (each canonical index mapped to a distinct tag byte).
+    pub fn new(forward: [u8; OPCODE_COUNT]) -> Self {
+        let mut inverse = [0u8; OPCODE_COUNT];
+        for (canonical, &tag) in forward.iter().enumerate() {
+            debug_assert!((tag as usize) < OPCODE_COUNT, "tag out of range");
+            inverse[tag as usize] = canonical as u8;
+        }
+        Self { forward, inverse }
+    }
+
+    /// `inverse[tag] = canonical`: what the interpreter stores as `OpMap`.
+    pub fn inverse_table(&self) -> &[u8; OPCODE_COUNT] {
+        &self.inverse
+    }
+}
 
 impl VmInstr {
     /// The number of bytes [`encode`](Self::encode) appends for this
@@ -353,10 +404,39 @@ impl VmInstr {
         }
     }
 
+    /// Appends this instruction's bytes with its leading tag byte remapped
+    /// through `perm` (operands unchanged). The canonical tag is always
+    /// [`encode`](Self::encode)'s first byte, so only that one byte is remapped.
+    pub fn encode_with(&self, out: &mut Vec<u8>, perm: &TagPermutation) {
+        let start = out.len();
+        self.encode(out);
+        out[start] = perm.forward[out[start] as usize];
+    }
+
     /// Decodes one instruction from `bytes` starting at `*pos`, advancing `*pos`
     /// past it.
     pub fn decode(bytes: &[u8], pos: &mut usize) -> Result<VmInstr, IsaError> {
         let op = read_u8(bytes, pos)?;
+        Self::decode_body(op, bytes, pos)
+    }
+
+    /// Decodes one instruction whose tag byte was written through `perm`.
+    pub fn decode_with(
+        bytes: &[u8],
+        pos: &mut usize,
+        perm: &TagPermutation,
+    ) -> Result<VmInstr, IsaError> {
+        let raw = read_u8(bytes, pos)?;
+        let op = *perm
+            .inverse
+            .get(raw as usize)
+            .ok_or(IsaError::BadTag(raw))?;
+        Self::decode_body(op, bytes, pos)
+    }
+
+    /// Decodes the operands of a canonical-tagged instruction (`op` already
+    /// mapped back to its canonical index).
+    fn decode_body(op: u8, bytes: &[u8], pos: &mut usize) -> Result<VmInstr, IsaError> {
         Ok(match op {
             tag::NOP => VmInstr::Nop,
             tag::POP => VmInstr::Pop,
@@ -442,6 +522,22 @@ pub fn decode_all(bytes: &[u8]) -> Result<Vec<(u32, VmInstr)>, IsaError> {
     while pos < bytes.len() {
         let at = pos as u32;
         let instr = VmInstr::decode(bytes, &mut pos)?;
+        out.push((at, instr));
+    }
+    Ok(out)
+}
+
+/// Like [`decode_all`], for a stream whose tag bytes were written through
+/// `perm`.
+pub fn decode_all_with(
+    bytes: &[u8],
+    perm: &TagPermutation,
+) -> Result<Vec<(u32, VmInstr)>, IsaError> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while pos < bytes.len() {
+        let at = pos as u32;
+        let instr = VmInstr::decode_with(bytes, &mut pos, perm)?;
         out.push((at, instr));
     }
     Ok(out)
@@ -586,5 +682,48 @@ mod tests {
     fn unknown_tag_is_an_error() {
         let bytes = [0xAAu8];
         assert_eq!(decode_all(&bytes), Err(IsaError::BadTag(0xAA)));
+    }
+
+    /// A reversed-alphabet permutation: the blob's tag bytes differ from the
+    /// canonical encoding, yet `decode_with` recovers every instruction.
+    #[test]
+    fn tag_permutation_round_trips() {
+        let mut forward = [0u8; OPCODE_COUNT];
+        for (i, slot) in forward.iter_mut().enumerate() {
+            *slot = (OPCODE_COUNT - 1 - i) as u8;
+        }
+        let perm = TagPermutation::new(forward);
+
+        let instrs = sample();
+        let mut permuted = Vec::new();
+        let mut plain = Vec::new();
+        for i in &instrs {
+            i.encode_with(&mut permuted, &perm);
+            i.encode(&mut plain);
+        }
+        // The permuted stream is genuinely different (tags remapped)...
+        assert_ne!(
+            permuted, plain,
+            "a non-identity permutation changes the bytes"
+        );
+        // ...but decodes back to exactly the same instructions.
+        let decoded: Vec<VmInstr> = decode_all_with(&permuted, &perm)
+            .unwrap()
+            .into_iter()
+            .map(|(_, i)| i)
+            .collect();
+        assert_eq!(decoded, instrs);
+    }
+
+    #[test]
+    fn identity_permutation_matches_plain_encoding() {
+        let perm = TagPermutation::identity();
+        let instrs = sample();
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for i in &instrs {
+            i.encode_with(&mut a, &perm);
+            i.encode(&mut b);
+        }
+        assert_eq!(a, b);
     }
 }

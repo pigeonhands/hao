@@ -13,30 +13,40 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
 ## Protections
 
 All are in [`hao_obf::protections`](https://docs.rs/hao-obf/latest/hao_obf/protections/index.html);
-each has a `::new()` / `::default()`. `Obfuscator::all()` enables the always-on
-set; the opt-in protections (Resources, Anti-tamper, Integrity) run only when
-added explicitly (they rely on `Obfuscator::write` applying their writer hooks).
+each has a `::new()` / `::default()`. `Obfuscator::all()` enables a curated
+always-on subset; the opt-in protections (Resources, Anti-tamper, Integrity, VM)
+run only when added explicitly (the writer-hook ones rely on `Obfuscator::write`
+applying their hooks).
 
 | Protection | Struct (under `hao_obf::`) | What it does |
 | --- | --- | --- |
 | Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) and array-initializer blobs (`InitializeArray`), decoded at runtime by injected methods. Configurable per kind (`strings`/`numbers`/`arrays`). |
-| Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects `call`/`callvirt` (static, and intra-module instance/virtual on reference types) through generated static forwarder methods, hiding the target at the call site. |
+| Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects `call`/`callvirt` (static, and intra-module instance/virtual on reference types) through generated static forwarder methods, hiding the target at the call site. `Mode::Delegate` additionally routes static targets through a generated delegate bound in a `.cctor` and invoked via `Invoke`, so no direct target token remains in the forwarder. |
+| Field proxy | `protections::field_proxy::FieldProxy` | Redirects intra-module `ldfld`/`stfld`/`ldsfld`/`stsfld` (on non-generic declaring types; instance accesses on reference types) through generated static `get_N`/`set_N` methods emitted into the field's own declaring type, so they keep its accessibility. |
 | Rename | `protections::rename::Rename` | Renames types, methods and fields (references fixed up via shared handles + member-ref fixup for generics); vtable-aware for interface-free `NewSlot` virtual groups; `Short`/`Sequential` modes; `symbols.map` via the report. |
 | Anti-debug | `protections::anti_debug::AntiDebug` | Injects a `<Module>` static constructor that exits if a managed debugger is attached (BCL-only, no P/Invoke). |
-| Control flow | `protections::controlflow::ControlFlow` | `Switch` mode flattens a method into a `switch` dispatcher with an opaque-predicate key (stack-empty boundaries only); `Jump` mode shuffles basic blocks and reconnects them with branches (applies more broadly). |
-| TypeScramble | `protections::typescramble::TypeScramble` | Rewrites a static method's class-typed parameters/return into method generic parameters, re-supplying the original types at each call site (signature-opaquing, runs on CoreCLR). |
+| Control flow | `protections::controlflow::ControlFlow` | `KeyedSwitch` (default) flattens a method into a `switch` dispatcher whose state is chained per edge (`state ^= delta`) so the dispatch isn't readable from a single operand; `Switch` stores the next state as a plain (xor-masked) constant; both need stack-empty boundaries. `Jump` shuffles basic blocks and reconnects them with branches (applies more broadly). |
+| Opaque predicates | `protections::opaque::OpaquePredicates` | Guards each method entry with an always-taken predicate and a dead junk block; the predicate form is chosen per site from a catalogue of provably-constant shapes (`a\|1`, `a==a`, `a^a`, `a-a`, mixing `brtrue`/`brfalse`), each keyed by a random constant. |
+| TypeScramble | `protections::typescramble::TypeScramble` | Rewrites a method's signature (and, at higher `Aggression`, body locals and whole type definitions) into generic parameters, re-supplying the original types at each call site (signature-opaquing, runs on CoreCLR). |
 | Resources (opt-in) | `protections::resources::Resources` | Encrypts embedded manifest resources and wraps `GetManifestResourceStream(string)` calls to decrypt on read. Not in `all()` (apps reading via `ResourceManager` aren't covered). |
 | Anti-ILDasm | `protections::anti_ildasm::AntiIlDasm` | Stamps `SuppressIldasmAttribute` so `ildasm` refuses to disassemble (pure metadata, execution-neutral). |
 | Anti-tamper (opt-in) | `protections::anti_tamper::AntiTamper` | Appends an FNV-1a-64 hash trailer (via a writer hook) and injects a `<Module>` check that re-hashes the on-disk image and exits on mismatch. Requires `Obfuscator::write`. |
 | Integrity (opt-in) | `protections::integrity::Integrity` | Signs the image with an ephemeral RSA-2048 key (SHA-256 / PKCS#1 v1.5), appends the signature trailer (writer hook), and injects an RSA verify against the embedded public key: fail-closed, and unforgeable without the discarded private key. Behind the default-on `integrity` feature; requires `Obfuscator::write`. |
+| VM (opt-in, per-method) | `protections::vm::Vm` | Virtualizes eligible `int(int…)` methods into custom bytecode run by an emitted interpreter. Each build ships a shuffled opcode-tag alphabet and an xor-encrypted bytecode blob (decrypted by the interpreter's `.cctor` at startup). Heavy; register via `add_protection_for` against a narrow `Scope`. |
 
 The marker attribute `ObfuscatedByHaoAttribute` is always stamped (not a selectable protection).
 
 `obfuscate_with` returns a `Report` whose `symbols_map()` gives the `old\tnew` name map (a `symbols.map`) for the rename pass.
 
+A few further passes exist for explicit use (`protections::arithmetic`,
+`protections::mba`, `protections::constant_pool`, `protections::opaque_field`)
+but are not in `all()`.
+
 **Planned / out of scope:** control-flow exception-handler support, broader
-vtable-aware rename, anti-dump and invalid-metadata (on the roadmap); x86/native
-modes and the whole-assembly packer (out of scope).
+vtable-aware rename, anti-dump and invalid-metadata (on the roadmap; a
+native-free runtime header scrub that keeps the live process valid needs
+`VirtualProtect`-class access, so it is not implementable in pure managed IL
+today); x86/native modes and the whole-assembly packer (out of scope).
 
 ```rust
 use hao::prelude::*;
@@ -49,8 +59,8 @@ module.write_to_path("protected.dll")?;
 
 ## Choosing which protections to run
 
-The pipeline is an ordered list of protections. `Obfuscator::all()` starts with every built-in
-(constants → reference-proxy → rename → anti-debug → control-flow → anti-ILDasm); `Obfuscator::new()` starts empty. Add passes with
+The pipeline is an ordered list of protections. `Obfuscator::all()` enables a curated subset
+(constants → reference-proxy → field-proxy → rename → anti-debug → control-flow → opaque-predicates → typescramble → anti-ILDasm); `Obfuscator::new()` starts empty. Add passes with
 `add_protection` and drop them by type with `remove_protection::<T>()`.
 
 ```rust
@@ -138,11 +148,12 @@ cargo run -p hao-obf -- input.dll --only anti-tamper --symbols names.map -v
 ```
 
 Options: `-o/--output`, `--seed <n>`, `--only <list>`, `--without <list>`,
-`--rename-public`, `--cf-mode switch|jump`, `--symbols <path>`, `-v/--verbose`,
-`-h/--help`. Protection names: `constants`, `reference-proxy`, `rename`,
-`anti-debug`, `control-flow`, `typescramble`, `resources`, `anti-tamper`,
-`integrity`,
-`anti-ildasm`.
+`--rename-public`, `--cf-mode keyed|switch|jump`, `--symbols <path>`,
+`-v/--verbose`, `-h/--help`. Protection names: `constants`, `reference-proxy`,
+`field-proxy`, `rename`, `anti-debug`, `control-flow`, `opaque-predicates`,
+`typescramble`, `resources`, `anti-tamper`, `integrity`, `anti-ildasm`, and the
+explicit-use passes (`mba`, `arithmetic`, `opaque-field-predicates`,
+`constant-pool`, `vm`).
 
 ## Documentation
 

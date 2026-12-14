@@ -23,9 +23,12 @@
 //!
 //! # Scope
 //!
-//! So far this stamps the marker attribute and runs an (empty) protection
-//! pipeline. The first protections — symbol renaming and control-flow
-//! flattening, both pure IL/metadata — land next.
+//! The crate stamps the marker attribute and runs the configured protection
+//! pipeline. Built-ins span symbol renaming, control-flow flattening,
+//! constant/string encryption, reference and field proxies, opaque predicates,
+//! anti-debug/anti-ILDASM, type scrambling, RSA-signed integrity and (opt-in,
+//! per-method) VM virtualization — all pure IL/metadata transforms. See the
+//! [`protections`] module for the full set.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![warn(missing_docs)]
@@ -48,7 +51,8 @@ use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection, Symbol};
 use protections::{
-    anti_debug, anti_ildasm, constants, controlflow, opaque, reference_proxy, rename, typescramble,
+    anti_debug, anti_ildasm, constants, controlflow, field_proxy, opaque, reference_proxy, rename,
+    typescramble,
 };
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
@@ -90,12 +94,22 @@ impl Obfuscator {
         }
     }
 
-    /// An obfuscator with every built-in protection at its default settings, in
-    /// the recommended order (constants, rename, control-flow).
+    /// An obfuscator with a curated subset of the built-in protections, at
+    /// their default settings, in the recommended order (constants, reference
+    /// proxy, field proxy, rename, anti-debug, control-flow, opaque predicates,
+    /// type scramble, anti-ILDASM).
+    ///
+    /// This is deliberately *not* every protection: the heavy or opt-in ones —
+    /// VM virtualization ([`protections::vm`]), RSA-signed
+    /// [`integrity`](protections::integrity), the field/constant-pool and MBA
+    /// passes — are left out so the default run stays cheap and broadly safe.
+    /// Add them explicitly with [`add_protection`](Self::add_protection) /
+    /// [`add_protection_for`](Self::add_protection_for).
     pub fn all() -> Self {
         Self::new()
             .add_protection(constants::Constants::default())
             .add_protection(reference_proxy::ReferenceProxy::default())
+            .add_protection(field_proxy::FieldProxy::default())
             .add_protection(rename::Rename::default())
             .add_protection(anti_debug::AntiDebug::default())
             .add_protection(controlflow::ControlFlow::default())

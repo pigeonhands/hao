@@ -5,7 +5,7 @@ use std::process::Command;
 
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_obf::protections::reference_proxy::ReferenceProxy;
+use hao_obf::protections::reference_proxy::{Mode, ReferenceProxy};
 use hao_obf::Obfuscator;
 
 fn hello_module() -> Module {
@@ -92,6 +92,57 @@ fn proxied_executable_still_runs() {
     assert!(
         output.status.success(),
         "proxied exe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "via proxy\n");
+}
+
+#[test]
+fn delegate_mode_hides_static_calls_and_runs() {
+    let mut module = hello_module();
+    Obfuscator::new()
+        .add_protection(ReferenceProxy {
+            mode: Mode::Delegate,
+        })
+        .obfuscate(&mut module)
+        .unwrap();
+
+    // A delegate type was generated, and some forwarder invokes through it
+    // (callvirt) rather than directly calling the target.
+    assert!(
+        module
+            .all_types()
+            .iter()
+            .any(|t| t.get().name.starts_with("HaoDelegate_")),
+        "a delegate type is generated for the static call"
+    );
+    let has_callvirt_forwarder = module.all_types().iter().any(|t| {
+        t.get().name == "HaoProxies"
+            && t.get().methods.iter().any(|m| {
+                m.get()
+                    .body
+                    .as_ref()
+                    .is_some_and(|b| b.instructions.iter().any(|i| i.opcode == OpCode::Callvirt))
+            })
+    });
+    assert!(has_callvirt_forwarder, "forwarder invokes via the delegate");
+
+    let data = module.write().expect("write");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("proxy_delegate");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Hello.dll"), &data).unwrap();
+    std::fs::write(
+        dir.join("Hello.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let Ok(output) = Command::new("dotnet").arg(dir.join("Hello.dll")).output() else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "delegate-proxied exe failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "via proxy\n");
