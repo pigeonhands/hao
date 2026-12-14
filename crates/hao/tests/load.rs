@@ -22,7 +22,7 @@ fn from_pe_matches_from_bytes() {
 
     assert_eq!(from_pe.name(), from_bytes.name());
     assert_eq!(from_pe.types.len(), from_bytes.types.len());
-    assert!(from_pe.find_type("Sample", "Calc").is_some());
+    assert!(from_pe.find_type(("Sample", "Calc")).is_some());
     // The same bytes round-trip, so a rewrite of either is identical.
     assert_eq!(from_pe.write().unwrap(), from_bytes.write().unwrap());
 }
@@ -33,7 +33,7 @@ fn loads_types() {
     assert_eq!(module.name(), "Sample.dll");
     assert_eq!(module.types[0].get().name, "<Module>");
 
-    let calc = module.find_type("Sample", "Calc").unwrap();
+    let calc = module.find_type(("Sample", "Calc")).unwrap();
     let calc = calc.get();
     assert!(calc.is_static());
     let add = calc.find_method("Add").unwrap();
@@ -58,7 +58,7 @@ fn nested_and_generic_types() {
         .unwrap();
     assert_eq!(boxed.get().full_name(), "Sample.Box`1/Nested");
 
-    let generic = module.find_type("Sample", "Box`1").unwrap();
+    let generic = module.find_type(("Sample", "Box`1")).unwrap();
     let generic = generic.get();
     assert_eq!(generic.generic_params.len(), 1);
     assert_eq!(generic.generic_params[0].get().name, "T");
@@ -71,7 +71,7 @@ fn nested_and_generic_types() {
 #[test]
 fn enums_structs_and_layout() {
     let module = load(sample!());
-    let colour = module.find_type("Sample", "Colour").unwrap();
+    let colour = module.find_type(("Sample", "Colour")).unwrap();
     let colour = colour.get();
     assert!(colour.is_enum() && colour.is_value_type());
     let underlying = colour.enum_underlying_field().unwrap();
@@ -82,14 +82,14 @@ fn enums_structs_and_layout() {
     let blue = colour.find_field("Blue").unwrap();
     assert_eq!(blue.get().constant.as_ref().unwrap().as_i64(), Some(4));
 
-    let union = module.find_type("Sample", "Union").unwrap();
+    let union = module.find_type(("Sample", "Union")).unwrap();
     let union = union.get();
     assert_eq!(union.class_layout.unwrap().class_size, 8);
     assert_eq!(union.find_field("High").unwrap().get().offset, Some(4));
 
-    let point = module.find_type("Sample", "Point").unwrap();
+    let point = module.find_type(("Sample", "Point")).unwrap();
     assert!(point.get().is_value_type());
-    let shape = module.find_type("Sample", "IShape").unwrap();
+    let shape = module.find_type(("Sample", "IShape")).unwrap();
     assert!(shape.get().is_interface());
     assert_eq!(shape.get().properties.len(), 1);
 }
@@ -97,7 +97,7 @@ fn enums_structs_and_layout() {
 #[test]
 fn custom_attributes_resources_and_pinvoke() {
     let module = load(sample!());
-    let circle = module.find_type("Sample", "Circle").unwrap();
+    let circle = module.find_type(("Sample", "Circle")).unwrap();
     let names: Vec<String> = circle
         .get()
         .custom_attributes
@@ -113,7 +113,7 @@ fn custom_attributes_resources_and_pinvoke() {
         ResourceData::Embedded(b"embedded resource payload\n".to_vec())
     );
 
-    let native = module.find_type("Sample", "Native").unwrap();
+    let native = module.find_type(("Sample", "Native")).unwrap();
     let get_pid = native.get().find_method("GetPid").unwrap();
     let get_pid = get_pid.get();
     let impl_map = get_pid.impl_map.as_ref().unwrap();
@@ -132,7 +132,7 @@ fn field_rva_switch_and_exception_handlers() {
         .unwrap();
     assert_eq!(&primes[..8], &[2, 0, 0, 0, 3, 0, 0, 0]);
 
-    let calc = module.find_type("Sample", "Calc").unwrap();
+    let calc = module.find_type(("Sample", "Calc")).unwrap();
     let classify = calc.get().find_method("Classify").unwrap();
     let classify = classify.get();
     let body = classify.body.as_ref().unwrap();
@@ -168,7 +168,7 @@ fn field_rva_switch_and_exception_handlers() {
 #[test]
 fn type_refs_resolve_to_corlib() {
     let module = load(sample!());
-    let calc = module.find_type("Sample", "Calc").unwrap();
+    let calc = module.find_type(("Sample", "Calc")).unwrap();
     let extends = calc.get().extends.clone().unwrap();
     assert!(matches!(&extends, TypeDefOrRef::TypeRef(r) if r.get().is_corlib()));
     assert_eq!(extends.full_name(), "System.Object");
@@ -215,7 +215,7 @@ fn resolves_framework_types() {
         return;
     }
     let module = Module::from_path(sample!().dir.join("Sample.dll")).unwrap();
-    let calc = module.find_type("Sample", "Calc").unwrap();
+    let calc = module.find_type(("Sample", "Calc")).unwrap();
     let object = calc.get().extends.clone().unwrap().resolve().unwrap();
     assert_eq!(object.get().full_name(), "System.Object");
 }

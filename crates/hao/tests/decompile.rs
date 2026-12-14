@@ -11,7 +11,7 @@ use hao::{
 };
 
 fn decompiled(module: &Module, method: &str) -> String {
-    let ty = module.find_type("Sample", "Decomp").unwrap();
+    let ty = module.find_type(("Sample", "Decomp")).unwrap();
     let m = ty.get().find_method(method).unwrap();
     let text = m.decompile().unwrap().text;
     println!("{text}");
@@ -138,7 +138,7 @@ fn members_and_calls() {
 #[test]
 fn spans_point_at_members() {
     let module = Module::from_bytes(&sample!().bytes).unwrap();
-    let ty = module.find_type("Sample", "Decomp").unwrap();
+    let ty = module.find_type(("Sample", "Decomp")).unwrap();
     let calls = ty.get().find_method("Calls").unwrap();
     let out = calls.decompile().unwrap();
     let span = |text: &str| {
@@ -171,7 +171,7 @@ fn spans_point_at_members() {
 #[test]
 fn whole_types_with_bodies() {
     let module = Module::from_bytes(&sample!().bytes).unwrap();
-    let ty = module.find_type("Sample", "Decomp").unwrap();
+    let ty = module.find_type(("Sample", "Decomp")).unwrap();
     let bodies = CSharpOptions {
         bodies: true,
         ..Default::default()
@@ -201,7 +201,7 @@ fn whole_types_with_bodies() {
 #[test]
 fn compact_braces() {
     let module = Module::from_bytes(&sample!().bytes).unwrap();
-    let ty = module.find_type("Sample", "Decomp").unwrap();
+    let ty = module.find_type(("Sample", "Decomp")).unwrap();
     let compact = CSharpOptions {
         bodies: true,
         compact: true,

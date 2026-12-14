@@ -68,7 +68,7 @@ fn mvid_round_trips() {
 fn patch_instructions() {
     let sample = sample!();
     let module = Module::from_bytes(&sample.bytes).unwrap();
-    let calc = module.find_type("Sample", "Calc").unwrap();
+    let calc = module.find_type(("Sample", "Calc")).unwrap();
 
     let add = calc.get().find_method("Add").unwrap();
     {
@@ -448,7 +448,7 @@ fn roundtrip_valid_metadata() {
     let reloaded = Module::from_bytes(&roundtripped).expect("reload roundtripped GodotSharp.dll");
 
     // Check BSJB signature by verifying we can read types.
-    let scene_tree = reloaded.find_type("Godot", "SceneTree");
+    let scene_tree = reloaded.find_type(("Godot", "SceneTree"));
     assert!(
         scene_tree.is_some(),
         "Godot.SceneTree not found in roundtripped module"

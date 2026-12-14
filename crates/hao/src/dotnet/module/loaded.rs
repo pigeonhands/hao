@@ -218,11 +218,27 @@ impl Module {
             .collect()
     }
 
-    /// Finds a top level type by namespace and name.
-    pub fn find_type(&self, namespace: &str, name: &str) -> Option<Entry<TypeDef>> {
+    /// Finds a top level type by name: any [`TypeName`](crate::dotnet::entries::well_known::TypeName)
+    /// — a [`WellKnown`](crate::dotnet::entries::well_known::WellKnown) value, a
+    /// dotted `"Namespace.Name"` string, or an explicit `(namespace, name)` pair —
+    /// so querying mirrors authoring with
+    /// [`import_type`](crate::Module::import_type).
+    ///
+    /// ```
+    /// # use hao::prelude::*;
+    /// # use hao::prelude::well_known::SystemType;
+    /// let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// assert!(module.find_type(("Demo", "Missing")).is_none());
+    /// assert!(module.find_type(SystemType::Object).is_none());
+    /// ```
+    pub fn find_type(
+        &self,
+        ty: impl crate::dotnet::entries::well_known::TypeName,
+    ) -> Option<Entry<TypeDef>> {
+        let (namespace, name) = ty.type_name();
         self.types
             .iter()
-            .find(|t| t.get().full_name_is((namespace, name)))
+            .find(|t| t.get().full_name_is((namespace.as_ref(), name.as_ref())))
             .cloned()
     }
 
@@ -237,7 +253,7 @@ impl Module {
         name: &str,
         depth: usize,
     ) -> Option<Entry<TypeDef>> {
-        if let Some(ty) = self.find_type(namespace, name) {
+        if let Some(ty) = self.find_type((namespace, name)) {
             return Some(ty);
         }
         if depth > 16 {
@@ -261,7 +277,7 @@ impl Module {
         let mut parts = full_name.split('/');
         let top = parts.next()?;
         let (namespace, name) = top.rsplit_once('.').unwrap_or(("", top));
-        let mut ty = self.find_type(namespace, name)?;
+        let mut ty = self.find_type((namespace, name))?;
         for nested in parts {
             let next = ty
                 .get()

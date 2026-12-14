@@ -14,7 +14,7 @@ use hao::{
 #[test]
 fn decode_fixed_and_named_arguments() {
     let module = Module::from_bytes(&sample!().bytes).unwrap();
-    let circle = module.find_type("Sample", "Circle").unwrap();
+    let circle = module.find_type(("Sample", "Circle")).unwrap();
     let attribute = circle.get().custom_attributes[0].clone();
     let value = attribute.decode(&module).unwrap();
 
@@ -27,7 +27,7 @@ fn decode_fixed_and_named_arguments() {
 #[test]
 fn decode_enum_from_dependency() {
     let module = Module::from_path(sample!().dir.join("Sample.dll")).unwrap();
-    let tag = module.find_type("Sample", "TagAttribute").unwrap();
+    let tag = module.find_type(("Sample", "TagAttribute")).unwrap();
     let usage = tag
         .get()
         .custom_attributes
@@ -71,14 +71,14 @@ fn add_attribute() {
     };
     let attribute = CustomAttribute::new(CustomAttributeCtor::MemberRef(ctor), &value).unwrap();
     module
-        .find_type("Sample", "Calc")
+        .find_type(("Sample", "Calc"))
         .unwrap()
         .get_mut()
         .custom_attributes
         .push(attribute);
 
     let written = Module::from_bytes(&module.write().unwrap()).unwrap();
-    let calc = written.find_type("Sample", "Calc").unwrap();
+    let calc = written.find_type(("Sample", "Calc")).unwrap();
     let attribute = calc
         .get()
         .custom_attributes

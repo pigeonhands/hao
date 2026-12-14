@@ -277,7 +277,7 @@ fn builder_helpers() {
         reloaded.assembly.as_ref().unwrap().get().name,
         "Helpers.Renamed"
     );
-    let ty = reloaded.find_type("Native", "Exports").unwrap();
+    let ty = reloaded.find_type(("Native", "Exports")).unwrap();
     assert!(ty.get().is_static() && ty.get().is_visible());
     let method = reloaded.find_method("Native.Exports", "SafeMax").unwrap();
     let method = method.get();
@@ -327,7 +327,7 @@ fn field_rva_external_value_type_is_lenient() {
 
     // Lenient by default: the module opens, the un-sizable initializer skipped.
     let module = Module::from_bytes(&bytes).expect("lenient load should succeed");
-    let data = module.find_type("Repro", "Data").expect("Repro.Data");
+    let data = module.find_type(("Repro", "Data")).expect("Repro.Data");
     let field = data.get().find_field("Value").expect("Value field");
     assert!(
         field.get().initial_value.is_none(),
@@ -383,7 +383,7 @@ fn add_delegate_round_trips() {
         .is_some_and(|d| d.ptr_eq(&ty)));
 
     let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
-    let delegate = reloaded.find_type("Events", "Handler").unwrap();
+    let delegate = reloaded.find_type(("Events", "Handler")).unwrap();
     let delegate = delegate.get();
     assert!(delegate.is_delegate());
     assert_eq!(delegate.kind(), TypeKind::Delegate);
@@ -405,4 +405,21 @@ fn add_delegate_round_trips() {
         invoke.signature.params,
         vec![TypeSig::INT32, TypeSig::STRING]
     );
+}
+
+#[test]
+fn find_type_accepts_any_type_name() {
+    let mut module = Module::new("Q", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let added = module.add_static_class("Game.Scripts", "Player").unwrap();
+
+    // Dotted string, explicit tuple, and WellKnown all resolve the same type.
+    let by_dotted = module.find_type("Game.Scripts.Player").unwrap();
+    let by_tuple = module.find_type(("Game.Scripts", "Player")).unwrap();
+    assert!(by_dotted.ptr_eq(&added));
+    assert!(by_tuple.ptr_eq(&added));
+    // Object isn't defined in this module.
+    assert!(module
+        .find_type(hao::prelude::well_known::SystemType::Object)
+        .is_none());
+    assert!(module.find_type(("Game.Scripts", "Enemy")).is_none());
 }
