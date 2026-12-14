@@ -5,6 +5,7 @@
 //! enabled, configured or disabled individually; you can also add your own.
 
 pub mod anti_debug;
+pub mod anti_dump;
 pub mod anti_ildasm;
 pub mod anti_tamper;
 pub mod arithmetic;

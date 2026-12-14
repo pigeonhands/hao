@@ -25,6 +25,7 @@ applying their hooks).
 | Field proxy | `protections::field_proxy::FieldProxy` | Redirects intra-module `ldfld`/`stfld`/`ldsfld`/`stsfld` (on non-generic declaring types; instance accesses on reference types) through generated static `get_N`/`set_N` methods emitted into the field's own declaring type, so they keep its accessibility. |
 | Rename | `protections::rename::Rename` | Renames types, methods and fields (references fixed up via shared handles + member-ref fixup for generics); vtable-aware for interface-free `NewSlot` virtual groups; `Short`/`Sequential` modes; `symbols.map` via the report. |
 | Anti-debug | `protections::anti_debug::AntiDebug` | Injects a `<Module>` static constructor that exits if a managed debugger is attached (BCL-only, no P/Invoke). |
+| Anti-dump (opt-in) | `protections::anti_dump::AntiDump` | Scrubs the assembly's in-memory PE headers at startup (zeroes the PE signature and the Cor20 metadata-directory entry) so a process dump can't be rebuilt into a valid .NET assembly, while the already-loaded CLR keeps running. Emits `kernel32` `GetModuleHandleW`/`VirtualProtect` P/Invokes; **Windows only** (a copy-on-write PE mapping is required — Linux maps the assembly read-only and file-backed, so the scrub both can't and needn't run), gated by an explicit `RuntimeInformation.IsOSPlatform` check that makes it a clean no-op elsewhere. Opt-in (not in `all()`). |
 | Control flow | `protections::controlflow::ControlFlow` | `KeyedSwitch` (default) flattens a method into a `switch` dispatcher whose state is chained per edge (`state ^= delta`) so the dispatch isn't readable from a single operand; `Switch` stores the next state as a plain (xor-masked) constant; both need stack-empty boundaries. `Jump` shuffles basic blocks and reconnects them with branches (applies more broadly). |
 | Opaque predicates | `protections::opaque::OpaquePredicates` | Guards each method entry with an always-taken predicate and a dead junk block; the predicate form is chosen per site from a catalogue of provably-constant shapes (`a\|1`, `a==a`, `a^a`, `a-a`, mixing `brtrue`/`brfalse`), each keyed by a random constant. |
 | TypeScramble | `protections::typescramble::TypeScramble` | Rewrites a method's signature (and, at higher `Aggression`, body locals and whole type definitions) into generic parameters, re-supplying the original types at each call site (signature-opaquing, runs on CoreCLR). |
@@ -43,10 +44,8 @@ A few further passes exist for explicit use (`protections::arithmetic`,
 but are not in `all()`.
 
 **Planned / out of scope:** control-flow exception-handler support, broader
-vtable-aware rename, anti-dump and invalid-metadata (on the roadmap; a
-native-free runtime header scrub that keeps the live process valid needs
-`VirtualProtect`-class access, so it is not implementable in pure managed IL
-today); x86/native modes and the whole-assembly packer (out of scope).
+vtable-aware rename, and invalid-metadata (on the roadmap); x86/native modes and
+the whole-assembly packer (out of scope).
 
 ```rust
 use hao::prelude::*;

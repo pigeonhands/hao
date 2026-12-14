@@ -4,7 +4,7 @@ use crate::pipeline::{Context, Protection};
 #[cfg(feature = "integrity")]
 use crate::protections::integrity::Integrity;
 use crate::protections::{
-    anti_debug::AntiDebug, anti_ildasm::AntiIlDasm, anti_tamper::AntiTamper,
+    anti_debug::AntiDebug, anti_dump::AntiDump, anti_ildasm::AntiIlDasm, anti_tamper::AntiTamper,
     arithmetic::Arithmetic, constant_pool::ConstantPool, constants::Constants,
     controlflow::ControlFlow, field_proxy::FieldProxy, mba::Mba, opaque::OpaquePredicates,
     opaque_field::OpaqueFieldPredicates, reference_proxy::ReferenceProxy, rename::Rename,
@@ -101,6 +101,9 @@ builtin_protections! {
     TypeScramble(TypeScramble),
     /// Exit when a debugger is attached.
     AntiDebug(AntiDebug),
+    /// Scrub the in-memory PE headers at startup to defeat process dumping
+    /// (Windows only; a no-op elsewhere).
+    AntiDump(AntiDump),
     /// Mark the assembly so ILDasm refuses to disassemble it.
     AntiIlDasm(AntiIlDasm),
     /// Check a hash of the file on load, exiting if it was modified.
