@@ -74,11 +74,11 @@ fn obfuscated() -> Vec<u8> {
     let mut module = ok_module();
     let obf = Obfuscator::new().add_protection(AntiTamper::new());
     obf.obfuscate(&mut module).unwrap();
-    // HaoIntegrity + a module cctor were injected.
+    // HaoAntiTamper + a module cctor were injected.
     assert!(module
         .all_types()
         .iter()
-        .any(|t| t.get().name == "HaoIntegrity"));
+        .any(|t| t.get().name == "HaoAntiTamper"));
     assert!(module
         .global_type()
         .unwrap()

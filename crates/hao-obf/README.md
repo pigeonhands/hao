@@ -27,8 +27,10 @@ added explicitly (they rely on `Obfuscator::write` applying their writer hooks).
 | TypeScramble | `protections::typescramble::TypeScramble` | Rewrites a static method's class-typed parameters/return into method generic parameters, re-supplying the original types at each call site (signature-opaquing, runs on CoreCLR). |
 | Resources (opt-in) | `protections::resources::Resources` | Encrypts embedded manifest resources and wraps `GetManifestResourceStream(string)` calls to decrypt on read. Not in `all()` (apps reading via `ResourceManager` aren't covered). |
 | Anti-ILDasm | `protections::anti_ildasm::AntiIlDasm` | Stamps `SuppressIldasmAttribute` so `ildasm` refuses to disassemble (pure metadata, execution-neutral). |
-| Anti-tamper (opt-in) | `protections::anti_tamper::AntiTamper` | Appends an FNV-1a-64 hash trailer (via a writer hook) and injects a `<Module>` check that re-hashes the on-disk image and exits on mismatch. Requires `Obfuscator::write`. |
-| Integrity (opt-in) | `protections::integrity::Integrity` | Signs the image with an ephemeral RSA-2048 key (SHA-256 / PKCS#1 v1.5), appends the signature trailer (writer hook), and injects an RSA verify against the embedded public key: fail-closed, and unforgeable without the discarded private key. Behind the default-on `integrity` feature; requires `Obfuscator::write`. |
+| Anti-tamper (opt-in) | `protections::anti_tamper::AntiTamper` | Appends an FNV-1a-64 hash in a self-describing frame trailer (via a writer hook) and injects a `HaoAntiTamper` `<Module>` check that re-hashes the on-disk image and exits on mismatch. Requires `Obfuscator::write`. |
+| Integrity (opt-in) | `protections::integrity::Integrity` | Signs the image with an ephemeral RSA-2048 key (SHA-256 / PKCS#1 v1.5), appends the signature in a frame trailer (writer hook), and injects a `HaoIntegrity` RSA verify against the embedded public key: fail-closed, and unforgeable without the discarded private key. Behind the default-on `integrity` feature; requires `Obfuscator::write`. |
+
+Anti-tamper and integrity use *self-describing frame trailers* ([`len`][`magic`] framing) and distinct injected types, so enabling both composes: each verify walks the frames from the end of the file and peels any that aren't its own.
 
 The marker attribute `ObfuscatedByHaoAttribute` is always stamped (not a selectable protection).
 
