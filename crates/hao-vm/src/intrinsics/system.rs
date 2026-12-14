@@ -12,7 +12,7 @@ use hao::prelude::well_known::{
 };
 
 use crate::emul::Emulator;
-use crate::value::{ObjectVirtual, Value};
+use crate::value::{FloatWidth, ObjectVirtual, Value};
 
 use super::member_param_count;
 
@@ -196,7 +196,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
                 Value::Str(s) => Value::Str(s),
                 Value::I32(n) => Value::Str(n.to_string()),
                 Value::I64(n) => Value::Str(n.to_string()),
-                Value::F64(n) => Value::Str(n.to_string()),
+                Value::F64(n, _) => Value::Str(n.to_string()),
                 _ => Value::Unknown,
             };
             emu.push(text);
@@ -240,7 +240,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
 /// `self` as `f64` if it is a known number.
 fn as_f64(v: &Value) -> Option<f64> {
     match v {
-        Value::F64(f) => Some(*f),
+        Value::F64(f, _) => Some(*f),
         Value::I32(n) => Some(*n as f64),
         Value::I64(n) => Some(*n as f64),
         _ => None,
@@ -255,9 +255,14 @@ fn math_apply(op: Op, emu: &mut Emulator) -> Option<()> {
             let a = emu.pop();
             let want_max = op == Op::MathMax;
             let out = match (&a, &b) {
-                (Value::F64(_), _) | (_, Value::F64(_)) => {
+                (Value::F64(..), _) | (_, Value::F64(..)) => {
                     let (x, y) = (as_f64(&a)?, as_f64(&b)?);
-                    Value::F64(if want_max { x.max(y) } else { x.min(y) })
+                    let w = match (&a, &b) {
+                        (Value::F64(_, wa), Value::F64(_, wb)) => wa.join(*wb),
+                        (Value::F64(_, w), _) | (_, Value::F64(_, w)) => *w,
+                        _ => FloatWidth::R8,
+                    };
+                    Value::F64(if want_max { x.max(y) } else { x.min(y) }, w)
                 }
                 (Value::I64(_), _) | (_, Value::I64(_)) => {
                     let (x, y) = (a.as_i64()?, b.as_i64()?);
@@ -272,7 +277,7 @@ fn math_apply(op: Op, emu: &mut Emulator) -> Option<()> {
         }
         Op::MathAbs => {
             let out = match emu.pop() {
-                Value::F64(f) => Value::F64(f.abs()),
+                Value::F64(f, w) => Value::F64(f.abs(), w),
                 Value::I64(n) => Value::I64(n.wrapping_abs()),
                 v => Value::I32(v.as_i32()?.wrapping_abs()),
             };
@@ -281,7 +286,7 @@ fn math_apply(op: Op, emu: &mut Emulator) -> Option<()> {
         Op::MathSign => {
             let v = emu.pop();
             let s = match &v {
-                Value::F64(f) => f.partial_cmp(&0.0)? as i32, // -1/0/1 via Ordering
+                Value::F64(f, _) => f.partial_cmp(&0.0)? as i32, // -1/0/1 via Ordering
                 _ => v.as_i64()?.signum() as i32,
             };
             // `Ordering as i32` is -1/0/1 (Less/Equal/Greater), matching Sign.
@@ -299,12 +304,12 @@ fn math_apply(op: Op, emu: &mut Emulator) -> Option<()> {
                 Op::MathSqrt => x.sqrt(),
                 _ => unreachable!(),
             };
-            emu.push(Value::F64(r));
+            emu.push(Value::F64(r, FloatWidth::R8));
         }
         Op::MathPow => {
             let y = as_f64(&emu.pop())?;
             let x = as_f64(&emu.pop())?;
-            emu.push(Value::F64(x.powf(y)));
+            emu.push(Value::F64(x.powf(y), FloatWidth::R8));
         }
         _ => unreachable!(),
     }
@@ -532,7 +537,7 @@ fn convert_apply(op: Op, emu: &mut Emulator) -> Option<()> {
                 Value::Str(s) => s,
                 Value::I32(n) => n.to_string(),
                 Value::I64(n) => n.to_string(),
-                Value::F64(f) => f.to_string(),
+                Value::F64(f, _) => f.to_string(),
                 _ => return None,
             };
             emu.push(Value::Str(s));
@@ -593,8 +598,13 @@ fn bitconverter_apply(op: Op, emu: &mut Emulator) -> Option<()> {
             let out = match op {
                 Op::BcTo4Int => Value::I32(i32::from_le_bytes(le4(&bytes, offset)?)),
                 Op::BcTo8Int => Value::I64(i64::from_le_bytes(le8(&bytes, offset)?)),
-                Op::BcToSingle => Value::F64(f32::from_le_bytes(le4(&bytes, offset)?) as f64),
-                Op::BcToDouble => Value::F64(f64::from_le_bytes(le8(&bytes, offset)?)),
+                Op::BcToSingle => Value::F64(
+                    f32::from_le_bytes(le4(&bytes, offset)?) as f64,
+                    FloatWidth::R4,
+                ),
+                Op::BcToDouble => {
+                    Value::F64(f64::from_le_bytes(le8(&bytes, offset)?), FloatWidth::R8)
+                }
                 _ => unreachable!(),
             };
             emu.push(out);

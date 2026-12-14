@@ -105,9 +105,13 @@ pub(crate) fn ensure_init(
     let Some(cctor) = cctor else {
         return;
     };
-    let body = cctor.get().body.clone();
-    if let Some(body) = body.filter(is_interpretable_with_statics) {
-        run(Some(&cctor), &body, &[], opts, statics, depth + 1, report);
+    // Hold the method borrowed and pass `&body` into `run` rather than deep-cloning
+    // the whole `MethodBody` on every type initialization (mirrors `invoke`); `run`
+    // clones lazily only under a debugger, and its own re-borrow of this cctor is a
+    // shared borrow that coexists with this one.
+    let m = cctor.get();
+    if let Some(body) = m.body.as_ref().filter(|b| is_interpretable_with_statics(b)) {
+        run(Some(&cctor), body, &[], opts, statics, depth + 1, report);
     }
 }
 
@@ -338,5 +342,31 @@ mod tests {
         let off =
             run_method_explained_with(&run, &[], &mut StaticStore::new(), VmOptions::default());
         assert!(off.is_err());
+    }
+
+    #[test]
+    fn a_type_with_a_sizable_cctor_body_still_initializes() {
+        // `ensure_init` holds the method borrowed and runs the cctor body by
+        // reference instead of deep-cloning it. A cctor with a large body
+        // (`Total = 1 + 2 + ... + 200`, ~400 instructions) must still initialize
+        // the static to the right value.
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let (acc, f) = class(&mut module, "Acc", &["Total"]);
+        let total = f[0].clone();
+        add_cctor(&acc, |e| {
+            e.ldc_i4(0);
+            for i in 1..=200 {
+                e.ldc_i4(i).op(OpCode::Add);
+            }
+            e.stsfld(total.clone());
+        });
+        let run = reader(&mut module, |e| {
+            e.ldsfld(total.clone());
+        });
+
+        let mut statics = StaticStore::new();
+        let value = run_method_explained_with(&run, &[], &mut statics, init()).unwrap();
+        assert_eq!(value, Value::I32((1..=200).sum()));
+        assert!(statics.is_initialized(&acc));
     }
 }

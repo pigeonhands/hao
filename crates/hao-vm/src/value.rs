@@ -13,6 +13,32 @@ use hao::dotnet::signature::{PrimitiveType, TypeSig};
 /// `dup`ing an array reference aliases the same storage, as the CLR does.
 pub type Array = std::rc::Rc<std::cell::RefCell<Vec<Value>>>;
 
+/// The source width of a [`Value::F64`]: `float32` (`r4`) or `float64` (`r8`).
+///
+/// Floats are always computed as `f64` internally; this bit exists purely so a
+/// value that entered as an `r4` (an `ldc.r4` literal, an `r4` field, a decoder
+/// returning `float32`) re-emits as `ldc.r4` rather than silently widening to
+/// `ldc.r8` — which would change the IL stack/constant type and `r4`-sensitive
+/// rounding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloatWidth {
+    /// `float32` — emits `ldc.r4`.
+    R4,
+    /// `float64` — emits `ldc.r8`.
+    R8,
+}
+
+impl FloatWidth {
+    /// The result width of binary floating-point arithmetic: `r4` only when both
+    /// operands are `r4`, matching ECMA-335 (anything involving `r8` widens).
+    pub fn join(self, other: FloatWidth) -> FloatWidth {
+        match (self, other) {
+            (FloatWidth::R4, FloatWidth::R4) => FloatWidth::R4,
+            _ => FloatWidth::R8,
+        }
+    }
+}
+
 /// An abstractly-interpreted value. Anything not fully known is [`Unknown`](Value::Unknown).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -24,8 +50,10 @@ pub enum Value {
     I32(i32),
     /// A known 64-bit integer.
     I64(i64),
-    /// A known floating-point value (`r4` or `r8`).
-    F64(f64),
+    /// A known floating-point value, always held as `f64` for arithmetic but
+    /// tagged with its source [`FloatWidth`] so an `r4` literal round-trips back
+    /// to `ldc.r4` (not `ldc.r8`) when folded or inlined.
+    F64(f64, FloatWidth),
     /// A known string literal.
     Str(String),
     /// A known single-dimension array (its length is known; elements may be
@@ -483,7 +511,12 @@ impl Value {
             Value::Str(s) => Instruction::ldstr(s.clone()),
             Value::I32(n) => Instruction::ldc_i4(*n),
             Value::I64(n) => Instruction::new(OpCode::Ldc_I8, Operand::Int64(*n)),
-            Value::F64(n) => Instruction::new(OpCode::Ldc_R8, Operand::Float64(*n)),
+            // Re-emit with the source width: an `r4` value becomes `ldc.r4` (its
+            // `f64` narrowed back to `f32`), an `r8` value stays `ldc.r8`.
+            Value::F64(n, FloatWidth::R4) => {
+                Instruction::new(OpCode::Ldc_R4, Operand::Float32(*n as f32))
+            }
+            Value::F64(n, FloatWidth::R8) => Instruction::new(OpCode::Ldc_R8, Operand::Float64(*n)),
             Value::Null => Instruction::simple(OpCode::Ldnull),
             Value::Array(_)
             | Value::Encoding(_)
@@ -506,7 +539,8 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
         TypeSig::Primitive(p) => match p {
             P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 | P::U4 => Value::I32(0),
             P::I8 | P::U8 | P::I | P::U => Value::I64(0),
-            P::R4 | P::R8 => Value::F64(0.0),
+            P::R4 => Value::F64(0.0, FloatWidth::R4),
+            P::R8 => Value::F64(0.0, FloatWidth::R8),
             P::String | P::Object => Value::Null,
             _ => Value::Unknown,
         },

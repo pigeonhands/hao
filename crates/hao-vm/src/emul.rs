@@ -13,7 +13,7 @@
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 
-use crate::value::Value;
+use crate::value::{FloatWidth, Value};
 
 /// The largest `newarr` length the emulator will actually allocate. The length
 /// is a constant folded from attacker/obfuscator-controlled IL, so an unbounded
@@ -114,7 +114,9 @@ impl Emulator {
         let r = match (&a, &b) {
             (Value::I32(x), Value::I32(y)) => fi(*x, *y).map(Value::I32),
             (Value::I64(x), Value::I64(y)) => fl(*x, *y).map(Value::I64),
-            (Value::F64(x), Value::F64(y)) => fd(*x, *y).map(Value::F64),
+            (Value::F64(x, wx), Value::F64(y, wy)) => {
+                fd(*x, *y).map(|r| Value::F64(r, wx.join(*wy)))
+            }
             _ => None,
         };
         self.push(r.unwrap_or(Value::Unknown));
@@ -167,7 +169,7 @@ impl Emulator {
             // Float compares: the `.un` forms (`cgt.un`/`clt.un`) are *unordered*,
             // so a NaN operand makes them true; the ordered forms stay false on NaN
             // (Rust's `>`/`<` already give that). `ceq` has no unordered form.
-            (Value::F64(x), Value::F64(y)) => {
+            (Value::F64(x, _), Value::F64(y, _)) => {
                 let unordered = unsigned && (x.is_nan() || y.is_nan());
                 Some(match op {
                     Cmp::Eq => x == y,
@@ -187,7 +189,7 @@ impl Emulator {
         let v = self.pop();
         let as_i64 = v.as_i64();
         let as_f = match &v {
-            Value::F64(f) => Some(*f),
+            Value::F64(f, _) => Some(*f),
             _ => as_i64.map(|i| i as f64),
         };
         let r = match kind {
@@ -205,14 +207,15 @@ impl Emulator {
                 Value::I64(x) => Some(Value::I64(*x)),
                 _ => None,
             },
-            Conv::R => as_f.map(Value::F64),
+            Conv::R4 => as_f.map(|f| Value::F64(f, FloatWidth::R4)),
+            Conv::R8 => as_f.map(|f| Value::F64(f, FloatWidth::R8)),
             // `conv.r.un` reads the integer source as *unsigned* before widening to
             // f64: `conv.r.un` of int32 `-1` is `4294967295.0`, not `-1.0` (the
-            // signed `as_i64` path). A float source is unchanged.
+            // signed `as_i64` path). A float source keeps its value and width.
             Conv::RUn => match &v {
-                Value::F64(f) => Some(Value::F64(*f)),
-                Value::I32(x) => Some(Value::F64(*x as u32 as f64)),
-                Value::I64(x) => Some(Value::F64(*x as u64 as f64)),
+                Value::F64(f, w) => Some(Value::F64(*f, *w)),
+                Value::I32(x) => Some(Value::F64(*x as u32 as f64, FloatWidth::R8)),
+                Value::I64(x) => Some(Value::F64(*x as u64 as f64, FloatWidth::R8)),
                 _ => None,
             },
         };
@@ -247,7 +250,9 @@ impl Emulator {
             Conv::U4 => Value::I32(s as u32 as i32),
             Conv::I8 => Value::I64(s as i64),
             Conv::U8 => Value::I64(s as u64 as i64),
-            Conv::R | Conv::RUn => unreachable!("conv.ovf has no floating-point target"),
+            Conv::R4 | Conv::R8 | Conv::RUn => {
+                unreachable!("conv.ovf has no floating-point target")
+            }
         };
         self.push(r);
     }
@@ -284,11 +289,11 @@ impl Emulator {
                 _ => Value::Unknown,
             }),
             O::Ldc_R4 => self.push(match insn.operand {
-                Operand::Float32(v) => Value::F64(v as f64),
+                Operand::Float32(v) => Value::F64(v as f64, FloatWidth::R4),
                 _ => Value::Unknown,
             }),
             O::Ldc_R8 => self.push(match insn.operand {
-                Operand::Float64(v) => Value::F64(v),
+                Operand::Float64(v) => Value::F64(v, FloatWidth::R8),
                 _ => Value::Unknown,
             }),
             O::Dup => {
@@ -410,7 +415,7 @@ impl Emulator {
                 self.push(match v {
                     Value::I32(x) => Value::I32(x.wrapping_neg()),
                     Value::I64(x) => Value::I64(x.wrapping_neg()),
-                    Value::F64(x) => Value::F64(-x),
+                    Value::F64(x, w) => Value::F64(-x, w),
                     _ => Value::Unknown,
                 });
             }
@@ -447,7 +452,8 @@ impl Emulator {
             O::Conv_U8 => self.conv(Conv::U8),
             O::Conv_Ovf_U8 => self.conv_ovf(Conv::U8, false),
             O::Conv_Ovf_U8_Un => self.conv_ovf(Conv::U8, true),
-            O::Conv_R4 | O::Conv_R8 => self.conv(Conv::R),
+            O::Conv_R4 => self.conv(Conv::R4),
+            O::Conv_R8 => self.conv(Conv::R8),
             O::Conv_R_Un => self.conv(Conv::RUn),
             O::Ceq => self.compare(Cmp::Eq, false),
             O::Cgt => self.compare(Cmp::Gt, false),
@@ -607,12 +613,13 @@ enum Conv {
     U4,
     I8,
     U8,
-    R,
+    R4,
+    R8,
     RUn,
 }
 
 /// The inclusive target range of an integer conversion, for `conv.ovf` range
-/// checks. `None` for [`Conv::R`], which has no integer target.
+/// checks. `None` for the floating-point targets, which have no integer range.
 fn conv_range(kind: Conv) -> Option<(i128, i128)> {
     Some(match kind {
         Conv::I1 => (i8::MIN as i128, i8::MAX as i128),
@@ -623,7 +630,7 @@ fn conv_range(kind: Conv) -> Option<(i128, i128)> {
         Conv::U4 => (0, u32::MAX as i128),
         Conv::I8 => (i64::MIN as i128, i64::MAX as i128),
         Conv::U8 => (0, u64::MAX as i128),
-        Conv::R | Conv::RUn => return None,
+        Conv::R4 | Conv::R8 | Conv::RUn => return None,
     })
 }
 
@@ -865,8 +872,8 @@ mod tests {
         let nan = f64::NAN;
         let cmp = |a: f64, b: f64, op: OpCode| {
             let mut em = Emulator::new(0, 0);
-            em.push(Value::F64(a));
-            em.push(Value::F64(b));
+            em.push(Value::F64(a, FloatWidth::R8));
+            em.push(Value::F64(b, FloatWidth::R8));
             em.emulate(&Instruction::simple(op));
             em.peek()
         };
@@ -887,14 +894,14 @@ mod tests {
             e.ldc_i4(-1);
             e.op(OpCode::Conv_R_Un);
         });
-        assert_eq!(un, Value::F64(4294967295.0));
+        assert_eq!(un, Value::F64(4294967295.0, FloatWidth::R8));
 
         // The signed form still sign-extends.
         let signed = eval(&[], |e| {
             e.ldc_i4(-1);
             e.op(OpCode::Conv_R8);
         });
-        assert_eq!(signed, Value::F64(-1.0));
+        assert_eq!(signed, Value::F64(-1.0, FloatWidth::R8));
 
         // An int64 source reads as u64 (seeded directly; there is no i64 emitter
         // helper on the test harness).
@@ -904,7 +911,7 @@ mod tests {
             em.emulate(&Instruction::simple(OpCode::Conv_R_Un));
             em.peek()
         };
-        assert_eq!(un64, Value::F64(18446744073709551615.0));
+        assert_eq!(un64, Value::F64(18446744073709551615.0, FloatWidth::R8));
     }
 
     #[test]
@@ -921,5 +928,49 @@ mod tests {
             e.op(OpCode::Conv_Ovf_I1);
         });
         assert_eq!(ok, Value::I32(100));
+    }
+
+    #[test]
+    fn float_literals_round_trip_with_their_width() {
+        // An `ldc.r4` literal must re-emit as `ldc.r4` (not widen to `ldc.r8`),
+        // and `ldc.r8` must stay `ldc.r8`.
+        let r4 = eval(&[], |e| {
+            e.emit(Instruction::new(OpCode::Ldc_R4, Operand::Float32(1.5)));
+        });
+        assert_eq!(r4, Value::F64(1.5, FloatWidth::R4));
+        assert_eq!(
+            r4.load_instruction().unwrap(),
+            Instruction::new(OpCode::Ldc_R4, Operand::Float32(1.5))
+        );
+
+        let r8 = eval(&[], |e| {
+            e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(1.5)));
+        });
+        assert_eq!(r8, Value::F64(1.5, FloatWidth::R8));
+        assert_eq!(
+            r8.load_instruction().unwrap(),
+            Instruction::new(OpCode::Ldc_R8, Operand::Float64(1.5))
+        );
+    }
+
+    #[test]
+    fn float_arithmetic_preserves_r4_only_when_both_are_r4() {
+        // r4 + r4 stays r4 (re-emits as `ldc.r4`)...
+        let r4_sum = eval(&[], |e| {
+            e.emit(Instruction::new(OpCode::Ldc_R4, Operand::Float32(1.5)));
+            e.emit(Instruction::new(OpCode::Ldc_R4, Operand::Float32(2.0)));
+            e.op(OpCode::Add);
+        });
+        assert_eq!(r4_sum, Value::F64(3.5, FloatWidth::R4));
+        assert_eq!(r4_sum.load_instruction().unwrap().opcode, OpCode::Ldc_R4);
+
+        // ...but any r8 operand widens the result to r8.
+        let mixed = eval(&[], |e| {
+            e.emit(Instruction::new(OpCode::Ldc_R4, Operand::Float32(1.5)));
+            e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(2.0)));
+            e.op(OpCode::Add);
+        });
+        assert_eq!(mixed, Value::F64(3.5, FloatWidth::R8));
+        assert_eq!(mixed.load_instruction().unwrap().opcode, OpCode::Ldc_R8);
     }
 }
