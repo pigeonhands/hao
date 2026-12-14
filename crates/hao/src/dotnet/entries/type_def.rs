@@ -1,13 +1,13 @@
 use super::{
     well_known::{SystemType, TypeName, WellKnown},
     Constant, CustomAttribute, CustomAttributeCtor, DeclSecurity, Entry, EntryName, ImplMap,
-    MethodDefOrRef, TypeDefOrRef, WeakEntry,
+    MethodDefOrRef, ModuleRef, TypeDefOrRef, WeakEntry,
 };
 use crate::dotnet::{
     il::MethodBody,
     md::streams::tables_stream::{
-        EventFlags, FieldFlags, GenericParamFlags, MethodFlags, MethodImplFlags, ParamFlags,
-        PropertyFlags, TypeAttributes,
+        EventFlags, FieldFlags, GenericParamFlags, MethodFlags, MethodImplFlags, PInvokeMapFlags,
+        ParamFlags, PropertyFlags, TypeAttributes,
     },
     signature::{FieldSig, MethodSig, PropertySig, TypeSig},
 };
@@ -570,6 +570,40 @@ impl Method {
             MethodSpecialName::Cctor.as_str(),
             MethodSig::new_static(TypeSig::VOID, vec![]),
         )
+    }
+
+    /// A `public static extern` P/Invoke method bound to a native entry point —
+    /// `extern "C" fn` in C# terms, declared with `[DllImport]`. It has no IL
+    /// body; the runtime forwards calls to `import_name` in the native library
+    /// `scope` (create one with
+    /// [`Module::add_module_ref`](crate::Module::add_module_ref)). `map_flags`
+    /// carries the character set, calling convention and `SetLastError` options.
+    ///
+    /// The method is flagged [`PinvokeImpl`](MethodFlags::PinvokeImpl) and
+    /// [`PreserveSig`](MethodImplFlags::PreserveSig), so the declared return
+    /// value is used verbatim rather than being transformed into an HRESULT.
+    pub fn new_pinvoke(
+        name: impl Into<String>,
+        signature: MethodSig,
+        scope: Entry<ModuleRef>,
+        import_name: impl Into<String>,
+        map_flags: PInvokeMapFlags,
+    ) -> Self {
+        let mut method = Self::new(
+            MethodFlags::Public
+                | MethodFlags::Static
+                | MethodFlags::HideBySig
+                | MethodFlags::PinvokeImpl,
+            name,
+            signature,
+        );
+        method.impl_flags = MethodImplFlags::PreserveSig;
+        method.impl_map = Some(ImplMap {
+            flags: map_flags,
+            import_name: import_name.into(),
+            scope,
+        });
+        method
     }
 
     /// Sets the IL body.

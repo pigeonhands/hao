@@ -235,6 +235,24 @@ impl Module {
         ty
     }
 
+    /// Adds (or reuses) a reference to a native library or sibling module by
+    /// name — e.g. `kernel32.dll` for a P/Invoke, used as the
+    /// [`ImplMap`](crate::dotnet::entries::ImplMap) scope of a
+    /// [`Method::new_pinvoke`](crate::dotnet::entries::Method::new_pinvoke).
+    /// Deduplicated by name, so repeated calls return the same row.
+    pub fn add_module_ref(&mut self, name: impl Into<String>) -> Entry<ModuleRef> {
+        let name = name.into();
+        if let Some(existing) = self.module_refs.iter().find(|m| m.get().name == name) {
+            return existing.clone();
+        }
+        let entry = Entry::new(ModuleRef {
+            name,
+            custom_attributes: Vec::new(),
+        });
+        self.module_refs.push(entry.clone());
+        entry
+    }
+
     /// Adds a `public static class`.
     pub fn add_static_class(
         &mut self,

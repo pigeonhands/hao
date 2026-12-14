@@ -480,6 +480,30 @@ pub enum MarshalMethod {
     FreeCoTaskMem,
     #[sig(static "UnsafeAddrOfPinnedArrayElement" ({ SystemType::Array }, i32) -> nint)]
     UnsafeAddrOfPinnedArrayElement,
+    #[sig(static "ReadInt32" (nint, i32) -> i32)]
+    ReadInt32,
+    #[sig(static "WriteInt32" (nint, i32, i32) -> void)]
+    WriteInt32,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemRuntimeInteropServicesType::RuntimeInformation,
+           member_of = WellKnownMethod::RuntimeInformation)]
+pub enum RuntimeInformationMethod {
+    #[sig(static "IsOSPlatform" ({ SystemRuntimeInteropServicesType::OSPlatform }) -> bool)]
+    IsOSPlatform,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemRuntimeInteropServicesType::OSPlatform,
+           member_of = WellKnownMethod::OSPlatform)]
+pub enum OSPlatformMethod {
+    #[sig(static "get_Windows" () -> { SystemRuntimeInteropServicesType::OSPlatform })]
+    GetWindows,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -792,6 +816,8 @@ well_known_methods_aggregate! {
     Environment(EnvironmentMethod) on SystemType::Environment,
     Gc(GcMethod) on SystemType::GC,
     Marshal(MarshalMethod) on SystemRuntimeInteropServicesType::Marshal,
+    RuntimeInformation(RuntimeInformationMethod) on SystemRuntimeInteropServicesType::RuntimeInformation,
+    OSPlatform(OSPlatformMethod) on SystemRuntimeInteropServicesType::OSPlatform,
     Array(ArrayMethod) on SystemType::Array,
     Exception(ExceptionMethod) on SystemType::Exception,
     Assembly(AssemblyMethod) on SystemReflectionType::Assembly,

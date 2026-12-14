@@ -553,7 +553,13 @@ pub enum SystemRuntimeInteropServicesType {
     MemoryMarshal,
     CollectionsMarshal,
     NativeMemory,
+    // RuntimeInformation/OSPlatform physically live in System.Private.CoreLib on
+    // modern .NET (the System.Runtime.InteropServices facade only forwards them),
+    // so reference CoreLib directly — a ref to the facade fails to load at runtime.
+    #[registry(module = SystemPrivateCoreLib)]
     RuntimeInformation,
+    #[registry(value_type)]
+    #[registry(module = SystemPrivateCoreLib)]
     OSPlatform,
     Architecture,
     ComWrappers,
