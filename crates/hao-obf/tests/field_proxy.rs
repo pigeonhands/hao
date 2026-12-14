@@ -165,3 +165,62 @@ fn proxied_fields_program_still_runs() {
     // 40 + 2 = 42.
     assert_eq!(String::from_utf8_lossy(&output.stdout), "42\n");
 }
+
+#[test]
+fn initonly_field_store_is_not_proxied() {
+    // Store-proxying a readonly field would be unverifiable; the store must stay
+    // a direct `stsfld`. Loads of it may still be proxied.
+    let mut module = Module::new("Ro", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "App",
+        "C",
+        Some(object),
+    ));
+    let ro = program.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static | FieldFlags::InitOnly,
+        "RO",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let ro_store = ro.clone();
+    program.add_method(Method::new_cctor().with_body(Emitter::build(move |e| {
+        e.ldc_i4(7).stsfld(ro_store).ret();
+    })));
+    program.add_method(
+        Method::public_static("Get", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(move |e| {
+                e.ldsfld(ro).ret();
+            }),
+        ),
+    );
+
+    Obfuscator::new()
+        .add_protection(FieldProxy::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    let cctor = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().is_cctor())
+        .unwrap();
+    assert!(
+        cctor
+            .get()
+            .body
+            .clone()
+            .unwrap()
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Stsfld),
+        "the initonly store must stay a direct stsfld, not a proxy call"
+    );
+    assert!(
+        !module
+            .all_methods()
+            .into_iter()
+            .any(|m| m.get().name.starts_with("set_")),
+        "no setter proxy should be generated for a readonly field"
+    );
+}

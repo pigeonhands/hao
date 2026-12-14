@@ -126,14 +126,22 @@ fn classify(caller: &Entry<Method>, index: usize, instr: &Instruction) -> Option
     let Operand::Token(MemberToken::Field(field)) = &instr.operand else {
         return None; // only intra-module field defs
     };
-    let (field_type, is_static, declaring) = {
+    let (field_type, is_static, is_initonly, declaring) = {
         let f = field.get();
         (
             f.signature.ty.clone(),
             f.is_static(),
+            f.flags.contains(FieldFlags::InitOnly),
             f.declaring_type.upgrade()?,
         )
     };
+    // Store-proxying a readonly (`initonly`) field is unverifiable: a setter
+    // method outside the field's declaring type's ctor/cctor cannot legally
+    // `stfld`/`stsfld` it (and NativeAOT / the JIT may treat a readonly static as
+    // a constant). Leave its stores un-proxied; loads are still fine.
+    if is_initonly && matches!(access, Access::StoreStatic | Access::StoreInstance) {
+        return None;
+    }
     // A generic declaring type would need an instantiated call site; skip it so
     // the replacement stays a plain `call`.
     if !declaring.get().generic_params.is_empty() {
