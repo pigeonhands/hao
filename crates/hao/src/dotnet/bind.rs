@@ -181,7 +181,6 @@ mod tests {
         // names are reachable from the type alone — no instance required.
         #[derive(DotnetObject)]
         #[dotnet(name = "Game.Player")]
-        #[allow(dead_code)]
         struct Player {
             #[dotnet(rename = "Health")]
             health: i32,
