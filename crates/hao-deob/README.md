@@ -23,8 +23,9 @@ has no runtime dependency. First target: **ConfuserEx**.
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
       stores, push/pop)
 - [x] proxy-call restoration (`passes::proxies`): static and non-virtual instance thin
-      forwarders, plus static-delegate (`ldsfld F; … ; callvirt Invoke`) dispatch, rewritten back
-      to direct calls
+      forwarders, and static-delegate (`ldsfld F; … ; callvirt Invoke`) dispatch, rewritten back
+      to direct calls — including delegate-based reference proxies, where the call site is folded
+      through the forwarder and its hidden delegate all the way to the real target
 - [x] reachability-based dead-type removal (`passes::deadcode`): drops non-visible helper types
       left unreferenced after inlining; never touches visible/referenced types
 - [x] symbol recovery (`passes::rename`): restore original names from an hao-obf `symbols.map`

@@ -5,21 +5,42 @@
 //! fully static protector, so everything it applies can be undone without running
 //! the target.
 
+use std::collections::HashSet;
+
 use crate::detect;
 use crate::engine::passes;
 use crate::prelude::*;
-use hao::dotnet::entries::{CustomAttribute, Entry, TypeDef, TypeDefOrRef};
-use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::entries::{CustomAttribute, Entry, TypeDef};
+use hao::dotnet::il::{Instruction, OpCode};
 
-/// hao-obf's injected runtime types (top-level, empty namespace). Once their
-/// effect is reversed, they are dead and removed if nothing references them.
+/// hao-obf's injected runtime types with a fixed top-level (empty-namespace)
+/// name. Once their effect is reversed, they are dead and removed if nothing
+/// references them. The reference-proxy delegate types (`HaoDelegate_N`) are
+/// matched by prefix instead (see [`is_injected_type`]), and the anti-dump
+/// helper lives in the `Hao` namespace.
 const INJECTED_TYPES: &[&str] = &[
     "HaoPool",
     "HaoStrings",
     "HaoProxies",
     "HaoGuard",
     "HaoIntegrity",
+    "HaoVm",
 ];
+
+/// Whether `td` is one of hao-obf's injected scaffolding types: a fixed
+/// empty-namespace name ([`INJECTED_TYPES`]), a `HaoDelegate_N` reference-proxy
+/// delegate (empty namespace, generated with a numeric suffix), the `Hao.AntiDump`
+/// anti-dump helper, or the `ObfuscatedByHao` marker attribute type.
+fn is_injected_type(td: &TypeDef) -> bool {
+    if td.name.contains("ObfuscatedByHao") {
+        return true;
+    }
+    if td.namespace == "Hao" && td.name == "AntiDump" {
+        return true;
+    }
+    td.namespace.is_empty()
+        && (INJECTED_TYPES.contains(&td.name.as_str()) || td.name.starts_with("HaoDelegate_"))
+}
 
 /// Deobfuscator for assemblies protected with hao-obf.
 pub struct HaoObf;
@@ -55,11 +76,11 @@ impl Deobfuscator for HaoObf {
 }
 
 /// Removes hao-obf's injected `<Module>::.cctor` guards: the standalone
-/// `call HaoIntegrity::Verify` checks (integrity + anti-tamper) and the
-/// anti-debug `call Debugger::get_IsAttached; brfalse L; ldc.i4.0;
-/// call Environment::Exit` fragment, rewiring control to the real code. Any
-/// original module-initializer tail is kept; a cctor left trivially empty is
-/// dropped.
+/// `call HaoIntegrity::Verify` (integrity + anti-tamper) and `call
+/// Hao.AntiDump::Scrub` (anti-dump header scrub) calls, and the anti-debug
+/// `call Debugger::get_IsAttached; brfalse L; ldc.i4.0; call Environment::Exit`
+/// fragment, rewiring control to the real code. Any original module-initializer
+/// tail is kept; a cctor left trivially empty is dropped.
 fn strip_module_cctor_checks(module: &mut Module) {
     let Some(global) = module.global_type() else {
         return;
@@ -78,12 +99,14 @@ fn strip_module_cctor_checks(module: &mut Module) {
         let mut blocks = Blocks::from_body(body);
         let mut changed = false;
 
-        // 1) Drop standalone `call HaoIntegrity::Verify` (void, no args).
+        // 1) Drop standalone guard calls (void, no args): the integrity/anti-tamper
+        //    `HaoIntegrity::Verify` and the anti-dump `Hao.AntiDump::Scrub`.
         for block in &mut blocks.blocks {
             let before = block.instructions.len();
-            block
-                .instructions
-                .retain(|insn| !is_call_named(insn, "HaoIntegrity", "Verify"));
+            block.instructions.retain(|insn| {
+                !is_call_named(insn, "HaoIntegrity", "Verify")
+                    && !is_call_named(insn, "Hao.AntiDump", "Scrub")
+            });
             changed |= block.instructions.len() != before;
         }
 
@@ -140,9 +163,19 @@ fn strip_module_cctor_checks(module: &mut Module) {
     }
 }
 
-/// Drops the injected scaffolding types ([`INJECTED_TYPES`] plus the
-/// `ObfuscatedByHaoAttribute` marker) once nothing live references them — so a
-/// partially-reversed module never loses a type something still calls.
+/// Drops hao-obf's injected scaffolding types ([`is_injected_type`]) and the
+/// `ObfuscatedByHao` marker once nothing live references them — so a
+/// partially-reversed module never loses a type something still uses.
+///
+/// Liveness is seeded with every type we are *not* removing and propagated with
+/// [`collect_type_refs`](passes::deadcode::collect_type_refs), the same
+/// signature-and-IL-aware reference walk the generic dead-type pass uses: a
+/// removable type reached from a kept type is kept too. That matters for the
+/// reference-proxy delegates — a `HaoDelegate_N` type is named only by a
+/// `HaoProxies` field signature, so an IL-token-only walk would drop it while
+/// that field (on a still-live `HaoProxies`) still refers to it, dangling the
+/// signature.
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
 fn remove_dead_scaffolding(module: &mut Module) {
     // Strip the marker custom attribute first, so its attribute type becomes dead.
     let is_marker = |a: &CustomAttribute| a.type_name().contains("ObfuscatedByHao");
@@ -155,61 +188,37 @@ fn remove_dead_scaffolding(module: &mut Module) {
         asm.get_mut().custom_attributes.retain(|a| !is_marker(a));
     }
 
-    // The set of types we would remove: the injected runtime types + the marker.
-    let removable: Vec<Entry<TypeDef>> = module
+    let removable: HashSet<Entry<TypeDef>> = module
         .all_types()
         .into_iter()
-        .filter(|t| {
-            let td = t.get();
-            (td.namespace.is_empty() && INJECTED_TYPES.contains(&td.name.as_str()))
-                || td.name.contains("ObfuscatedByHao")
-        })
+        .filter(|t| is_injected_type(&t.get()))
         .collect();
-    let is_removable = |t: &Entry<TypeDef>| removable.iter().any(|r| r.ptr_eq(t));
+    if removable.is_empty() {
+        return;
+    }
 
-    // A removable type is live if a method *outside* the removable set references
-    // it (a reference from one removable type to another does not keep it alive).
-    let mut live: Vec<Entry<TypeDef>> = Vec::new();
-    for method in module.all_methods() {
-        let owned_by_removable = method
-            .get()
-            .declaring_type
-            .upgrade()
-            .is_some_and(|o| is_removable(&o));
-        if owned_by_removable {
-            continue;
-        }
-        let Some(body) = method.get().body.clone() else {
-            continue;
-        };
-        for insn in &body.instructions {
-            if let Operand::Token(tok) = &insn.operand {
-                if let Some(t) = referenced_removable(tok, &removable) {
-                    if !live.iter().any(|l| l.ptr_eq(&t)) {
-                        live.push(t);
-                    }
-                }
+    // Seed liveness with every kept (non-removable) type, then follow references
+    // to a fixpoint. A removable type reached from a kept one is kept too; one
+    // reached only from other removable types stays dead.
+    let mut live: HashSet<Entry<TypeDef>> = HashSet::new();
+    let mut work: Vec<Entry<TypeDef>> = module
+        .all_types()
+        .into_iter()
+        .filter(|t| !removable.contains(t))
+        .collect();
+    while let Some(t) = work.pop() {
+        let mut refs = Vec::new();
+        passes::deadcode::collect_type_refs(&t, &mut refs);
+        for r in refs {
+            if removable.contains(&r) && live.insert(r.clone()) {
+                work.push(r);
             }
         }
     }
 
     module
         .types
-        .retain(|t| !is_removable(t) || live.iter().any(|l| l.ptr_eq(t)));
-}
-
-/// The removable type a call/field/type token refers to, if any.
-fn referenced_removable(tok: &MemberToken, removable: &[Entry<TypeDef>]) -> Option<Entry<TypeDef>> {
-    let in_removable = |t: &Entry<TypeDef>| removable.iter().find(|r| r.ptr_eq(t)).cloned();
-    if let MemberToken::TypeDef(t) = tok {
-        if let Some(found) = in_removable(t) {
-            return Some(found);
-        }
-    }
-    if let Some(TypeDefOrRef::TypeDef(t)) = tok.declaring_type() {
-        return in_removable(&t);
-    }
-    None
+        .retain(|t| !removable.contains(t) || live.contains(t));
 }
 
 /// Whether `insn` is a call whose callee is `<type_full>::<name>`.
@@ -263,5 +272,23 @@ mod tests {
     #[test]
     fn ignores_clean_module() {
         assert_eq!(HaoObf.detect(&bare_module()), Detection::NotDetected);
+    }
+
+    #[test]
+    fn recognises_injected_types() {
+        let t = |ns: &str, name: &str| TypeDef::new(TypeAttributes::Public, ns, name, None);
+        // Injected scaffolding.
+        assert!(is_injected_type(&t("", "HaoVm")));
+        assert!(is_injected_type(&t("", "HaoPool")));
+        assert!(is_injected_type(&t("", "HaoProxies")));
+        assert!(is_injected_type(&t("", "HaoDelegate_0")));
+        assert!(is_injected_type(&t("", "HaoDelegate_42")));
+        assert!(is_injected_type(&t("Hao", "AntiDump")));
+        assert!(is_injected_type(&t("", "ObfuscatedByHaoAttribute")));
+        // Not injected: user types, wrong namespace, or a near-miss name.
+        assert!(!is_injected_type(&t("App", "Program")));
+        assert!(!is_injected_type(&t("", "HaoDelegate"))); // no numeric suffix form
+        assert!(!is_injected_type(&t("App", "HaoVm"))); // wrong namespace
+        assert!(!is_injected_type(&t("", "AntiDump"))); // AntiDump lives in `Hao`
     }
 }
