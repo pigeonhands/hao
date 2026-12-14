@@ -5,10 +5,7 @@
 use hao::dotnet::il::{OpCode, Operand};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_obf::protections::{
-    constants::Constants,
-    controlflow::{ControlFlow, Mode},
-};
+use hao_obf::protections::{constants::Constants, controlflow::ControlFlow};
 use hao_obf::Obfuscator;
 
 const SECRET: &str = "hello secret world";
@@ -69,13 +66,13 @@ fn has_literal(body: &hao::dotnet::il::MethodBody, s: &str) -> bool {
 #[test]
 fn deobfuscates_hao_obf_control_flow_and_strings() {
     let mut module = module_with_branchy_secret();
-    // Use the reversible `Switch` flattening here: hao-obf's default is now the
-    // stronger keyed/chained transition (`Mode::KeyedSwitch`), whose unflattening is
-    // a pending hao-deob feature (see the keyed-CF unflatten pass on the roadmap).
-    // This test pins the round-trip for the mode the unflattener currently reverses.
+    // hao-obf's default is the stronger keyed/chained transition
+    // (`Mode::KeyedSwitch`): each edge updates the state register in place, so the
+    // dispatch cannot be read off a single store. The unflattener now reverses it
+    // via forward state-propagation, so obfuscate with the default control-flow.
     Obfuscator::new()
         .with_seed(1)
-        .add_protection(ControlFlow { mode: Mode::Switch })
+        .add_protection(ControlFlow::new())
         .add_protection(Constants::new())
         .obfuscate(&mut module)
         .unwrap();

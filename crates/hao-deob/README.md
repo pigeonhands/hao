@@ -19,6 +19,10 @@ has no runtime dependency. First target: **ConfuserEx**.
 - [x] control-flow simplification (`cflow`): resolve statically-known branches/switches —
       including two-operand comparison branches (`beq`/`bne.un`/`bge`/`bgt`/`ble`/`blt` and their
       unsigned forms) — and remove dead blocks, to a fixpoint
+- [x] switch-dispatcher unflattening (`passes::control_flow`): the plain/masked-constant form
+      (ConfuserEx, hao-obf `Switch`) and the keyed/chained form (hao-obf's default `KeyedSwitch`,
+      `state ^= enc(from) ^ enc(to)`), recovered by forward state-propagation of the dispatch
+      register
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
       stores, push/pop)
