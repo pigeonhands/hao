@@ -9,7 +9,7 @@ use crate::dotnet::{
         EventFlags, FieldFlags, GenericParamFlags, MethodFlags, MethodImplFlags, ParamFlags,
         PropertyFlags, TypeAttributes,
     },
-    signature::{FieldSig, MethodSig, PropertySig, TypeSig},
+    signature::{FieldSig, MethodSig, PropertySig, SignatureFlags, TypeSig},
 };
 use strum::{EnumString, IntoStaticStr};
 
@@ -149,6 +149,49 @@ impl TypeDef {
             name,
             Some(object),
         )
+    }
+
+    /// A `public sealed` delegate type extending `multicast_delegate`
+    /// (`System.MulticastDelegate`), with the two members every delegate has, both
+    /// runtime-implemented and bodiless:
+    ///
+    /// - `.ctor(object, native int)` — binds a target object and a method pointer;
+    /// - `virtual newslot Invoke(<invoke>)` — the call signature, taken from
+    ///   `invoke` (forced to an instance signature).
+    ///
+    /// The methods are pushed without their `declaring_type` back-reference, which
+    /// isn't known until the type is an [`Entry`]; [`Module::add_delegate`] wires
+    /// it up. For a stand-alone `TypeDef` the back-reference only affects
+    /// diagnostics, not the written metadata.
+    ///
+    /// [`Module::add_delegate`]: crate::Module::add_delegate
+    pub fn new_delegate(
+        namespace: impl Into<String>,
+        name: impl Into<String>,
+        multicast_delegate: TypeDefOrRef,
+        invoke: MethodSig,
+    ) -> Self {
+        let mut ty = Self::new(
+            TypeAttributes::Public | TypeAttributes::Sealed,
+            namespace,
+            name,
+            Some(multicast_delegate),
+        );
+        let ctor = Method::new_ctor(vec![TypeSig::OBJECT, TypeSig::NATIVE_INT]).with_runtime_impl();
+        let mut invoke_sig = invoke;
+        invoke_sig.flags |= SignatureFlags::HAS_THIS;
+        let invoke = Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::Virtual
+                | MethodFlags::NewSlot,
+            "Invoke",
+            invoke_sig,
+        )
+        .with_runtime_impl();
+        ty.methods.push(Entry::new(ctor));
+        ty.methods.push(Entry::new(invoke));
+        ty
     }
 
     /// Public, and if nested, only inside other visible types.
@@ -421,6 +464,16 @@ impl Field {
         }
     }
 
+    /// A `public static` field.
+    pub fn public_static(name: impl Into<String>, signature: FieldSig) -> Self {
+        Self::new(FieldFlags::Public | FieldFlags::Static, name, signature)
+    }
+
+    /// A `private static` field.
+    pub fn private_static(name: impl Into<String>, signature: FieldSig) -> Self {
+        Self::new(FieldFlags::Private | FieldFlags::Static, name, signature)
+    }
+
     /// Whether this is a static field.
     pub fn is_static(&self) -> bool {
         self.flags.contains(FieldFlags::Static)
@@ -518,6 +571,14 @@ impl Method {
     /// Sets the IL body.
     pub fn with_body(mut self, body: MethodBody) -> Self {
         self.body = Some(body);
+        self
+    }
+
+    /// Marks the method as runtime-implemented ([`MethodImplFlags::Runtime`]): the
+    /// runtime, not IL, supplies the body — as for a delegate's `.ctor` and
+    /// `Invoke`. Such a method has no [`body`](Self::body).
+    pub fn with_runtime_impl(mut self) -> Self {
+        self.impl_flags = MethodImplFlags::Runtime;
         self
     }
 
@@ -735,6 +796,82 @@ mod tests {
         assert!(!cctor.signature.has_this());
         assert_eq!(cctor.signature.ret, TypeSig::VOID);
         assert!(cctor.signature.params.is_empty());
+    }
+
+    #[test]
+    fn new_delegate_has_runtime_ctor_and_virtual_invoke() {
+        use crate::dotnet::entries::{Entry, TypeRef};
+        let multicast_delegate = TypeDefOrRef::TypeRef(Entry::new(TypeRef {
+            namespace: "System".into(),
+            name: "MulticastDelegate".into(),
+            ..Default::default()
+        }));
+        // void Invoke(int)
+        let invoke = MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32]);
+        let ty = TypeDef::new_delegate("Proxies", "Handler", multicast_delegate, invoke);
+
+        assert!(ty.is_delegate());
+        assert_eq!(ty.kind(), TypeKind::Delegate);
+        assert!(ty
+            .flags
+            .contains(TypeAttributes::Public | TypeAttributes::Sealed));
+
+        // The runtime-implemented .ctor(object, native int).
+        let ctor = ty.find_method(".ctor").unwrap();
+        let ctor = ctor.get();
+        assert!(ctor.is_ctor());
+        assert_eq!(ctor.impl_flags, MethodImplFlags::Runtime);
+        assert!(ctor.body.is_none());
+        assert_eq!(
+            ctor.signature.params,
+            vec![TypeSig::OBJECT, TypeSig::NATIVE_INT]
+        );
+
+        // The virtual newslot runtime-implemented Invoke, carrying the given sig.
+        let inv = ty.find_method("Invoke").unwrap();
+        let inv = inv.get();
+        assert_eq!(inv.impl_flags, MethodImplFlags::Runtime);
+        assert!(inv.flags.contains(
+            MethodFlags::Public
+                | MethodFlags::Virtual
+                | MethodFlags::NewSlot
+                | MethodFlags::HideBySig
+        ));
+        assert!(inv.signature.has_this());
+        assert_eq!(inv.signature.ret, TypeSig::VOID);
+        assert_eq!(inv.signature.params, vec![TypeSig::INT32]);
+        assert!(inv.body.is_none());
+    }
+
+    #[test]
+    fn with_runtime_impl_sets_runtime_code_type() {
+        let m = Method::new_ctor(vec![TypeSig::OBJECT, TypeSig::NATIVE_INT]).with_runtime_impl();
+        assert_eq!(m.impl_flags, MethodImplFlags::Runtime);
+        assert!(m.body.is_none());
+        // Default (IL) when not marked.
+        assert_eq!(
+            Method::new_ctor(vec![]).impl_flags,
+            MethodImplFlags::default()
+        );
+    }
+
+    #[test]
+    fn static_field_constructors() {
+        let public = Field::public_static("Shared", FieldSig::new(TypeSig::INT32));
+        assert!(public.is_static());
+        assert_eq!(public.flags & FieldFlags::Static, FieldFlags::Static);
+        assert_eq!(
+            public.flags & FieldFlags::FieldAccessMask,
+            FieldFlags::Public
+        );
+        assert_eq!(public.signature.ty, TypeSig::INT32);
+
+        let private = Field::private_static("_cache", FieldSig::new(TypeSig::OBJECT));
+        assert!(private.is_static());
+        assert_eq!(
+            private.flags & FieldFlags::FieldAccessMask,
+            FieldFlags::Private
+        );
     }
 
     #[test]
