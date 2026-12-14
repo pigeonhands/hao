@@ -35,10 +35,10 @@ use crate::prelude::*;
 pub fn decrypt(module: &Module) -> usize {
     let resources = ModuleResources { module };
     let mut statics = StaticStore::new();
-    run_initializers(module, &mut statics, &resources);
 
-    // The method set is walked by several passes below; compute it once.
+    // The method set is walked by every pass below; compute it once.
     let methods = module.all_methods();
+    run_initializers(&methods, &mut statics, &resources);
 
     // Static fields that are *not* invariant at runtime, so folding a read of
     // them to a cctor-time value would be stale: those reassigned at runtime
@@ -341,28 +341,31 @@ fn is_int_ldelem(op: OpCode) -> bool {
 ///
 /// Repeated to a fixpoint: a `.cctor` can depend on a static another `.cctor`
 /// sets (e.g. hao-obf pools the opaque-field guard's value, so `HaoGuard::.cctor`
-/// reads `HaoPool.Values[..]`), and `all_types()` order need not place the
-/// producer first. Each pass propagates one more dependency level; the store
-/// only grows, so iterate until it stops (capped, for safety).
-fn run_initializers(module: &Module, statics: &mut StaticStore, resources: &dyn ResourceProvider) {
+/// reads `HaoPool.Values[..]`), and method order need not place the producer
+/// first. Each pass propagates one more dependency level; the store only grows,
+/// so iterate until it stops (capped, for safety).
+fn run_initializers(
+    methods: &[Entry<Method>],
+    statics: &mut StaticStore,
+    resources: &dyn ResourceProvider,
+) {
+    // Which methods are `.cctor`s never changes across passes, so find them once
+    // rather than re-scanning (and cloning each type's method list) every pass.
+    let cctors: Vec<&Entry<Method>> = methods.iter().filter(|m| m.get().is_cctor()).collect();
+
     // Iterate until the store stops growing (a fixpoint); capped so a pathological
     // `.cctor` can never spin forever.
     const MAX_PASSES: usize = 16;
     for _ in 0..MAX_PASSES {
         let before = statics.iter().count();
-        for ty in module.all_types() {
-            let methods = ty.get().methods.clone();
-            for method in methods {
-                let method = method.get();
-                if method.is_cctor() {
-                    if let Some(body) = method.body.as_ref() {
-                        let opts = VmOptions {
-                            resources: Some(resources),
-                            ..VmOptions::default()
-                        };
-                        interp::eval_with_statics_options(body, &[], statics, opts);
-                    }
-                }
+        for method in &cctors {
+            let method = method.get();
+            if let Some(body) = method.body.as_ref() {
+                let opts = VmOptions {
+                    resources: Some(resources),
+                    ..VmOptions::default()
+                };
+                interp::eval_with_statics_options(body, &[], statics, opts);
             }
         }
         if statics.iter().count() == before {
