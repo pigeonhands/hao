@@ -105,11 +105,12 @@ impl UserStringHeap {
             return *offset;
         }
         let offset = self.data.len() as u32;
-        let units: Vec<u16> = value.encode_utf16().collect();
-        encode_compressed_u32(&mut self.data, units.len() as u32 * 2 + 1)
-            .expect("string too large");
+        // The blob is the UTF-16 units (2 bytes each) plus a trailing flag byte.
+        // Count the units without materializing them, then stream them in.
+        let unit_count = value.encode_utf16().count() as u32;
+        encode_compressed_u32(&mut self.data, unit_count * 2 + 1).expect("string too large");
         let mut special = 0;
-        for unit in units {
+        for unit in value.encode_utf16() {
             self.data.extend_from_slice(&unit.to_le_bytes());
             if unit > 0xFF || matches!(unit, 0x01..=0x08 | 0x0E..=0x1F | 0x27 | 0x2D | 0x7F) {
                 special = 1;
@@ -122,5 +123,30 @@ impl UserStringHeap {
 
     pub fn len(&self) -> usize {
         self.data.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_string_encodes_units_length_and_special_flag() {
+        let mut heap = UserStringHeap::default();
+        // "hi": two UTF-16 units, length prefix 2*2+1 = 5, all-ASCII flag 0.
+        let offset = heap.add("hi");
+        assert_eq!(offset, 1);
+        assert_eq!(
+            heap.data,
+            vec![0x00, 0x05, b'h', 0x00, b'i', 0x00, 0x00],
+            "length prefix, little-endian units, then the 0 flag byte"
+        );
+        // A character above 0x00FF sets the trailing flag to 1.
+        let offset = heap.add("\u{2764}");
+        assert_eq!(offset, 7);
+        assert_eq!(heap.data[7..], [0x03, 0x64, 0x27, 0x01]);
+        // Interning: the same value returns the first offset without re-adding.
+        assert_eq!(heap.add("hi"), 1);
+        assert_eq!(heap.data.len(), 11);
     }
 }
