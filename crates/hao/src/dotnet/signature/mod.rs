@@ -565,6 +565,43 @@ pub struct PropertySig {
     pub params: Vec<TypeSig>,
 }
 
+impl PropertySig {
+    /// Derives a property signature from its accessor methods.
+    ///
+    /// `has_this` comes from whichever accessor is present (a getter or setter).
+    /// The property type is the getter's return type, or — with no getter — the
+    /// setter's *last* parameter (the value it stores). The index parameters are
+    /// the remaining parameters: all of the getter's, or the setter's but its
+    /// last. At least one accessor should be given; with neither, the result is
+    /// an empty `void` instance property.
+    pub fn from_accessors(
+        getter: Option<&crate::dotnet::entries::Method>,
+        setter: Option<&crate::dotnet::entries::Method>,
+    ) -> Self {
+        let has_this = getter
+            .map(|m| m.signature.has_this())
+            .or_else(|| setter.map(|m| m.signature.has_this()))
+            .unwrap_or(false);
+        if let Some(getter) = getter {
+            Self {
+                has_this,
+                ty: getter.signature.ret.clone(),
+                params: getter.signature.params.clone(),
+            }
+        } else if let Some(setter) = setter {
+            let mut params = setter.signature.params.clone();
+            let ty = params.pop().unwrap_or(TypeSig::VOID);
+            Self {
+                has_this,
+                ty,
+                params,
+            }
+        } else {
+            Self::default()
+        }
+    }
+}
+
 /// Signature of a [`MemberRef`](crate::dotnet::entries::MemberRef).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -591,6 +628,46 @@ mod tests {
         dotnet::entries::{Entry, TypeRef},
         error::Result,
     };
+
+    #[test]
+    fn property_sig_from_accessors() {
+        use crate::dotnet::entries::Method;
+        use crate::prelude::MethodFlags;
+
+        // Getter-only instance indexer: `int this[string] { get; }`.
+        let getter = Method::new(
+            MethodFlags::Public,
+            "get_Item",
+            MethodSig::new_instance(TypeSig::INT32, vec![TypeSig::STRING]),
+        );
+        let sig = PropertySig::from_accessors(Some(&getter), None);
+        assert!(sig.has_this);
+        assert_eq!(sig.ty, TypeSig::INT32);
+        assert_eq!(sig.params, vec![TypeSig::STRING]);
+
+        // Setter-only instance indexer: `int this[string] { set; }`. The value is
+        // the setter's last parameter; the rest are index parameters.
+        let setter = Method::new(
+            MethodFlags::Public,
+            "set_Item",
+            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::STRING, TypeSig::INT32]),
+        );
+        let sig = PropertySig::from_accessors(None, Some(&setter));
+        assert!(sig.has_this);
+        assert_eq!(sig.ty, TypeSig::INT32);
+        assert_eq!(sig.params, vec![TypeSig::STRING]);
+
+        // A static setter-only ordinary property clears has_this and has no index.
+        let static_setter = Method::new(
+            MethodFlags::Public | MethodFlags::Static,
+            "set_Value",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::STRING]),
+        );
+        let sig = PropertySig::from_accessors(None, Some(&static_setter));
+        assert!(!sig.has_this);
+        assert_eq!(sig.ty, TypeSig::STRING);
+        assert!(sig.params.is_empty());
+    }
 
     #[test]
     fn unsigned_and_float_type_consts() {
