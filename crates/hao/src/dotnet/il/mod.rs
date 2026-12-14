@@ -435,6 +435,18 @@ impl Instruction {
         Self::new(OpCode::Callvirt, Operand::Token(method.into()))
     }
 
+    /// A single-target branch: `opcode` (e.g. [`OpCode::Br`], [`OpCode::Brtrue`],
+    /// [`OpCode::Beq`]) jumping to `target`. The long/short form is chosen when the
+    /// body is written, so use the long opcode here.
+    pub fn branch(opcode: OpCode, target: Label) -> Self {
+        Self::new(opcode, Operand::Target(target))
+    }
+
+    /// `br`: an unconditional branch to `target`.
+    pub fn br(target: Label) -> Self {
+        Self::branch(OpCode::Br, target)
+    }
+
     /// Calls the native function at `address` with the arguments on the stack.
     /// `signature` is usually [`MethodSig::native`].
     pub fn call_native(address: usize, signature: MethodSig) -> [Self; 3] {
@@ -602,6 +614,13 @@ impl Instruction {
             self.opcode,
             OpCode::Call | OpCode::Callvirt | OpCode::Newobj | OpCode::Calli
         )
+    }
+
+    /// Whether this is a managed method call naming a method token: `call` or
+    /// `callvirt` only. Narrower than [`is_call`](Self::is_call), which also
+    /// matches `newobj` (construction) and `calli` (indirect).
+    pub fn is_managed_call(&self) -> bool {
+        self.opcode.is_managed_call()
     }
 
     /// For a token-based call (`call`/`callvirt`/`newobj`), the method being
@@ -925,6 +944,50 @@ mod tests {
         let add = Instruction::simple(OpCode::Add);
         assert!(!add.is_branch());
         assert_eq!(add.branch_target(), None);
+    }
+
+    #[test]
+    fn is_managed_call_excludes_newobj_and_calli() {
+        use crate::dotnet::entries::{Entry, TypeRef};
+        use crate::dotnet::signature::MethodSig;
+        let token = MemberToken::TypeRef(Entry::new(TypeRef {
+            namespace: "System".into(),
+            name: "Object".into(),
+            ..Default::default()
+        }));
+
+        for opcode in [OpCode::Call, OpCode::Callvirt] {
+            assert!(opcode.is_managed_call());
+            let instr = Instruction::new(opcode, Operand::Token(token.clone()));
+            assert!(instr.is_managed_call());
+            assert!(instr.is_call());
+        }
+
+        // newobj and calli are calls, but not managed-token calls.
+        let newobj = Instruction::newobj(token.clone());
+        assert!(newobj.is_call());
+        assert!(!newobj.is_managed_call());
+        assert!(!OpCode::Newobj.is_managed_call());
+
+        let calli = Instruction::new(OpCode::Calli, Operand::Sig(MethodSig::default()));
+        assert!(calli.is_call());
+        assert!(!calli.is_managed_call());
+        assert!(!OpCode::Calli.is_managed_call());
+
+        assert!(!Instruction::simple(OpCode::Add).is_managed_call());
+    }
+
+    #[test]
+    fn branch_constructors() {
+        let br = Instruction::br(Label(7));
+        assert_eq!(br.opcode, OpCode::Br);
+        assert_eq!(br.operand, Operand::Target(Label(7)));
+        assert_eq!(br.branch_target(), Some(Label(7)));
+
+        let brtrue = Instruction::branch(OpCode::Brtrue, Label(2));
+        assert_eq!(brtrue.opcode, OpCode::Brtrue);
+        assert_eq!(brtrue.operand, Operand::Target(Label(2)));
+        assert!(brtrue.is_branch());
     }
 
     #[test]
