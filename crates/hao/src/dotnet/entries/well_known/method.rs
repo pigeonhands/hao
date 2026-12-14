@@ -501,6 +501,17 @@ pub enum MethodBaseMethod {
     GetMethodFromHandle,
     #[sig(static "GetMethodFromHandle" ({ SystemType::RuntimeMethodHandle }, { SystemType::RuntimeTypeHandle }) -> { SystemReflectionType::MethodBase })]
     GetMethodFromHandleGeneric,
+    #[sig(instance "Invoke" (object, [object]) -> object)]
+    Invoke,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemReflectionType::ConstructorInfo, member_of = WellKnownMethod::ConstructorInfo)]
+pub enum ConstructorInfoMethod {
+    #[sig(instance "Invoke" ([object]) -> object)]
+    Invoke,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -512,6 +523,8 @@ pub enum FieldInfoMethod {
     GetFieldFromHandle,
     #[sig(static "GetFieldFromHandle" ({ SystemType::RuntimeFieldHandle }, { SystemType::RuntimeTypeHandle }) -> { SystemReflectionType::FieldInfo })]
     GetFieldFromHandleGeneric,
+    #[sig(instance "GetValue" (object) -> object)]
+    GetValue,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -732,6 +745,7 @@ well_known_methods_aggregate! {
     Assembly(AssemblyMethod) on SystemReflectionType::Assembly,
     TypeExt(TypeExtMethod) on SystemType::Type,
     MethodBase(MethodBaseMethod) on SystemReflectionType::MethodBase,
+    ConstructorInfo(ConstructorInfoMethod) on SystemReflectionType::ConstructorInfo,
     FieldInfo(FieldInfoMethod) on SystemReflectionType::FieldInfo,
     ParameterInfo(ParameterInfoMethod) on SystemReflectionType::ParameterInfo,
     RuntimeMethodHandle(RuntimeMethodHandleMethod) on SystemType::RuntimeMethodHandle,
@@ -898,6 +912,12 @@ mod tests {
             WellKnownMethod::AppDomain(AppDomainMethod::GetAssemblies),
             WellKnownMethod::TypeExt(TypeExtMethod::GetMethodsBF),
             WellKnownMethod::MethodBase(MethodBaseMethod::GetParameters),
+            // Reflection invocation / handle resolution / field access.
+            WellKnownMethod::MethodBase(MethodBaseMethod::Invoke),
+            WellKnownMethod::MethodBase(MethodBaseMethod::GetMethodFromHandle),
+            WellKnownMethod::ConstructorInfo(ConstructorInfoMethod::Invoke),
+            WellKnownMethod::FieldInfo(FieldInfoMethod::GetValue),
+            WellKnownMethod::FieldInfo(FieldInfoMethod::GetFieldFromHandle),
             // Various.
             WellKnownMethod::Exception(ExceptionMethod::GetHResult),
             WellKnownMethod::Assembly(AssemblyMethod::LoadFrom),
@@ -927,6 +947,25 @@ mod tests {
                 MemberToken::MemberRef(_) | MemberToken::Method(_)
             ));
         }
+    }
+
+    #[test]
+    fn reflection_invocation_methods_resolve_and_recognize() {
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        // Unambiguously-named reflection members round-trip through recognition.
+        for m in [
+            WellKnownMethod::MethodBase(MethodBaseMethod::Invoke),
+            WellKnownMethod::ConstructorInfo(ConstructorInfoMethod::Invoke),
+            WellKnownMethod::FieldInfo(FieldInfoMethod::GetValue),
+        ] {
+            let token = module.import_well_known_method(m).unwrap();
+            assert!(matches!(token, MemberToken::MemberRef(_)));
+            assert_eq!(token.well_known_method(), Some(m));
+        }
+        // MethodBase.Invoke(object, object[]) -> object.
+        let invoke = WellKnownMethod::MethodBase(MethodBaseMethod::Invoke);
+        assert!(invoke.is_instance());
+        assert_eq!(invoke.method_name(), "Invoke");
     }
 
     #[test]
