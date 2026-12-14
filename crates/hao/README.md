@@ -92,11 +92,18 @@ module.write_to_path("Generated.dll")?;
 
 `TargetRuntime::NetFramework` references `mscorlib` instead, for Mono and Unity.
 
-`il::Emitter` has a method per common instruction (`ldarg`, `call`, `stloc`, ...), structured
+`il::Emitter` has a method per common instruction (`ldarg`, `call`, `stloc`, `ldftn`,
+`ldvirtftn`, ...), array-literal helpers (`new_array`, `int_array`), structured
 control flow (`if_else`, `if_then`, `while_loop`, `try_catch`) and `call_native` for calling a
 native function pointer. To patch an existing method, `MethodBody::prefix` runs code at its start
 and `postfix` before every return. `Method::with_attribute` with `Module::corlib_attribute` adds
 attributes such as `[UnmanagedCallersOnly]`.
+
+Alongside `add_static_class`, `Module::add_delegate` authors a `MulticastDelegate` subclass
+(a runtime-implemented `.ctor` plus `Invoke`), and `TypeDef::new_delegate` builds the same type
+standalone. `Field::public_static`/`private_static` and `Method::with_runtime_impl` round out the
+builders. `Module::find_type` accepts any `TypeName` — a well-known value, a dotted `"Ns.Name"`
+string or a `(namespace, name)` pair — so querying mirrors `import_type`.
 
 Members of other loaded modules are referenced with `import_foreign_method`,
 `import_foreign_type` and `import_foreign_signature`, which copy the needed type and assembly
