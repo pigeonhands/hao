@@ -3,7 +3,7 @@
 //! targets the original method again.
 
 use hao::prelude::*;
-use hao_obf::protections::reference_proxy::ReferenceProxy;
+use hao_obf::protections::reference_proxy::{Mode, ReferenceProxy};
 use hao_obf::Obfuscator;
 
 /// `static int Target(int a) => a;` and `static int Caller(int x) => Target(x);`
@@ -72,5 +72,37 @@ fn deobfuscates_reference_proxy() {
         caller_call_target(&module).as_deref(),
         Some("Target"),
         "the forwarder should be inlined back to the direct call"
+    );
+}
+
+#[test]
+fn deobfuscates_delegate_reference_proxy() {
+    // `Mode::Delegate` routes a static target through a generated delegate type:
+    // the forwarder's body is `ldsfld d_N; ldarg…; callvirt Invoke; ret`, with no
+    // direct token reference to the target. The deobfuscator must still fold the
+    // whole chain (call site -> forwarder -> delegate -> target) back to a direct
+    // `call Target`.
+    let mut module = module_with_call();
+    Obfuscator::new()
+        .with_seed(1)
+        .add_protection(ReferenceProxy {
+            mode: Mode::Delegate,
+        })
+        .obfuscate(&mut module)
+        .unwrap();
+
+    // Obfuscated: Caller routes through the forwarder, which hides the call
+    // behind a delegate `Invoke` (no direct `Target` reference remains).
+    let obf_target = caller_call_target(&module).unwrap();
+    assert!(
+        obf_target.starts_with("proxy_"),
+        "hao-obf should route through a delegate forwarder, got {obf_target}"
+    );
+
+    let module = hao_deob::deobfuscate(module).unwrap();
+    assert_eq!(
+        caller_call_target(&module).as_deref(),
+        Some("Target"),
+        "the delegate forwarder should be inlined back to the direct call"
     );
 }

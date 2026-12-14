@@ -29,19 +29,30 @@ use hao::Module;
 /// Restores all recognized proxy/indirection shapes in `module` to direct calls.
 /// Returns how many call sites were redirected.
 pub fn inline_forwarders(module: &Module) -> usize {
-    let mut redirected = inline_thin_forwarders(module);
-    redirected += inline_delegate_dispatch(module);
+    // Delegate dispatch runs first: it rewrites every `ldsfld F; <args>; callvirt
+    // Invoke` (a static-delegate dispatch) back to a direct `call target`,
+    // *including the body of a delegate-based reference proxy* — hao-obf's
+    // `Delegate` mode generates a forwarder whose body is exactly that shape.
+    // Collapsing it first turns such a proxy into a plain `ldarg…; call; ret`
+    // thin forwarder, which the thin-forwarder pass then inlines at its call
+    // sites. Run the other order and the proxy's delegate-Invoke body is never
+    // recognized as a forwarder, leaving one level of indirection behind.
+    let mut redirected = inline_delegate_dispatch(module);
+    redirected += inline_thin_forwarders(module);
     redirected
 }
 
 /// Rewrites calls to thin forwarders (static or non-virtual instance) back to the
 /// direct call they forward to. Returns how many call sites were redirected.
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity, so interior mutability is irrelevant here.
 fn inline_thin_forwarders(module: &Module) -> usize {
-    // Map each forwarder method to the (opcode, target) it forwards to.
-    let forwarders: Vec<(Entry<Method>, OpCode, MemberToken)> = module
+    // Pointer-keyed map (`Entry` hashes/compares by identity): forwarder method ->
+    // the (opcode, target) it forwards to. Lookup at each call site is then O(1),
+    // not a linear scan over every forwarder.
+    let forwarders: HashMap<Entry<Method>, (OpCode, MemberToken)> = module
         .all_methods()
         .into_iter()
-        .filter_map(|m| forwarder_target(&m).map(|(op, target)| (m, op, target)))
+        .filter_map(|m| forwarder_target(&m).map(|t| (m, t)))
         .collect();
     if forwarders.is_empty() {
         return 0;
@@ -59,8 +70,7 @@ fn inline_thin_forwarders(module: &Module) -> usize {
                 let Operand::Token(MemberToken::Method(callee)) = &insn.operand else {
                     continue;
                 };
-                if let Some((_, op, target)) = forwarders.iter().find(|(f, _, _)| f.ptr_eq(callee))
-                {
+                if let Some((op, target)) = forwarders.get(callee) {
                     insn.opcode = *op;
                     insn.operand = Operand::Token(target.clone());
                     inlined += 1;
