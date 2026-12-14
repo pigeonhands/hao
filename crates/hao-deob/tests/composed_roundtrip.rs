@@ -155,8 +155,8 @@ fn deobfuscates_reference_proxy_under_opaque_field() {
 }
 
 /// anti-debug and anti-tamper inject runtime guards into `<Module>::.cctor`
-/// (a `Debugger.IsAttached` exit and a `HaoIntegrity.Verify` check) plus a
-/// `HaoIntegrity` type. hao-deob must strip the guards and drop the dead
+/// (a `Debugger.IsAttached` exit and a `HaoAntiTamper.Verify` check) plus a
+/// `HaoAntiTamper` type. hao-deob must strip the guards and drop the dead
 /// scaffolding + marker, leaving a module that still writes.
 #[test]
 fn strips_injected_cctor_checks_and_scaffolding() {
@@ -171,13 +171,13 @@ fn strips_injected_cctor_checks_and_scaffolding() {
         .obfuscate(&mut module)
         .unwrap();
 
-    // Obfuscated: anti-tamper injected the `HaoIntegrity` type.
+    // Obfuscated: anti-tamper injected the `HaoAntiTamper` type.
     assert!(
         module
             .all_types()
             .iter()
-            .any(|t| t.get().name == "HaoIntegrity"),
-        "anti-tamper should inject HaoIntegrity"
+            .any(|t| t.get().name == "HaoAntiTamper"),
+        "anti-tamper should inject HaoAntiTamper"
     );
 
     let module = hao_deob::deobfuscate(module).unwrap();

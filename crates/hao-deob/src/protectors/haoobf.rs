@@ -24,6 +24,7 @@ const INJECTED_TYPES: &[&str] = &[
     "HaoProxies",
     "HaoGuard",
     "HaoIntegrity",
+    "HaoAntiTamper",
     "HaoVm",
 ];
 
@@ -105,6 +106,7 @@ fn strip_module_cctor_checks(module: &mut Module) {
             let before = block.instructions.len();
             block.instructions.retain(|insn| {
                 !is_call_named(insn, "HaoIntegrity", "Verify")
+                    && !is_call_named(insn, "HaoAntiTamper", "Verify")
                     && !is_call_named(insn, "Hao.AntiDump", "Scrub")
             });
             changed |= block.instructions.len() != before;
