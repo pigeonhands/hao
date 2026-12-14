@@ -10,16 +10,16 @@
 //! externally visible, the global `<Module>` type, the entry point's type, or
 //! referenced by a module/assembly attribute; and reachability then follows every
 //! reference a kept type makes — base types, interfaces, explicit overrides,
-//! nested types, attribute types, and every type named by a method/field
-//! signature or an IL token. Only a non-visible type that nothing reachable
-//! mentions is removed, so no public contract and nothing still referenced is
-//! ever dropped.
+//! nested types, attribute types, every type named by a method/field signature,
+//! a method's local-variable signatures, and every type named by an IL token
+//! (including the generic arguments of a `TypeSpec`/`MethodSpec`). Only a
+//! non-visible type that nothing reachable mentions is removed, so no public
+//! contract and nothing still referenced is ever dropped.
 //!
 //! Limitations (shared with every static remover): a type reached only through
-//! reflection, or used solely as a generic argument inside a `MethodSpec`, is not
-//! seen as reachable. Because only non-visible types are ever removed, a
-//! protector's *public* scaffolding (e.g. hao-obf's) still needs its own
-//! protector-specific removal — stripping public types wholesale would not be
+//! reflection is not seen as reachable. Because only non-visible types are ever
+//! removed, a protector's *public* scaffolding (e.g. hao-obf's) still needs its
+//! own protector-specific removal — stripping public types wholesale would not be
 //! conservative.
 
 use std::collections::HashSet;
@@ -128,6 +128,9 @@ fn collect_type_refs(ty: &Entry<TypeDef>, out: &mut Vec<Entry<TypeDef>>) {
         }
         push_method_sig(&md.signature, out);
         if let Some(body) = md.body.as_ref() {
+            for local in &body.locals {
+                push_sig(local, out);
+            }
             for insn in &body.instructions {
                 if let hao::dotnet::il::Operand::Token(tok) = &insn.operand {
                     push_token(tok, out);
@@ -145,13 +148,22 @@ fn collect_type_refs(ty: &Entry<TypeDef>, out: &mut Vec<Entry<TypeDef>>) {
     }
 }
 
-/// Pushes the in-module type an IL token references (and its declaring type).
+/// Pushes the in-module type(s) an IL token references (and its declaring type).
+///
+/// A `TypeSpec`/`MethodSpec` token names types through its generic *arguments*
+/// too — e.g. `newobj Foo<Dead>`, `ldtoken List<Dead>`, `call M<Dead>()` — so the
+/// whole signature (and a method spec's instantiation) is walked, not just the
+/// outer type. Missing these would let a type reachable only as a generic
+/// argument be removed, leaving a dangling token.
 fn push_token(tok: &MemberToken, out: &mut Vec<Entry<TypeDef>>) {
     match tok {
         MemberToken::TypeDef(t) => out.push(t.clone()),
-        MemberToken::TypeSpec(ts) => {
-            if let Some(tdr) = ts.get().signature.type_def_or_ref() {
-                push_tdr(tdr, out);
+        MemberToken::TypeSpec(ts) => push_sig(&ts.get().signature, out),
+        MemberToken::MethodSpec(ms) => {
+            let ms = ms.get();
+            push_mdor(&ms.method, out);
+            for arg in &ms.instantiation {
+                push_sig(arg, out);
             }
         }
         _ => {}
@@ -373,5 +385,135 @@ mod tests {
         );
         assert_eq!(remove_unreachable_types(&mut module), 0);
         assert!(has_type(&module, "Tokened"));
+    }
+
+    /// A non-visible type reachable only as the generic *argument* of a
+    /// `TypeSpec` token (`ldtoken Gen<Dead>`) must be kept; removing it would
+    /// leave the token dangling and the image unloadable.
+    #[test]
+    fn keeps_type_in_typespec_generic_argument() {
+        let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let dead = module.add_type(TypeDef::new(
+            TypeAttributes::NotPublic,
+            "",
+            "Dead",
+            Some(object.clone()),
+        ));
+        // A `Gen<Dead>` instantiation whose only in-module reference to `Dead` is
+        // inside the generic arguments.
+        let spec = module.import_generic_instance(
+            object.clone(),
+            vec![TypeSig::class(TypeDefOrRef::TypeDef(dead))],
+        );
+        let program = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "App",
+            "P",
+            Some(object),
+        ));
+        program.add_method(
+            Method::public_static("M", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(move |e| {
+                    e.emit(Instruction::new(
+                        OpCode::Ldtoken,
+                        Operand::Token(MemberToken::from(spec.clone())),
+                    ));
+                    e.op(OpCode::Pop);
+                    e.ret();
+                }),
+            ),
+        );
+        assert_eq!(remove_unreachable_types(&mut module), 0);
+        assert!(has_type(&module, "Dead"), "generic-argument type kept");
+        module
+            .write()
+            .expect("no dangling token — image stays writable");
+    }
+
+    /// A non-visible type reachable only as the generic *argument* of a
+    /// `MethodSpec` token (`call M<Dead>()`) must be kept.
+    #[test]
+    fn keeps_type_in_methodspec_generic_argument() {
+        let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let dead = module.add_type(TypeDef::new(
+            TypeAttributes::NotPublic,
+            "",
+            "Dead",
+            Some(object.clone()),
+        ));
+        // A kept helper carrying the generic method we instantiate.
+        let helper = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "App",
+            "Helper",
+            Some(object.clone()),
+        ));
+        let help = helper.add_method(
+            Method::public_static("Help", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(|e| {
+                    e.ret();
+                }),
+            ),
+        );
+        let spec = module
+            .import_method_spec(
+                MemberToken::Method(help),
+                vec![TypeSig::class(TypeDefOrRef::TypeDef(dead))],
+            )
+            .unwrap();
+        let program = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "App",
+            "P",
+            Some(object),
+        ));
+        program.add_method(
+            Method::public_static("M", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(move |e| {
+                    e.call(spec.clone());
+                    e.ret();
+                }),
+            ),
+        );
+        assert_eq!(remove_unreachable_types(&mut module), 0);
+        assert!(has_type(&module, "Dead"), "method-spec argument type kept");
+        module
+            .write()
+            .expect("no dangling token — image stays writable");
+    }
+
+    /// A non-visible type named only by a method's local-variable signature must
+    /// be kept.
+    #[test]
+    fn keeps_type_used_only_as_a_local() {
+        let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let dead = module.add_type(TypeDef::new(
+            TypeAttributes::NotPublic,
+            "",
+            "Dead",
+            Some(object.clone()),
+        ));
+        let program = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "App",
+            "P",
+            Some(object),
+        ));
+        program.add_method(
+            Method::public_static("M", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(move |e| {
+                    e.declare_local(TypeSig::class(TypeDefOrRef::TypeDef(dead.clone())));
+                    e.ret();
+                }),
+            ),
+        );
+        assert_eq!(remove_unreachable_types(&mut module), 0);
+        assert!(has_type(&module, "Dead"), "local-variable type kept");
+        module
+            .write()
+            .expect("no dangling token — image stays writable");
     }
 }
