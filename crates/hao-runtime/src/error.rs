@@ -1,7 +1,15 @@
+use std::ffi::CString;
+
 use thiserror::Error;
 
 /// A result whose error is [`Error`](enum@Error).
 pub type Result<T> = std::result::Result<T, Error>;
+
+/// Encodes `value` as a nul-terminated C string for an FFI call, failing with
+/// [`Error::Other`] if it contains an interior nul byte.
+pub(crate) fn cstring(value: &str) -> Result<CString> {
+    CString::new(value).map_err(|_| Error::Other(format!("{value:?} contains a nul byte")))
+}
 
 #[derive(Error, Debug)]
 /// What went wrong starting a runtime, loading assemblies or calling into them.

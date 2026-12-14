@@ -88,10 +88,10 @@ impl ClrHost {
         type_name: &str,
         method: &str,
     ) -> std::result::Result<*mut c_void, String> {
-        use std::ffi::CString;
-        let assembly = CString::new(assembly).map_err(|_| "assembly has a nul")?;
-        let type_name = CString::new(type_name).map_err(|_| "type has a nul")?;
-        let method = CString::new(method).map_err(|_| "method has a nul")?;
+        let to_c = |s: &str| crate::error::cstring(s).map_err(|e| e.to_string());
+        let assembly = to_c(assembly)?;
+        let type_name = to_c(type_name)?;
+        let method = to_c(method)?;
         let mut delegate = std::ptr::null_mut();
         let code = unsafe {
             (self.create_delegate)(

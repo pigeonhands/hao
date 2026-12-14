@@ -5,7 +5,7 @@
 //! no `.runtimeconfig.json` is needed.
 
 use std::{
-    ffi::{c_char, c_void, CString},
+    ffi::{c_char, c_void},
     path::{Path, PathBuf},
     ptr,
     sync::OnceLock,
@@ -13,7 +13,7 @@ use std::{
 
 use libloading::Library;
 
-use crate::error::{Error, Result};
+use crate::error::{cstring, Error, Result};
 
 /// A `char_t`, the character type the hosting APIs take. Wide on Windows.
 #[cfg(windows)]
@@ -27,10 +27,6 @@ fn wide(value: &str) -> Vec<CharT> {
     return value.encode_utf16().chain([0]).collect();
     #[cfg(not(windows))]
     return value.bytes().map(|b| b as CharT).chain([0]).collect();
-}
-
-fn c_string(value: impl Into<Vec<u8>>) -> Result<CString> {
-    CString::new(value).map_err(|e| Error::Other(format!("nul byte in {:?}", e.into_vec())))
 }
 
 // coreclr_initialize / coreclr_create_delegate.
@@ -236,15 +232,15 @@ impl Host {
         let properties = framework.properties()?;
         let keys = properties
             .iter()
-            .map(|(k, _)| c_string(*k))
+            .map(|(k, _)| cstring(k))
             .collect::<Result<Vec<_>>>()?;
         let values = properties
             .iter()
-            .map(|(_, v)| c_string(v.as_str()))
+            .map(|(_, v)| cstring(v.as_str()))
             .collect::<Result<Vec<_>>>()?;
         let key_ptrs = keys.iter().map(|k| k.as_ptr()).collect::<Vec<_>>();
         let value_ptrs = values.iter().map(|v| v.as_ptr()).collect::<Vec<_>>();
-        let exe = c_string(std::env::current_exe()?.to_string_lossy().into_owned())?;
+        let exe = cstring(&std::env::current_exe()?.to_string_lossy())?;
 
         unsafe {
             let initialize: Initialize = *library
@@ -274,7 +270,7 @@ impl Host {
 
     /// A delegate for a static method of `ComponentActivator`.
     fn activator_delegate<T>(&self, method: &'static str) -> Result<T> {
-        let name = c_string(method)?;
+        let name = cstring(method)?;
         let mut delegate = ptr::null_mut();
         let code = unsafe {
             (self.create_delegate)(

@@ -2,14 +2,14 @@
 
 use std::{
     collections::HashMap,
-    ffi::{c_char, c_int, c_void, CString},
+    ffi::{c_char, c_int, c_void},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
 
 use libloading::Library;
 
-use crate::error::{Error, Result};
+use crate::error::{cstring, Error, Result};
 
 type Ptr = *mut c_void;
 
@@ -101,10 +101,6 @@ fn default_library() -> Option<PathBuf> {
     dirs.iter()
         .flat_map(|d| names.iter().map(move |n| Path::new(d).join(n)))
         .find(|p| p.exists())
-}
-
-fn cstring(value: &str) -> Result<CString> {
-    CString::new(value).map_err(|_| Error::Other(format!("{:?} contains a nul byte", value)))
 }
 
 /// Copies a Mono-owned C string into an owned `String`. The memory belongs to
