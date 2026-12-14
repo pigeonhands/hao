@@ -16,8 +16,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
-use hao::dotnet::entries::{Entry, Field, Method, ResourceData};
+use hao::dotnet::entries::{
+    Entry, Field, MemberRefParent, Method, ResourceData, TypeDef, TypeDefOrRef,
+};
 use hao::dotnet::il::{Const, Instruction, MemberToken, MethodBody, OpCode, Operand};
+use hao::dotnet::signature::MemberRefSig;
 
 use crate::engine::interp::{self, ResourceProvider, StaticStore, VmOptions};
 use crate::engine::{blocks::Blocks, inline};
@@ -91,8 +94,10 @@ fn runtime_written_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
         if let Some(body) = md.body.as_ref() {
             for insn in &body.instructions {
                 if matches!(insn.opcode, OpCode::Stsfld | OpCode::Ldsflda) {
-                    if let Operand::Token(MemberToken::Field(f)) = &insn.operand {
-                        written.insert(f.clone());
+                    if let Operand::Token(token) = &insn.operand {
+                        if let Some(f) = resolve_field(token) {
+                            written.insert(f);
+                        }
                     }
                 }
             }
@@ -176,10 +181,53 @@ fn runtime_mutated_array_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Fie
     mutated
 }
 
-/// The static field an `ldsfld`/`ldsflda` loads, if its operand is one.
+/// The static field an `ldsfld`/`ldsflda` loads, if its operand resolves to one.
 fn static_field(insn: &Instruction) -> Option<Entry<Field>> {
     match &insn.operand {
-        Operand::Token(MemberToken::Field(f)) => Some(f.clone()),
+        Operand::Token(token) => resolve_field(token),
+        _ => None,
+    }
+}
+
+/// The in-module [`FieldDef`](Field) a field token names, directly (`FieldDef`)
+/// or through a `MemberRef` on an in-module type — the form the IL of a generic
+/// type uses to reach its own static field (`stsfld !0 class Pool`1<!T>::Values`).
+///
+/// Write- and array-mutation detection keys on this resolved [`Entry<Field>`], so
+/// it matches the read-side folding (which the interpreter resolves the same
+/// way). Without it, a static written via a `MemberRef` was missed while a
+/// `FieldDef`-token read of the *same* field still folded — yielding a stale,
+/// cctor-time value. Mirrors `hao_vm::interp`'s own `field_of` (not public).
+fn resolve_field(token: &MemberToken) -> Option<Entry<Field>> {
+    match token {
+        MemberToken::Field(f) => Some(f.clone()),
+        MemberToken::MemberRef(r) => {
+            let r = r.get();
+            if !matches!(r.signature, MemberRefSig::Field(_)) {
+                return None;
+            }
+            let owner = member_ref_owner(&r.parent)?;
+            let owner = owner.get();
+            owner
+                .fields
+                .iter()
+                .find(|f| f.get().name == r.name)
+                .cloned()
+        }
+        _ => None,
+    }
+}
+
+/// The in-module type a `MemberRef`'s parent names: the type itself, or the
+/// generic definition behind an instantiation of it (`Pool`1<int>`). A type of
+/// another assembly is not one.
+fn member_ref_owner(parent: &MemberRefParent) -> Option<Entry<TypeDef>> {
+    match parent {
+        MemberRefParent::TypeDef(t) => Some(t.clone()),
+        MemberRefParent::TypeSpec(spec) => match spec.get().signature.type_def_or_ref()? {
+            TypeDefOrRef::TypeDef(t) => Some(t.clone()),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -433,11 +481,75 @@ fn writes_static(body: &hao::dotnet::il::MethodBody) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hao::dotnet::entries::{MemberRef, TypeSpec};
     use hao::dotnet::signature::FieldSig;
+    use hao::prelude::well_known::SystemType;
     use hao::prelude::*;
 
     fn bare_module() -> Module {
         Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9))
+    }
+
+    /// Bug #4: a static field written through a `MemberRef` on a generic-type
+    /// instantiation (`Pool`1<int>::Values`) — not a bare `FieldDef` token — is
+    /// still detected as a runtime write, so a `FieldDef`-token read of the same
+    /// field is not folded to a stale cctor-time value.
+    #[test]
+    #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
+    fn memberref_stsfld_counts_as_runtime_write() {
+        let mut module = bare_module();
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        // A generic holder `Pool`1<T>` with a static `Values` field.
+        let pool = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "",
+            "Pool`1",
+            Some(object),
+        ));
+        let field = pool.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "Values",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        // A MemberRef reaching `Values` through the closed instantiation.
+        let closed = Entry::new(TypeSpec {
+            signature: TypeSig::generic_class(
+                TypeDefOrRef::TypeDef(pool.clone()),
+                vec![TypeSig::INT32],
+            ),
+            custom_attributes: Vec::new(),
+        });
+        let values_ref = Entry::new(MemberRef {
+            parent: MemberRefParent::TypeSpec(closed),
+            name: "Values".into(),
+            signature: MemberRefSig::Field(FieldSig { ty: TypeSig::INT32 }),
+            custom_attributes: Vec::new(),
+        });
+        let token: MemberToken = values_ref.into();
+        // A non-cctor method writing the static through the MemberRef token.
+        pool.add_method(void_method(
+            "Mut",
+            Emitter::build({
+                let token = token.clone();
+                move |e| {
+                    e.ldc_i4(7);
+                    e.emit(Instruction::new(
+                        OpCode::Stsfld,
+                        Operand::Token(token.clone()),
+                    ));
+                    e.ret();
+                }
+            }),
+        ));
+
+        let methods = module.all_methods();
+        let written = runtime_written_statics(&methods);
+        assert!(
+            written.contains(&field),
+            "a MemberRef stsfld must mark the resolved FieldDef as runtime-written"
+        );
+        // The resolver maps the MemberRef to that same FieldDef.
+        assert!(resolve_field(&token).is_some_and(|f| f.ptr_eq(&field)));
     }
 
     fn void_method(name: &str, body: MethodBody) -> Method {
