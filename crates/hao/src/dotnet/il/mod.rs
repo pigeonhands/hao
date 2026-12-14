@@ -435,6 +435,18 @@ impl Instruction {
         Self::new(OpCode::Callvirt, Operand::Token(method.into()))
     }
 
+    /// A single-target branch: `opcode` (e.g. [`OpCode::Br`], [`OpCode::Brtrue`],
+    /// [`OpCode::Beq`]) jumping to `target`. The long/short form is chosen when the
+    /// body is written, so use the long opcode here.
+    pub fn branch(opcode: OpCode, target: Label) -> Self {
+        Self::new(opcode, Operand::Target(target))
+    }
+
+    /// `br`: an unconditional branch to `target`.
+    pub fn br(target: Label) -> Self {
+        Self::branch(OpCode::Br, target)
+    }
+
     /// Calls the native function at `address` with the arguments on the stack.
     /// `signature` is usually [`MethodSig::native`].
     pub fn call_native(address: usize, signature: MethodSig) -> [Self; 3] {
@@ -925,6 +937,19 @@ mod tests {
         let add = Instruction::simple(OpCode::Add);
         assert!(!add.is_branch());
         assert_eq!(add.branch_target(), None);
+    }
+
+    #[test]
+    fn branch_constructors() {
+        let br = Instruction::br(Label(7));
+        assert_eq!(br.opcode, OpCode::Br);
+        assert_eq!(br.operand, Operand::Target(Label(7)));
+        assert_eq!(br.branch_target(), Some(Label(7)));
+
+        let brtrue = Instruction::branch(OpCode::Brtrue, Label(2));
+        assert_eq!(brtrue.opcode, OpCode::Brtrue);
+        assert_eq!(brtrue.operand, Operand::Target(Label(2)));
+        assert!(brtrue.is_branch());
     }
 
     #[test]
