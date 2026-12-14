@@ -596,7 +596,7 @@ fn compare(a: &Value, b: &Value, cmp: Cmp, unsigned: bool) -> Option<bool> {
         // are *unordered*, so a NaN operand makes them branch; the ordered forms
         // stay false on NaN (Rust's comparisons already give that). `beq`/`bne.un`
         // need no special-casing — Rust's `==`/`!=` already treat NaN as unequal.
-        (Value::F64(x), Value::F64(y)) => {
+        (Value::F64(x, _), Value::F64(y, _)) => {
             let unordered = unsigned && (x.is_nan() || y.is_nan());
             Some(match cmp {
                 Cmp::Eq => x == y,
@@ -992,6 +992,7 @@ fn construct(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::value::FloatWidth;
     use hao::dotnet::il::{Emitter, OpCode};
     use hao::dotnet::signature::TypeSig;
 
@@ -1013,33 +1014,57 @@ mod tests {
                 e.ret();
             })
         };
-        let nan = Value::F64(f64::NAN);
+        let nan = Value::F64(f64::NAN, FloatWidth::R8);
         // bgt.un: a NaN operand is unordered -> branch taken -> 1.
         assert_eq!(
-            eval(&build(OpCode::Bgt_Un), &[nan.clone(), Value::F64(1.0)]),
+            eval(
+                &build(OpCode::Bgt_Un),
+                &[nan.clone(), Value::F64(1.0, FloatWidth::R8)]
+            ),
             Some(Value::I32(1))
         );
         // bgt (ordered): NaN -> not greater -> not taken -> 0.
         assert_eq!(
-            eval(&build(OpCode::Bgt), &[nan.clone(), Value::F64(1.0)]),
+            eval(
+                &build(OpCode::Bgt),
+                &[nan.clone(), Value::F64(1.0, FloatWidth::R8)]
+            ),
             Some(Value::I32(0))
         );
         // bge.un likewise branches on NaN; ble.un/blt.un too.
         assert_eq!(
-            eval(&build(OpCode::Bge_Un), &[nan.clone(), Value::F64(1.0)]),
+            eval(
+                &build(OpCode::Bge_Un),
+                &[nan.clone(), Value::F64(1.0, FloatWidth::R8)]
+            ),
             Some(Value::I32(1))
         );
         assert_eq!(
-            eval(&build(OpCode::Blt_Un), &[nan.clone(), Value::F64(1.0)]),
+            eval(
+                &build(OpCode::Blt_Un),
+                &[nan.clone(), Value::F64(1.0, FloatWidth::R8)]
+            ),
             Some(Value::I32(1))
         );
         // Without a NaN, unordered and ordered agree: 2.0 > 1.0 -> taken.
         assert_eq!(
-            eval(&build(OpCode::Bgt_Un), &[Value::F64(2.0), Value::F64(1.0)]),
+            eval(
+                &build(OpCode::Bgt_Un),
+                &[
+                    Value::F64(2.0, FloatWidth::R8),
+                    Value::F64(1.0, FloatWidth::R8)
+                ]
+            ),
             Some(Value::I32(1))
         );
         assert_eq!(
-            eval(&build(OpCode::Bgt_Un), &[Value::F64(1.0), Value::F64(2.0)]),
+            eval(
+                &build(OpCode::Bgt_Un),
+                &[
+                    Value::F64(1.0, FloatWidth::R8),
+                    Value::F64(2.0, FloatWidth::R8)
+                ]
+            ),
             Some(Value::I32(0))
         );
     }
@@ -2268,8 +2293,14 @@ mod tests {
             e.ret();
         });
         assert_eq!(
-            eval(&body, &[Value::F64(2.0), Value::F64(10.0)]),
-            Some(Value::F64(1024.0))
+            eval(
+                &body,
+                &[
+                    Value::F64(2.0, FloatWidth::R8),
+                    Value::F64(10.0, FloatWidth::R8)
+                ]
+            ),
+            Some(Value::F64(1024.0, FloatWidth::R8))
         );
     }
 

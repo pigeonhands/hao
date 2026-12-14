@@ -14,6 +14,7 @@ use hao::dotnet::bind::{DotnetInstance, DotnetObject, DotnetValue};
 use hao::dotnet::il::Const;
 use hao::Module;
 
+use crate::value::FloatWidth;
 use crate::Value;
 
 /// A Rust value that maps to a single VM [`Value`] (a method argument):
@@ -99,8 +100,8 @@ fn const_to_value(c: Const) -> Value {
     match c {
         Const::I4(v) => Value::I32(v),
         Const::I8(v) => Value::I64(v),
-        Const::R4(v) => Value::F64(v as f64),
-        Const::R8(v) => Value::F64(v),
+        Const::R4(v) => Value::F64(v as f64, FloatWidth::R4),
+        Const::R8(v) => Value::F64(v, FloatWidth::R8),
         Const::Str(s) => Value::Str(s),
         Const::Null => Value::Null,
         Const::Bool(b) => Value::I32(b as i32),
@@ -140,8 +141,8 @@ impl_into_vm_value! {
     u64 => |v| Value::I64(v as i64);
     bool => |v| Value::I32(v as i32);
     char => |v| Value::I32(v as i32);
-    f32 => |v| Value::F64(v as f64);
-    f64 => |v| Value::F64(v);
+    f32 => |v| Value::F64(v as f64, FloatWidth::R4);
+    f64 => |v| Value::F64(v, FloatWidth::R8);
     String => |v| Value::Str(v);
     &str => |v| Value::Str(v.to_owned());
 }

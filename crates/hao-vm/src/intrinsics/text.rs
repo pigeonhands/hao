@@ -215,7 +215,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
                 Value::Str(s) => s,
                 Value::I32(n) => n.to_string(),
                 Value::I64(n) => n.to_string(),
-                Value::F64(n) => n.to_string(),
+                Value::F64(n, _) => n.to_string(),
                 _ => return None,
             };
             interp_append(emu, &text)?;
@@ -346,7 +346,7 @@ fn sb_append(emu: &mut Emulator, insn: &Instruction) -> Option<()> {
         }
         Value::I32(n) => n.to_string(),
         Value::I64(n) => n.to_string(),
-        Value::F64(n) => n.to_string(),
+        Value::F64(n, _) => n.to_string(),
         // Appending an unknown (or null) would silently corrupt the result, so
         // abandon the fold rather than build a wrong string.
         _ => return None,
