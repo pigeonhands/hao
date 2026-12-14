@@ -245,6 +245,32 @@ impl Module {
         Ok(self.add_type(TypeDef::new_static_class(namespace, name, object)))
     }
 
+    /// Adds a `public sealed` delegate type whose `Invoke` has signature `invoke`.
+    ///
+    /// Resolves `System.MulticastDelegate` as the base and builds the type with
+    /// [`TypeDef::new_delegate`] — a runtime-implemented `.ctor(object, native int)`
+    /// and `virtual newslot Invoke(<invoke>)` — then wires each method's
+    /// declaring-type back-reference to the added type.
+    pub fn add_delegate(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        invoke: crate::dotnet::signature::MethodSig,
+    ) -> crate::error::Result<Entry<TypeDef>> {
+        let multicast_delegate = self.corlib_type(SystemType::MulticastDelegate)?;
+        let ty = self.add_type(TypeDef::new_delegate(
+            namespace,
+            name,
+            multicast_delegate,
+            invoke,
+        ));
+        let weak = ty.downgrade();
+        for method in &ty.get().methods {
+            method.get_mut().declaring_type = weak.clone();
+        }
+        Ok(ty)
+    }
+
     /// Renames the assembly, e.g. to load an edited copy next to the original.
     pub fn set_assembly_name(&mut self, name: &str) {
         if let Some(assembly) = &self.assembly {

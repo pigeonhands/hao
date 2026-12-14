@@ -366,3 +366,43 @@ fn set_rid_on_created_entries() {
     let run = reloaded.find_method("Rids.Holder", "Run").unwrap();
     assert_eq!(run.rid(), 1);
 }
+
+#[test]
+fn add_delegate_round_trips() {
+    let mut module = Module::new("Dele", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    // void Handler(int, string)
+    let invoke = MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32, TypeSig::STRING]);
+    let ty = module.add_delegate("Events", "Handler", invoke).unwrap();
+    assert!(ty.get().is_delegate());
+    // Back-references are wired by the module helper.
+    let invoke_method = ty.get().find_method("Invoke").unwrap();
+    assert!(invoke_method
+        .get()
+        .declaring_type
+        .upgrade()
+        .is_some_and(|d| d.ptr_eq(&ty)));
+
+    let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
+    let delegate = reloaded.find_type("Events", "Handler").unwrap();
+    let delegate = delegate.get();
+    assert!(delegate.is_delegate());
+    assert_eq!(delegate.kind(), TypeKind::Delegate);
+
+    let ctor = delegate.find_method(".ctor").unwrap();
+    assert_eq!(ctor.get().impl_flags, MethodImplFlags::Runtime);
+    assert_eq!(
+        ctor.get().signature.params,
+        vec![TypeSig::OBJECT, TypeSig::NATIVE_INT]
+    );
+
+    let invoke = delegate.find_method("Invoke").unwrap();
+    let invoke = invoke.get();
+    assert_eq!(invoke.impl_flags, MethodImplFlags::Runtime);
+    assert!(invoke
+        .flags
+        .contains(MethodFlags::Virtual | MethodFlags::NewSlot));
+    assert_eq!(
+        invoke.signature.params,
+        vec![TypeSig::INT32, TypeSig::STRING]
+    );
+}
