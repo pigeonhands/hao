@@ -15,6 +15,14 @@ use hao::dotnet::il::{Instruction, OpCode, Operand};
 
 use crate::value::Value;
 
+/// The largest `newarr` length the emulator will actually allocate. The length
+/// is a constant folded from attacker/obfuscator-controlled IL, so an unbounded
+/// `newarr` is a denial-of-service vector (a `0x7FFFFFFF` length is tens of
+/// gigabytes); beyond this cap the array is modeled as [`Value::Unknown`] rather
+/// than allocated. A few million elements covers every real decoder buffer while
+/// keeping the worst-case allocation bounded.
+pub const MAX_MODELED_ARRAY_LEN: i32 = 4 * 1024 * 1024;
+
 /// The emulator state: a model evaluation stack plus known argument and local
 /// slots. Build one, seed known args/locals, then [`emulate`](Self::emulate)
 /// each instruction of a straight-line run.
@@ -156,11 +164,17 @@ impl Emulator {
                 Some(cmp_ints(*x as i64, *y as i64, op, unsigned, 32))
             }
             (Value::I64(x), Value::I64(y)) => Some(cmp_ints(*x, *y, op, unsigned, 64)),
-            (Value::F64(x), Value::F64(y)) => Some(match op {
-                Cmp::Eq => x == y,
-                Cmp::Gt => x > y,
-                Cmp::Lt => x < y,
-            }),
+            // Float compares: the `.un` forms (`cgt.un`/`clt.un`) are *unordered*,
+            // so a NaN operand makes them true; the ordered forms stay false on NaN
+            // (Rust's `>`/`<` already give that). `ceq` has no unordered form.
+            (Value::F64(x), Value::F64(y)) => {
+                let unordered = unsigned && (x.is_nan() || y.is_nan());
+                Some(match op {
+                    Cmp::Eq => x == y,
+                    Cmp::Gt => x > y || unordered,
+                    Cmp::Lt => x < y || unordered,
+                })
+            }
             _ => None,
         };
         self.push(match r {
@@ -192,6 +206,15 @@ impl Emulator {
                 _ => None,
             },
             Conv::R => as_f.map(Value::F64),
+            // `conv.r.un` reads the integer source as *unsigned* before widening to
+            // f64: `conv.r.un` of int32 `-1` is `4294967295.0`, not `-1.0` (the
+            // signed `as_i64` path). A float source is unchanged.
+            Conv::RUn => match &v {
+                Value::F64(f) => Some(Value::F64(*f)),
+                Value::I32(x) => Some(Value::F64(*x as u32 as f64)),
+                Value::I64(x) => Some(Value::F64(*x as u64 as f64)),
+                _ => None,
+            },
         };
         self.push(r.unwrap_or(Value::Unknown));
     }
@@ -224,7 +247,7 @@ impl Emulator {
             Conv::U4 => Value::I32(s as u32 as i32),
             Conv::I8 => Value::I64(s as i64),
             Conv::U8 => Value::I64(s as u64 as i64),
-            Conv::R => unreachable!("conv.ovf has no floating-point target"),
+            Conv::R | Conv::RUn => unreachable!("conv.ovf has no floating-point target"),
         };
         self.push(r);
     }
@@ -424,7 +447,8 @@ impl Emulator {
             O::Conv_U8 => self.conv(Conv::U8),
             O::Conv_Ovf_U8 => self.conv_ovf(Conv::U8, false),
             O::Conv_Ovf_U8_Un => self.conv_ovf(Conv::U8, true),
-            O::Conv_R4 | O::Conv_R8 | O::Conv_R_Un => self.conv(Conv::R),
+            O::Conv_R4 | O::Conv_R8 => self.conv(Conv::R),
+            O::Conv_R_Un => self.conv(Conv::RUn),
             O::Ceq => self.compare(Cmp::Eq, false),
             O::Cgt => self.compare(Cmp::Gt, false),
             O::Cgt_Un => self.compare(Cmp::Gt, true),
@@ -433,7 +457,12 @@ impl Emulator {
             O::Newarr => {
                 let len = self.pop();
                 self.push(match len.as_i32() {
-                    Some(n) if n >= 0 => {
+                    // The length is constant-folded from attacker-controlled IL, so
+                    // an outsized `newarr` (e.g. `ldc.i4 0x7FFFFFFF`) would try to
+                    // allocate gigabytes and OOM while deobfuscating untrusted input.
+                    // Model an over-cap array as `Unknown` instead of allocating;
+                    // folding stops there rather than crashing the host.
+                    Some(n) if (0..=MAX_MODELED_ARRAY_LEN).contains(&n) => {
                         Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![
                             Value::I32(0);
                             n as usize
@@ -579,6 +608,7 @@ enum Conv {
     I8,
     U8,
     R,
+    RUn,
 }
 
 /// The inclusive target range of an integer conversion, for `conv.ovf` range
@@ -593,7 +623,7 @@ fn conv_range(kind: Conv) -> Option<(i128, i128)> {
         Conv::U4 => (0, u32::MAX as i128),
         Conv::I8 => (i64::MIN as i128, i64::MAX as i128),
         Conv::U8 => (0, u64::MAX as i128),
-        Conv::R => return None,
+        Conv::R | Conv::RUn => return None,
     })
 }
 
@@ -720,6 +750,41 @@ mod tests {
     }
 
     #[test]
+    fn newarr_caps_outsized_length() {
+        // `ldc.i4 0x7FFFFFFF; newarr` must not try to allocate ~gigabytes of
+        // elements from attacker-controlled IL; over the cap it folds to Unknown.
+        let huge = eval(&[], |e| {
+            e.ldc_i4(i32::MAX);
+            e.op(OpCode::Newarr);
+        });
+        assert_eq!(huge, Value::Unknown);
+
+        // Exactly at the cap still allocates (and has that length).
+        let at_cap = eval(&[], |e| {
+            e.ldc_i4(MAX_MODELED_ARRAY_LEN);
+            e.op(OpCode::Newarr);
+        });
+        assert!(matches!(
+            at_cap,
+            Value::Array(a) if a.borrow().len() == MAX_MODELED_ARRAY_LEN as usize
+        ));
+
+        // One past the cap declines.
+        let over_cap = eval(&[], |e| {
+            e.ldc_i4(MAX_MODELED_ARRAY_LEN + 1);
+            e.op(OpCode::Newarr);
+        });
+        assert_eq!(over_cap, Value::Unknown);
+
+        // A small, ordinary length is unaffected.
+        let small = eval(&[], |e| {
+            e.ldc_i4(4);
+            e.op(OpCode::Newarr);
+        });
+        assert!(matches!(small, Value::Array(a) if a.borrow().len() == 4));
+    }
+
+    #[test]
     fn conv_u8_zero_extends_negative_int() {
         // conv.u8 of int32 -1 is 0x0000_0000_FFFF_FFFF, not -1 (that is conv.i8).
         let top = eval(&[], |e| {
@@ -791,6 +856,55 @@ mod tests {
             e.op(OpCode::Rem);
         });
         assert_eq!(ok, Value::I32(3));
+    }
+
+    #[test]
+    fn float_unordered_compare_with_nan() {
+        // `cgt.un`/`clt.un` are unordered: a NaN operand makes them true, while the
+        // ordered `cgt`/`clt` stay false on NaN.
+        let nan = f64::NAN;
+        let cmp = |a: f64, b: f64, op: OpCode| {
+            let mut em = Emulator::new(0, 0);
+            em.push(Value::F64(a));
+            em.push(Value::F64(b));
+            em.emulate(&Instruction::simple(op));
+            em.peek()
+        };
+        assert_eq!(cmp(nan, 1.0, OpCode::Cgt_Un), Value::I32(1));
+        assert_eq!(cmp(nan, 1.0, OpCode::Cgt), Value::I32(0));
+        assert_eq!(cmp(1.0, nan, OpCode::Clt_Un), Value::I32(1));
+        assert_eq!(cmp(1.0, nan, OpCode::Clt), Value::I32(0));
+        // Non-NaN operands are unaffected by the unordered form.
+        assert_eq!(cmp(2.0, 1.0, OpCode::Cgt_Un), Value::I32(1));
+        assert_eq!(cmp(1.0, 2.0, OpCode::Cgt_Un), Value::I32(0));
+    }
+
+    #[test]
+    fn conv_r_un_reads_source_as_unsigned() {
+        // conv.r.un of int32 -1 reads the bits as unsigned -> 4294967295.0, not the
+        // sign-extended -1.0 that the ordinary conv.r (conv.r8) produces.
+        let un = eval(&[], |e| {
+            e.ldc_i4(-1);
+            e.op(OpCode::Conv_R_Un);
+        });
+        assert_eq!(un, Value::F64(4294967295.0));
+
+        // The signed form still sign-extends.
+        let signed = eval(&[], |e| {
+            e.ldc_i4(-1);
+            e.op(OpCode::Conv_R8);
+        });
+        assert_eq!(signed, Value::F64(-1.0));
+
+        // An int64 source reads as u64 (seeded directly; there is no i64 emitter
+        // helper on the test harness).
+        let un64 = {
+            let mut em = Emulator::new(0, 0);
+            em.push(Value::I64(-1));
+            em.emulate(&Instruction::simple(OpCode::Conv_R_Un));
+            em.peek()
+        };
+        assert_eq!(un64, Value::F64(18446744073709551615.0));
     }
 
     #[test]

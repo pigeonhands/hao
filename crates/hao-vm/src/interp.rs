@@ -592,14 +592,21 @@ fn compare(a: &Value, b: &Value, cmp: Cmp, unsigned: bool) -> Option<bool> {
         (Value::I64(x), Value::I64(y)) => Some(cmp_int(*x, *y, cmp, unsigned, 64)),
         (Value::I32(x), Value::I64(y)) => Some(cmp_int(*x as i64, *y, cmp, unsigned, 64)),
         (Value::I64(x), Value::I32(y)) => Some(cmp_int(*x, *y as i64, cmp, unsigned, 64)),
-        (Value::F64(x), Value::F64(y)) => Some(match cmp {
-            Cmp::Eq => x == y,
-            Cmp::Ne => x != y,
-            Cmp::Lt => x < y,
-            Cmp::Le => x <= y,
-            Cmp::Gt => x > y,
-            Cmp::Ge => x >= y,
-        }),
+        // Float branches: the `.un` forms (`bge.un`/`bgt.un`/`ble.un`/`blt.un`)
+        // are *unordered*, so a NaN operand makes them branch; the ordered forms
+        // stay false on NaN (Rust's comparisons already give that). `beq`/`bne.un`
+        // need no special-casing — Rust's `==`/`!=` already treat NaN as unequal.
+        (Value::F64(x), Value::F64(y)) => {
+            let unordered = unsigned && (x.is_nan() || y.is_nan());
+            Some(match cmp {
+                Cmp::Eq => x == y,
+                Cmp::Ne => x != y,
+                Cmp::Lt => x < y || unordered,
+                Cmp::Le => x <= y || unordered,
+                Cmp::Gt => x > y || unordered,
+                Cmp::Ge => x >= y || unordered,
+            })
+        }
         _ => None,
     }
 }
@@ -987,6 +994,55 @@ mod tests {
     use super::*;
     use hao::dotnet::il::{Emitter, OpCode};
     use hao::dotnet::signature::TypeSig;
+
+    #[test]
+    fn float_unordered_branch_with_nan() {
+        // return (arg0 ? arg1) ? 1 : 0, built once per comparison opcode. The
+        // `.un` forms branch on a NaN operand (unordered); the ordered forms do
+        // not.
+        let build = |op: OpCode| {
+            Emitter::build(move |e| {
+                let t = e.label();
+                e.ldarg(0);
+                e.ldarg(1);
+                e.branch(op, t);
+                e.ldc_i4(0);
+                e.ret();
+                e.mark(t);
+                e.ldc_i4(1);
+                e.ret();
+            })
+        };
+        let nan = Value::F64(f64::NAN);
+        // bgt.un: a NaN operand is unordered -> branch taken -> 1.
+        assert_eq!(
+            eval(&build(OpCode::Bgt_Un), &[nan.clone(), Value::F64(1.0)]),
+            Some(Value::I32(1))
+        );
+        // bgt (ordered): NaN -> not greater -> not taken -> 0.
+        assert_eq!(
+            eval(&build(OpCode::Bgt), &[nan.clone(), Value::F64(1.0)]),
+            Some(Value::I32(0))
+        );
+        // bge.un likewise branches on NaN; ble.un/blt.un too.
+        assert_eq!(
+            eval(&build(OpCode::Bge_Un), &[nan.clone(), Value::F64(1.0)]),
+            Some(Value::I32(1))
+        );
+        assert_eq!(
+            eval(&build(OpCode::Blt_Un), &[nan.clone(), Value::F64(1.0)]),
+            Some(Value::I32(1))
+        );
+        // Without a NaN, unordered and ordered agree: 2.0 > 1.0 -> taken.
+        assert_eq!(
+            eval(&build(OpCode::Bgt_Un), &[Value::F64(2.0), Value::F64(1.0)]),
+            Some(Value::I32(1))
+        );
+        assert_eq!(
+            eval(&build(OpCode::Bgt_Un), &[Value::F64(1.0), Value::F64(2.0)]),
+            Some(Value::I32(0))
+        );
+    }
 
     #[test]
     fn evaluates_straight_line() {

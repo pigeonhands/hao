@@ -1,5 +1,7 @@
 //! Static fields: the store a run reads and writes them in, shared across runs.
 
+use std::collections::{HashMap, HashSet};
+
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 
 use crate::interp::{is_interpretable_with_statics, run, VmOptions, VmReport, MAX_CALL_DEPTH};
@@ -12,10 +14,14 @@ use crate::value::{zero_default, Value};
 ///
 /// Statics are keyed by their FieldDef, so the instantiations of a generic
 /// type (`Guard<int>.K`, `Guard<string>.K`) share one value.
+///
+/// Both maps key on the entry's pointer identity (`Entry` hashes/compares by
+/// pointer): lookups are O(1), so the per-method `ldsfld` folding and the
+/// 16-pass `.cctor` fixpoint don't degrade to O(S²) over the static count.
 #[derive(Debug, Clone, Default)]
 pub struct StaticStore {
-    fields: Vec<(Entry<Field>, Value)>,
-    initialized: Vec<Entry<TypeDef>>,
+    fields: HashMap<Entry<Field>, Value>,
+    initialized: HashSet<Entry<TypeDef>>,
 }
 
 impl StaticStore {
@@ -32,7 +38,7 @@ impl StaticStore {
     /// Before the type is initialized the value is genuinely unknown (a `.cctor`
     /// may set it), so it reads as `Unknown` — never a fabricated zero.
     pub fn get(&self, field: &Entry<Field>) -> Value {
-        if let Some((_, v)) = self.fields.iter().find(|(f, _)| f.ptr_eq(field)) {
+        if let Some(v) = self.fields.get(field) {
             return v.clone();
         }
         let fd = field.get();
@@ -44,29 +50,29 @@ impl StaticStore {
 
     /// Sets static `field` to `value`.
     pub fn set(&mut self, field: &Entry<Field>, value: Value) {
-        match self.fields.iter_mut().find(|(f, _)| f.ptr_eq(field)) {
-            Some(slot) => slot.1 = value,
-            None => self.fields.push((field.clone(), value)),
+        match self.fields.get_mut(field) {
+            Some(slot) => *slot = value,
+            None => {
+                self.fields.insert(field.clone(), value);
+            }
         }
     }
 
     /// Every static written so far, with its value.
     pub fn iter(&self) -> impl Iterator<Item = (&Entry<Field>, &Value)> {
-        self.fields.iter().map(|(f, v)| (f, v))
+        self.fields.iter()
     }
 
     /// Whether type `ty`'s initialization has started in this store (its
     /// static constructor has run, or is running).
     pub fn is_initialized(&self, ty: &Entry<TypeDef>) -> bool {
-        self.initialized.iter().any(|t| t.ptr_eq(ty))
+        self.initialized.contains(ty)
     }
 
     /// Records type `ty` as initialized, so its static constructor doesn't
     /// run again against this store.
     pub fn mark_initialized(&mut self, ty: &Entry<TypeDef>) {
-        if !self.is_initialized(ty) {
-            self.initialized.push(ty.clone());
-        }
+        self.initialized.insert(ty.clone());
     }
 }
 
@@ -134,6 +140,42 @@ mod tests {
         statics.mark_initialized(&holder);
         assert!(statics.is_initialized(&holder));
         assert_eq!(statics.initialized.len(), 1);
+    }
+
+    #[test]
+    fn many_distinct_statics_keep_their_own_value() {
+        // Each of many distinct fields keeps its own value, read back by pointer
+        // identity — the map keying that replaces the old O(S) linear scans.
+        let mut module = Module::new("St", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("St", "Holder").unwrap();
+        let count = 1000;
+        let fields: Vec<Entry<Field>> = (0..count)
+            .map(|i| {
+                holder.add_field(Field::new(
+                    FieldFlags::Public | FieldFlags::Static,
+                    format!("S{i}"),
+                    FieldSig { ty: TypeSig::INT32 },
+                ))
+            })
+            .collect();
+
+        let mut statics = StaticStore::new();
+        // Distinct fields are all absent and (uninitialized type) read as Unknown.
+        for f in &fields {
+            assert_eq!(statics.get(f), Value::Unknown);
+        }
+        for (i, f) in fields.iter().enumerate() {
+            statics.set(f, Value::I32(i as i32));
+        }
+        assert_eq!(statics.iter().count(), count);
+        for (i, f) in fields.iter().enumerate() {
+            assert_eq!(statics.get(f), Value::I32(i as i32));
+        }
+        // Overwriting one slot touches only that field, not its neighbours.
+        statics.set(&fields[500], Value::I32(-1));
+        assert_eq!(statics.get(&fields[500]), Value::I32(-1));
+        assert_eq!(statics.get(&fields[499]), Value::I32(499));
+        assert_eq!(statics.iter().count(), count);
     }
 
     /// A static class `name` with an int static per `fields` (an `int[]` one
