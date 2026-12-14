@@ -19,6 +19,21 @@ use hao::prelude::*;
 /// The type that holds the injected decoder methods.
 const DECODER_TYPE: &str = "HaoStrings";
 
+/// How encrypted string/number literals are stored and reached at runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+pub enum LiteralStorage {
+    /// Each literal becomes `ldstr "<encoded>"; call Decode…` — the encoded
+    /// bytes live inline at the call site, one per `char`.
+    #[default]
+    PerLiteral,
+    /// All encrypted literals are packed into one `FieldRVA` `byte[]` buffer
+    /// (filled via `RuntimeHelpers.InitializeArray` in a cctor); each site loads
+    /// its `(offset, len)` and calls a buffer decoder. No `ldstr` blobs remain
+    /// at the call sites. See [`const_buffer`](super::const_buffer).
+    Buffer,
+}
+
 /// The string, number and array-initializer encryption protection.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -29,6 +44,9 @@ pub struct Constants {
     pub numbers: bool,
     /// Encrypt array-initializer blobs (`RuntimeHelpers.InitializeArray`).
     pub arrays: bool,
+    /// How encrypted string/number literals are stored (array encryption is
+    /// unaffected).
+    pub storage: LiteralStorage,
 }
 
 impl Default for Constants {
@@ -37,6 +55,7 @@ impl Default for Constants {
             strings: true,
             numbers: true,
             arrays: true,
+            storage: LiteralStorage::default(),
         }
     }
 }
@@ -47,6 +66,14 @@ impl Constants {
         Self::default()
     }
 }
+
+/// A literal to relocate into the buffer backend: the method, the instruction
+/// index of the literal, the literal itself, and its byte offset in the blob.
+type BufferSite = (Entry<Method>, usize, Literal, usize);
+
+/// One buffered literal within a single method: `(instruction index, literal,
+/// blob offset)`.
+type Placement = (usize, Literal, usize);
 
 /// What kind of literal a call site holds, and the value's raw little-endian /
 /// UTF-8 bytes.
@@ -104,11 +131,28 @@ impl Protection for Constants {
         let key = rng.next_u32() as u8;
 
         let methods: Vec<_> = cx.target_methods().collect();
+        let (any_string, any_number, any_array) = self.detect(&methods);
+        if !any_string && !any_number && !any_array {
+            return Ok(());
+        }
 
-        // What needs encrypting?
+        match self.storage {
+            LiteralStorage::PerLiteral => {
+                self.run_per_literal(cx, &methods, key, any_string, any_number, any_array)
+            }
+            LiteralStorage::Buffer => {
+                self.run_buffer(cx, &methods, key, any_string, any_number, any_array)
+            }
+        }
+    }
+}
+
+impl Constants {
+    /// Whether any string / number / array-initializer literal is present.
+    fn detect(&self, methods: &[Entry<Method>]) -> (bool, bool, bool) {
         let mut any_string = false;
         let mut any_number = false;
-        for method in &methods {
+        for method in methods {
             if let Some(body) = method.get().body.as_ref() {
                 for instr in &body.instructions {
                     match self.classify(instr) {
@@ -126,39 +170,29 @@ impl Protection for Constants {
                     .as_ref()
                     .is_some_and(|b| b.instructions.iter().any(is_initialize_array))
             });
-        if !any_string && !any_number && !any_array {
-            return Ok(());
-        }
+        (any_string, any_number, any_array)
+    }
 
+    /// The per-literal backend: `ldstr "<encoded>"; call Decode…` per site.
+    fn run_per_literal(
+        &self,
+        cx: &mut Context<'_>,
+        methods: &[Entry<Method>],
+        key: u8,
+        any_string: bool,
+        any_number: bool,
+        any_array: bool,
+    ) -> Result<()> {
         let decoders = inject_decoders(cx.module, key, any_string, any_number, any_array)?;
 
+        let arrays_encrypted = if any_array {
+            encrypt_init_array_fields(methods, key)
+        } else {
+            0
+        };
+
         let mut encrypted = 0usize;
-        let mut arrays_encrypted = 0usize;
-
-        // Encrypt each array-initializer field once.
-        if any_array {
-            let mut seen: Vec<Entry<Field>> = Vec::new();
-            for method in &methods {
-                let md = method.get();
-                let Some(body) = md.body.as_ref() else {
-                    continue;
-                };
-                for field in init_array_fields(&body.instructions) {
-                    if seen.iter().any(|f| Entry::ptr_eq(f, &field)) {
-                        continue;
-                    }
-                    seen.push(field.clone());
-                    if let Some(bytes) = field.get_mut().initial_value.as_mut() {
-                        for (i, b) in bytes.iter_mut().enumerate() {
-                            *b ^= key.wrapping_add(i as u8);
-                        }
-                        arrays_encrypted += 1;
-                    }
-                }
-            }
-        }
-
-        for method in &methods {
+        for method in methods {
             let mut md = method.get_mut();
             let Some(body) = md.body.as_mut() else {
                 continue;
@@ -186,6 +220,107 @@ impl Protection for Constants {
         cx.report_count(arrays_encrypted, "arrays encrypted");
         Ok(())
     }
+
+    /// The `FieldRVA` buffer backend: all encrypted literals are packed into one
+    /// buffer and each site loads `(offset, len)` and calls a buffer decoder.
+    /// Array initializers are handled exactly as in [`run_per_literal`].
+    fn run_buffer(
+        &self,
+        cx: &mut Context<'_>,
+        methods: &[Entry<Method>],
+        key: u8,
+        any_string: bool,
+        any_number: bool,
+        any_array: bool,
+    ) -> Result<()> {
+        // Arrays: inject only the array decoder (into its own HaoStrings type),
+        // encrypt their fields, and splice the decode call in — same as elsewhere.
+        let mut arrays_encrypted = 0usize;
+        if any_array {
+            let decoders = inject_decoders(cx.module, key, false, false, true)?;
+            arrays_encrypted = encrypt_init_array_fields(methods, key);
+            if let Some(decode) = decoders.array {
+                for method in methods {
+                    let mut md = method.get_mut();
+                    let Some(body) = md.body.as_mut() else {
+                        continue;
+                    };
+                    for i in (0..body.instructions.len()).rev() {
+                        if is_initialize_array(&body.instructions[i]) {
+                            body.insert(i + 1, [Instruction::call(decode.clone())]);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut encrypted = 0usize;
+        if any_string || any_number {
+            // Snapshot every literal site, then pack each encrypted value into the
+            // blob, recording where it landed.
+            let mut sites: Vec<BufferSite> = Vec::new();
+            let mut blob: Vec<u8> = Vec::new();
+            for method in methods {
+                let md = method.get();
+                let Some(body) = md.body.as_ref() else {
+                    continue;
+                };
+                for (i, instr) in body.instructions.iter().enumerate() {
+                    if let Some(literal) = self.classify(instr) {
+                        let offset = blob.len();
+                        blob.extend(encode_bytes(&literal.bytes(), key));
+                        sites.push((method.clone(), i, literal, offset));
+                    }
+                }
+            }
+
+            let acc = super::const_buffer::inject(cx.module, &blob, key, any_string, any_number)?;
+
+            // Rewrite each site (descending per method, so indices stay valid).
+            let mut by_method: Vec<(Entry<Method>, Vec<Placement>)> = Vec::new();
+            for (method, i, literal, offset) in sites {
+                match by_method
+                    .iter_mut()
+                    .find(|(m, _)| Entry::ptr_eq(m, &method))
+                {
+                    Some((_, v)) => v.push((i, literal, offset)),
+                    None => by_method.push((method, vec![(i, literal, offset)])),
+                }
+            }
+            for (method, mut placements) in by_method {
+                placements.sort_by_key(|p| std::cmp::Reverse(p.0));
+                let mut md = method.get_mut();
+                let Some(body) = md.body.as_mut() else {
+                    continue;
+                };
+                for (i, literal, offset) in placements {
+                    // The decoder for this kind, and any extra args it needs
+                    // before the `(offset, …)` call (strings also pass a length).
+                    let (decode, tail) = match &literal {
+                        Literal::Str(_) => (
+                            acc.string.clone(),
+                            vec![Instruction::ldc_i4(literal.bytes().len() as i32)],
+                        ),
+                        Literal::I4(_) => (acc.i4.clone(), vec![]),
+                        Literal::I8(_) => (acc.i8.clone(), vec![]),
+                        Literal::R4(_) => (acc.r4.clone(), vec![]),
+                        Literal::R8(_) => (acc.r8.clone(), vec![]),
+                    };
+                    if let Some(decode) = decode {
+                        body.instructions[i] = Instruction::ldc_i4(offset as i32);
+                        let mut rest = tail;
+                        rest.push(Instruction::call(decode));
+                        body.insert(i + 1, rest);
+                        encrypted += 1;
+                    }
+                }
+            }
+        }
+
+        cx.report_count(encrypted, "literals buffered");
+        cx.report_count(arrays_encrypted, "arrays encrypted");
+        Ok(())
+    }
 }
 
 impl Constants {
@@ -209,11 +344,48 @@ impl Constants {
 /// Encodes `bytes` as the literal the decoder reverses: each byte xored with
 /// `key + position` (mod 256), one byte per `char`.
 fn encode(bytes: &[u8], key: u8) -> String {
+    encode_bytes(bytes, key)
+        .into_iter()
+        .map(char::from)
+        .collect()
+}
+
+/// The raw encrypted bytes a decoder reverses: each byte xored with
+/// `key + position` (mod 256). Used by the buffer backend, which packs the bytes
+/// directly rather than one per `char`.
+fn encode_bytes(bytes: &[u8], key: u8) -> Vec<u8> {
     bytes
         .iter()
         .enumerate()
-        .map(|(i, &b)| (b ^ key.wrapping_add(i as u8)) as char)
+        .map(|(i, &b)| b ^ key.wrapping_add(i as u8))
         .collect()
+}
+
+/// Encrypts each distinct array-initializer field's `FieldRVA` data in place
+/// (xor with `key + position`), returning how many were encrypted. Shared by
+/// both literal backends.
+fn encrypt_init_array_fields(methods: &[Entry<Method>], key: u8) -> usize {
+    let mut seen: Vec<Entry<Field>> = Vec::new();
+    let mut count = 0usize;
+    for method in methods {
+        let md = method.get();
+        let Some(body) = md.body.as_ref() else {
+            continue;
+        };
+        for field in init_array_fields(&body.instructions) {
+            if seen.iter().any(|f| Entry::ptr_eq(f, &field)) {
+                continue;
+            }
+            seen.push(field.clone());
+            if let Some(bytes) = field.get_mut().initial_value.as_mut() {
+                for (i, b) in bytes.iter_mut().enumerate() {
+                    *b ^= key.wrapping_add(i as u8);
+                }
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 /// Injects the shared `decode_bytes` core plus the requested typed decoders.

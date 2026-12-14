@@ -11,6 +11,7 @@
 //!       --rename-mode <m>   Rename style: short (default), sequential or confusable
 //!       --rename-reuse      Reuse token-equal member names across types
 //!       --no-rename-params  Keep original parameter names
+//!       --const-buffer      Pack encrypted literals into one FieldRVA byte[] buffer
 //!       --cf-mode <m>       Control-flow mode: switch (default) or jump
 //!       --symbols <path>    Write the rename symbol map to this file
 //!   -v, --verbose           Print each protection as it runs
@@ -26,6 +27,7 @@ use std::process::ExitCode;
 
 use hao::Module;
 use hao_obf::pipeline::{ProgressEvent, Protection};
+use hao_obf::protections::constants::{Constants, LiteralStorage};
 use hao_obf::protections::controlflow::{ControlFlow, Mode};
 use hao_obf::protections::rename::{NameMode, Rename};
 use hao_obf::{BuiltinProtection, Obfuscator};
@@ -68,6 +70,7 @@ OPTIONS:
         --rename-mode <m>  Rename style: short (default), sequential or confusable
         --rename-reuse     Reuse token-equal member names across types
         --no-rename-params Keep original parameter names (default: rename them)
+        --const-buffer     Pack encrypted literals into one FieldRVA byte[] buffer
         --cf-mode <m>      Control-flow mode: switch (default) or jump
         --symbols <path>   Write the rename symbol map to this file
     -v, --verbose          Print each protection as it runs
@@ -90,6 +93,7 @@ struct Args {
     rename_mode: NameMode,
     rename_reuse: bool,
     rename_params: bool,
+    const_buffer: bool,
     cf_mode: Mode,
     symbols: Option<PathBuf>,
     verbose: bool,
@@ -116,6 +120,7 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
     let (mut rename_public, mut cf_mode, mut symbols, mut verbose) =
         (false, Mode::Switch, None, false);
     let (mut rename_mode, mut rename_reuse, mut rename_params) = (NameMode::Short, false, true);
+    let mut const_buffer = false;
 
     let mut it = raw.into_iter();
     while let Some(arg) = it.next() {
@@ -144,6 +149,7 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
             }
             "--rename-reuse" => rename_reuse = true,
             "--no-rename-params" => rename_params = false,
+            "--const-buffer" => const_buffer = true,
             "--cf-mode" => {
                 cf_mode = match value("--cf-mode")?.as_str() {
                     "switch" => Mode::Switch,
@@ -179,6 +185,7 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
         rename_mode,
         rename_reuse,
         rename_params,
+        const_buffer,
         cf_mode,
         symbols,
         verbose,
@@ -260,6 +267,12 @@ fn build(args: &Args, selected: &[String]) -> Obfuscator {
             }),
             BuiltinProtection::ControlFlow(_) => {
                 BuiltinProtection::ControlFlow(ControlFlow { mode: args.cf_mode })
+            }
+            BuiltinProtection::Constants(c) if args.const_buffer => {
+                BuiltinProtection::Constants(Constants {
+                    storage: LiteralStorage::Buffer,
+                    ..c
+                })
             }
             other => other,
         };

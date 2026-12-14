@@ -9,6 +9,7 @@ pub mod anti_ildasm;
 pub mod anti_tamper;
 pub mod arithmetic;
 pub mod builtin;
+pub(crate) mod const_buffer;
 pub mod constant_pool;
 pub mod constants;
 pub mod controlflow;
