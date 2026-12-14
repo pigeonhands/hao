@@ -40,12 +40,19 @@ pub fn decrypt(module: &Module) -> usize {
     // The method set is walked by several passes below; compute it once.
     let methods = module.all_methods();
 
+    // Static fields that are *not* invariant at runtime, so folding a read of
+    // them to a cctor-time value would be stale: those reassigned at runtime
+    // (`stsfld`, or address-taken via `ldsflda`), and, for arrays, those whose
+    // elements are mutated (`stelem`/`ldelema`). Both folders below skip them.
+    let written = runtime_written_statics(&methods);
+    let array_mutated = runtime_mutated_array_statics(&methods);
+
     // Fold constant-pool reads (`ldsfld pool; ldc idx; ldelem`) and reads of
     // cctor-only (effectively readonly) static scalars against the now populated
     // static store, before the call inlining — this turns field-keyed opaque
     // guards back into constant ones for the later control-flow simplification.
-    let pooled = fold_static_array_reads(&methods, &mut statics, &resources);
-    let written = runtime_written_statics(&methods);
+    let pooled =
+        fold_static_array_reads(&methods, &mut statics, &resources, &written, &array_mutated);
     let scalars = fold_readonly_static_scalars(&methods, &mut statics, &resources, &written);
 
     let resolver = DecrypterResolver {
@@ -68,6 +75,11 @@ pub fn decrypt(module: &Module) -> usize {
 /// safe to fold their `ldsfld` to a single cctor-time value. An identity
 /// [`HashSet`] (`Entry` hashes/compares by pointer) so dedup and later lookups
 /// are O(1).
+///
+/// A field is "written" if it is reassigned (`stsfld`) *or* its address is taken
+/// (`ldsflda`): a stored address can be written through (`stind`/`stobj`/`initobj`
+/// or passed by-ref), so a field that is `ldsflda`'d at runtime is conservatively
+/// treated as mutable — otherwise a mutable field would be folded as readonly.
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 fn runtime_written_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
     let mut written: HashSet<Entry<Field>> = HashSet::new();
@@ -78,7 +90,7 @@ fn runtime_written_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
         }
         if let Some(body) = md.body.as_ref() {
             for insn in &body.instructions {
-                if insn.opcode == OpCode::Stsfld {
+                if matches!(insn.opcode, OpCode::Stsfld | OpCode::Ldsflda) {
                     if let Operand::Token(MemberToken::Field(f)) = &insn.operand {
                         written.insert(f.clone());
                     }
@@ -87,6 +99,107 @@ fn runtime_written_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
         }
     }
     written
+}
+
+/// Static *array* fields whose elements are mutated at runtime (outside any
+/// `.cctor`): an element store (`stelem`/`stelem.*`) or an element address
+/// (`ldelema`, which can be stored through) applied to the array the field
+/// holds. Their cctor-time contents are not invariant, so a `ldsfld arr; idx;
+/// ldelem` read must not be folded to the cctor-time element.
+///
+/// Reassignment of the field itself (`stsfld`/`ldsflda`) is handled by
+/// [`runtime_written_statics`]; this pass covers the orthogonal case where the
+/// field is never reassigned but the array object it points at is written into.
+///
+/// Detected with a per-block symbolic stack tracking which slots hold a `ldsfld F`
+/// reference: when an element store consumes such a slot as its array operand, F
+/// is recorded. If the array operand cannot be resolved to a specific field (an
+/// unknown source, or a cross-block value), every static field the method loads
+/// via `ldsfld` is recorded instead, so a real mutation is never missed.
+#[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
+fn runtime_mutated_array_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
+    let mut mutated: HashSet<Entry<Field>> = HashSet::new();
+    for method in methods {
+        let md = method.get();
+        if md.is_cctor() {
+            continue;
+        }
+        let Some(body) = md.body.as_ref() else {
+            continue;
+        };
+        let blocks = Blocks::from_body(body);
+        let mut unresolved = false;
+        for block in &blocks.blocks {
+            // `stack[k] = Some(F)` means that evaluation-stack slot holds the
+            // array reference loaded by `ldsfld F`.
+            let mut stack: Vec<Option<Entry<Field>>> = Vec::new();
+            for insn in &block.instructions {
+                let (pop, push) = insn.stack_delta(false);
+                let pop = pop.max(0) as usize;
+                if is_element_store(insn.opcode) {
+                    // The array operand is the deepest of the popped slots.
+                    match stack.len().checked_sub(pop) {
+                        Some(i) => match &stack[i] {
+                            Some(f) => {
+                                mutated.insert(f.clone());
+                            }
+                            None => unresolved = true,
+                        },
+                        None => unresolved = true, // stack underflow (cross-block value)
+                    }
+                }
+                for _ in 0..pop.min(stack.len()) {
+                    stack.pop();
+                }
+                for k in 0..push.max(0) as usize {
+                    let slot = if k == 0 && insn.opcode == OpCode::Ldsfld {
+                        static_field(insn)
+                    } else {
+                        None
+                    };
+                    stack.push(slot);
+                }
+            }
+        }
+        if unresolved {
+            // Conservative fallback: any static array this method loads could be
+            // the one mutated through the unresolved store.
+            for insn in &body.instructions {
+                if insn.opcode == OpCode::Ldsfld {
+                    if let Some(f) = static_field(insn) {
+                        mutated.insert(f);
+                    }
+                }
+            }
+        }
+    }
+    mutated
+}
+
+/// The static field an `ldsfld`/`ldsflda` loads, if its operand is one.
+fn static_field(insn: &Instruction) -> Option<Entry<Field>> {
+    match &insn.operand {
+        Operand::Token(MemberToken::Field(f)) => Some(f.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `op` stores into an array element (`stelem.*`) or takes an element's
+/// address (`ldelema`), which can then be stored through.
+fn is_element_store(op: OpCode) -> bool {
+    matches!(
+        op,
+        OpCode::Stelem
+            | OpCode::Stelem_I
+            | OpCode::Stelem_I1
+            | OpCode::Stelem_I2
+            | OpCode::Stelem_I4
+            | OpCode::Stelem_I8
+            | OpCode::Stelem_R4
+            | OpCode::Stelem_R8
+            | OpCode::Stelem_Ref
+            | OpCode::Ldelema
+    )
 }
 
 /// Folds `ldsfld F` to the literal `F` holds, for a static *scalar* field that is
@@ -148,11 +261,17 @@ fn fold_readonly_static_scalars(
 /// `statics`. The three instructions are evaluated as a tiny read-only body
 /// (the interpreter already models `ldsfld` against the store and `ldelem`), and
 /// only folded when the result is a known `i32`. Per-block, so branch targets
-/// stay valid. Returns how many reads were folded.
+/// stay valid. A field that is reassigned (`written`) or whose elements are
+/// mutated at runtime (`array_mutated`) is skipped — its cctor-time contents are
+/// not invariant, so folding would substitute a stale element. Returns how many
+/// reads were folded.
+#[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 fn fold_static_array_reads(
     methods: &[Entry<Method>],
     statics: &mut StaticStore,
     resources: &dyn ResourceProvider,
+    written: &HashSet<Entry<Field>>,
+    array_mutated: &HashSet<Entry<Field>>,
 ) -> usize {
     let mut folded = 0usize;
     for method in methods {
@@ -166,6 +285,8 @@ fn fold_static_array_reads(
                     if code[i].opcode == OpCode::Ldsfld
                         && matches!(code[i + 1].const_value(), Some(Const::I4(_)))
                         && is_int_ldelem(code[i + 2].opcode)
+                        && static_field(&code[i])
+                            .is_none_or(|f| !written.contains(&f) && !array_mutated.contains(&f))
                     {
                         let synthetic = MethodBody {
                             instructions: vec![
@@ -304,4 +425,124 @@ impl ResourceProvider for ModuleResources<'_> {
 /// Whether a method body writes any static field.
 fn writes_static(body: &hao::dotnet::il::MethodBody) -> bool {
     body.instructions.iter().any(|i| i.opcode == OpCode::Stsfld)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hao::dotnet::signature::FieldSig;
+    use hao::prelude::*;
+
+    fn bare_module() -> Module {
+        Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9))
+    }
+
+    fn void_method(name: &str, body: MethodBody) -> Method {
+        Method::public_static(name, MethodSig::new_static(TypeSig::VOID, vec![])).with_body(body)
+    }
+
+    /// Bug #3: a static written only through a stored address (`ldsflda …;
+    /// stind`) — not a direct `stsfld` — is still a runtime write, so it must
+    /// not be folded as readonly.
+    #[test]
+    #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
+    fn ldsflda_counts_as_runtime_write() {
+        let mut module = bare_module();
+        let holder = module.add_static_class("", "H").unwrap();
+        let field = holder.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "K",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let f = field.clone();
+        holder.add_method(void_method(
+            "Mut",
+            Emitter::build(move |e| {
+                e.emit(Instruction::new(
+                    OpCode::Ldsflda,
+                    Operand::Token(MemberToken::Field(f.clone())),
+                ));
+                e.ldc_i4(7);
+                e.op(OpCode::Stind_I4);
+                e.ret();
+            }),
+        ));
+
+        let methods = module.all_methods();
+        let written = runtime_written_statics(&methods);
+        assert!(
+            written.contains(&field),
+            "ldsflda must mark the static as runtime-written"
+        );
+    }
+
+    /// Bug #2: a static array whose elements are mutated at runtime (`ldsfld A;
+    /// idx; val; stelem`) is detected, so its reads are not folded to stale
+    /// cctor-time elements.
+    #[test]
+    #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
+    fn stelem_marks_static_array_as_mutated() {
+        let mut module = bare_module();
+        let holder = module.add_static_class("", "H").unwrap();
+        let field = holder.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "A",
+            FieldSig {
+                ty: TypeSig::sz_array(TypeSig::INT32),
+            },
+        ));
+        let a = field.clone();
+        holder.add_method(void_method(
+            "Mut",
+            Emitter::build(move |e| {
+                e.ldsfld(a.clone()); // array
+                e.ldc_i4(0); // index
+                e.ldc_i4(42); // value
+                e.op(OpCode::Stelem_I4);
+                e.ret();
+            }),
+        ));
+
+        let methods = module.all_methods();
+        let mutated = runtime_mutated_array_statics(&methods);
+        assert!(
+            mutated.contains(&field),
+            "stelem into a static array must mark it mutated"
+        );
+    }
+
+    /// Bug #2 (no false positive): a read-only pool access (`ldsfld A; idx;
+    /// ldelem`) — the ConfuserEx constant-pool shape — is NOT flagged mutated,
+    /// so it still folds.
+    #[test]
+    #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
+    fn readonly_array_read_is_not_marked_mutated() {
+        let mut module = bare_module();
+        let holder = module.add_static_class("", "H").unwrap();
+        let field = holder.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "A",
+            FieldSig {
+                ty: TypeSig::sz_array(TypeSig::INT32),
+            },
+        ));
+        let a = field.clone();
+        holder.add_method(void_method(
+            "Read",
+            Emitter::build(move |e| {
+                e.ldsfld(a.clone());
+                e.ldc_i4(0);
+                e.op(OpCode::Ldelem_I4);
+                e.op(OpCode::Pop);
+                e.ret();
+            }),
+        ));
+
+        let methods = module.all_methods();
+        let mutated = runtime_mutated_array_statics(&methods);
+        assert!(
+            !mutated.contains(&field),
+            "a read-only pool access must not be flagged mutated"
+        );
+    }
 }
