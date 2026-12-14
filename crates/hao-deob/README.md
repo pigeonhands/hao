@@ -16,15 +16,21 @@ has no runtime dependency. First target: **ConfuserEx**.
       arrays over a model stack; loads and calls yield `Unknown` (per-bit valid masks still to come)
 - [x] bounded concrete interpreter (`interp`): executes a side-effect-free method (branches,
       loops, local arrays) with concrete arguments, under a step budget
-- [x] control-flow simplification (`cflow`): resolve statically-known branches/switches, remove
-      dead blocks, to a fixpoint
+- [x] control-flow simplification (`cflow`): resolve statically-known branches/switches —
+      including two-operand comparison branches (`beq`/`bne.un`/`bge`/`bgt`/`ble`/`blt` and their
+      unsigned forms) — and remove dead blocks, to a fixpoint
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
       stores, push/pop)
+- [x] proxy-call restoration (`passes::proxies`): static and non-virtual instance thin
+      forwarders, plus static-delegate (`ldsfld F; … ; callvirt Invoke`) dispatch, rewritten back
+      to direct calls
+- [x] reachability-based dead-type removal (`passes::deadcode`): drops non-visible helper types
+      left unreferenced after inlining; never touches visible/referenced types
+- [x] symbol recovery (`passes::rename`): restore original names from an hao-obf `symbols.map`
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
-- [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, proxy-call
-      restoration, resource decryption, LZMA module unpack
-- [ ] unused type/method removal (drop decrypters/helpers left dead after inlining)
+- [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, resource decryption,
+      LZMA module unpack
 
 ## Available deobfuscators
 
@@ -61,19 +67,21 @@ Full strategies live under [`hao_deob::protectors`](src/protectors) (one module 
 `hao-deob` is both a library and a CLI:
 
 ```sh
-hao-deob <input> [-o <output>] [--only <name>]... [--force]
+hao-deob <input> [-o <output>] [--only <name>]... [--symbols <path>] [--force]
 hao-deob --list                 # list available deobfuscators
 hao-deob --help
 ```
 
 - `-o, --out <path>` — output file (default: `<input>.clean.<ext>`)
 - `--only <name>` — run only the named deobfuscator(s) (repeatable, case-insensitive)
+- `--symbols <path>` — restore original names from an hao-obf `symbols.map`
 - `--force` — run the selected deobfuscators even if they don't detect the module (for
   samples whose marker was stripped)
 
 ```sh
 hao-deob Protected.dll -o Clean.dll
 hao-deob Stripped.exe --only ConfuserEx --force
+hao-deob Obfuscated.dll --symbols symbols.map -o Clean.dll
 ```
 
 The engine cleanup (control-flow simplification, inlining, constant folding) always runs after
@@ -126,6 +134,22 @@ clean.write_to_path("Clean.dll")?;
 A forced deobfuscator's passes still only change what they recognize, so forcing the wrong one is
 normally a no-op rather than corruption.
 
+### Recovering original names
+
+If you kept the `symbols.map` hao-obf emitted when it renamed an assembly, feed it to the
+`SymbolRename` pass to put the original type/method/field names back (generated names are
+module-wide unique, so the map inverts unambiguously):
+
+```rust
+use hao::Module;
+use hao_deob::{Pipeline, SymbolMap, SymbolRename};
+
+let map = SymbolMap::parse(&std::fs::read_to_string("symbols.map")?);
+let module = Module::from_path("Obfuscated.dll")?;
+let clean = Pipeline::with_builtins().with(SymbolRename::new(map)).run(module)?;
+clean.write_to_path("Clean.dll")?;
+```
+
 ### Adding your own deobfuscator
 
 Implement `Deobfuscator` for your protector and `with` it onto a pipeline — on its own or
@@ -170,6 +194,8 @@ clean.write_to_path("Clean.dll")?;
 ## Layout
 
 - `engine/` — the protector-agnostic machinery: `blocks` (basic-block CFG), `emul` (emulator),
-  `cflow` (control-flow simplification), `inline` (pure-call inlining), `cleanup` (peephole).
+  `cflow` (control-flow simplification), `inline` (pure-call inlining), `cleanup` (peephole), and
+  the module-wide `passes` (`constants` decryption, `control_flow` unflattening, `proxies`
+  forwarder/delegate restoration, `deadcode` dead-type removal, `rename` symbol recovery).
 - `protectors/` — one `Deobfuscator` per obfuscator (`protectors::confuserex::ConfuserEx`).
 - `pipeline` — the `Pipeline`, the `Deobfuscator` trait, and the `Detection` outcome.
