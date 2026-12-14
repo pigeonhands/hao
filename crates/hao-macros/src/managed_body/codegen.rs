@@ -153,6 +153,7 @@ fn emit_args(args: &[Arg]) -> TokenStream {
             Arg::Local(id) => quote!(#id.load(__e);),
             Arg::Const(e) => quote!(__e.ldc_i4(#e);),
             Arg::Str(e) => quote!(__e.ldstr(#e);),
+            Arg::Ref(id) => quote!(__e.ldloca(#id.index);),
         });
     }
     out

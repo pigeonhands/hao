@@ -88,11 +88,15 @@ pub(crate) enum Operand {
     Float(TokenStream),
 }
 
-/// Comma-separated call arguments: a local, `const expr`, or `str expr`.
+/// Comma-separated call arguments: a local, `const expr`, `str expr`, or a
+/// by-reference local (`out x` / `ref x`).
 pub(crate) enum Arg {
     Local(Ident),
     Const(Expr),
     Str(Expr),
+    /// `out x` / `ref x` — the local `x` passed by reference (`ldloca`), for a
+    /// `byref`/`out` parameter (e.g. a P/Invoke `out` argument).
+    Ref(Ident),
 }
 
 pub(crate) enum Stmt {

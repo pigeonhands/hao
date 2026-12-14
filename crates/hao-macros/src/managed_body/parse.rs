@@ -30,6 +30,7 @@ pub(super) mod kw {
     syn::custom_keyword!(str);
     syn::custom_keyword!(len);
     syn::custom_keyword!(raw);
+    syn::custom_keyword!(out);
     syn::custom_keyword!(switch);
     syn::custom_keyword!(case);
     syn::custom_keyword!(default);
@@ -122,6 +123,16 @@ pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
         } else if content.peek(syn::LitInt) {
             // A bare integer literal: no `const` tag needed.
             out.push(Arg::Const(content.parse()?));
+        } else if content.peek(Token![ref]) || content.peek(kw::out) {
+            // `out x` / `ref x` — pass local `x` by reference (`ldloca`). `out`
+            // and `ref` are identical in IL (both a managed pointer); the keyword
+            // only documents caller intent.
+            if content.peek(Token![ref]) {
+                content.parse::<Token![ref]>()?;
+            } else {
+                content.parse::<kw::out>()?;
+            }
+            out.push(Arg::Ref(content.parse()?));
         } else {
             out.push(Arg::Local(content.parse()?));
         }
