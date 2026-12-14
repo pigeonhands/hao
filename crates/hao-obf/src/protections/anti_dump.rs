@@ -126,16 +126,9 @@ impl Protection for AntiDump {
             }
         }?;
 
-        // Run `AntiDump.Scrub()` at module load via the shared cctor helper.
-        if let Some(scrub) = class
-            .get()
-            .methods
-            .iter()
-            .find(|m| m.get().name == "Scrub")
-            .cloned()
-        {
-            super::inject_module_cctor_call(cx.module, scrub);
-        }
+        // Run `AntiDump.Scrub()` at module load. `class.Scrub` is the method handle
+        // the `dotnet_class!` expansion returns — no lookup by name.
+        super::inject_module_cctor_call(cx.module, class.Scrub.clone());
         Ok(())
     }
 }
