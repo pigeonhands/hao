@@ -306,10 +306,18 @@ impl TypeSig {
     pub const BOOL: Self = Self::Primitive(PrimitiveType::Boolean);
     /// `char`.
     pub const CHAR: Self = Self::Primitive(PrimitiveType::Char);
+    /// `byte` (`System.Byte`), the unsigned 8-bit integer.
+    pub const U1: Self = Self::Primitive(PrimitiveType::U1);
+    /// `byte`; an alias for [`U1`](Self::U1) that reads as the BCL name.
+    pub const BYTE: Self = Self::U1;
     /// `int`.
     pub const INT32: Self = Self::Primitive(PrimitiveType::I4);
+    /// `uint` (`System.UInt32`).
+    pub const UINT32: Self = Self::Primitive(PrimitiveType::U4);
     /// `long`.
     pub const INT64: Self = Self::Primitive(PrimitiveType::I8);
+    /// `float` (`System.Single`), the 32-bit IEEE float.
+    pub const FLOAT32: Self = Self::Primitive(PrimitiveType::R4);
     /// `double`.
     pub const FLOAT64: Self = Self::Primitive(PrimitiveType::R8);
     /// `string`.
@@ -345,6 +353,11 @@ impl TypeSig {
     /// A single-dimension, zero-based array, `element[]`.
     pub fn sz_array(element: TypeSig) -> Self {
         Self::SzArray(Box::new(element))
+    }
+
+    /// `byte[]`, the single-dimension array of [`U1`](Self::U1).
+    pub fn byte_array() -> Self {
+        Self::sz_array(Self::U1)
     }
 
     /// Whether this is `void`, e.g. a method that returns nothing.
@@ -533,6 +546,13 @@ pub struct FieldSig {
     pub ty: TypeSig,
 }
 
+impl FieldSig {
+    /// A field of type `ty`, e.g. `FieldSig::new(TypeSig::INT32)`.
+    pub fn new(ty: TypeSig) -> Self {
+        Self { ty }
+    }
+}
+
 /// A property's signature: its type and, for indexers, parameter types.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -571,6 +591,20 @@ mod tests {
         dotnet::entries::{Entry, TypeRef},
         error::Result,
     };
+
+    #[test]
+    fn unsigned_and_float_type_consts() {
+        assert_eq!(TypeSig::U1, TypeSig::Primitive(PrimitiveType::U1));
+        assert_eq!(TypeSig::BYTE, TypeSig::U1);
+        assert_eq!(TypeSig::UINT32, TypeSig::Primitive(PrimitiveType::U4));
+        assert_eq!(TypeSig::FLOAT32, TypeSig::Primitive(PrimitiveType::R4));
+        assert_eq!(TypeSig::byte_array(), TypeSig::sz_array(TypeSig::U1));
+        assert_eq!(
+            TypeSig::byte_array(),
+            TypeSig::SzArray(Box::new(TypeSig::Primitive(PrimitiveType::U1)))
+        );
+        assert_eq!(FieldSig::new(TypeSig::INT32).ty, TypeSig::INT32);
+    }
 
     #[test]
     fn primitive_type_names() {

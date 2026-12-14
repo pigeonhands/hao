@@ -114,7 +114,7 @@ fn generates_declaration_assemblies() {
 
     let mscorlib = modules.iter().find(|m| m.name() == "mscorlib.dll").unwrap();
     // Unused constants are stripped by Il2Cpp, but enum members are kept.
-    let day = mscorlib.find_type("System", "DayOfWeek").unwrap();
+    let day = mscorlib.find_type(("System", "DayOfWeek")).unwrap();
     let constant = |name: &str| {
         day.get()
             .find_field(name)
@@ -129,7 +129,7 @@ fn generates_declaration_assemblies() {
     assert_eq!(constant("Saturday"), Some(6));
 
     let dictionary = mscorlib
-        .find_type("System.Collections.Generic", "Dictionary`2")
+        .find_type(("System.Collections.Generic", "Dictionary`2"))
         .unwrap();
     let dictionary = dictionary.get();
     assert_eq!(dictionary.generic_params.len(), 2);

@@ -10,7 +10,7 @@
 //! use hao::prelude::*;
 //!
 //! let module = Module::from_path("Example.dll")?;
-//! let ty = module.find_type("Example", "Player").expect("no such type");
+//! let ty = module.find_type(("Example", "Player")).expect("no such type");
 //!
 //! for field in &ty.get().fields {
 //!     let field = field.get();

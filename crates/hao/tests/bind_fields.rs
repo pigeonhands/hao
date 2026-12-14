@@ -12,7 +12,6 @@ use std::process::Command;
 /// The Rust type bound to the in-module `Game.Player`.
 #[derive(DotnetObject)]
 #[dotnet(name = "Game.Player")]
-#[allow(dead_code)]
 struct Player {
     #[dotnet(rename = "Health")]
     health: i32,

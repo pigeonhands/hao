@@ -36,7 +36,7 @@ fn declarations() {
 #[test]
 fn display_adapter_and_il() {
     let module = Module::from_bytes(&sample!().bytes).unwrap();
-    let calc = module.find_type("Sample", "Calc").unwrap();
+    let calc = module.find_type(("Sample", "Calc")).unwrap();
     let add = calc.get().find_method("Add").unwrap();
     assert_eq!(
         add.csharp().to_string(),

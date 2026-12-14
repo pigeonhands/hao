@@ -176,9 +176,42 @@ impl Emitter {
         self.emit(Instruction::newarr(element_type))
     }
 
+    /// Pushes a new single-dimension array of `element_type` with `len` elements
+    /// (`ldc.i4 len; newarr element_type`), leaving it on the stack.
+    pub fn new_array(&mut self, element_type: impl Into<MemberToken>, len: i32) -> &mut Self {
+        self.ldc_i4(len).newarr(element_type)
+    }
+
+    /// Builds an `int[]` literal: allocates an array of `element_type` (the
+    /// `System.Int32` type token) sized to `values`, then fills each slot with
+    /// `dup; ldc.i4 <index>; ldc.i4 <value>; stelem.i4`. Leaves the array on the
+    /// stack.
+    pub fn int_array(&mut self, element_type: impl Into<MemberToken>, values: &[i32]) -> &mut Self {
+        self.new_array(element_type, values.len() as i32);
+        for (index, &value) in values.iter().enumerate() {
+            self.dup()
+                .ldc_i4(index as i32)
+                .ldc_i4(value)
+                .op(OpCode::Stelem_I4);
+        }
+        self
+    }
+
     /// Pushes the runtime handle for a type, method, or field (`ldtoken`).
     pub fn ldtoken(&mut self, member: impl Into<MemberToken>) -> &mut Self {
         self.emit(Instruction::ldtoken(member))
+    }
+
+    /// Pushes a function pointer (`native int`) to `method` (`ldftn`), e.g. to
+    /// pass to a delegate's `.ctor`.
+    pub fn ldftn(&mut self, method: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::ldftn(method))
+    }
+
+    /// Pops an object and pushes a function pointer (`native int`) to the virtual
+    /// `method` resolved on it (`ldvirtftn`).
+    pub fn ldvirtftn(&mut self, method: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::ldvirtftn(method))
     }
 
     /// Pops an object and pushes the value of its instance `field` (`ldfld`).
@@ -482,9 +515,17 @@ impl Emitter {
 mod tests {
     use super::*;
     use crate::dotnet::entries::well_known::SystemType;
-    use crate::dotnet::entries::ConstantValue;
+    use crate::dotnet::entries::{ConstantValue, Entry, TypeRef};
     use crate::dotnet::module::{ModuleKind, TargetRuntime};
     use crate::Module;
+
+    fn int_token() -> MemberToken {
+        MemberToken::TypeRef(Entry::new(TypeRef {
+            namespace: "System".into(),
+            name: "Int32".into(),
+            ..Default::default()
+        }))
+    }
 
     #[test]
     fn token_bearing_helpers_emit_opcode_and_operand() {
@@ -537,6 +578,52 @@ mod tests {
             Operand::Token(t) => assert!(t.as_type().is_some()),
             other => panic!("ldelem operand should be a type token, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn int_array_emits_newarr_then_stelem_per_value() {
+        let token = int_token();
+        let body = Emitter::build(|e| {
+            e.int_array(token, &[10, 20]).ret();
+        });
+        let opcodes: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+        assert_eq!(
+            opcodes,
+            [
+                OpCode::Ldc_I4_2, // length
+                OpCode::Newarr,
+                OpCode::Dup,
+                OpCode::Ldc_I4_0, // index 0
+                OpCode::Ldc_I4_S, // value 10
+                OpCode::Stelem_I4,
+                OpCode::Dup,
+                OpCode::Ldc_I4_1, // index 1
+                OpCode::Ldc_I4_S, // value 20
+                OpCode::Stelem_I4,
+                OpCode::Ret,
+            ]
+        );
+    }
+
+    #[test]
+    fn new_array_emits_length_then_newarr() {
+        let token = int_token();
+        let body = Emitter::build(|e| {
+            e.new_array(token, 3).ret();
+        });
+        let opcodes: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+        assert_eq!(opcodes, [OpCode::Ldc_I4_3, OpCode::Newarr, OpCode::Ret]);
+    }
+
+    #[test]
+    fn ldftn_and_ldvirtftn_carry_the_method_token() {
+        let token = int_token();
+        let body = Emitter::build(|e| {
+            e.ldftn(token.clone()).ldvirtftn(token).ret();
+        });
+        assert_eq!(body.instructions[0].opcode, OpCode::Ldftn);
+        assert_eq!(body.instructions[1].opcode, OpCode::Ldvirtftn);
+        assert!(matches!(body.instructions[0].operand, Operand::Token(_)));
     }
 
     #[test]

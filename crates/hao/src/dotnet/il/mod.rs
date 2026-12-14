@@ -461,6 +461,26 @@ impl Instruction {
         Self::new(OpCode::Ldtoken, Operand::Token(member.into()))
     }
 
+    /// `ldftn`: pushes a function pointer (`native int`) to `method`, e.g. to pass
+    /// to a delegate's `.ctor`.
+    pub fn ldftn(method: impl Into<MemberToken>) -> Self {
+        Self::new(OpCode::Ldftn, Operand::Token(method.into()))
+    }
+
+    /// `ldvirtftn`: pops an object and pushes a function pointer (`native int`) to
+    /// the virtual `method` as resolved on that object.
+    pub fn ldvirtftn(method: impl Into<MemberToken>) -> Self {
+        Self::new(OpCode::Ldvirtftn, Operand::Token(method.into()))
+    }
+
+    /// Retargets this instruction to a plain `call` of `method`: sets the opcode
+    /// to `Call` and the operand to its token. Used to rewrite a call so it goes
+    /// through a proxy method instead of the original target.
+    pub fn retarget_call(&mut self, method: impl Into<MemberToken>) {
+        self.opcode = OpCode::Call;
+        self.operand = Operand::Token(method.into());
+    }
+
     /// `ldfld`: pops an object and pushes the value of its instance `field`.
     pub fn ldfld(field: impl Into<MemberToken>) -> Self {
         Self::new(OpCode::Ldfld, Operand::Token(field.into()))
@@ -871,6 +891,30 @@ mod tests {
             Some(Const::I8(9))
         );
         assert_eq!(Instruction::simple(OpCode::Add).const_value(), None);
+    }
+
+    #[test]
+    fn ftn_and_retarget_helpers() {
+        use crate::dotnet::entries::{Entry, TypeRef};
+        let token = MemberToken::TypeRef(Entry::new(TypeRef {
+            namespace: "System".into(),
+            name: "Int32".into(),
+            ..Default::default()
+        }));
+
+        let ldftn = Instruction::ldftn(token.clone());
+        assert_eq!(ldftn.opcode, OpCode::Ldftn);
+        assert_eq!(ldftn.operand, Operand::Token(token.clone()));
+
+        let ldvirtftn = Instruction::ldvirtftn(token.clone());
+        assert_eq!(ldvirtftn.opcode, OpCode::Ldvirtftn);
+
+        // retarget_call rewrites an existing instruction to a plain `call`.
+        let mut call = Instruction::callvirt(token.clone());
+        call.retarget_call(token.clone());
+        assert_eq!(call.opcode, OpCode::Call);
+        assert_eq!(call.operand, Operand::Token(token));
+        assert!(call.is_call());
     }
 
     #[test]
