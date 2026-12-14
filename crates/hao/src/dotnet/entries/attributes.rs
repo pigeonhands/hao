@@ -105,8 +105,21 @@ impl CustomAttribute {
 /// [`CustomAttributeValue`] built fluently — `CustomAttributeValue::default()`
 /// `.arg(1).arg("x").property("Bar", 2)` encodes `[Foo(1, "x", Bar = 2)]`.
 pub trait HasCustomAttributes: Sized {
-    /// The entry's custom attribute list, for reading or editing in place.
+    /// The entry's custom attributes.
+    fn custom_attributes(&self) -> &[CustomAttribute];
+
+    /// The entry's custom attribute list, for editing in place.
     fn custom_attributes_mut(&mut self) -> &mut Vec<CustomAttribute>;
+
+    /// Whether the entry carries an attribute whose type is `ty` — a filter
+    /// predicate usable on any attribute holder, e.g.
+    /// `ty.has_attribute(SystemRuntimeInteropServicesType::ComVisibleAttribute)`.
+    fn has_attribute(&self, ty: impl TypeName) -> bool {
+        let (namespace, name) = ty.type_name();
+        self.custom_attributes()
+            .iter()
+            .any(|ca| ca.is_type((namespace.as_ref(), name.as_ref())))
+    }
 
     /// Attaches an already-built `attribute`.
     fn add_attribute(&mut self, attribute: CustomAttribute) {
@@ -136,6 +149,9 @@ pub trait HasCustomAttributes: Sized {
 macro_rules! has_custom_attributes {
     ($($ty:ty),+ $(,)?) => {$(
         impl HasCustomAttributes for $ty {
+            fn custom_attributes(&self) -> &[CustomAttribute] {
+                &self.custom_attributes
+            }
             fn custom_attributes_mut(&mut self) -> &mut Vec<CustomAttribute> {
                 &mut self.custom_attributes
             }

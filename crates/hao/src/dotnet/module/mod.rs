@@ -37,6 +37,6 @@ mod new;
 mod pe;
 pub mod resolver;
 mod well_known;
-pub use loaded::{Module, ModuleLoadOptions};
+pub use loaded::{Module, ModuleLoadOptions, NestedTypes};
 pub use new::{ModuleKind, TargetRuntime};
 pub use pe::ModulePe;

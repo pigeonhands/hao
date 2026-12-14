@@ -67,6 +67,27 @@ pub struct Module {
     pub(crate) kind: super::ModuleKind,
 }
 
+/// A lazy depth-first (pre-order) walk of a module's types, nested ones
+/// included — the iterator returned by [`Module::iter_types`]. Yields each type
+/// before its nested types, matching [`Module::all_types`]. It owns cheap
+/// [`Entry`] handles, so it doesn't borrow the module.
+#[derive(Debug, Clone)]
+pub struct NestedTypes {
+    stack: Vec<Entry<TypeDef>>,
+}
+
+impl Iterator for NestedTypes {
+    type Item = Entry<TypeDef>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let ty = self.stack.pop()?;
+        // Push nested types reversed so the first stays on top: pre-order.
+        let nested = ty.get().nested_types.clone();
+        self.stack.extend(nested.into_iter().rev());
+        Some(ty)
+    }
+}
+
 /// Options controlling how a module is loaded.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ModuleLoadOptions {
@@ -197,24 +218,59 @@ impl Module {
         self.module.get().name.clone()
     }
 
+    /// All types including nested ones, depth first, as a lazy iterator — walked
+    /// without collecting into a `Vec`, so callers that only need some of them (or
+    /// want to iterate repeatedly) don't pay for the whole walk each time. See
+    /// [`all_types`](Self::all_types) for the collected form.
+    pub fn iter_types(&self) -> NestedTypes {
+        NestedTypes {
+            stack: self.types.iter().rev().cloned().collect(),
+        }
+    }
+
+    /// Fields of every type (nested included), lazily. The collected form is
+    /// [`all_fields`](Self::all_fields).
+    pub fn iter_fields(&self) -> impl Iterator<Item = Entry<Field>> {
+        self.iter_types().flat_map(|t| t.get().fields.clone())
+    }
+
+    /// Methods of every type (nested included), lazily. The collected form is
+    /// [`all_methods`](Self::all_methods).
+    pub fn iter_methods(&self) -> impl Iterator<Item = Entry<Method>> {
+        self.iter_types().flat_map(|t| t.get().methods.clone())
+    }
+
     /// All types including nested ones, depth first.
     pub fn all_types(&self) -> Vec<Entry<TypeDef>> {
-        self.types.iter().flat_map(|t| t.with_nested()).collect()
+        self.iter_types().collect()
     }
 
     /// Fields of every type, nested ones included.
     pub fn all_fields(&self) -> Vec<Entry<Field>> {
-        self.all_types()
-            .iter()
-            .flat_map(|t| t.get().fields.clone())
-            .collect()
+        self.iter_fields().collect()
     }
 
     /// Methods of every type, nested ones included.
     pub fn all_methods(&self) -> Vec<Entry<Method>> {
-        self.all_types()
-            .iter()
-            .flat_map(|t| t.get().methods.clone())
+        self.iter_methods().collect()
+    }
+
+    /// Every type (nested included) carrying an attribute of type `attribute`,
+    /// e.g. all `[Obsolete]` types. Uses
+    /// [`HasCustomAttributes::has_attribute`](crate::dotnet::entries::HasCustomAttributes::has_attribute).
+    pub fn types_with_attribute(&self, attribute: impl TypeName) -> Vec<Entry<TypeDef>> {
+        let (namespace, name) = attribute.type_name();
+        self.iter_types()
+            .filter(|t| t.get().has_attribute((namespace.as_ref(), name.as_ref())))
+            .collect()
+    }
+
+    /// Every method (nested types included) carrying an attribute of type
+    /// `attribute`, e.g. all `[Test]` methods.
+    pub fn methods_with_attribute(&self, attribute: impl TypeName) -> Vec<Entry<Method>> {
+        let (namespace, name) = attribute.type_name();
+        self.iter_methods()
+            .filter(|m| m.get().has_attribute((namespace.as_ref(), name.as_ref())))
             .collect()
     }
 
@@ -472,5 +528,49 @@ mod tests {
         let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
         assert_eq!(reloaded.embedded_resource("greeting.txt"), Some(bytes));
         assert!(reloaded.find_resource("greeting.txt").is_some());
+    }
+
+    #[test]
+    fn iterators_match_collected_and_filter_by_attribute() {
+        use crate::dotnet::entries::HasCustomAttributes;
+
+        let mut module = Module::new("Q", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let obsolete = module
+            .corlib_attribute(("System", "ObsoleteAttribute"))
+            .unwrap();
+
+        let outer = module.add_type(
+            TypeDef::new(TypeAttributes::Public, "Q", "Outer", Some(object.clone()))
+                .with_attribute(obsolete.clone()),
+        );
+        // A nested type, so the walk has depth.
+        let inner = outer.add_nested_type(TypeDef::new(
+            TypeAttributes::NestedPublic,
+            "",
+            "Inner",
+            Some(object),
+        ));
+        let void = MethodSig::new_static(TypeSig::VOID, vec![]);
+        outer.add_method(
+            Method::public_static("Flagged", void.clone()).with_attribute(obsolete.clone()),
+        );
+        inner.add_method(Method::public_static("Plain", void));
+
+        // The lazy iterators yield exactly what the collected forms do, in order.
+        let iter_types: Vec<_> = module.iter_types().collect();
+        assert_eq!(iter_types, module.all_types());
+        assert!(iter_types.iter().any(|t| t.ptr_eq(&outer)));
+        assert!(iter_types.iter().any(|t| t.ptr_eq(&inner)));
+        assert_eq!(module.iter_methods().count(), module.all_methods().len());
+
+        // The by-attribute filters pick out only the flagged entries.
+        let types = module.types_with_attribute(("System", "ObsoleteAttribute"));
+        assert_eq!(types.len(), 1);
+        assert!(types[0].ptr_eq(&outer));
+
+        let methods = module.methods_with_attribute(("System", "ObsoleteAttribute"));
+        assert_eq!(methods.len(), 1);
+        assert_eq!(methods[0].get().name, "Flagged");
     }
 }
