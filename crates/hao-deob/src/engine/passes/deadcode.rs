@@ -97,8 +97,9 @@ fn attribute_type(ca: &CustomAttribute) -> Option<Entry<TypeDef>> {
 
 /// Appends every in-module [`TypeDef`] that `ty` references through its metadata
 /// (base, interfaces, overrides, nested, attributes) and its members' signatures
-/// and IL.
-fn collect_type_refs(ty: &Entry<TypeDef>, out: &mut Vec<Entry<TypeDef>>) {
+/// and IL. Shared with protector-specific scaffolding removal, which needs the
+/// same signature-and-IL-aware notion of "what a kept type references".
+pub(crate) fn collect_type_refs(ty: &Entry<TypeDef>, out: &mut Vec<Entry<TypeDef>>) {
     let td = ty.get();
 
     if let Some(base) = &td.extends {

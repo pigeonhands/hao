@@ -105,4 +105,21 @@ fn deobfuscates_delegate_reference_proxy() {
         Some("Target"),
         "the delegate forwarder should be inlined back to the direct call"
     );
+
+    // The forwarder host and the generated delegate type are now dead and must be
+    // swept up (HaoDelegate_N is named only by a HaoProxies field signature).
+    let names: Vec<String> = module
+        .all_types()
+        .iter()
+        .map(|t| t.get().name.clone())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n == "HaoProxies"),
+        "dead proxy host should be removed, got {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n.starts_with("HaoDelegate_")),
+        "dead delegate scaffolding should be removed, got {names:?}"
+    );
+    module.write().expect("deobfuscated image stays writable");
 }
