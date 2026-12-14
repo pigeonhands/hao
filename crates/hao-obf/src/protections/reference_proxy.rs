@@ -240,11 +240,7 @@ fn make_delegate_forwarder(
 /// `Delegate` mode hides behind a delegate field. Instance calls (virtual
 /// dispatch) and `newobj` use the direct forwarder instead.
 fn is_static_call(site: &Site) -> bool {
-    site.opcode == OpCode::Call
-        && site
-            .target
-            .method_sig()
-            .is_some_and(|sig| !sig.has_this())
+    site.opcode == OpCode::Call && site.target.method_sig().is_some_and(|sig| !sig.has_this())
 }
 
 /// Classifies an instruction as a proxyable call site, if eligible.
