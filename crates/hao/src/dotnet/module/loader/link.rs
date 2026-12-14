@@ -318,21 +318,25 @@ impl Loader<'_> {
                     .push(entry.clone()),
             }
         }
-        for owner in self
-            .t
-            .type_defs
-            .iter()
-            .map(|t| t.get().generic_params.clone())
-            .chain(
-                self.t
-                    .methods
-                    .iter()
-                    .map(|m| m.get().generic_params.clone()),
-            )
-        {
-            debug_assert!(owner
-                .windows(2)
-                .all(|w| w[0].get().number <= w[1].get().number));
+        // The clones below exist only to feed the debug_assert, so skip the whole
+        // loop in release builds where the assert is compiled out.
+        if cfg!(debug_assertions) {
+            for owner in self
+                .t
+                .type_defs
+                .iter()
+                .map(|t| t.get().generic_params.clone())
+                .chain(
+                    self.t
+                        .methods
+                        .iter()
+                        .map(|m| m.get().generic_params.clone()),
+                )
+            {
+                debug_assert!(owner
+                    .windows(2)
+                    .all(|w| w[0].get().number <= w[1].get().number));
+            }
         }
         Ok(())
     }
