@@ -2,7 +2,7 @@
 //!
 //! Replaces a primitive binary operation with an equal mixed bitwise/arithmetic
 //! expression. All identities hold in two's-complement mod 2ⁿ, so they are valid
-//! on IL `int`/`long` without range checks:
+//! on IL `int32`/native int without range checks:
 //!
 //! ```text
 //!   a + b  =  (a ^ b) + 2*(a & b)
@@ -249,7 +249,14 @@ fn local_index(instr: &Instruction) -> Option<u16> {
 }
 
 /// Whether a signature type is an integer that lives on the IL stack as
-/// `int32`/`int64`/native int — the types the bitwise MBA identities are valid for.
+/// `int32`/native int — the types the bitwise MBA identities are valid for *and*
+/// for which the expansions (which splice in `ldc.i4` constants) stay well-typed.
+///
+/// Deliberately excludes `int64` (`I8`/`U8`): the `Add`/`Sub` expansions emit
+/// `ldc.i4 1` / `ldc.i4 2`, so rewriting a `long` op would mix `int32` with
+/// `int64` in the spliced `mul`/`add` — invalid, unverifiable IL. `int32`
+/// (shorter integers widen to it on the stack) and native int both accept
+/// `int32` operands in binary numeric ops, so they stay well-typed.
 fn is_integer_sig(ty: &TypeSig) -> bool {
     matches!(
         ty,
@@ -262,8 +269,6 @@ fn is_integer_sig(ty: &TypeSig) -> bool {
                 | PrimitiveType::U2
                 | PrimitiveType::I4
                 | PrimitiveType::U4
-                | PrimitiveType::I8
-                | PrimitiveType::U8
                 | PrimitiveType::I
                 | PrimitiveType::U
         )
@@ -360,6 +365,29 @@ mod tests {
             assert!(
                 !opcodes.contains(&OpCode::Not) && !opcodes.contains(&OpCode::Xor),
                 "float {op:?} must not gain integer-only bitwise ops: {opcodes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn leaves_long_add_and_sub_untouched() {
+        // The Add/Sub expansions splice in `ldc.i4` constants, so rewriting a
+        // `long` op would mix int32 with int64 in the spliced `mul`/`add` =
+        // invalid IL. `int64` operands must therefore be left alone.
+        for op in [OpCode::Add, OpCode::Sub] {
+            let mut module = module_with_binop(TypeSig::INT64, op);
+            run_mba(&mut module);
+            let body = op_body(&module);
+            let opcodes: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+            assert!(
+                opcodes.contains(&op),
+                "long {op:?} should be left in place, got {opcodes:?}"
+            );
+            assert!(
+                !opcodes.contains(&OpCode::Not)
+                    && !opcodes.contains(&OpCode::Xor)
+                    && !opcodes.contains(&OpCode::And),
+                "long {op:?} must not gain the int-only MBA expansion: {opcodes:?}"
             );
         }
     }
