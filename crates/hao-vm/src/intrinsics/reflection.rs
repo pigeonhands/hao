@@ -50,6 +50,7 @@ pub(super) fn recognize_fieldinfo(m: FieldInfoMethod) -> Option<Op> {
     match m {
         FieldInfoMethod::GetFieldFromHandle => Some(Op::FieldFromHandle),
         FieldInfoMethod::GetFieldFromHandleGeneric => Some(Op::FieldFromHandleGeneric),
+        _ => None,
     }
 }
 
