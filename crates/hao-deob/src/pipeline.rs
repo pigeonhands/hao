@@ -21,7 +21,7 @@
 use hao::Module;
 
 use crate::engine::blocks::Blocks;
-use crate::engine::{cflow, cleanup, inline, mba};
+use crate::engine::{cflow, cleanup, inline, locals, mba};
 use crate::Result;
 
 /// The outcome of a [`Deobfuscator::detect`] check: whether — and how
@@ -323,6 +323,12 @@ pub fn simplify_methods(module: &Module) {
                 } else {
                     break;
                 }
+            }
+            // After the value/control-flow fixpoint, prune the locals nothing
+            // references any more (a flattened method's state register, inlined
+            // scratch) and the residual `nop`s — de4dot's final tidy-up.
+            if locals::prune_locals(&mut blocks) {
+                changed = true;
             }
             if changed {
                 *body = blocks.to_body();

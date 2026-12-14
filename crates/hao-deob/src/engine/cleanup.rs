@@ -10,6 +10,7 @@
 //! model keeps branches correct across the edits.
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::signature::TypeSig;
 
 use crate::engine::blocks::Blocks;
 use crate::engine::emul::Emulator;
@@ -146,13 +147,25 @@ fn is_foldable_unary(op: OpCode) -> bool {
 /// Replaces `stloc N` with `pop` whenever local `N` is never loaded anywhere in
 /// the method (so the store is dead but the value on the stack must still be
 /// discarded). A following [`remove_push_pop`] then drops the producer too.
+///
+/// A **pinned** local (a `fixed`-statement pointer, `TypeSig::Pinned`) is skipped
+/// even when never loaded: its store is what keeps the pointed-at object from
+/// being relocated by the GC, so demoting it to `pop` could let the object move
+/// mid-access.
 fn demote_dead_stores(blocks: &mut Blocks) -> bool {
     let live = loaded_locals(blocks);
+    // Pinned locals keep the GC from moving the object they point at, so their
+    // stores are never dead even if the local is never read back.
+    let pinned: Vec<bool> = blocks
+        .locals
+        .iter()
+        .map(|t| matches!(t, TypeSig::Pinned(_)))
+        .collect();
     let mut changed = false;
     for block in &mut blocks.blocks {
         for insn in &mut block.instructions {
             if let Some(local) = stored_local(insn) {
-                if !live.contains(&local) {
+                if !live.contains(&local) && !pinned.get(local as usize).copied().unwrap_or(false) {
                     *insn = Instruction::simple(OpCode::Pop);
                     changed = true;
                 }
@@ -352,6 +365,30 @@ mod tests {
             .instructions
             .iter()
             .any(|i| matches!(i.operand, Operand::Int32(9))));
+    }
+
+    #[test]
+    fn keeps_store_to_pinned_dead_local() {
+        // A pinned local (a `fixed` pointer) is stored but never loaded. Demoting
+        // the store to `pop` would unpin the object and let the GC relocate it
+        // mid-access, so the store must survive.
+        let body = Emitter::build(|e| {
+            let pinned = e.declare_local(TypeSig::Pinned(Box::new(TypeSig::OBJECT)));
+            e.ldnull();
+            e.stloc(pinned);
+            e.ldc_i4(1);
+            e.ret();
+        });
+        let mut blocks = Blocks::from_body(&body);
+        // Nothing is safely removable: the pinned store stays.
+        assert!(!cleanup(&mut blocks));
+        let out = blocks.to_body();
+        assert!(out
+            .instructions
+            .iter()
+            .any(|i| matches!(i.opcode, OpCode::Stloc_0 | OpCode::Stloc | OpCode::Stloc_S)));
+        // And it is not rewritten to a bare `pop`.
+        assert!(!out.instructions.iter().any(|i| i.opcode == OpCode::Pop));
     }
 
     #[test]

@@ -14,6 +14,8 @@
 //! Exception-handler regions are preserved by recording their boundaries as
 //! block references and re-materializing them on `to_body`.
 
+use std::collections::HashSet;
+
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::{
     ExceptionHandler, FlowControl, HandlerKind, Instruction, Label, MethodBody, OpCode, Operand,
@@ -174,7 +176,10 @@ impl Blocks {
             });
         }
 
-        // 4. Fill in predecessor edges.
+        // 4. Fill in predecessor edges. A per-block `seen` set dedups in O(1): a
+        //    flattened dispatcher has one block with D predecessors, so the linear
+        //    `sources.contains` scan would be O(D²).
+        let mut seen: Vec<HashSet<BlockId>> = vec![HashSet::new(); num_blocks];
         for k in 0..blocks.len() {
             let succs: Vec<BlockId> = blocks[k]
                 .fall_through
@@ -182,10 +187,8 @@ impl Blocks {
                 .chain(blocks[k].targets.iter().copied())
                 .collect();
             for s in succs {
-                if let Some(b) = blocks.get_mut(s) {
-                    if !b.sources.contains(&k) {
-                        b.sources.push(k);
-                    }
+                if s < num_blocks && seen[s].insert(k) {
+                    blocks[s].sources.push(k);
                 }
             }
         }
@@ -389,20 +392,22 @@ impl Blocks {
 
     /// Recomputes every block's `sources` set from its outgoing edges.
     pub(crate) fn recompute_sources(&mut self) {
+        let n = self.blocks.len();
         for b in &mut self.blocks {
             b.sources.clear();
         }
-        for k in 0..self.blocks.len() {
+        // Per-block `seen` set: O(1) dedup instead of an O(preds²) `contains` scan
+        // (a flattened dispatcher has a single block with every edge into it).
+        let mut seen: Vec<HashSet<BlockId>> = vec![HashSet::new(); n];
+        for k in 0..n {
             let succs: Vec<BlockId> = self.blocks[k]
                 .fall_through
                 .into_iter()
                 .chain(self.blocks[k].targets.iter().copied())
                 .collect();
             for s in succs {
-                if let Some(b) = self.blocks.get_mut(s) {
-                    if !b.sources.contains(&k) {
-                        b.sources.push(k);
-                    }
+                if s < n && seen[s].insert(k) {
+                    self.blocks[s].sources.push(k);
                 }
             }
         }

@@ -19,13 +19,20 @@ has no runtime dependency. First target: **ConfuserEx**.
 - [x] control-flow simplification (`cflow`): resolve statically-known branches/switches —
       including two-operand comparison branches (`beq`/`bne.un`/`bge`/`bgt`/`ble`/`blt` and their
       unsigned forms) — and remove dead blocks, to a fixpoint
+- [x] switch-dispatcher unflattening (`passes::control_flow`): the plain/masked-constant form
+      (ConfuserEx, hao-obf `Switch`) and the keyed/chained form (hao-obf's default `KeyedSwitch`,
+      `state ^= enc(from) ^ enc(to)`), recovered by forward state-propagation of the dispatch
+      register
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
       stores, push/pop)
+- [x] local/`nop` pruning (`locals`): after the fixpoint, drop locals nothing references any
+      more (renumbering the survivors) and remove residual `nop`s — pinned (`fixed`) locals kept
 - [x] proxy-call restoration (`passes::proxies`): static and non-virtual instance thin
-      forwarders, and static-delegate (`ldsfld F; … ; callvirt Invoke`) dispatch, rewritten back
-      to direct calls — including delegate-based reference proxies, where the call site is folded
-      through the forwarder and its hidden delegate all the way to the real target
+      forwarders, and static-delegate (`ldsfld F; … ; callvirt Invoke`) dispatch bound once in a
+      `.cctor`, rewritten back to direct calls — including delegate-based reference proxies, where
+      the call site is folded through the forwarder and its hidden delegate all the way to the
+      real target
 - [x] reachability-based dead-type removal (`passes::deadcode`): drops non-visible helper types
       left unreferenced after inlining; never touches visible/referenced types
 - [x] symbol recovery (`passes::rename`): restore original names from an hao-obf `symbols.map`
