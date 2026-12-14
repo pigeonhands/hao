@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::{reader::*, *};
 use crate::error::{HaoError, Result};
 
@@ -189,7 +191,7 @@ fn write_exception_handlers(
             out.extend_from_slice(&c.class_or_filter.to_le_bytes());
         }
     } else {
-        let size = (clauses.len() * 24 + 4) as u32;
+        let size = fat_eh_section_size(clauses.len())?;
         out.push(SECT_EH_TABLE | SECT_FAT_FORMAT);
         out.extend_from_slice(&size.to_le_bytes()[..3]);
         for c in clauses {
@@ -208,6 +210,20 @@ fn write_exception_handlers(
     Ok(())
 }
 
+/// The byte size of a fat exception-handler section holding `clause_count`
+/// clauses (each 24 bytes, plus a 4-byte header). The section's `DataSize` is a
+/// 3-byte field, so this errors rather than silently truncating a size over
+/// `0xFFFFFF`.
+fn fat_eh_section_size(clause_count: usize) -> Result<u32> {
+    let size = clause_count * 24 + 4;
+    if size > 0xFF_FFFF {
+        return Err(HaoError::WriteError(format!(
+            "fat exception handler section is {size} bytes, over the 0xFFFFFF limit"
+        )));
+    }
+    Ok(size as u32)
+}
+
 fn long_var_form(opcode: OpCode) -> Option<OpCode> {
     Some(match opcode {
         OpCode::Ldarg_S => OpCode::Ldarg,
@@ -220,21 +236,57 @@ fn long_var_form(opcode: OpCode) -> Option<OpCode> {
     })
 }
 
+/// The long form `instruction`'s short-form opcode must be promoted to because
+/// its operand no longer fits (a variable index over `0xFF`, or an `ldc.i4.s`
+/// value outside `i8`), or `None` when it already fits.
+fn promoted_var_or_ldc(instruction: &Instruction) -> Option<OpCode> {
+    match (&instruction.operand, instruction.opcode) {
+        (Operand::Local(i) | Operand::Arg(i), op) if *i > 0xFF => long_var_form(op),
+        (Operand::Int32(v), OpCode::Ldc_I4_S) if i8::try_from(*v).is_err() => Some(OpCode::Ldc_I4),
+        _ => None,
+    }
+}
+
+/// Whether any short branch's target is too far for its one-byte offset, given
+/// `offsets` (the byte offset of each instruction, plus the end).
+fn any_short_branch_out_of_range(instructions: &[Instruction], offsets: &[u32]) -> Result<bool> {
+    for (index, instruction) in instructions.iter().enumerate() {
+        let Operand::Target(target) = instruction.operand else {
+            continue;
+        };
+        if instruction.opcode.long_branch().is_none() {
+            continue;
+        }
+        let target = *offsets.get(target.0).ok_or(HaoError::WriteError(format!(
+            "label {} is out of range",
+            target.0
+        )))? as i64;
+        if i8::try_from(target - offsets[index + 1] as i64).is_err() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Promotes short forms whose operands no longer fit (branch offsets, variable
-/// indices, `ldc.i4.s` values).
-fn fix_operand_forms(instructions: &[Instruction]) -> Result<Vec<Instruction>> {
+/// indices, `ldc.i4.s` values). Returns the instructions borrowed unchanged when
+/// nothing needs promoting — the common case — cloning only when a form changes.
+fn fix_operand_forms(instructions: &[Instruction]) -> Result<Cow<'_, [Instruction]>> {
+    let needs_var_ldc = instructions
+        .iter()
+        .any(|i| promoted_var_or_ldc(i).is_some());
+    // Variable/`ldc` promotion changes instruction sizes, so branches must be
+    // (re)checked after it; when there's none, check them on the slice as-is.
+    if !needs_var_ldc
+        && !any_short_branch_out_of_range(instructions, &instruction_offsets(instructions))?
+    {
+        return Ok(Cow::Borrowed(instructions));
+    }
+
     let mut instructions = instructions.to_vec();
     for instruction in &mut instructions {
-        match (&instruction.operand, instruction.opcode) {
-            (Operand::Local(i) | Operand::Arg(i), op) if *i > 0xFF => {
-                if let Some(long) = long_var_form(op) {
-                    instruction.opcode = long;
-                }
-            }
-            (Operand::Int32(v), OpCode::Ldc_I4_S) if i8::try_from(*v).is_err() => {
-                instruction.opcode = OpCode::Ldc_I4;
-            }
-            _ => {}
+        if let Some(long) = promoted_var_or_ldc(instruction) {
+            instruction.opcode = long;
         }
     }
 
@@ -259,7 +311,7 @@ fn fix_operand_forms(instructions: &[Instruction]) -> Result<Vec<Instruction>> {
             }
         }
         if !changed {
-            return Ok(instructions);
+            return Ok(Cow::Owned(instructions));
         }
     }
 }
@@ -267,9 +319,11 @@ fn fix_operand_forms(instructions: &[Instruction]) -> Result<Vec<Instruction>> {
 /// How many values `instruction` pops and pushes; `ret` pops one when `returns_value`.
 pub(crate) fn stack_effect(instruction: &Instruction, returns_value: bool) -> (i32, i32) {
     let behaviour = instruction.opcode.stack_behaviour();
-    let sig = match &instruction.operand {
-        Operand::Token(t) => t.method_sig(),
-        Operand::Sig(sig) => Some(sig.clone()),
+    // Borrow an inline `calli` signature; only a token's computed signature is
+    // owned (it is built on demand, not held anywhere to borrow).
+    let sig: Option<Cow<MethodSig>> = match &instruction.operand {
+        Operand::Token(t) => t.method_sig().map(Cow::Owned),
+        Operand::Sig(sig) => Some(Cow::Borrowed(sig)),
         _ => None,
     };
     let param_count = |sig: &MethodSig| (sig.params.len() + sig.varargs.len()) as i32;
@@ -353,4 +407,52 @@ pub fn compute_max_stack(
         }
     }
     u16::try_from(max).map_err(|_| HaoError::WriteError("max stack overflow".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fix_operand_forms_borrows_when_nothing_changes() {
+        let instructions = vec![Instruction::ldc_i4(0), Instruction::ret()];
+        let fixed = fix_operand_forms(&instructions).unwrap();
+        assert!(matches!(fixed, Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn fix_operand_forms_promotes_oversized_variable_index() {
+        let instructions = vec![
+            Instruction::new(OpCode::Ldloc_S, Operand::Local(300)),
+            Instruction::ret(),
+        ];
+        let fixed = fix_operand_forms(&instructions).unwrap();
+        assert!(matches!(fixed, Cow::Owned(_)));
+        assert_eq!(fixed[0].opcode, OpCode::Ldloc);
+    }
+
+    #[test]
+    fn fix_operand_forms_widens_a_far_branch() {
+        // br.s to a label more than 127 bytes ahead must widen to br.
+        let ret_index = 131;
+        let mut instructions = vec![Instruction::new(
+            OpCode::Br_S,
+            Operand::Target(Label(ret_index)),
+        )];
+        instructions.extend((0..130).map(|_| Instruction::simple(OpCode::Nop)));
+        instructions.push(Instruction::ret());
+        assert_eq!(instructions.len(), ret_index + 1);
+
+        let fixed = fix_operand_forms(&instructions).unwrap();
+        assert!(matches!(fixed, Cow::Owned(_)));
+        assert_eq!(fixed[0].opcode, OpCode::Br);
+    }
+
+    #[test]
+    fn fat_eh_section_size_errors_past_the_3_byte_limit() {
+        // 699050 clauses -> 16_777_204 bytes, the largest that still fits 0xFFFFFF.
+        assert_eq!(fat_eh_section_size(699_050).unwrap(), 0x00FF_FFF4);
+        // One more clause overflows the 3-byte DataSize field: error, not truncate.
+        assert!(fat_eh_section_size(699_051).is_err());
+    }
 }

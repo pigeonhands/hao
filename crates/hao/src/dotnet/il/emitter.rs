@@ -233,6 +233,69 @@ impl Emitter {
         ))
     }
 
+    /// Tests whether the reference on the stack is a `ty` (`isinst`), pushing it
+    /// typed as `ty` or `null`.
+    pub fn isinst(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Isinst, Operand::Token(ty.into())))
+    }
+
+    /// Boxes the value type `ty` on the stack into an object reference (`box`).
+    pub fn box_(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Box, Operand::Token(ty.into())))
+    }
+
+    /// Unboxes the object on the stack to a value of type `ty` (`unbox.any`),
+    /// which also works as a cast for reference types.
+    pub fn unbox_any(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(
+            OpCode::Unbox_Any,
+            Operand::Token(ty.into()),
+        ))
+    }
+
+    /// Pops the boxed value on the stack and pushes the address of the value type
+    /// `ty` inside it (`unbox`).
+    pub fn unbox(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Unbox, Operand::Token(ty.into())))
+    }
+
+    /// Pops an array and an index and pushes the element of type `ty`
+    /// (`ldelem`). For reference elements use [`ldelem_ref`](Self::ldelem_ref).
+    pub fn ldelem(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Ldelem, Operand::Token(ty.into())))
+    }
+
+    /// Pops an array, an index and a value and stores the element of type `ty`
+    /// (`stelem`). For reference elements use [`stelem_ref`](Self::stelem_ref).
+    pub fn stelem(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Stelem, Operand::Token(ty.into())))
+    }
+
+    /// Pops an array and an index and pushes the reference element (`ldelem.ref`).
+    pub fn ldelem_ref(&mut self) -> &mut Self {
+        self.op(OpCode::Ldelem_Ref)
+    }
+
+    /// Pops an array, an index and a reference and stores it (`stelem.ref`).
+    pub fn stelem_ref(&mut self) -> &mut Self {
+        self.op(OpCode::Stelem_Ref)
+    }
+
+    /// Pops an address and zero-initializes the value type `ty` there (`initobj`).
+    pub fn initobj(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Initobj, Operand::Token(ty.into())))
+    }
+
+    /// Pops an address and pushes the value type `ty` loaded from it (`ldobj`).
+    pub fn ldobj(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Ldobj, Operand::Token(ty.into())))
+    }
+
+    /// Pops an address and a value and stores the value type `ty` there (`stobj`).
+    pub fn stobj(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Stobj, Operand::Token(ty.into())))
+    }
+
     /// Calls the native function at `address` with the arguments on the stack,
     /// e.g. a Rust `extern "C" fn` cast to `usize`.
     pub fn call_native(&mut self, address: usize, signature: MethodSig) -> &mut Self {
@@ -418,7 +481,63 @@ impl Emitter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dotnet::entries::well_known::SystemType;
     use crate::dotnet::entries::ConstantValue;
+    use crate::dotnet::module::{ModuleKind, TargetRuntime};
+    use crate::Module;
+
+    #[test]
+    fn token_bearing_helpers_emit_opcode_and_operand() {
+        let mut module = Module::new("E", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let int32 = module.corlib_type(SystemType::Int32).unwrap();
+        let tok = |t: &TypeDefOrRef| MemberToken::from(t.clone());
+
+        let body = Emitter::build(|e| {
+            e.box_(tok(&int32))
+                .unbox_any(tok(&int32))
+                .unbox(tok(&int32))
+                .isinst(tok(&object))
+                .ldelem(tok(&int32))
+                .stelem(tok(&int32))
+                .ldelem_ref()
+                .stelem_ref()
+                .initobj(tok(&int32))
+                .ldobj(tok(&int32))
+                .stobj(tok(&int32))
+                .ldtoken(tok(&object))
+                .ret();
+        });
+
+        let opcodes: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+        assert_eq!(
+            opcodes,
+            [
+                OpCode::Box,
+                OpCode::Unbox_Any,
+                OpCode::Unbox,
+                OpCode::Isinst,
+                OpCode::Ldelem,
+                OpCode::Stelem,
+                OpCode::Ldelem_Ref,
+                OpCode::Stelem_Ref,
+                OpCode::Initobj,
+                OpCode::Ldobj,
+                OpCode::Stobj,
+                OpCode::Ldtoken,
+                OpCode::Ret,
+            ]
+        );
+
+        // The typed helpers carry the element/type token; the `.ref` forms don't.
+        assert!(matches!(body.instructions[0].operand, Operand::Token(_)));
+        assert_eq!(body.instructions[6].operand, Operand::None);
+        assert_eq!(body.instructions[7].operand, Operand::None);
+        match &body.instructions[4].operand {
+            Operand::Token(t) => assert!(t.as_type().is_some()),
+            other => panic!("ldelem operand should be a type token, got {other:?}"),
+        }
+    }
 
     #[test]
     fn load_constants_emits_one_load_each() {

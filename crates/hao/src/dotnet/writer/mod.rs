@@ -343,9 +343,10 @@ impl<'m> ModuleWriter<'m> {
             }
             for m in &ty.methods {
                 self.methods.add(m);
-                let mut params = m.get().params.clone();
+                let method = m.get();
+                let mut params: Vec<&Entry<Param>> = method.params.iter().collect();
                 params.sort_by_key(|p| p.get().sequence);
-                for p in &params {
+                for p in params {
                     self.params.add(p);
                 }
             }
@@ -415,7 +416,8 @@ impl<'m> ModuleWriter<'m> {
             method_cursor += ty.methods.len() as u32;
         }
 
-        for field in self.fields.list.clone() {
+        for i in 0..self.fields.list.len() {
+            let field = self.fields.list[i].clone();
             let f = field.get();
             let signature = self.sig_blob(|w| w.write_field_sig(&f.signature))?;
             let row = FieldTableRow {
@@ -427,7 +429,8 @@ impl<'m> ModuleWriter<'m> {
         }
 
         let mut param_cursor = 1;
-        for method in self.methods.list.clone() {
+        for i in 0..self.methods.list.len() {
+            let method = self.methods.list[i].clone();
             let m = method.get();
             let signature = self.sig_blob(|w| w.write_method_sig(&m.signature))?;
             let rva = match &m.body {
@@ -457,7 +460,8 @@ impl<'m> ModuleWriter<'m> {
             param_cursor += m.params.len() as u32;
         }
 
-        for param in self.params.list.clone() {
+        for i in 0..self.params.list.len() {
+            let param = self.params.list[i].clone();
             let p = param.get();
             let row = ParamTableRow {
                 flags: p.flags,
@@ -556,7 +560,8 @@ impl<'m> ModuleWriter<'m> {
             self.custom_attributes(HasCustomAttributeToken::TypeDef, rid, &ty.custom_attributes)?;
         }
 
-        for (i, field) in self.fields.list.clone().iter().enumerate() {
+        for i in 0..self.fields.list.len() {
+            let field = self.fields.list[i].clone();
             let rid = i as u32 + 1;
             let f = field.get();
             self.constant(HasConstantToken::Field, rid, &f.constant);
@@ -574,7 +579,8 @@ impl<'m> ModuleWriter<'m> {
             self.custom_attributes(HasCustomAttributeToken::Field, rid, &f.custom_attributes)?;
         }
 
-        for (i, method) in self.methods.list.clone().iter().enumerate() {
+        for i in 0..self.methods.list.len() {
+            let method = self.methods.list[i].clone();
             let rid = i as u32 + 1;
             let m = method.get();
             self.impl_map(MemberForwardedToken::Method, rid, &m.impl_map);
@@ -584,7 +590,8 @@ impl<'m> ModuleWriter<'m> {
             self.custom_attributes(HasCustomAttributeToken::Method, rid, &m.custom_attributes)?;
         }
 
-        for (i, param) in self.params.list.clone().iter().enumerate() {
+        for i in 0..self.params.list.len() {
+            let param = self.params.list[i].clone();
             let rid = i as u32 + 1;
             let p = param.get();
             self.constant(HasConstantToken::Param, rid, &p.constant);
@@ -592,7 +599,8 @@ impl<'m> ModuleWriter<'m> {
             self.custom_attributes(HasCustomAttributeToken::Param, rid, &p.custom_attributes)?;
         }
 
-        for (i, property) in self.properties.list.clone().iter().enumerate() {
+        for i in 0..self.properties.list.len() {
+            let property = self.properties.list[i].clone();
             let rid = i as u32 + 1;
             let p = property.get();
             let signature = self.sig_blob(|w| w.write_property_sig(&p.signature))?;
@@ -624,7 +632,8 @@ impl<'m> ModuleWriter<'m> {
             self.custom_attributes(HasCustomAttributeToken::Property, rid, &p.custom_attributes)?;
         }
 
-        for (i, event) in self.events.list.clone().iter().enumerate() {
+        for i in 0..self.events.list.len() {
+            let event = self.events.list[i].clone();
             let rid = i as u32 + 1;
             let e = event.get();
             let event_type = match &e.event_type {
@@ -659,7 +668,8 @@ impl<'m> ModuleWriter<'m> {
             self.custom_attributes(HasCustomAttributeToken::Event, rid, &e.custom_attributes)?;
         }
 
-        for (i, gp) in self.generic_params.list.clone().iter().enumerate() {
+        for i in 0..self.generic_params.list.len() {
+            let gp = self.generic_params.list[i].clone();
             let rid = i as u32 + 1;
             let g = gp.get();
             for constraint in &g.constraints {
@@ -1108,17 +1118,20 @@ impl<'m> ModuleWriter<'m> {
         out
     }
 
-    fn metadata(&self) -> Vec<u8> {
+    fn metadata(&mut self) -> Vec<u8> {
         fn padded(mut data: Vec<u8>) -> Vec<u8> {
             data.resize(align_up(data.len(), 4), 0);
             data
         }
+        // The heaps aren't read after their stream is built, so move their
+        // backing buffers out instead of cloning them.
+        let tables = padded(self.tables_stream());
         let streams: [(&str, Vec<u8>); 5] = [
-            ("#~", padded(self.tables_stream())),
-            ("#Strings", padded(self.strings.data.clone())),
-            ("#US", padded(self.user_strings.data.clone())),
-            ("#GUID", self.guids.data.clone()),
-            ("#Blob", padded(self.blobs.data.clone())),
+            ("#~", tables),
+            ("#Strings", padded(std::mem::take(&mut self.strings.data))),
+            ("#US", padded(std::mem::take(&mut self.user_strings.data))),
+            ("#GUID", std::mem::take(&mut self.guids.data)),
+            ("#Blob", padded(std::mem::take(&mut self.blobs.data))),
         ];
 
         let mut version = self.module.runtime_version.as_bytes().to_vec();

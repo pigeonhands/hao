@@ -92,11 +92,16 @@ module.write_to_path("Generated.dll")?;
 
 `TargetRuntime::NetFramework` references `mscorlib` instead, for Mono and Unity.
 
-`il::Emitter` has a method per common instruction (`ldarg`, `call`, `stloc`, ...), structured
-control flow (`if_else`, `if_then`, `while_loop`, `try_catch`) and `call_native` for calling a
-native function pointer. To patch an existing method, `MethodBody::prefix` runs code at its start
-and `postfix` before every return. `Method::with_attribute` with `Module::corlib_attribute` adds
-attributes such as `[UnmanagedCallersOnly]`.
+`il::Emitter` has a method per common instruction, including the token-bearing opcodes
+(`call`, `newobj`, `ldfld`, `box_`, `unbox_any`, `isinst`, `castclass`, `ldelem`/`stelem`,
+`initobj`, `ldobj`/`stobj`, `ldtoken`, ...), structured control flow (`if_else`, `if_then`,
+`while_loop`, `try_catch`) and `call_native` for calling a native function pointer. To patch an
+existing method, `MethodBody::prefix` runs code at its start and `postfix` before every return.
+
+A type is filled out with `add_field`/`add_method`/`add_property`/`add_event`/`add_nested_type`
+and emptied again with `remove_field`/`remove_method`/`remove_type`. `GenericParam::new` and
+`add_generic_param` author generic types and methods, and `Module::add_embedded_resource` with
+`Module::embedded_resource` write and read embedded resources.
 
 Members of other loaded modules are referenced with `import_foreign_method`,
 `import_foreign_type` and `import_foreign_signature`, which copy the needed type and assembly
@@ -109,14 +114,24 @@ let value = attribute.decode(&module)?;      // fixed and named arguments
 let tag = value.fixed[0].as_str();
 let weight = value.named("Weight").and_then(|v| v.as_i64());
 
-let attribute = CustomAttribute::new(ctor, &CustomAttributeValue {
-    fixed: vec!["text".into()],
-    named: vec![CANamedArgument::property("Weight", 3.into())],
-})?;
+// Build `[Foo(1, "x", Bar = 2)]` fluently and attach it while constructing a
+// field (or type, property, method, ...) via the HasCustomAttributes trait.
+let args = CustomAttributeValue::default().arg(1).arg("x").property("Bar", 2);
+let field = Field::new(FieldFlags::Public, "value", FieldSig { ty: TypeSig::INT32 })
+    .with_attribute_args(foo_ctor, &args)?;
+// `.with_attribute(ctor)` is the parameterless form, e.g. `[Serializable]`.
 ```
 
-Enum arguments need the enum's type, so load the module with its dependencies when an attribute
-uses enums from another assembly.
+`Module::corlib_attribute` gets the constructor of a core-library attribute such as
+`[UnmanagedCallersOnly]`. Enum arguments need the enum's type, so load the module with its
+dependencies when an attribute uses enums from another assembly.
+
+## Querying
+
+`iter_types`, `iter_methods` and `iter_fields` walk a module (nested types included) lazily,
+while `all_types`/`all_methods`/`all_fields` collect them. `types_with_attribute` and
+`methods_with_attribute` (and the `HasCustomAttributes::has_attribute` predicate) find entries by
+the attributes they carry.
 
 ## Unity and Mono
 

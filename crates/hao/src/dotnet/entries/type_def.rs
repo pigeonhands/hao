@@ -283,9 +283,29 @@ impl TypeDef {
         this.add_property(property)
     }
 
+    /// Same as [`Entry::add_event`], for `TypeDef::add_event(&ty, event)` call style.
+    pub fn add_event(this: &Entry<TypeDef>, event: Event) -> Entry<Event> {
+        this.add_event(event)
+    }
+
     /// Same as [`Entry::add_nested_type`].
     pub fn add_nested_type(this: &Entry<TypeDef>, ty: TypeDef) -> Entry<TypeDef> {
         this.add_nested_type(ty)
+    }
+
+    /// Same as [`Entry::remove_field`], for `TypeDef::remove_field(&ty, f)` call style.
+    pub fn remove_field(this: &Entry<TypeDef>, field: &Entry<Field>) -> bool {
+        this.remove_field(field)
+    }
+
+    /// Same as [`Entry::remove_method`], for `TypeDef::remove_method(&ty, m)` call style.
+    pub fn remove_method(this: &Entry<TypeDef>, method: &Entry<Method>) -> bool {
+        this.remove_method(method)
+    }
+
+    /// Same as [`Entry::remove_nested_type`].
+    pub fn remove_nested_type(this: &Entry<TypeDef>, ty: &Entry<TypeDef>) -> bool {
+        this.remove_nested_type(ty)
     }
 
     /// This type and all nested types, depth first.
@@ -324,6 +344,16 @@ impl Entry<TypeDef> {
         property
     }
 
+    /// Adds `event` to this type and returns its handle. Like a [`Property`], an
+    /// [`Event`] holds no back-reference to its declaring type, so this only
+    /// pushes the row; wire its `add`/`remove` accessors to methods already added
+    /// with [`add_method`](Self::add_method).
+    pub fn add_event(&self, event: Event) -> Entry<Event> {
+        let event = Entry::new(event);
+        self.get_mut().events.push(event.clone());
+        event
+    }
+
     /// Nests `ty` inside this type and returns its handle.
     pub fn add_nested_type(&self, mut ty: TypeDef) -> Entry<TypeDef> {
         ty.declaring_type = self.downgrade();
@@ -339,6 +369,33 @@ impl Entry<TypeDef> {
             out.extend(nested.with_nested());
         }
         out
+    }
+
+    /// Removes `field` from this type (the inverse of [`add_field`](Self::add_field)),
+    /// returning whether it was present. Compared by identity.
+    pub fn remove_field(&self, field: &Entry<Field>) -> bool {
+        let mut this = self.get_mut();
+        let before = this.fields.len();
+        this.fields.retain(|f| !f.ptr_eq(field));
+        this.fields.len() != before
+    }
+
+    /// Removes `method` from this type (the inverse of [`add_method`](Self::add_method)),
+    /// returning whether it was present. Compared by identity.
+    pub fn remove_method(&self, method: &Entry<Method>) -> bool {
+        let mut this = self.get_mut();
+        let before = this.methods.len();
+        this.methods.retain(|m| !m.ptr_eq(method));
+        this.methods.len() != before
+    }
+
+    /// Removes nested type `ty` (the inverse of [`add_nested_type`](Self::add_nested_type)),
+    /// returning whether it was present. Compared by identity.
+    pub fn remove_nested_type(&self, ty: &Entry<TypeDef>) -> bool {
+        let mut this = self.get_mut();
+        let before = this.nested_types.len();
+        this.nested_types.retain(|t| !t.ptr_eq(ty));
+        this.nested_types.len() != before
     }
 }
 
@@ -682,6 +739,16 @@ pub struct GenericParamConstraint {
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
+impl GenericParamConstraint {
+    /// A constraint on `constraint`, with no attributes.
+    pub fn new(constraint: TypeDefOrRef) -> Self {
+        Self {
+            constraint,
+            custom_attributes: Vec::new(),
+        }
+    }
+}
+
 /// A generic parameter of a type or method (II.22.20).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -698,15 +765,133 @@ pub struct GenericParam {
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
+impl GenericParam {
+    /// A generic parameter `name` at position `number` (0 for the first), with no
+    /// variance, constraints or attributes. `number` must match its position in
+    /// its owner's parameter list.
+    pub fn new(number: u16, name: impl Into<String>) -> Self {
+        Self {
+            number,
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Adds a base-class or interface constraint (`where T : constraint`).
+    pub fn with_constraint(mut self, constraint: TypeDefOrRef) -> Self {
+        self.constraints
+            .push(GenericParamConstraint::new(constraint));
+        self
+    }
+
+    /// Sets the variance and special constraint flags (`class`, `struct`, `new()`).
+    pub fn with_flags(mut self, flags: GenericParamFlags) -> Self {
+        self.flags = flags;
+        self
+    }
+}
+
 impl EntryName for GenericParam {
     fn entry_name(&self) -> String {
         self.name.clone()
     }
 }
 
+/// Adds generic parameters to a type or method — both own a
+/// `generic_params: Vec<Entry<GenericParam>>`.
+impl Entry<TypeDef> {
+    /// Appends a generic parameter and returns its handle. The caller sets its
+    /// [`number`](GenericParam::number) via [`GenericParam::new`] to match the
+    /// insertion order.
+    pub fn add_generic_param(&self, param: GenericParam) -> Entry<GenericParam> {
+        let param = Entry::new(param);
+        self.get_mut().generic_params.push(param.clone());
+        param
+    }
+}
+
+impl Entry<Method> {
+    /// Appends a generic parameter and returns its handle. Remember to set the
+    /// method signature's `generic_param_count` to match.
+    pub fn add_generic_param(&self, param: GenericParam) -> Entry<GenericParam> {
+        let param = Entry::new(param);
+        self.get_mut().generic_params.push(param.clone());
+        param
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn author_generic_method_round_trips() {
+        use crate::dotnet::entries::well_known::SystemType;
+        use crate::dotnet::il::Emitter;
+        use crate::dotnet::module::{ModuleKind, TargetRuntime};
+        use crate::Module;
+
+        let mut module = Module::new("Gen", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let holder = module.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "Gen",
+            "Holder",
+            Some(object),
+        ));
+
+        // `public static T Identity<T>(T value) => value;`
+        let mut sig = MethodSig::new_static(TypeSig::MVar(0), vec![TypeSig::MVar(0)]);
+        sig.generic_param_count = 1;
+        let identity = holder.add_method(Method::public_static("Identity", sig).with_body(
+            Emitter::build(|e| {
+                e.ldarg(0).ret();
+            }),
+        ));
+        let t = identity.add_generic_param(GenericParam::new(0, "T"));
+
+        assert_eq!(identity.get().generic_params.len(), 1);
+        assert_eq!(t.get().number, 0);
+        assert_eq!(t.get().name, "T");
+
+        // It survives a write + reload.
+        let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
+        let method = reloaded.find_method("Gen.Holder", "Identity").unwrap();
+        let method = method.get();
+        assert_eq!(method.generic_params.len(), 1);
+        assert_eq!(method.generic_params[0].get().name, "T");
+        assert_eq!(method.signature.generic_param_count, 1);
+    }
+
+    #[test]
+    fn add_event_pushes_the_row() {
+        let ty = Entry::new(TypeDef::new(TypeAttributes::Public, "Ns", "Button", None));
+        let event = ty.add_event(Event {
+            name: "Click".into(),
+            ..Default::default()
+        });
+        assert_eq!(ty.get().events.len(), 1);
+        assert!(ty.get().events[0].ptr_eq(&event));
+        assert_eq!(ty.get().events[0].get().name, "Click");
+        // The static-call form resolves to the same helper.
+        let e2 = TypeDef::add_event(
+            &ty,
+            Event {
+                name: "DoubleClick".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(ty.get().events.len(), 2);
+        assert_eq!(e2.get().name, "DoubleClick");
+    }
+
+    #[test]
+    fn add_generic_param_with_constraint_on_a_type() {
+        let p = GenericParam::new(0, "T").with_flags(GenericParamFlags::ReferenceTypeConstraint);
+        assert_eq!(p.number, 0);
+        assert!(p.constraints.is_empty());
+        assert!(p.flags.contains(GenericParamFlags::ReferenceTypeConstraint));
+    }
 
     #[test]
     fn new_ctor_is_a_recognized_instance_constructor() {

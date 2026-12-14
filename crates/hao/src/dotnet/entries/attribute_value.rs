@@ -228,6 +228,26 @@ impl CustomAttributeValue {
     pub fn named(&self, name: &str) -> Option<&CAValue> {
         self.named.iter().find(|n| n.name == name).map(|n| &n.value)
     }
+
+    /// Appends a positional constructor argument, e.g.
+    /// `CustomAttributeValue::default().arg(1).arg("x")` for `[Foo(1, "x")]`.
+    pub fn arg(mut self, value: impl Into<CAValue>) -> Self {
+        self.fixed.push(value.into());
+        self
+    }
+
+    /// Sets a named property, e.g. `.property("Bar", 2)` for `[Foo(Bar = 2)]`.
+    pub fn property(mut self, name: impl Into<String>, value: impl Into<CAValue>) -> Self {
+        self.named
+            .push(CANamedArgument::property(name, value.into()));
+        self
+    }
+
+    /// Sets a named field (as opposed to a [`property`](Self::property)).
+    pub fn field(mut self, name: impl Into<String>, value: impl Into<CAValue>) -> Self {
+        self.named.push(CANamedArgument::field(name, value.into()));
+        self
+    }
 }
 
 fn error(msg: impl Into<String>) -> HaoError {
@@ -594,5 +614,48 @@ impl CustomAttribute {
             .collect::<Result<_>>()?;
 
         Ok(CustomAttributeValue { fixed, named })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dotnet::entries::{CustomAttributeCtor, HasCustomAttributes, Method, TypeDef};
+    use crate::dotnet::md::streams::tables_stream::TypeAttributes;
+    use crate::dotnet::module::{ModuleKind, TargetRuntime};
+    use crate::dotnet::signature::TypeSig;
+
+    #[test]
+    fn fluent_builder_attaches_and_round_trips_positional_and_named_args() {
+        let mut module = Module::new("Attr", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let attribute_base = module.corlib_type(("System", "Attribute")).unwrap();
+
+        // An in-module attribute type `Foo(int, string)`.
+        let foo = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Attr",
+            "FooAttribute",
+            Some(attribute_base),
+        ));
+        let ctor = foo.add_method(Method::new_ctor(vec![TypeSig::INT32, TypeSig::STRING]));
+
+        // `[Foo(1, "x", Bar = 2)]`, built fluently and attached to a type.
+        let args = CustomAttributeValue::default()
+            .arg(1)
+            .arg("x")
+            .property("Bar", 2);
+        let target = TypeDef::new(TypeAttributes::Public, "Attr", "Target", None)
+            .with_attribute_args(CustomAttributeCtor::Method(ctor), &args)
+            .unwrap();
+
+        assert_eq!(target.custom_attributes.len(), 1);
+        let decoded = target.custom_attributes[0].decode(&module).unwrap();
+        assert_eq!(
+            decoded.fixed,
+            vec![CAValue::I4(1), CAValue::String(Some("x".into()))]
+        );
+        assert_eq!(decoded.named("Bar").unwrap().as_i64(), Some(2));
+        assert_eq!(decoded.named.len(), 1);
+        assert!(!decoded.named[0].is_field); // a property, not a field
     }
 }
