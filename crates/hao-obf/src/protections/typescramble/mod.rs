@@ -26,6 +26,8 @@
 mod rewrite;
 mod types;
 
+use std::collections::HashMap;
+
 use crate::pipeline::{Context, Protection};
 use crate::Result;
 use hao::prelude::*;
@@ -74,6 +76,9 @@ impl Protection for TypeScramble {
         "typescramble"
     }
 
+    // `Entry<Method>` keys hash/compare by pointer identity, so their interior
+    // mutability (the atomic rid) is irrelevant to the map.
+    #[allow(clippy::mutable_key_type)]
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
         // Max: genericize eligible type definitions first and rewrite every
         // reference to the resulting closed instantiation, so the method
@@ -93,8 +98,10 @@ impl Protection for TypeScramble {
         let entry = cx.module.entry_point.clone();
 
         // Scramble each eligible method; remember its true-type table (the types
-        // its new generic params were instantiated from, in param order).
-        let mut scrambled: Vec<(Entry<Method>, Vec<TypeSig>)> = Vec::new();
+        // its new generic params were instantiated from, in param order). Keyed by
+        // handle identity (`Entry` hashes/compares by pointer) so the call-site
+        // rewrite below can look a target/caller up in O(1).
+        let mut scrambled: HashMap<Entry<Method>, Vec<TypeSig>> = HashMap::new();
         for method in &methods {
             if entry.as_ref().is_some_and(|e| Entry::ptr_eq(e, method)) {
                 continue;
@@ -106,7 +113,7 @@ impl Protection for TypeScramble {
                 continue;
             }
             if let Some(order) = scramble_method(method, self.level) {
-                scrambled.push((method.clone(), order));
+                scrambled.insert(method.clone(), order);
             }
         }
         if scrambled.is_empty() {
@@ -119,10 +126,7 @@ impl Protection for TypeScramble {
         // generic params is passed as that `!!k` instead of the concrete type, so
         // the instantiation lines up with the caller's own signature.
         for caller in &methods {
-            let caller_order = scrambled
-                .iter()
-                .find(|(m, _)| Entry::ptr_eq(m, caller))
-                .map(|(_, o)| o.clone());
+            let caller_order = scrambled.get(caller).cloned();
 
             // Build the specs from a read borrow, then apply them under get_mut.
             let rewrites: Vec<(usize, Entry<MethodSpec>)> = {
@@ -135,9 +139,7 @@ impl Protection for TypeScramble {
                     let Operand::Token(MemberToken::Method(target)) = &instr.operand else {
                         continue;
                     };
-                    let Some((_, callee_order)) =
-                        scrambled.iter().find(|(m, _)| Entry::ptr_eq(m, target))
-                    else {
+                    let Some(callee_order) = scrambled.get(target) else {
                         continue;
                     };
                     let instantiation =

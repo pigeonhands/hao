@@ -9,6 +9,8 @@
 //! `ldc.r4`, `ldc.r8`) are handled. The tiny implied forms (`ldc.i4.0`..`.8`,
 //! `.m1`) are left alone (low value), and array initializers are a follow-up.
 
+use std::collections::HashMap;
+
 use crate::pipeline::{Context, Protection};
 use crate::Result;
 use hao::prelude::well_known::{
@@ -224,6 +226,9 @@ impl Constants {
     /// The `FieldRVA` buffer backend: all encrypted literals are packed into one
     /// buffer and each site loads `(offset, len)` and calls a buffer decoder.
     /// Array initializers are handled exactly as in [`run_per_literal`].
+    // `Entry<Method>` keys hash/compare by pointer identity, so their interior
+    // mutability (the atomic rid) is irrelevant to the map.
+    #[allow(clippy::mutable_key_type)]
     fn run_buffer(
         &self,
         cx: &mut Context<'_>,
@@ -277,15 +282,14 @@ impl Constants {
             let acc = super::const_buffer::inject(cx.module, &blob, key, any_string, any_number)?;
 
             // Rewrite each site (descending per method, so indices stay valid).
-            let mut by_method: Vec<(Entry<Method>, Vec<Placement>)> = Vec::new();
+            // Grouped by handle identity (`Entry` hashes/compares by pointer) for
+            // O(1) per-site insertion rather than a linear scan of the methods seen.
+            let mut by_method: HashMap<Entry<Method>, Vec<Placement>> = HashMap::new();
             for (method, i, literal, offset) in sites {
-                match by_method
-                    .iter_mut()
-                    .find(|(m, _)| Entry::ptr_eq(m, &method))
-                {
-                    Some((_, v)) => v.push((i, literal, offset)),
-                    None => by_method.push((method, vec![(i, literal, offset)])),
-                }
+                by_method
+                    .entry(method)
+                    .or_default()
+                    .push((i, literal, offset));
             }
             for (method, mut placements) in by_method {
                 placements.sort_by_key(|p| std::cmp::Reverse(p.0));
