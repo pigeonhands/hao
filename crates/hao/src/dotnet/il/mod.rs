@@ -616,6 +616,13 @@ impl Instruction {
         )
     }
 
+    /// Whether this is a managed method call naming a method token: `call` or
+    /// `callvirt` only. Narrower than [`is_call`](Self::is_call), which also
+    /// matches `newobj` (construction) and `calli` (indirect).
+    pub fn is_managed_call(&self) -> bool {
+        self.opcode.is_managed_call()
+    }
+
     /// For a token-based call (`call`/`callvirt`/`newobj`), the method being
     /// called. `None` for non-calls and for `calli` (which carries a signature,
     /// not a token).
@@ -937,6 +944,37 @@ mod tests {
         let add = Instruction::simple(OpCode::Add);
         assert!(!add.is_branch());
         assert_eq!(add.branch_target(), None);
+    }
+
+    #[test]
+    fn is_managed_call_excludes_newobj_and_calli() {
+        use crate::dotnet::entries::{Entry, TypeRef};
+        use crate::dotnet::signature::MethodSig;
+        let token = MemberToken::TypeRef(Entry::new(TypeRef {
+            namespace: "System".into(),
+            name: "Object".into(),
+            ..Default::default()
+        }));
+
+        for opcode in [OpCode::Call, OpCode::Callvirt] {
+            assert!(opcode.is_managed_call());
+            let instr = Instruction::new(opcode, Operand::Token(token.clone()));
+            assert!(instr.is_managed_call());
+            assert!(instr.is_call());
+        }
+
+        // newobj and calli are calls, but not managed-token calls.
+        let newobj = Instruction::newobj(token.clone());
+        assert!(newobj.is_call());
+        assert!(!newobj.is_managed_call());
+        assert!(!OpCode::Newobj.is_managed_call());
+
+        let calli = Instruction::new(OpCode::Calli, Operand::Sig(MethodSig::default()));
+        assert!(calli.is_call());
+        assert!(!calli.is_managed_call());
+        assert!(!OpCode::Calli.is_managed_call());
+
+        assert!(!Instruction::simple(OpCode::Add).is_managed_call());
     }
 
     #[test]

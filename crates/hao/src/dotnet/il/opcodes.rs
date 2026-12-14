@@ -161,6 +161,13 @@ impl OpCode {
         (self as u16) >= 0xFE00
     }
 
+    /// Whether this opcode is a managed method call that names a method token:
+    /// `call` or `callvirt` only. Unlike the broader call family, this excludes
+    /// `newobj` (object construction) and `calli` (indirect, signature-based).
+    pub fn is_managed_call(self) -> bool {
+        matches!(self, Self::Call | Self::Callvirt)
+    }
+
     /// Encoded size of the opcode and its operand (switch counts only the length field).
     pub fn size(self) -> usize {
         (if self.is_two_byte() { 2 } else { 1 }) + self.operand_type().size()
