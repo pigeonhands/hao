@@ -10,23 +10,50 @@
 //! forwarder keeps the original opcode internally, preserving virtual dispatch.
 //! Constructors, generic-instance (`MethodSpec`), vararg and external instance
 //! targets are left unchanged — follow-ups, not correctness gaps.
+//!
+//! Two [`Mode`]s shape the forwarder body:
+//! - [`Forwarder`](Mode::Forwarder): a direct `ldarg…; call target; ret`.
+//! - [`Delegate`](Mode::Delegate): for **static** targets, the call is hidden
+//!   behind a generated delegate type. A static delegate field is bound once in
+//!   a `.cctor` (`ldnull; ldftn target; newobj Delegate::.ctor`), and the
+//!   forwarder invokes through it (`ldsfld field; ldarg…; callvirt Invoke`).
+//!   There is no direct token reference to the target anywhere in the
+//!   forwarder, so the generic `ldarg…; call; ret` recogniser a deobfuscator
+//!   uses to inline the plain forwarder does not match. Instance targets fall
+//!   back to the plain forwarder.
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
+use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 
 /// The type that holds generated forwarder methods.
 const PROXY_TYPE: &str = "HaoProxies";
 
+/// How a reference proxy hides a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+pub enum Mode {
+    /// A direct forwarder (`ldarg…; call target; ret`). The default.
+    #[default]
+    Forwarder,
+    /// Route static targets through a delegate field invoked via `Invoke`
+    /// (see [module docs](self)); instance targets use a plain forwarder.
+    Delegate,
+}
+
 /// The reference-proxy protection.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct ReferenceProxy {}
+pub struct ReferenceProxy {
+    /// How the forwarder hides the call.
+    pub mode: Mode,
+}
 
 impl ReferenceProxy {
-    /// A reference-proxy protection with default settings.
+    /// A reference-proxy protection with default settings ([`Mode::Forwarder`]).
     pub fn new() -> Self {
-        Self {}
+        Self::default()
     }
 }
 
@@ -66,9 +93,30 @@ impl Protection for ReferenceProxy {
         }
 
         let proxy_type = cx.module.add_static_class("", PROXY_TYPE)?;
+        // Delegate fields to bind in the proxy type's .cctor (Delegate mode).
+        let mut bindings: Vec<Binding> = Vec::new();
 
         for (n, site) in sites.into_iter().enumerate() {
-            let forwarder = make_forwarder(&proxy_type, n, &site);
+            // Delegate mode hides static targets behind a delegate; instance
+            // targets (virtual dispatch, no cctor receiver) use the forwarder.
+            let forwarder = if self.mode == Mode::Delegate && site.this_type.is_none() {
+                let deleg = make_delegate(cx.module, n, &site.signature)?;
+                let field = proxy_type.add_field(Field::new(
+                    FieldFlags::Public | FieldFlags::Static,
+                    format!("d_{n}"),
+                    FieldSig {
+                        ty: deleg.sig.clone(),
+                    },
+                ));
+                bindings.push(Binding {
+                    target: site.target.clone(),
+                    ctor: deleg.ctor,
+                    field: field.clone(),
+                });
+                make_delegate_forwarder(&proxy_type, n, &site, field, deleg.invoke)
+            } else {
+                make_forwarder(&proxy_type, n, &site)
+            };
             let mut md = site.method.get_mut();
             if let Some(body) = md.body.as_mut() {
                 let instr = &mut body.instructions[site.index];
@@ -76,8 +124,103 @@ impl Protection for ReferenceProxy {
                 instr.operand = Operand::Token(forwarder.into());
             }
         }
+
+        if !bindings.is_empty() {
+            let body = Emitter::build(move |e| {
+                for b in &bindings {
+                    e.ldnull();
+                    e.emit(Instruction::new(
+                        OpCode::Ldftn,
+                        Operand::Token(b.target.clone()),
+                    ));
+                    e.emit(Instruction::newobj(b.ctor.clone()));
+                    e.stsfld(b.field.clone());
+                }
+                e.ret();
+            });
+            proxy_type.add_method(Method::new_cctor().with_body(body));
+        }
         Ok(())
     }
+}
+
+/// A delegate field to bind once in the proxy type's `.cctor`.
+struct Binding {
+    target: MemberToken,
+    ctor: Entry<Method>,
+    field: Entry<Field>,
+}
+
+/// A generated delegate type for one static target.
+struct Delegate {
+    /// The delegate type as a signature (for the field / `castclass`).
+    sig: TypeSig,
+    /// `Delegate::.ctor(object, native int)` (runtime-implemented).
+    ctor: Entry<Method>,
+    /// `Delegate::Invoke(params) -> ret` (runtime-implemented).
+    invoke: Entry<Method>,
+}
+
+/// Emits a delegate type `HaoDelegate_N : MulticastDelegate` whose `Invoke`
+/// matches `sig` (a static target's `(ret, params)`), with the runtime-provided
+/// `.ctor(object, native int)` / `Invoke`. The delegate is bound to the target
+/// as an open delegate over the static method (null receiver).
+fn make_delegate(module: &mut Module, n: usize, sig: &MethodSig) -> Result<Delegate> {
+    let multicast = module.corlib_type(SystemType::MulticastDelegate)?;
+    let nint = TypeSig::Primitive(PrimitiveType::I);
+    let deleg = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Sealed,
+        "",
+        format!("HaoDelegate_{n}"),
+        Some(multicast),
+    ));
+
+    let mut ctor = Method::new(
+        MethodFlags::Public
+            | MethodFlags::HideBySig
+            | MethodFlags::SpecialName
+            | MethodFlags::RTSpecialName,
+        ".ctor",
+        MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::OBJECT, nint]),
+    );
+    ctor.impl_flags = MethodImplFlags::Runtime;
+    let ctor = deleg.add_method(ctor);
+
+    let mut invoke = Method::new(
+        MethodFlags::Public | MethodFlags::HideBySig | MethodFlags::Virtual | MethodFlags::NewSlot,
+        "Invoke",
+        MethodSig::new_instance(sig.ret.clone(), sig.params.clone()),
+    );
+    invoke.impl_flags = MethodImplFlags::Runtime;
+    let invoke = deleg.add_method(invoke);
+
+    Ok(Delegate {
+        sig: TypeSig::class(TypeDefOrRef::TypeDef(deleg)),
+        ctor,
+        invoke,
+    })
+}
+
+/// Builds the static forwarder `proxy_N(args) -> ret { field.Invoke(args); }`
+/// for a static target routed through its delegate `field`.
+fn make_delegate_forwarder(
+    proxy_type: &Entry<TypeDef>,
+    n: usize,
+    site: &Site,
+    field: Entry<Field>,
+    invoke: Entry<Method>,
+) -> Entry<Method> {
+    let params = site.signature.params.clone();
+    let sig = MethodSig::new_static(site.signature.ret.clone(), params.clone());
+    let body = Emitter::build(move |e| {
+        e.ldsfld(field);
+        for i in 0..params.len() {
+            e.ldarg(i as u16);
+        }
+        e.callvirt(invoke);
+        e.ret();
+    });
+    proxy_type.add_method(Method::public_static(format!("proxy_{n}"), sig).with_body(body))
 }
 
 /// Classifies an instruction as a proxyable call site, if eligible.
