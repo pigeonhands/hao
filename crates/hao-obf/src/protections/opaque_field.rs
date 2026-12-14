@@ -79,7 +79,7 @@ impl Protection for OpaqueFieldPredicates {
             }
             let junk = rng.next_u32() as i32;
             body.prefix([
-                Instruction::new(OpCode::Ldsfld, Operand::Token(guard.clone().into())),
+                Instruction::ldsfld(guard.clone()),
                 Instruction::new(OpCode::Brtrue, Operand::Target(Label(PROLOGUE))),
                 Instruction::ldc_i4(junk),
                 Instruction::simple(OpCode::Pop),
