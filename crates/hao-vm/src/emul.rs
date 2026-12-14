@@ -194,6 +194,15 @@ impl Emulator {
                 _ => None,
             },
             Conv::R => as_f.map(Value::F64),
+            // `conv.r.un` reads the integer source as *unsigned* before widening to
+            // f64: `conv.r.un` of int32 `-1` is `4294967295.0`, not `-1.0` (the
+            // signed `as_i64` path). A float source is unchanged.
+            Conv::RUn => match &v {
+                Value::F64(f) => Some(Value::F64(*f)),
+                Value::I32(x) => Some(Value::F64(*x as u32 as f64)),
+                Value::I64(x) => Some(Value::F64(*x as u64 as f64)),
+                _ => None,
+            },
         };
         self.push(r.unwrap_or(Value::Unknown));
     }
@@ -226,7 +235,7 @@ impl Emulator {
             Conv::U4 => Value::I32(s as u32 as i32),
             Conv::I8 => Value::I64(s as i64),
             Conv::U8 => Value::I64(s as u64 as i64),
-            Conv::R => unreachable!("conv.ovf has no floating-point target"),
+            Conv::R | Conv::RUn => unreachable!("conv.ovf has no floating-point target"),
         };
         self.push(r);
     }
@@ -430,7 +439,8 @@ impl Emulator {
             O::Conv_U8 => self.conv(Conv::U8),
             O::Conv_Ovf_U8 => self.conv_ovf(Conv::U8, false),
             O::Conv_Ovf_U8_Un => self.conv_ovf(Conv::U8, true),
-            O::Conv_R4 | O::Conv_R8 | O::Conv_R_Un => self.conv(Conv::R),
+            O::Conv_R4 | O::Conv_R8 => self.conv(Conv::R),
+            O::Conv_R_Un => self.conv(Conv::RUn),
             O::Ceq => self.compare(Cmp::Eq, false),
             O::Cgt => self.compare(Cmp::Gt, false),
             O::Cgt_Un => self.compare(Cmp::Gt, true),
@@ -590,6 +600,7 @@ enum Conv {
     I8,
     U8,
     R,
+    RUn,
 }
 
 /// The inclusive target range of an integer conversion, for `conv.ovf` range
@@ -604,7 +615,7 @@ fn conv_range(kind: Conv) -> Option<(i128, i128)> {
         Conv::U4 => (0, u32::MAX as i128),
         Conv::I8 => (i64::MIN as i128, i64::MAX as i128),
         Conv::U8 => (0, u64::MAX as i128),
-        Conv::R => return None,
+        Conv::R | Conv::RUn => return None,
     })
 }
 
@@ -772,6 +783,34 @@ mod tests {
             e.op(OpCode::Conv_U8);
         });
         assert_eq!(top, Value::I64(0xFFFF_FFFF));
+    }
+
+    #[test]
+    fn conv_r_un_reads_source_as_unsigned() {
+        // conv.r.un of int32 -1 reads the bits as unsigned -> 4294967295.0, not the
+        // sign-extended -1.0 that the ordinary conv.r (conv.r8) produces.
+        let un = eval(&[], |e| {
+            e.ldc_i4(-1);
+            e.op(OpCode::Conv_R_Un);
+        });
+        assert_eq!(un, Value::F64(4294967295.0));
+
+        // The signed form still sign-extends.
+        let signed = eval(&[], |e| {
+            e.ldc_i4(-1);
+            e.op(OpCode::Conv_R8);
+        });
+        assert_eq!(signed, Value::F64(-1.0));
+
+        // An int64 source reads as u64 (seeded directly; there is no i64 emitter
+        // helper on the test harness).
+        let un64 = {
+            let mut em = Emulator::new(0, 0);
+            em.push(Value::I64(-1));
+            em.emulate(&Instruction::simple(OpCode::Conv_R_Un));
+            em.peek()
+        };
+        assert_eq!(un64, Value::F64(18446744073709551615.0));
     }
 
     #[test]
