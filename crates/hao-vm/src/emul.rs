@@ -158,11 +158,17 @@ impl Emulator {
                 Some(cmp_ints(*x as i64, *y as i64, op, unsigned, 32))
             }
             (Value::I64(x), Value::I64(y)) => Some(cmp_ints(*x, *y, op, unsigned, 64)),
-            (Value::F64(x), Value::F64(y)) => Some(match op {
-                Cmp::Eq => x == y,
-                Cmp::Gt => x > y,
-                Cmp::Lt => x < y,
-            }),
+            // Float compares: the `.un` forms (`cgt.un`/`clt.un`) are *unordered*,
+            // so a NaN operand makes them true; the ordered forms stay false on NaN
+            // (Rust's `>`/`<` already give that). `ceq` has no unordered form.
+            (Value::F64(x), Value::F64(y)) => {
+                let unordered = unsigned && (x.is_nan() || y.is_nan());
+                Some(match op {
+                    Cmp::Eq => x == y,
+                    Cmp::Gt => x > y || unordered,
+                    Cmp::Lt => x < y || unordered,
+                })
+            }
             _ => None,
         };
         self.push(match r {
@@ -783,6 +789,27 @@ mod tests {
             e.op(OpCode::Conv_U8);
         });
         assert_eq!(top, Value::I64(0xFFFF_FFFF));
+    }
+
+    #[test]
+    fn float_unordered_compare_with_nan() {
+        // `cgt.un`/`clt.un` are unordered: a NaN operand makes them true, while the
+        // ordered `cgt`/`clt` stay false on NaN.
+        let nan = f64::NAN;
+        let cmp = |a: f64, b: f64, op: OpCode| {
+            let mut em = Emulator::new(0, 0);
+            em.push(Value::F64(a));
+            em.push(Value::F64(b));
+            em.emulate(&Instruction::simple(op));
+            em.peek()
+        };
+        assert_eq!(cmp(nan, 1.0, OpCode::Cgt_Un), Value::I32(1));
+        assert_eq!(cmp(nan, 1.0, OpCode::Cgt), Value::I32(0));
+        assert_eq!(cmp(1.0, nan, OpCode::Clt_Un), Value::I32(1));
+        assert_eq!(cmp(1.0, nan, OpCode::Clt), Value::I32(0));
+        // Non-NaN operands are unaffected by the unordered form.
+        assert_eq!(cmp(2.0, 1.0, OpCode::Cgt_Un), Value::I32(1));
+        assert_eq!(cmp(1.0, 2.0, OpCode::Cgt_Un), Value::I32(0));
     }
 
     #[test]
