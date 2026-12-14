@@ -46,20 +46,23 @@ pub fn inline_forwarders(module: &Module) -> usize {
 /// direct call they forward to. Returns how many call sites were redirected.
 #[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity, so interior mutability is irrelevant here.
 fn inline_thin_forwarders(module: &Module) -> usize {
+    // The method set is walked twice below (to find forwarders, then to redirect
+    // their callers); build it once rather than rebuilding the whole Vec each time.
+    let methods = module.all_methods();
+
     // Pointer-keyed map (`Entry` hashes/compares by identity): forwarder method ->
     // the (opcode, target) it forwards to. Lookup at each call site is then O(1),
     // not a linear scan over every forwarder.
-    let forwarders: HashMap<Entry<Method>, (OpCode, MemberToken)> = module
-        .all_methods()
-        .into_iter()
-        .filter_map(|m| forwarder_target(&m).map(|t| (m, t)))
+    let forwarders: HashMap<Entry<Method>, (OpCode, MemberToken)> = methods
+        .iter()
+        .filter_map(|m| forwarder_target(m).map(|t| (m.clone(), t)))
         .collect();
     if forwarders.is_empty() {
         return 0;
     }
 
     let mut inlined = 0usize;
-    for method in module.all_methods() {
+    for method in &methods {
         method.edit_body(|body| {
             for insn in &mut body.instructions {
                 // A forwarder is always non-virtual, so a `callvirt` to one is
