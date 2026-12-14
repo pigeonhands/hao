@@ -67,6 +67,7 @@ impl BlobHeap {
 #[derive(Debug, Default)]
 pub(crate) struct GuidHeap {
     pub data: Vec<u8>,
+    map: HashMap<[u8; 16], u32>,
 }
 
 impl GuidHeap {
@@ -76,11 +77,13 @@ impl GuidHeap {
             return 0;
         }
         let bytes = guid.to_bytes_le();
-        if let Some(i) = self.data.chunks(16).position(|c| c == bytes) {
-            return i as u32 + 1;
+        if let Some(&index) = self.map.get(&bytes) {
+            return index;
         }
         self.data.extend_from_slice(&bytes);
-        (self.data.len() / 16) as u32
+        let index = (self.data.len() / 16) as u32;
+        self.map.insert(bytes, index);
+        index
     }
 }
 
@@ -122,5 +125,25 @@ impl UserStringHeap {
 
     pub fn len(&self) -> usize {
         self.data.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guid_heap_dedups_and_indexes_from_one() {
+        let mut heap = GuidHeap::default();
+        let a = uuid::Uuid::from_u128(0x1234);
+        let b = uuid::Uuid::from_u128(0x5678);
+
+        assert_eq!(heap.add(&uuid::Uuid::nil()), 0);
+        assert_eq!(heap.add(&a), 1);
+        assert_eq!(heap.add(&b), 2);
+        // A repeat returns the existing 1-based index, without growing the heap.
+        assert_eq!(heap.add(&a), 1);
+        assert_eq!(heap.add(&b), 2);
+        assert_eq!(heap.data.len(), 32);
     }
 }
