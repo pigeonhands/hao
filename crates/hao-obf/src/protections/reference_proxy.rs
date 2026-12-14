@@ -4,12 +4,20 @@
 //! method that performs the real call, so the original call site no longer
 //! references the target directly; the reference moves into the forwarder.
 //!
-//! Scope: static `call`s to any method/member-ref, and **instance** `call`s /
+//! Scope: static `call`s to any method/member-ref; **instance** `call`s /
 //! `callvirt`s to intra-module methods whose declaring type is a reference type
-//! (so `this` is a reference — no `constrained.`/value-type cases). The
+//! (so `this` is a reference — no `constrained.`/value-type cases); and
+//! **`newobj`** of an intra-module reference-type constructor, forwarded through
+//! a static method that performs the allocation and returns the object. The
 //! forwarder keeps the original opcode internally, preserving virtual dispatch.
-//! Constructors, generic-instance (`MethodSpec`), vararg and external instance
-//! targets are left unchanged — follow-ups, not correctness gaps.
+//!
+//! Still left unchanged — follow-ups, not correctness gaps:
+//! - Generic-instance (`MethodSpec`) calls: the operand's signature is the
+//!   *open* generic method signature (method-variable types), which a plain
+//!   static forwarder can't soundly re-type without itself being generic.
+//! - `constrained.` / value-type instance calls: `this` is a managed pointer
+//!   (`&T`), so a by-value forwarder parameter wouldn't round-trip.
+//! - Vararg and external instance targets.
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
@@ -34,12 +42,16 @@ impl ReferenceProxy {
 struct Site {
     method: Entry<Method>,
     index: usize,
-    /// The original opcode (`Call` or `Callvirt`), kept inside the forwarder.
+    /// The original opcode (`Call`/`Callvirt`/`Newobj`), kept inside the
+    /// forwarder so virtual dispatch and allocation semantics are preserved.
     opcode: OpCode,
     target: MemberToken,
-    signature: MethodSig,
-    /// The `this` type for an instance call; `None` for a static call.
-    this_type: Option<TypeSig>,
+    /// The forwarder's parameter types, in order (a `this` receiver prepended
+    /// for an instance call; just the constructor arguments for a `newobj`).
+    params: Vec<TypeSig>,
+    /// The forwarder's return type (the call's return, or the constructed type
+    /// for a `newobj`).
+    return_type: TypeSig,
 }
 
 impl Protection for ReferenceProxy {
@@ -82,32 +94,71 @@ impl Protection for ReferenceProxy {
 
 /// Classifies an instruction as a proxyable call site, if eligible.
 fn classify(caller: &Entry<Method>, index: usize, instr: &Instruction) -> Option<Site> {
-    if !matches!(instr.opcode, OpCode::Call | OpCode::Callvirt) {
+    if !matches!(
+        instr.opcode,
+        OpCode::Call | OpCode::Callvirt | OpCode::Newobj
+    ) {
         return None;
     }
     let Operand::Token(token) = &instr.operand else {
         return None;
     };
+    // Generic-instance calls carry an open generic signature — not soundly
+    // forwardable through a non-generic static method (see module docs).
+    if matches!(token, MemberToken::MethodSpec(_)) {
+        return None;
+    }
     let sig = token.method_sig()?;
     if !sig.varargs.is_empty() {
         return None;
     }
+    // A forwarder lives in its own top-level type, so it can only reach targets
+    // accessible from an unrelated type in this assembly. Skip intra-module
+    // methods/ctors that are private/protected or nested in an inaccessible type
+    // — forwarding one would raise `MethodAccessException` at runtime. (External
+    // `MemberRef`s are already accessible, or the input would not have compiled.)
+    if let MemberToken::Method(m) = token {
+        if !target_accessible(m) {
+            return None;
+        }
+    }
 
-    let this_type = if sig.has_this() {
-        // Instance call: only intra-module methods on a reference type.
+    let (params, return_type) = if instr.opcode == OpCode::Newobj {
+        // `newobj ctor`: forward through `ctor_args -> NewType`. Only
+        // intra-module reference-type constructors (the allocation is what the
+        // forwarder reproduces; `this` is not a passed argument).
         let MemberToken::Method(m) = token else {
             return None;
         };
         let md = m.get();
-        if md.special_name().is_some() {
-            // A constructor (`.ctor`/`.cctor`) is never a forwarder.
+        if !md.is_ctor() {
             return None;
         }
         let declaring = md.declaring_type.upgrade()?;
         if declaring.get().is_value_type() {
             return None;
         }
-        Some(TypeSig::class(TypeDefOrRef::TypeDef(declaring)))
+        let created = TypeSig::class(TypeDefOrRef::TypeDef(declaring));
+        (sig.params.clone(), created)
+    } else if sig.has_this() {
+        // Instance call: only intra-module methods on a reference type.
+        let MemberToken::Method(m) = token else {
+            return None;
+        };
+        let md = m.get();
+        if md.special_name().is_some() {
+            // A constructor (`.ctor`/`.cctor`) is never an instance forwarder.
+            return None;
+        }
+        let declaring = md.declaring_type.upgrade()?;
+        if declaring.get().is_value_type() {
+            return None;
+        }
+        let this = TypeSig::class(TypeDefOrRef::TypeDef(declaring));
+        let mut params = Vec::with_capacity(sig.params.len() + 1);
+        params.push(this);
+        params.extend(sig.params.iter().cloned());
+        (params, sig.ret.clone())
     } else {
         // Static call: any method / member-ref, but `callvirt` is invalid.
         if instr.opcode != OpCode::Call {
@@ -116,7 +167,7 @@ fn classify(caller: &Entry<Method>, index: usize, instr: &Instruction) -> Option
         if !matches!(token, MemberToken::Method(_) | MemberToken::MemberRef(_)) {
             return None;
         }
-        None
+        (sig.params.clone(), sig.ret.clone())
     };
 
     Some(Site {
@@ -124,27 +175,75 @@ fn classify(caller: &Entry<Method>, index: usize, instr: &Instruction) -> Option
         index,
         opcode: instr.opcode,
         target: token.clone(),
-        signature: sig,
-        this_type,
+        params,
+        return_type,
     })
 }
 
-/// Builds the static forwarder `proxy_N([this,] args) -> ret { target(...); }`.
-fn make_forwarder(proxy_type: &Entry<TypeDef>, n: usize, site: &Site) -> Entry<Method> {
-    let mut params = Vec::new();
-    if let Some(this) = &site.this_type {
-        params.push(this.clone());
+/// Whether an intra-module method (or constructor) can be called from an
+/// unrelated top-level type in the same assembly — the forwarder's vantage.
+/// Both the method's own access and every enclosing type's visibility must
+/// permit same-assembly, non-nested access.
+fn target_accessible(m: &Entry<Method>) -> bool {
+    let md = m.get();
+    let access = md.flags & MethodFlags::MemberAccessMask;
+    let method_ok = access == MethodFlags::Public
+        || access == MethodFlags::Assem
+        || access == MethodFlags::FamORAssem;
+    if !method_ok {
+        return false;
     }
-    params.extend(site.signature.params.iter().cloned());
+    match md.declaring_type.upgrade() {
+        Some(ty) => type_accessible_same_assembly(&ty),
+        None => false,
+    }
+}
 
-    let forwarder_sig = MethodSig::new_static(site.signature.ret.clone(), params.clone());
+/// Whether `ty` and all its enclosing types are reachable from an unrelated
+/// top-level type in the same assembly (public, internal, or nested
+/// public/assembly/family-or-assembly — not nested-private or family-only).
+fn type_accessible_same_assembly(ty: &Entry<TypeDef>) -> bool {
+    let mut cur = ty.clone();
+    loop {
+        let (vis, parent) = {
+            let t = cur.get();
+            (
+                t.flags & TypeAttributes::VisibilityMask,
+                t.declaring_type.upgrade(),
+            )
+        };
+        let ok = vis == TypeAttributes::NotPublic
+            || vis == TypeAttributes::Public
+            || vis == TypeAttributes::NestedPublic
+            || vis == TypeAttributes::NestedAssembly
+            || vis == TypeAttributes::NestedFamORAssem;
+        if !ok {
+            return false;
+        }
+        match parent {
+            Some(p) => cur = p,
+            None => return true,
+        }
+    }
+}
+
+/// Builds the static forwarder `proxy_N(args) -> ret { <opcode> target(...); }`.
+/// For a `newobj` site the inner opcode allocates and the forwarder returns the
+/// new object; for an instance call the first parameter is the receiver.
+fn make_forwarder(proxy_type: &Entry<TypeDef>, n: usize, site: &Site) -> Entry<Method> {
+    let params = site.params.clone();
+    let forwarder_sig = MethodSig::new_static(site.return_type.clone(), params.clone());
     let inner_opcode = site.opcode;
     let target = site.target.clone();
     let body = Emitter::build(move |e| {
         for i in 0..params.len() {
             e.ldarg(i as u16);
         }
-        e.emit(Instruction::new(inner_opcode, Operand::Token(target)));
+        match inner_opcode {
+            OpCode::Newobj => e.newobj(target),
+            OpCode::Callvirt => e.callvirt(target),
+            _ => e.call(target),
+        };
         e.ret();
     });
     proxy_type
