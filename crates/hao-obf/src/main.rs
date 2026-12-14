@@ -12,6 +12,7 @@
 //!       --rename-reuse      Reuse token-equal member names across types
 //!       --no-rename-params  Keep original parameter names
 //!       --const-buffer      Pack encrypted literals into one FieldRVA byte[] buffer
+//!       --const-per-site-key  Give each literal site its own decryption key
 //!       --cf-mode <m>       Control-flow mode: keyed (default), switch or jump
 //!       --symbols <path>    Write the rename symbol map to this file
 //!   -v, --verbose           Print each protection as it runs
@@ -73,6 +74,7 @@ OPTIONS:
         --rename-reuse     Reuse token-equal member names across types
         --no-rename-params Keep original parameter names (default: rename them)
         --const-buffer     Pack encrypted literals into one FieldRVA byte[] buffer
+        --const-per-site-key  Give each literal site its own decryption key
         --cf-mode <m>      Control-flow mode: keyed (default), switch or jump
         --symbols <path>   Write the rename symbol map to this file
     -v, --verbose          Print each protection as it runs
@@ -96,6 +98,7 @@ struct Args {
     rename_reuse: bool,
     rename_params: bool,
     const_buffer: bool,
+    const_per_site: bool,
     cf_mode: Mode,
     symbols: Option<PathBuf>,
     verbose: bool,
@@ -123,6 +126,7 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
         (false, Mode::KeyedSwitch, None, false);
     let (mut rename_mode, mut rename_reuse, mut rename_params) = (NameMode::Short, false, true);
     let mut const_buffer = false;
+    let mut const_per_site = false;
 
     let mut it = raw.into_iter();
     while let Some(arg) = it.next() {
@@ -152,6 +156,7 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
             "--rename-reuse" => rename_reuse = true,
             "--no-rename-params" => rename_params = false,
             "--const-buffer" => const_buffer = true,
+            "--const-per-site-key" => const_per_site = true,
             "--cf-mode" => {
                 cf_mode = match value("--cf-mode")?.as_str() {
                     "keyed" => Mode::KeyedSwitch,
@@ -189,6 +194,7 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
         rename_reuse,
         rename_params,
         const_buffer,
+        const_per_site,
         cf_mode,
         symbols,
         verbose,
@@ -271,9 +277,14 @@ fn build(args: &Args, selected: &[String]) -> Obfuscator {
             BuiltinProtection::ControlFlow(_) => {
                 BuiltinProtection::ControlFlow(ControlFlow { mode: args.cf_mode })
             }
-            BuiltinProtection::Constants(c) if args.const_buffer => {
+            BuiltinProtection::Constants(c) if args.const_buffer || args.const_per_site => {
                 BuiltinProtection::Constants(Constants {
-                    storage: LiteralStorage::Buffer,
+                    storage: if args.const_buffer {
+                        LiteralStorage::Buffer
+                    } else {
+                        c.storage
+                    },
+                    per_site_keys: args.const_per_site || c.per_site_keys,
                     ..c
                 })
             }

@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 
 use crate::pipeline::{Context, Protection};
+use crate::rng::Random;
 use crate::Result;
 use hao::prelude::well_known::{
     BitConverterMethod, BufferMethod, EncodingMethod, StringMethod, SystemType,
@@ -49,6 +50,14 @@ pub struct Constants {
     /// How encrypted string/number literals are stored (array encryption is
     /// unaffected).
     pub storage: LiteralStorage,
+    /// Give each string/number literal site its own decryption key instead of
+    /// one module-wide key. The decoders then take an extra `int key` argument,
+    /// supplied inline at each call site (derived from a per-site random salt),
+    /// so the same literal encodes differently per site and the decoder can't be
+    /// invoked from the ciphertext alone. Only affects the
+    /// [`PerLiteral`](LiteralStorage::PerLiteral) storage (the buffer backend's
+    /// shared blob keeps one key); array encryption is also unaffected.
+    pub per_site_keys: bool,
 }
 
 impl Default for Constants {
@@ -58,6 +67,7 @@ impl Default for Constants {
             numbers: true,
             arrays: true,
             storage: LiteralStorage::default(),
+            per_site_keys: false,
         }
     }
 }
@@ -139,9 +149,9 @@ impl Protection for Constants {
         }
 
         match self.storage {
-            LiteralStorage::PerLiteral => {
-                self.run_per_literal(cx, &methods, key, any_string, any_number, any_array)
-            }
+            LiteralStorage::PerLiteral => self.run_per_literal(
+                cx, &methods, key, &mut rng, any_string, any_number, any_array,
+            ),
             LiteralStorage::Buffer => {
                 self.run_buffer(cx, &methods, key, any_string, any_number, any_array)
             }
@@ -175,17 +185,28 @@ impl Constants {
         (any_string, any_number, any_array)
     }
 
-    /// The per-literal backend: `ldstr "<encoded>"; call Decode…` per site.
+    /// The per-literal backend: `ldstr "<encoded>"; call Decode…` per site. When
+    /// [`per_site_keys`](Self::per_site_keys) is set each site additionally emits
+    /// `ldc.i4 <site key>` before the call and the decoders take that key.
+    #[allow(clippy::too_many_arguments)]
     fn run_per_literal(
         &self,
         cx: &mut Context<'_>,
         methods: &[Entry<Method>],
         key: u8,
+        rng: &mut Random,
         any_string: bool,
         any_number: bool,
         any_array: bool,
     ) -> Result<()> {
-        let decoders = inject_decoders(cx.module, key, any_string, any_number, any_array)?;
+        let decoders = inject_decoders(
+            cx.module,
+            key,
+            self.per_site_keys,
+            any_string,
+            any_number,
+            any_array,
+        )?;
 
         let arrays_encrypted = if any_array {
             encrypt_init_array_fields(methods, key)
@@ -204,9 +225,21 @@ impl Constants {
             for i in targets {
                 if let Some(literal) = self.classify(&body.instructions[i]) {
                     if let Some(decode) = decoders.for_literal(&literal) {
-                        let encoded = encode(&literal.bytes(), key);
-                        body.instructions[i] = Instruction::ldstr(encoded);
-                        body.insert(i + 1, [Instruction::call(decode)]);
+                        if self.per_site_keys {
+                            // A fresh per-site key; the low byte is what the xor
+                            // uses, but the full `int` is passed to the decoder.
+                            let site_key = rng.next_u32() as i32;
+                            let encoded = encode(&literal.bytes(), site_key as u8);
+                            body.instructions[i] = Instruction::ldstr(encoded);
+                            body.insert(
+                                i + 1,
+                                [Instruction::ldc_i4(site_key), Instruction::call(decode)],
+                            );
+                        } else {
+                            let encoded = encode(&literal.bytes(), key);
+                            body.instructions[i] = Instruction::ldstr(encoded);
+                            body.insert(i + 1, [Instruction::call(decode)]);
+                        }
                         encrypted += 1;
                     }
                 } else if is_initialize_array(&body.instructions[i]) {
@@ -242,7 +275,7 @@ impl Constants {
         // encrypt their fields, and splice the decode call in — same as elsewhere.
         let mut arrays_encrypted = 0usize;
         if any_array {
-            let decoders = inject_decoders(cx.module, key, false, false, true)?;
+            let decoders = inject_decoders(cx.module, key, false, false, false, true)?;
             arrays_encrypted = encrypt_init_array_fields(methods, key);
             if let Some(decode) = decoders.array {
                 for method in methods {
@@ -393,9 +426,14 @@ fn encrypt_init_array_fields(methods: &[Entry<Method>], key: u8) -> usize {
 }
 
 /// Injects the shared `decode_bytes` core plus the requested typed decoders.
+///
+/// With `per_site`, the string/number decoders take an extra `int key` argument
+/// (used in place of the baked module-wide key), so each call site supplies its
+/// own key. The array decoder always uses the module-wide `key`.
 fn inject_decoders(
     module: &mut Module,
     key: u8,
+    per_site: bool,
     strings: bool,
     numbers: bool,
     arrays: bool,
@@ -405,9 +443,19 @@ fn inject_decoders(
     let byte_ty = module.corlib_type(SystemType::Byte)?;
     let byte_array = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
 
+    // The decoder parameter list: `string`, plus the per-site `int key` when in
+    // per-site mode (so the key is argument 1 rather than a baked constant).
+    let str_params = || {
+        let mut p = vec![TypeSig::STRING];
+        if per_site {
+            p.push(TypeSig::INT32);
+        }
+        p
+    };
+
     let class = module.add_static_class("", DECODER_TYPE)?;
 
-    // decode_bytes(string) -> byte[]
+    // decode_bytes(string [, int key]) -> byte[]
     let decode_bytes = {
         let local_ty = byte_array.clone();
         let body = Emitter::build(move |e| {
@@ -430,8 +478,13 @@ fn inject_decoders(
                 .branch(OpCode::Bge, done);
             e.ldloc(buf).ldloc(k);
             e.ldarg(0).ldloc(k).emit(Instruction::callvirt(get_chars));
-            e.ldc_i4(key as i32)
-                .ldloc(k)
+            // key: the per-site argument, or the baked module-wide constant.
+            if per_site {
+                e.ldarg(1);
+            } else {
+                e.ldc_i4(key as i32);
+            }
+            e.ldloc(k)
                 .op(OpCode::Add)
                 .op(OpCode::Xor)
                 .op(OpCode::Conv_U1);
@@ -444,7 +497,7 @@ fn inject_decoders(
         class.add_method(
             Method::public_static(
                 "decode_bytes",
-                MethodSig::new_static(byte_array.clone(), vec![TypeSig::STRING]),
+                MethodSig::new_static(byte_array.clone(), str_params()),
             )
             .with_body(body),
         )
@@ -456,7 +509,11 @@ fn inject_decoders(
         let decode_bytes = decode_bytes.clone();
         let body = Emitter::build(move |e| {
             e.emit(Instruction::call(get_utf8));
-            e.ldarg(0).emit(Instruction::call(decode_bytes));
+            e.ldarg(0);
+            if per_site {
+                e.ldarg(1);
+            }
+            e.emit(Instruction::call(decode_bytes));
             e.emit(Instruction::callvirt(get_string));
             e.ret();
         });
@@ -464,7 +521,7 @@ fn inject_decoders(
             class.add_method(
                 Method::public_static(
                     "Decode",
-                    MethodSig::new_static(TypeSig::STRING, vec![TypeSig::STRING]),
+                    MethodSig::new_static(TypeSig::STRING, str_params()),
                 )
                 .with_body(body),
             ),
@@ -481,14 +538,18 @@ fn inject_decoders(
                 let to = module.import_well_known_method(wk)?;
                 let decode_bytes = decode_bytes.clone();
                 let body = Emitter::build(move |e| {
-                    e.ldarg(0).emit(Instruction::call(decode_bytes));
+                    e.ldarg(0);
+                    if per_site {
+                        e.ldarg(1);
+                    }
+                    e.emit(Instruction::call(decode_bytes));
                     e.ldc_i4(0).emit(Instruction::call(to));
                     e.ret();
                 });
                 Ok(class.add_method(
                     Method::public_static(
                         format!("Decode{suffix}"),
-                        MethodSig::new_static(ret, vec![TypeSig::STRING]),
+                        MethodSig::new_static(ret, str_params()),
                     )
                     .with_body(body),
                 ))

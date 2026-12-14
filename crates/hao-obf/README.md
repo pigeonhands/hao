@@ -20,7 +20,7 @@ applying their hooks).
 
 | Protection | Struct (under `hao_obf::`) | What it does |
 | --- | --- | --- |
-| Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) and array-initializer blobs (`InitializeArray`), decoded at runtime by injected methods. Configurable per kind (`strings`/`numbers`/`arrays`); `storage` selects the per-literal `ldstr` shape or a `FieldRVA byte[]` buffer (`InitializeArray`-filled) that leaves no literal blobs at the call sites. |
+| Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) and array-initializer blobs (`InitializeArray`), decoded at runtime by injected methods. Configurable per kind (`strings`/`numbers`/`arrays`); `storage` selects the per-literal `ldstr` shape or a `FieldRVA byte[]` buffer (`InitializeArray`-filled) that leaves no literal blobs at the call sites. `per_site_keys` (per-literal storage) gives each site its own key, passed inline as an extra `int` decoder argument, so a literal encodes differently per site and the decoder can't run on the ciphertext alone. |
 | Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects `call`/`callvirt` (static, and intra-module instance/virtual on reference types) and `newobj` of intra-module reference-type constructors through generated static forwarder methods, hiding the target at the call site. `Mode::Delegate` additionally routes static targets through a generated delegate bound in a `.cctor` and invoked via `Invoke`, so no direct target token remains in the forwarder. (Generic-instance `MethodSpec` and `constrained.`/value-type targets are left unchanged.) |
 | Field proxy | `protections::field_proxy::FieldProxy` | Redirects intra-module `ldfld`/`stfld`/`ldsfld`/`stsfld` (on non-generic declaring types; instance accesses on reference types) through generated static `get_N`/`set_N` methods emitted into the field's own declaring type, so they keep its accessibility. |
 | Rename | `protections::rename::Rename` | Renames types, methods, fields and (optionally) parameters (references fixed up via shared handles + member-ref fixup for generics); vtable-aware for interface-free `NewSlot` virtual groups; `Short`/`Sequential`/`Confusable` (Unicode homoglyph) modes, optional token-equal name `reuse` across types; `symbols.map` via the report. |
@@ -149,7 +149,8 @@ cargo run -p hao-obf -- input.dll --only anti-tamper --symbols names.map -v
 ```
 
 Options: `-o/--output`, `--seed <n>`, `--only <list>`, `--without <list>`,
-`--rename-public`, `--cf-mode keyed|switch|jump`, `--symbols <path>`,
+`--rename-public`, `--const-buffer`, `--const-per-site-key`,
+`--cf-mode keyed|switch|jump`, `--symbols <path>`,
 `-v/--verbose`, `-h/--help`. Protection names: `constants`, `reference-proxy`,
 `field-proxy`, `rename`, `anti-debug`, `control-flow`, `opaque-predicates`,
 `typescramble`, `resources`, `anti-tamper`, `integrity`, `anti-ildasm`, and the
