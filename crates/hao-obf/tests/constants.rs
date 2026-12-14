@@ -161,6 +161,7 @@ fn full_pipeline_with_constants_runs() {
         .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
+            ..Default::default()
         })
         .obfuscate(&mut module)
         .unwrap();

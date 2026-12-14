@@ -97,6 +97,7 @@ fn renames_and_round_trips() {
         .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
+            ..Default::default()
         })
         .obfuscate(&mut module)
         .unwrap();
@@ -128,6 +129,7 @@ fn preserves_excluded_members() {
         .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
+            ..Default::default()
         })
         .obfuscate(&mut module)
         .unwrap();
@@ -169,6 +171,7 @@ fn deterministic_across_runs() {
             .add_protection(Rename {
                 mode: NameMode::Short,
                 rename_public: true,
+                ..Default::default()
             })
             .obfuscate(&mut m)
             .unwrap();
@@ -190,6 +193,7 @@ fn renamed_executable_still_runs() {
         .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
+            ..Default::default()
         })
         .obfuscate(&mut module)
         .unwrap();
@@ -223,6 +227,7 @@ fn reports_symbol_map() {
         .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
+            ..Default::default()
         })
         .obfuscate_with(&mut module, &mut hao_obf::pipeline::NoProgress)
         .unwrap();
@@ -349,6 +354,7 @@ fn renames_virtual_override_group_together() {
         .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
+            ..Default::default()
         })
         .obfuscate(&mut module)
         .unwrap();
@@ -387,4 +393,125 @@ fn renames_virtual_override_group_together() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "2\n");
+}
+
+/// Writes `module` as `Prog.dll` and runs it, returning stdout (None without dotnet).
+fn write_and_run(module: &Module, dir_name: &str) -> Option<String> {
+    let data = module.write().expect("write");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(dir_name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Prog.dll"), &data).unwrap();
+    std::fs::write(
+        dir.join("Prog.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let output = Command::new("dotnet")
+        .arg(dir.join("Prog.dll"))
+        .output()
+        .ok()?;
+    assert!(
+        output.status.success(),
+        "renamed exe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[test]
+fn confusable_names_run_under_dotnet() {
+    let mut module = console_exe();
+    let report = Obfuscator::new()
+        .add_protection(Rename {
+            mode: NameMode::Confusable,
+            rename_public: true,
+            ..Default::default()
+        })
+        .obfuscate_with(&mut module, &mut hao_obf::pipeline::NoProgress)
+        .unwrap();
+    // At least one generated name uses the confusable (non-ASCII) alphabet.
+    assert!(
+        report.symbols.iter().any(|s| !s.new.is_ascii()),
+        "confusable mode should emit non-ASCII names"
+    );
+    match write_and_run(&module, "rename_confusable") {
+        Some(out) => assert_eq!(out, "Hello, hao\n"),
+        None => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+#[test]
+fn reused_names_run_and_recur_across_types() {
+    let mut module = console_exe();
+    let report = Obfuscator::new()
+        .add_protection(Rename {
+            mode: NameMode::Short,
+            rename_public: true,
+            reuse: true,
+            ..Default::default()
+        })
+        .obfuscate_with(&mut module, &mut hao_obf::pipeline::NoProgress)
+        .unwrap();
+    // Token-equal reuse: some new name is handed out more than once (members on
+    // different types share it). Type names stay unique, so a duplicate proves
+    // member reuse happened.
+    let news: Vec<&String> = report.symbols.iter().map(|s| &s.new).collect();
+    let mut sorted = news.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert!(
+        sorted.len() < news.len(),
+        "reuse should repeat at least one name: {news:?}"
+    );
+    // Still valid and behaviour-preserving.
+    match write_and_run(&module, "rename_reuse") {
+        Some(out) => assert_eq!(out, "Hello, hao\n"),
+        None => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+#[test]
+fn parameters_are_renamed_when_enabled() {
+    use hao::dotnet::entries::Param;
+
+    let build = |rename_params: bool| -> String {
+        let mut module = Module::new("P", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("NS", "Holder").unwrap();
+        let method = holder.add_method(
+            Method::public_static(
+                "Foo",
+                MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+            )
+            .with_body(Emitter::build(|e| {
+                e.ret();
+            })),
+        );
+        method.get_mut().params.push(Entry::new(Param {
+            sequence: 1,
+            name: "count".to_owned(),
+            ..Default::default()
+        }));
+        Obfuscator::new()
+            .add_protection(Rename {
+                mode: NameMode::Short,
+                rename_public: true,
+                rename_params,
+                ..Default::default()
+            })
+            .obfuscate(&mut module)
+            .unwrap();
+        let name = method.get().param(1).unwrap().get().name.clone();
+        name
+    };
+
+    assert_eq!(
+        build(false),
+        "count",
+        "param kept when rename_params is off"
+    );
+    assert_ne!(
+        build(true),
+        "count",
+        "param renamed when rename_params is on"
+    );
 }
