@@ -148,13 +148,7 @@ impl Runtime {
     #[cfg(feature = "coreclr")]
     fn coreclr_from(make: impl FnOnce() -> Result<coreclr::CoreClr>) -> Result<Self> {
         static RUNTIME: std::sync::Mutex<Option<Runtime>> = std::sync::Mutex::new(None);
-        let mut runtime = RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(runtime) = runtime.as_ref() {
-            return Ok(runtime.clone());
-        }
-        let started = Runtime(Arc::new(Inner::CoreClr(make()?)));
-        *runtime = Some(started.clone());
-        Ok(started)
+        Self::get_or_init(&RUNTIME, || Ok(Inner::CoreClr(make()?)))
     }
 
     /// Starts Mono, or returns the already running instance.
@@ -175,11 +169,22 @@ impl Runtime {
     #[cfg(feature = "mono")]
     fn mono_with(make: impl FnOnce() -> Result<mono::Mono>) -> Result<Self> {
         static RUNTIME: std::sync::Mutex<Option<Runtime>> = std::sync::Mutex::new(None);
-        let mut runtime = RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+        Self::get_or_init(&RUNTIME, || Ok(Inner::Mono(make()?)))
+    }
+
+    /// Returns the [`Runtime`] cached in `cell`, or builds one with `make`,
+    /// stores it and returns it. Each backend keeps its own `cell`, so the two
+    /// singletons are independent; a poisoned lock is recovered rather than
+    /// propagated, since the stored handle is never left half-built.
+    fn get_or_init(
+        cell: &'static std::sync::Mutex<Option<Runtime>>,
+        make: impl FnOnce() -> Result<Inner>,
+    ) -> Result<Self> {
+        let mut runtime = cell.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(runtime) = runtime.as_ref() {
             return Ok(runtime.clone());
         }
-        let started = Runtime(Arc::new(Inner::Mono(make()?)));
+        let started = Runtime(Arc::new(make()?));
         *runtime = Some(started.clone());
         Ok(started)
     }
