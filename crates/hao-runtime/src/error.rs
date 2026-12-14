@@ -35,6 +35,17 @@ pub enum Error {
     /// Managed code threw; holds the exception's `ToString()` where it could be read.
     #[error("managed exception: {0}")]
     Managed(String),
+    /// An operation that one backend supports but the active one does not, e.g.
+    /// a CoreCLR-only call made on Mono. Callers can detect a capability gap by
+    /// matching this variant and its `backend` field instead of substring-matching
+    /// an [`Other`](Self::Other) message.
+    #[error("{op} is not supported on the {backend:?} backend")]
+    UnsupportedOnBackend {
+        /// The backend that lacks the operation.
+        backend: crate::Backend,
+        /// A short, stable name for the operation that is unavailable.
+        op: &'static str,
+    },
     /// Anything else the runtime reported, e.g. a failed Mono call or an
     /// assembly hao couldn't read or write.
     #[error("{0}")]

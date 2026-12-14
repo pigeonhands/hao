@@ -371,7 +371,7 @@ impl Runtime {
     /// `"System.String"`), to tell apart overloads with the same parameter
     /// count, like `GD.Print(string)` and `GD.Print(params object[])`.
     ///
-    /// CoreCLR only: on Mono it returns [`Error::Other`].
+    /// CoreCLR only: on Mono it returns [`Error::UnsupportedOnBackend`].
     pub fn find_method_from_loaded_typed(
         &self,
         assembly: &str,
@@ -390,9 +390,10 @@ impl Runtime {
                 Some(first_param),
             ),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::Other(format!(
-                "matching {type_name}::{method} by parameter type isn't supported on Mono"
-            ))),
+            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
+                backend: Backend::Mono,
+                op: "matching methods by parameter type",
+            }),
         }
     }
 
@@ -457,15 +458,16 @@ impl Runtime {
     /// allocation or collection" contract as [`enumerate`](Self::enumerate);
     /// pass it into the call that needs it right away.
     ///
-    /// CoreCLR only: on Mono it returns [`Error::Other`].
+    /// CoreCLR only: on Mono it returns [`Error::UnsupportedOnBackend`].
     pub fn new_managed_string(&self, value: &str) -> Result<ClrObject> {
         match &*self.0 {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => clr.alloc_string(value).map(ClrObject),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::Other(
-                "new_managed_string isn't supported on Mono".into(),
-            )),
+            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
+                backend: Backend::Mono,
+                op: "new_managed_string",
+            }),
         }
     }
 
@@ -474,15 +476,16 @@ impl Runtime {
     ///
     /// `object` must be a `System.String` returned from managed code (e.g. by a
     /// typed [`call`](Self::call)) and still live. CoreCLR only: on Mono it
-    /// returns [`Error::Other`].
+    /// returns [`Error::UnsupportedOnBackend`].
     pub fn read_managed_string(&self, object: ClrObject) -> Result<Option<String>> {
         match &*self.0 {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => Ok(clr.read_string(object.0)),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::Other(
-                "read_managed_string isn't supported on Mono".into(),
-            )),
+            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
+                backend: Backend::Mono,
+                op: "read_managed_string",
+            }),
         }
     }
 
