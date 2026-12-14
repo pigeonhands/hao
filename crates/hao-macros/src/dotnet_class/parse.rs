@@ -14,6 +14,8 @@ pub(super) mod kw {
     syn::custom_keyword!(field);
     syn::custom_keyword!(prop);
     syn::custom_keyword!(ctor);
+    syn::custom_keyword!(pinvoke);
+    syn::custom_keyword!(out);
 }
 
 /// A Rust type token in a method signature (the `@ty` mapping).
@@ -24,6 +26,10 @@ pub(super) enum TyTok {
     Array(Box<TyTok>),
     /// `{ expr }` — an arbitrary `TypeSig` expression.
     Expr(Expr),
+    /// `out T` / `ref T` — a by-reference parameter (`T&`), for a P/Invoke `out`
+    /// argument. Only meaningful in a parameter position; not forwarded as byref
+    /// into a managed body (P/Invoke methods have no body).
+    ByRef(Box<TyTok>),
     /// `bind(T)` — a Rust type `T: DotnetType`, resolved to its .NET type against
     /// the module (so a method can take a `#[derive(DotnetObject)]` value).
     Bind(Box<Type>),
@@ -92,26 +98,33 @@ impl TyTok {
                 )
             }),
             TyTok::Named(id) => {
-                let sig = match id.to_string().as_str() {
-                    "i64" => quote!(INT64),
-                    "i32" => quote!(INT32),
-                    "nint" => quote!(NATIVE_INT),
-                    "f64" => quote!(FLOAT64),
-                    "bool" => quote!(BOOL),
-                    "object" => quote!(OBJECT),
-                    "string" => quote!(STRING),
+                let path = quote!(::hao::dotnet::signature::TypeSig);
+                match id.to_string().as_str() {
+                    "i64" => quote!(#path::INT64),
+                    "i32" => quote!(#path::INT32),
+                    "nint" => quote!(#path::NATIVE_INT),
+                    "f64" => quote!(#path::FLOAT64),
+                    "bool" => quote!(#path::BOOL),
+                    "object" => quote!(#path::OBJECT),
+                    "string" => quote!(#path::STRING),
+                    "u4" => quote!(#path::Primitive(
+                        ::hao::dotnet::signature::PrimitiveType::U4
+                    )),
                     other => {
                         return Err(syn::Error::new(
                             id.span(),
                             format!("unsupported type token `{other}`"),
                         ))
                     }
-                };
-                quote!(::hao::dotnet::signature::TypeSig::#sig)
+                }
             }
             TyTok::Array(elem) => {
                 let elem = elem.type_sig()?;
                 quote!(::hao::dotnet::signature::TypeSig::sz_array(#elem))
+            }
+            TyTok::ByRef(inner) => {
+                let inner = inner.type_sig()?;
+                quote!(::hao::dotnet::signature::TypeSig::ByRef(::std::boxed::Box::new(#inner)))
             }
             TyTok::Expr(e) => quote!(#e),
             TyTok::Void => quote!(::hao::dotnet::signature::TypeSig::VOID),
@@ -126,6 +139,9 @@ impl ToTokens for TyTok {
         match self {
             TyTok::Named(id) => id.to_tokens(out),
             TyTok::Array(elem) => out.extend(quote!([#elem])),
+            // Byref params occur only in P/Invoke sigs, which have no body to
+            // forward to; forward the inner type for completeness.
+            TyTok::ByRef(inner) => inner.to_tokens(out),
             TyTok::Expr(e) => out.extend(quote!({ #e })),
             TyTok::Bind(t) => out.extend(quote!(bind(#t))),
             TyTok::Register(t) => out.extend(quote!(register(#t))),
@@ -142,15 +158,35 @@ pub(super) enum Body {
     Managed(TokenStream),
     /// `= <expr>`
     Expr(Expr),
+    /// `= pinvoke("lib", "entry", <flags>)` — a bodyless P/Invoke (`extern`)
+    /// method. `flags` are space-separated keywords (e.g. `unicode no_mangle
+    /// winapi last_error`) mapped to [`PInvokeMapFlags`].
+    PInvoke {
+        library: LitStr,
+        entry_point: LitStr,
+        flags: Vec<Ident>,
+    },
 }
 
-/// Parse `name: ty, ..` inside already-entered parentheses.
+/// Parse `[out|ref] name: ty, ..` inside already-entered parentheses. A leading
+/// `out`/`ref` makes the parameter by-reference (`ty&`).
 fn parse_params(content: ParseStream) -> syn::Result<Vec<(Ident, TyTok)>> {
     let mut out = Vec::new();
     while !content.is_empty() {
+        let byref = content.peek(Token![ref]) || content.peek(kw::out);
+        if byref {
+            if content.peek(Token![ref]) {
+                content.parse::<Token![ref]>()?;
+            } else {
+                content.parse::<kw::out>()?;
+            }
+        }
         let pname: Ident = content.parse()?;
         content.parse::<Token![:]>()?;
-        let pty: TyTok = content.parse()?;
+        let mut pty: TyTok = content.parse()?;
+        if byref {
+            pty = TyTok::ByRef(Box::new(pty));
+        }
         out.push((pname, pty));
         if content.peek(Token![,]) {
             content.parse::<Token![,]>()?;
@@ -159,7 +195,7 @@ fn parse_params(content: ParseStream) -> syn::Result<Vec<(Ident, TyTok)>> {
     Ok(out)
 }
 
-/// Parse `chain { .. }` | `managed { .. }` | `<expr>` after the `=`.
+/// Parse `chain { .. }` | `managed { .. }` | `pinvoke(..)` | `<expr>` after `=`.
 fn parse_body(input: ParseStream) -> syn::Result<Body> {
     if input.peek(kw::chain) {
         input.parse::<kw::chain>()?;
@@ -171,6 +207,28 @@ fn parse_body(input: ParseStream) -> syn::Result<Body> {
         let inner;
         braced!(inner in input);
         Ok(Body::Managed(inner.parse()?))
+    } else if input.peek(kw::pinvoke) {
+        input.parse::<kw::pinvoke>()?;
+        let args;
+        parenthesized!(args in input);
+        let library: LitStr = args.parse()?;
+        args.parse::<Token![,]>()?;
+        let entry_point: LitStr = args.parse()?;
+        let mut flags = Vec::new();
+        while !args.is_empty() {
+            if args.peek(Token![,]) {
+                args.parse::<Token![,]>()?;
+            }
+            if args.is_empty() {
+                break;
+            }
+            flags.push(args.call(Ident::parse_any)?);
+        }
+        Ok(Body::PInvoke {
+            library,
+            entry_point,
+            flags,
+        })
     } else {
         Ok(Body::Expr(input.parse()?))
     }
@@ -282,6 +340,11 @@ impl MethodDecl {
             syn::bracketed!(attr in input);
             attr.parse::<kw::unmanaged_callers_only>()?;
             unmanaged = true;
+        }
+        // Optional `extern` marks a P/Invoke method (body is `= pinvoke(..)`);
+        // it reads naturally but the body form is what drives codegen.
+        if input.peek(Token![extern]) {
+            input.parse::<Token![extern]>()?;
         }
         input.parse::<Token![fn]>()?;
         let name: Ident = input.parse()?;

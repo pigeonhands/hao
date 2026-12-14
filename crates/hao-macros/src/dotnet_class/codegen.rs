@@ -366,8 +366,38 @@ fn emit_prop(p: &PropDecl, is_static: bool) -> syn::Result<TokenStream> {
     })
 }
 
+/// Map P/Invoke flag keywords (`unicode`, `ansi`, `no_mangle`, `winapi`,
+/// `cdecl`, `stdcall`, `last_error`, ..) to an OR of `PInvokeMapFlags`.
+fn pinvoke_flags(flags: &[Ident]) -> syn::Result<TokenStream> {
+    let path = quote!(::hao::dotnet::md::streams::tables_stream::PInvokeMapFlags);
+    let mut mapped = Vec::new();
+    for f in flags {
+        let variant = match f.to_string().as_str() {
+            "unicode" => quote!(CharSetUnicode),
+            "ansi" => quote!(CharSetAnsi),
+            "auto" => quote!(CharSetAuto),
+            "no_mangle" => quote!(NoMangle),
+            "winapi" => quote!(CallConvWinapi),
+            "cdecl" => quote!(CallConvCdecl),
+            "stdcall" => quote!(CallConvStdcall),
+            "thiscall" => quote!(CallConvThiscall),
+            "fastcall" => quote!(CallConvFastcall),
+            "last_error" => quote!(SupportsLastError),
+            other => {
+                return Err(syn::Error::new(
+                    f.span(),
+                    format!("unknown pinvoke flag `{other}`"),
+                ))
+            }
+        };
+        mapped.push(quote!(#path::#variant));
+    }
+    Ok(quote!(#path::empty() #(| #mapped)*))
+}
+
 /// Register a method (static via `public_static`, or instance via `new` +
-/// `new_instance` when it has a `self` receiver).
+/// `new_instance` when it has a `self` receiver). A `= pinvoke(..)` body emits a
+/// bodyless `extern` P/Invoke method instead.
 fn emit_method(
     m: &MethodDecl,
     is_static_class: bool,
@@ -387,6 +417,33 @@ fn emit_method(
         .iter()
         .map(|(_, t)| t.type_sig())
         .collect::<syn::Result<Vec<_>>>()?;
+
+    // A P/Invoke (`extern`) method: no body, forwarded to a native entry point.
+    // Bound as a `MemberToken` so a sibling managed body can call it by name.
+    if let Some(Body::PInvoke {
+        library,
+        entry_point,
+        flags,
+    }) = &m.body
+    {
+        let flags = pinvoke_flags(flags)?;
+        return Ok(quote! {
+            #[allow(non_snake_case, unused_variables)]
+            let #name = ::hao::dotnet::il::MemberToken::Method(__class.add_method(
+                ::hao::dotnet::entries::Method::new_pinvoke(
+                    #name_str,
+                    ::hao::dotnet::signature::MethodSig::new_static(
+                        #ret,
+                        ::std::vec![#(#param_tys),*],
+                    ),
+                    __module.add_module_ref(#library),
+                    #entry_point,
+                    #flags,
+                ),
+            ));
+        });
+    }
+
     let body_expr = match &m.body {
         Some(Body::Managed(tokens)) => {
             let params = params_section(&m.params);
@@ -400,6 +457,8 @@ fn emit_method(
         }
         // chain/expr: use the phase-1 binding.
         Some(Body::Chain(_)) | Some(Body::Expr(_)) => quote!(#name),
+        // A P/Invoke body is emitted above via an early return.
+        Some(Body::PInvoke { .. }) => unreachable!("pinvoke handled before the body match"),
         None => {
             return Err(syn::Error::new(
                 m.name.span(),
@@ -463,6 +522,12 @@ fn emit_ctor(c: &CtorDecl, idx: usize, shared: &TokenStream) -> syn::Result<Toke
         Body::Chain(_) | Body::Expr(_) => {
             let bind = format_ident!("__ctor_body_{}", idx);
             quote!(#bind)
+        }
+        Body::PInvoke { .. } => {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "a `ctor` cannot be a `pinvoke` method",
+            ))
         }
     };
     Ok(quote! {
@@ -529,7 +594,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
                         let #name = #expr;
                     });
                 }
-                Some(Body::Managed(_)) | None => {}
+                Some(Body::Managed(_)) | Some(Body::PInvoke { .. }) | None => {}
             },
             Item::Ctor(c) => {
                 let bind = format_ident!("__ctor_body_{}", ctor_idx);
@@ -543,7 +608,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
                     Body::Expr(expr) => {
                         binds.extend(quote!(let #bind = #expr;));
                     }
-                    Body::Managed(_) => {}
+                    Body::Managed(_) | Body::PInvoke { .. } => {}
                 }
                 ctor_idx += 1;
             }
