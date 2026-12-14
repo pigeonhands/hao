@@ -148,6 +148,84 @@ fn delegate_mode_hides_static_calls_and_runs() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "via proxy\n");
 }
 
+#[test]
+fn inaccessible_private_target_is_not_proxied() {
+    // A private static method, called from its own type, must NOT be forwarded:
+    // a forwarder in HaoProxies couldn't access it (MethodAccessException).
+    let mut module = Module::new("Priv", ModuleKind::Console, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let secret = program.add_method(
+        Method::new(
+            MethodFlags::Private | MethodFlags::Static | MethodFlags::HideBySig,
+            "Secret",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(1).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.emit(Instruction::call(secret));
+            e.op(OpCode::Pop).ret();
+        })),
+    );
+    module.entry_point = Some(main);
+
+    Obfuscator::new()
+        .add_protection(ReferenceProxy::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    // Main still calls `Secret` directly (not a generated forwarder).
+    let main = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Main")
+        .unwrap();
+    let calls_secret = main
+        .get()
+        .body
+        .clone()
+        .unwrap()
+        .instructions
+        .iter()
+        .any(|i| matches!(&i.operand, Operand::Token(t) if t.name() == "Secret"));
+    assert!(calls_secret, "private target must be left un-proxied");
+}
+
+#[test]
+fn newobj_is_routed_through_proxy() {
+    let mut module = instance_module();
+    Obfuscator::new()
+        .add_protection(ReferenceProxy::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    // Main's `newobj Greeter` is rewritten to a `call` into a static forwarder.
+    let main = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Main")
+        .unwrap();
+    let body = main.get().body.clone().unwrap();
+    assert!(
+        !body.instructions.iter().any(|i| i.opcode == OpCode::Newobj),
+        "newobj should be forwarded away from the call site"
+    );
+    assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Call));
+}
+
 /// A module with an intra-module instance/virtual call, to exercise instance
 /// proxying.
 fn instance_module() -> Module {

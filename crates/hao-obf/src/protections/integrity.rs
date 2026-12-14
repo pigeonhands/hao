@@ -23,6 +23,7 @@ use rsa::{Generate, PrivateKey, PublicKey};
 use sha2::{Digest, Sha256};
 
 use crate::pipeline::{Context, Protection};
+use crate::protections::trailer::{self, MAGIC_INTEGRITY};
 use crate::Result;
 use hao::dotnet::WriterHook;
 use hao::prelude::well_known::{
@@ -101,7 +102,7 @@ struct SignHook {
 impl WriterHook for SignHook {
     fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
         let sig = self.key.sign(bytes);
-        bytes.extend_from_slice(&sig);
+        trailer::append_frame(bytes, &sig, MAGIC_INTEGRITY);
         Ok(())
     }
 }
@@ -149,11 +150,12 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-/// Injects `HaoIntegrity.Verify()`: read the assembly file, SHA-256 all but
-/// the signature trailer, and RSA-verify it against the embedded public key,
-/// `Environment.Exit(0)` on mismatch. The straight-line crypto calls are
-/// expressed with [`managed_body!`]; the two array slices (which need offset
-/// arithmetic and `newarr`) are hand-emitted `Head`/`Tail` helpers.
+/// Injects `HaoIntegrity.Verify()`: read the assembly file, locate this
+/// protection's frame, SHA-256 the body before it, and RSA-verify the frame's
+/// signature against the embedded public key, `Environment.Exit(0)` on mismatch.
+/// The straight-line crypto calls are expressed with [`managed_body!`]; locating
+/// the frame and slicing the body/signature use the shared
+/// [`trailer`](super::trailer) helpers.
 fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method>> {
     let bytes = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
     let byte_tok: MemberToken = module.corlib_type(SystemType::Byte)?.into();
@@ -178,42 +180,16 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
     let get_pkcs1 = module.import_well_known_method(RsaSignaturePaddingMethod::GetPkcs1)?;
     let exit = module.import_well_known_method(EnvironmentMethod::Exit)?;
 
-    // `Head`/`Tail` slice a byte[] (first `len - trailer` / last `trailer`
-    // bytes); hand-emitted (offset arithmetic + newarr), so `Verify` is
-    // straight-line crypto calls.
-    let newarr = |bt: &MemberToken| Instruction::new(OpCode::Newarr, Operand::Token(bt.clone()));
-    let head_body = {
-        let (ba, bc, bt) = (bytes.clone(), block_copy.clone(), byte_tok.clone());
-        Emitter::build(move |e| {
-            let out_len = e.declare_local(TypeSig::INT32);
-            let result = e.declare_local(ba.clone());
-            e.ldarg(0).op(OpCode::Ldlen).op(OpCode::Conv_I4);
-            e.ldarg(1).op(OpCode::Sub).stloc(out_len);
-            e.ldloc(out_len).emit(newarr(&bt)).stloc(result);
-            e.ldarg(0).ldc_i4(0).ldloc(result).ldc_i4(0).ldloc(out_len);
-            e.call(bc).ldloc(result).ret();
-        })
-    };
-    let tail_body = {
-        let (ba, bc, bt) = (bytes.clone(), block_copy.clone(), byte_tok.clone());
-        Emitter::build(move |e| {
-            let result = e.declare_local(ba.clone());
-            e.ldarg(1).emit(newarr(&bt)).stloc(result);
-            e.ldarg(0);
-            e.ldarg(0)
-                .op(OpCode::Ldlen)
-                .op(OpCode::Conv_I4)
-                .ldarg(1)
-                .op(OpCode::Sub);
-            e.ldloc(result).ldc_i4(0).ldarg(1);
-            e.call(bc).ldloc(result).ret();
-        })
-    };
+    // Locating this protection's frame and slicing the body/signature out of the
+    // image use the shared trailer helpers (offset arithmetic + newarr),
+    // so `Verify` is straight-line crypto calls.
+    let frame_start_body = trailer::frame_start_body(MAGIC_INTEGRITY);
+    let slice_body = trailer::slice_body(block_copy.clone(), byte_tok.clone());
 
     let class = hao::dotnet_class! { &mut *module =>
         static class "".HaoIntegrity {
-            fn Head(src: { bytes.clone() }, trailer: i32) -> { bytes.clone() } = head_body;
-            fn Tail(src: { bytes.clone() }, trailer: i32) -> { bytes.clone() } = tail_body;
+            fn FrameStart(data: { bytes.clone() }) -> i32 = frame_start_body;
+            fn Slice(data: { bytes.clone() }, off: i32, len: i32) -> { bytes.clone() } = slice_body;
             fn Verify() -> () = managed {
                 exception: exception,
                 types {
@@ -227,8 +203,8 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
                     get_loc: virtual get_loc,
                     is_null: static is_null,
                     read_all: static read_all,
-                    head: static Head,
-                    tail: static Tail,
+                    frame_start: static FrameStart,
+                    slice: static Slice,
                     sha_hash: static sha_hash,
                     rsa_create: static rsa_create,
                     from_xml: virtual from_xml,
@@ -242,8 +218,9 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
                     let loc: string = asm.get_loc();
                     if is_null(loc) { return; }
                     let data: bytes = read_all(loc);
-                    let prefix: bytes = head(data, const SIG_LEN);
-                    let sig: bytes = tail(data, const SIG_LEN);
+                    let start: i32 = frame_start(data);
+                    let prefix: bytes = slice(data, 0, start);
+                    let sig: bytes = slice(data, start, const SIG_LEN);
                     let hash: bytes = sha_hash(prefix);
                     let rsa: Rsa = rsa_create();
                     rsa.from_xml(str public_xml.clone());

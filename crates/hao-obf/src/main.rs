@@ -8,6 +8,10 @@
 //!       --only <list>       Comma-separated protections to run (default: the recommended set)
 //!       --without <list>    Protections to exclude from the default set
 //!       --rename-public     Also rename externally-visible members
+//!       --rename-mode <m>   Rename style: short (default), sequential or confusable
+//!       --rename-reuse      Reuse token-equal member names across types
+//!       --no-rename-params  Keep original parameter names
+//!       --const-buffer      Pack encrypted literals into one FieldRVA byte[] buffer
 //!       --cf-mode <m>       Control-flow mode: keyed (default), switch or jump
 //!       --symbols <path>    Write the rename symbol map to this file
 //!   -v, --verbose           Print each protection as it runs
@@ -23,6 +27,7 @@ use std::process::ExitCode;
 
 use hao::Module;
 use hao_obf::pipeline::{ProgressEvent, Protection};
+use hao_obf::protections::constants::{Constants, LiteralStorage};
 use hao_obf::protections::controlflow::{ControlFlow, Mode};
 use hao_obf::protections::rename::{NameMode, Rename};
 use hao_obf::{BuiltinProtection, Obfuscator};
@@ -64,6 +69,10 @@ OPTIONS:
         --only <list>      Comma-separated protections to run (default: recommended set)
         --without <list>   Protections to exclude from the default set
         --rename-public    Also rename externally-visible members
+        --rename-mode <m>  Rename style: short (default), sequential or confusable
+        --rename-reuse     Reuse token-equal member names across types
+        --no-rename-params Keep original parameter names (default: rename them)
+        --const-buffer     Pack encrypted literals into one FieldRVA byte[] buffer
         --cf-mode <m>      Control-flow mode: keyed (default), switch or jump
         --symbols <path>   Write the rename symbol map to this file
     -v, --verbose          Print each protection as it runs
@@ -83,6 +92,10 @@ struct Args {
     only: Option<Vec<String>>,
     without: Vec<String>,
     rename_public: bool,
+    rename_mode: NameMode,
+    rename_reuse: bool,
+    rename_params: bool,
+    const_buffer: bool,
     cf_mode: Mode,
     symbols: Option<PathBuf>,
     verbose: bool,
@@ -108,6 +121,8 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
     let (mut only, mut without) = (None, Vec::new());
     let (mut rename_public, mut cf_mode, mut symbols, mut verbose) =
         (false, Mode::KeyedSwitch, None, false);
+    let (mut rename_mode, mut rename_reuse, mut rename_params) = (NameMode::Short, false, true);
+    let mut const_buffer = false;
 
     let mut it = raw.into_iter();
     while let Some(arg) = it.next() {
@@ -126,6 +141,17 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
             "--only" => only = Some(split_list(&value("--only")?)),
             "--without" => without = split_list(&value("--without")?),
             "--rename-public" => rename_public = true,
+            "--rename-mode" => {
+                rename_mode = match value("--rename-mode")?.as_str() {
+                    "short" => NameMode::Short,
+                    "sequential" => NameMode::Sequential,
+                    "confusable" => NameMode::Confusable,
+                    other => return Err(format!("invalid --rename-mode: {other}")),
+                }
+            }
+            "--rename-reuse" => rename_reuse = true,
+            "--no-rename-params" => rename_params = false,
+            "--const-buffer" => const_buffer = true,
             "--cf-mode" => {
                 cf_mode = match value("--cf-mode")?.as_str() {
                     "keyed" => Mode::KeyedSwitch,
@@ -159,6 +185,10 @@ fn parse(raw: Vec<String>) -> Result<Args, String> {
         only,
         without,
         rename_public,
+        rename_mode,
+        rename_reuse,
+        rename_params,
+        const_buffer,
         cf_mode,
         symbols,
         verbose,
@@ -233,11 +263,19 @@ fn build(args: &Args, selected: &[String]) -> Obfuscator {
         }
         let proto = match proto {
             BuiltinProtection::Rename(_) => BuiltinProtection::Rename(Rename {
-                mode: NameMode::Short,
+                mode: args.rename_mode,
                 rename_public: args.rename_public,
+                reuse: args.rename_reuse,
+                rename_params: args.rename_params,
             }),
             BuiltinProtection::ControlFlow(_) => {
                 BuiltinProtection::ControlFlow(ControlFlow { mode: args.cf_mode })
+            }
+            BuiltinProtection::Constants(c) if args.const_buffer => {
+                BuiltinProtection::Constants(Constants {
+                    storage: LiteralStorage::Buffer,
+                    ..c
+                })
             }
             other => other,
         };

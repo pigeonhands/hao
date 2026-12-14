@@ -161,6 +161,7 @@ fn full_pipeline_with_constants_runs() {
         .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
+            ..Default::default()
         })
         .obfuscate(&mut module)
         .unwrap();
@@ -233,11 +234,71 @@ fn encrypts_numbers() {
             strings: false,
             numbers: true,
             arrays: false,
+            ..Default::default()
         })
         .obfuscate(&mut module)
         .unwrap();
     assert!(!has_ldc_i4(&module, 123456), "numeric literal must be gone");
     match run_named(&module, "Num", "constants_num") {
+        Some(stdout) => assert_eq!(stdout, "123456\n"),
+        None => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+#[test]
+fn buffer_mode_strings_run_under_dotnet() {
+    use hao_obf::protections::constants::LiteralStorage;
+    let mut module = greeting_module();
+    assert!(any_ldstr_equals(&module, "hello secret world"));
+    Obfuscator::new()
+        .add_protection(Constants {
+            storage: LiteralStorage::Buffer,
+            ..Default::default()
+        })
+        .obfuscate(&mut module)
+        .unwrap();
+    // Plaintext gone, and no `ldstr` of the encoded blob remains at a call site:
+    // the bytes live in the FieldRVA buffer type instead.
+    assert!(!any_ldstr_equals(&module, "hello secret world"));
+    assert!(
+        module
+            .all_types()
+            .iter()
+            .any(|t| t.get().name == "HaoConstBuffer"),
+        "FieldRVA buffer type injected"
+    );
+    assert!(
+        module
+            .all_methods()
+            .iter()
+            .filter(|m| m.get().name == "Main")
+            .all(|m| m.get().body.as_ref().is_some_and(|b| !b
+                .instructions
+                .iter()
+                .any(|i| matches!(i.opcode, OpCode::Ldstr)))),
+        "no ldstr blobs left at the call sites"
+    );
+    match run(&module, "constants_buffer_str") {
+        Some(stdout) => assert_eq!(stdout, "hello secret world\nünïcödé ✓\n"),
+        None => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+#[test]
+fn buffer_mode_numbers_run_under_dotnet() {
+    use hao_obf::protections::constants::LiteralStorage;
+    let mut module = number_module();
+    Obfuscator::new()
+        .add_protection(Constants {
+            strings: false,
+            numbers: true,
+            arrays: false,
+            storage: LiteralStorage::Buffer,
+        })
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(!has_ldc_i4(&module, 123456), "numeric literal must be gone");
+    match run_named(&module, "Num", "constants_buffer_num") {
         Some(stdout) => assert_eq!(stdout, "123456\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }

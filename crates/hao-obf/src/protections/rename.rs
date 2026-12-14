@@ -1,6 +1,14 @@
 //! The rename protection: replaces type, method and field names with generated
 //! ones, relying on hao's shared entry handles to update references.
 //!
+//! Hostility options: [`NameMode::Confusable`] draws names from Unicode
+//! homoglyph letters (still loads, near-impossible to read);
+//! [`Rename::reuse`] gives members of different types *token-equal* names (the
+//! same short string recurs, so they differ only by metadata token); and
+//! [`Rename::rename_params`] (on by default) also rewrites parameter names.
+//! Every type/method/field rename is still recorded in the symbol map, so
+//! `symbols.map` recovery keeps working.
+//!
 //! What is *not* renamed (first-cut, correctness-first policy): the global
 //! `<Module>` type and the marker type; constructors and other special-name
 //! methods (property/event accessors, operators); virtual methods (renaming an
@@ -21,6 +29,17 @@ use hao::prelude::*;
 /// name is a legal identifier.
 const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+/// Confusable identifier characters for [`NameMode::Confusable`]: Unicode letters
+/// that look (nearly) identical to common Latin letters — Cyrillic and Greek
+/// homoglyphs plus a dotless `ı`. All are letters valid in CLI metadata names, so
+/// the output still loads, but names like `оо` / `аı` are near-impossible to read
+/// or tell apart. (Homoglyph letters, not control/zero-width codepoints, so the
+/// runtime always accepts them.)
+const CONFUSABLE: &[char] = &[
+    'о', 'О', 'с', 'С', 'е', 'а', 'А', 'р', 'Р', 'х', 'Х', 'і', 'ѕ', 'ј', 'ı', 'ο', 'Ο', 'ν', 'κ',
+    'ρ', 'τ', 'υ', 'Α', 'Β', 'Ε', 'Η', 'Ι', 'Κ', 'Μ', 'Ν', 'Ο', 'Ρ', 'Τ', 'Χ',
+];
+
 /// How new identifiers are produced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
@@ -30,6 +49,9 @@ pub enum NameMode {
     Short,
     /// Sequential names assigned in shuffled visitation order.
     Sequential,
+    /// Confusable names built from Unicode homoglyph letters (see [`CONFUSABLE`]):
+    /// maximally hostile to read while still loading. Assigned sequentially.
+    Confusable,
 }
 
 /// The rename protection.
@@ -41,6 +63,16 @@ pub struct Rename {
     /// Also rename externally-visible (public) members. Off by default, because
     /// it breaks other assemblies that reference this one.
     pub rename_public: bool,
+    /// Reuse (token-equal) member names across types: every type's members draw
+    /// from the same tiny name pool, so they are distinguishable only by
+    /// metadata token. Type names stay unique (CLI requires it within a
+    /// namespace). Off by default.
+    pub reuse: bool,
+    /// Also rename method parameter names (purely cosmetic metadata). Applies
+    /// only to parameters of methods that are themselves rename-eligible by
+    /// visibility, so public API parameter names (used by named arguments in
+    /// other assemblies) are left intact unless `rename_public` is set.
+    pub rename_params: bool,
 }
 
 impl Default for Rename {
@@ -48,6 +80,8 @@ impl Default for Rename {
         Self {
             mode: NameMode::Short,
             rename_public: false,
+            reuse: false,
+            rename_params: true,
         }
     }
 }
@@ -67,6 +101,29 @@ fn base_encode(mut n: u64, charset: &[u8]) -> String {
     String::from_utf8(out).expect("alphabet is ascii")
 }
 
+/// Base-N encoding of `n` over a `char` `charset` (for the multi-byte confusable
+/// alphabet), most-significant digit first.
+fn base_encode_chars(mut n: u64, charset: &[char]) -> String {
+    let base = charset.len() as u64;
+    let mut out = Vec::new();
+    loop {
+        out.push(charset[(n % base) as usize]);
+        n /= base;
+        if n == 0 {
+            break;
+        }
+    }
+    out.iter().rev().collect()
+}
+
+/// Encodes `n` as an identifier using the alphabet for `mode`.
+fn encode_name(n: u64, mode: NameMode) -> String {
+    match mode {
+        NameMode::Confusable => base_encode_chars(n, CONFUSABLE),
+        NameMode::Short | NameMode::Sequential => base_encode(n, ALPHABET),
+    }
+}
+
 /// FNV-1a hash of a string, used to seed per-name generation in `Short` mode.
 fn fnv1a(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -83,6 +140,11 @@ struct NameGenerator {
     seed: u64,
     counter: u64,
     used: HashSet<String>,
+    /// Names handed out by [`generate_reused`](Self::generate_reused). Kept
+    /// distinct from `used` so they may recur across types, but still avoided by
+    /// the globally-unique [`generate`](Self::generate) (e.g. for type names and
+    /// virtual-group renames) so a unique name never shadows a reused one.
+    reused_names: HashSet<String>,
 }
 
 impl NameGenerator {
@@ -92,6 +154,7 @@ impl NameGenerator {
             seed,
             counter: 0,
             used: HashSet::new(),
+            reused_names: HashSet::new(),
         }
     }
 
@@ -103,7 +166,7 @@ impl NameGenerator {
     /// A new identifier not equal to any reserved or previously generated one.
     fn generate(&mut self, original: &str) -> String {
         let mut n = match self.mode {
-            NameMode::Sequential => {
+            NameMode::Sequential | NameMode::Confusable => {
                 let c = self.counter;
                 self.counter += 1;
                 c
@@ -111,13 +174,32 @@ impl NameGenerator {
             NameMode::Short => Random::new(self.seed ^ fnv1a(original)).next_u64(),
         };
         loop {
-            let name = base_encode(n, ALPHABET);
-            if !self.used.contains(&name) {
+            let name = encode_name(n, self.mode);
+            if !self.used.contains(&name) && !self.reused_names.contains(&name) {
                 self.used.insert(name.clone());
                 return name;
             }
             // Perturb and retry on collision.
             n = n.wrapping_add(1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+    }
+
+    /// A *reused* (token-equal) identifier: the smallest name over the active
+    /// alphabet not already taken in `scope`. Because `scope` is per declaring
+    /// type, the same short names (`o`, `oo`, …) recur across types — members are
+    /// then distinguishable only by metadata token, hostile to a decompiler.
+    /// `scope` is pre-seeded with the type's retained member names, so reuse
+    /// never collides with a member left un-renamed.
+    fn generate_reused(&mut self, scope: &mut HashSet<String>) -> String {
+        let mut n = 0u64;
+        loop {
+            let name = encode_name(n, self.mode);
+            if !scope.contains(&name) {
+                scope.insert(name.clone());
+                self.reused_names.insert(name.clone());
+                return name;
+            }
+            n += 1;
         }
     }
 }
@@ -168,6 +250,33 @@ impl Rename {
         }
         let public = (fd.flags & FieldFlags::FieldAccessMask) == FieldFlags::Public;
         !self.skip_visibility(public && ty.get().is_visible())
+    }
+
+    /// Whether a method's *parameter names* may be renamed: cosmetic, so the only
+    /// bars are P/Invoke (the entry-point marshalling can key on names) and
+    /// externally-visible methods (named arguments in other assemblies) unless
+    /// `rename_public`. Unlike [`can_rename_method`](Self::can_rename_method),
+    /// virtual and special-name methods are fine — only their *parameter* names
+    /// change, not any linkage.
+    fn can_rename_params(&self, ty: &Entry<TypeDef>, method: &Entry<Method>) -> bool {
+        let md = method.get();
+        if md.impl_map.is_some() {
+            return false;
+        }
+        !self.skip_visibility(md.is_public() && ty.get().is_visible())
+    }
+}
+
+/// Renames a method's parameter names (sequence ≥ 1; sequence 0 is the return
+/// value) to short identifiers over the alphabet for `mode`. Purely cosmetic
+/// metadata, so it isn't recorded in the symbol map.
+fn rename_param_names(method: &Entry<Method>, mode: NameMode) {
+    let params = method.get().params.clone();
+    for p in &params {
+        let seq = p.get().sequence;
+        if seq >= 1 {
+            p.get_mut().name = encode_name((seq - 1) as u64, mode);
+        }
     }
 }
 
@@ -228,7 +337,28 @@ impl Protection for Rename {
             let unique = |n: &str| method_names.iter().filter(|x| x.as_str() == n).count() == 1;
             let ty_generic = !ty.get().generic_params.is_empty();
 
+            // In reuse mode, members of this type draw token-equal names from a
+            // per-type scope seeded with the names that stay (members we don't
+            // rename here), so a reused name never shadows a retained one.
+            let mut reuse_scope = self.reuse.then(|| {
+                let mut scope = HashSet::new();
+                for m in &methods {
+                    if !self.can_rename_method(ty, m) {
+                        scope.insert(m.get().name.clone());
+                    }
+                }
+                for f in &fields {
+                    if !self.can_rename_field(ty, f) {
+                        scope.insert(f.get().name.clone());
+                    }
+                }
+                scope
+            });
+
             for method in &methods {
+                if self.rename_params && self.can_rename_params(ty, method) {
+                    rename_param_names(method, self.mode);
+                }
                 if !self.can_rename_method(ty, method) {
                     continue;
                 }
@@ -239,7 +369,10 @@ impl Protection for Rename {
                 if ty_generic && !unique(&original) {
                     continue;
                 }
-                let new = generator.generate(&original);
+                let new = match reuse_scope.as_mut() {
+                    Some(scope) => generator.generate_reused(scope),
+                    None => generator.generate(&original),
+                };
                 method.get_mut().name = new.clone();
                 if unique(&original) {
                     fixup_member_refs(&member_refs, ty, &original, &new, RefKind::Method);
@@ -252,7 +385,10 @@ impl Protection for Rename {
                     continue;
                 }
                 let original = field.get().name.clone();
-                let new = generator.generate(&original);
+                let new = match reuse_scope.as_mut() {
+                    Some(scope) => generator.generate_reused(scope),
+                    None => generator.generate(&original),
+                };
                 field.get_mut().name = new.clone();
                 fixup_member_refs(&member_refs, ty, &original, &new, RefKind::Field);
                 cx.symbols
@@ -490,6 +626,29 @@ mod tests {
             let o = format!("Thing{i}");
             assert_eq!(a.generate(&o), b.generate(&o));
         }
+    }
+
+    #[test]
+    fn reused_names_recur_across_scopes() {
+        let mut g = NameGenerator::new(NameMode::Short, 0);
+        let mut scope_a = HashSet::new();
+        let mut scope_b = HashSet::new();
+        // Each scope hands out the same short names in the same order.
+        let a0 = g.generate_reused(&mut scope_a);
+        let a1 = g.generate_reused(&mut scope_a);
+        let b0 = g.generate_reused(&mut scope_b);
+        assert_ne!(a0, a1, "distinct within a scope");
+        assert_eq!(a0, b0, "reused across scopes (token-equal)");
+        // A globally-unique name never shadows a reused one.
+        let unique = g.generate("x");
+        assert!(!g.reused_names.contains(&unique));
+    }
+
+    #[test]
+    fn confusable_names_are_non_ascii() {
+        let mut g = NameGenerator::new(NameMode::Confusable, 7);
+        let name = g.generate("Thing");
+        assert!(!name.is_ascii(), "confusable names use homoglyph letters");
     }
 
     #[test]

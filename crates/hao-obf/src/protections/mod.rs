@@ -10,6 +10,7 @@ pub mod anti_ildasm;
 pub mod anti_tamper;
 pub mod arithmetic;
 pub mod builtin;
+pub(crate) mod const_buffer;
 pub mod constant_pool;
 pub mod constants;
 pub mod controlflow;
@@ -22,6 +23,7 @@ pub mod opaque_field;
 pub mod reference_proxy;
 pub mod rename;
 pub mod resources;
+pub(crate) mod trailer;
 pub mod typescramble;
 pub mod vm;
 
