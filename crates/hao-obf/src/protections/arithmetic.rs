@@ -1,20 +1,28 @@
 //! The arithmetic protection: integer constant mutation.
 //!
-//! Each 32-bit integer load (`ldc.i4` and its short forms) is replaced with an
-//! equal arithmetic expression that computes the same value, so the literal no
-//! longer appears in the IL: a reader (or a scanner) sees arithmetic rather than
-//! the constant.
+//! Each 32-bit integer load (`ldc.i4` and its short forms) is replaced with a
+//! randomized chain of value-preserving integer operations that computes the
+//! same value, so the literal no longer appears in the IL. Each site gets a
+//! fresh chain: a random base literal followed by a random-length run of
+//! `add`/`sub`/`xor` steps against random literals, every step inverted so the
+//! chain evaluates back to the original constant under unchecked 32-bit wrapping
+//! (matching .NET `int` arithmetic, where `add`/`sub` do not overflow-check).
 //!
-//! The current masking is a single `ldc (V ^ K); ldc K; xor` for a random `K`
-//! (`(V ^ K) ^ K == V`). That one fixed identity is weak — a follow-up
-//! strengthens this into a randomized family of value-preserving identities. The
-//! strength of the mutation is chosen on its own merits, never with regard to
-//! what any deobfuscator can fold back.
+//! Randomizing the op mix and depth per site defeats fixed reverse-codebook /
+//! peephole matchers and hurts readability. An analyzer that actually evaluates
+//! the (all-constant) chain still recovers the value — that is expected; the
+//! strength is chosen on its own merits, never with regard to what any
+//! deobfuscator can fold back.
 
 use hao::dotnet::il::{Const, Instruction, OpCode};
 
 use crate::pipeline::{Context, Protection};
+use crate::rng::Random;
 use crate::Result;
+
+/// The chain carries 1..=`MAX_DEPTH` `add`/`sub`/`xor` steps on top of the base
+/// literal, so the original constant never survives and the shape varies.
+const MAX_DEPTH: u32 = 4;
 
 /// Integer constant-to-expression mutation (see [module docs](self)).
 #[derive(Debug, Clone, Default)]
@@ -45,12 +53,10 @@ impl Protection for Arithmetic {
             // (and never revisits the `ldc`s this protection just emitted).
             for i in (0..body.instructions.len()).rev() {
                 if let Some(Const::I4(value)) = body.instructions[i].const_value() {
-                    let key = rng.next_u32() as i32;
-                    body.instructions[i] = Instruction::ldc_i4(value ^ key);
-                    body.insert(
-                        i + 1,
-                        [Instruction::ldc_i4(key), Instruction::simple(OpCode::Xor)],
-                    );
+                    let mut seq = mutate_constant(&mut rng, value);
+                    // seq[0] replaces the original load; the rest follow it.
+                    body.instructions[i] = seq.remove(0);
+                    body.insert(i + 1, seq);
                     mutated += 1;
                 }
             }
@@ -58,6 +64,36 @@ impl Protection for Arithmetic {
         cx.report_count(mutated, "constants mutated");
         Ok(())
     }
+}
+
+/// Build a value-preserving instruction chain that pushes `value`.
+///
+/// Returns `ldc base; (ldc k; op)+` where each `op` (`add`/`sub`/`xor`) is
+/// inverted so the sequence evaluates back to `value` under unchecked 32-bit
+/// wrapping. Always at least one step, so the literal never survives verbatim.
+fn mutate_constant(rng: &mut Random, value: i32) -> Vec<Instruction> {
+    let depth = 1 + rng.below(MAX_DEPTH);
+    // Peel steps off the outside, tracking the value the remaining prefix must
+    // still produce; `acc` ends as the base literal to load first.
+    let mut acc = value;
+    let mut steps: Vec<(OpCode, i32)> = Vec::with_capacity(depth as usize);
+    for _ in 0..depth {
+        let k = rng.next_u32() as i32;
+        let (op, prev) = match rng.below(3) {
+            0 => (OpCode::Add, acc.wrapping_sub(k)), // prev + k == acc
+            1 => (OpCode::Sub, acc.wrapping_add(k)), // prev - k == acc
+            _ => (OpCode::Xor, acc ^ k),             // prev ^ k == acc
+        };
+        steps.push((op, k));
+        acc = prev;
+    }
+    let mut out = Vec::with_capacity(1 + steps.len() * 2);
+    out.push(Instruction::ldc_i4(acc));
+    for (op, k) in steps.into_iter().rev() {
+        out.push(Instruction::ldc_i4(k));
+        out.push(Instruction::simple(op));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -108,8 +144,50 @@ mod tests {
         let mut progress = NoProgress;
         let mut cx = Context::new(&mut module, 1, &mut progress);
         Arithmetic::new().run(&mut cx).unwrap();
-        // The literal is gone, replaced by `ldc (1337^k); ldc k; xor`.
+        // The literal is gone, replaced by a value-preserving arithmetic chain.
         assert!(!holds_i4(&module, 1337), "literal should be mutated away");
-        assert!(has_opcode(&module, OpCode::Xor), "mutation emits an xor");
+        assert!(
+            has_opcode(&module, OpCode::Add)
+                || has_opcode(&module, OpCode::Sub)
+                || has_opcode(&module, OpCode::Xor),
+            "mutation emits an add/sub/xor chain"
+        );
+    }
+
+    /// Evaluate an emitted chain on a tiny stack (the only opcodes it can
+    /// contain are `ldc.i4`, `add`, `sub`, `xor`).
+    fn eval_chain(seq: &[hao::dotnet::il::Instruction]) -> i32 {
+        let mut stack: Vec<i32> = Vec::new();
+        for insn in seq {
+            if let Some(Const::I4(v)) = insn.const_value() {
+                stack.push(v);
+            } else {
+                let b = stack.pop().expect("rhs");
+                let a = stack.pop().expect("lhs");
+                stack.push(match insn.opcode {
+                    OpCode::Add => a.wrapping_add(b),
+                    OpCode::Sub => a.wrapping_sub(b),
+                    OpCode::Xor => a ^ b,
+                    other => panic!("unexpected opcode in chain: {other:?}"),
+                });
+            }
+        }
+        assert_eq!(stack.len(), 1, "chain leaves exactly one value");
+        stack[0]
+    }
+
+    #[test]
+    fn chain_is_value_preserving() {
+        // The chain must reproduce the constant for a spread of values across
+        // many random streams — correctness proven by evaluation, independent of
+        // any deobfuscator.
+        let mut rng = crate::rng::Random::new(0xC0FFEE);
+        for value in [0i32, 1, -1, 1337, i32::MIN, i32::MAX, -0x4000_0001] {
+            for _ in 0..500 {
+                let seq = super::mutate_constant(&mut rng, value);
+                assert!(seq.len() >= 3, "at least ldc; ldc; op");
+                assert_eq!(eval_chain(&seq), value, "chain must reproduce {value}");
+            }
+        }
     }
 }

@@ -55,21 +55,31 @@ fn deobfuscates_arithmetic_mutation() {
         .obfuscate(&mut module)
         .unwrap();
 
-    // Obfuscated: the literal is gone, replaced by `ldc (V^k); ldc k; xor`.
+    // Obfuscated: the literal is gone, replaced by a value-preserving chain of
+    // add/sub/xor steps (randomized per site — no fixed shape to assert).
     let obf = get_body(&module);
     assert!(
         !holds_i4(&obf, VALUE),
         "hao-obf should have mutated the literal"
     );
-    assert!(has_opcode(&obf, OpCode::Xor), "mutation emits an xor");
+    assert!(
+        has_opcode(&obf, OpCode::Add)
+            || has_opcode(&obf, OpCode::Sub)
+            || has_opcode(&obf, OpCode::Xor),
+        "mutation emits an arithmetic chain"
+    );
 
-    // Deobfuscate: HaoObf auto-detects via the marker; the generic constant fold
-    // collapses the arithmetic back to the original load.
+    // Deobfuscate (best-effort): the IL-interpreter constant fold collapses the
+    // all-constant chain back to the original load. The obf does not shape its
+    // output for the deob; this asserts the deob's folder is strong enough to
+    // win here, not that the obf cooperated.
     let module = hao_deob::deobfuscate(module).unwrap();
     let deob = get_body(&module);
     assert!(holds_i4(&deob, VALUE), "the constant should be recovered");
     assert!(
-        !has_opcode(&deob, OpCode::Xor),
-        "the xor should be folded away"
+        !has_opcode(&deob, OpCode::Add)
+            && !has_opcode(&deob, OpCode::Sub)
+            && !has_opcode(&deob, OpCode::Xor),
+        "the arithmetic chain should be folded away"
     );
 }
