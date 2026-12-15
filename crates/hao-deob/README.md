@@ -7,6 +7,15 @@ obfuscator's passes, and get back a cleaned `Module` to write out. Everything is
 abstract interpretation plus algorithm reimplementation — so it never executes the target and
 has no runtime dependency. First target: **ConfuserEx**.
 
+**Benchmark: real-world obfuscator output.** hao-deob is measured against assemblies produced
+by the real tools — the ConfuserEx, Babel and Agile.NET corpora are its primary yardstick, not
+any single cooperating producer. The sibling obfuscator [`hao-obf`](../hao-obf) is an
+*independent adversary*: hao-deob reverse-engineers its formats (e.g. the VM bytecode in
+`passes::vm_isa`) rather than importing them, and never relies on hao-obf shaping its output to
+be reversible. Consequently the hao-obf round-trip tests are **best-effort** — hao-deob wins
+where its analysis is strong enough and is allowed to lose where a strengthened protection
+defeats it. hao-deob takes no non-dev dependency on hao-obf.
+
 **Work in progress.** What's here so far:
 
 - [x] `blocks`: a mutable basic-block CFG over a `hao` method body that round-trips to IL, with
@@ -58,9 +67,9 @@ has no runtime dependency. First target: **ConfuserEx**.
       recognize the injected `HaoVm` interpreter by its stable surface (a static `HaoVm` with a
       `Run` method and a table-building `.cctor`), statically read the `.cctor` to recover the
       bytecode blob + LCG key, the opcode-tag permutation (`OpMap`), the per-method entry offsets,
-      and the method/field/string tables, then decrypt and decode each method (reusing hao-obf's
-      public ISA decoder) and lift every `VmInstr` back to CIL onto its stub — so the `HaoVm` type
-      falls dead and is removed. Covers the integer core — 32- and 64-bit (`ldc.i8`, `conv.*`,
+      and the method/field/string tables, then decrypt and decode each method with hao-deob's
+      **own** reverse-engineered decoder (`passes::vm_isa`, no hao-obf dependency) and lift every
+      `VmInstr` back to CIL onto its stub — so the `HaoVm` type falls dead and is removed. Covers the integer core — 32- and 64-bit (`ldc.i8`, `conv.*`,
       long arithmetic) — calls, `ldstr` and field access (`ldfld`/`ldsfld`/`stsfld`); each
       recovered local's width (`int32`/`int64`) is inferred by abstract interpretation of the
       lifted stream
