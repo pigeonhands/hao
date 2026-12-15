@@ -189,6 +189,18 @@ fn parse_index(input: ParseStream) -> syn::Result<Operand> {
     content.parse()
 }
 
+/// Parse an operand that may additionally be a compile-time `const <expr>`
+/// (lowered to `ldc.i4 <expr>`, mirroring the `const` call argument / result
+/// source). Used where an operand position accepts a Rust-evaluated constant:
+/// the RHS of a static-field write and the count of an `array(..)` allocation.
+fn parse_operand_or_const(input: ParseStream) -> syn::Result<Operand> {
+    if input.peek(Token![const]) {
+        input.parse::<Token![const]>()?;
+        return Ok(Operand::Const(input.parse()?));
+    }
+    input.parse()
+}
+
 /// Whether the stream starts with `typeof(` (a reserved word, so it is matched
 /// with `parse_any` rather than as a custom keyword).
 fn peek_typeof(input: ParseStream) -> bool {
@@ -583,12 +595,14 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         input.parse::<Token![;]>()?;
         return Ok(Stmt::LetTypeof { dst, ty, target });
     }
-    // `array(n)` — allocate an array of the declared `[T]` element type (`newarr`).
+    // `array(n)` — allocate an array of the declared `[T]` element type
+    // (`newarr`). The count is a managed local, an integer literal, or a
+    // compile-time `const <expr>`.
     if input.peek(kw::array) && input.peek2(syn::token::Paren) {
         input.parse::<kw::array>()?;
         let content;
         parenthesized!(content in input);
-        let n: Operand = content.parse()?;
+        let n = parse_operand_or_const(&content)?;
         input.parse::<Token![;]>()?;
         return Ok(Stmt::LetArrayAlloc { dst, ty, n });
     }
@@ -721,12 +735,13 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
 
 fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
     let x: Ident = input.parse()?;
-    // `Type::Field = v;` or `Type::Field = a <op> b;` — a static field write (`stsfld`).
+    // `Type::Field = v;` or `Type::Field = a <op> b;` — a static field write
+    // (`stsfld`). The written value may be a compile-time `const <expr>`.
     if input.peek(Token![::]) {
         input.parse::<Token![::]>()?;
         let field: Ident = input.parse()?;
         input.parse::<Token![=]>()?;
-        let a: Operand = input.parse()?;
+        let a = parse_operand_or_const(input)?;
         if input.peek(Token![;]) {
             input.parse::<Token![;]>()?;
             return Ok(Stmt::StaticFieldStore {

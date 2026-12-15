@@ -82,6 +82,11 @@ pub(crate) struct Catch {
 pub(crate) enum Operand {
     Local(Ident),
     Int(TokenStream),
+    /// `const <expr>` — a Rust expression evaluated at macro-expansion time and
+    /// pushed with `ldc.i4` (the same lowering as a `const` call argument /
+    /// result source). Accepted where an operand may be a compile-time value: the
+    /// RHS of a static-field write and the count of an `array(..)` allocation.
+    Const(Expr),
     /// A float literal (`ldc.r8`). The stack's unified `F` type lets an `r8`
     /// literal mix with `r4`/`r8` locals in arithmetic, so a single variant
     /// suffices; a typed bare constant (`let x: f32 = …;`) narrows to `r4`.

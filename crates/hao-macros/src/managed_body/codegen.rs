@@ -179,6 +179,9 @@ impl Operand {
         match self {
             Operand::Local(id) => quote!(#id.load(__e);),
             Operand::Int(toks) => quote!(__e.ldc_i4(#toks);),
+            // `const <expr>`: a Rust-evaluated constant, pushed with `ldc.i4`
+            // (identical to the `const` call argument / result-source lowering).
+            Operand::Const(e) => quote!(__e.ldc_i4(#e);),
             // A float operand pushes an `r8` constant; the stack's unified `F`
             // type lets it mix with `r4`/`r8` locals in arithmetic.
             Operand::Float(toks) => {
@@ -197,7 +200,11 @@ fn emit_const(ty: &LocalType, v: &Operand) -> TokenStream {
         Operand::Int(toks) | Operand::Float(toks) => toks,
         // `let x: object = null;` — a null reference, independent of the type.
         Operand::Null => return quote!(__e.ldnull();),
-        Operand::Local(_) => return quote!(::core::compile_error!("a bare constant is a literal");),
+        // A bare `let` RHS is a literal; a local or `const <expr>` never reaches
+        // here (both are parsed only at the operand sites that accept them).
+        Operand::Local(_) | Operand::Const(_) => {
+            return quote!(::core::compile_error!("a bare constant is a literal");)
+        }
     };
     match (ty, v) {
         (LocalType::F32, _) => {
@@ -214,7 +221,7 @@ fn emit_const(ty: &LocalType, v: &Operand) -> TokenStream {
         (_, Operand::Float(_)) => {
             quote!(__e.load_const(&::hao::dotnet::il::Const::R8(#toks as f64));)
         }
-        (_, Operand::Local(_) | Operand::Null) => unreachable!(),
+        (_, Operand::Local(_) | Operand::Null | Operand::Const(_)) => unreachable!(),
     }
 }
 
@@ -798,7 +805,7 @@ fn autobox_for_object_array(arr: &Ident, val: &Operand, ctx: &GroupCtx) -> Token
             Some(t) => t.clone(),
             None => return TokenStream::new(),
         },
-        Operand::Int(_) => LocalType::I32,
+        Operand::Int(_) | Operand::Const(_) => LocalType::I32,
         Operand::Float(_) => LocalType::F64,
         Operand::Null => return TokenStream::new(),
     };
@@ -1644,7 +1651,7 @@ fn collect_type_tokens(
                 if is_object_array {
                     match val {
                         Operand::Local(x) => add_box_local(out, x),
-                        Operand::Int(_) => add(out, &LocalType::I32),
+                        Operand::Int(_) | Operand::Const(_) => add(out, &LocalType::I32),
                         Operand::Float(_) => add(out, &LocalType::F64),
                         Operand::Null => {}
                     }
