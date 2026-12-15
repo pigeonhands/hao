@@ -218,6 +218,24 @@ impl Module {
         self.module.get().name.clone()
     }
 
+    /// The kind of image this module is (`Dll`/`Console`/`Windows`), which sets
+    /// the PE subsystem when written.
+    pub fn kind(&self) -> super::ModuleKind {
+        self.kind
+    }
+
+    /// The assembly's simple name: the assembly-definition name if present,
+    /// otherwise the module file name with its extension stripped.
+    pub fn assembly_name(&self) -> String {
+        if let Some(assembly) = &self.assembly {
+            return assembly.get().name.clone();
+        }
+        let name = self.name();
+        name.rsplit_once('.')
+            .map(|(stem, _)| stem.to_string())
+            .unwrap_or(name)
+    }
+
     /// All types including nested ones, depth first, as a lazy iterator — walked
     /// without collecting into a `Vec`, so callers that only need some of them (or
     /// want to iterate repeatedly) don't pay for the whole walk each time. See

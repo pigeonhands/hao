@@ -49,7 +49,7 @@ pub(super) fn fix_section_overlaps(image: &mut PEImageDef, section_alignment: us
     let entry = image.optional_header.standard_fields.address_of_entry_point;
     if entry != 0 {
         for &(old_va, new_va, old_vsize) in &deltas {
-            if entry >= old_va && entry < old_va + old_vsize {
+            if entry >= old_va && entry < old_va.saturating_add(old_vsize) {
                 image.optional_header.standard_fields.address_of_entry_point =
                     new_va + (entry - old_va);
                 break;
@@ -70,7 +70,9 @@ fn relocate_data_directories(dirs: &mut DataDirectories, deltas: &[(u32, u32, u3
             continue;
         }
         for &(old_va, new_va, old_vsize) in deltas {
-            if dir.virtual_address >= old_va && dir.virtual_address < old_va + old_vsize {
+            if dir.virtual_address >= old_va
+                && dir.virtual_address < old_va.saturating_add(old_vsize)
+            {
                 dirs.set_directory(
                     name,
                     ImageDataDirectory {
