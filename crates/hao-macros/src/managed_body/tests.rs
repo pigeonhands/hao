@@ -252,6 +252,34 @@ fn array_box_cast_forms_lower_to_expected_opcodes() {
 }
 
 #[test]
+fn typeof_and_init_array_lower_to_ldtoken_and_calls() {
+    let s = expand_str(quote! {
+        module: m,
+        types { Holder: class(h) },
+        methods { take: static &t },
+        params(buf: [u8]),
+        result: (),
+        body {
+            let ty: object = typeof(i32);   // ldtoken + GetTypeFromHandle
+            take(typeof(string));           // typeof as an argument
+            init_array(buf, Holder::Data);  // ldtoken field + InitializeArray
+        }
+    });
+    assert!(
+        s.matches("ldtoken").count() >= 3,
+        "two typeofs and one init_array emit ldtoken: {s}"
+    );
+    assert!(
+        s.contains("GetTypeFromHandle") && s.contains("__gettypefromhandle"),
+        "typeof imports and calls Type.GetTypeFromHandle: {s}"
+    );
+    assert!(
+        s.contains("InitializeArray") && s.contains("__init_array"),
+        "init_array imports and calls RuntimeHelpers.InitializeArray: {s}"
+    );
+}
+
+#[test]
 fn box_of_reference_local_loads_without_boxing() {
     // A `box` of an already-reference local (object) is a plain load, not a `box`.
     let s = expand_str(quote! {

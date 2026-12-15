@@ -37,6 +37,7 @@ pub(super) mod kw {
     syn::custom_keyword!(null);
     syn::custom_keyword!(array);
     syn::custom_keyword!(is);
+    syn::custom_keyword!(init_array);
 }
 
 impl Parse for Operand {
@@ -139,6 +140,9 @@ pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
             // `box x` — box the value-type local `x` for an `object` parameter.
             content.parse::<Token![box]>()?;
             out.push(Arg::Box(content.parse()?));
+        } else if peek_typeof(&content) {
+            // `typeof(T)` — a `System.Type` argument.
+            out.push(Arg::Typeof(Box::new(parse_typeof(&content)?)));
         } else if content.peek(Token![ref]) || content.peek(kw::out) {
             // `out x` / `ref x` — pass local `x` by reference (`ldloca`). `out`
             // and `ref` are identical in IL (both a managed pointer); the keyword
@@ -172,6 +176,21 @@ pub(super) fn parse_block_stmts(input: ParseStream) -> syn::Result<Vec<Stmt>> {
 fn parse_index(input: ParseStream) -> syn::Result<Operand> {
     let content;
     bracketed!(content in input);
+    content.parse()
+}
+
+/// Whether the stream starts with `typeof(` (a reserved word, so it is matched
+/// with `parse_any` rather than as a custom keyword).
+fn peek_typeof(input: ParseStream) -> bool {
+    let fork = input.fork();
+    matches!(fork.call(Ident::parse_any), Ok(id) if id == "typeof") && fork.peek(syn::token::Paren)
+}
+
+/// Consume `typeof(T)` and return `T`.
+fn parse_typeof(input: ParseStream) -> syn::Result<LocalType> {
+    input.call(Ident::parse_any)?; // `typeof`
+    let content;
+    parenthesized!(content in input);
     content.parse()
 }
 
@@ -336,6 +355,23 @@ impl Parse for Stmt {
             let args = parse_args(input)?;
             input.parse::<Token![;]>()?;
             return Ok(Stmt::DiscardCall { m: first, args });
+        }
+        // `init_array(arr, Type::Field);` — fill an array from a static data field.
+        if input.peek(kw::init_array) && input.peek2(syn::token::Paren) {
+            input.parse::<kw::init_array>()?;
+            let content;
+            parenthesized!(content in input);
+            let arr: Operand = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let type_name: Ident = content.parse()?;
+            content.parse::<Token![::]>()?;
+            let field: Ident = content.parse()?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::InitArray {
+                arr,
+                type_name,
+                field,
+            });
         }
         // Otherwise: starts with an ident `x` — assignment / void call / array store / compound.
         parse_ident_stmt(input)
@@ -519,6 +555,12 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         let arr: Ident = content.parse()?;
         input.parse::<Token![;]>()?;
         return Ok(Stmt::LetLen { dst, arr });
+    }
+    // `typeof(T)` — materialize a `System.Type` into the declared local.
+    if peek_typeof(input) {
+        let target = parse_typeof(input)?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetTypeof { dst, ty, target });
     }
     // `array(n)` — allocate an array of the declared `[T]` element type (`newarr`).
     if input.peek(kw::array) && input.peek2(syn::token::Paren) {

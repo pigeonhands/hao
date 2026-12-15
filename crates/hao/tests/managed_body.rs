@@ -1227,6 +1227,86 @@ fn array_alloc_and_autobox_match_hand_built() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// `typeof(T)` lowers to `ldtoken T; call Type.GetTypeFromHandle`, matching a
+/// hand-rolled body.
+#[test]
+fn typeof_matches_hand_built() {
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        result: object,
+        body {
+            let t: object = typeof(i32);
+            return t;
+        },
+    }
+    .unwrap();
+
+    let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
+    let get_type_from_handle = module
+        .import_well_known_method(WellKnownMethod::Type(TypeMethod::GetTypeFromHandle))
+        .unwrap();
+    let expected = Emitter::build(|e| {
+        let result = e.declare_local(TypeSig::OBJECT);
+        let done = e.label();
+        let t = e.declare_local(TypeSig::OBJECT);
+        e.ldtoken(int32).call(get_type_from_handle).stloc(t); // typeof(i32)
+        e.ldloc(t).stloc(result);
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// `init_array(arr, Type::Field)` lowers to `ldloc arr; ldtoken Type::Field; call
+/// RuntimeHelpers.InitializeArray` — the array-initializer decrypt-stub shape.
+#[test]
+fn init_array_matches_hand_built() {
+    let mut module = test_module();
+    let holder = module.add_static_class("App", "Holder").unwrap();
+    let data = holder.add_field(Field::new(
+        FieldFlags::Static | FieldFlags::Assembly,
+        "Data",
+        FieldSig {
+            ty: TypeSig::byte_array(),
+        },
+    ));
+    let holder_t = TypeDefOrRef::TypeDef(holder.clone());
+
+    let generated = hao::managed_body! {
+        module: &mut module,
+        types { Holder: class(holder_t.clone()) },
+        params(buf: [u8]),
+        result: (),
+        body {
+            init_array(buf, Holder::Data);
+            return;
+        },
+    }
+    .unwrap();
+
+    let init_array = module
+        .import_well_known_method(WellKnownMethod::RuntimeHelpers(
+            RuntimeHelpersMethod::InitializeArray,
+        ))
+        .unwrap();
+    let expected = Emitter::build(|e| {
+        let buf = e.declare_local(TypeSig::byte_array());
+        e.ldarg(0).stloc(buf);
+        let done = e.label();
+        e.ldloc(buf).ldtoken(data.clone()).call(init_array);
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
 /// The Rust type bound to the in-module `Game.Widget`.
 #[derive(hao::dotnet::bind::DotnetObject)]
 #[dotnet(name = "Game.Widget")]

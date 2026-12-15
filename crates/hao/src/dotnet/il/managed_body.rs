@@ -39,6 +39,10 @@
 //!   (`unbox.any`), `let v: T = x as! T;` (`castclass`), and `x is T` as an
 //!   `if`/`while` leaf (`isinst`). The type tokens resolve against the module, so
 //!   these need a `module:`;
+//! - **data-init tokens** — `typeof(T)` (`ldtoken T; call Type.GetTypeFromHandle`)
+//!   as a `let` source or argument, and `init_array(arr, Type::Field)` (`ldtoken
+//!   Type::Field; call RuntimeHelpers.InitializeArray`) for the array-initializer
+//!   decrypt-stub shape;
 //! - **control flow** — `if`/`for`, an infinite `loop { .. }` (exited by
 //!   `return;`), and a `switch (idx) { case { .. } .. default { .. } }` jump
 //!   table.

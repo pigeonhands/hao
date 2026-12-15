@@ -251,6 +251,11 @@ fn emit_args(args: &[Arg], ctx: &GroupCtx) -> TokenStream {
                 }
                 _ => quote!(#id.load(__e);),
             },
+            // `typeof(T)`: `ldtoken T; call Type.GetTypeFromHandle`.
+            Arg::Typeof(t) => {
+                let tok = type_token_ref(t.as_ref());
+                quote! { __e.ldtoken(#tok); __e.call(__gettypefromhandle.clone()); }
+            }
         });
     }
     out
@@ -419,6 +424,29 @@ fn emit_stmt(
                 quote!(__e.castclass(#tok);)
             };
             quote! { #decl #src.load(__e); #cast #dst.store(__e); }
+        }
+        Stmt::LetTypeof { dst, ty, target } => {
+            let decl = declare_local(dst, ty);
+            let tok = type_token_ref(target);
+            quote! {
+                #decl
+                __e.ldtoken(#tok);
+                __e.call(__gettypefromhandle.clone());
+                #dst.store(__e);
+            }
+        }
+        Stmt::InitArray {
+            arr,
+            type_name,
+            field,
+        } => {
+            let push = arr.emit_push();
+            let token = static_field_token_ident(type_name, field);
+            quote! {
+                #push
+                __e.ldtoken(#token.clone());
+                __e.call(__init_array.clone());
+            }
         }
         Stmt::LetConst { dst, ty, v } => {
             let decl = declare_local(dst, ty);
@@ -1169,6 +1197,7 @@ fn collect_full_local_types(
             | Stmt::LetArrayAlloc { dst, ty, .. }
             | Stmt::LetBox { dst, ty, .. }
             | Stmt::LetCast { dst, ty, .. }
+            | Stmt::LetTypeof { dst, ty, .. }
             | Stmt::LetConst { dst, ty, .. }
             | Stmt::LetBinop { dst, ty, .. }
             | Stmt::LetField { dst, ty, .. }
@@ -1436,6 +1465,9 @@ fn collect_static_field_refs<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Ident, &'
             }
             | Stmt::StaticFieldStoreBinop {
                 type_name, field, ..
+            }
+            | Stmt::InitArray {
+                type_name, field, ..
             } => {
                 out.push((type_name, field));
             }
@@ -1481,8 +1513,10 @@ fn collect_type_tokens(
     };
     let add_args = |out: &mut std::collections::BTreeMap<String, LocalType>, args: &[Arg]| {
         for a in args {
-            if let Arg::Box(id) = a {
-                add_box_local(out, id);
+            match a {
+                Arg::Box(id) => add_box_local(out, id),
+                Arg::Typeof(t) => add(out, t.as_ref()),
+                _ => {}
             }
         }
     };
@@ -1520,6 +1554,7 @@ fn collect_type_tokens(
             } => add(out, inner),
             Stmt::LetBox { src, .. } => add_box_local(out, src),
             Stmt::LetCast { target, .. } => add(out, target),
+            Stmt::LetTypeof { target, .. } => add(out, target),
             Stmt::ArrayStore { arr, val, .. } => {
                 let is_object_array = matches!(
                     ctx.full_types.get(&arr.to_string()),
@@ -1565,6 +1600,67 @@ fn collect_type_tokens(
             _ => {}
         }
     }
+}
+
+/// Whether any `typeof(T)` appears (as a `let` source or a call argument), so the
+/// preamble imports `Type.GetTypeFromHandle`.
+fn uses_typeof(stmts: &[Stmt]) -> bool {
+    fn args(a: &[Arg]) -> bool {
+        a.iter().any(|a| matches!(a, Arg::Typeof(_)))
+    }
+    fn ifcond(c: &IfCond) -> bool {
+        matches!(c, IfCond::Call { args: a, .. } | IfCond::RecvCall { args: a, .. } if args(a))
+    }
+    fn cond(c: &Cond) -> bool {
+        match c {
+            Cond::Leaf(l) => ifcond(l),
+            Cond::Not(x) => cond(x),
+            Cond::And(a, b) | Cond::Or(a, b) => cond(a) || cond(b),
+        }
+    }
+    fn result(src: &ResultSource) -> bool {
+        matches!(src, ResultSource::Call { args: a, .. } | ResultSource::RecvCall { args: a, .. } if args(a))
+    }
+    stmts.iter().any(|s| match s {
+        Stmt::LetTypeof { .. } => true,
+        Stmt::LetCall { args: a, .. }
+        | Stmt::AssignCall { args: a, .. }
+        | Stmt::VoidCall { args: a, .. }
+        | Stmt::DiscardCall { args: a, .. }
+        | Stmt::LetRecvCall { args: a, .. }
+        | Stmt::AssignRecvCall { args: a, .. }
+        | Stmt::VoidRecvCall { args: a, .. }
+        | Stmt::DiscardRecvCall { args: a, .. }
+        | Stmt::LetNewObj { args: a, .. } => args(a),
+        Stmt::SetResult(src) | Stmt::ReturnValue(src) => result(src),
+        Stmt::For { body, .. } | Stmt::Loop { body } => uses_typeof(body),
+        Stmt::While { cond: c, body } => cond(c) || uses_typeof(body),
+        Stmt::If { cond: c, then, els } => {
+            cond(c) || uses_typeof(then) || els.as_ref().is_some_and(|e| uses_typeof(e))
+        }
+        Stmt::Switch { cases, default, .. } => {
+            cases.iter().any(|c| uses_typeof(c)) || uses_typeof(default)
+        }
+        _ => false,
+    })
+}
+
+/// Whether any `init_array(..)` appears, so the preamble imports
+/// `RuntimeHelpers.InitializeArray`.
+fn uses_init_array(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::InitArray { .. } => true,
+        Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {
+            uses_init_array(body)
+        }
+        Stmt::If { then, els, .. } => {
+            uses_init_array(then) || els.as_ref().is_some_and(|e| uses_init_array(e))
+        }
+        Stmt::Switch { cases, default, .. } => {
+            cases.iter().any(|c| uses_init_array(c)) || uses_init_array(default)
+        }
+        _ => false,
+    })
 }
 
 /// The preamble that resolves bound locals' type signatures, `construct(..)`
@@ -1731,6 +1827,30 @@ fn emit_preamble(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
         out.extend(quote! {
             #[allow(non_snake_case, unused_variables)]
             let #id: ::hao::dotnet::il::MemberToken = #resolve;
+        });
+    }
+
+    // Well-known method tokens for the data-init forms, imported once when used.
+    if uses_typeof(&mb.body) {
+        out.extend(quote! {
+            #[allow(non_snake_case, unused_variables)]
+            let __gettypefromhandle: ::hao::dotnet::il::MemberToken =
+                __module.import_well_known_method(
+                    ::hao::dotnet::entries::well_known::WellKnownMethod::Type(
+                        ::hao::dotnet::entries::well_known::TypeMethod::GetTypeFromHandle,
+                    ),
+                )?;
+        });
+    }
+    if uses_init_array(&mb.body) {
+        out.extend(quote! {
+            #[allow(non_snake_case, unused_variables)]
+            let __init_array: ::hao::dotnet::il::MemberToken =
+                __module.import_well_known_method(
+                    ::hao::dotnet::entries::well_known::WellKnownMethod::RuntimeHelpers(
+                        ::hao::dotnet::entries::well_known::RuntimeHelpersMethod::InitializeArray,
+                    ),
+                )?;
         });
     }
 

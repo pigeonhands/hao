@@ -106,6 +106,9 @@ pub(crate) enum Arg {
     /// (`ldloc; box <x's type>`), for an `object` parameter. A reference-typed
     /// `x` is loaded as-is.
     Box(Ident),
+    /// `typeof(T)` — the `System.Type` for `T` (`ldtoken T; call
+    /// Type.GetTypeFromHandle`). Boxed to keep [`Arg`] small.
+    Typeof(Box<LocalType>),
 }
 
 pub(crate) enum Stmt {
@@ -164,6 +167,21 @@ pub(crate) enum Stmt {
         src: Ident,
         target: LocalType,
         unbox: bool,
+    },
+    /// `let t: Ty = typeof(T);` — materialize a `System.Type` (`ldtoken T; call
+    /// Type.GetTypeFromHandle`).
+    LetTypeof {
+        dst: Ident,
+        ty: LocalType,
+        target: LocalType,
+    },
+    /// `init_array(arr, Type::Field);` — fill the array `arr` from a static
+    /// array-initializer data field (`ldtoken Type::Field; call
+    /// RuntimeHelpers.InitializeArray`), the const/resource decrypt-stub shape.
+    InitArray {
+        arr: Operand,
+        type_name: Ident,
+        field: Ident,
     },
     LetConst {
         dst: Ident,
