@@ -47,6 +47,10 @@ use crate::{
     Module,
 };
 
+/// The canonical `SORTED` mask hao stamps into the tables-stream header: the
+/// set of tables the runtime keeps sorted by their key.
+const SORTED_TABLES_MASK: u64 = 0x0000_1600_3301_FA00;
+
 struct Rids<T> {
     map: HashMap<usize, u32>,
     list: Vec<Entry<T>>,
@@ -154,6 +158,12 @@ struct ModuleWriter<'m> {
     /// tables-stream `Valid` mask. Set via the mid-build [`MetadataEdit`] seam;
     /// empty by default, which reproduces hao's normal output exactly.
     row_count_overrides: HashMap<u8, u32>,
+    /// Extra metadata streams appended after the standard five, pushed through
+    /// the [`MetadataEdit`] seam. Empty by default.
+    extra_streams: Vec<(String, Vec<u8>)>,
+    /// The `SORTED` mask advertised in the tables-stream header. Initialized to
+    /// the canonical set; the [`MetadataEdit`] seam can clear table bits.
+    sorted_mask: u64,
 }
 
 fn err(msg: impl Into<String>) -> HaoError {
@@ -193,6 +203,8 @@ impl<'m> ModuleWriter<'m> {
             emit_unsorted_tables: false,
             append_decoy_stream: false,
             row_count_overrides: HashMap::new(),
+            extra_streams: Vec::new(),
+            sorted_mask: SORTED_TABLES_MASK,
         }
     }
 
@@ -1135,10 +1147,13 @@ impl<'m> ModuleWriter<'m> {
             0x2C => generic_param_constraint,
         }
 
-        const SORTED: u64 = 0x0000_1600_3301_FA00;
         // When the sort-dependent tables are left unsorted, advertise SORTED = 0
         // to keep the header honest.
-        let sorted = if self.emit_unsorted_tables { 0 } else { SORTED };
+        let sorted = if self.emit_unsorted_tables {
+            0
+        } else {
+            self.sorted_mask
+        };
         let mut out = Vec::new();
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&[2, 0, flags.bits(), 1]);
@@ -1159,18 +1174,31 @@ impl<'m> ModuleWriter<'m> {
         // The heaps aren't read after their stream is built, so move their
         // backing buffers out instead of cloning them.
         let tables = padded(self.tables_stream());
-        let mut streams: Vec<(&str, Vec<u8>)> = vec![
-            ("#~", tables),
-            ("#Strings", padded(std::mem::take(&mut self.strings.data))),
-            ("#US", padded(std::mem::take(&mut self.user_strings.data))),
-            ("#GUID", std::mem::take(&mut self.guids.data)),
-            ("#Blob", padded(std::mem::take(&mut self.blobs.data))),
+        let mut streams: Vec<(String, Vec<u8>)> = vec![
+            ("#~".to_owned(), tables),
+            (
+                "#Strings".to_owned(),
+                padded(std::mem::take(&mut self.strings.data)),
+            ),
+            (
+                "#US".to_owned(),
+                padded(std::mem::take(&mut self.user_strings.data)),
+            ),
+            ("#GUID".to_owned(), std::mem::take(&mut self.guids.data)),
+            (
+                "#Blob".to_owned(),
+                padded(std::mem::take(&mut self.blobs.data)),
+            ),
         ];
         if self.append_decoy_stream {
             // An extra, unknown-named stream the CLR (and hao) skip. A duplicate
             // of `#Strings` so it passes for a real heap to shallow parsers.
             let decoy = streams[1].1.clone();
-            streams.push(("#Str", decoy));
+            streams.push(("#Str".to_owned(), decoy));
+        }
+        // Extra streams requested through the mid-build seam, in push order.
+        for (name, data) in std::mem::take(&mut self.extra_streams) {
+            streams.push((name, padded(data)));
         }
 
         let mut version = self.module.runtime_version.as_bytes().to_vec();
@@ -1416,6 +1444,8 @@ pub(crate) fn write_module_with_image(
             strings: &mut writer.strings,
             blobs: &mut writer.blobs,
             row_count_overrides: &mut writer.row_count_overrides,
+            extra_streams: &mut writer.extra_streams,
+            sorted_mask: &mut writer.sorted_mask,
         };
         hook.on_metadata(&mut edit)?;
     }

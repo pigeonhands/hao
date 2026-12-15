@@ -46,6 +46,11 @@ macro_rules! metadata_tables {
                     })*
                 }
             }
+
+            /// Reverses the row order of `table` in place.
+            pub(super) fn reverse(&mut self, table: MetadataTable) {
+                match table { $(MetadataTable::$variant => self.$field.reverse()),* }
+            }
         }
     };
 }
@@ -168,6 +173,13 @@ pub struct MetadataEdit<'a> {
     pub(super) strings: &'a mut StringsHeap,
     pub(super) blobs: &'a mut BlobHeap,
     pub(super) row_count_overrides: &'a mut HashMap<u8, u32>,
+    /// Extra metadata streams to emit after the standard five, in push order.
+    /// Each is serialized verbatim (padded to a 4-byte boundary like the rest).
+    pub(super) extra_streams: &'a mut Vec<(String, Vec<u8>)>,
+    /// The `SORTED` mask advertised in the tables-stream header. Starts as the
+    /// canonical set of sort-dependent tables; clearing a table's bit while its
+    /// rows are left unsorted is the "unsorted tables" trick.
+    pub(super) sorted_mask: &'a mut u64,
 }
 
 impl MetadataEdit<'_> {
@@ -230,5 +242,51 @@ impl MetadataEdit<'_> {
     /// override for `table`, restoring the real row count.
     pub fn clear_advertised_row_count(&mut self, table: MetadataTable) {
         self.row_count_overrides.remove(&table.bit());
+    }
+
+    /// Appends an extra metadata stream named `name` carrying `bytes`, emitted
+    /// after the standard `#~`/`#Strings`/`#US`/`#GUID`/`#Blob` set. The CLR
+    /// loader ignores streams whose name it does not recognize, so this is a
+    /// cheap decoy that breaks tools assuming the fixed five-stream layout.
+    /// `bytes` is written verbatim (padded to a 4-byte boundary, as every stream
+    /// is); a well-formed heap stream must carry its own internal structure.
+    pub fn append_stream(&mut self, name: &str, bytes: Vec<u8>) {
+        self.extra_streams.push((name.to_owned(), bytes));
+    }
+
+    /// Appends a decoy stream named `#Str` holding a copy of the `#Strings`
+    /// heap, so it passes for a real heap to shallow parsers while the loader
+    /// ignores the unknown name. This is the stream the old `with_decoy_stream`
+    /// flag emitted.
+    pub fn append_decoy_stream(&mut self) {
+        let decoy = self.strings.data.clone();
+        self.extra_streams.push(("#Str".to_owned(), decoy));
+    }
+
+    /// Sets or clears `table`'s bit in the advertised `SORTED` mask of the
+    /// tables-stream header, without touching the rows. Clearing the bit for a
+    /// table whose rows are not in sorted order keeps the header honest; setting
+    /// it for an unsorted table is the mismatch that trips naive parsers.
+    pub fn set_sorted(&mut self, table: MetadataTable, sorted: bool) {
+        let bit = 1u64 << table.bit();
+        if sorted {
+            *self.sorted_mask |= bit;
+        } else {
+            *self.sorted_mask &= !bit;
+        }
+    }
+
+    /// Reverses `table`'s rows into a non-sorted order and clears its `SORTED`
+    /// bit, the "unsorted tables" trick: runtime-legal (the CLR re-sorts on
+    /// load) but it trips naive parsers that assume the standard ascending
+    /// order.
+    ///
+    /// Note: the seam runs *after* hao sorts the tables, so the original
+    /// insertion order is gone; this produces a reversed (hence non-sorted)
+    /// permutation rather than the pre-sort order. The anti-parser intent —
+    /// unsorted rows with `SORTED = 0` — is preserved either way.
+    pub fn unsort_table(&mut self, table: MetadataTable) {
+        self.rows.reverse(table);
+        self.set_sorted(table, false);
     }
 }
