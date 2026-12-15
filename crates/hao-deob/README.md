@@ -16,9 +16,19 @@ has no runtime dependency. First target: **ConfuserEx**.
       arrays over a model stack; loads and calls yield `Unknown` (per-bit valid masks still to come)
 - [x] bounded concrete interpreter (`interp`): executes a side-effect-free method (branches,
       loops, local arrays) with concrete arguments, under a step budget
+- [x] cross-block dataflow framework (`dataflow`): a worklist fixpoint over the block graph that
+      threads an abstract state (model stack + slot→value maps for args/locals) across edges,
+      reusing the `emul` emulator as the per-block transfer function. A sound value lattice over
+      `Value` joins at merge points — equal constants survive, anything differing (or `⊔ Unknown`)
+      collapses to `Unknown` — so a value is recovered only when provably constant on *all* paths
+      into a block. The lattice is the documented extension point for a future masked/symbolic
+      domain (only its `merge` and the emulator change; the worklist stays as-is)
 - [x] control-flow simplification (`cflow`): resolve statically-known branches/switches —
       including two-operand comparison branches (`beq`/`bne.un`/`bge`/`bgt`/`ble`/`blt` and their
-      unsigned forms) — and remove dead blocks, to a fixpoint
+      unsigned forms) — and remove dead blocks, to a fixpoint; plus a **cross-block** constant-branch
+      fold (`fold_constant_branches`) that uses the `dataflow` analysis to resolve a branch whose
+      condition is constant on every path into its block (invisible to the per-block pass, which
+      starts each block from unknown locals)
 - [x] switch-dispatcher unflattening (`passes::control_flow`): the plain/masked-constant form
       (ConfuserEx, hao-obf `Switch`) and the keyed/chained form (hao-obf's default `KeyedSwitch`,
       `state ^= enc(from) ^ enc(to)`), recovered by forward state-propagation of the dispatch
@@ -216,7 +226,8 @@ clean.write_to_path("Clean.dll")?;
 ## Layout
 
 - `engine/` — the protector-agnostic machinery: `blocks` (basic-block CFG), `emul` (emulator),
-  `cflow` (control-flow simplification), `inline` (pure-call inlining), `cleanup` (peephole), and
+  `dataflow` (cross-block worklist fixpoint + value lattice), `cflow` (control-flow
+  simplification), `inline` (pure-call inlining), `cleanup` (peephole), and
   the module-wide `passes` (`compressor` whole-assembly unpacking, `vm` VM devirtualization,
   `constants` decryption, `control_flow` unflattening, `proxies` forwarder/delegate restoration,
   `deadcode` dead-type removal, `rename` symbol recovery).
