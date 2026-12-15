@@ -135,7 +135,11 @@ fn mba_substitution_is_sound_through_deob() {
     let obf = add_body(&module);
     assert!(has_bitwise(&obf), "hao-obf should emit an MBA expansion");
     for (a, b) in INPUTS {
-        assert_eq!(eval_body(&obf, &[a, b]), a.wrapping_add(b), "obf computes a+b");
+        assert_eq!(
+            eval_body(&obf, &[a, b]),
+            a.wrapping_add(b),
+            "obf computes a+b"
+        );
     }
 
     // 2. hao-deob is sound: best-effort reversal, but the result still computes

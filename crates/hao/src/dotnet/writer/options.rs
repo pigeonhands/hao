@@ -2,9 +2,9 @@
 //! [`WriterOptions`] builder that carries hooks, a signing key, and the
 //! validation toggle into the write path.
 
-use super::{DecoyStreamHook, MetadataEdit, UnsortedTablesHook};
 #[cfg(feature = "signing")]
 use super::SnkKey;
+use super::{DecoyStreamHook, MetadataEdit, UnsortedTablesHook};
 use crate::error::Result;
 
 /// A hook into module writing. Lets a caller inspect or modify the metadata

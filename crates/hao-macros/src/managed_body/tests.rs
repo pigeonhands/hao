@@ -435,7 +435,10 @@ fn const_expr_array_index_lowers_to_ldc_i4_ldelem() {
         s.contains("ldc_i4(idx)"),
         "const <expr> index pushes the Rust expression via ldc.i4: {s}"
     );
-    assert!(s.contains("load_elem"), "indexed load emits an element load: {s}");
+    assert!(
+        s.contains("load_elem"),
+        "indexed load emits an element load: {s}"
+    );
 }
 
 #[test]

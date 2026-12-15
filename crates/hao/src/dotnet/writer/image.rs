@@ -208,7 +208,11 @@ fn reserve_sign_slot(
 
 /// Without the `signing` feature there is never a signature slot to reserve.
 #[cfg(not(feature = "signing"))]
-fn reserve_sign_slot(_data: &mut [u8], _section_rva: u32, _options: &WriterOptions) -> Option<(u32, u32)> {
+fn reserve_sign_slot(
+    _data: &mut [u8],
+    _section_rva: u32,
+    _options: &WriterOptions,
+) -> Option<(u32, u32)> {
     None
 }
 

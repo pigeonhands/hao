@@ -125,7 +125,11 @@ impl Protection for Mba {
 /// The `add`/`sub` expansions may splice `ldc.i4` constants (their operands are
 /// gated to int32); the `or`/`and`/`xor` expansions are constant-free so they
 /// stay well-typed for int64 operands too. Every identity holds mod 2ⁿ.
-fn expansions(op: OpCode, a: &Instruction, b: &Instruction) -> Vec<(Instruction, Vec<Instruction>)> {
+fn expansions(
+    op: OpCode,
+    a: &Instruction,
+    b: &Instruction,
+) -> Vec<(Instruction, Vec<Instruction>)> {
     use OpCode::*;
     let s = Instruction::simple;
     let la = || a.clone();
@@ -146,7 +150,10 @@ fn expansions(op: OpCode, a: &Instruction, b: &Instruction) -> Vec<(Instruction,
             // a + ~b + 1   (in place: the stack operands stay)
             (s(Not), vec![s(Add), c(1), s(Add)]),
             // (a ^ b) - 2*(~a & b)
-            (s(Xor), vec![la(), s(Not), lb(), s(And), c(2), s(Mul), s(Sub)]),
+            (
+                s(Xor),
+                vec![la(), s(Not), lb(), s(And), c(2), s(Mul), s(Sub)],
+            ),
         ],
         // a | b
         Or => vec![
@@ -484,7 +491,8 @@ mod tests {
         // across every op and many random streams, the substituted body must
         // compute the same value as the primitive for a spread of inputs.
         use OpCode::*;
-        let ops: [(OpCode, fn(i32, i32) -> i32); 5] = [
+        type BinOp = fn(i32, i32) -> i32;
+        let ops: [(OpCode, BinOp); 5] = [
             (Add, |a, b| a.wrapping_add(b)),
             (Sub, |a, b| a.wrapping_sub(b)),
             (And, |a, b| a & b),

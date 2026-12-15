@@ -81,12 +81,18 @@ fn opaque_predicate_is_runtime_sourced_and_deob_stays_sound() {
 
     // 1 + 2. hao-obf injected a runtime-sourced guard and left the original code.
     let obf = get_body(&module);
-    assert!(has_guard_branch(&obf), "hao-obf should inject a guard branch");
+    assert!(
+        has_guard_branch(&obf),
+        "hao-obf should inject a guard branch"
+    );
     assert!(
         calls_processor_count(&obf),
         "the predicate must be sourced from a runtime BCL call, not a literal"
     );
-    assert!(holds_i4(&obf, VALUE), "the original value survives the prologue");
+    assert!(
+        holds_i4(&obf, VALUE),
+        "the original value survives the prologue"
+    );
 
     // 3. hao-deob is sound: best-effort (it cannot resolve a runtime predicate),
     //    but it must not corrupt the method — the value is still present.

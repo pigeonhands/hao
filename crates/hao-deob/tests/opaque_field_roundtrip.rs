@@ -78,13 +78,23 @@ fn field_opaque_predicate_is_runtime_seeded_and_deob_stays_sound() {
 
     // 1 + 2. A field-keyed guard fronts the method, seeded from a runtime call.
     let obf = get_body(&module);
-    assert_eq!(obf.instructions[0].opcode, OpCode::Ldsfld, "guard reads a field");
-    assert!(has_opcode(&obf, OpCode::Brtrue), "hao-obf should inject a guard");
+    assert_eq!(
+        obf.instructions[0].opcode,
+        OpCode::Ldsfld,
+        "guard reads a field"
+    );
+    assert!(
+        has_opcode(&obf, OpCode::Brtrue),
+        "hao-obf should inject a guard"
+    );
     assert!(
         module_seeds_from_processor_count(&module),
         "the guard field must be seeded from a runtime BCL call"
     );
-    assert!(holds_i4(&obf, VALUE), "the original value survives the prologue");
+    assert!(
+        holds_i4(&obf, VALUE),
+        "the original value survives the prologue"
+    );
 
     // 3. hao-deob is sound: it cannot resolve the runtime-seeded guard, but it
     //    must not corrupt the method — the value is preserved.

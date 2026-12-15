@@ -58,8 +58,8 @@ use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection, Symbol};
 use protections::{
-    anti_debug, anti_ildasm, arithmetic, constants, controlflow, field_proxy, mba,
-    metadata_tricks, opaque, reference_proxy, rename, typescramble,
+    anti_debug, anti_ildasm, arithmetic, constants, controlflow, field_proxy, mba, metadata_tricks,
+    opaque, reference_proxy, rename, typescramble,
 };
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
