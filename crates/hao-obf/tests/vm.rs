@@ -539,6 +539,139 @@ fn virtualized_static_field_runs_the_same_under_dotnet() {
     }
 }
 
+/// A console app exercising the i64 value model: `Mix(int x) -> int` does 64-bit
+/// arithmetic (`ldc.i8`, long mul/add/rem/and/xor/shr), a long comparison, and
+/// the conversions (`conv.i8`/`conv.i4`/`conv.u1`/`conv.u2`/`conv.u4`/`conv.u8`),
+/// narrowing back to `int`. `Main` prints `Mix` for several inputs. The exact
+/// values don't matter — the test asserts the virtualized output equals the
+/// unobfuscated reference, so the real CLR is the oracle for the VM's long math.
+fn i64_module() -> Module {
+    let mut module = Module::new("VmI64", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let mix = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Mix",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let a = e.declare_local(TypeSig::INT64);
+            let b = e.declare_local(TypeSig::INT64);
+            let c = e.declare_local(TypeSig::INT64);
+            let d = e.declare_local(TypeSig::INT64);
+            let ua = e.declare_local(TypeSig::INT32);
+            let ub = e.declare_local(TypeSig::INT64);
+            // a = (long)x * 1000003 + 7;
+            e.ldarg(0)
+                .op(OpCode::Conv_I8)
+                .ldc_i8(1_000_003)
+                .op(OpCode::Mul)
+                .ldc_i8(7)
+                .op(OpCode::Add)
+                .stloc(a);
+            // b = a % 97;
+            e.ldloc(a).ldc_i8(97).op(OpCode::Rem).stloc(b);
+            // c = a & 0xFFFF;
+            e.ldloc(a).ldc_i8(0xFFFF).op(OpCode::And).stloc(c);
+            // d = (a >> 3) ^ c;   (long value, int shift count)
+            e.ldloc(a)
+                .ldc_i4(3)
+                .op(OpCode::Shr)
+                .ldloc(c)
+                .op(OpCode::Xor)
+                .stloc(d);
+            // if (a > 500000) d = d + b; else d = d - b;
+            let els = e.label();
+            let end = e.label();
+            e.ldloc(a).ldc_i8(500_000).op(OpCode::Cgt);
+            e.branch(OpCode::Brfalse, els);
+            e.ldloc(d).ldloc(b).op(OpCode::Add).stloc(d);
+            e.branch(OpCode::Br, end);
+            e.mark(els);
+            e.ldloc(d).ldloc(b).op(OpCode::Sub).stloc(d);
+            e.mark(end);
+            // ua = (uint)a;        (conv.u4: long -> int32)
+            e.ldloc(a).op(OpCode::Conv_U4).stloc(ua);
+            // ub = (ulong)x;       (conv.u8: int -> int64, zero-extended)
+            e.ldarg(0).op(OpCode::Conv_U8).stloc(ub);
+            // return (int)d + (byte)a + (ushort)b + (ua & 0xFF) + (int)(ub % 13);
+            e.ldloc(d).op(OpCode::Conv_I4); // (int)d
+            e.ldloc(a).op(OpCode::Conv_U1).op(OpCode::Add); // + (byte)a
+            e.ldloc(b).op(OpCode::Conv_U2).op(OpCode::Add); // + (ushort)b
+            e.ldloc(ua).ldc_i4(0xFF).op(OpCode::And).op(OpCode::Add); // + (ua & 0xFF)
+            e.ldloc(ub)
+                .ldc_i8(13)
+                .op(OpCode::Rem)
+                .op(OpCode::Conv_I4)
+                .op(OpCode::Add);
+            e.ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            for x in [1, 7, 1000, 123456, -5] {
+                e.ldc_i4(x)
+                    .emit(Instruction::call(mix.clone()))
+                    .emit(Instruction::call(write_line_int.clone()));
+            }
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// `Mix` does its 64-bit math and conversions through the VM and produces output
+/// identical to the unobfuscated program under dotnet.
+#[test]
+fn virtualized_i64_runs_the_same_under_dotnet() {
+    let reference = i64_module();
+    let mut module = i64_module();
+    Obfuscator::new()
+        .add_protection_for(Vm::new(), Scope::named("Mix"))
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Mix was virtualized");
+
+    let expected = run_named(&reference, "VmI64", "vm_i64_reference");
+    match (run_named(&module, "VmI64", "vm_i64"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want, "virtualized i64 output matches the reference");
+            assert_eq!(got.lines().count(), 5, "five result lines");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
 /// How many worker threads hammer the virtualized method, and how many times
 /// each recomputes it. Enough overlap that a *shared* (non-thread-local) VM
 /// operand stack would be corrupted by concurrent push/pop.

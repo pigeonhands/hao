@@ -27,18 +27,19 @@
 //!
 //! **Lockstep with hao-obf's ISA.** [`lift_one`] is the exact inverse of the
 //! compiler's `translate`, so it carries a `V::…` arm for every [`VmInstr`]
-//! variant. Covered: the 32-bit integer core (consts, args/locals, arithmetic/
-//! bitwise, comparisons, branches, `ret`), method calls, `ldstr`, and field
-//! access — instance (`ldfld`) and static (`ldsfld`/`stsfld`). Every slot a
-//! `Ldloc`/`Stloc` touches is declared `int32` (the modeled subset is int-only),
-//! so widening the value model to int+long would mean teaching [`lift`] to
-//! infer each local's type rather than assuming `int32`.
+//! variant. Covered: the integer core — 32- *and* 64-bit (`ldc.i4`/`ldc.i8`,
+//! `conv.*`, and arithmetic/bitwise/compare/branch opcodes), method calls,
+//! `ldstr`, and field access — instance (`ldfld`) and static
+//! (`ldsfld`/`stsfld`). Because the VM is type-erased (one `Add` serves both
+//! widths), [`infer_local_types`] abstractly interprets the lifted stream to
+//! give each local its CIL width (`int32`/`int64`); a slot is `int64` only if a
+//! `long` is provably stored into it, so references (which are not re-typed)
+//! keep their historic `int32` slot.
 //!
 //! **Deferred (keep in step with `vm::isa`'s deferred list):** when hao-obf adds
-//! any of `ldc.i8`/`conv.*`/Int64 arithmetic, floating point, arrays
-//! (`newarr`/`ldelem`/`stelem`/`ldlen`), `ldflda`/`stfld`, `box`/`unbox`, or
-//! exception regions, a matching `lift_one` arm (and, for i64/float, local
-//! type inference) must land here in the same change.
+//! any of floating point, arrays (`newarr`/`ldelem`/`stelem`/`ldlen`),
+//! `ldflda`/`stfld`, `box`/`unbox`, or exception regions, a matching `lift_one`
+//! arm (and, for floats, an [`Abt`] width) must land here in the same change.
 
 use std::collections::HashMap;
 
@@ -307,8 +308,10 @@ fn lift(decoded: &[(u32, VmInstr)], start: u32, tables: &VmTables) -> Result<Met
         .collect();
     let n = decoded.len();
 
-    // Locals: the VM models int-only, so every slot a Ldloc/Stloc touches is an
-    // int32; declare max-index-plus-one of them.
+    // Locals: declare max-index-plus-one slots. The modeled value types are
+    // int32 and int64, so infer each slot's width (`int`/`long`) by abstract
+    // interpretation of the lifted stream; anything that isn't provably a long
+    // falls back to `int32` (the historic behavior).
     let num_locals = decoded
         .iter()
         .filter_map(|(_, vm)| match vm {
@@ -317,10 +320,14 @@ fn lift(decoded: &[(u32, VmInstr)], start: u32, tables: &VmTables) -> Result<Met
         })
         .max()
         .unwrap_or(0);
+    let local_types = infer_local_types(decoded, start, tables, num_locals);
 
     let mut e = Emitter::new();
-    for _ in 0..num_locals {
-        e.declare_local(TypeSig::INT32);
+    for kind in &local_types {
+        e.declare_local(match kind {
+            Abt::I64 => TypeSig::INT64,
+            _ => TypeSig::INT32,
+        });
     }
     let labels: Vec<EmitLabel> = (0..n).map(|_| e.label()).collect();
     let end = e.label();
@@ -337,6 +344,285 @@ fn lift(decoded: &[(u32, VmInstr)], start: u32, tables: &VmTables) -> Result<Met
     }
     e.mark(end);
     Ok(e.finish())
+}
+
+/// The CIL stack width of a value, for local-type inference. The VM models two
+/// integer widths; a value that isn't provably a `long` is treated as `I32` (so
+/// references, which the devirtualizer does not yet re-type, keep their historic
+/// `int32` slot).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Abt {
+    I32,
+    I64,
+}
+
+impl Abt {
+    /// The result width of a binary arithmetic op: `long` if either operand is.
+    fn widen(self, other: Abt) -> Abt {
+        if self == Abt::I64 || other == Abt::I64 {
+            Abt::I64
+        } else {
+            Abt::I32
+        }
+    }
+}
+
+/// The width of a `TypeSig`: `long`/`ulong` are 64-bit, everything else is
+/// treated as 32-bit (the only widths the VM distinguishes).
+fn abt_of_typesig(ty: &TypeSig) -> Abt {
+    use hao::dotnet::signature::PrimitiveType as P;
+    match ty {
+        TypeSig::Primitive(P::I8) | TypeSig::Primitive(P::U8) => Abt::I64,
+        _ => Abt::I32,
+    }
+}
+
+/// The width of a field operand's type (for `ldfld`/`ldsfld`).
+fn field_abt(tok: &MemberToken) -> Abt {
+    use hao::dotnet::signature::MemberRefSig;
+    let ty = match tok {
+        MemberToken::Field(f) => Some(f.get().signature.ty.clone()),
+        MemberToken::MemberRef(m) => match &m.get().signature {
+            MemberRefSig::Field(fs) => Some(fs.ty.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    ty.map(|t| abt_of_typesig(&t)).unwrap_or(Abt::I32)
+}
+
+/// The width of a call target's return type.
+fn call_result_abt(tok: &MemberToken) -> Abt {
+    tok.method_sig()
+        .map(|s| abt_of_typesig(&s.ret))
+        .unwrap_or(Abt::I32)
+}
+
+/// Applies one [`VmInstr`]'s stack effect to `stack`, recording the width of any
+/// value stored into a local. Returns `(fall_through, branch_target_offsets)`.
+fn transfer(
+    stack: &mut Vec<Abt>,
+    vm: &VmInstr,
+    tables: &VmTables,
+    locals: &mut [Abt],
+) -> (bool, Vec<u32>) {
+    use VmInstr as V;
+    let pop = |s: &mut Vec<Abt>| s.pop().unwrap_or(Abt::I32);
+    match vm {
+        V::Nop => {}
+        V::Pop => {
+            pop(stack);
+        }
+        V::Dup => {
+            let t = *stack.last().unwrap_or(&Abt::I32);
+            stack.push(t);
+        }
+        // A null reference is modeled as `int32` for slot purposes (references are
+        // not re-typed; this matches the historic all-`int32` behavior).
+        V::LdNull => stack.push(Abt::I32),
+        V::LdcI4(_) => stack.push(Abt::I32),
+        V::LdcI8(_) => stack.push(Abt::I64),
+        V::Ldarg(_) => stack.push(Abt::I32), // outer signature is int(int…)
+        V::Starg(_) => {
+            pop(stack);
+        }
+        V::Ldloc(n) => stack.push(*locals.get(*n as usize).unwrap_or(&Abt::I32)),
+        V::Stloc(n) => {
+            let t = pop(stack);
+            if let Some(slot) = locals.get_mut(*n as usize) {
+                *slot = slot.widen(t);
+            }
+        }
+        // Binary arithmetic/bitwise: result width is the wider operand's.
+        V::Add
+        | V::Sub
+        | V::Mul
+        | V::Div
+        | V::DivUn
+        | V::Rem
+        | V::RemUn
+        | V::And
+        | V::Or
+        | V::Xor => {
+            let b = pop(stack);
+            let a = pop(stack);
+            stack.push(a.widen(b));
+        }
+        // Shifts: the count (int32) is discarded; the result width is the value's.
+        V::Shl | V::Shr | V::ShrUn => {
+            pop(stack);
+            let a = pop(stack);
+            stack.push(a);
+        }
+        V::Neg | V::Not => {
+            let a = pop(stack);
+            stack.push(a);
+        }
+        // Conversions push their target width.
+        V::ConvI4 | V::ConvU4 | V::ConvU1 | V::ConvU2 => {
+            pop(stack);
+            stack.push(Abt::I32);
+        }
+        V::ConvI8 | V::ConvU8 => {
+            pop(stack);
+            stack.push(Abt::I64);
+        }
+        // Comparisons push a 0/1 int32.
+        V::Ceq | V::Cgt | V::CgtUn | V::Clt | V::CltUn => {
+            pop(stack);
+            pop(stack);
+            stack.push(Abt::I32);
+        }
+        V::Br(t) => return (false, vec![*t]),
+        V::Brtrue(t) | V::Brfalse(t) => {
+            pop(stack);
+            return (true, vec![*t]);
+        }
+        V::Beq(t)
+        | V::BneUn(t)
+        | V::Bge(t)
+        | V::BgeUn(t)
+        | V::Bgt(t)
+        | V::BgtUn(t)
+        | V::Ble(t)
+        | V::BleUn(t)
+        | V::Blt(t)
+        | V::BltUn(t) => {
+            pop(stack);
+            pop(stack);
+            return (true, vec![*t]);
+        }
+        V::Switch(ts) => {
+            pop(stack);
+            return (true, ts.clone());
+        }
+        V::Ret => {
+            pop(stack);
+            return (false, vec![]);
+        }
+        V::Call {
+            method,
+            argc,
+            flags,
+        } => {
+            for _ in 0..*argc {
+                pop(stack);
+            }
+            if flags & call_flags::HAS_THIS != 0 {
+                pop(stack);
+            }
+            if flags & call_flags::PUSH_RESULT != 0 {
+                let width = if flags & call_flags::IS_CTOR != 0 {
+                    Abt::I32 // a constructed reference
+                } else {
+                    tables
+                        .methods
+                        .get(*method as usize)
+                        .map(call_result_abt)
+                        .unwrap_or(Abt::I32)
+                };
+                stack.push(width);
+            }
+        }
+        V::Ldfld(n) => {
+            pop(stack);
+            let w = tables
+                .fields
+                .get(*n as usize)
+                .map(field_abt)
+                .unwrap_or(Abt::I32);
+            stack.push(w);
+        }
+        V::Ldsfld(n) => {
+            let w = tables
+                .fields
+                .get(*n as usize)
+                .map(field_abt)
+                .unwrap_or(Abt::I32);
+            stack.push(w);
+        }
+        V::Stsfld(_) => {
+            pop(stack);
+        }
+        // A string literal is a reference, modeled as int32 for slot purposes.
+        V::Ldstr(_) => stack.push(Abt::I32),
+    }
+    (true, vec![])
+}
+
+/// Merges `incoming` into `existing` element-wise; returns the merged stack if it
+/// changed, else `None`. Mismatched depths (unbalanced IL) don't merge.
+fn merge_stacks(existing: &[Abt], incoming: &[Abt]) -> Option<Vec<Abt>> {
+    if existing.len() != incoming.len() {
+        return None;
+    }
+    let merged: Vec<Abt> = existing
+        .iter()
+        .zip(incoming)
+        .map(|(&a, &b)| a.widen(b))
+        .collect();
+    (merged != existing).then_some(merged)
+}
+
+/// Infers each local slot's width (`int32`/`int64`) by abstract interpretation of
+/// the decoded stream. A slot is `int64` only if a `long` is provably stored into
+/// it; everything else stays `int32`. The outer loop re-runs the stack dataflow
+/// until local widths stabilize, so a `ldloc` processed before the `stloc` that
+/// widens its slot still gets the widened type.
+fn infer_local_types(
+    decoded: &[(u32, VmInstr)],
+    start: u32,
+    tables: &VmTables,
+    num_locals: usize,
+) -> Vec<Abt> {
+    let n = decoded.len();
+    let mut locals = vec![Abt::I32; num_locals];
+    if n == 0 {
+        return locals;
+    }
+    let off_to_index: HashMap<u32, usize> = decoded
+        .iter()
+        .enumerate()
+        .map(|(i, (at, _))| (start + at, i))
+        .collect();
+
+    loop {
+        let before = locals.clone();
+        let mut entry: Vec<Option<Vec<Abt>>> = vec![None; n];
+        entry[0] = Some(Vec::new());
+        let mut work = vec![0usize];
+        while let Some(i) = work.pop() {
+            let Some(mut stack) = entry[i].clone() else {
+                continue;
+            };
+            let (fall_through, targets) = transfer(&mut stack, &decoded[i].1, tables, &mut locals);
+            let mut succs: Vec<usize> = Vec::new();
+            if fall_through && i + 1 < n {
+                succs.push(i + 1);
+            }
+            for t in targets {
+                if let Some(&s) = off_to_index.get(&t) {
+                    succs.push(s);
+                }
+            }
+            for s in succs {
+                let merged = match &entry[s] {
+                    None => Some(stack.clone()),
+                    Some(existing) => merge_stacks(existing, &stack),
+                };
+                if let Some(m) = merged {
+                    entry[s] = Some(m);
+                    if !work.contains(&s) {
+                        work.push(s);
+                    }
+                }
+            }
+        }
+        if locals == before {
+            break;
+        }
+    }
+    locals
 }
 
 /// Emits the CIL for one [`VmInstr`].
@@ -367,6 +653,9 @@ fn lift_one(
         }
         V::LdcI4(v) => {
             e.ldc_i4(*v);
+        }
+        V::LdcI8(v) => {
+            e.ldc_i8(*v);
         }
         V::Ldarg(n) => {
             e.ldarg(*n);
@@ -496,6 +785,12 @@ fn simple_opcode(vm: &VmInstr) -> Option<OpCode> {
         V::ShrUn => OpCode::Shr_Un,
         V::Neg => OpCode::Neg,
         V::Not => OpCode::Not,
+        V::ConvI4 => OpCode::Conv_I4,
+        V::ConvI8 => OpCode::Conv_I8,
+        V::ConvU4 => OpCode::Conv_U4,
+        V::ConvU8 => OpCode::Conv_U8,
+        V::ConvU1 => OpCode::Conv_U1,
+        V::ConvU2 => OpCode::Conv_U2,
         V::Ceq => OpCode::Ceq,
         V::Cgt => OpCode::Cgt,
         V::CgtUn => OpCode::Cgt_Un,

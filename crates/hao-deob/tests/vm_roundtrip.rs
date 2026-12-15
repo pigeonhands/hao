@@ -225,6 +225,154 @@ fn full_deobfuscation_removes_the_vm() {
     assert!(opcodes(&method_body(&recovered, "Compute")).contains(&OpCode::Switch));
 }
 
+/// Builds a console module whose `I64Calc(int) -> int` does 64-bit arithmetic
+/// (`ldc.i8`, long mul/add/rem/shr), a long comparison, and `conv.i8`/`conv.i4`,
+/// with two `long` locals and one `int` local. Round-tripping it exercises the
+/// devirtualizer's `i64` lifting and its per-local width inference.
+fn build_i64_module() -> Module {
+    let mut m = Module::new("VmI64App", ModuleKind::Console, TargetRuntime::NetCore(9));
+    m.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = m.corlib_type(SystemType::Object).unwrap();
+    let console = m
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_int = m
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let program = m.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let calc = program.add_method(
+        Method::public_static(
+            "I64Calc",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let a = e.declare_local(TypeSig::INT64);
+            let b = e.declare_local(TypeSig::INT64);
+            let r = e.declare_local(TypeSig::INT32);
+            // a = (long)n * (long)n + 1000000000;
+            e.ldarg(0).op(OpCode::Conv_I8).stloc(a);
+            e.ldloc(a)
+                .ldloc(a)
+                .op(OpCode::Mul)
+                .ldc_i8(1_000_000_000)
+                .op(OpCode::Add)
+                .stloc(a);
+            // b = a % 1000;
+            e.ldloc(a).ldc_i8(1000).op(OpCode::Rem).stloc(b);
+            // r = (int)(a >> 10);
+            e.ldloc(a)
+                .ldc_i4(10)
+                .op(OpCode::Shr)
+                .op(OpCode::Conv_I4)
+                .stloc(r);
+            // if (a > 2000000000) r += (int)b; else r -= (int)b;
+            let els = e.label();
+            let end = e.label();
+            e.ldloc(a).ldc_i8(2_000_000_000).op(OpCode::Cgt);
+            e.branch(OpCode::Brfalse, els);
+            e.ldloc(r)
+                .ldloc(b)
+                .op(OpCode::Conv_I4)
+                .op(OpCode::Add)
+                .stloc(r);
+            e.branch(OpCode::Br, end);
+            e.mark(els);
+            e.ldloc(r)
+                .ldloc(b)
+                .op(OpCode::Conv_I4)
+                .op(OpCode::Sub)
+                .stloc(r);
+            e.mark(end);
+            e.ldloc(r).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(move |e| {
+                for n in [3, 50_000] {
+                    e.ldc_i4(n).call(calc.clone()).call(write_int.clone());
+                }
+                e.ret();
+            }),
+        ),
+    );
+    m.entry_point = Some(main);
+    m
+}
+
+fn virtualized_i64() -> Module {
+    let mut m = build_i64_module();
+    Obfuscator::new()
+        .with_seed(7)
+        .add_protection(Vm::new())
+        .obfuscate(&mut m)
+        .unwrap();
+    m
+}
+
+#[test]
+fn devirtualizer_recovers_i64_il_and_local_widths() {
+    let original = build_i64_module();
+    let want = opcodes(&method_body(&original, "I64Calc"));
+    assert!(want.contains(&OpCode::Ldc_I8));
+    assert!(want.contains(&OpCode::Conv_I8));
+    assert!(want.contains(&OpCode::Conv_I4));
+
+    let mut module = virtualized_i64();
+    assert!(module.find_type(("", "HaoVm")).is_some());
+    let n = hao_deob::engine::passes::vm::devirtualize(&mut module).unwrap();
+    assert_eq!(n, 1, "I64Calc was virtualized");
+
+    // The lifted IL matches the original opcode-for-opcode...
+    assert_eq!(opcodes(&method_body(&module, "I64Calc")), want);
+    // ...and the two `long` locals were re-typed as int64 (not int32).
+    let locals = method_body(&module, "I64Calc").locals;
+    assert_eq!(
+        locals.iter().filter(|t| **t == TypeSig::INT64).count(),
+        2,
+        "both long locals recovered as int64: {locals:?}"
+    );
+    assert_eq!(
+        locals.iter().filter(|t| **t == TypeSig::INT32).count(),
+        1,
+        "the int local stays int32: {locals:?}"
+    );
+}
+
+#[test]
+fn devirtualized_i64_assembly_runs_identically() {
+    let Some(baseline) = run(&build_i64_module(), "vm_i64_original") else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    let recovered = hao_deob::deobfuscate(virtualized_i64()).unwrap();
+    assert!(
+        recovered.find_type(("", "HaoVm")).is_none(),
+        "HaoVm must be gone after deobfuscation"
+    );
+    let got = run(&recovered, "vm_i64_recovered").unwrap();
+    assert_eq!(baseline.lines().count(), 2);
+    assert_eq!(
+        got, baseline,
+        "devirtualized i64 program must match the original"
+    );
+}
+
 /// Writes a module to a runnable net9.0 directory and returns its stdout, or
 /// `None` if `dotnet` is unavailable.
 fn run(module: &Module, sub: &str) -> Option<String> {
