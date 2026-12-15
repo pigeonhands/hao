@@ -58,6 +58,7 @@ pub use crate::pipeline::{
 // The engine a strategy drives: the mutable block graph, the emulator, and the
 // value/control-flow passes.
 pub use crate::engine::blocks::{Block, BlockId, Blocks};
+pub use crate::engine::dataflow::{self, Analysis, Lattice, State};
 pub use crate::engine::emul::Emulator;
 pub use crate::engine::inline::{inline_calls, CallResolver, PureMethodResolver};
 pub use crate::engine::value::Value;

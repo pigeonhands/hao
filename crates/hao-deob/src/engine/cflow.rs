@@ -10,24 +10,67 @@
 use hao::dotnet::il::{FlowControl, Instruction, OpCode, Operand};
 
 use crate::engine::blocks::{BlockId, Blocks};
+use crate::engine::dataflow::{self, State};
 use crate::engine::emul::Emulator;
 use crate::engine::value::Value;
 
 /// Runs the control-flow cleanup to a fixpoint: resolve statically-known
-/// branches, then drop the blocks that resolution stranded, repeating until
-/// neither changes anything. Returns whether the graph changed.
+/// branches (per-block, then cross-block), then drop the blocks that resolution
+/// stranded, repeating until nothing changes. Returns whether the graph changed.
 pub fn simplify(blocks: &mut Blocks) -> bool {
     let mut changed_any = false;
     loop {
         let resolved = resolve_branches(blocks);
+        // Then the cross-block fold: a branch whose condition is constant on every
+        // path *into* its block — invisible to the per-block pass above, which
+        // starts each block from an empty stack and unknown locals.
+        let folded = fold_constant_branches(blocks);
         let removed = blocks.remove_unreachable();
-        if resolved || removed {
+        if resolved || folded || removed {
             changed_any = true;
         } else {
             break;
         }
     }
     changed_any
+}
+
+/// Cross-block constant-branch folding: resolves every conditional branch/switch
+/// whose selector is provably constant given the values that reach the block on
+/// *all* paths, which [`resolve_branches`] (per-block, from scratch) cannot see.
+///
+/// It runs the [`dataflow`] worklist over the whole method to recover each block's
+/// merged entry state, then re-emulates each conditional block *from that state*
+/// and, when the branch direction is thereby decided, rewires it to the single
+/// surviving successor — exactly as the per-block path does, but with real
+/// incoming locals/arguments rather than ⊤.
+///
+/// Conservative throughout: a selector that merges to [`Value::Unknown`] is left
+/// untouched, so a branch is only ever folded when provably correct. The method's
+/// argument count is unknown at this layer, so arguments are modeled as ⊤ (an
+/// argument-dependent branch simply never folds, which is correct).
+pub fn fold_constant_branches(blocks: &mut Blocks) -> bool {
+    let n = blocks.blocks.len();
+    if n == 0 {
+        return false;
+    }
+    let analysis = dataflow::analyze(blocks, State::entry(0, blocks.locals.len()));
+    let mut changed = false;
+    for i in 0..n {
+        // Only fold a reachable block; an unreachable one (⊥ entry state) is left
+        // for dead-block removal.
+        let Some(entry) = analysis.entry(i) else {
+            continue;
+        };
+        if let Some(surviving) = resolve_block(blocks, i, Some(entry)) {
+            make_unconditional(blocks, i, surviving);
+            changed = true;
+        }
+    }
+    if changed {
+        blocks.recompute_sources();
+    }
+    changed
 }
 
 /// Resolves every statically-known conditional branch and switch to a single
@@ -37,7 +80,7 @@ pub fn resolve_branches(blocks: &mut Blocks) -> bool {
     loop {
         let mut changed = false;
         for i in 0..blocks.blocks.len() {
-            if let Some(surviving) = resolve_block(blocks, i) {
+            if let Some(surviving) = resolve_block(blocks, i, None) {
                 make_unconditional(blocks, i, surviving);
                 changed = true;
             }
@@ -53,16 +96,26 @@ pub fn resolve_branches(blocks: &mut Blocks) -> bool {
 
 /// If block `i` ends in a conditional branch/switch whose direction is known,
 /// returns the single surviving successor block.
-fn resolve_block(blocks: &Blocks, i: BlockId) -> Option<BlockId> {
+///
+/// `entry` is the block's abstract entry state from the cross-block
+/// [`dataflow`] analysis; `None` falls back to the per-block view (empty stack,
+/// unknown args/locals), so this one routine serves both the per-block
+/// [`resolve_branches`] and the cross-block [`fold_constant_branches`].
+fn resolve_block(blocks: &Blocks, i: BlockId, entry: Option<&State>) -> Option<BlockId> {
     let block = &blocks.blocks[i];
     let last = block.instructions.last()?;
     if last.opcode.flow_control() != FlowControl::CondBranch {
         return None;
     }
 
-    // Emulate everything up to (not including) the branch, from an empty stack
-    // with unknown args; in-block local dataflow is tracked.
-    let mut e = Emulator::new(0, blocks.locals.len());
+    // Emulate everything up to (not including) the branch. Seeded from the block's
+    // merged entry state when the cross-block analysis supplies one, else from an
+    // empty stack with unknown args/locals; in-block local dataflow is tracked
+    // either way.
+    let mut e = match entry {
+        Some(state) => state.to_emulator(),
+        None => Emulator::new(0, blocks.locals.len()),
+    };
     for insn in &block.instructions[..block.instructions.len() - 1] {
         e.emulate(insn);
     }
@@ -394,5 +447,82 @@ mod tests {
         assert_eq!(entry.targets.len(), 1);
         assert_eq!(entry.fall_through, None);
         assert_valid_il(&blocks.to_body());
+    }
+
+    /// A diamond where both arms store the **same** constant into a flag local,
+    /// then a join block branches on that flag. The per-block pass cannot see the
+    /// flag (it starts the join from unknown locals), but the cross-block fold
+    /// merges `1` on both arms and resolves the join's `brfalse`.
+    fn diamond_const_flag(arm_a: i32, arm_b: i32) -> MethodBody {
+        Emitter::build(|e| {
+            let flag = e.declare_local(TypeSig::INT32);
+            let set_b = e.label();
+            let join = e.label();
+            let taken = e.label();
+
+            // entry: if (arg0) goto set_b; else fall through to set_a
+            e.ldarg(0);
+            e.branch(OpCode::Brtrue, set_b);
+            // set_a: flag = arm_a; goto join
+            e.ldc_i4(arm_a);
+            e.stloc(flag);
+            e.branch(OpCode::Br, join);
+            // set_b: flag = arm_b; goto join
+            e.mark(set_b);
+            e.ldc_i4(arm_b);
+            e.stloc(flag);
+            e.branch(OpCode::Br, join);
+            // join: if (flag == 0) goto taken; else return 100
+            e.mark(join);
+            e.ldloc(flag);
+            e.branch(OpCode::Brfalse, taken);
+            e.ldc_i4(100);
+            e.ret();
+            // taken: return 200
+            e.mark(taken);
+            e.ldc_i4(200);
+            e.ret();
+        })
+    }
+
+    #[test]
+    fn cross_block_fold_resolves_join_branch() {
+        // Both arms set flag = 1, so the join's `brfalse` is never taken.
+        let body = diamond_const_flag(1, 1);
+        let mut blocks = Blocks::from_body(&body);
+
+        // The per-block pass alone cannot fold the join branch: from the join's own
+        // (unknown-local) view, `flag` is `Unknown`.
+        assert!(
+            !resolve_branches(&mut blocks.clone()),
+            "per-block resolution must leave the flag-dependent join alone"
+        );
+
+        // The cross-block fold sees flag == 1 on all paths and resolves it.
+        assert!(fold_constant_branches(&mut blocks));
+        simplify(&mut blocks);
+        let out = blocks.to_body();
+        assert_valid_il(&out);
+        // The `brfalse` is gone and the never-taken `return 200` is pruned.
+        assert!(!out.instructions.iter().any(|i| i.opcode == OpCode::Brfalse));
+        assert!(out
+            .instructions
+            .iter()
+            .any(|i| matches!(i.operand, Operand::Int32(100))));
+        assert!(!out
+            .instructions
+            .iter()
+            .any(|i| matches!(i.operand, Operand::Int32(200))));
+    }
+
+    #[test]
+    fn cross_block_fold_leaves_differing_arms_alone() {
+        // Arms disagree (1 vs 0), so `flag` merges to `Unknown` at the join and the
+        // branch must survive — folding it would change semantics.
+        let body = diamond_const_flag(1, 0);
+        let mut blocks = Blocks::from_body(&body);
+        assert!(!fold_constant_branches(&mut blocks));
+        let out = blocks.to_body();
+        assert!(out.instructions.iter().any(|i| i.opcode == OpCode::Brfalse));
     }
 }
