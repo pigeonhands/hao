@@ -231,6 +231,12 @@ impl Rename {
         if md.flags.contains(MethodFlags::Virtual) {
             return false;
         }
+        // Runtime-implemented methods (delegate `Invoke`/`BeginInvoke`/`EndInvoke`
+        // and other CLR-provided bodies) are bound by convention — renaming them
+        // throws "Unknown runtime implemented delegate method" at type load.
+        if md.impl_flags.contains(MethodImplFlags::Runtime) {
+            return false;
+        }
         // P/Invoke import name is load-bearing.
         if md.impl_map.is_some() {
             return false;
@@ -536,6 +542,12 @@ impl Rename {
             .flags
             .intersects(MethodFlags::SpecialName | MethodFlags::RTSpecialName)
         {
+            return false;
+        }
+        // Delegate `Invoke`/`BeginInvoke`/`EndInvoke` are virtual *and*
+        // runtime-implemented; renaming them breaks the runtime's delegate
+        // binding ("Unknown runtime implemented delegate method").
+        if md.impl_flags.contains(MethodImplFlags::Runtime) {
             return false;
         }
         if md.impl_map.is_some() {

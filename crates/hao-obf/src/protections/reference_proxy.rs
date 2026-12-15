@@ -42,11 +42,16 @@ const PROXY_TYPE: &str = "HaoProxies";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum Mode {
-    /// A direct forwarder (`ldarg…; call target; ret`). The default.
-    #[default]
+    /// A direct forwarder (`ldarg…; call target; ret`). Lighter, but a plain
+    /// forwarder is trivially inlined by a naive deobfuscator (the target token
+    /// still sits in the forwarder body).
     Forwarder,
     /// Route static targets through a delegate field invoked via `Invoke`
-    /// (see [module docs](self)); instance targets use a plain forwarder.
+    /// (see [module docs](self)); instance targets fall back to a plain
+    /// forwarder. The default: no direct target token remains in a static
+    /// target's forwarder, so the generic `ldarg…; call; ret` inliner does not
+    /// match it.
+    #[default]
     Delegate,
 }
 
@@ -59,7 +64,7 @@ pub struct ReferenceProxy {
 }
 
 impl ReferenceProxy {
-    /// A reference-proxy protection with default settings ([`Mode::Forwarder`]).
+    /// A reference-proxy protection with default settings ([`Mode::Delegate`]).
     pub fn new() -> Self {
         Self::default()
     }
