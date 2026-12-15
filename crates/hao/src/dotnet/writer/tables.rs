@@ -1,11 +1,13 @@
+use super::{err, MetadataTable, Rows};
 use crate::dotnet::md::{
     streams::tables_stream::{
-        coded_tokens::{CodedToken, CodedTokenSizes, CodedTokenTarget},
+        coded_tokens::{CodedToken, CodedTokenSizes, CodedTokenTarget, *},
         metadata::TableRows,
         *,
     },
     MDStreamFlags,
 };
+use crate::error::Result;
 
 pub(crate) struct RowWriter<'a> {
     pub buf: Vec<u8>,
@@ -62,10 +64,15 @@ macro_rules! heap_columns {
 }
 
 macro_rules! table_columns {
-    ($($t:ty),*) => {$(
+    ($($t:ty => $table:ident),* $(,)?) => {$(
         impl Column for $t {
             fn write_column(&self, w: &mut RowWriter) {
                 w.sized(<$t>::table_offset_size(w.rows), self.0);
+            }
+        }
+        impl ValidateColumn for $t {
+            fn validate_column(&self, cx: &ValidateCx) -> Result<()> {
+                cx.table(MetadataTable::$table, self.0)
             }
         }
     )*};
@@ -78,6 +85,11 @@ macro_rules! flag_columns {
                 self.bits().write_column(w);
             }
         }
+        impl ValidateColumn for $t {
+            fn validate_column(&self, _cx: &ValidateCx) -> Result<()> {
+                Ok(())
+            }
+        }
     )*};
 }
 
@@ -88,14 +100,14 @@ heap_columns!(
     GuidStreamOffset
 );
 table_columns!(
-    TypeDefTableOffset,
-    FieldTableOffset,
-    MethodTableOffset,
-    ParamTableOffset,
-    EventTableOffset,
-    PropertyTableOffset,
-    ModuleRefTableOffset,
-    GenericParamTableOffset
+    TypeDefTableOffset => TypeDef,
+    FieldTableOffset => Field,
+    MethodTableOffset => Method,
+    ParamTableOffset => Param,
+    EventTableOffset => Event,
+    PropertyTableOffset => Property,
+    ModuleRefTableOffset => ModuleRef,
+    GenericParamTableOffset => GenericParam
 );
 flag_columns!(
     TypeAttributes,
@@ -117,11 +129,24 @@ pub(crate) trait WriteRow {
     fn write_row(&self, w: &mut RowWriter);
 }
 
+/// Structural self-check for a row: every typed column is in range (see
+/// [`ValidateColumn`]). Generated per row type off the same column enumeration
+/// as [`WriteRow`].
+pub(crate) trait ValidateRow {
+    fn validate_row(&self, cx: &ValidateCx) -> Result<()>;
+}
+
 macro_rules! rows {
     ($($row:ty { $($field:ident),* })*) => {$(
         impl WriteRow for $row {
             fn write_row(&self, w: &mut RowWriter) {
                 $(self.$field.write_column(w);)*
+            }
+        }
+        impl ValidateRow for $row {
+            fn validate_row(&self, cx: &ValidateCx) -> Result<()> {
+                $(self.$field.validate_column(cx)?;)*
+                Ok(())
             }
         }
     )*};
@@ -162,4 +187,166 @@ rows! {
     GenericParamTableRow { number, flags, owner, name }
     MethodSpecTableRow { method, instantiation }
     GenericParamConstraintTableRow { owner, constraint }
+}
+
+/// Read-only context for [`ValidateColumn`]: the assembled heap sizes and the
+/// current table row counts, so a column can be checked against what the image
+/// will actually contain.
+pub(crate) struct ValidateCx<'a> {
+    pub rows: &'a Rows,
+    pub strings_len: u32,
+    pub blob_len: u32,
+    pub guid_count: u32,
+}
+
+impl ValidateCx<'_> {
+    fn heap(&self, heap: &str, offset: u32, len: u32) -> Result<()> {
+        if offset >= len {
+            return Err(err(format!(
+                "metadata validation: {heap} offset {offset} is out of range \
+                 (heap is {len} bytes)"
+            )));
+        }
+        Ok(())
+    }
+
+    fn guid(&self, index: u32) -> Result<()> {
+        // A `#GUID` column is a 1-based index (0 = null); the heap holds
+        // `guid_count` entries, so the largest valid index equals the count.
+        if index > self.guid_count {
+            return Err(err(format!(
+                "metadata validation: #GUID index {index} is out of range \
+                 ({} guids)",
+                self.guid_count
+            )));
+        }
+        Ok(())
+    }
+
+    fn table(&self, table: MetadataTable, rid: u32) -> Result<()> {
+        // A table index is a 1-based rid; 0 is the null reference. The upper
+        // bound is `count + 1`, not `count`: a member run-list (field_list,
+        // method_list, param_list, property_list, event_list) whose owner has an
+        // empty trailing run points one past the last child row, which hao emits
+        // for e.g. a type with no fields. That one-past sentinel is legal; a rid
+        // beyond it is the accidental corruption this catches.
+        if rid == 0 {
+            return Ok(());
+        }
+        let count = self.rows.table_len(table) as u32;
+        if rid > count + 1 {
+            return Err(err(format!(
+                "metadata validation: {table:?} index {rid} is out of range \
+                 ({count} rows)"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Range-checks one typed column against a [`ValidateCx`]. Columns that carry no
+/// reference (plain integers and bitflags) always pass; heap offsets, table
+/// indexes and coded tokens must point at something the image contains.
+pub(crate) trait ValidateColumn {
+    fn validate_column(&self, cx: &ValidateCx) -> Result<()>;
+}
+
+macro_rules! trivial_validate {
+    ($($t:ty),* $(,)?) => {$(
+        impl ValidateColumn for $t {
+            fn validate_column(&self, _cx: &ValidateCx) -> Result<()> {
+                Ok(())
+            }
+        }
+    )*};
+}
+trivial_validate!(u8, u16, u32);
+
+impl ValidateColumn for StringsStreamOffset {
+    fn validate_column(&self, cx: &ValidateCx) -> Result<()> {
+        cx.heap("#Strings", self.0, cx.strings_len)
+    }
+}
+impl ValidateColumn for BlobStreamOffset {
+    fn validate_column(&self, cx: &ValidateCx) -> Result<()> {
+        cx.heap("#Blob", self.0, cx.blob_len)
+    }
+}
+impl ValidateColumn for BlobStreamOffsetTypeSpec {
+    fn validate_column(&self, cx: &ValidateCx) -> Result<()> {
+        cx.heap("#Blob", self.0, cx.blob_len)
+    }
+}
+impl ValidateColumn for GuidStreamOffset {
+    fn validate_column(&self, cx: &ValidateCx) -> Result<()> {
+        cx.guid(self.0)
+    }
+}
+
+impl<T: CodedTokenTable> ValidateColumn for CodedToken<T> {
+    fn validate_column(&self, cx: &ValidateCx) -> Result<()> {
+        match self.target.metadata_table() {
+            Some(table) => cx.table(table, self.rid),
+            // A tag no table uses, or a Portable-PDB-only table hao never
+            // writes: nothing to range-check against.
+            None => Ok(()),
+        }
+    }
+}
+
+/// Maps a coded-token target variant to the [`MetadataTable`] it indexes, so a
+/// [`CodedToken`] column can be range-checked. Unused tags (and the
+/// Portable-PDB-only tables hao does not write) map to `None`.
+pub(crate) trait CodedTokenTable: CodedTokenTarget {
+    fn metadata_table(self) -> Option<MetadataTable>;
+}
+
+macro_rules! coded_token_tables {
+    ($($ty:ident { $($variant:ident $(=> $table:ident)?),* $(,)? })*) => {$(
+        impl CodedTokenTable for $ty {
+            fn metadata_table(self) -> Option<MetadataTable> {
+                match self {
+                    $( $ty::$variant => coded_token_tables!(@map $($table)?), )*
+                }
+            }
+        }
+    )*};
+    (@map $table:ident) => { Some(MetadataTable::$table) };
+    (@map) => { None };
+}
+
+coded_token_tables! {
+    TypeDefOrRefToken { TypeDef => TypeDef, TypeRef => TypeRef, TypeSpec => TypeSpec }
+    HasConstantToken { Field => Field, Param => Param, Property => Property }
+    HasCustomAttributeToken {
+        Method => Method, Field => Field, TypeRef => TypeRef, TypeDef => TypeDef,
+        Param => Param, InterfaceImpl => InterfaceImpl, MemberRef => MemberRef,
+        Module => Module, DeclSecurity => DeclSecurity, Property => Property,
+        Event => Event, StandAloneSig => StandAloneSig, ModuleRef => ModuleRef,
+        TypeSpec => TypeSpec, Assembly => Assembly, AssemblyRef => AssemblyRef,
+        File => File, ExportedType => ExportedType,
+        ManifestResource => ManifestResource, GenericParam => GenericParam,
+        GenericParamConstraint => GenericParamConstraint, MethodSpec => MethodSpec,
+        Unused1, Unused2,
+    }
+    HasFieldMarshalToken { Field => Field, Param => Param }
+    HasDeclSecurityToken { TypeDef => TypeDef, Method => Method, Assembly => Assembly }
+    MemberRefParentToken {
+        TypeDef => TypeDef, TypeRef => TypeRef, ModuleRef => ModuleRef,
+        Method => Method, TypeSpec => TypeSpec,
+    }
+    HasSemanticToken { Event => Event, Property => Property }
+    MethodDefOrRefToken { Method => Method, MemberRef => MemberRef }
+    MemberForwardedToken { Field => Field, Method => Method }
+    ImplementationToken {
+        File => File, AssemblyRef => AssemblyRef, ExportedType => ExportedType,
+    }
+    CustomAttributeTypeToken {
+        Unused1, Unused2, Method => Method, MemberRef => MemberRef, Unused3,
+    }
+    ResolutionScopeToken {
+        Module => Module, ModuleRef => ModuleRef, AssemblyRef => AssemblyRef,
+        TypeRef => TypeRef,
+    }
+    TypeOrMethodDefToken { TypeDef => TypeDef, Method => Method }
 }

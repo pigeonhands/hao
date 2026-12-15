@@ -50,7 +50,10 @@ impl UnsortedTablesHook {
 impl WriterHook for UnsortedTablesHook {
     fn on_metadata(&mut self, md: &mut MetadataEdit) -> Result<()> {
         for &table in SORT_DEPENDENT_TABLES {
-            md.unsort_table(table);
+            // Compose the primitives: reverse the rows into a non-sorted order
+            // and clear the matching `SORTED` bit so the header stays honest.
+            md.reverse_table(table);
+            md.set_sorted(table, false);
         }
         Ok(())
     }
@@ -71,7 +74,10 @@ impl DecoyStreamHook {
 
 impl WriterHook for DecoyStreamHook {
     fn on_metadata(&mut self, md: &mut MetadataEdit) -> Result<()> {
-        md.append_decoy_stream();
+        // Compose the primitives: copy the `#Strings` heap into an extra stream
+        // under an unknown name the CLR loader ignores.
+        let decoy = md.strings_bytes().to_vec();
+        md.append_stream("#Str", decoy);
         Ok(())
     }
 }

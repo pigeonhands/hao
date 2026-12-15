@@ -20,3 +20,12 @@ pub use writer::{
     DecoyStreamHook, MetadataEdit, MetadataTable, NoHook, UnsortedTablesHook, WriterHook,
     WriterOptions,
 };
+
+/// Convenience re-exports of the public metadata-table row types and their
+/// column/token types (heap offsets, table indexes, bitflags), so a
+/// [`WriterHook`] editing rows through [`MetadataEdit`] can reach for e.g.
+/// `use hao::dotnet::{TypeDefTableRow, StringsStreamOffset};` without naming the
+/// deep `md::streams::tables_stream` path. The canonical definitions live in
+/// [`md::streams::tables_stream`].
+#[doc(no_inline)]
+pub use md::streams::tables_stream::{coded_tokens::*, *};

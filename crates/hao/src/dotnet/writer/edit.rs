@@ -7,11 +7,17 @@
 
 use std::collections::HashMap;
 
-use super::heaps::{BlobHeap, StringsHeap};
-use super::Rows;
+use super::heaps::{BlobHeap, GuidHeap, StringsHeap};
+use super::tables::{ValidateCx, ValidateRow};
+use super::{err, Rows};
+use crate::dotnet::md::streams::tables_stream::*;
+use crate::error::Result;
 
 macro_rules! metadata_tables {
-    ($($(#[$doc:meta])* $variant:ident => $field:ident = $bit:literal),* $(,)?) => {
+    ($(
+        $(#[$doc:meta])*
+        $variant:ident => $field:ident : $row:ty [ $rows_fn:ident, $rows_mut_fn:ident ] = $bit:literal
+    ),* $(,)?) => {
         /// One of the metadata tables hao writes, used to target a table through
         /// the mid-build [`MetadataEdit`] seam (e.g. to duplicate its last row or
         /// override its advertised row count).
@@ -51,79 +57,196 @@ macro_rules! metadata_tables {
             pub(super) fn reverse(&mut self, table: MetadataTable) {
                 match table { $(MetadataTable::$variant => self.$field.reverse()),* }
             }
+
+            /// Runs every row of every table through its per-column structural
+            /// checks (see [`MetadataEdit::validate`]).
+            fn validate_columns(&self, cx: &ValidateCx) -> Result<()> {
+                $(
+                    for row in &self.$field {
+                        row.validate_row(cx)?;
+                    }
+                )*
+                Ok(())
+            }
+        }
+
+        impl MetadataEdit<'_> {
+            $(
+                #[doc = concat!(
+                    "The assembled `", stringify!($variant),
+                    "` table rows, read-only."
+                )]
+                pub fn $rows_fn(&self) -> &[$row] {
+                    &self.rows.$field
+                }
+
+                #[doc = concat!(
+                    "The assembled `", stringify!($variant),
+                    "` table rows as a mutable `Vec`, for arbitrary push/pop/edit."
+                )]
+                ///
+                /// This is the raw row store: edits are written verbatim with no
+                /// re-validation or fix-up. Heap offsets and coded tokens you
+                /// write must be valid, and if you add or reorder rows in a
+                /// sorted table either restore its order with
+                /// [`sort_table`](Self::sort_table) or clear its sort bit with
+                /// [`set_sorted(table, false)`](Self::set_sorted). Call
+                /// [`validate`](Self::validate) to catch accidental corruption.
+                pub fn $rows_mut_fn(&mut self) -> &mut Vec<$row> {
+                    &mut self.rows.$field
+                }
+            )*
         }
     };
 }
 
 metadata_tables! {
     /// Module: this module's name and MVID.
-    Module => module = 0x00,
+    Module => module: ModulesTableRow [module_rows, module_rows_mut] = 0x00,
     /// TypeRef: references to types in other modules/assemblies.
-    TypeRef => type_ref = 0x01,
+    TypeRef => type_ref: TypeRefTableRow [type_ref_rows, type_ref_rows_mut] = 0x01,
     /// TypeDef: types defined in this module.
-    TypeDef => type_def = 0x02,
+    TypeDef => type_def: TypeDefTableRow [type_def_rows, type_def_rows_mut] = 0x02,
     /// Field: fields defined in this module.
-    Field => field = 0x04,
+    Field => field: FieldTableRow [field_rows, field_rows_mut] = 0x04,
     /// MethodDef: methods defined in this module.
-    Method => method = 0x06,
+    Method => method: MethodTableRow [method_rows, method_rows_mut] = 0x06,
     /// Param: parameter names and flags.
-    Param => param = 0x08,
+    Param => param: ParamTableRow [param_rows, param_rows_mut] = 0x08,
     /// InterfaceImpl: interfaces each type implements.
-    InterfaceImpl => interface_impl = 0x09,
+    InterfaceImpl => interface_impl: InterfaceImplTableRow [interface_impl_rows, interface_impl_rows_mut] = 0x09,
     /// MemberRef: references to members of other types.
-    MemberRef => member_ref = 0x0A,
+    MemberRef => member_ref: MemberRefTableRow [member_ref_rows, member_ref_rows_mut] = 0x0A,
     /// Constant: default values of fields, params and properties.
-    Constant => constant = 0x0B,
+    Constant => constant: ConstantTableRow [constant_rows, constant_rows_mut] = 0x0B,
     /// CustomAttribute: custom attributes.
-    CustomAttribute => custom_attribute = 0x0C,
+    CustomAttribute => custom_attribute: CustomAttributeTableRow [custom_attribute_rows, custom_attribute_rows_mut] = 0x0C,
     /// FieldMarshal: native marshalling of fields and params.
-    FieldMarshal => field_marshal = 0x0D,
+    FieldMarshal => field_marshal: FieldMarshalTableRow [field_marshal_rows, field_marshal_rows_mut] = 0x0D,
     /// DeclSecurity: declarative security attributes.
-    DeclSecurity => decl_security = 0x0E,
+    DeclSecurity => decl_security: DeclSecurityTableRow [decl_security_rows, decl_security_rows_mut] = 0x0E,
     /// ClassLayout: explicit packing and size of types.
-    ClassLayout => class_layout = 0x0F,
+    ClassLayout => class_layout: ClassLayoutTableRow [class_layout_rows, class_layout_rows_mut] = 0x0F,
     /// FieldLayout: explicit field offsets.
-    FieldLayout => field_layout = 0x10,
+    FieldLayout => field_layout: FieldLayoutTableRow [field_layout_rows, field_layout_rows_mut] = 0x10,
     /// StandAloneSig: local variable and `calli` signatures.
-    StandAloneSig => stand_alone_sig = 0x11,
+    StandAloneSig => stand_alone_sig: StandAloneSigTableRow [stand_alone_sig_rows, stand_alone_sig_rows_mut] = 0x11,
     /// EventMap: which events each type owns.
-    EventMap => event_map = 0x12,
+    EventMap => event_map: EventMapTableRow [event_map_rows, event_map_rows_mut] = 0x12,
     /// Event: events.
-    Event => event = 0x14,
+    Event => event: EventTableRow [event_rows, event_rows_mut] = 0x14,
     /// PropertyMap: which properties each type owns.
-    PropertyMap => property_map = 0x15,
+    PropertyMap => property_map: PropertyMapTableRow [property_map_rows, property_map_rows_mut] = 0x15,
     /// Property: properties.
-    Property => property = 0x17,
+    Property => property: PropertyTableRow [property_rows, property_rows_mut] = 0x17,
     /// MethodSemantics: links accessors to events/properties.
-    MethodSemantics => method_semantics = 0x18,
+    MethodSemantics => method_semantics: MethodSemanticsTableRow [method_semantics_rows, method_semantics_rows_mut] = 0x18,
     /// MethodImpl: explicit method overrides.
-    MethodImpl => method_impl = 0x19,
+    MethodImpl => method_impl: MethodImplTableRow [method_impl_rows, method_impl_rows_mut] = 0x19,
     /// ModuleRef: referenced modules.
-    ModuleRef => module_ref = 0x1A,
+    ModuleRef => module_ref: ModuleRefTableRow [module_ref_rows, module_ref_rows_mut] = 0x1A,
     /// TypeSpec: constructed/instantiated type signatures.
-    TypeSpec => type_spec = 0x1B,
+    TypeSpec => type_spec: TypeSpecTableRow [type_spec_rows, type_spec_rows_mut] = 0x1B,
     /// ImplMap: P/Invoke mappings.
-    ImplMap => impl_map = 0x1C,
+    ImplMap => impl_map: ImplMapTableRow [impl_map_rows, impl_map_rows_mut] = 0x1C,
     /// FieldRVA: RVAs of mapped field data.
-    FieldRVA => field_rva = 0x1D,
+    FieldRVA => field_rva: FieldRVATableRow [field_rva_rows, field_rva_rows_mut] = 0x1D,
     /// Assembly: this assembly's identity.
-    Assembly => assembly = 0x20,
+    Assembly => assembly: AssemblyTableRow [assembly_rows, assembly_rows_mut] = 0x20,
     /// AssemblyRef: referenced assemblies.
-    AssemblyRef => assembly_ref = 0x23,
+    AssemblyRef => assembly_ref: AssemblyRefTableRow [assembly_ref_rows, assembly_ref_rows_mut] = 0x23,
     /// File: files in the assembly.
-    File => file = 0x26,
+    File => file: FileTableRow [file_rows, file_rows_mut] = 0x26,
     /// ExportedType: types forwarded/exported by this assembly.
-    ExportedType => exported_type = 0x27,
+    ExportedType => exported_type: ExportedTypeTableRow [exported_type_rows, exported_type_rows_mut] = 0x27,
     /// ManifestResource: embedded or linked resources.
-    ManifestResource => manifest_resource = 0x28,
+    ManifestResource => manifest_resource: ManifestResourceTableRow [manifest_resource_rows, manifest_resource_rows_mut] = 0x28,
     /// NestedClass: nesting relationships.
-    NestedClass => nested_class = 0x29,
+    NestedClass => nested_class: NestedClassTableRow [nested_class_rows, nested_class_rows_mut] = 0x29,
     /// GenericParam: generic parameters.
-    GenericParam => generic_param = 0x2A,
+    GenericParam => generic_param: GenericParamTableRow [generic_param_rows, generic_param_rows_mut] = 0x2A,
     /// MethodSpec: generic method instantiations.
-    MethodSpec => method_spec = 0x2B,
+    MethodSpec => method_spec: MethodSpecTableRow [method_spec_rows, method_spec_rows_mut] = 0x2B,
     /// GenericParamConstraint: constraints on generic parameters.
-    GenericParamConstraint => generic_param_constraint = 0x2C,
+    GenericParamConstraint => generic_param_constraint: GenericParamConstraintTableRow [generic_param_constraint_rows, generic_param_constraint_rows_mut] = 0x2C,
+}
+
+impl Rows {
+    /// Stably sorts `table` into the canonical key order ECMA-335 requires for
+    /// the runtime-sorted tables (the same keys the build path applies before
+    /// the seam runs). Returns `true` if `table` is one of those key-sorted
+    /// tables, or `false` (leaving it untouched) for every other table.
+    pub(super) fn sort_table(&mut self, table: MetadataTable) -> bool {
+        use MetadataTable::*;
+        match table {
+            InterfaceImpl => self
+                .interface_impl
+                .sort_by_key(|r| (r.class.0, r.interface.encode())),
+            Constant => self.constant.sort_by_key(|r| r.parent.encode()),
+            CustomAttribute => self.custom_attribute.sort_by_key(|r| r.parent.encode()),
+            FieldMarshal => self.field_marshal.sort_by_key(|r| r.parent.encode()),
+            DeclSecurity => self.decl_security.sort_by_key(|r| r.parent.encode()),
+            ClassLayout => self.class_layout.sort_by_key(|r| r.parent.0),
+            FieldLayout => self.field_layout.sort_by_key(|r| r.field.0),
+            MethodSemantics => self
+                .method_semantics
+                .sort_by_key(|r| r.association.encode()),
+            MethodImpl => self.method_impl.sort_by_key(|r| r.class.0),
+            ImplMap => self.impl_map.sort_by_key(|r| r.member_forwarded.encode()),
+            FieldRVA => self.field_rva.sort_by_key(|r| r.field.0),
+            NestedClass => self.nested_class.sort_by_key(|r| r.nested_class.0),
+            GenericParam => self
+                .generic_param
+                .sort_by_key(|r| (r.owner.encode(), r.number)),
+            GenericParamConstraint => self.generic_param_constraint.sort_by_key(|r| r.owner.0),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Checks that the member run-lists stay monotonic non-decreasing across
+    /// their owner tables: each owner's run (`field_list`/`method_list` on
+    /// TypeDef, `property_list` on PropertyMap, `event_list` on EventMap) must
+    /// start at or after the previous owner's.
+    fn validate_runlists(&self) -> Result<()> {
+        fn monotonic(owner: &str, column: &str, starts: impl Iterator<Item = u32>) -> Result<()> {
+            let mut prev = 0u32;
+            for (i, start) in starts.enumerate() {
+                if start < prev {
+                    return Err(err(format!(
+                        "metadata validation: {owner} row {} {column} = {start} \
+                         is below the previous owner's {prev} (run-lists must be \
+                         monotonic non-decreasing)",
+                        i + 1
+                    )));
+                }
+                prev = start;
+            }
+            Ok(())
+        }
+
+        monotonic(
+            "TypeDef",
+            "field_list",
+            self.type_def.iter().map(|r| r.field_list.0),
+        )?;
+        monotonic(
+            "TypeDef",
+            "method_list",
+            self.type_def.iter().map(|r| r.method_list.0),
+        )?;
+        monotonic(
+            "PropertyMap",
+            "property_list",
+            self.property_map.iter().map(|r| r.property_list.0),
+        )?;
+        monotonic(
+            "EventMap",
+            "event_list",
+            self.event_map.iter().map(|r| r.event_list.0),
+        )?;
+        Ok(())
+    }
 }
 
 /// An advanced, low-level seam into the *assembled* metadata, handed to
@@ -137,11 +260,36 @@ metadata_tables! {
 /// produce deliberately irregular (though often still loadable) metadata that
 /// trips naive parsers; correctness is the caller's responsibility.
 ///
-/// This is intentionally **not** a full raw-table-write API: you cannot
-/// construct arbitrary new rows from scratch here (that would require exposing
-/// every internal row and token type). Build normal metadata through the
-/// [`Module`](crate::Module) model; reach for `MetadataEdit` only for the
-/// irregular tricks.
+/// It also exposes the assembled rows directly: every table has a
+/// `<table>_rows()` reader and a `<table>_rows_mut()` accessor returning the
+/// raw `&mut Vec<...TableRow>`, so a hook can edit a field, push a row, or pop
+/// one. The row and column/token types are re-exported at [`crate::dotnet`]
+/// (e.g. `use hao::dotnet::{TypeDefTableRow, StringsStreamOffset};`). Build
+/// normal metadata through the [`Module`](crate::Module) model; reach for these
+/// raw accessors only for edits the model can't express.
+///
+/// # Raw-edit caveats
+///
+/// The `*_rows_mut()` accessors write verbatim, with no re-validation or
+/// fix-up. When you edit rows yourself:
+///
+/// - Heap offsets ([`StringsStreamOffset`], [`BlobStreamOffset`],
+///   [`GuidStreamOffset`]) and coded tokens / table indexes must point at
+///   something real — use [`add_string_no_dedup`](Self::add_string_no_dedup) /
+///   [`add_blob_no_dedup`](Self::add_blob_no_dedup) to intern new heap data and
+///   take the returned offset.
+/// - If you add or reorder rows in a table the runtime keeps sorted, either
+///   restore the canonical key order with [`sort_table`](Self::sort_table) (keeps
+///   the `SORTED` bit honest) or clear the bit with
+///   [`set_sorted(table, false)`](Self::set_sorted) (the runtime re-sorts on load).
+/// - The member run-lists `TypeDef.field_list`/`method_list`,
+///   `PropertyMap.property_list` and `EventMap.event_list` must stay monotonic
+///   non-decreasing across their owner rows (each row's run starts where the
+///   previous owner's ended).
+///
+/// [`validate`](Self::validate) catches the accidental corruption (dangling
+/// offsets/tokens, broken run-lists) while deliberately permitting the
+/// intentional tricks above.
 ///
 /// # Example
 ///
@@ -172,6 +320,8 @@ pub struct MetadataEdit<'a> {
     pub(super) rows: &'a mut Rows,
     pub(super) strings: &'a mut StringsHeap,
     pub(super) blobs: &'a mut BlobHeap,
+    /// Read-only, for validating `#GUID` indexes: the seam doesn't edit guids.
+    pub(super) guids: &'a GuidHeap,
     pub(super) row_count_overrides: &'a mut HashMap<u8, u32>,
     /// Extra metadata streams to emit after the standard five, in push order.
     /// Each is serialized verbatim (padded to a 4-byte boundary like the rest).
@@ -186,6 +336,78 @@ impl MetadataEdit<'_> {
     /// The number of rows currently assembled for `table`.
     pub fn row_count(&self, table: MetadataTable) -> usize {
         self.rows.table_len(table)
+    }
+
+    /// The raw bytes of the assembled `#Strings` heap (the NUL-separated string
+    /// blob, starting with its leading empty entry). A `StringsStreamOffset`
+    /// indexes into these bytes.
+    pub fn strings_bytes(&self) -> &[u8] {
+        &self.strings.data
+    }
+
+    /// The raw bytes of the assembled `#Blob` heap (length-prefixed blobs,
+    /// starting with its leading empty entry). A `BlobStreamOffset` indexes into
+    /// these bytes.
+    pub fn blob_bytes(&self) -> &[u8] {
+        &self.blobs.data
+    }
+
+    /// Reverses the row order of `table` in place, a general reordering
+    /// primitive. The advertised `SORTED` mask is untouched: for the
+    /// "unsorted tables" trick pair this with
+    /// [`set_sorted(table, false)`](Self::set_sorted).
+    ///
+    /// The seam runs *after* hao sorts the tables, so this produces a reversed
+    /// (hence non-sorted) permutation rather than the original insertion order.
+    pub fn reverse_table(&mut self, table: MetadataTable) {
+        self.rows.reverse(table);
+    }
+
+    /// Re-sorts `table` into the canonical ECMA-335 key order and advertises its
+    /// `SORTED` bit — the honest counterpart to [`reverse_table`](Self::reverse_table).
+    ///
+    /// Use it after adding or reordering rows in a runtime-sorted table through
+    /// the `*_rows_mut` accessors to restore an order even strict parsers accept,
+    /// instead of clearing the bit with [`set_sorted`](Self::set_sorted). It is a
+    /// no-op for the tables the runtime does not keep sorted (whose `SORTED` bit
+    /// stays clear).
+    pub fn sort_table(&mut self, table: MetadataTable) {
+        if self.rows.sort_table(table) {
+            self.set_sorted(table, true);
+        }
+    }
+
+    /// Checks the assembled metadata for *accidental* corruption, returning the
+    /// first problem found. It deliberately permits every intentional trick this
+    /// seam exists for; it only catches edits that would make the image
+    /// unloadable by mistake:
+    ///
+    /// - Every typed column is in range: `#Strings`/`#Blob` offsets fall inside
+    ///   their heap, `#GUID` indexes inside the guid count, and table indexes /
+    ///   coded tokens reference a row that exists (0 = null is always allowed).
+    /// - The member run-lists (`TypeDef.field_list`/`method_list`,
+    ///   `PropertyMap.property_list`, `EventMap.event_list`) stay monotonic
+    ///   non-decreasing across their owners.
+    ///
+    /// It does **not** flag the intentional tricks: advertised row-count
+    /// overrides, a `SORTED` mask that disagrees with the row order, duplicate
+    /// rows, or extra/decoy streams.
+    ///
+    /// The writer runs this automatically after the hooks when any hook is
+    /// registered; disable it with
+    /// [`WriterOptions::allow_malformed_metadata`](super::WriterOptions::allow_malformed_metadata),
+    /// or force it on a plain write with
+    /// [`WriterOptions::with_validation`](super::WriterOptions::with_validation).
+    pub fn validate(&self) -> Result<()> {
+        let cx = ValidateCx {
+            rows: self.rows,
+            strings_len: self.strings.data.len() as u32,
+            blob_len: self.blobs.data.len() as u32,
+            guid_count: (self.guids.data.len() / 16) as u32,
+        };
+        self.rows.validate_columns(&cx)?;
+        self.rows.validate_runlists()?;
+        Ok(())
     }
 
     /// Clones the last row of `table` and appends the copy, producing a
@@ -254,15 +476,6 @@ impl MetadataEdit<'_> {
         self.extra_streams.push((name.to_owned(), bytes));
     }
 
-    /// Appends a decoy stream named `#Str` holding a copy of the `#Strings`
-    /// heap, so it passes for a real heap to shallow parsers while the loader
-    /// ignores the unknown name. This is the stream the old `with_decoy_stream`
-    /// flag emitted.
-    pub fn append_decoy_stream(&mut self) {
-        let decoy = self.strings.data.clone();
-        self.extra_streams.push(("#Str".to_owned(), decoy));
-    }
-
     /// Sets or clears `table`'s bit in the advertised `SORTED` mask of the
     /// tables-stream header, without touching the rows. Clearing the bit for a
     /// table whose rows are not in sorted order keeps the header honest; setting
@@ -274,19 +487,5 @@ impl MetadataEdit<'_> {
         } else {
             *self.sorted_mask &= !bit;
         }
-    }
-
-    /// Reverses `table`'s rows into a non-sorted order and clears its `SORTED`
-    /// bit, the "unsorted tables" trick: runtime-legal (the CLR re-sorts on
-    /// load) but it trips naive parsers that assume the standard ascending
-    /// order.
-    ///
-    /// Note: the seam runs *after* hao sorts the tables, so the original
-    /// insertion order is gone; this produces a reversed (hence non-sorted)
-    /// permutation rather than the pre-sort order. The anti-parser intent —
-    /// unsorted rows with `SORTED = 0` — is preserved either way.
-    pub fn unsort_table(&mut self, table: MetadataTable) {
-        self.rows.reverse(table);
-        self.set_sorted(table, false);
     }
 }

@@ -18,6 +18,7 @@ pub use hooks::{DecoyStreamHook, UnsortedTablesHook};
 #[cfg(feature = "signing")]
 pub use signing::SnkKey;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use pewter::pe::{
@@ -993,22 +994,26 @@ impl<'m> ModuleWriter<'m> {
             });
         }
 
-        // The runtime requires these tables sorted by their key. Leaving them
-        // unsorted is a (runtime-tolerated) trick that trips naive parsers; it
-        // is reached through the mid-build seam (see `UnsortedTablesHook`),
-        // which reorders them *after* this sort.
-        let r = &mut self.rows;
-        r.constant.sort_by_key(|row| row.parent.encode());
-        r.custom_attribute.sort_by_key(|row| row.parent.encode());
-        r.field_marshal.sort_by_key(|row| row.parent.encode());
-        r.method_semantics
-            .sort_by_key(|row| row.association.encode());
-        r.impl_map.sort_by_key(|row| row.member_forwarded.encode());
-        r.field_layout.sort_by_key(|row| row.field.0);
-        r.field_rva.sort_by_key(|row| row.field.0);
-        r.class_layout.sort_by_key(|row| row.parent.0);
-        r.nested_class.sort_by_key(|row| row.nested_class.0);
-        r.method_impl.sort_by_key(|row| row.class.0);
+        // The runtime requires these tables sorted by their key. Reuse the one
+        // key-sort routine the mid-build seam exposes (`MetadataEdit::sort_table`)
+        // so the keys live in one place. Leaving them unsorted is a
+        // (runtime-tolerated) trick that trips naive parsers; it is reached
+        // through the seam (see `UnsortedTablesHook`), which reorders them
+        // *after* this sort.
+        for table in [
+            MetadataTable::Constant,
+            MetadataTable::CustomAttribute,
+            MetadataTable::FieldMarshal,
+            MetadataTable::MethodSemantics,
+            MetadataTable::ImplMap,
+            MetadataTable::FieldLayout,
+            MetadataTable::FieldRVA,
+            MetadataTable::ClassLayout,
+            MetadataTable::NestedClass,
+            MetadataTable::MethodImpl,
+        ] {
+            self.rows.sort_table(table);
+        }
         Ok(())
     }
 
@@ -1161,67 +1166,80 @@ impl<'m> ModuleWriter<'m> {
             data.resize(align_up(data.len(), 4), 0);
             data
         }
-        // The heaps aren't read after their stream is built, so move their
-        // backing buffers out instead of cloning them.
-        let tables = padded(self.tables_stream());
-        let mut streams: Vec<(String, Vec<u8>)> = vec![
-            ("#~".to_owned(), tables),
-            (
-                "#Strings".to_owned(),
-                padded(std::mem::take(&mut self.strings.data)),
-            ),
-            (
-                "#US".to_owned(),
-                padded(std::mem::take(&mut self.user_strings.data)),
-            ),
-            ("#GUID".to_owned(), std::mem::take(&mut self.guids.data)),
-            (
-                "#Blob".to_owned(),
-                padded(std::mem::take(&mut self.blobs.data)),
-            ),
-        ];
-        // Extra streams requested through the mid-build seam, in push order
-        // (see `DecoyStreamHook`).
-        for (name, data) in std::mem::take(&mut self.extra_streams) {
-            streams.push((name, padded(data)));
-        }
 
         let mut version = self.module.runtime_version.as_bytes().to_vec();
         version.push(0);
         let version = padded(version);
 
-        let header_size = 16
-            + version.len()
-            + 4
-            + streams
-                .iter()
-                .map(|(name, _)| 8 + align_up(name.len() + 1, 4))
-                .sum::<usize>();
+        // Serializes the metadata root for `streams`, visited twice (the stream
+        // directory, then the bodies). `version` is captured by reference.
+        let serialize = |streams: &[(Cow<'static, str>, Vec<u8>)]| -> Vec<u8> {
+            let header_size = 16
+                + version.len()
+                + 4
+                + streams
+                    .iter()
+                    .map(|(name, _)| 8 + align_up(name.len() + 1, 4))
+                    .sum::<usize>();
 
-        let mut out = Vec::new();
-        out.extend_from_slice(&0x424A_5342u32.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&(version.len() as u32).to_le_bytes());
-        out.extend_from_slice(&version);
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&(streams.len() as u16).to_le_bytes());
+            let mut out = Vec::new();
+            out.extend_from_slice(&0x424A_5342u32.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(version.len() as u32).to_le_bytes());
+            out.extend_from_slice(&version);
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(streams.len() as u16).to_le_bytes());
 
-        let mut offset = header_size;
-        for (name, data) in &streams {
-            out.extend_from_slice(&(offset as u32).to_le_bytes());
-            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            let mut name = name.as_bytes().to_vec();
-            name.push(0);
-            out.extend_from_slice(&padded(name));
-            offset += data.len();
+            let mut offset = header_size;
+            for (name, data) in streams {
+                out.extend_from_slice(&(offset as u32).to_le_bytes());
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                let mut name = name.as_bytes().to_vec();
+                name.push(0);
+                out.extend_from_slice(&padded(name));
+                offset += data.len();
+            }
+            debug_assert_eq!(out.len(), header_size);
+            for (_, data) in streams {
+                out.extend_from_slice(data);
+            }
+            out
+        };
+
+        // The heaps aren't read after their stream is built, so move their
+        // backing buffers out instead of cloning them.
+        let standard: [(Cow<'static, str>, Vec<u8>); 5] = [
+            (Cow::Borrowed("#~"), padded(self.tables_stream())),
+            (
+                Cow::Borrowed("#Strings"),
+                padded(std::mem::take(&mut self.strings.data)),
+            ),
+            (
+                Cow::Borrowed("#US"),
+                padded(std::mem::take(&mut self.user_strings.data)),
+            ),
+            (Cow::Borrowed("#GUID"), std::mem::take(&mut self.guids.data)),
+            (
+                Cow::Borrowed("#Blob"),
+                padded(std::mem::take(&mut self.blobs.data)),
+            ),
+        ];
+
+        if self.extra_streams.is_empty() {
+            // The common no-hook path: emit the fixed five streams directly,
+            // with no owned stream list to allocate.
+            serialize(&standard)
+        } else {
+            // Extra streams requested through the mid-build seam, in push order
+            // (see `DecoyStreamHook`). Only this path builds an owned list.
+            let mut streams: Vec<(Cow<'static, str>, Vec<u8>)> = standard.into();
+            for (name, data) in std::mem::take(&mut self.extra_streams) {
+                streams.push((Cow::Owned(name), padded(data)));
+            }
+            serialize(&streams)
         }
-        debug_assert_eq!(out.len(), header_size);
-        for (_, data) in streams {
-            out.extend_from_slice(&data);
-        }
-        out
     }
 }
 
@@ -1362,6 +1380,11 @@ pub struct WriterOptions<'a> {
     /// unsigned, exactly as before.
     #[cfg(feature = "signing")]
     pub signing_key: Option<SnkKey>,
+
+    /// Whether to run [`MetadataEdit::validate`] after the hooks. `None` (the
+    /// default) means "validate when a hook is registered, skip the plain
+    /// no-hook write"; `Some(_)` forces it on or off regardless.
+    validation: Option<bool>,
     //
     // The heavier metadata tricks (oversized or mismatched table row counts,
     // duplicate rows in deduplicated tables, bypassing heap deduplication) reach
@@ -1406,6 +1429,22 @@ impl<'a> WriterOptions<'a> {
     /// style).
     pub fn with_decoy_stream(self) -> Self {
         self.with_added_hook(Box::new(DecoyStreamHook::new()))
+    }
+
+    /// Disables the automatic structural validation ([`MetadataEdit::validate`])
+    /// that otherwise runs after the hooks, so deliberately malformed metadata
+    /// is written as-is (builder style).
+    pub fn allow_malformed_metadata(mut self) -> Self {
+        self.validation = Some(false);
+        self
+    }
+
+    /// Forces structural validation ([`MetadataEdit::validate`]) on or off,
+    /// overriding the default (validate only when a hook is registered). Passing
+    /// `true` validates even a plain no-hook write (builder style).
+    pub fn with_validation(mut self, enabled: bool) -> Self {
+        self.validation = Some(enabled);
+        self
     }
 }
 
@@ -1454,19 +1493,28 @@ pub(crate) fn write_module_with_image(
     writer.finish_tables(security)?;
 
     // Mid-build seam: the metadata rows and heaps are assembled but not yet
-    // serialized. Every registered hook's `on_metadata` runs here, in order.
-    // With no hooks (or only no-op ones) the output stays byte-identical to the
-    // plain write path.
-    for slot in options.hooks.iter_mut() {
+    // serialized. Every registered hook's `on_metadata` runs here, in order,
+    // then the structural validator (unless disabled). Validation defaults on
+    // when a hook is registered and off for a plain no-hook write; with neither
+    // a hook nor forced validation the seam is skipped entirely and the output
+    // stays byte-identical to the plain write path.
+    let run_validation = options.validation.unwrap_or(!options.hooks.is_empty());
+    if !options.hooks.is_empty() || run_validation {
         let mut edit = MetadataEdit {
             rows: &mut writer.rows,
             strings: &mut writer.strings,
             blobs: &mut writer.blobs,
+            guids: &writer.guids,
             row_count_overrides: &mut writer.row_count_overrides,
             extra_streams: &mut writer.extra_streams,
             sorted_mask: &mut writer.sorted_mask,
         };
-        slot.as_mut().on_metadata(&mut edit)?;
+        for slot in options.hooks.iter_mut() {
+            slot.as_mut().on_metadata(&mut edit)?;
+        }
+        if run_validation {
+            edit.validate()?;
+        }
     }
 
     let mut data = std::mem::take(&mut writer.code);

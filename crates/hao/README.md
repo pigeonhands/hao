@@ -181,6 +181,61 @@ rather than listing them. It implies `sync`, since facet can reflect `Arc`/`RwLo
 
 [`facet::Facet`]: https://docs.rs/facet
 
+## Write hooks and metadata edits
+
+`write_with_options` takes a `WriterOptions` carrying `WriterHook`s. A hook's `on_metadata` runs
+after hao assembles the metadata tables and heaps but before they are serialized, with a
+`MetadataEdit` seam for edits the `Module` model can't express. Every table has a `<table>_rows()`
+reader and a `<table>_rows_mut()` accessor over the raw rows, plus primitives for heap data
+(`add_string_no_dedup`, `add_blob_no_dedup`, `strings_bytes`), row order (`reverse_table`,
+`sort_table`) and the heavier tricks (`duplicate_last_row`, `set_advertised_row_count`,
+`append_stream`, `set_sorted`). The row and column types are re-exported at `hao::dotnet`.
+
+```rust
+use hao::dotnet::{MetadataEdit, StringsStreamOffset, WriterHook, WriterOptions};
+use hao::prelude::*;
+
+struct Rename;
+impl WriterHook for Rename {
+    fn on_metadata(&mut self, md: &mut MetadataEdit) -> hao::error::Result<()> {
+        // Point a TypeDef's name column at a freshly interned string.
+        let offset = md.add_string_no_dedup("Renamed");
+        md.type_def_rows_mut().last_mut().unwrap().name = StringsStreamOffset(offset);
+        Ok(())
+    }
+}
+
+let module = Module::from_path_no_resolve("Sample.dll")?;
+let mut hook = Rename;
+let bytes = module.write_with_options(WriterOptions::default().with_hook(&mut hook))?;
+```
+
+When any hook is registered, the writer runs `MetadataEdit::validate` after the hooks. It catches
+*accidental* corruption — heap offsets outside their heap, table indexes or coded tokens with no
+such row, member run-lists (`field_list`/`method_list`/`property_list`/`event_list`) that are not
+monotonic — and returns an error before writing. It deliberately permits the intentional tricks
+(mismatched row counts, an unsorted `SORTED` mask, duplicate rows, decoy streams). Call
+`WriterOptions::allow_malformed_metadata()` to skip it, or `with_validation(true)` to force it on a
+plain write.
+
+Two built-in hooks ship for the cheap anti-parser tricks, both runtime-legal (the CLR tolerates or
+ignores them) but enough to trip naive tools:
+
+```rust
+use hao::dotnet::WriterOptions;
+use hao::prelude::*;
+
+let module = Module::from_path_no_resolve("Sample.dll")?;
+let bytes = module.write_with_options(
+    // Leave the runtime-sorted tables unsorted (advertising SORTED = 0), and
+    // append a decoy `#Str` stream the loader ignores.
+    WriterOptions::default().with_unsorted_tables().with_decoy_stream(),
+)?;
+```
+
+See [`examples/metadata_edit.rs`](examples/metadata_edit.rs) and
+[`examples/write_customization.rs`](examples/write_customization.rs).
+
 ## Strong-name signing
 
 The `signing` feature adds strong-name signing to the write path. Parse a CAPI key blob (the raw

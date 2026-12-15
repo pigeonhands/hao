@@ -16,10 +16,11 @@
 //! cargo run -p hao --example metadata_edit
 //! ```
 
-use hao::dotnet::{MetadataEdit, MetadataTable, WriterHook, WriterOptions};
+use hao::dotnet::{MetadataEdit, MetadataTable, StringsStreamOffset, WriterHook, WriterOptions};
 use hao::prelude::{well_known::SystemType, *};
 
-/// A hook that injects decoy metadata without touching the model.
+/// A hook that edits the assembled rows and injects decoy metadata without
+/// touching the [`Module`] model.
 struct DecoyMetadata {
     type_refs_before: usize,
     type_refs_after: usize,
@@ -34,12 +35,27 @@ impl WriterHook for DecoyMetadata {
         let offset = md.add_blob_no_dedup(b"hao-decoy");
         println!("un-deduplicated blob stored at #Blob offset {offset}");
 
-        // Duplicate the last TypeRef row (a decoy in a table hao dedups).
-        if md.duplicate_last_row(MetadataTable::TypeRef) {
-            println!("duplicated the last TypeRef row");
+        // Structured row edit: rename the last TypeDef by pointing its `name`
+        // column at a freshly interned string. Reach for the raw column types
+        // through `hao::dotnet`.
+        let renamed = md.add_string_no_dedup("Renamed");
+        md.type_def_rows_mut().last_mut().unwrap().name = StringsStreamOffset(renamed);
+        println!("renamed the last TypeDef to \"Renamed\"");
+
+        // Push a row directly: clone the last TypeRef as a decoy. (The built-in
+        // `duplicate_last_row` does the same for a single table.)
+        if let Some(last) = md.type_ref_rows().last().cloned() {
+            md.type_ref_rows_mut().push(last);
+            println!("pushed a duplicate TypeRef decoy row");
         }
 
         self.type_refs_after = md.row_count(MetadataTable::TypeRef);
+
+        // Confirm the edits are still structurally sound (no dangling offsets or
+        // broken run-lists). The writer runs this automatically after the hook,
+        // but calling it here surfaces a mistake at its source.
+        md.validate()?;
+        println!("metadata validated: structurally sound");
         Ok(())
     }
 }
@@ -78,9 +94,10 @@ fn main() -> hao::error::Result<()> {
     );
     assert_eq!(hook.type_refs_after, hook.type_refs_before + 1);
 
-    // The irregular image still loads and its code is intact.
+    // The irregular image still loads, the rename took effect, and the code is
+    // intact under the new type name.
     let reloaded = Module::from_bytes(&bytes)?;
-    assert!(reloaded.find_method("Demo.Util", "Nop").is_some());
+    assert!(reloaded.find_method("Demo.Renamed", "Nop").is_some());
     println!("verified: edited image still loads ({} bytes)", bytes.len());
 
     Ok(())
