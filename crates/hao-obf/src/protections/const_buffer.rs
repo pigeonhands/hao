@@ -90,28 +90,22 @@ pub(crate) fn inject(
 
     let blob_len = blob.len() as i32;
     let holder_t = TypeDefOrRef::TypeDef(holder.clone());
-    let cctor_body = {
-        let byte_tok = byte_tok.clone();
-        hao::managed_body! {
-            module: &mut *module,
-            types { HaoConstBuffer: class(holder_t.clone()) },
-            params(),
-            result: (),
-            body {
-                // Buf = new byte[blob_len]; the length is a Rust compile-time
-                // value, so the newarr is a raw push (`array(n)` takes only a
-                // managed count).
-                let buf: [u8] = raw |e| {
-                    e.ldc_i4(blob_len);
-                    e.newarr(byte_tok.clone());
-                };
-                HaoConstBuffer::Buf = buf;
-                // RuntimeHelpers.InitializeArray(Buf, &Data) — fill the byte[]
-                // from the FieldRVA blob.
-                init_array(buf, HaoConstBuffer::Data);
-            },
-        }?
-    };
+    let cctor_body = hao::managed_body! {
+        module: &mut *module,
+        types { HaoConstBuffer: class(holder_t.clone()) },
+        params(),
+        result: (),
+        body {
+            // Buf = new byte[blob_len]; the length is a Rust compile-time value,
+            // emitted as a `const` array count (the byte element token resolves
+            // from the module exactly as `newarr` did).
+            let buf: [u8] = array(const blob_len);
+            HaoConstBuffer::Buf = buf;
+            // RuntimeHelpers.InitializeArray(Buf, &Data) — fill the byte[] from
+            // the FieldRVA blob.
+            init_array(buf, HaoConstBuffer::Data);
+        },
+    }?;
     holder.add_method(Method::new_cctor().with_body(cctor_body));
 
     // `Slice(off, len) -> byte[]`: the decrypted bytes of `Buf[off .. off+len]`,
