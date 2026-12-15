@@ -58,8 +58,8 @@ use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection, Symbol};
 use protections::{
-    anti_debug, anti_ildasm, constants, controlflow, field_proxy, metadata_tricks, opaque,
-    reference_proxy, rename, typescramble,
+    anti_debug, anti_ildasm, arithmetic, constants, controlflow, field_proxy, mba,
+    metadata_tricks, opaque, reference_proxy, rename, typescramble,
 };
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
@@ -108,19 +108,25 @@ impl Obfuscator {
     }
 
     /// An obfuscator with a curated subset of the built-in protections, at
-    /// their default settings, in the recommended order (constants, reference
-    /// proxy, field proxy, rename, anti-debug, control-flow, opaque predicates,
-    /// type scramble, anti-ILDASM).
+    /// their default settings, in the recommended order (arithmetic, constants,
+    /// MBA, reference proxy, field proxy, rename, anti-debug, control-flow,
+    /// opaque predicates, type scramble, anti-ILDASM).
     ///
     /// This is deliberately *not* every protection: the heavy or opt-in ones —
     /// VM virtualization ([`protections::vm`]), RSA-signed
-    /// [`integrity`](protections::integrity), the field/constant-pool and MBA
-    /// passes — are left out so the default run stays cheap and broadly safe.
-    /// Add them explicitly with [`add_protection`](Self::add_protection) /
+    /// [`integrity`](protections::integrity), the whole-assembly
+    /// [`compressor`](protections::compressor), body encryption, and the
+    /// literal passes that duplicate a default's axis
+    /// ([`constant_pool`](protections::constant_pool) overlaps `constants`,
+    /// [`opaque_field`](protections::opaque_field) overlaps `opaque`) — are left
+    /// out so the default run stays cheap and avoids redundant work. Add them
+    /// explicitly with [`add_protection`](Self::add_protection) /
     /// [`add_protection_for`](Self::add_protection_for).
     pub fn all() -> Self {
         Self::new()
+            .add_protection(arithmetic::Arithmetic::default())
             .add_protection(constants::Constants::default())
+            .add_protection(mba::Mba::default())
             .add_protection(reference_proxy::ReferenceProxy::default())
             .add_protection(field_proxy::FieldProxy::default())
             .add_protection(rename::Rename::default())
