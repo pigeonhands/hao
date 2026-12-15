@@ -8,6 +8,8 @@
 mod edit;
 mod heaps;
 mod hooks;
+mod image;
+mod options;
 mod pe_layout;
 #[cfg(feature = "signing")]
 mod signing;
@@ -15,21 +17,18 @@ mod tables;
 
 pub use edit::{MetadataEdit, MetadataTable};
 pub use hooks::{DecoyStreamHook, UnsortedTablesHook};
+pub use options::{NoHook, WriterHook, WriterOptions};
 #[cfg(feature = "signing")]
 pub use signing::SnkKey;
+
+pub(crate) use image::write_module_with_image;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use pewter::pe::{
-    coff::ImageFileCharacteristics,
-    definition::{align_up, PEImageDef},
-    optional_header::data_directories::ImageDataDirectory,
-    sections::cor20::{Cor20Flags, ImageCor20Header},
-};
+use pewter::pe::definition::align_up;
 
 use heaps::*;
-use pe_layout::*;
 use tables::*;
 
 use crate::{
@@ -122,7 +121,7 @@ struct Rows {
     generic_param_constraint: Vec<GenericParamConstraintTableRow>,
 }
 
-struct ModuleWriter<'m> {
+pub(super) struct ModuleWriter<'m> {
     module: &'m Module,
     strings: StringsHeap,
     blobs: BlobHeap,
@@ -147,9 +146,9 @@ struct ModuleWriter<'m> {
     stand_alone_sigs: HashMap<u32, u32>,
 
     rows: Rows,
-    code: Vec<u8>,
-    field_data: Vec<u8>,
-    resources: Vec<u8>,
+    pub(super) code: Vec<u8>,
+    pub(super) field_data: Vec<u8>,
+    pub(super) resources: Vec<u8>,
     section_rva: u32,
     pending_field_rvas: Vec<(u32, Vec<u8>)>,
 
@@ -165,12 +164,12 @@ struct ModuleWriter<'m> {
     sorted_mask: u64,
 }
 
-fn err(msg: impl Into<String>) -> HaoError {
+pub(super) fn err(msg: impl Into<String>) -> HaoError {
     HaoError::WriteError(msg.into())
 }
 
 impl<'m> ModuleWriter<'m> {
-    fn new(module: &'m Module, section_rva: u32) -> Self {
+    pub(super) fn new(module: &'m Module, section_rva: u32) -> Self {
         Self {
             module,
             strings: Default::default(),
@@ -235,7 +234,7 @@ impl<'m> ModuleWriter<'m> {
             .ok_or_else(|| err(format!("field {:?} is not part of the module", field)))
     }
 
-    fn method_rid(&self, method: &Entry<Method>) -> Result<u32> {
+    pub(super) fn method_rid(&self, method: &Entry<Method>) -> Result<u32> {
         self.methods
             .get(method)
             .ok_or_else(|| err(format!("method {:?} is not part of the module", method)))
@@ -353,7 +352,7 @@ impl<'m> ModuleWriter<'m> {
         0x1100_0000 | rid
     }
 
-    fn build(&mut self) -> Result<Vec<(HasDeclSecurityToken, u32, DeclSecurity)>> {
+    pub(super) fn build(&mut self) -> Result<Vec<(HasDeclSecurityToken, u32, DeclSecurity)>> {
         let module = self.module;
         let types = module.all_types();
 
@@ -960,7 +959,7 @@ impl<'m> ModuleWriter<'m> {
         }
     }
 
-    fn finish_tables(
+    pub(super) fn finish_tables(
         &mut self,
         mut security: Vec<(HasDeclSecurityToken, u32, DeclSecurity)>,
     ) -> Result<()> {
@@ -1161,7 +1160,21 @@ impl<'m> ModuleWriter<'m> {
         out
     }
 
-    fn metadata(&mut self) -> Vec<u8> {
+    /// Borrows the assembled rows and heaps as a [`MetadataEdit`], the handle
+    /// the mid-build write seam hands to each [`WriterHook::on_metadata`].
+    pub(super) fn metadata_edit(&mut self) -> MetadataEdit<'_> {
+        MetadataEdit {
+            rows: &mut self.rows,
+            strings: &mut self.strings,
+            blobs: &mut self.blobs,
+            guids: &self.guids,
+            row_count_overrides: &mut self.row_count_overrides,
+            extra_streams: &mut self.extra_streams,
+            sorted_mask: &mut self.sorted_mask,
+        }
+    }
+
+    pub(super) fn metadata(&mut self) -> Vec<u8> {
         fn padded(mut data: Vec<u8>) -> Vec<u8> {
             data.resize(align_up(data.len(), 4), 0);
             data
@@ -1278,474 +1291,5 @@ impl BodyEncoder for ModuleWriter<'_> {
     fn locals_token(&mut self, locals: &[TypeSig]) -> Result<u32> {
         let blob = self.sig_blob(|w| w.write_local_sig(locals))?;
         Ok(self.stand_alone_sig(blob))
-    }
-}
-
-/// A hook into module writing. Lets a caller inspect or modify the metadata
-/// mid-build ([`on_metadata`](Self::on_metadata)) and transform the final
-/// serialized PE bytes ([`on_image_bytes`](Self::on_image_bytes) — e.g. append
-/// a tamper-detection trailer or a signature; the bytes after the last section
-/// are ignored by the CLR loader, so appending is safe).
-pub trait WriterHook {
-    /// Called with the final serialized image, before it is returned.
-    fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> Result<()> {
-        let _ = bytes;
-        Ok(())
-    }
-
-    /// Called after the metadata tables and heaps are assembled but before they
-    /// are serialized, with a [`MetadataEdit`] seam for advanced, low-level
-    /// tweaks (duplicate rows, un-deduplicated heap entries, mismatched row
-    /// counts). The default implementation does nothing, so the output stays
-    /// byte-identical to [`Module::write`].
-    fn on_metadata(&mut self, md: &mut MetadataEdit) -> Result<()> {
-        let _ = md;
-        Ok(())
-    }
-}
-
-/// A [`WriterHook`] that does nothing (the default write path).
-pub struct NoHook;
-impl WriterHook for NoHook {}
-
-/// One registered hook in [`WriterOptions`]: either borrowed from the caller
-/// (so they can read its state after the write) or owned by the options (for
-/// accumulating built-in and boxed hooks).
-enum HookSlot<'a> {
-    Borrowed(&'a mut dyn WriterHook),
-    Owned(Box<dyn WriterHook>),
-}
-
-impl HookSlot<'_> {
-    fn as_mut(&mut self) -> &mut dyn WriterHook {
-        match self {
-            HookSlot::Borrowed(hook) => *hook,
-            HookSlot::Owned(hook) => hook.as_mut(),
-        }
-    }
-}
-
-/// Options for the public write path ([`Module::write_with_options`]).
-///
-/// `Default` reproduces exactly the behavior of [`Module::write`], so new
-/// options stay opt-in. Builder methods layer customizations on top:
-///
-/// ```
-/// use hao::dotnet::{WriterHook, WriterOptions};
-/// use hao::prelude::{well_known::SystemType, *};
-///
-/// // A hook that appends a loader-ignored trailer to the final image.
-/// struct Trailer;
-/// impl WriterHook for Trailer {
-///     fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
-///         bytes.extend_from_slice(b"stamp");
-///         Ok(())
-///     }
-/// }
-///
-/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
-/// let _ = module.corlib_type(SystemType::Object)?;
-///
-/// let mut hook = Trailer;
-/// let bytes = module.write_with_options(WriterOptions::default().with_hook(&mut hook))?;
-/// assert!(bytes.ends_with(b"stamp"));
-/// # Ok::<(), hao::error::HaoError>(())
-/// ```
-///
-/// Strong-name signing rides the same options via
-/// [`with_signing_key`](WriterOptions::with_signing_key) (the `signing`
-/// feature).
-///
-/// # Multiple hooks
-///
-/// Hooks compose: register several and each one's
-/// [`on_metadata`](WriterHook::on_metadata) runs (in registration order) before
-/// serialization, and each one's [`on_image_bytes`](WriterHook::on_image_bytes)
-/// runs (in the same order) after. Borrow a hook with
-/// [`with_hook`](Self::with_hook) to read its state after the write, or hand
-/// over an owned one with [`add_hook`](Self::add_hook) /
-/// [`with_added_hook`](Self::with_added_hook). The built-in tricks
-/// [`with_unsorted_tables`](Self::with_unsorted_tables) and
-/// [`with_decoy_stream`](Self::with_decoy_stream) just add owned built-in hooks.
-#[derive(Default)]
-pub struct WriterOptions<'a> {
-    /// The registered hooks, run in order. Borrowed entries let the caller read
-    /// hook state after the write; owned entries accumulate built-in and boxed
-    /// hooks.
-    hooks: Vec<HookSlot<'a>>,
-
-    /// A strong-name key to sign the image with (the `signing` feature). A full
-    /// key pair signs for real; a public-only key delay-signs (reserves the
-    /// slot and sets the flag, with no signature). `None` leaves the image
-    /// unsigned, exactly as before.
-    #[cfg(feature = "signing")]
-    pub signing_key: Option<SnkKey>,
-
-    /// Whether to run [`MetadataEdit::validate`] after the hooks. `None` (the
-    /// default) means "validate when a hook is registered, skip the plain
-    /// no-hook write"; `Some(_)` forces it on or off regardless.
-    validation: Option<bool>,
-    //
-    // The heavier metadata tricks (oversized or mismatched table row counts,
-    // duplicate rows in deduplicated tables, bypassing heap deduplication) reach
-    // the writer through the [`MetadataEdit`] seam on a custom [`WriterHook`].
-}
-
-impl<'a> WriterOptions<'a> {
-    /// Registers a borrowed [`WriterHook`] (builder style). The borrow lets the
-    /// caller inspect the hook's state after the write returns. Appends to any
-    /// hooks already registered.
-    pub fn with_hook(mut self, hook: &'a mut dyn WriterHook) -> Self {
-        self.hooks.push(HookSlot::Borrowed(hook));
-        self
-    }
-
-    /// Registers an owned [`WriterHook`], appending to any already registered.
-    pub fn add_hook(&mut self, hook: Box<dyn WriterHook>) {
-        self.hooks.push(HookSlot::Owned(hook));
-    }
-
-    /// Registers an owned [`WriterHook`] (builder style), appending to any
-    /// already registered.
-    pub fn with_added_hook(mut self, hook: Box<dyn WriterHook>) -> Self {
-        self.add_hook(hook);
-        self
-    }
-
-    /// Sets the strong-name signing key (builder style).
-    #[cfg(feature = "signing")]
-    pub fn with_signing_key(mut self, key: SnkKey) -> Self {
-        self.signing_key = Some(key);
-        self
-    }
-
-    /// Enables the unsorted-tables trick by adding a [`UnsortedTablesHook`]
-    /// (builder style).
-    pub fn with_unsorted_tables(self) -> Self {
-        self.with_added_hook(Box::new(UnsortedTablesHook::new()))
-    }
-
-    /// Enables the decoy-stream trick by adding a [`DecoyStreamHook`] (builder
-    /// style).
-    pub fn with_decoy_stream(self) -> Self {
-        self.with_added_hook(Box::new(DecoyStreamHook::new()))
-    }
-
-    /// Disables the automatic structural validation ([`MetadataEdit::validate`])
-    /// that otherwise runs after the hooks, so deliberately malformed metadata
-    /// is written as-is (builder style).
-    pub fn allow_malformed_metadata(mut self) -> Self {
-        self.validation = Some(false);
-        self
-    }
-
-    /// Forces structural validation ([`MetadataEdit::validate`]) on or off,
-    /// overriding the default (validate only when a hook is registered). Passing
-    /// `true` validates even a plain no-hook write (builder style).
-    pub fn with_validation(mut self, enabled: bool) -> Self {
-        self.validation = Some(enabled);
-        self
-    }
-}
-
-/// Writes `module`, optionally onto a caller-supplied base PE image (as carried
-/// by [`ModulePe`](crate::dotnet::module::ModulePe)); when `None`, the image the
-/// module was loaded from is re-parsed, or a fresh one is built. `options`
-/// carries the optional final-bytes hook (and future write tweaks).
-pub(crate) fn write_module_with_image(
-    module: &Module,
-    base: Option<PEImageDef>,
-    mut options: WriterOptions,
-) -> Result<Vec<u8>> {
-    let mut cor20 = module.cor20.clone();
-    if !cor20.vtable_fixups.is_null() {
-        return Err(err(
-            "mixed mode assemblies (vtable fixups) are not supported",
-        ));
-    }
-
-    let mut image = match base {
-        Some(pe) => pe,
-        None if module.image.is_empty() => new_image(module.kind),
-        None => PEImageDef::parse(&module.image).map_err(HaoError::PeError)?,
-    };
-    let cor20_rva = image
-        .optional_header
-        .data_directories
-        .clr_runtime_header
-        .virtual_address;
-    let has_imports = !image
-        .optional_header
-        .data_directories
-        .import_table
-        .is_null();
-
-    let code_va = image
-        .sections
-        .find_rva(cor20_rva as usize)
-        .ok_or_else(|| err("CLR runtime header is not inside any section"))?
-        .virtual_address;
-    let content_offset = align_up((cor20_rva - code_va) as usize + ImageCor20Header::SIZE, 8);
-    let section_rva = code_va + content_offset as u32;
-
-    let mut writer = ModuleWriter::new(module, section_rva);
-    let security = writer.build()?;
-    writer.finish_tables(security)?;
-
-    // Mid-build seam: the metadata rows and heaps are assembled but not yet
-    // serialized. Every registered hook's `on_metadata` runs here, in order,
-    // then the structural validator (unless disabled). Validation defaults on
-    // when a hook is registered and off for a plain no-hook write; with neither
-    // a hook nor forced validation the seam is skipped entirely and the output
-    // stays byte-identical to the plain write path.
-    let run_validation = options.validation.unwrap_or(!options.hooks.is_empty());
-    if !options.hooks.is_empty() || run_validation {
-        let mut edit = MetadataEdit {
-            rows: &mut writer.rows,
-            strings: &mut writer.strings,
-            blobs: &mut writer.blobs,
-            guids: &writer.guids,
-            row_count_overrides: &mut writer.row_count_overrides,
-            extra_streams: &mut writer.extra_streams,
-            sorted_mask: &mut writer.sorted_mask,
-        };
-        for slot in options.hooks.iter_mut() {
-            slot.as_mut().on_metadata(&mut edit)?;
-        }
-        if run_validation {
-            edit.validate()?;
-        }
-    }
-
-    let mut data = std::mem::take(&mut writer.code);
-    data.resize(align_up(data.len(), 8), 0);
-    data.extend_from_slice(&writer.field_data);
-    data.resize(align_up(data.len(), 8), 0);
-
-    let resources_rva = section_rva + data.len() as u32;
-    let resources_len = writer.resources.len() as u32;
-    data.extend_from_slice(&writer.resources);
-    data.resize(align_up(data.len(), 4), 0);
-
-    let metadata = writer.metadata();
-    let metadata_rva = section_rva + data.len() as u32;
-    data.extend_from_slice(&metadata);
-
-    // Reserve a zeroed strong-name signature slot after the metadata (the CLR
-    // locates it by RVA, so its position in the section is free). It is signed
-    // over as zero, matching how the loader re-zeroes it to verify.
-    #[cfg(feature = "signing")]
-    let sign_slot = options.signing_key.as_ref().map(|key| {
-        data.resize(align_up(data.len(), 4), 0);
-        let rva = section_rva + data.len() as u32;
-        data.resize(data.len() + key.signature_len(), 0);
-        (rva, key.signature_len() as u32)
-    });
-
-    cor20.metadata = ImageDataDirectory {
-        virtual_address: metadata_rva,
-        size: metadata.len() as u32,
-    };
-    cor20.resources = if resources_len > 0 {
-        ImageDataDirectory {
-            virtual_address: resources_rva,
-            size: resources_len,
-        }
-    } else {
-        ImageDataDirectory::default()
-    };
-    cor20.flags.remove(Cor20Flags::STRONG_NAME_SIGNED);
-    #[cfg(feature = "signing")]
-    if let Some((rva, size)) = sign_slot {
-        cor20.strong_name_signature = ImageDataDirectory {
-            virtual_address: rva,
-            size,
-        };
-        cor20.flags.insert(Cor20Flags::STRONG_NAME_SIGNED);
-    }
-    if !cor20.managed_native_header.is_null() {
-        cor20.managed_native_header = ImageDataDirectory::default();
-        cor20.flags.remove(Cor20Flags::IL_LIBRARY);
-        cor20.flags.insert(Cor20Flags::IL_ONLY);
-        image.coff_header.machine = native_machine(image.coff_header.machine);
-        let dirs = &mut image.optional_header.data_directories;
-        dirs.exception_table = ImageDataDirectory::default();
-        if image.optional_header.windows_specific_fields.is_pe32_plus() {
-            dirs.base_relocation_table = ImageDataDirectory::default();
-        }
-    }
-    if !cor20.flags.contains(Cor20Flags::NATIVE_ENTRYPOINT) {
-        cor20.entrypoint_token_or_rva = match &module.entry_point {
-            Some(m) => 0x0600_0000 | writer.method_rid(m)?,
-            None if cor20.entrypoint_token_or_rva >> 24 == 0x26 => cor20.entrypoint_token_or_rva,
-            None => 0,
-        };
-    }
-
-    let is_pe32_plus = image.optional_header.windows_specific_fields.is_pe32_plus();
-    let is_dll = image
-        .coff_header
-        .characteristics
-        .contains(ImageFileCharacteristics::FILE_DLL);
-    let section = image
-        .sections
-        .find_rva_mut(cor20_rva as usize)
-        .ok_or_else(|| err("CLR runtime header section disappeared"))?;
-    section.virtual_size = 0;
-    section.data.truncate(content_offset);
-    section.data.extend_from_slice(&data);
-    let import_dir_rva = if has_imports {
-        Some(rebuild_imports(section, is_pe32_plus, is_dll))
-    } else {
-        None
-    };
-
-    // Write the PE entry point startup stub (JMP to _Cor{Exe,Dll}Main via IAT).
-    // The original stub lived near the end of .text and was destroyed by the
-    // truncation above. Rebuild it after the import directory, matching dnlib's
-    // ModuleWriter layout.
-    let has_entry = image.optional_header.standard_fields.address_of_entry_point != 0;
-    let stub_info = if has_imports && has_entry {
-        let image_base = image.optional_header.windows_specific_fields.image_base();
-        let iat_rva = section.virtual_address; // IAT is at the start of the section
-        let (entry_rva, abs_addr_rva) = if is_pe32_plus {
-            write_startup_stub_x64(section, image_base, iat_rva)
-        } else {
-            write_startup_stub_x86(section, image_base, iat_rva)
-        };
-        image.optional_header.standard_fields.address_of_entry_point = entry_rva;
-        Some(abs_addr_rva)
-    } else {
-        None
-    };
-
-    // Fix section overlaps: the modified .text section may now be larger than
-    // the original, causing it to overlap .rsrc, .reloc, etc. Walk sections in
-    // VA order and push any that overlap forward, then adjust data directories
-    // whose RVAs fall in moved sections.
-    let section_alignment = image.section_alignment();
-    fix_section_overlaps(&mut image, section_alignment);
-
-    image.optional_header.data_directories.debug = ImageDataDirectory::default();
-    if let Some(import_rva) = import_dir_rva {
-        let entry_size = if is_pe32_plus { 8usize } else { 4 };
-        let iat_va = image
-            .sections
-            .find_rva(cor20_rva as usize)
-            .ok_or_else(|| err("CLR runtime header section disappeared"))?
-            .virtual_address;
-        image.optional_header.data_directories.import_table = ImageDataDirectory {
-            virtual_address: import_rva,
-            size: 40,
-        };
-        image.optional_header.data_directories.ita = ImageDataDirectory {
-            virtual_address: iat_va,
-            size: (entry_size * 2) as u32,
-        };
-    }
-
-    // Rebuild the .reloc section with a relocation for the startup stub.
-    if let Some(abs_addr_rva) = stub_info {
-        rebuild_reloc(&mut image, abs_addr_rva, is_pe32_plus);
-    }
-
-    let mut cor20_bytes = Vec::new();
-    pewter::io::Writer::write(&mut cor20_bytes, &cor20).map_err(HaoError::PeError)?;
-    image
-        .write_at_rva(cor20_rva, &cor20_bytes)
-        .map_err(HaoError::PeError)?;
-    image.strip_certificate();
-
-    let mut bytes = image.write_file().map_err(HaoError::PeError)?;
-
-    // Strong-name sign over the serialized image, after the certificate and the
-    // signature slot are already zero, then write the reversed signature in and
-    // fix the checksum. Done before the hook, whose trailer must not be hashed.
-    #[cfg(feature = "signing")]
-    if let (Some((rva, _)), Some(key)) = (sign_slot, options.signing_key.as_ref()) {
-        bytes = apply_strong_name(&mut image, bytes, rva, key, module)?;
-    }
-
-    for slot in options.hooks.iter_mut() {
-        slot.as_mut().on_image_bytes(&mut bytes)?;
-    }
-    Ok(bytes)
-}
-
-/// The file offset of the 4-byte optional-header checksum field.
-#[cfg(feature = "signing")]
-fn checksum_offset(image: &PEImageDef) -> usize {
-    // e_lfanew + "PE\0\0" (4) + COFF header (20) + 64 bytes into the optional
-    // header, where CheckSum sits in both PE32 and PE32+.
-    image.dos_header.e_lfanew as usize + 4 + 20 + 64
-}
-
-/// Signs the already-serialized `bytes` (or delay-signs) and returns the final
-/// image. The strong-name hash excludes the checksum field, the stripped
-/// certificate directory and the zeroed signature slot; the signature is stored
-/// byte-reversed at `rva` and the PE checksum recomputed over the result.
-#[cfg(feature = "signing")]
-fn apply_strong_name(
-    image: &mut PEImageDef,
-    mut bytes: Vec<u8>,
-    rva: u32,
-    key: &signing::SnkKey,
-    module: &Module,
-) -> Result<Vec<u8>> {
-    use pewter::pe::definition::pe_checksum;
-
-    let checksum_at = checksum_offset(image);
-    if checksum_at + 4 > bytes.len() {
-        return Err(err("checksum field is outside the image"));
-    }
-
-    if key.can_sign() {
-        // Hash the image with the checksum field zeroed (the slot is already
-        // zero and the certificate already stripped), then sign.
-        let mut to_hash = bytes;
-        to_hash[checksum_at..checksum_at + 4].fill(0);
-        let alg_id = module
-            .assembly
-            .as_ref()
-            .map_or(0x8004, |a| a.get().hash_alg_id);
-        let signature = key.sign(signing::SnHash::from_alg_id(alg_id), &to_hash)?;
-
-        let mut reversed = signature;
-        reversed.reverse();
-        image
-            .write_at_rva(rva, &reversed)
-            .map_err(HaoError::PeError)?;
-        bytes = image.write_file().map_err(HaoError::PeError)?;
-    }
-
-    // Recompute the checksum over the final bytes (the loader checks it even on
-    // a delay-signed image).
-    let checksum = pe_checksum(&bytes, checksum_at);
-    bytes[checksum_at..checksum_at + 4].copy_from_slice(&checksum.to_le_bytes());
-    Ok(bytes)
-}
-
-impl Module {
-    /// Writes the module to a new PE image based on the one it was loaded from.
-    pub fn write(&self) -> Result<Vec<u8>> {
-        self.write_with_options(WriterOptions::default())
-    }
-
-    /// Writes the module with the given [`WriterOptions`]. `Default` behaves
-    /// exactly like [`write`](Self::write).
-    pub fn write_with_options(&self, options: WriterOptions) -> Result<Vec<u8>> {
-        write_module_with_image(self, None, options)
-    }
-
-    /// Writes the module, letting `hook` transform the final bytes (e.g. append
-    /// a tamper-detection trailer).
-    pub fn write_with_hook(&self, hook: &mut dyn WriterHook) -> Result<Vec<u8>> {
-        self.write_with_options(WriterOptions::default().with_hook(hook))
-    }
-
-    /// Writes the module and saves it to `path`, replacing any existing file.
-    pub fn write_to_path(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
-        let data = self.write()?;
-        std::fs::write(path, data).map_err(HaoError::IoError)
     }
 }
