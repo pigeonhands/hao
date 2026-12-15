@@ -9,6 +9,9 @@ pub mod deadcode;
 pub mod proxies;
 pub mod rename;
 pub mod vm;
+/// The devirtualizer's own reverse-engineered model of hao-obf's VM bytecode
+/// format and keystream — kept independent of `hao-obf` (no Cargo dep).
+mod vm_isa;
 
 use crate::prelude::*;
 

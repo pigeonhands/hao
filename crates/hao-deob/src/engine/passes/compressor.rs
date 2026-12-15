@@ -13,26 +13,27 @@
 //!    offsets): a static entry point whose body calls
 //!    `GetManifestResourceStream(<name>)`, constructs a `DeflateStream`, calls
 //!    `Assembly.Load`, and `Invoke`s the loaded entry point. The string fed to
-//!    `GetManifestResourceStream` is the packed resource name. It also recovers
-//!    the keystream `key` from the loader's in-place decrypt loop — the same IL
-//!    shape the VM devirtualizer reads (`ldc.i4 key; stloc state` feeding a
-//!    `ldloc state; ldc.i4 0xff; and`), see [`passes::vm`](super::vm).
+//!    `GetManifestResourceStream` is the packed resource name. It also tries to
+//!    recover the keystream `key` from the loader's in-place decrypt loop, when
+//!    the seed is a readable `ldc.i4` literal.
 //! 2. [`unpack`] pulls those embedded bytes, **XOR-decrypts** them with the
-//!    recovered `key` via the shared [`decrypt_blob`] keystream, then raw-INFLATEs
-//!    the result (no zlib/gzip framing, matching .NET's `DeflateStream` and
-//!    hao-obf's `flate2::write::DeflateEncoder`), parses it as a [`Module`] and
-//!    *replaces the current module with it* — mirroring how the packer does
-//!    `*cx.module = stub`, here `*module = inner`.
+//!    recovered `key` via the [`lcg_decrypt`] keystream ([`super::vm_isa`]'s own
+//!    model of the format, no hao-obf dependency), then raw-INFLATEs the result
+//!    (no zlib/gzip framing, matching .NET's `DeflateStream`), parses it as a
+//!    [`Module`] and *replaces the current module with it*.
 //!
-//! The recovered inner module is the already-obfuscated assembly, so the rest of
-//! the hao-obf passes (constant/string decryption, control-flow unflattening,
-//! scaffolding removal) then run over the real code.
+//! **Best-effort.** hao-obf now emits the key as a value-preserving arithmetic
+//! chain rather than a plaintext `ldc.i4`, so this static recovery no longer
+//! reads it and the stub is left intact — the obfuscator and deobfuscator are
+//! independent adversaries, and the packer is not shaped to be unpackable. When
+//! the key *is* recovered, the inner module is the already-obfuscated assembly,
+//! so the rest of the passes then run over the real code.
 
 use std::io::Read;
 
+use super::vm_isa::lcg_decrypt;
 use flate2::read::DeflateDecoder;
 use hao::dotnet::il::Const;
-use hao_obf::protections::vm::interp_emit::decrypt_blob;
 
 use crate::prelude::*;
 
@@ -61,7 +62,7 @@ pub fn unpack(module: &mut Module) -> Result<bool> {
     };
     // The payload is `encrypt(deflate(module))`: undo the XOR keystream with the
     // recovered key (shared with the encrypt side), then raw-inflate.
-    let compressed = decrypt_blob(&encrypted, key);
+    let compressed = lcg_decrypt(&encrypted, key);
     let payload = raw_inflate(&compressed)?;
     let inner = Module::from_bytes(&payload)?;
     *module = inner;

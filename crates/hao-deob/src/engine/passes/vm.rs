@@ -1,33 +1,36 @@
-//! Devirtualizer for hao-obf's VM protection — the inverse of
-//! [`hao_obf::protections::vm`].
+//! Devirtualizer for hao-obf's VM protection — a best-effort inverse, built by
+//! **analysis** of an emitted interpreter, not by importing hao-obf.
 //!
 //! hao-obf virtualizes static `int(int…)` methods into a shared bytecode blob
 //! interpreted by an emitted `HaoVm` type, replacing each original body with a
 //! thin stub that calls `HaoVm.Run(methodId, args)`. This pass recovers the
-//! original CIL statically, without running the interpreter:
+//! original CIL statically, without running the interpreter, and without any
+//! Cargo dependency on hao-obf — the bytecode format is reverse-engineered in
+//! [`super::vm_isa`] and this pass decodes with that local model. The two crates
+//! are independent adversaries: if a hao-obf build changes the VM encoding, this
+//! pass is allowed to fall behind until re-analyzed.
 //!
-//! 1. [`find_haovm`] recognizes the interpreter by its **stable surface**: a
+//! 1. [`find_haovm`] recognizes the interpreter by its **observable surface**: a
 //!    static, empty-namespace type named `HaoVm` with a `Run` method and a
 //!    `.cctor` that builds the `Code`/`OpMap`/`Entries` and
 //!    `Methods`/`Fields`/`Strings` tables. It deliberately does *not* key on the
-//!    `Stack`/`Sp` fields, which a later hao-obf change relocates from static
-//!    fields to per-invocation locals.
-//! 2. [`recover_tables`] statically reads the `.cctor` — the exact mirror of
-//!    `interp_emit`'s cctor emit — to recover the encrypted blob bytes, the LCG
-//!    `key`, the `OpMap` tag-inverse table, the `Entries` offsets, and the
-//!    method/field/string operand tables (the `Methods`/`Fields` tokens come
-//!    straight off the `ldtoken` operands).
-//! 3. The blob is decrypted with [`decrypt_blob`] and decoded per method with
+//!    `Stack`/`Sp` fields (an interpreter may keep those as per-invocation
+//!    locals rather than static fields).
+//! 2. [`recover_tables`] statically reads the `.cctor` to recover the encrypted
+//!    blob bytes, the LCG `key`, the `OpMap` tag-inverse table, the `Entries`
+//!    offsets, and the method/field/string operand tables (the `Methods`/
+//!    `Fields` tokens come straight off the `ldtoken` operands). The `OpMap`
+//!    recovered here *is* the per-build opcode permutation, read by analysis.
+//! 3. The blob is decrypted with [`lcg_decrypt`] and decoded per method with
 //!    [`decode_all_with`] (driven by the recovered [`TagPermutation`]); [`lift`]
-//!    turns each [`VmInstr`] back into CIL (the 1:1 inverse of the compiler's
-//!    `translate`), and the recovered body is restored onto its stub method.
+//!    turns each [`VmInstr`] back into CIL, and the recovered body is restored
+//!    onto its stub method.
 //!
 //! The leftover `HaoVm` type is then unreferenced (every stub now runs real
-//! code) and removed by the hao-obf protector's scaffolding cleanup.
+//! code) and removed by the dead-type cleanup.
 //!
-//! **Lockstep with hao-obf's ISA.** [`lift_one`] is the exact inverse of the
-//! compiler's `translate`, so it carries a `V::…` arm for every [`VmInstr`]
-//! variant. Covered: the integer core — 32- *and* 64-bit (`ldc.i4`/`ldc.i8`,
+//! **Coverage.** [`lift_one`] carries a `V::…` arm for every [`VmInstr`] the
+//! local model decodes: the integer core — 32- *and* 64-bit (`ldc.i4`/`ldc.i8`,
 //! `conv.*`, and arithmetic/bitwise/compare/branch opcodes), method calls,
 //! `ldstr`, and field access — instance (`ldfld`) and static
 //! (`ldsfld`/`stsfld`). Because the VM is type-erased (one `Add` serves both
@@ -36,22 +39,20 @@
 //! `long` is provably stored into it, so references (which are not re-typed)
 //! keep their historic `int32` slot.
 //!
-//! **Deferred (keep in step with `vm::isa`'s deferred list):** when hao-obf adds
-//! any of floating point, arrays (`newarr`/`ldelem`/`stelem`/`ldlen`),
-//! `ldflda`/`stfld`, `box`/`unbox`, or exception regions, a matching `lift_one`
-//! arm (and, for floats, an [`Abt`] width) must land here in the same change.
+//! **Not yet handled:** floating point, arrays (`newarr`/`ldelem`/`stelem`/
+//! `ldlen`), `ldflda`/`stfld`, `box`/`unbox`, and exception regions. An emitted
+//! method that uses any of these decodes to an unknown tag (or a [`VmInstr`]
+//! with no `lift_one` arm) and is left virtualized rather than mis-lifted.
 
 use std::collections::HashMap;
 
+use super::vm_isa::{
+    call_flags, decode_all_with, lcg_decrypt, TagPermutation, VmInstr, OPCODE_COUNT,
+};
+use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
 use hao::dotnet::il::{Const, EmitLabel, Emitter};
 use hao::dotnet::signature::TypeSig;
-use hao_obf::protections::vm::interp_emit::decrypt_blob;
-use hao_obf::protections::vm::isa::{
-    call_flags, decode_all_with, TagPermutation, VmInstr, OPCODE_COUNT,
-};
-
-use crate::prelude::*;
 
 /// Recovered contents of the `HaoVm` type's `.cctor`, everything the lifter needs
 /// to turn the blob back into CIL.
@@ -84,7 +85,7 @@ pub fn devirtualize(module: &mut Module) -> Result<usize> {
     };
 
     let perm = TagPermutation::from_inverse_table(tables.opmap);
-    let blob = decrypt_blob(&tables.code, tables.key);
+    let blob = lcg_decrypt(&tables.code, tables.key);
 
     let mut count = 0;
     for (id, method) in find_stubs(module) {
