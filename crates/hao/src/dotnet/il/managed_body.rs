@@ -30,6 +30,9 @@
 //! - **references** — the `null` literal (`ldnull`) as any operand/argument/result
 //!   source, and `&obj.Field` for a field's address (`ldflda`, the byref mirror of
 //!   the `obj.Field` read);
+//! - **static fields** — `let v: Ty = Type::Field;` (`ldsfld`) and
+//!   `Type::Field = v;` / `Type::Field = a <op> b;` (`stsfld`), where `Type` is a
+//!   `types`/`import`-bound type whose static field is resolved from the module;
 //! - **control flow** — `if`/`for`, an infinite `loop { .. }` (exited by
 //!   `return;`), and a `switch (idx) { case { .. } .. default { .. } }` jump
 //!   table.

@@ -192,6 +192,32 @@ fn field_addr_lowers_to_ldflda() {
 }
 
 #[test]
+fn static_field_read_write_lower_to_ldsfld_stsfld() {
+    let s = expand_str(quote! {
+        module: m,
+        types { Holder: class(holder_ty) },
+        params(v: i32),
+        result: i32 = 0,
+        body {
+            let cur: i32 = Holder::Count;   // ldsfld
+            Holder::Count = v;              // stsfld
+            Holder::Count = cur + v;        // stsfld of a binop
+            return;
+        }
+    });
+    assert!(s.contains("ldsfld"), "Type::Field read → ldsfld: {s}");
+    assert!(
+        s.matches("stsfld").count() >= 2,
+        "Type::Field = v and = a+b → two stsfld: {s}"
+    );
+    // The field token is resolved once in the fallible preamble.
+    assert!(
+        s.contains("find_field"),
+        "the static field token is resolved against the module: {s}"
+    );
+}
+
+#[test]
 fn mixed_and_or_precedence_parses() {
     // `a < z || b < z && c < z` parses as `a < z || (b < z && c < z)`.
     let s = expand_str(quote! {

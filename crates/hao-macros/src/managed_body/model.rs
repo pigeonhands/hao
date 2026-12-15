@@ -168,6 +168,29 @@ pub(crate) enum Stmt {
         obj: Ident,
         field: Ident,
     },
+    /// `let dst: ty = Type::Field;` — read a static field (`ldsfld`). `Type` is a
+    /// `types`/`import`-bound type whose static field `Field` is resolved against
+    /// the module in the preamble.
+    LetStaticField {
+        dst: Ident,
+        ty: LocalType,
+        type_name: Ident,
+        field: Ident,
+    },
+    /// `Type::Field = v;` — store into a static field (`stsfld`).
+    StaticFieldStore {
+        type_name: Ident,
+        field: Ident,
+        val: Operand,
+    },
+    /// `Type::Field = a <op> b;` — `stsfld` the result of a binary op.
+    StaticFieldStoreBinop {
+        type_name: Ident,
+        field: Ident,
+        a: Operand,
+        op: Ident,
+        b: Operand,
+    },
     /// `obj.Field = val;` — store into a field of a `bind(T)` local.
     FieldStore {
         obj: Ident,

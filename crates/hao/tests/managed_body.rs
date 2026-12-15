@@ -1103,6 +1103,52 @@ fn null_literal_matches_hand_built() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// `Type::Field` reads/writes an in-module static field via `ldsfld`/`stsfld`,
+/// resolved against the module from the bound `TypeSig`.
+#[test]
+fn static_field_matches_hand_built() {
+    let mut module = test_module();
+    let holder = module.add_static_class("App", "Holder").unwrap();
+    let count = holder.add_field(Field::new(
+        FieldFlags::Static | FieldFlags::Public,
+        "Count",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let holder_t = TypeDefOrRef::TypeDef(holder.clone());
+
+    // `int Step(int v) { int cur = Holder.Count; Holder.Count = v; return cur; }`
+    let generated = hao::managed_body! {
+        module: &mut module,
+        types { Holder: class(holder_t.clone()) },
+        params(v: i32),
+        result: i32 = 0,
+        body {
+            let cur: i32 = Holder::Count;
+            Holder::Count = v;
+            return cur;
+        },
+    }
+    .unwrap();
+
+    let expected = Emitter::build(|e| {
+        let v = e.declare_local(TypeSig::INT32);
+        e.ldarg(0).stloc(v);
+        let result = e.declare_local(TypeSig::INT32);
+        e.ldc_i4(0).stloc(result);
+        let cur = e.declare_local(TypeSig::INT32);
+        e.ldsfld(count.clone()).stloc(cur); // let cur = Holder::Count;
+        e.ldloc(v).stsfld(count.clone()); // Holder::Count = v;
+        let done = e.label();
+        e.ldloc(cur).stloc(result); // return cur; (store slot...)
+        e.branch(OpCode::Br, done); // ...then exit
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
 /// The Rust type bound to the in-module `Game.Widget`.
 #[derive(hao::dotnet::bind::DotnetObject)]
 #[dotnet(name = "Game.Widget")]

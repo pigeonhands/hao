@@ -21,6 +21,11 @@ fn field_token_ident(obj: &Ident, field: &Ident) -> Ident {
     format_ident!("__field_{}_{}", obj, field)
 }
 
+/// The preamble `let` binding a resolved static field token for `Type::field`.
+fn static_field_token_ident(type_name: &Ident, field: &Ident) -> Ident {
+    format_ident!("__sfield_{}_{}", type_name, field)
+}
+
 /// The preamble `let`s for a `new(..)` target: its `.ctor` token and the
 /// resolved (field token, constant) pairs.
 fn construct_ctor_ident(dst: &Ident) -> Ident {
@@ -317,6 +322,39 @@ fn emit_stmt(
             let decl = declare_local(dst, ty);
             let token = field_token_ident(obj, field);
             quote! { #decl #obj.load(__e); __e.ldflda(#token.clone()); #dst.store(__e); }
+        }
+        Stmt::LetStaticField {
+            dst,
+            ty,
+            type_name,
+            field,
+        } => {
+            let decl = declare_local(dst, ty);
+            let token = static_field_token_ident(type_name, field);
+            quote! { #decl __e.ldsfld(#token.clone()); #dst.store(__e); }
+        }
+        Stmt::StaticFieldStore {
+            type_name,
+            field,
+            val,
+        } => {
+            let token = static_field_token_ident(type_name, field);
+            let push = val.emit_push();
+            quote! { #push __e.stsfld(#token.clone()); }
+        }
+        Stmt::StaticFieldStoreBinop {
+            type_name,
+            field,
+            a,
+            op,
+            b,
+        } => {
+            let token = static_field_token_ident(type_name, field);
+            let (pa, pb) = (a.emit_push(), b.emit_push());
+            quote! {
+                #pa #pb __e.op(::hao::dotnet::il::OpCode::#op);
+                __e.stsfld(#token.clone());
+            }
         }
         Stmt::FieldStore { obj, field, val } => {
             let token = field_token_ident(obj, field);
@@ -1172,6 +1210,42 @@ fn collect_field_refs<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Ident, &'a Ident
     }
 }
 
+/// Collect every `Type::Field` static read/write, so the preamble can pre-resolve
+/// each static field token against the module.
+fn collect_static_field_refs<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Ident, &'a Ident)>) {
+    for s in stmts {
+        match s {
+            Stmt::LetStaticField {
+                type_name, field, ..
+            }
+            | Stmt::StaticFieldStore {
+                type_name, field, ..
+            }
+            | Stmt::StaticFieldStoreBinop {
+                type_name, field, ..
+            } => {
+                out.push((type_name, field));
+            }
+            Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {
+                collect_static_field_refs(body, out);
+            }
+            Stmt::Switch { cases, default, .. } => {
+                for c in cases {
+                    collect_static_field_refs(c, out);
+                }
+                collect_static_field_refs(default, out);
+            }
+            Stmt::If { then, els, .. } => {
+                collect_static_field_refs(then, out);
+                if let Some(els) = els {
+                    collect_static_field_refs(els, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The preamble that resolves bound locals' type signatures, `construct(..)`
 /// ctors/fields, and `obj.Field` tokens against `__module` (fallible — `?`).
 fn emit_preamble(mb: &ManagedBody) -> syn::Result<TokenStream> {
@@ -1287,6 +1361,37 @@ fn emit_preamble(mb: &ManagedBody) -> syn::Result<TokenStream> {
         });
     }
 
+    // Static field tokens for every `Type::Field`, resolved on the bound type's
+    // `TypeSig` (a `types`/`import` name): its `TypeDefOrRef` → full name →
+    // `find_field` (an in-module type defines the field).
+    let mut sfields = Vec::new();
+    collect_static_field_refs(&mb.body, &mut sfields);
+    let mut seen_static = std::collections::HashSet::new();
+    for (type_name, field) in sfields {
+        if !seen_static.insert((type_name.to_string(), field.to_string())) {
+            continue;
+        }
+        let token = static_field_token_ident(type_name, field);
+        let field_str = field.to_string();
+        let type_str = type_name.to_string();
+        out.extend(quote! {
+            #[allow(non_snake_case)]
+            let #token: ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Field> = {
+                let __full = ::hao::dotnet::signature::TypeSig::type_def_or_ref(&#type_name)
+                    .ok_or_else(|| ::hao::error::HaoError::NotFound(::std::format!(
+                        "`{}` is not a class/value type, so it has no static field `{}`",
+                        #type_str, #field_str,
+                    )))?
+                    .full_name();
+                __module.find_field(&__full, #field_str).ok_or_else(|| {
+                    ::hao::error::HaoError::NotFound(::std::format!(
+                        "static field `{}` on `{}`", #field_str, __full,
+                    ))
+                })?
+            };
+        });
+    }
+
     Ok(out)
 }
 
@@ -1306,18 +1411,21 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     collect_field_refs(&mb.body, &mut refs);
     let mut constructs = Vec::new();
     collect_constructs(&mb.body, &mut constructs);
+    let mut sfields = Vec::new();
+    collect_static_field_refs(&mb.body, &mut sfields);
     let result_bind = mb.result.bind_type().is_some();
     if !module_present
         && (uses_bind
             || result_bind
             || !refs.is_empty()
             || !constructs.is_empty()
+            || !sfields.is_empty()
             || !mb.imports.is_empty())
     {
         return Err(syn::Error::new(
             proc_macro2::Span::call_site(),
-            "`import { .. }`, `bind(T)` parameters/results, `obj.Field` access and \
-             `construct(..)` require a `module: <expr>` (or a `dotnet_class!` method, which \
+            "`import { .. }`, `bind(T)` parameters/results, `obj.Field`/`Type::Field` access \
+             and `construct(..)` require a `module: <expr>` (or a `dotnet_class!` method, which \
              supplies one)",
         ));
     }

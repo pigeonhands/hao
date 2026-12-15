@@ -524,6 +524,18 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
     // lexes as an ident, so exclude it and let the bare-operand fallback handle it.
     if input.peek(Ident) && !input.peek(kw::null) {
         let first: Ident = input.parse()?;
+        // `Type::Field` — a static field read (`ldsfld`).
+        if input.peek(Token![::]) {
+            input.parse::<Token![::]>()?;
+            let field: Ident = input.parse()?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::LetStaticField {
+                dst,
+                ty,
+                type_name: first,
+                field,
+            });
+        }
         if input.peek(Token![.]) {
             input.parse::<Token![.]>()?;
             let m: Ident = input.parse()?;
@@ -599,6 +611,31 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
 
 fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
     let x: Ident = input.parse()?;
+    // `Type::Field = v;` or `Type::Field = a <op> b;` — a static field write (`stsfld`).
+    if input.peek(Token![::]) {
+        input.parse::<Token![::]>()?;
+        let field: Ident = input.parse()?;
+        input.parse::<Token![=]>()?;
+        let a: Operand = input.parse()?;
+        if input.peek(Token![;]) {
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::StaticFieldStore {
+                type_name: x,
+                field,
+                val: a,
+            });
+        }
+        let op = parse_binop(input)?;
+        let b: Operand = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::StaticFieldStoreBinop {
+            type_name: x,
+            field,
+            a,
+            op,
+            b,
+        });
+    }
     // `recv.m(args);` or `obj.Field = val;`
     if input.peek(Token![.]) {
         input.parse::<Token![.]>()?;
