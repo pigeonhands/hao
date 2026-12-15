@@ -113,7 +113,9 @@ string or a `(namespace, name)` pair — so querying mirrors `import_type`.
 
 Members of other loaded modules are referenced with `import_foreign_method`,
 `import_foreign_type` and `import_foreign_signature`, which copy the needed type and assembly
-references across.
+references across. `import_foreign_custom_attribute` (and the `copy_attributes_from` convenience)
+deep-imports an attribute the same way, rewriting only its constructor and copying the encoded
+value blob verbatim.
 
 ## Custom attributes
 
@@ -178,6 +180,20 @@ rather than listing them. It implies `sync`, since facet can reflect `Arc`/`RwLo
 [`bitflags::Flags::FLAGS`].
 
 [`facet::Facet`]: https://docs.rs/facet
+
+## Strong-name signing
+
+The `signing` feature adds strong-name signing to the write path. Parse a CAPI key blob (the raw
+`sn -k` output) with `SnkKey::from_snk` and pass it through `WriterOptions`:
+
+```rust,ignore
+let key = SnkKey::from_snk(&std::fs::read("key.snk")?)?;
+let signed = module.write_with_options(WriterOptions::default().with_signing_key(key))?;
+```
+
+A full key pair signs for real (the signature is hashed over the image per the assembly's
+`HashAlgId` and stored byte-reversed in a reserved slot); a public-only blob delay-signs. It pulls
+in the `rsa`/`sha1`/`sha2` crates, so the default write path stays dependency-free.
 
 ## Documentation
 

@@ -7,7 +7,12 @@
 
 mod heaps;
 mod pe_layout;
+#[cfg(feature = "signing")]
+mod signing;
 mod tables;
+
+#[cfg(feature = "signing")]
+pub use signing::SnkKey;
 
 use std::collections::HashMap;
 
@@ -138,6 +143,11 @@ struct ModuleWriter<'m> {
     resources: Vec<u8>,
     section_rva: u32,
     pending_field_rvas: Vec<(u32, Vec<u8>)>,
+
+    /// Leave the sort-dependent tables unsorted and mark SORTED = 0.
+    emit_unsorted_tables: bool,
+    /// Append an extra, unreferenced metadata stream.
+    append_decoy_stream: bool,
 }
 
 fn err(msg: impl Into<String>) -> HaoError {
@@ -174,6 +184,8 @@ impl<'m> ModuleWriter<'m> {
             resources: Vec::new(),
             section_rva,
             pending_field_rvas: Vec::new(),
+            emit_unsorted_tables: false,
+            append_decoy_stream: false,
         }
     }
 
@@ -936,7 +948,9 @@ impl<'m> ModuleWriter<'m> {
         &mut self,
         mut security: Vec<(HasDeclSecurityToken, u32, DeclSecurity)>,
     ) -> Result<()> {
-        security.sort_by_key(|(target, rid, _)| CodedToken::new(*target, *rid).encode());
+        if !self.emit_unsorted_tables {
+            security.sort_by_key(|(target, rid, _)| CodedToken::new(*target, *rid).encode());
+        }
         for (target, rid, s) in security {
             let permission_set = self.blob(&s.permission_set);
             self.rows.decl_security.push(DeclSecurityTableRow {
@@ -966,18 +980,22 @@ impl<'m> ModuleWriter<'m> {
             });
         }
 
-        let r = &mut self.rows;
-        r.constant.sort_by_key(|row| row.parent.encode());
-        r.custom_attribute.sort_by_key(|row| row.parent.encode());
-        r.field_marshal.sort_by_key(|row| row.parent.encode());
-        r.method_semantics
-            .sort_by_key(|row| row.association.encode());
-        r.impl_map.sort_by_key(|row| row.member_forwarded.encode());
-        r.field_layout.sort_by_key(|row| row.field.0);
-        r.field_rva.sort_by_key(|row| row.field.0);
-        r.class_layout.sort_by_key(|row| row.parent.0);
-        r.nested_class.sort_by_key(|row| row.nested_class.0);
-        r.method_impl.sort_by_key(|row| row.class.0);
+        // The runtime requires these tables sorted by their key; leaving them
+        // unsorted is a (runtime-tolerated) trick that trips naive parsers.
+        if !self.emit_unsorted_tables {
+            let r = &mut self.rows;
+            r.constant.sort_by_key(|row| row.parent.encode());
+            r.custom_attribute.sort_by_key(|row| row.parent.encode());
+            r.field_marshal.sort_by_key(|row| row.parent.encode());
+            r.method_semantics
+                .sort_by_key(|row| row.association.encode());
+            r.impl_map.sort_by_key(|row| row.member_forwarded.encode());
+            r.field_layout.sort_by_key(|row| row.field.0);
+            r.field_rva.sort_by_key(|row| row.field.0);
+            r.class_layout.sort_by_key(|row| row.parent.0);
+            r.nested_class.sort_by_key(|row| row.nested_class.0);
+            r.method_impl.sort_by_key(|row| row.class.0);
+        }
         Ok(())
     }
 
@@ -1100,11 +1118,14 @@ impl<'m> ModuleWriter<'m> {
         }
 
         const SORTED: u64 = 0x0000_1600_3301_FA00;
+        // When the sort-dependent tables are left unsorted, advertise SORTED = 0
+        // to keep the header honest.
+        let sorted = if self.emit_unsorted_tables { 0 } else { SORTED };
         let mut out = Vec::new();
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&[2, 0, flags.bits(), 1]);
         out.extend_from_slice(&valid.to_le_bytes());
-        out.extend_from_slice(&SORTED.to_le_bytes());
+        out.extend_from_slice(&sorted.to_le_bytes());
         for count in counts {
             out.extend_from_slice(&count.to_le_bytes());
         }
@@ -1120,13 +1141,19 @@ impl<'m> ModuleWriter<'m> {
         // The heaps aren't read after their stream is built, so move their
         // backing buffers out instead of cloning them.
         let tables = padded(self.tables_stream());
-        let streams: [(&str, Vec<u8>); 5] = [
+        let mut streams: Vec<(&str, Vec<u8>)> = vec![
             ("#~", tables),
             ("#Strings", padded(std::mem::take(&mut self.strings.data))),
             ("#US", padded(std::mem::take(&mut self.user_strings.data))),
             ("#GUID", std::mem::take(&mut self.guids.data)),
             ("#Blob", padded(std::mem::take(&mut self.blobs.data))),
         ];
+        if self.append_decoy_stream {
+            // An extra, unknown-named stream the CLR (and hao) skip. A duplicate
+            // of `#Strings` so it passes for a real heap to shallow parsers.
+            let decoy = streams[1].1.clone();
+            streams.push(("#Str", decoy));
+        }
 
         let mut version = self.module.runtime_version.as_bytes().to_vec();
         version.push(0);
@@ -1220,18 +1247,72 @@ pub trait WriterHook {
 pub struct NoHook;
 impl WriterHook for NoHook {}
 
-pub(crate) fn write_module(module: &Module) -> Result<Vec<u8>> {
-    write_module_with_image(module, None, &mut NoHook)
+/// Options for the public write path ([`Module::write_with_options`]).
+///
+/// `Default` reproduces exactly the behavior of [`Module::write`], so new
+/// options stay opt-in.
+#[derive(Default)]
+pub struct WriterOptions<'a> {
+    /// A hook to transform the final serialized PE bytes — e.g. append a
+    /// tamper-detection trailer or a signature. `None` applies no transform.
+    pub hook: Option<&'a mut dyn WriterHook>,
+
+    /// A strong-name key to sign the image with (the `signing` feature). A full
+    /// key pair signs for real; a public-only key delay-signs (reserves the
+    /// slot and sets the flag, with no signature). `None` leaves the image
+    /// unsigned, exactly as before.
+    #[cfg(feature = "signing")]
+    pub signing_key: Option<SnkKey>,
+
+    /// Write the sort-dependent metadata tables unsorted and advertise
+    /// `SORTED = 0`. Runtime-legal (the CLR re-sorts on load) but it trips naive
+    /// parsers that assume the standard order.
+    pub emit_unsorted_tables: bool,
+
+    /// Append an extra, unreferenced metadata stream the CLR ignores — a cheap
+    /// decoy that breaks tools assuming the fixed five-stream set.
+    pub append_decoy_stream: bool,
+    //
+    // The heavier metadata tricks (oversized or mismatched table row counts,
+    // duplicate rows in deduplicated tables, bypassing heap deduplication) need
+    // deeper surgery in the row/heap writers and are deliberately left out here.
+}
+
+impl<'a> WriterOptions<'a> {
+    /// Sets the [`WriterHook`] (builder style).
+    pub fn with_hook(mut self, hook: &'a mut dyn WriterHook) -> Self {
+        self.hook = Some(hook);
+        self
+    }
+
+    /// Sets the strong-name signing key (builder style).
+    #[cfg(feature = "signing")]
+    pub fn with_signing_key(mut self, key: SnkKey) -> Self {
+        self.signing_key = Some(key);
+        self
+    }
+
+    /// Enables the unsorted-tables trick (builder style).
+    pub fn with_unsorted_tables(mut self) -> Self {
+        self.emit_unsorted_tables = true;
+        self
+    }
+
+    /// Enables the decoy-stream trick (builder style).
+    pub fn with_decoy_stream(mut self) -> Self {
+        self.append_decoy_stream = true;
+        self
+    }
 }
 
 /// Writes `module`, optionally onto a caller-supplied base PE image (as carried
 /// by [`ModulePe`](crate::dotnet::module::ModulePe)); when `None`, the image the
-/// module was loaded from is re-parsed, or a fresh one is built. `hook` can
-/// transform the final bytes.
+/// module was loaded from is re-parsed, or a fresh one is built. `options`
+/// carries the optional final-bytes hook (and future write tweaks).
 pub(crate) fn write_module_with_image(
     module: &Module,
     base: Option<PEImageDef>,
-    hook: &mut dyn WriterHook,
+    options: WriterOptions,
 ) -> Result<Vec<u8>> {
     let mut cor20 = module.cor20.clone();
     if !cor20.vtable_fixups.is_null() {
@@ -1265,6 +1346,8 @@ pub(crate) fn write_module_with_image(
     let section_rva = code_va + content_offset as u32;
 
     let mut writer = ModuleWriter::new(module, section_rva);
+    writer.emit_unsorted_tables = options.emit_unsorted_tables;
+    writer.append_decoy_stream = options.append_decoy_stream;
     let security = writer.build()?;
     writer.finish_tables(security)?;
 
@@ -1282,6 +1365,17 @@ pub(crate) fn write_module_with_image(
     let metadata_rva = section_rva + data.len() as u32;
     data.extend_from_slice(&metadata);
 
+    // Reserve a zeroed strong-name signature slot after the metadata (the CLR
+    // locates it by RVA, so its position in the section is free). It is signed
+    // over as zero, matching how the loader re-zeroes it to verify.
+    #[cfg(feature = "signing")]
+    let sign_slot = options.signing_key.as_ref().map(|key| {
+        data.resize(align_up(data.len(), 4), 0);
+        let rva = section_rva + data.len() as u32;
+        data.resize(data.len() + key.signature_len(), 0);
+        (rva, key.signature_len() as u32)
+    });
+
     cor20.metadata = ImageDataDirectory {
         virtual_address: metadata_rva,
         size: metadata.len() as u32,
@@ -1295,6 +1389,14 @@ pub(crate) fn write_module_with_image(
         ImageDataDirectory::default()
     };
     cor20.flags.remove(Cor20Flags::STRONG_NAME_SIGNED);
+    #[cfg(feature = "signing")]
+    if let Some((rva, size)) = sign_slot {
+        cor20.strong_name_signature = ImageDataDirectory {
+            virtual_address: rva,
+            size,
+        };
+        cor20.flags.insert(Cor20Flags::STRONG_NAME_SIGNED);
+    }
     if !cor20.managed_native_header.is_null() {
         cor20.managed_native_header = ImageDataDirectory::default();
         cor20.flags.remove(Cor20Flags::IL_LIBRARY);
@@ -1389,20 +1491,90 @@ pub(crate) fn write_module_with_image(
     image.strip_certificate();
 
     let mut bytes = image.write_file().map_err(HaoError::PeError)?;
-    hook.on_image_bytes(&mut bytes)?;
+
+    // Strong-name sign over the serialized image, after the certificate and the
+    // signature slot are already zero, then write the reversed signature in and
+    // fix the checksum. Done before the hook, whose trailer must not be hashed.
+    #[cfg(feature = "signing")]
+    if let (Some((rva, _)), Some(key)) = (sign_slot, options.signing_key.as_ref()) {
+        bytes = apply_strong_name(&mut image, bytes, rva, key, module)?;
+    }
+
+    if let Some(hook) = options.hook {
+        hook.on_image_bytes(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
+/// The file offset of the 4-byte optional-header checksum field.
+#[cfg(feature = "signing")]
+fn checksum_offset(image: &PEImageDef) -> usize {
+    // e_lfanew + "PE\0\0" (4) + COFF header (20) + 64 bytes into the optional
+    // header, where CheckSum sits in both PE32 and PE32+.
+    image.dos_header.e_lfanew as usize + 4 + 20 + 64
+}
+
+/// Signs the already-serialized `bytes` (or delay-signs) and returns the final
+/// image. The strong-name hash excludes the checksum field, the stripped
+/// certificate directory and the zeroed signature slot; the signature is stored
+/// byte-reversed at `rva` and the PE checksum recomputed over the result.
+#[cfg(feature = "signing")]
+fn apply_strong_name(
+    image: &mut PEImageDef,
+    mut bytes: Vec<u8>,
+    rva: u32,
+    key: &signing::SnkKey,
+    module: &Module,
+) -> Result<Vec<u8>> {
+    use pewter::pe::definition::pe_checksum;
+
+    let checksum_at = checksum_offset(image);
+    if checksum_at + 4 > bytes.len() {
+        return Err(err("checksum field is outside the image"));
+    }
+
+    if key.can_sign() {
+        // Hash the image with the checksum field zeroed (the slot is already
+        // zero and the certificate already stripped), then sign.
+        let mut to_hash = bytes;
+        to_hash[checksum_at..checksum_at + 4].fill(0);
+        let alg_id = module
+            .assembly
+            .as_ref()
+            .map_or(0x8004, |a| a.get().hash_alg_id);
+        let signature = key.sign(signing::SnHash::from_alg_id(alg_id), &to_hash)?;
+
+        let mut reversed = signature;
+        reversed.reverse();
+        image
+            .write_at_rva(rva, &reversed)
+            .map_err(HaoError::PeError)?;
+        bytes = image.write_file().map_err(HaoError::PeError)?;
+    }
+
+    // Recompute the checksum over the final bytes (the loader checks it even on
+    // a delay-signed image).
+    let checksum = pe_checksum(&bytes, checksum_at);
+    bytes[checksum_at..checksum_at + 4].copy_from_slice(&checksum.to_le_bytes());
     Ok(bytes)
 }
 
 impl Module {
     /// Writes the module to a new PE image based on the one it was loaded from.
     pub fn write(&self) -> Result<Vec<u8>> {
-        write_module(self)
+        self.write_with_options(WriterOptions::default())
+    }
+
+    /// Writes the module with the given [`WriterOptions`]. `Default` behaves
+    /// exactly like [`write`](Self::write).
+    pub fn write_with_options(&self, options: WriterOptions) -> Result<Vec<u8>> {
+        write_module_with_image(self, None, options)
     }
 
     /// Writes the module, letting `hook` transform the final bytes (e.g. append
     /// a tamper-detection trailer).
     pub fn write_with_hook(&self, hook: &mut dyn WriterHook) -> Result<Vec<u8>> {
-        write_module_with_image(self, None, hook)
+        self.write_with_options(WriterOptions::default().with_hook(hook))
     }
 
     /// Writes the module and saves it to `path`, replacing any existing file.
