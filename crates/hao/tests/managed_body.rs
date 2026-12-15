@@ -1070,3 +1070,84 @@ fn integrates_with_dotnet_class() {
     // The string local survived the round trip.
     assert!(body.locals.contains(&TypeSig::STRING));
 }
+
+/// `null` lowers to `ldnull` as a bare `let` source, an assignment, and a
+/// return source — matching a hand-built body opcode for opcode.
+#[test]
+fn null_literal_matches_hand_built() {
+    let generated = hao::managed_body! {
+        params(o: object),
+        result: object,
+        body {
+            let a: object = null;
+            o = a;
+            return null;
+        },
+    };
+
+    let expected = Emitter::build(|e| {
+        let o = e.declare_local(TypeSig::OBJECT);
+        e.ldarg(0).stloc(o);
+        let result = e.declare_local(TypeSig::OBJECT);
+        let a = e.declare_local(TypeSig::OBJECT);
+        e.ldnull().stloc(a); // let a: object = null;
+        e.ldloc(a).stloc(o); // o = a;
+        let done = e.label();
+        e.ldnull().stloc(result); // return null; (store the slot...)
+        e.branch(OpCode::Br, done); // ...then exit to the epilogue
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// The Rust type bound to the in-module `Game.Widget`.
+#[derive(hao::dotnet::bind::DotnetObject)]
+#[dotnet(name = "Game.Widget")]
+#[allow(dead_code)]
+struct Widget {
+    #[dotnet(rename = "Count")]
+    count: i32,
+}
+
+/// `&obj.Field` lowers to `ldflda` against the resolved field token, where the
+/// plain field read `obj.Field` would emit `ldfld`.
+#[test]
+fn field_addr_matches_hand_built() {
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    hao::dotnet_class! { &mut module =>
+        class "Game".Widget {
+            field Count: i32;
+        }
+    }
+    .unwrap();
+
+    // `void Touch(Game.Widget w) { ref int p = ref w.Count; }` — the field address.
+    let generated = hao::managed_body! {
+        module: &mut module,
+        params(w: bind(Widget)),
+        result: (),
+        body {
+            let p: &i32 = &w.Count;
+            return;
+        },
+    }
+    .unwrap();
+
+    let count = module.find_field("Game.Widget", "Count").unwrap();
+    let expected = Emitter::build(|e| {
+        let w = e.declare_local(TypeSig::class(module.import_type("Game.Widget").unwrap()));
+        e.ldarg(0).stloc(w);
+        let p = e.declare_local(TypeSig::ByRef(Box::new(TypeSig::INT32)));
+        e.ldloc(w).ldflda(count.clone()).stloc(p); // &w.Count
+        let done = e.label();
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}

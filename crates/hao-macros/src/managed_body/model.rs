@@ -86,6 +86,9 @@ pub(crate) enum Operand {
     /// literal mix with `r4`/`r8` locals in arithmetic, so a single variant
     /// suffices; a typed bare constant (`let x: f32 = …;`) narrows to `r4`.
     Float(TokenStream),
+    /// The `null` literal (`ldnull`): a null reference, usable anywhere an
+    /// operand source is (a bare `let x: object = null;`, `x = null;`, an arg).
+    Null,
 }
 
 /// Comma-separated call arguments: a local, `const expr`, `str expr`, or a
@@ -97,6 +100,8 @@ pub(crate) enum Arg {
     /// `out x` / `ref x` — the local `x` passed by reference (`ldloca`), for a
     /// `byref`/`out` parameter (e.g. a P/Invoke `out` argument).
     Ref(Ident),
+    /// `null` — a null reference argument (`ldnull`).
+    Null,
 }
 
 pub(crate) enum Stmt {
@@ -150,6 +155,14 @@ pub(crate) enum Stmt {
     },
     /// `let dst: ty = obj.Field;` — load a field of a `bind(T)` local.
     LetField {
+        dst: Ident,
+        ty: LocalType,
+        obj: Ident,
+        field: Ident,
+    },
+    /// `let dst: ty = &obj.Field;` — the address of a field of a `bind(T)` local
+    /// (`ldflda`), e.g. to pass a field by reference. Mirrors [`LetField`].
+    LetFieldAddr {
         dst: Ident,
         ty: LocalType,
         obj: Ident,
@@ -281,6 +294,8 @@ pub(crate) enum Stmt {
 pub(crate) enum ResultSource {
     /// `const <expr>` — a constant pushed with `ldc_i4`.
     Const(Expr),
+    /// `null` — a null reference (`ldnull`).
+    Null,
     /// a local, loaded.
     Local(Ident),
     /// `recv.m(args)` — an instance call.

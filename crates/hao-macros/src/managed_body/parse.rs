@@ -34,10 +34,16 @@ pub(super) mod kw {
     syn::custom_keyword!(switch);
     syn::custom_keyword!(case);
     syn::custom_keyword!(default);
+    syn::custom_keyword!(null);
 }
 
 impl Parse for Operand {
     fn parse(input: ParseStream) -> syn::Result<Self> {
+        // `null` lexes as an ident, so match it before the local-name fallback.
+        if input.peek(kw::null) {
+            input.parse::<kw::null>()?;
+            return Ok(Operand::Null);
+        }
         if input.peek(Ident) {
             return Ok(Operand::Local(input.parse()?));
         }
@@ -123,6 +129,10 @@ pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
         } else if content.peek(syn::LitInt) {
             // A bare integer literal: no `const` tag needed.
             out.push(Arg::Const(content.parse()?));
+        } else if content.peek(kw::null) {
+            // `null` lexes as an ident, so match it before the bare-local case.
+            content.parse::<kw::null>()?;
+            out.push(Arg::Null);
         } else if content.peek(Token![ref]) || content.peek(kw::out) {
             // `out x` / `ref x` — pass local `x` by reference (`ldloca`). `out`
             // and `ref` are identical in IL (both a managed pointer); the keyword
@@ -168,6 +178,11 @@ fn parse_result_source(input: ParseStream) -> syn::Result<ResultSource> {
         let c: Expr = input.parse()?;
         input.parse::<Token![;]>()?;
         return Ok(ResultSource::Const(c));
+    }
+    if input.peek(kw::null) {
+        input.parse::<kw::null>()?;
+        input.parse::<Token![;]>()?;
+        return Ok(ResultSource::Null);
     }
     let first: Ident = input.call(Ident::parse_any)?;
     if input.peek(Token![;]) {
@@ -491,8 +506,23 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         input.parse::<Token![;]>()?;
         return Ok(Stmt::LetLen { dst, arr });
     }
-    // RHS starting with an ident: call / recv-call / array-index / binop.
-    if input.peek(Ident) {
+    // `&obj.Field` — the address of a bound local's field (`ldflda`).
+    if input.peek(Token![&]) {
+        input.parse::<Token![&]>()?;
+        let obj: Ident = input.parse()?;
+        input.parse::<Token![.]>()?;
+        let field: Ident = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetFieldAddr {
+            dst,
+            ty,
+            obj,
+            field,
+        });
+    }
+    // RHS starting with an ident: call / recv-call / array-index / binop. `null`
+    // lexes as an ident, so exclude it and let the bare-operand fallback handle it.
+    if input.peek(Ident) && !input.peek(kw::null) {
         let first: Ident = input.parse()?;
         if input.peek(Token![.]) {
             input.parse::<Token![.]>()?;
@@ -622,7 +652,8 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
     }
     // `x = ...`
     input.parse::<Token![=]>()?;
-    if input.peek(Ident) {
+    // `null` lexes as an ident; let the bare-operand fallback handle `x = null;`.
+    if input.peek(Ident) && !input.peek(kw::null) {
         let first: Ident = input.parse()?;
         if input.peek(Token![.]) {
             input.parse::<Token![.]>()?;

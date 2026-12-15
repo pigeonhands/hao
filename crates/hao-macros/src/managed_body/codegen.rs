@@ -100,6 +100,7 @@ impl Operand {
             Operand::Float(toks) => {
                 quote!(__e.load_const(&::hao::dotnet::il::Const::R8(#toks as f64));)
             }
+            Operand::Null => quote!(__e.ldnull();),
         }
     }
 }
@@ -110,6 +111,8 @@ impl Operand {
 fn emit_const(ty: &LocalType, v: &Operand) -> TokenStream {
     let toks = match v {
         Operand::Int(toks) | Operand::Float(toks) => toks,
+        // `let x: object = null;` — a null reference, independent of the type.
+        Operand::Null => return quote!(__e.ldnull();),
         Operand::Local(_) => return quote!(::core::compile_error!("a bare constant is a literal");),
     };
     match (ty, v) {
@@ -127,7 +130,7 @@ fn emit_const(ty: &LocalType, v: &Operand) -> TokenStream {
         (_, Operand::Float(_)) => {
             quote!(__e.load_const(&::hao::dotnet::il::Const::R8(#toks as f64));)
         }
-        (_, Operand::Local(_)) => unreachable!(),
+        (_, Operand::Local(_) | Operand::Null) => unreachable!(),
     }
 }
 
@@ -154,6 +157,7 @@ fn emit_args(args: &[Arg]) -> TokenStream {
             Arg::Const(e) => quote!(__e.ldc_i4(#e);),
             Arg::Str(e) => quote!(__e.ldstr(#e);),
             Arg::Ref(id) => quote!(__e.ldloca(#id.index);),
+            Arg::Null => quote!(__e.ldnull();),
         });
     }
     out
@@ -178,6 +182,7 @@ fn emit_result_store(src: &ResultSource, conv: &TokenStream, ctx: &GroupCtx) -> 
     match src {
         ResultSource::Local(s) => quote! { #s.load(__e); #conv __result.store(__e); },
         ResultSource::Const(c) => quote! { __e.ldc_i4(#c); #conv __result.store(__e); },
+        ResultSource::Null => quote! { __e.ldnull(); __result.store(__e); },
         ResultSource::RecvCall { recv, m, args } => {
             let call = emit_recv_call(recv, m, args, ctx);
             quote! { #call #conv __result.store(__e); }
@@ -302,6 +307,16 @@ fn emit_stmt(
             let decl = declare_local(dst, ty);
             let token = field_token_ident(obj, field);
             quote! { #decl #obj.load(__e); __e.ldfld(#token.clone()); #dst.store(__e); }
+        }
+        Stmt::LetFieldAddr {
+            dst,
+            ty,
+            obj,
+            field,
+        } => {
+            let decl = declare_local(dst, ty);
+            let token = field_token_ident(obj, field);
+            quote! { #decl #obj.load(__e); __e.ldflda(#token.clone()); #dst.store(__e); }
         }
         Stmt::FieldStore { obj, field, val } => {
             let token = field_token_ident(obj, field);
@@ -961,6 +976,7 @@ fn collect_stmts_local_types(stmts: &[Stmt], map: &mut std::collections::HashMap
             | Stmt::LetConst { dst, ty, .. }
             | Stmt::LetBinop { dst, ty, .. }
             | Stmt::LetField { dst, ty, .. }
+            | Stmt::LetFieldAddr { dst, ty, .. }
             | Stmt::Construct { dst, ty, .. }
             | Stmt::LetNewObj { dst, ty, .. } => note_named(dst, ty, map),
             Stmt::For { x, ty, body, .. } => {
@@ -1131,6 +1147,7 @@ fn collect_field_refs<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Ident, &'a Ident
     for s in stmts {
         match s {
             Stmt::LetField { obj, field, .. }
+            | Stmt::LetFieldAddr { obj, field, .. }
             | Stmt::FieldStore { obj, field, .. }
             | Stmt::FieldStoreBinop { obj, field, .. } => {
                 out.push((obj, field));

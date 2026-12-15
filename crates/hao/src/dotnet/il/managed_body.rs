@@ -25,7 +25,11 @@
 //!   integer literal);
 //! - **arrays** — `[u8]`/`[i32]`/`[i64]`/`[object]` locals with element load
 //!   `let v: Ty = arr[i];` and store `arr[i] = v;` (the right `ldelem`/`stelem`
-//!   comes from the array local's [`ElemKind`]);
+//!   comes from the array local's [`ElemKind`]); `*T`/`&T` name a pointer /
+//!   managed-reference local;
+//! - **references** — the `null` literal (`ldnull`) as any operand/argument/result
+//!   source, and `&obj.Field` for a field's address (`ldflda`, the byref mirror of
+//!   the `obj.Field` read);
 //! - **control flow** — `if`/`for`, an infinite `loop { .. }` (exited by
 //!   `return;`), and a `switch (idx) { case { .. } .. default { .. } }` jump
 //!   table.

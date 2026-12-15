@@ -153,6 +153,45 @@ fn negated_leaf_keeps_brtrue_skip() {
 }
 
 #[test]
+fn null_literal_lowers_to_ldnull_everywhere() {
+    // As a bare `let` source, an assignment, a result source and a call arg.
+    let s = expand_str(quote! {
+        methods { sink: static &m },
+        params(o: object),
+        result: object,
+        body {
+            let a: object = null;
+            o = null;
+            sink(null);
+            return null;
+        }
+    });
+    // One ldnull per use site (let, assign, arg, return source).
+    assert!(
+        s.matches("ldnull").count() >= 4,
+        "each null use lowers to ldnull: {s}"
+    );
+}
+
+#[test]
+fn field_addr_lowers_to_ldflda() {
+    let s = expand_str(quote! {
+        module: m,
+        params(o: bind(T)),
+        result: i32 = 0,
+        body {
+            let p: &i32 = &o.Value;
+            return;
+        }
+    });
+    assert!(s.contains("ldflda"), "&obj.Field lowers to ldflda: {s}");
+    assert!(
+        !s.contains(".ldfld("),
+        "it must not emit a plain ldfld: {s}"
+    );
+}
+
+#[test]
 fn mixed_and_or_precedence_parses() {
     // `a < z || b < z && c < z` parses as `a < z || (b < z && c < z)`.
     let s = expand_str(quote! {
