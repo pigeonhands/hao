@@ -1220,18 +1220,33 @@ pub trait WriterHook {
 pub struct NoHook;
 impl WriterHook for NoHook {}
 
-pub(crate) fn write_module(module: &Module) -> Result<Vec<u8>> {
-    write_module_with_image(module, None, &mut NoHook)
+/// Options for the public write path ([`Module::write_with_options`]).
+///
+/// `Default` reproduces exactly the behavior of [`Module::write`], so new
+/// options stay opt-in.
+#[derive(Default)]
+pub struct WriterOptions<'a> {
+    /// A hook to transform the final serialized PE bytes — e.g. append a
+    /// tamper-detection trailer or a signature. `None` applies no transform.
+    pub hook: Option<&'a mut dyn WriterHook>,
+}
+
+impl<'a> WriterOptions<'a> {
+    /// Sets the [`WriterHook`] (builder style).
+    pub fn with_hook(mut self, hook: &'a mut dyn WriterHook) -> Self {
+        self.hook = Some(hook);
+        self
+    }
 }
 
 /// Writes `module`, optionally onto a caller-supplied base PE image (as carried
 /// by [`ModulePe`](crate::dotnet::module::ModulePe)); when `None`, the image the
-/// module was loaded from is re-parsed, or a fresh one is built. `hook` can
-/// transform the final bytes.
+/// module was loaded from is re-parsed, or a fresh one is built. `options`
+/// carries the optional final-bytes hook (and future write tweaks).
 pub(crate) fn write_module_with_image(
     module: &Module,
     base: Option<PEImageDef>,
-    hook: &mut dyn WriterHook,
+    options: WriterOptions,
 ) -> Result<Vec<u8>> {
     let mut cor20 = module.cor20.clone();
     if !cor20.vtable_fixups.is_null() {
@@ -1389,20 +1404,28 @@ pub(crate) fn write_module_with_image(
     image.strip_certificate();
 
     let mut bytes = image.write_file().map_err(HaoError::PeError)?;
-    hook.on_image_bytes(&mut bytes)?;
+    if let Some(hook) = options.hook {
+        hook.on_image_bytes(&mut bytes)?;
+    }
     Ok(bytes)
 }
 
 impl Module {
     /// Writes the module to a new PE image based on the one it was loaded from.
     pub fn write(&self) -> Result<Vec<u8>> {
-        write_module(self)
+        self.write_with_options(WriterOptions::default())
+    }
+
+    /// Writes the module with the given [`WriterOptions`]. `Default` behaves
+    /// exactly like [`write`](Self::write).
+    pub fn write_with_options(&self, options: WriterOptions) -> Result<Vec<u8>> {
+        write_module_with_image(self, None, options)
     }
 
     /// Writes the module, letting `hook` transform the final bytes (e.g. append
     /// a tamper-detection trailer).
     pub fn write_with_hook(&self, hook: &mut dyn WriterHook) -> Result<Vec<u8>> {
-        write_module_with_image(self, None, hook)
+        self.write_with_options(WriterOptions::default().with_hook(hook))
     }
 
     /// Writes the module and saves it to `path`, replacing any existing file.

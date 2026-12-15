@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 use pewter::pe::definition::PEImageDef;
 
 use super::Module;
-use crate::dotnet::writer::{write_module_with_image, WriterHook};
+use crate::dotnet::writer::{write_module_with_image, WriterHook, WriterOptions};
 use crate::error::{HaoError, Result};
 
 /// A [`Module`] paired with the owned, editable PE image it came from.
@@ -66,13 +66,22 @@ impl ModulePe {
         write_module_with_image(
             &self.module,
             Some(self.pe.clone()),
-            &mut crate::dotnet::writer::NoHook,
+            WriterOptions::default(),
         )
+    }
+
+    /// Writes onto the carried PE image with the given [`WriterOptions`].
+    pub fn write_with_options(&self, options: WriterOptions) -> Result<Vec<u8>> {
+        write_module_with_image(&self.module, Some(self.pe.clone()), options)
     }
 
     /// Writes onto the carried PE image, letting `hook` transform the final bytes.
     pub fn write_with_hook(&self, hook: &mut dyn WriterHook) -> Result<Vec<u8>> {
-        write_module_with_image(&self.module, Some(self.pe.clone()), hook)
+        write_module_with_image(
+            &self.module,
+            Some(self.pe.clone()),
+            WriterOptions::default().with_hook(hook),
+        )
     }
 
     /// Writes the module and saves it to `path`, replacing any existing file.
