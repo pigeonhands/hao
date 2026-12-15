@@ -288,6 +288,84 @@ fn framework_module_uses_system_ecma_refs() {
     assert_eq!(scope_asm, "System");
 }
 
+#[test]
+fn carries_assembly_and_module_custom_attributes() {
+    // An inner module carrying an assembly-level attribute (with an argument)
+    // and a module-level attribute must have both deep-imported onto the stub,
+    // surviving a reload — not left only inside the packed blob.
+    let mut module = minimal_exe(ModuleKind::Console, TargetRuntime::NetCore(9));
+
+    // [assembly: TargetFrameworkAttribute(".NETCoreApp,Version=v9.0")]
+    let tfa = module
+        .corlib_type(("System.Runtime.Versioning", "TargetFrameworkAttribute"))
+        .unwrap();
+    let tfa_ctor: CustomAttributeCtor = module
+        .import_method_on(
+            &tfa,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::STRING]),
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let tfa_value = CustomAttributeValue {
+        fixed: vec![".NETCoreApp,Version=v9.0".into()],
+        named: vec![],
+    };
+    let tfa_attr = CustomAttribute::new(tfa_ctor, &tfa_value).unwrap();
+    let tfa_blob = tfa_attr.value.clone();
+    module
+        .assembly
+        .as_ref()
+        .unwrap()
+        .get_mut()
+        .custom_attributes
+        .push(tfa_attr);
+
+    // [module: CompilerGeneratedAttribute]
+    let cg_ctor = module
+        .corlib_attribute((
+            "System.Runtime.CompilerServices",
+            "CompilerGeneratedAttribute",
+        ))
+        .unwrap();
+    module
+        .module
+        .get_mut()
+        .custom_attributes
+        .push(CustomAttribute::without_arguments(cg_ctor));
+
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let bytes = module.write().expect("write stub");
+    let reloaded = Module::from_bytes(&bytes).expect("reload");
+
+    let assembly = reloaded.assembly.as_ref().expect("stub assembly").clone();
+    let carried = assembly
+        .get()
+        .custom_attributes
+        .iter()
+        .find(|a| a.type_name().ends_with("TargetFrameworkAttribute"))
+        .cloned()
+        .expect("the assembly-level TargetFrameworkAttribute was carried onto the stub");
+    assert_eq!(
+        carried.value, tfa_blob,
+        "the attribute's encoded argument blob survived verbatim"
+    );
+
+    assert!(
+        reloaded
+            .module
+            .get()
+            .custom_attributes
+            .iter()
+            .any(|a| a.type_name().ends_with("CompilerGeneratedAttribute")),
+        "the module-level attribute was carried onto the stub"
+    );
+}
+
 #[cfg(feature = "integrity")]
 #[test]
 fn integrity_then_compressor_is_rejected() {

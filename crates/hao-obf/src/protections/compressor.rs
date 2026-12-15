@@ -102,6 +102,11 @@ impl Protection for Compressor {
         build_loader(&mut stub, runtime)?;
         identity.apply(&mut stub);
 
+        // Deep-import the inner module's assembly/module custom attributes onto
+        // the stub before the swap drops the inner module (and its reference
+        // tables the import reads).
+        carry_attributes(&mut stub, cx.module)?;
+
         *cx.module = stub;
         cx.report_count(1, "assembly packed");
         Ok(())
@@ -115,16 +120,38 @@ fn raw_deflate(data: &[u8]) -> Result<Vec<u8>> {
     Ok(encoder.finish()?)
 }
 
+/// Deep-imports the inner module's assembly-level (`[assembly: ...]`) and
+/// module-level (`[module: ...]`) custom attributes onto the freshly built
+/// `stub`, so markers like `TargetFrameworkAttribute` survive the pack rather
+/// than being left only inside the embedded blob.
+///
+/// Each attribute's constructor reference is rewritten through hao's
+/// `import_foreign_*` family (pulling in its attribute type and assembly); the
+/// encoded argument blob is copied verbatim. Must run while `inner` — the module
+/// about to be replaced — is still alive, since the import reads its reference
+/// tables (the inner [`Module`]'s `Drop` clears them on the swap).
+fn carry_attributes(stub: &mut Module, inner: &Module) -> Result<()> {
+    if let (Some(dest), Some(source)) = (stub.assembly.clone(), inner.assembly.clone()) {
+        let attributes = source.get().custom_attributes.clone();
+        for attribute in &attributes {
+            let imported = stub.import_foreign_custom_attribute(attribute, inner)?;
+            dest.get_mut().custom_attributes.push(imported);
+        }
+    }
+
+    let dest = stub.module.clone();
+    let attributes = inner.module.get().custom_attributes.clone();
+    for attribute in &attributes {
+        let imported = stub.import_foreign_custom_attribute(attribute, inner)?;
+        dest.get_mut().custom_attributes.push(imported);
+    }
+    Ok(())
+}
+
 /// The inner assembly's identity, captured before packing so the stub presents
 /// the same version/culture/strong-name key rather than repacking as a bare
-/// `1.0.0.0`, culture-neutral assembly.
-///
-/// Assembly- and module-level custom attributes (e.g. `TargetFrameworkAttribute`)
-/// are *not* carried over: every reference entry (`MemberRef`/`TypeRef`/...) the
-/// attributes hang off is owned by the inner [`Module`], whose `Drop` clears
-/// those entries once it is replaced by the stub, so a shallow copy is wiped and
-/// a faithful copy would need a hao-side deep-import API (a documented
-/// follow-up). The attributes still live, intact, inside the packed inner image.
+/// `1.0.0.0`, culture-neutral assembly. (Custom attributes are carried
+/// separately by [`carry_attributes`].)
 #[derive(Default)]
 struct Identity {
     version: Version,
