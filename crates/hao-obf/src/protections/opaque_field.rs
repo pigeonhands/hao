@@ -61,11 +61,20 @@ impl Protection for OpaqueFieldPredicates {
             "K",
             FieldSig { ty: TypeSig::INT32 },
         ));
-        let cctor_body = Emitter::build(|e| {
-            e.ldc_i4(key);
-            e.stsfld(guard.clone());
-            e.ret();
-        });
+        // `K = key;` in the guard type's `.cctor`. `key` is a run-time Rust
+        // `i32`, emitted as a `const` static-field store (`ldc.i4 key; stsfld K`)
+        // — the same IL the hand-rolled emitter produced, which hao-deob's
+        // constants pass folds back to a literal.
+        let holder_t = TypeDefOrRef::TypeDef(holder.clone());
+        let cctor_body = hao::managed_body! {
+            module: &mut *cx.module,
+            types { HaoGuard: class(holder_t) },
+            params(),
+            result: (),
+            body {
+                HaoGuard::K = const key;
+            },
+        }?;
         holder.add_method(Method::new_cctor().with_body(cctor_body));
 
         let mut inserted = 0usize;

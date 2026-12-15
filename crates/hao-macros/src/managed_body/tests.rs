@@ -361,6 +361,63 @@ fn box_of_reference_local_loads_without_boxing() {
 }
 
 #[test]
+fn const_expr_static_field_write_lowers_to_ldc_i4_stsfld() {
+    // `Type::Field = const <expr>;` evaluates the Rust expression at expansion
+    // time and stores it with `ldc.i4; stsfld` (the `const` operand reaching the
+    // same `ldc.i4(<expr>)` lowering as a `const` call argument).
+    let s = expand_str(quote! {
+        module: m,
+        types { Holder: class(holder_ty) },
+        params(),
+        result: (),
+        body {
+            Holder::Count = const key;
+        }
+    });
+    assert!(
+        s.contains("ldc_i4(key)"),
+        "const <expr> RHS pushes the Rust expression via ldc.i4: {s}"
+    );
+    assert!(
+        s.contains("stsfld"),
+        "the const value is stored into the static field: {s}"
+    );
+    // The field token is still resolved once against the module.
+    assert!(
+        s.contains("find_field"),
+        "the static field token is resolved against the module: {s}"
+    );
+}
+
+#[test]
+fn const_expr_array_count_lowers_to_ldc_i4_newarr() {
+    // `let a: [T] = array(const <expr>);` pushes the compile-time count with
+    // `ldc.i4` and allocates with `newarr`, resolving the element token as usual.
+    let s = expand_str(quote! {
+        module: m,
+        params(),
+        result: (),
+        body {
+            let a: [u8] = array(const blob_len);
+            return;
+        }
+    });
+    assert!(
+        s.contains("ldc_i4(blob_len)"),
+        "const <expr> count pushes the Rust expression via ldc.i4: {s}"
+    );
+    assert!(
+        s.contains("newarr"),
+        "array(const n) allocates with newarr: {s}"
+    );
+    // The byte element token still resolves from the module's corlib.
+    assert!(
+        s.contains("corlib_type"),
+        "the [u8] element token resolves against the module: {s}"
+    );
+}
+
+#[test]
 fn mixed_and_or_precedence_parses() {
     // `a < z || b < z && c < z` parses as `a < z || (b < z && c < z)`.
     let s = expand_str(quote! {
