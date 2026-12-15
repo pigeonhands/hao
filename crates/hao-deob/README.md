@@ -46,12 +46,14 @@ has no runtime dependency. First target: **ConfuserEx**.
       real target
 - [x] reachability-based dead-type removal (`passes::deadcode`): drops non-visible helper types
       left unreferenced after inlining; never touches visible/referenced types
-- [x] whole-assembly unpacking (`passes::compressor`): recognizes hao-obf's compressor/packer
+- [x] whole-assembly unpacking (`passes::compressor`), best-effort: recognizes a compressor/packer
       loader stub by its call sequence (`GetManifestResourceStream("payload")` → `DeflateStream`
-      decompress → `Assembly.Load` → invoke), recovers the LCG keystream `key` from the loader's
-      decrypt loop (the same IL shape the VM devirtualizer reads), XOR-**decrypts** the embedded
-      payload with it, raw-INFLATEs the result and replaces the stub with the recovered inner
-      module, so the rest of the passes see the real assembly
+      decompress → `Assembly.Load` → invoke) and, when the LCG `key` is a readable literal in the
+      loader's decrypt loop, XOR-**decrypts** the payload, raw-INFLATEs it and replaces the stub
+      with the recovered inner module. hao-obf now emits the key as a value-preserving arithmetic
+      chain rather than a plaintext `ldc.i4`, so static recovery no longer reads it and the stub is
+      left intact — the obfuscator and deobfuscator are independent adversaries, and the obf is not
+      shaped to be unpackable
 - [x] VM devirtualization (`passes::vm`): the inverse of hao-obf's opt-in VM protection —
       recognize the injected `HaoVm` interpreter by its stable surface (a static `HaoVm` with a
       `Run` method and a table-building `.cctor`), statically read the `.cctor` to recover the
