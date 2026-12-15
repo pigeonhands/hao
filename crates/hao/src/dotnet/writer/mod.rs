@@ -1250,7 +1250,33 @@ impl WriterHook for NoHook {}
 /// Options for the public write path ([`Module::write_with_options`]).
 ///
 /// `Default` reproduces exactly the behavior of [`Module::write`], so new
-/// options stay opt-in.
+/// options stay opt-in. Builder methods layer customizations on top:
+///
+/// ```
+/// use hao::dotnet::{WriterHook, WriterOptions};
+/// use hao::prelude::{well_known::SystemType, *};
+///
+/// // A hook that appends a loader-ignored trailer to the final image.
+/// struct Trailer;
+/// impl WriterHook for Trailer {
+///     fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
+///         bytes.extend_from_slice(b"stamp");
+///         Ok(())
+///     }
+/// }
+///
+/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// let _ = module.corlib_type(SystemType::Object)?;
+///
+/// let mut hook = Trailer;
+/// let bytes = module.write_with_options(WriterOptions::default().with_hook(&mut hook))?;
+/// assert!(bytes.ends_with(b"stamp"));
+/// # Ok::<(), hao::error::HaoError>(())
+/// ```
+///
+/// Strong-name signing rides the same options via
+/// [`with_signing_key`](WriterOptions::with_signing_key) (the `signing`
+/// feature).
 #[derive(Default)]
 pub struct WriterOptions<'a> {
     /// A hook to transform the final serialized PE bytes — e.g. append a

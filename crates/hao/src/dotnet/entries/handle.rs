@@ -32,6 +32,41 @@ struct EntryInner<T> {
 /// assert_eq!(ty.get().full_name(), "Demo.Gadget");
 /// # Ok::<(), hao::error::HaoError>(())
 /// ```
+///
+/// # Avoiding `BorrowMutError`
+///
+/// The guard from [`get`](Entry::get)/[`get_mut`](Entry::get_mut) keeps the
+/// borrow alive until it is dropped. Because entries form a graph and the same
+/// entry can be reached by more than one path, holding a guard while traversing
+/// (or calling back into code that re-borrows the same entry) panics with
+/// `BorrowMutError` — or, under the `sync` feature, deadlocks.
+///
+/// Keep borrows short. The scoped [`with`](Entry::with)/[`with_mut`](Entry::with_mut)
+/// helpers run a closure with the borrow and drop it on return, so it can't
+/// outlive the call; [`try_get`](Entry::try_get)/[`try_with`](Entry::try_with)
+/// probe without panicking. When walking into nested entries, clone the cheap
+/// handle out and drop the borrow before recursing:
+///
+/// ```
+/// use hao::prelude::{well_known::SystemType, *};
+///
+/// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+/// let object = module.corlib_type(SystemType::Object)?;
+/// let ty = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Widget", Some(object)));
+///
+/// // Scoped borrow: no guard is left alive after the call.
+/// let name = ty.with(|t| t.full_name());
+/// assert_eq!(name, "Demo.Widget");
+/// ty.with_mut(|t| t.name = "Gadget".into());
+/// assert_eq!(ty.with(|t| t.full_name()), "Demo.Gadget");
+///
+/// // Clone handles out, then drop the borrow before touching them.
+/// let methods = ty.with(|t| t.methods.clone());
+/// for method in methods {
+///     let _ = method.with(|m| m.name.clone());
+/// }
+/// # Ok::<(), hao::error::HaoError>(())
+/// ```
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Entry<T>(Shared<EntryInner<T>>);
 
@@ -71,6 +106,42 @@ impl<T> Entry<T> {
     #[inline(always)]
     pub fn try_get_mut(&self) -> Option<WriteGuard<'_, T>> {
         sync::try_write(&self.0.value)
+    }
+
+    /// Borrows the value for the duration of `f` and returns its result.
+    ///
+    /// The borrow is taken when `f` is called and released the moment it
+    /// returns, so it can't outlive the call — the safe way to read an entry
+    /// while traversing the graph. Holding a [`get`](Self::get) guard across a
+    /// nested lookup that re-borrows the same entry is the `BorrowMutError`
+    /// (or, under `sync`, deadlock) foot-gun this avoids.
+    #[inline(always)]
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        f(&sync::read(&self.0.value))
+    }
+
+    /// Mutably borrows the value for the duration of `f` and returns its result.
+    ///
+    /// Like [`with`](Self::with), the borrow is released as soon as `f`
+    /// returns, so it can't outlive the call and can't overlap a re-borrow of
+    /// the same entry from inside `f`'s callees.
+    #[inline(always)]
+    pub fn with_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        f(&mut sync::write(&self.0.value))
+    }
+
+    /// Like [`with`](Self::with), but returns `None` without calling `f` if the
+    /// value is currently mutably borrowed, instead of panicking/blocking.
+    #[inline(always)]
+    pub fn try_with<R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        sync::try_read(&self.0.value).map(|v| f(&v))
+    }
+
+    /// Like [`with_mut`](Self::with_mut), but returns `None` without calling `f`
+    /// if the value is currently borrowed, instead of panicking/blocking.
+    #[inline(always)]
+    pub fn try_with_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        sync::try_write(&self.0.value).map(|mut v| f(&mut v))
     }
 
     /// Replaces the value, returning the old one.
@@ -204,5 +275,48 @@ impl<T: EntryName> Debug for WeakEntry<T> {
             Some(e) => write!(f, "Weak({:?})", e),
             None => write!(f, "Weak(<dropped>)"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Entry;
+
+    #[test]
+    fn with_reads_and_with_mut_mutates() {
+        let entry = Entry::new(10i32);
+        assert_eq!(entry.with(|v| *v), 10);
+        entry.with_mut(|v| *v += 5);
+        assert_eq!(entry.with(|v| *v), 15);
+        // The return value flows straight back out.
+        assert_eq!(entry.with_mut(|v| std::mem::replace(v, 0)), 15);
+        assert_eq!(entry.with(|v| *v), 0);
+    }
+
+    #[test]
+    fn try_with_runs_when_free() {
+        let entry = Entry::new(7i32);
+        assert_eq!(entry.try_with(|v| *v), Some(7));
+        assert_eq!(entry.try_with_mut(|v| *v + 1), Some(8));
+    }
+
+    // Under `sync` the lock blocks rather than returning, so the
+    // already-borrowed case can only be observed without the feature.
+    #[cfg(not(feature = "sync"))]
+    #[test]
+    fn try_with_is_none_while_borrowed() {
+        let entry = Entry::new(1i32);
+
+        let read = entry.get();
+        assert_eq!(entry.try_with(|v| *v), Some(1)); // shared borrows coexist
+        assert_eq!(entry.try_with_mut(|v| *v), None); // but not a mutable one
+        drop(read);
+
+        let write = entry.get_mut();
+        assert_eq!(entry.try_with(|v| *v), None);
+        assert_eq!(entry.try_with_mut(|v| *v), None);
+        drop(write);
+
+        assert_eq!(entry.try_with_mut(|v| *v), Some(1));
     }
 }
