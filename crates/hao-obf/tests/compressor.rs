@@ -366,6 +366,34 @@ fn carries_assembly_and_module_custom_attributes() {
     );
 }
 
+#[test]
+fn stub_is_marked_anti_ildasm() {
+    // The shipped stub is always anti-ILDasm, even when the compressor runs
+    // alone (no anti-ildasm pass): its loader IL would otherwise be trivially
+    // disassemblable.
+    let mut module = minimal_exe(ModuleKind::Console, TargetRuntime::NetCore(9));
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let bytes = module.write().expect("write stub");
+    let reloaded = Module::from_bytes(&bytes).expect("reload");
+
+    let assembly = reloaded.assembly.as_ref().expect("stub assembly").clone();
+    let suppress: Vec<_> = assembly
+        .get()
+        .custom_attributes
+        .iter()
+        .filter(|a| a.type_name() == "System.Runtime.CompilerServices.SuppressIldasmAttribute")
+        .cloned()
+        .collect();
+    assert_eq!(
+        suppress.len(),
+        1,
+        "the stub assembly carries exactly one SuppressIldasmAttribute"
+    );
+}
+
 #[cfg(feature = "integrity")]
 #[test]
 fn integrity_then_compressor_is_rejected() {

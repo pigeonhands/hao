@@ -24,7 +24,8 @@ use flate2::Compression;
 use crate::pipeline::{Context, Protection};
 use crate::Result;
 use hao::prelude::well_known::{
-    MemoryStreamMethod, StreamMethod, SystemIoType, SystemReflectionType, SystemType,
+    MemoryStreamMethod, StreamMethod, SystemIoType, SystemReflectionType,
+    SystemRuntimeCompilerServicesType, SystemType,
 };
 use hao::prelude::*;
 
@@ -36,6 +37,9 @@ const ECMA_TOKEN: [u8; 8] = [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89];
 /// The manifest-resource name the packed image is stored under and the loader
 /// reads back.
 const RESOURCE_NAME: &str = "payload";
+
+/// The attribute that suppresses `ildasm`, stamped on the shipped stub.
+const SUPPRESS_ILDASM: &str = "SuppressIldasmAttribute";
 
 /// The type the [`integrity`](super::integrity) pass injects (namespace, name).
 /// Its presence marks a module whose `<Module>` cctor does a self-file hash
@@ -79,10 +83,6 @@ impl Protection for Compressor {
             ));
         }
 
-        // NOTE: anti-ILDasm's SuppressIldasm flag is applied to the inner module
-        // and so ends up only on the packed blob, not the shipped stub (ILDasm
-        // can still open the stub). Not fixed here.
-
         // Capture the identity of the inner assembly, then serialize it (with
         // every prior protection already applied) to the bytes we will pack.
         let assembly_name = cx.module.assembly_name();
@@ -106,6 +106,11 @@ impl Protection for Compressor {
         // the stub before the swap drops the inner module (and its reference
         // tables the import reads).
         carry_attributes(&mut stub, cx.module)?;
+
+        // The shipped stub is always marked anti-ILDasm: its loader IL would
+        // otherwise be trivially disassemblable. On the inner module the flag
+        // only ever rode in via the packed blob.
+        suppress_ildasm(&mut stub)?;
 
         *cx.module = stub;
         cx.report_count(1, "assembly packed");
@@ -144,6 +149,25 @@ fn carry_attributes(stub: &mut Module, inner: &Module) -> Result<()> {
     for attribute in &attributes {
         let imported = stub.import_foreign_custom_attribute(attribute, inner)?;
         dest.get_mut().custom_attributes.push(imported);
+    }
+    Ok(())
+}
+
+/// Stamps `System.Runtime.CompilerServices.SuppressIldasmAttribute` on the stub
+/// assembly, deduped against any copy [`carry_attributes`] already brought over
+/// from an inner module that had the anti-ILDasm protection applied.
+fn suppress_ildasm(stub: &mut Module) -> Result<()> {
+    let ctor = stub.corlib_attribute(SystemRuntimeCompilerServicesType::SuppressIldasmAttribute)?;
+    let attribute = CustomAttribute::without_arguments(ctor);
+    if let Some(assembly) = stub.assembly.clone() {
+        let mut assembly = assembly.get_mut();
+        let already = assembly
+            .custom_attributes
+            .iter()
+            .any(|c| c.type_name().ends_with(SUPPRESS_ILDASM));
+        if !already {
+            assembly.custom_attributes.push(attribute);
+        }
     }
     Ok(())
 }
