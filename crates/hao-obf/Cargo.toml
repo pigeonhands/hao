@@ -16,13 +16,17 @@ thiserror = "2"
 facet = { version = "0.50.0-rc.7", optional = true }
 rsa = { version = "0.10", optional = true, features = ["pkcs1v15"] }
 sha2 = { version = "0.11", optional = true, features = ["oid"] }
+flate2 = { version = "1", optional = true }
 
 [features]
-default = ["integrity"]
+default = ["integrity", "compressor"]
 reflect = ["dep:facet", "hao/reflect"]
 # RSA-signed anti-tamper (Integrity). On by default; disable with
 # --no-default-features to drop the crypto deps.
 integrity = ["dep:rsa", "dep:sha2"]
+# Whole-assembly compressor/packer. On by default; disable with
+# --no-default-features to drop the DEFLATE dependency.
+compressor = ["dep:flate2"]
 
 [package.metadata.docs.rs]
 all-features = true

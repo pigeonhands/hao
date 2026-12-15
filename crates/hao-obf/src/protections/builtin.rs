@@ -1,6 +1,8 @@
 //! Every built-in protection as a single enum, [`BuiltinProtection`].
 
 use crate::pipeline::{Context, Protection};
+#[cfg(feature = "compressor")]
+use crate::protections::compressor::Compressor;
 #[cfg(feature = "integrity")]
 use crate::protections::integrity::Integrity;
 use crate::protections::{
@@ -125,4 +127,7 @@ builtin_protections! {
     /// An RSA-signed integrity check of the file on load.
     #[cfg(feature = "integrity")]
     Integrity(Integrity),
+    /// Pack the whole assembly into a compressed resource inside a loader stub.
+    #[cfg(feature = "compressor")]
+    Compressor(Compressor),
 }

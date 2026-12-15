@@ -14,9 +14,9 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
 
 All are in [`hao_obf::protections`](https://docs.rs/hao-obf/latest/hao_obf/protections/index.html);
 each has a `::new()` / `::default()`. `Obfuscator::all()` enables a curated
-always-on subset; the opt-in protections (Resources, Anti-tamper, Integrity, VM)
-run only when added explicitly (the writer-hook ones rely on `Obfuscator::write`
-applying their hooks).
+always-on subset; the opt-in protections (Resources, Anti-tamper, Integrity, VM,
+Compressor) run only when added explicitly (the writer-hook ones rely on
+`Obfuscator::write` applying their hooks).
 
 | Protection | Struct (under `hao_obf::`) | What it does |
 | --- | --- | --- |
@@ -34,6 +34,7 @@ applying their hooks).
 | Anti-tamper (opt-in) | `protections::anti_tamper::AntiTamper` | Appends an FNV-1a-64 hash in a self-describing frame trailer (via a writer hook) and injects a `HaoAntiTamper` `<Module>` check that re-hashes the on-disk image and exits on mismatch. Requires `Obfuscator::write`. |
 | Integrity (opt-in) | `protections::integrity::Integrity` | Signs the image with an ephemeral RSA-2048 key (SHA-256 / PKCS#1 v1.5), appends the signature in a frame trailer (writer hook), and injects a `HaoIntegrity` RSA verify against the embedded public key: fail-closed, and unforgeable without the discarded private key. Behind the default-on `integrity` feature; requires `Obfuscator::write`. |
 | VM (opt-in, per-method) | `protections::vm::Vm` | Virtualizes eligible `int(int…)` methods into custom bytecode run by an emitted interpreter. Each build ships a shuffled opcode-tag alphabet and an xor-encrypted bytecode blob (decrypted by the interpreter's `.cctor` at startup). Heavy; register via `add_protection_for` against a narrow `Scope`. |
+| Compressor (opt-in) | `protections::compressor::Compressor` | Packs the whole (already-obfuscated) assembly: serializes the module, raw-DEFLATE compresses it (via `flate2`, matching .NET `DeflateStream`) and embeds it as a `payload` manifest resource inside a tiny console **stub** whose `Main` decompresses the blob, `Assembly.Load`s the inner image and invokes its original entry point (handling `Main()` vs `Main(string[])`). The original types and metadata no longer sit in the shipped file. Runs last and rewrites the module into the stub, so it's opt-in and composes after the other passes. Behind the default-on `compressor` feature. A library (no entry point) is left untouched. **v1 is compression only** — an XOR/encryption layer over the packed blob, and exit-code (`int Main`) propagation, are documented follow-ups. |
 
 Anti-tamper and integrity use *self-describing frame trailers* ([`len`][`magic`] framing) and distinct injected types, so enabling both composes: each verify walks the frames from the end of the file and peels any that aren't its own.
 
@@ -138,7 +139,7 @@ independent of the other passes.
 
 The crate is also a binary. With no `--only`, it runs the default set
 (`Obfuscator::all`); the opt-in protections (`resources`, `anti-tamper`,
-`integrity`) are run
+`integrity`, `compressor`) are run
 only when named. Output goes through `Obfuscator::write`, so write-side
 protections (anti-tamper's trailer) are applied.
 
@@ -156,7 +157,7 @@ Options: `-o/--output`, `--seed <n>`, `--only <list>`, `--without <list>`,
 `field-proxy`, `rename`, `anti-debug`, `control-flow`, `opaque-predicates`,
 `typescramble`, `resources`, `anti-tamper`, `integrity`, `anti-ildasm`, and the
 explicit-use passes (`mba`, `arithmetic`, `opaque-field-predicates`,
-`constant-pool`, `vm`).
+`constant-pool`, `vm`, `compressor`).
 
 ## Documentation
 
@@ -168,5 +169,10 @@ The API docs are on [docs.rs](https://docs.rs/hao-obf/latest/hao_obf/). Start wi
 The `integrity` feature (on by default) enables the Integrity protection; it
 pulls in `rsa`/`sha2`/`rand` for build-time signing (the runtime check is
 BCL-only). Disable it with `--no-default-features` for a dependency-light build.
+
+The `compressor` feature (on by default) enables the Compressor packer; it pulls
+in `flate2` for build-time DEFLATE compression (the runtime decompression is
+BCL-only, via `System.IO.Compression.DeflateStream`). Disable it with
+`--no-default-features`.
 
 The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).

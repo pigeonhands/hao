@@ -1,0 +1,168 @@
+//! The compressor packs the whole assembly into a compressed resource inside a
+//! loader stub, and the stub still runs the original program (with args) under
+//! `dotnet`.
+#![cfg(feature = "compressor")]
+
+use std::process::Command;
+
+use hao::prelude::well_known::SystemType;
+use hao::prelude::*;
+use hao_obf::protections::compressor::Compressor;
+use hao_obf::Obfuscator;
+
+/// A console program whose `Main(string[])` prints a fixed line and then one
+/// line per argument: `arg: <value>`.
+fn echo_module() -> Module {
+    let mut module = Module::new("Echo", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::STRING]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let string_array = TypeSig::sz_array(TypeSig::STRING);
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![string_array]),
+        )
+        .with_body(Emitter::build(move |e| {
+            // Console.WriteLine("packed program");
+            e.ldstr("packed program");
+            e.emit(Instruction::call(write_line.clone()));
+
+            // for (int i = 0; i < args.Length; i++) Console.WriteLine(args[i]);
+            let i = e.declare_local(TypeSig::INT32);
+            let top = e.label();
+            let done = e.label();
+            e.ldc_i4(0).stloc(i);
+            e.mark(top);
+            e.ldloc(i)
+                .ldarg(0)
+                .op(OpCode::Ldlen)
+                .op(OpCode::Conv_I4)
+                .branch(OpCode::Bge, done);
+            e.ldarg(0).ldloc(i).ldelem_ref();
+            e.emit(Instruction::call(write_line.clone()));
+            e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
+            e.branch(OpCode::Br, top);
+            e.mark(done);
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+#[test]
+fn packs_away_the_original_program() {
+    let mut module = echo_module();
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    // The original program type is gone; only the loader stub remains.
+    assert!(
+        module.all_types().iter().all(|t| t.get().name != "Program"),
+        "the original Program type must not survive in the packed stub"
+    );
+    assert!(
+        module.find_type(("", "Loader")).is_some(),
+        "a Loader stub type is generated"
+    );
+    assert!(
+        module.embedded_resource("payload").is_some(),
+        "the packed image is embedded as the \"payload\" resource"
+    );
+    let entry = module.entry_point.clone().expect("stub has an entry point");
+    assert_eq!(entry.get().name, "Main");
+    let loader = module.find_type(("", "Loader")).unwrap();
+    assert!(
+        loader.get().methods.iter().any(|m| m.ptr_eq(&entry)),
+        "the entry point is the Loader's Main"
+    );
+}
+
+#[test]
+fn packed_executable_still_runs_with_args() {
+    let mut module = echo_module();
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let data = module.write().expect("write");
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("compressor_run");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Echo.dll"), &data).unwrap();
+    std::fs::write(
+        dir.join("Echo.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+
+    let Ok(output) = Command::new("dotnet")
+        .arg(dir.join("Echo.dll"))
+        .arg("alpha")
+        .arg("beta")
+        .output()
+    else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "packed exe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "packed program\nalpha\nbeta\n",
+        "the original program ran (through the loader stub) with its args"
+    );
+}
+
+#[test]
+fn library_without_entry_point_is_left_untouched() {
+    // No entry point -> nothing to invoke -> the module must be unchanged.
+    let mut module = Module::new("Lib", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "App",
+        "Widget",
+        Some(object),
+    ));
+
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    assert!(
+        module.find_type(("App", "Widget")).is_some(),
+        "a library is not packed"
+    );
+    assert!(module.embedded_resource("payload").is_none());
+}

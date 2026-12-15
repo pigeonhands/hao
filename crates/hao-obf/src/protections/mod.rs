@@ -10,6 +10,8 @@ pub mod anti_ildasm;
 pub mod anti_tamper;
 pub mod arithmetic;
 pub mod builtin;
+#[cfg(feature = "compressor")]
+pub mod compressor;
 pub(crate) mod const_buffer;
 pub mod constant_pool;
 pub mod constants;
