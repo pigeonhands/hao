@@ -10,7 +10,7 @@ itself.
 hao-obf and a deobfuscator (including a hao-based one) are independent adversaries: each
 protection is chosen for runtime correctness and resistance to analysis, never to be reversible.
 Correctness is proven by *executing* the obfuscated assembly, not by round-tripping it through a
-deobfuscator. Output does carry a provenance marker attribute (see below).
+deobfuscator. Output carries no provenance marker by default; stamping one is opt-in (see below).
 
 ## Protections
 
@@ -54,7 +54,7 @@ feature gate; feature `(default)` is on unless you build with
 
 Anti-tamper and integrity use *self-describing frame trailers* ([`len`][`magic`] framing) and distinct injected types, so enabling both composes: each verify walks the frames from the end of the file and peels any that aren't its own.
 
-The provenance marker attribute `ObfuscatedByHaoAttribute` is stamped on every obfuscated module (not a selectable protection). It identifies hao-obf's output; a recognizable stamp is itself a tell, so it is provenance, not a cooperative signal for a deobfuscator.
+The provenance marker attribute `ObfuscatedByHaoAttribute` is **off by default** and stamped only when you opt in with `Obfuscator::with_marker(true)` (it is not a selectable protection). A recognizable stamp that identifies hao-obf's output is itself an anti-obfuscation tell, so it is provenance you enable deliberately — e.g. to let a cooperating deobfuscator detect the output — not a default signal.
 
 `obfuscate_with` returns a `Report` whose `symbols_map()` gives the `old\tnew` name map (a `symbols.map`) for the rename pass.
 

@@ -7,7 +7,9 @@
 //! helper a protection needs is emitted as IL (or calls the BCL), never a
 //! compiled C# shim.
 //!
-//! Output carries a provenance marker attribute ([`marker::MARKER_ATTRIBUTE`]).
+//! Output carries no provenance marker by default (a recognizable stamp is an
+//! anti-obfuscation tell); opt in with [`Obfuscator::with_marker`] to stamp
+//! [`marker::MARKER_ATTRIBUTE`].
 //!
 //! # Independence from deobfuscation
 //!
@@ -30,8 +32,8 @@
 //!
 //! # Scope
 //!
-//! The crate stamps the marker attribute and runs the configured protection
-//! pipeline. Built-ins span symbol renaming, control-flow flattening,
+//! The crate runs the configured protection pipeline (and optionally stamps the
+//! provenance marker). Built-ins span symbol renaming, control-flow flattening,
 //! constant/string encryption, reference and field proxies, opaque predicates,
 //! anti-debug/anti-ILDASM, type scrambling, RSA-signed integrity and (opt-in,
 //! per-method) VM virtualization — all pure IL/metadata transforms. See the
@@ -70,12 +72,18 @@ const DEFAULT_SEED: u64 = 0x0068_616F_5F6F_6266;
 ///
 /// Build one with [`Obfuscator::all`] (every built-in) or [`Obfuscator::new`]
 /// (empty), then call
-/// [`obfuscate`](Obfuscator::obfuscate) on a loaded module. Every obfuscated
-/// module is stamped with a marker attribute first.
+/// [`obfuscate`](Obfuscator::obfuscate) on a loaded module. By default the
+/// output carries no provenance marker; opt in with
+/// [`with_marker`](Obfuscator::with_marker).
 #[derive(Debug)]
 pub struct Obfuscator {
     seed: u64,
     protections: Vec<Registered>,
+    /// Whether to stamp the [`marker`] provenance attribute on the output.
+    /// Off by default: a recognizable "obfuscated by hao-obf" stamp is itself an
+    /// anti-obfuscation tell, so emitting it is an explicit opt-in via
+    /// [`with_marker`](Self::with_marker).
+    mark: bool,
     /// A full strong-name key to sign the written output with (the `signing`
     /// feature). When unset, a module that carries a public key is delay-signed.
     #[cfg(feature = "signing")]
@@ -102,9 +110,20 @@ impl Obfuscator {
         Self {
             seed: DEFAULT_SEED,
             protections: Vec::new(),
+            mark: false,
             #[cfg(feature = "signing")]
             signing_key: None,
         }
+    }
+
+    /// Enables (or disables) stamping the [`marker`] provenance attribute
+    /// (`ObfuscatedByHaoAttribute`) on the output. Off by default — a
+    /// recognizable stamp is an anti-obfuscation tell, so it is opt-in. Enable it
+    /// when you *want* the output identifiable as hao-obf's (e.g. to let a
+    /// cooperating deobfuscator detect it).
+    pub fn with_marker(mut self, enabled: bool) -> Self {
+        self.mark = enabled;
+        self
     }
 
     /// An obfuscator with a curated subset of the built-in protections, at
@@ -246,7 +265,9 @@ impl Obfuscator {
         module: &mut Module,
         progress: &mut dyn Progress,
     ) -> Result<Report> {
-        marker::mark(module)?;
+        if self.mark {
+            marker::mark(module)?;
+        }
         let mut cx = Context::new(module, self.seed, progress);
         let protections: Vec<(&dyn Protection, &Scope)> = self
             .protections

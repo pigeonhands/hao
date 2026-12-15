@@ -64,6 +64,19 @@ impl Deobfuscator for HaoObf {
         if passes::compressor::is_loader_stub(module) {
             return Detection::Heuristic;
         }
+        // The marker is off by default (a recognizable stamp is an
+        // anti-obfuscation tell), so fall back to a shape fingerprint: hao-obf's
+        // injected scaffolding types carry fixed `Hao`-prefixed names
+        // ([`is_injected_type`]). This is best-effort — a full rename pass can
+        // obscure the names, and pure data/inline passes (arithmetic, MBA,
+        // opaque) inject no type at all — hence `Heuristic`, not `Certain`.
+        if module
+            .all_types()
+            .iter()
+            .any(|t| is_injected_type(&t.get()))
+        {
+            return Detection::Heuristic;
+        }
         Detection::NotDetected
     }
 
@@ -280,6 +293,21 @@ mod tests {
     #[test]
     fn ignores_clean_module() {
         assert_eq!(HaoObf.detect(&bare_module()), Detection::NotDetected);
+    }
+
+    #[test]
+    fn detects_injected_shape_without_marker() {
+        // With the marker off (opt-in), detection falls back to the injected-type
+        // fingerprint — Heuristic, not Certain.
+        let mut module = bare_module();
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "",
+            "HaoVm",
+            Some(object),
+        ));
+        assert_eq!(HaoObf.detect(&module), Detection::Heuristic);
     }
 
     #[test]

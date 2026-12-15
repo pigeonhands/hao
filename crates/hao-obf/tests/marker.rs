@@ -1,5 +1,6 @@
-//! The marker attribute is stamped, survives a write/reload round-trip, and
-//! marking twice is a no-op. No external toolchain needed.
+//! The marker attribute is off by default and, when opted in with
+//! [`Obfuscator::with_marker`], is stamped, survives a write/reload round-trip,
+//! and marking twice is a no-op. No external toolchain needed.
 
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
@@ -50,12 +51,30 @@ fn marker_type_count(module: &Module) -> usize {
 }
 
 #[test]
+fn default_does_not_stamp() {
+    // The marker is opt-in: a default obfuscation leaves no provenance stamp.
+    let mut module = tiny_module();
+    Obfuscator::new().obfuscate(&mut module).unwrap();
+    assert!(
+        !has_marker_attribute(&module),
+        "no marker stamped by default"
+    );
+    assert_eq!(marker_type_count(&module), 0, "no marker type by default");
+}
+
+#[test]
 fn stamps_and_round_trips() {
     let mut module = tiny_module();
     assert!(!has_marker_attribute(&module), "starts unmarked");
 
-    Obfuscator::new().obfuscate(&mut module).unwrap();
-    assert!(has_marker_attribute(&module), "stamped after obfuscate");
+    Obfuscator::new()
+        .with_marker(true)
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(
+        has_marker_attribute(&module),
+        "stamped after obfuscate with the marker enabled"
+    );
     assert_eq!(marker_type_count(&module), 1, "marker type defined");
 
     let bytes = module.write().expect("write");
@@ -74,7 +93,7 @@ fn stamps_and_round_trips() {
 #[test]
 fn mark_is_idempotent() {
     let mut module = tiny_module();
-    let obf = Obfuscator::new();
+    let obf = Obfuscator::new().with_marker(true);
     obf.obfuscate(&mut module).unwrap();
     obf.obfuscate(&mut module).unwrap();
     assert_eq!(marker_type_count(&module), 1, "marker type defined once");

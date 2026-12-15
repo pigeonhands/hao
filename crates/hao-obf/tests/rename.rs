@@ -126,6 +126,7 @@ fn renames_and_round_trips() {
 fn preserves_excluded_members() {
     let mut module = console_exe();
     Obfuscator::new()
+        .with_marker(true)
         .add_protection(Rename {
             mode: NameMode::Short,
             rename_public: true,
@@ -134,7 +135,7 @@ fn preserves_excluded_members() {
         .obfuscate(&mut module)
         .unwrap();
 
-    // The global type and marker survive.
+    // The global type and marker (opted in above) survive — rename excludes them.
     assert!(find_type(&module, |t| t.name == "<Module>").is_some());
     assert!(find_type(&module, |t| t.name == MARKER_ATTRIBUTE).is_some());
     // No constructor was renamed away.
