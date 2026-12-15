@@ -39,7 +39,7 @@
 //! [`Obfuscator::all`](crate::Obfuscator::all).
 #![cfg(feature = "body_encryption")]
 
-use hao::dotnet::il::{compute_max_stack, Instruction, OpCode, Operand, OperandType};
+use hao::dotnet::il::{compute_max_stack, OpCode, Operand, OperandType};
 use hao::prelude::well_known::{SystemReflectionType, SystemType};
 use hao::prelude::*;
 
@@ -232,9 +232,16 @@ impl Protection for BodyEncryption {
         }
 
         let key = cx.rng.stream(self.name()).next_u32() as i32;
-        let (bodies, invoke, build) = emit_holder(cx.module, &targets, key)?;
+        let (holder_ty, method_info_ty, invoke, build) = emit_holder(cx.module, &targets, key)?;
         for (id, target) in targets.iter().enumerate() {
-            install_stub(cx.module, &target.method, &bodies, &invoke, id as i32)?;
+            install_stub(
+                cx.module,
+                &target.method,
+                &holder_ty,
+                &method_info_ty,
+                &invoke,
+                id as i32,
+            )?;
         }
         super::inject_module_cctor_call(cx.module, build);
         cx.report_count(targets.len(), "method bodies encrypted");
@@ -244,12 +251,13 @@ impl Protection for BodyEncryption {
 
 /// Emits the `HaoBodies` holder: a `MethodInfo[] Bodies` field and a static
 /// `Build()` that rebuilds every encrypted body into a `DynamicMethod`. Returns
-/// `(Bodies field, MethodBase.Invoke token, Build method)`.
+/// `(HaoBodies type, MethodInfo type, MethodBase.Invoke token, Build method)` —
+/// the two types let the stub read `HaoBodies.Bodies` and type its element.
 fn emit_holder(
     module: &mut Module,
     targets: &[Target],
     key: i32,
-) -> Result<(Entry<Field>, MemberToken, Entry<Method>)> {
+) -> Result<(TypeDefOrRef, TypeDefOrRef, MemberToken, Entry<Method>)> {
     let int = module.corlib_type(SystemType::Int32)?;
     let byte = module.corlib_type(SystemType::Byte)?;
     let bytes = TypeSig::sz_array(TypeSig::U1);
@@ -266,6 +274,9 @@ fn emit_holder(
 
     // MethodInfo[] (the rebuilt bodies) and MethodBase.Invoke (the stub's call).
     let method_info_ty = module.import_well_known_type(SystemReflectionType::MethodInfo)?;
+    // Kept for the return (the stub types `Bodies`' element with it); the live
+    // `method_info_ty` is moved into the `Build` closure below.
+    let method_info_ty_ret = method_info_ty.clone();
     let method_info_sig = TypeSig::class(method_info_ty.clone());
     let method_base_ty = module.import_well_known_type(SystemReflectionType::MethodBase)?;
     let obj_array = TypeSig::sz_array(TypeSig::OBJECT);
@@ -452,7 +463,8 @@ fn emit_holder(
         Method::public_static("Build", MethodSig::new_static(TypeSig::VOID, vec![]))
             .with_body(build_body),
     );
-    Ok((bodies, invoke, build))
+    let holder_ty = TypeDefOrRef::TypeDef(holder.clone());
+    Ok((holder_ty, method_info_ty_ret, invoke, build))
 }
 
 /// Replaces `method`'s body with a stub that invokes `Bodies[id]` by reflection:
@@ -460,35 +472,49 @@ fn emit_holder(
 fn install_stub(
     module: &mut Module,
     method: &Entry<Method>,
-    bodies: &Entry<Field>,
+    holder_ty: &TypeDefOrRef,
+    method_info_ty: &TypeDefOrRef,
     invoke: &MemberToken,
     id: i32,
 ) -> Result<()> {
-    let object = module.corlib_type(SystemType::Object)?;
-    let int = module.corlib_type(SystemType::Int32)?;
+    let object_tok: MemberToken = module.corlib_type(SystemType::Object)?.into();
+    let int_tok: MemberToken = module.corlib_type(SystemType::Int32)?.into();
     let nparams = method.get().signature.params.len();
-
-    let bodies = bodies.clone();
     let invoke = invoke.clone();
-    let body = Emitter::build(move |e| {
-        e.ldsfld(bodies.clone()).ldc_i4(id).op(OpCode::Ldelem_Ref); // Bodies[id]
-        e.ldnull(); // target (static)
-        e.ldc_i4(nparams as i32).newarr(object.clone());
-        for i in 0..nparams {
-            e.dup().ldc_i4(i as i32).ldarg(i as u16);
-            e.emit(Instruction::new(
-                OpCode::Box,
-                Operand::Token(int.clone().into()),
-            ));
-            e.op(OpCode::Stelem_Ref);
-        }
-        e.callvirt(invoke.clone());
-        e.emit(Instruction::new(
-            OpCode::Unbox_Any,
-            Operand::Token(int.clone().into()),
-        ));
-        e.ret();
-    });
+
+    let body = hao::managed_body! {
+        module: &mut *module,
+        types {
+            HaoBodies: class(holder_ty.clone()),
+            MethodInfo: class(method_info_ty.clone()),
+        },
+        methods { invoke: virtual invoke },
+        params(),
+        result: i32,
+        body {
+            let mi_arr: [MethodInfo] = HaoBodies::Bodies;   // ldsfld Bodies
+            // The method id is a run-time value, so load it in a `raw` block to
+            // index the array.
+            let slot: i32 = raw |e| { e.ldc_i4(id); };
+            let mi: MethodInfo = mi_arr[slot];              // Bodies[id]
+            // object[] of the method's (all-int) args, each boxed. The param
+            // count is only known at run time, so the array is built in a `raw`
+            // loop rather than `boxed_params()` (which boxes a compile-time-fixed
+            // parameter list, which a variadic stub lacks).
+            let args: [object] = raw |e| {
+                e.ldc_i4(nparams as i32);
+                e.newarr(object_tok.clone());
+                for i in 0..nparams {
+                    e.dup().ldc_i4(i as i32).ldarg(i as u16);
+                    e.box_(int_tok.clone());
+                    e.op(OpCode::Stelem_Ref);
+                }
+            };
+            let ret: object = mi.invoke(null, args);        // MethodBase.Invoke(null, args)
+            let code: i32 = ret as i32;                     // unbox.any int
+            return code;
+        },
+    }?;
     method.get_mut().body = Some(body);
     Ok(())
 }
@@ -496,6 +522,7 @@ fn install_stub(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hao::dotnet::il::Instruction;
     use hao::prelude::well_known::SystemType;
 
     /// A minimal `int Add(int, int)` body (token-free, no locals).
