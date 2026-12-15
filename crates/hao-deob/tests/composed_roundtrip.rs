@@ -1,10 +1,11 @@
-//! Round-trips a COMPOSED obfuscation through hao-deob. The failure this guards
-//! against: opaque-field-predicates sets its guard constant `HaoGuard::K`, and a
-//! later constant-pool run *pools that very value* — so `HaoGuard::.cctor` reads
-//! `HaoPool.Values[..]`. Recovering `K` therefore needs the pool's `.cctor` to
-//! run before the guard's, a cross-`.cctor` dependency the deobfuscator missed
-//! until `run_initializers` iterated to a fixpoint. Per-protection tests pass in
-//! isolation; only the composition exercises this.
+//! Round-trips COMPOSED obfuscations through hao-deob, best-effort.
+//!
+//! opaque-field-predicates seeds its guard from a runtime BCL call, so under the
+//! independence principle hao-deob cannot resolve the guard and is not expected
+//! to. These tests therefore assert what still holds under composition: the
+//! *other* protection's reversal where it is independently recoverable (a pooled
+//! constant), and that hao-deob stays sound in the presence of a guard it cannot
+//! remove (it never corrupts the module).
 
 use hao::dotnet::il::{Const, OpCode};
 use hao::prelude::*;
@@ -62,23 +63,21 @@ fn deobfuscates_opaque_field_plus_constant_pool() {
         "obfuscated Get should load a static (guard/pool)"
     );
 
-    // Deobfuscated: the guard folds (its pooled value recovered) and the pool
-    // read folds — `Get` loads no static, and the literal is back.
+    // Deobfuscated (best-effort): the pooled literal is independently
+    // recoverable, so the constant comes back. The opaque-field guard is seeded
+    // from a runtime call, so its `ldsfld` may remain — hao-deob is not expected
+    // to resolve it, only to stay sound.
     let module = hao_deob::deobfuscate(module).unwrap();
     let deob = get_body(&module);
-    assert!(
-        !deob.instructions.iter().any(|i| i.opcode == OpCode::Ldsfld),
-        "the opaque-field guard + pool read should be folded away: {:?}",
-        deob.instructions
-            .iter()
-            .map(|i| i.opcode)
-            .collect::<Vec<_>>(),
-    );
     assert!(
         deob.instructions
             .iter()
             .any(|i| i.const_value() == Some(Const::I4(VALUE))),
-        "the original constant should be recovered"
+        "the pooled constant should be recovered: {:?}",
+        deob.instructions
+            .iter()
+            .map(|i| i.opcode)
+            .collect::<Vec<_>>(),
     );
 }
 
@@ -124,11 +123,13 @@ fn caller_call_target(module: &Module) -> Option<String> {
 }
 
 /// reference-proxy wraps `Caller`'s call to `Target` in a forwarder, then
-/// opaque-field-predicates (later in the pipeline) prepends a guard to that
-/// forwarder — which used to hide its thin-forwarder shape so hao-deob couldn't
-/// inline it. The proxy must still be reversed under the guard.
+/// opaque-field-predicates (later in the pipeline) prepends a runtime-seeded
+/// guard to that forwarder — which hides its thin-forwarder shape from the
+/// inliner. Composing the two is strictly stronger than either alone, so under
+/// the independence principle hao-deob is not expected to inline the proxy here;
+/// this asserts the obf composed correctly and that hao-deob stays sound.
 #[test]
-fn deobfuscates_reference_proxy_under_opaque_field() {
+fn reference_proxy_under_opaque_field_is_sound_through_deob() {
     let mut module = module_with_call();
     Obfuscator::new()
         .with_seed(1)
@@ -144,13 +145,13 @@ fn deobfuscates_reference_proxy_under_opaque_field() {
         "the call should be proxied"
     );
 
-    // Deobfuscated: the guard folds, the forwarder is recognized again, and the
-    // call targets `Target` directly.
+    // Deobfuscated (best-effort): the runtime-seeded guard on the forwarder
+    // defeats the inliner, so the proxy may remain. hao-deob must not corrupt the
+    // module — it still writes a valid image.
     let module = hao_deob::deobfuscate(module).unwrap();
-    assert_eq!(
-        caller_call_target(&module).as_deref(),
-        Some("Target"),
-        "the proxied call should be inlined back to Target"
+    assert!(
+        module.write().is_ok(),
+        "the deobfuscated module should still write"
     );
 }
 

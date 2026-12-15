@@ -1,24 +1,26 @@
 //! Field-dependent opaque predicates.
 //!
 //! Like [`opaque`](super::opaque), but the guard reads a value from a static
-//! field instead of a literal, so the branch *looks* data-dependent:
+//! field instead of computing one inline, so each guard is a cheap `ldsfld` and
+//! the runtime value is read only once:
 //!
 //! ```text
-//!   ldsfld HaoGuard::K   ; K is set once, to a non-zero constant, in HaoGuard's .cctor
-//!   brtrue  L            ; always taken (K != 0)
+//!   ldsfld HaoGuard::K   ; K = Environment.ProcessorCount | 1, set in the .cctor
+//!   brtrue  L            ; always taken (K is odd, hence non-zero)
 //!   ldc.i4 <junk>        ; dead
 //!   pop
 //! L: <original code>
 //! ```
 //!
-//! `K` is written only in a `.cctor`, so it is invariant at runtime — but a reader
-//! (and a naive analyzer) sees a field load rather than a constant. A
-//! constant-propagation analysis that folds a cctor-only field back to its
-//! literal resolves the guard; a follow-up strengthens the guard so it is not
-//! reducible to a single invariant field. Methods with exception handlers are
-//! skipped (branching into a try region is invalid IL).
+//! `K` is seeded in the guard type's `.cctor` from a BCL call
+//! (`Environment.ProcessorCount`) OR-ed with 1, so it is non-zero for any
+//! processor count yet cannot be folded back to a literal: a constant
+//! propagation that runs the `.cctor` hits an un-evaluable call and gives up.
+//! Methods with exception handlers are skipped (branching into a try region is
+//! invalid IL).
 
 use hao::dotnet::il::{Instruction, Label, OpCode, Operand};
+use hao::prelude::well_known::EnvironmentMethod;
 use hao::prelude::*;
 
 use crate::pipeline::{Context, Protection};
@@ -53,28 +55,30 @@ impl Protection for OpaqueFieldPredicates {
         // Snapshot before injecting the guard type, so its `.cctor` isn't guarded.
         let methods: Vec<_> = cx.target_methods().collect();
 
-        // `static int K`, set once in the guard type's `.cctor` to a non-zero
-        // constant (the `| 1` guarantees the low bit, hence non-zero).
-        let key = (rng.next_u32() | 1) as i32;
+        // Import the runtime int source: Environment.ProcessorCount, a BCL call
+        // whose value a static analyzer cannot evaluate.
+        let processor_count = cx
+            .module
+            .import_well_known_method(EnvironmentMethod::GetProcessorCount)?;
+
+        // `static int K`, seeded once in the guard type's `.cctor` to
+        // `ProcessorCount | 1` — odd, hence non-zero for any count, and not
+        // foldable to a literal (the value comes from the call).
         let holder = cx.module.add_static_class("", GUARD_TYPE)?;
         let guard = holder.add_field(Field::new(
             FieldFlags::Public | FieldFlags::Static,
             "K",
             FieldSig { ty: TypeSig::INT32 },
         ));
-        // `K = key;` in the guard type's `.cctor`. `key` is a macro-expansion-time
-        // Rust `i32`, emitted as a `const` static-field store
-        // (`ldc.i4 key; stsfld K`).
-        let holder_t = TypeDefOrRef::TypeDef(holder.clone());
-        let cctor_body = hao::managed_body! {
-            module: &mut *cx.module,
-            types { HaoGuard: class(holder_t) },
-            params(),
-            result: (),
-            body {
-                HaoGuard::K = const key;
-            },
-        }?;
+        // `.cctor`: `K = Environment.ProcessorCount | 1;`
+        let k_field = guard.clone();
+        let cctor_body = Emitter::build(move |e| {
+            e.emit(Instruction::call(processor_count.clone()));
+            e.ldc_i4(1);
+            e.op(OpCode::Or);
+            e.emit(Instruction::stsfld(k_field.clone()));
+            e.ret();
+        });
         holder.add_method(Method::new_cctor().with_body(cctor_body));
 
         let mut inserted = 0usize;

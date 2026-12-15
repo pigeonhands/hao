@@ -1,9 +1,16 @@
-//! Round-trips hao-obf's field-dependent opaque predicates -> hao-deob: inject a
-//! guard that reads a cctor-initialized static field, then deobfuscate and confirm
-//! the field load is folded to its constant, the guard resolved, and the junk and
-//! field read gone — value preserved.
+//! hao-obf's field-dependent opaque predicates vs hao-deob, best-effort.
+//!
+//! The guard field `HaoGuard::K` is seeded in a `.cctor` from a runtime BCL call
+//! (`Environment.ProcessorCount | 1`), so a constant propagation that runs the
+//! `.cctor` cannot recover it and the guard cannot be resolved — by design. The
+//! obf is never shaped to be foldable. What this asserts:
+//!
+//! 1. hao-obf injected a field-keyed guard (`ldsfld; brtrue`).
+//! 2. The guard is genuinely runtime-seeded (the module calls `get_ProcessorCount`).
+//! 3. The original value survives the prologue, and hao-deob stays sound (the
+//!    value is still present after best-effort deob).
 
-use hao::dotnet::il::{Const, OpCode};
+use hao::dotnet::il::{Const, MemberToken, OpCode, Operand};
 use hao::prelude::*;
 use hao_obf::protections::opaque_field::OpaqueFieldPredicates;
 use hao_obf::Obfuscator;
@@ -47,8 +54,21 @@ fn holds_i4(body: &hao::dotnet::il::MethodBody, value: i32) -> bool {
         .any(|i| i.const_value() == Some(Const::I4(value)))
 }
 
+/// Whether any method in the module calls `get_ProcessorCount` — evidence the
+/// guard field is seeded from an un-evaluable runtime value.
+fn module_seeds_from_processor_count(module: &Module) -> bool {
+    module.all_methods().iter().any(|m| {
+        m.get().body.as_ref().is_some_and(|b| {
+            b.instructions.iter().any(|i| {
+                matches!(&i.operand, Operand::Token(MemberToken::MemberRef(r))
+                    if r.get().name == "get_ProcessorCount")
+            })
+        })
+    })
+}
+
 #[test]
-fn deobfuscates_field_opaque_predicate() {
+fn field_opaque_predicate_is_runtime_seeded_and_deob_stays_sound() {
     let mut module = module_with_method();
     Obfuscator::new()
         .with_seed(1)
@@ -56,25 +76,22 @@ fn deobfuscates_field_opaque_predicate() {
         .obfuscate(&mut module)
         .unwrap();
 
-    // Obfuscated: a field-keyed guard fronts the method.
+    // 1 + 2. A field-keyed guard fronts the method, seeded from a runtime call.
     let obf = get_body(&module);
-    assert_eq!(obf.instructions[0].opcode, OpCode::Ldsfld);
+    assert_eq!(obf.instructions[0].opcode, OpCode::Ldsfld, "guard reads a field");
+    assert!(has_opcode(&obf, OpCode::Brtrue), "hao-obf should inject a guard");
     assert!(
-        has_opcode(&obf, OpCode::Brtrue),
-        "hao-obf should inject a guard"
+        module_seeds_from_processor_count(&module),
+        "the guard field must be seeded from a runtime BCL call"
     );
+    assert!(holds_i4(&obf, VALUE), "the original value survives the prologue");
 
-    // Deobfuscate: the readonly field load folds to its constant, the guard
-    // resolves, and the junk block drops.
+    // 3. hao-deob is sound: it cannot resolve the runtime-seeded guard, but it
+    //    must not corrupt the method — the value is preserved.
     let module = hao_deob::deobfuscate(module).unwrap();
     let deob = get_body(&module);
     assert!(
-        !has_opcode(&deob, OpCode::Brtrue),
-        "the guard should be resolved away"
+        holds_i4(&deob, VALUE),
+        "the value must be preserved through best-effort deob"
     );
-    assert!(
-        !has_opcode(&deob, OpCode::Ldsfld),
-        "the guard field read should be folded away"
-    );
-    assert!(holds_i4(&deob, VALUE), "the value should be preserved");
 }
