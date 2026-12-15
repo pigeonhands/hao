@@ -306,9 +306,9 @@ mod compression {
         let Operand::Token(t) = &insn.operand else {
             return None;
         };
-        // `DeflateStream`/`GZipStream` live in a satellite assembly, so resolve
-        // through the VM's corlib-independent well-known resolver.
-        match super::super::well_known_method(t)? {
+        // `DeflateStream`/`GZipStream` live in a satellite assembly, which hao's
+        // well-known resolver now handles (any WellKnownModule, not just corlib).
+        match t.well_known_method()? {
             WellKnownMethod::DeflateStream(
                 DeflateStreamMethod::New | DeflateStreamMethod::NewLeaveOpen,
             ) => Some(Codec::Deflate),

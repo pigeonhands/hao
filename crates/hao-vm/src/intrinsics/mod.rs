@@ -25,10 +25,8 @@ pub(crate) use io::{is_memorystream_ctor, newobj_stream};
 pub(crate) use system::{is_string_ctor, newobj_string};
 pub(crate) use text::{is_stringbuilder_ctor, newobj_stringbuilder};
 
-use hao::dotnet::entries::MemberRefParent;
-use hao::dotnet::il::{Instruction, MemberToken, Operand};
+use hao::dotnet::il::{Instruction, Operand};
 use hao::dotnet::signature::TypeSig;
-use hao::prelude::well_known::{WellKnown, WellKnownMethod};
 
 use crate::emul::Emulator;
 use crate::interp::{FileIo, ResourceProvider};
@@ -55,7 +53,7 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         return None;
     };
     use hao::prelude::well_known::WellKnownMethod as W;
-    let wk = well_known_method(token)?;
+    let wk = token.well_known_method()?;
     Some(match wk {
         W::RuntimeHelpers(m) => Intrinsic::RuntimeHelpers(runtime_helpers::recognize(m)?),
         W::Encoding(m) => Intrinsic::Text(text::recognize(m)?),
@@ -89,33 +87,6 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::HashAlgorithm(m) => Intrinsic::Crypto(crypto::hash_algorithm(m)?),
         _ => return None,
     })
-}
-
-/// The [`WellKnownMethod`] a call token targets, resolving BCL types in satellite
-/// assemblies that hao's own [`MemberToken::well_known_method`] does not.
-///
-/// hao gates a top-level type's well-known identity on a corlib assembly
-/// allow-list (so a user type that happens to share a BCL name is never
-/// mistaken for one). That excludes well-known types whose real assembly is a
-/// satellite — `System.Security.Cryptography`, `System.IO.Compression` — which
-/// the VM *does* model. For an external method reference (a `MemberRef` whose
-/// parent is a `TypeRef`, hence always another assembly) we resolve the
-/// declaring type by namespace + name directly against the same public catalog,
-/// after hao's own resolver has had first refusal.
-pub(crate) fn well_known_method(token: &MemberToken) -> Option<WellKnownMethod> {
-    if let Some(wk) = token.well_known_method() {
-        return Some(wk);
-    }
-    let MemberToken::MemberRef(member) = token else {
-        return None;
-    };
-    let member = member.get();
-    let MemberRefParent::TypeRef(declaring) = &member.parent else {
-        return None;
-    };
-    let declaring = declaring.get();
-    let ty = WellKnown::from_full_name(&declaring.namespace, &declaring.name)?;
-    WellKnownMethod::from_declaring_and_name(ty, &member.name)
 }
 
 /// Performs a recognized intrinsic's stack effect. `code`/`pc` locate the call
