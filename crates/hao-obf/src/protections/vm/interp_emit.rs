@@ -40,6 +40,16 @@ const LCG_C: i32 = 12_345;
 
 /// Encrypts `blob` with the LCG keystream seeded by `key` (the inverse of the
 /// decrypt loop the `.cctor` emits).
+///
+/// The keystream is XORed byte-for-byte, so this function is its own inverse:
+/// a devirtualizer recovers `key` from the emitted `.cctor` and calls this to
+/// DECRYPT the blob before [`decode_all_with`](super::isa::decode_all_with).
+/// It is `pub` for exactly that reuse — keeping the decrypt identical to the
+/// encrypt so the two can never drift.
+pub fn decrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
+    encrypt_blob(blob, key)
+}
+
 fn encrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
     let mut state = key as u32;
     blob.iter()

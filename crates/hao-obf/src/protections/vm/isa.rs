@@ -295,6 +295,23 @@ impl TagPermutation {
     pub fn inverse_table(&self) -> &[u8; OPCODE_COUNT] {
         &self.inverse
     }
+
+    /// Rebuilds a permutation from its `inverse` table (`inverse[tag] =
+    /// canonical`) — i.e. from the `OpMap` the interpreter's `.cctor` embeds.
+    /// This is the entry point a devirtualizer uses: it recovers `OpMap`
+    /// statically and needs the matching [`TagPermutation`] to drive
+    /// [`decode_all_with`], without re-deriving the inversion itself.
+    pub fn from_inverse_table(inverse: [u8; OPCODE_COUNT]) -> Self {
+        let mut forward = [0u8; OPCODE_COUNT];
+        for (tag, &canonical) in inverse.iter().enumerate() {
+            debug_assert!(
+                (canonical as usize) < OPCODE_COUNT,
+                "canonical out of range"
+            );
+            forward[canonical as usize] = tag as u8;
+        }
+        Self { forward, inverse }
+    }
 }
 
 impl VmInstr {
