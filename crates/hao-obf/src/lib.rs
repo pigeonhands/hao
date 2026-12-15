@@ -73,6 +73,12 @@ pub struct Obfuscator {
     /// feature). When unset, a module that carries a public key is delay-signed.
     #[cfg(feature = "signing")]
     signing_key: Option<hao::dotnet::SnkKey>,
+    /// Write sort-dependent metadata tables unsorted (opt-in; see
+    /// [`with_unsorted_tables`](Self::with_unsorted_tables)).
+    emit_unsorted_tables: bool,
+    /// Append an unreferenced decoy metadata stream (opt-in; see
+    /// [`with_decoy_stream`](Self::with_decoy_stream)).
+    append_decoy_stream: bool,
 }
 
 /// A registered protection plus the method [`Scope`] it runs against.
@@ -97,6 +103,8 @@ impl Obfuscator {
             protections: Vec::new(),
             #[cfg(feature = "signing")]
             signing_key: None,
+            emit_unsorted_tables: false,
+            append_decoy_stream: false,
         }
     }
 
@@ -157,6 +165,23 @@ impl Obfuscator {
             return None;
         }
         hao::dotnet::SnkKey::from_snk(&public_key).ok()
+    }
+
+    /// Writes the sort-dependent metadata tables unsorted (advertising
+    /// `SORTED = 0`). Runtime-legal — the CLR re-sorts on load — but it trips
+    /// naive parsers that assume the standard order. Off by default; applies to
+    /// all output written through [`write`](Self::write).
+    pub fn with_unsorted_tables(mut self) -> Self {
+        self.emit_unsorted_tables = true;
+        self
+    }
+
+    /// Appends an extra, unreferenced metadata stream the CLR ignores — a cheap
+    /// decoy that breaks tools assuming the fixed five-stream set. Off by
+    /// default; applies to all output written through [`write`](Self::write).
+    pub fn with_decoy_stream(mut self) -> Self {
+        self.append_decoy_stream = true;
+        self
     }
 
     /// Appends a protection, run after the ones already added. Works for both
@@ -224,10 +249,12 @@ impl Obfuscator {
     }
 
     /// Writes `module`, applying any write-side hooks the protections provide
-    /// (e.g. the anti-tamper trailer) and the configured write options
-    /// (strong-name [signing](Self::with_signing_key)). Use this instead of
-    /// [`Module::write`] after obfuscating, so those take effect; with no hook
-    /// and no signing key it is equivalent to [`Module::write`].
+    /// (e.g. the anti-tamper trailer) and the configured write options:
+    /// strong-name [signing](Self::with_signing_key) and the opt-in metadata
+    /// tricks ([unsorted tables](Self::with_unsorted_tables), [decoy
+    /// stream](Self::with_decoy_stream)). Use this instead of [`Module::write`]
+    /// after obfuscating, so those take effect; with none of them configured it
+    /// is equivalent to [`Module::write`].
     pub fn write(&self, module: &Module) -> Result<Vec<u8>> {
         let mut hooks: Vec<Box<dyn hao::dotnet::WriterHook>> = self
             .protections
@@ -249,6 +276,12 @@ impl Obfuscator {
         let mut options = hao::dotnet::WriterOptions::default();
         if has_hooks {
             options = options.with_hook(&mut chain);
+        }
+        if self.emit_unsorted_tables {
+            options = options.with_unsorted_tables();
+        }
+        if self.append_decoy_stream {
+            options = options.with_decoy_stream();
         }
 
         #[cfg(feature = "signing")]
