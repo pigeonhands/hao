@@ -1,5 +1,5 @@
 use super::{
-    well_known::{SystemType, TypeName, WellKnown},
+    well_known::{SystemType, TypeName, WellKnown, WellKnownModule},
     AssemblyRef, CustomAttribute, Entry, EntryName, Method, ModuleDef, TypeDef,
 };
 use crate::{
@@ -154,9 +154,23 @@ impl TypeRef {
         matches!(&self.scope, Some(ResolutionScope::AssemblyRef(r)) if r.get().is_corlib())
     }
 
-    /// The matching [`WellKnown`] type, if this is a core library type hao knows
-    /// about — including a nested one, resolved by walking the enclosing-type
-    /// scope chain (the chain's root must be corlib).
+    /// Whether this type's assembly scope is one of the catalog's well-known
+    /// .NET assemblies (a [`WellKnownModule`]) — including the satellite BCL
+    /// assemblies (`System.Console`, `System.IO.Compression`, …), not just the
+    /// core library.
+    fn scope_is_well_known_module(&self) -> bool {
+        matches!(
+            &self.scope,
+            Some(ResolutionScope::AssemblyRef(r))
+                if WellKnownModule::from_assembly_name(&r.get().name).is_some()
+        )
+    }
+
+    /// The matching [`WellKnown`] type, if this is a type from a well-known .NET
+    /// assembly that hao knows about — including a nested one, resolved by
+    /// walking the enclosing-type scope chain (the chain's root must live in a
+    /// well-known module: the core library or a satellite BCL assembly such as
+    /// `System.IO.Compression`).
     pub fn well_known(&self) -> Option<WellKnown> {
         match &self.scope {
             // Nested: resolve the enclosing type's `WellKnown` (recursing up the
@@ -164,8 +178,10 @@ impl TypeRef {
             Some(ResolutionScope::TypeRef(parent)) => {
                 WellKnown::from_nested(parent.get().well_known()?, &self.name)
             }
-            // Top-level corlib type.
-            _ if self.is_corlib() => WellKnown::from_full_name(&self.namespace, &self.name),
+            // Top-level type from a well-known assembly (corlib or satellite BCL).
+            _ if self.is_corlib() || self.scope_is_well_known_module() => {
+                WellKnown::from_full_name(&self.namespace, &self.name)
+            }
             _ => None,
         }
     }
