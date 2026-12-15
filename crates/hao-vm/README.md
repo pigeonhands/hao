@@ -21,7 +21,8 @@ Two layers share one [`Value`] model:
   (under a step budget, so it always terminates) and can execute in-module static/generic
   calls, **in-module object construction (`newobj`), instance-field access (`ldfld`/`stfld`)
   and instance-method dispatch**, static fields, `RuntimeHelpers.InitializeArray` (FieldRVA
-  blobs), a modeled `MemoryStream`, and the pure `Encoding`/`Buffer` helpers.
+  blobs), a modeled `MemoryStream`, `DeflateStream`/`GZipStream` decompression (`compression`
+  feature), and the pure `Encoding`/`Buffer` helpers.
 
 This is a *static-analysis* evaluator, not a conformant CLR: no GC, threading, reflection or
 exception semantics, and it models only the BCL surface analysis needs.
@@ -144,6 +145,26 @@ obfuscator's string decryption: run the cctor to fill the backing array, then in
 `Decrypt(id)` — including its `InitializeArray`, `MemoryStream`, `Encoding.GetString` and
 the in-module decompressor object it drives — to recover each literal. See [`StaticStore`]
 and [`is_interpretable`].
+
+## Decompression (`compression` feature)
+
+An obfuscator that stores a compressed blob and inflates it at runtime folds the whole
+decode. A `DeflateStream` or `GZipStream` opened in `Decompress` mode over a known byte
+source is modeled at `newobj` time as a read-only stream over the *inflated* bytes, so
+`new DeflateStream(new MemoryStream(blob), Decompress).CopyTo(out)` followed by
+`out.ToArray()` collapses to the concrete decompressed `byte[]`. Inflation uses `flate2`'s
+pure-Rust `miniz_oxide` backend, so the `compression` feature still builds for `wasm32`. The
+write side (`Compress` mode) is not modeled.
+
+## Hashing (`hashing` feature)
+
+`SHA256`/`SHA1`/`MD5` over a known buffer fold to the concrete digest — an integrity
+check or key-derivation step that hashes a constant resolves statically. Both the static
+`SHA256.HashData(bytes)` shortcut and the `SHA256.Create().ComputeHash(bytes)` instance pair
+are modeled (`Create` yields a native hash object carrying the algorithm, which the inherited
+`HashAlgorithm.ComputeHash` reads back). The digests come from the pure-Rust RustCrypto
+crates, so this feature also builds for `wasm32`. Block ciphers (`Aes`, `ICryptoTransform`)
+are not modeled.
 
 ## Examples
 

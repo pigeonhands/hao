@@ -894,6 +894,22 @@ pub enum SystemIoType {
     DirectoryNotFoundException,
 }
 
+/// Well-known types in the `System.IO.Compression` namespace.
+#[allow(non_camel_case_types, missing_docs)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[registry(namespace = "System.IO.Compression", module = SystemIoCompression)]
+pub enum SystemIoCompressionType {
+    DeflateStream,
+    GZipStream,
+    /// `CompressionMode` is an `enum` (a value type): `Decompress = 0`, `Compress = 1`.
+    #[registry(value_type)]
+    CompressionMode,
+    /// `CompressionLevel` is an `enum` (a value type), used by the write-side ctors.
+    #[registry(value_type)]
+    CompressionLevel,
+}
+
 /// Well-known types in the `System.Globalization` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
@@ -920,6 +936,11 @@ pub enum SystemGlobalizationType {
 pub enum SystemSecurityCryptographyType {
     RSA,
     SHA256,
+    SHA1,
+    MD5,
+    /// The abstract base of every hash algorithm; `ComputeHash` is declared here
+    /// and inherited by `SHA256`/`SHA1`/`MD5`.
+    HashAlgorithm,
     /// `HashAlgorithmName` is a `readonly struct`, so it must emit as `valuetype`;
     /// otherwise `get_SHA256`'s return type (and `RSA.VerifyHash`'s parameter) carry
     /// `class` and the member refs fail to bind at runtime (`MissingMethodException`).

@@ -505,6 +505,15 @@ pub(crate) fn run(
                 intrinsics::newobj_stream(insn, &mut emu)?;
                 pc + 1
             }
+            // `newobj DeflateStream|GZipStream(Stream, Decompress)`: fold to a
+            // stream over the inflated bytes.
+            #[cfg(feature = "compression")]
+            OpCode::Newobj if intrinsics::is_decompress_stream_ctor(insn).is_some() => {
+                let codec = intrinsics::is_decompress_stream_ctor(insn)
+                    .unwrap_or(intrinsics::Codec::Deflate);
+                intrinsics::newobj_decompress_stream(insn, &mut emu, codec)?;
+                pc + 1
+            }
             // `newobj StringBuilder(..)`: a fresh modeled builder.
             OpCode::Newobj if intrinsics::is_stringbuilder_ctor(insn) => {
                 intrinsics::newobj_stringbuilder(insn, &mut emu)?;

@@ -18,9 +18,10 @@
 
 use super::{
     StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
-    SystemDiagnosticsType, SystemIoType, SystemReflectionType, SystemRuntimeCompilerServicesType,
-    SystemRuntimeInteropServicesType, SystemSecurityCryptographyType, SystemTextType,
-    SystemThreadingTasksType, SystemThreadingType, SystemType, WellKnown,
+    SystemDiagnosticsType, SystemIoCompressionType, SystemIoType, SystemReflectionType,
+    SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
+    SystemSecurityCryptographyType, SystemTextType, SystemThreadingTasksType, SystemThreadingType,
+    SystemType, WellKnown,
 };
 use crate::MethodRegistry;
 
@@ -650,6 +651,67 @@ pub enum BufferMethod {
 pub enum Sha256Method {
     #[sig(static "HashData" ([u8]) -> [u8])]
     HashData,
+    #[sig(static "Create" () -> { SystemSecurityCryptographyType::SHA256 })]
+    Create,
+    #[sig(instance "ComputeHash" ([u8]) -> [u8])]
+    ComputeHash,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemSecurityCryptographyType::SHA1, member_of = WellKnownMethod::Sha1)]
+pub enum Sha1Method {
+    #[sig(static "HashData" ([u8]) -> [u8])]
+    HashData,
+    #[sig(static "Create" () -> { SystemSecurityCryptographyType::SHA1 })]
+    Create,
+    #[sig(instance "ComputeHash" ([u8]) -> [u8])]
+    ComputeHash,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemSecurityCryptographyType::MD5, member_of = WellKnownMethod::Md5)]
+pub enum Md5Method {
+    #[sig(static "HashData" ([u8]) -> [u8])]
+    HashData,
+    #[sig(static "Create" () -> { SystemSecurityCryptographyType::MD5 })]
+    Create,
+    #[sig(instance "ComputeHash" ([u8]) -> [u8])]
+    ComputeHash,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemSecurityCryptographyType::HashAlgorithm, member_of = WellKnownMethod::HashAlgorithm)]
+pub enum HashAlgorithmMethod {
+    #[sig(instance "ComputeHash" ([u8]) -> [u8])]
+    ComputeHash,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemIoCompressionType::DeflateStream, member_of = WellKnownMethod::DeflateStream)]
+pub enum DeflateStreamMethod {
+    #[sig(instance ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }) -> void)]
+    New,
+    #[sig(instance ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }, bool) -> void)]
+    NewLeaveOpen,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemIoCompressionType::GZipStream, member_of = WellKnownMethod::GZipStream)]
+pub enum GZipStreamMethod {
+    #[sig(instance ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }) -> void)]
+    New,
+    #[sig(instance ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }, bool) -> void)]
+    NewLeaveOpen,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -843,6 +905,11 @@ well_known_methods_aggregate! {
     RuntimeHelpers(RuntimeHelpersMethod) on SystemRuntimeCompilerServicesType::RuntimeHelpers,
     Buffer(BufferMethod) on SystemType::Buffer,
     Sha256(Sha256Method) on SystemSecurityCryptographyType::SHA256,
+    Sha1(Sha1Method) on SystemSecurityCryptographyType::SHA1,
+    Md5(Md5Method) on SystemSecurityCryptographyType::MD5,
+    HashAlgorithm(HashAlgorithmMethod) on SystemSecurityCryptographyType::HashAlgorithm,
+    DeflateStream(DeflateStreamMethod) on SystemIoCompressionType::DeflateStream,
+    GZipStream(GZipStreamMethod) on SystemIoCompressionType::GZipStream,
     HashAlgorithmName(HashAlgorithmNameMethod) on SystemSecurityCryptographyType::HashAlgorithmName,
     RsaSignaturePadding(RsaSignaturePaddingMethod) on SystemSecurityCryptographyType::RSASignaturePadding,
     Rsa(RsaMethod) on SystemSecurityCryptographyType::RSA,
@@ -1030,6 +1097,15 @@ mod tests {
             WellKnownMethod::IEnumerable(IEnumerableMethod::GetEnumerator),
             WellKnownMethod::IEnumerator(IEnumeratorMethod::MoveNext),
             WellKnownMethod::IEnumerator(IEnumeratorMethod::GetCurrent),
+            // Hashing: static factory/HashData and the inherited ComputeHash.
+            WellKnownMethod::Sha256(Sha256Method::HashData),
+            WellKnownMethod::Sha256(Sha256Method::Create),
+            WellKnownMethod::Sha1(Sha1Method::HashData),
+            WellKnownMethod::Md5(Md5Method::HashData),
+            WellKnownMethod::HashAlgorithm(HashAlgorithmMethod::ComputeHash),
+            // Compression: the decompressing-stream ctors (Stream, CompressionMode).
+            WellKnownMethod::DeflateStream(DeflateStreamMethod::New),
+            WellKnownMethod::GZipStream(GZipStreamMethod::New),
         ] {
             let token = module
                 .import_well_known_method(m)

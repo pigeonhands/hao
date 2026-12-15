@@ -41,5 +41,6 @@ well_known_namespaces! {
     },
     "System.Threading.Tasks.Sources" => SystemThreadingTasksSources(SystemThreadingTasksSourcesType),
     "System.IO" => SystemIo(SystemIoType),
+    "System.IO.Compression" => SystemIoCompression(SystemIoCompressionType),
     "System.Globalization" => SystemGlobalization(SystemGlobalizationType),
 }

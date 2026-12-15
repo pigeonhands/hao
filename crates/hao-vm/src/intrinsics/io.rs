@@ -24,6 +24,10 @@ pub(crate) enum Op {
     StreamReadBuf,
     /// `Stream.Write(byte[], int, int)` — write from a buffer and advance.
     StreamWrite,
+    /// `Stream.CopyTo(Stream)` — drain the source and append to the destination.
+    StreamCopyTo,
+    /// `MemoryStream.ToArray()` — the stream's bytes as a fresh `byte[]`.
+    StreamToArray,
     /// `File.ReadAllBytes(string)` — the file's bytes as a `byte[]` (gated IO).
     ReadFileBytes,
     /// `File.ReadAllText(string)` — the file's contents as a `string` (gated IO).
@@ -40,6 +44,14 @@ pub(super) fn recognize(m: StreamMethod) -> Option<Op> {
         S::ReadByte => Some(Op::StreamRead1),
         S::Read => Some(Op::StreamReadBuf),
         S::Write => Some(Op::StreamWrite),
+        S::CopyTo => Some(Op::StreamCopyTo),
+    }
+}
+
+pub(super) fn recognize_memorystream(m: MemoryStreamMethod) -> Option<Op> {
+    match m {
+        MemoryStreamMethod::ToArray => Some(Op::StreamToArray),
+        // The ctors are handled on the `newobj` path (is_memorystream_ctor).
         _ => None,
     }
 }
@@ -158,6 +170,38 @@ pub(super) fn apply(
                 Some(())
             })??;
         }
+        // `source.CopyTo(dest)`: read every remaining byte of the source stream
+        // and append it to the destination stream — the fold point for
+        // `new DeflateStream(ms, Decompress).CopyTo(out)`, which lands the
+        // inflated bytes in `out`.
+        Op::StreamCopyTo => {
+            let dest = stream(emu.pop())?;
+            let src = stream(emu.pop())?;
+            let bytes = src.with_mut::<ByteStream, _>(|st| {
+                let mut out = Vec::new();
+                loop {
+                    let byte = st.read_byte();
+                    if byte < 0 {
+                        break;
+                    }
+                    out.push(byte as u8);
+                }
+                out
+            })?;
+            dest.with_mut::<ByteStream, _>(|st| {
+                for byte in bytes {
+                    st.write_byte(byte)?;
+                }
+                Some(())
+            })??;
+        }
+        // `MemoryStream.ToArray()`: a fresh `byte[]` of the stream's whole buffer,
+        // independent of position (as `MemoryStream.ToArray` returns the written
+        // bytes, not just those from the current position).
+        Op::StreamToArray => {
+            let bytes = stream(emu.pop())?.with::<ByteStream, _>(|st| st.buf.borrow().clone())?;
+            emu.push(Value::Array(Rc::new(RefCell::new(bytes))));
+        }
     }
     Some(())
 }
@@ -219,4 +263,109 @@ pub(crate) fn newobj_stream(insn: &Instruction, emu: &mut Emulator) -> Option<()
     };
     emu.push(Value::Native(Native::new(ByteStream::new(buf, writable))));
     Some(())
+}
+
+// --------------------------------------------------- compression (flate2) ----
+//
+// `System.IO.Compression` decompression. A `DeflateStream`/`GZipStream` opened in
+// `Decompress` mode wrapping a known byte source folds — at `newobj` time — to a
+// read-only [`ByteStream`] over the *inflated* bytes, so the stream the decoder
+// reads (via `Read`/`CopyTo`/a `MemoryStream`'s `ToArray`) yields concrete
+// decompressed output. `Compress` mode wraps a *destination* (a write-side flow we
+// don't model) and declines, as does an unknown mode.
+#[cfg(feature = "compression")]
+pub(crate) use compression::{is_decompress_stream_ctor, newobj_decompress_stream, Codec};
+
+#[cfg(feature = "compression")]
+mod compression {
+    use std::cell::RefCell;
+    use std::io::Read;
+    use std::rc::Rc;
+
+    use hao::dotnet::il::{Instruction, Operand};
+    use hao::prelude::well_known::{DeflateStreamMethod, GZipStreamMethod, WellKnownMethod};
+
+    use crate::emul::Emulator;
+    use crate::value::{ByteStream, Native, Value};
+
+    use super::super::member_param_count;
+
+    /// Which RFC format the wrapped stream decodes: raw DEFLATE (RFC 1951) for
+    /// `DeflateStream`, gzip (RFC 1952) for `GZipStream`.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Codec {
+        Deflate,
+        Gzip,
+    }
+
+    /// `CompressionMode.Decompress` — the only mode we fold (`Compress` is write-side).
+    const DECOMPRESS: i32 = 0;
+
+    /// The decompressing-stream ctor `insn` constructs, if it is one.
+    pub(crate) fn is_decompress_stream_ctor(insn: &Instruction) -> Option<Codec> {
+        let Operand::Token(t) = &insn.operand else {
+            return None;
+        };
+        // `DeflateStream`/`GZipStream` live in a satellite assembly, so resolve
+        // through the VM's corlib-independent well-known resolver.
+        match super::super::well_known_method(t)? {
+            WellKnownMethod::DeflateStream(
+                DeflateStreamMethod::New | DeflateStreamMethod::NewLeaveOpen,
+            ) => Some(Codec::Deflate),
+            WellKnownMethod::GZipStream(GZipStreamMethod::New | GZipStreamMethod::NewLeaveOpen) => {
+                Some(Codec::Gzip)
+            }
+            _ => None,
+        }
+    }
+
+    /// Handles `newobj DeflateStream|GZipStream(Stream, CompressionMode[, bool])`:
+    /// pops the optional `leaveOpen` flag, the `CompressionMode`, and the inner
+    /// stream; in `Decompress` mode, inflates the inner buffer and pushes a
+    /// read-only [`ByteStream`] over the result. Declines (aborting the eval) for
+    /// `Compress`/unknown mode or a non-stream inner.
+    pub(crate) fn newobj_decompress_stream(
+        insn: &Instruction,
+        emu: &mut Emulator,
+        codec: Codec,
+    ) -> Option<()> {
+        // 3-arg overload carries a trailing `leaveOpen` bool on top of the mode.
+        if member_param_count(insn) >= 3 {
+            emu.pop();
+        }
+        let mode = emu.pop().as_i32()?;
+        let inner = match emu.pop() {
+            Value::Native(n) => n,
+            _ => return None,
+        };
+        if mode != DECOMPRESS {
+            return None;
+        }
+        let compressed = inner.with::<ByteStream, _>(|s| {
+            s.buf
+                .borrow()
+                .iter()
+                .map(|v| v.as_i32().unwrap_or(0) as u8)
+                .collect::<Vec<u8>>()
+        })?;
+        let inflated = inflate(codec, &compressed)?;
+        let buf = Rc::new(RefCell::new(
+            inflated.iter().map(|&b| Value::I32(b as i32)).collect(),
+        ));
+        emu.push(Value::Native(Native::new(ByteStream::new(buf, false))));
+        Some(())
+    }
+
+    fn inflate(codec: Codec, bytes: &[u8]) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        match codec {
+            Codec::Deflate => flate2::read::DeflateDecoder::new(bytes)
+                .read_to_end(&mut out)
+                .ok()?,
+            Codec::Gzip => flate2::read::GzDecoder::new(bytes)
+                .read_to_end(&mut out)
+                .ok()?,
+        };
+        Some(out)
+    }
 }
