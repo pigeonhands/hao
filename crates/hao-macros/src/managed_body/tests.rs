@@ -280,6 +280,69 @@ fn typeof_and_init_array_lower_to_ldtoken_and_calls() {
 }
 
 #[test]
+fn boxed_params_builds_object_array_of_boxed_args() {
+    let s = expand_str(quote! {
+        module: m,
+        params(a: i32, b: object, c: i64),
+        result: (),
+        body {
+            let args: [object] = boxed_params();
+            return;
+        }
+    });
+    assert!(
+        s.contains("newarr"),
+        "boxed_params allocates an object[]: {s}"
+    );
+    assert_eq!(
+        s.matches("box_").count(),
+        2,
+        "the two value-type params are boxed, the object param is not: {s}"
+    );
+    assert_eq!(
+        s.matches("stelem_ref").count(),
+        3,
+        "one stelem.ref per param: {s}"
+    );
+    assert!(
+        s.matches("dup").count() >= 3,
+        "a dup before each element store: {s}"
+    );
+}
+
+#[test]
+fn shadowed_name_with_conflicting_types_is_not_autoboxed() {
+    // `v` is `object` in one case and a value type in another; the object store
+    // into the `[object]` array must NOT be auto-boxed (it would need a module,
+    // and the boxing would be wrong). Ambiguous names fall back to `stelem.ref`.
+    let s = expand_str(quote! {
+        params(args: [object]),
+        result: (),
+        body {
+            switch (0) {
+                case {
+                    let v: object = raw |e| { e.ldnull(); };
+                    args[0] = v;
+                }
+                case {
+                    let v: i64 = 7;
+                }
+                default { }
+            }
+            return;
+        }
+    });
+    assert!(
+        !s.contains("box_"),
+        "an ambiguous (object/i64) `v` store must not box: {s}"
+    );
+    assert!(
+        s.contains("store_elem"),
+        "the store still lowers to a stelem: {s}"
+    );
+}
+
+#[test]
 fn box_of_reference_local_loads_without_boxing() {
     // A `box` of an already-reference local (object) is a plain load, not a `box`.
     let s = expand_str(quote! {

@@ -43,6 +43,9 @@
 //!   as a `let` source or argument, and `init_array(arr, Type::Field)` (`ldtoken
 //!   Type::Field; call RuntimeHelpers.InitializeArray`) for the array-initializer
 //!   decrypt-stub shape;
+//! - **reflection marshal** — `boxed_params()` builds an `object[]` of all the
+//!   method's params, each value type boxed, for the box-args → invoke → unbox
+//!   reflection-call stub (as a `let` source or a call argument);
 //! - **control flow** — `if`/`for`, an infinite `loop { .. }` (exited by
 //!   `return;`), and a `switch (idx) { case { .. } .. default { .. } }` jump
 //!   table.

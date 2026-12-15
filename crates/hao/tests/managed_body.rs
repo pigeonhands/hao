@@ -1307,6 +1307,47 @@ fn init_array_matches_hand_built() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// `boxed_params()` builds the reflection-invoke `object[]` of boxed params,
+/// matching the hand-rolled stub shape (`newarr object` + per-param
+/// `dup; ldc.i4 i; ldarg i; box; stelem.ref`).
+#[test]
+fn boxed_params_matches_hand_built() {
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        params(x: i32, y: i32),
+        result: [object],
+        body {
+            let a: [object] = boxed_params();
+            return a;
+        },
+    }
+    .unwrap();
+
+    let object = MemberToken::from(module.corlib_type(SystemType::Object).unwrap());
+    let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
+    let expected = Emitter::build(|e| {
+        let x = e.declare_local(TypeSig::INT32);
+        e.ldarg(0).stloc(x);
+        let y = e.declare_local(TypeSig::INT32);
+        e.ldarg(1).stloc(y);
+        let result = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
+        let done = e.label();
+        let a = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
+        e.ldc_i4(2).newarr(object);
+        e.dup().ldc_i4(0).ldarg(0).box_(int32.clone()).stelem_ref();
+        e.dup().ldc_i4(1).ldarg(1).box_(int32.clone()).stelem_ref();
+        e.stloc(a);
+        e.ldloc(a).stloc(result); // return a;
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
 /// The Rust type bound to the in-module `Game.Widget`.
 #[derive(hao::dotnet::bind::DotnetObject)]
 #[dotnet(name = "Game.Widget")]

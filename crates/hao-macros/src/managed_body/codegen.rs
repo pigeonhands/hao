@@ -244,18 +244,20 @@ fn emit_args(args: &[Arg], ctx: &GroupCtx) -> TokenStream {
             Arg::Null => quote!(__e.ldnull();),
             // `box x`: load the local, and `box` it when it is a value type (a
             // reference-typed local is already an `object`, so load it as-is).
-            Arg::Box(id) => match ctx.full_types.get(&id.to_string()) {
-                Some(t) if boxes_as_value(t) => {
+            Arg::Box(id) => match ctx.box_type(id) {
+                Some(t) => {
                     let tok = type_token_ref(t);
                     quote! { #id.load(__e); __e.box_(#tok); }
                 }
-                _ => quote!(#id.load(__e);),
+                None => quote!(#id.load(__e);),
             },
             // `typeof(T)`: `ldtoken T; call Type.GetTypeFromHandle`.
             Arg::Typeof(t) => {
                 let tok = type_token_ref(t.as_ref());
                 quote! { __e.ldtoken(#tok); __e.call(__gettypefromhandle.clone()); }
             }
+            // `boxed_params()`: the object[] of boxed params, left on the stack.
+            Arg::BoxedParams => emit_boxed_params(ctx),
         });
     }
     out
@@ -399,13 +401,12 @@ fn emit_stmt(
         }
         Stmt::LetBox { dst, ty, src } => {
             let decl = declare_local(dst, ty);
-            let src_ty = ctx.full_types.get(&src.to_string());
-            let push = match src_ty {
-                Some(t) if boxes_as_value(t) => {
+            let push = match ctx.box_type(src) {
+                Some(t) => {
                     let tok = type_token_ref(t);
                     quote! { #src.load(__e); __e.box_(#tok); }
                 }
-                _ => quote!(#src.load(__e);),
+                None => quote!(#src.load(__e);),
             };
             quote! { #decl #push #dst.store(__e); }
         }
@@ -434,6 +435,11 @@ fn emit_stmt(
                 __e.call(__gettypefromhandle.clone());
                 #dst.store(__e);
             }
+        }
+        Stmt::LetBoxedParams { dst, ty } => {
+            let decl = declare_local(dst, ty);
+            let seq = emit_boxed_params(ctx);
+            quote! { #decl #seq #dst.store(__e); }
         }
         Stmt::InitArray {
             arr,
@@ -781,15 +787,16 @@ fn emit_cond_value(cond: &IfCond, ctx: &GroupCtx) -> TokenStream {
 fn autobox_for_object_array(arr: &Ident, val: &Operand, ctx: &GroupCtx) -> TokenStream {
     let is_object_array = matches!(
         ctx.full_types.get(&arr.to_string()),
-        Some(LocalType::Array(inner)) if matches!(**inner, LocalType::Object)
+        Some(Some(LocalType::Array(inner))) if matches!(**inner, LocalType::Object)
     );
     if !is_object_array {
         return TokenStream::new();
     }
     let ty = match val {
-        Operand::Local(x) => match ctx.full_types.get(&x.to_string()) {
-            Some(t) if boxes_as_value(t) => t.clone(),
-            _ => return TokenStream::new(),
+        // A value-type local is boxed; a reference/ambiguous local is not.
+        Operand::Local(x) => match ctx.box_type(x) {
+            Some(t) => t.clone(),
+            None => return TokenStream::new(),
         },
         Operand::Int(_) => LocalType::I32,
         Operand::Float(_) => LocalType::F64,
@@ -1131,9 +1138,25 @@ pub(crate) struct GroupCtx {
     local_types: std::collections::HashMap<String, String>,
     /// type name → its ctor member name, so `new <Type>(..)` finds the ctor.
     ctors: std::collections::HashMap<String, String>,
-    /// Every local/param → its full declared [`LocalType`], so `box x` and the
-    /// object-array auto-box can tell a value type from a reference.
-    full_types: std::collections::HashMap<String, LocalType>,
+    /// Every local/param → its declared [`LocalType`], so `box x` and the
+    /// object-array auto-box can tell a value type from a reference. `None` marks
+    /// a name declared with *different* types across disjoint scopes (e.g. a `v`
+    /// reused as `object` in one `switch` case and `i64` in another): such a name
+    /// is ambiguous, so it is never auto-boxed (its store keeps `stelem.ref`).
+    full_types: std::collections::HashMap<String, Option<LocalType>>,
+    /// The method's params, in order, for `boxed_params()`.
+    params: Vec<(Ident, LocalType)>,
+}
+
+impl GroupCtx {
+    /// The unambiguous value type to `box` a local of name `name` with, or `None`
+    /// when the local is a reference, ambiguous, or unknown (so no `box`).
+    fn box_type(&self, name: &Ident) -> Option<&LocalType> {
+        match self.full_types.get(&name.to_string()) {
+            Some(Some(t)) if boxes_as_value(t) => Some(t),
+            _ => None,
+        }
+    }
 }
 
 impl GroupCtx {
@@ -1166,7 +1189,7 @@ impl GroupCtx {
         collect_stmts_local_types(&mb.body, &mut local_types);
         let mut full_types = std::collections::HashMap::new();
         for (name, ty) in &mb.params {
-            full_types.insert(name.to_string(), ty.clone());
+            note_full(name, ty, &mut full_types);
         }
         collect_full_local_types(&mb.body, &mut full_types);
         Self {
@@ -1174,19 +1197,65 @@ impl GroupCtx {
             local_types,
             ctors,
             full_types,
+            params: mb.params.clone(),
         }
     }
 }
 
-/// Collects every `let`/`for` local's full declared [`LocalType`] (recursing into
+/// The `object[]` of every param, each boxed, left on the stack: `ldc.i4 n;
+/// newarr object;` then per param `dup; ldc.i4 i; ldarg i; [box <type>];
+/// stelem.ref`. Shared by `let a = boxed_params();` and the `boxed_params()` arg.
+fn emit_boxed_params(ctx: &GroupCtx) -> TokenStream {
+    let n = ctx.params.len() as i32;
+    let obj_tok = type_token_ref(&LocalType::Object);
+    let mut out = quote! { __e.ldc_i4(#n); __e.newarr(#obj_tok); };
+    for (i, (_, pty)) in ctx.params.iter().enumerate() {
+        let idx = i as i32;
+        let arg = i as u16;
+        let box_ = if boxes_as_value(pty) {
+            let tok = type_token_ref(pty);
+            quote!(__e.box_(#tok);)
+        } else {
+            TokenStream::new()
+        };
+        out.extend(quote! {
+            __e.dup();
+            __e.ldc_i4(#idx);
+            __e.ldarg(#arg);
+            #box_
+            __e.stelem_ref();
+        });
+    }
+    out
+}
+
+/// Records `dst: ty`, marking the name ambiguous (`None`) if it was already
+/// recorded with a differently-boxing type. Only the boxability key matters, so
+/// two `object` declarations agree while `object` vs `i64` conflict.
+fn note_full(
+    dst: &Ident,
+    ty: &LocalType,
+    map: &mut std::collections::HashMap<String, Option<LocalType>>,
+) {
+    let key = type_token_key(ty);
+    match map.get(&dst.to_string()) {
+        None => {
+            map.insert(dst.to_string(), Some(ty.clone()));
+        }
+        Some(Some(prev)) if type_token_key(prev) == key => {}
+        Some(_) => {
+            map.insert(dst.to_string(), None);
+        }
+    }
+}
+
+/// Collects every `let`/`for` local's declared [`LocalType`] (recursing into
 /// nested bodies), for `box`/auto-box value-vs-reference decisions.
 fn collect_full_local_types(
     stmts: &[Stmt],
-    map: &mut std::collections::HashMap<String, LocalType>,
+    map: &mut std::collections::HashMap<String, Option<LocalType>>,
 ) {
-    let note = |dst: &Ident, ty: &LocalType, map: &mut std::collections::HashMap<_, _>| {
-        map.insert(dst.to_string(), ty.clone());
-    };
+    let note = note_full;
     for s in stmts {
         match s {
             Stmt::LetStr { dst, ty, .. }
@@ -1198,6 +1267,7 @@ fn collect_full_local_types(
             | Stmt::LetBox { dst, ty, .. }
             | Stmt::LetCast { dst, ty, .. }
             | Stmt::LetTypeof { dst, ty, .. }
+            | Stmt::LetBoxedParams { dst, ty }
             | Stmt::LetConst { dst, ty, .. }
             | Stmt::LetBinop { dst, ty, .. }
             | Stmt::LetField { dst, ty, .. }
@@ -1345,6 +1415,9 @@ fn emit_params(params: &[(Ident, LocalType)]) -> TokenStream {
             ty.type_sig()
         };
         out.extend(quote! {
+            // A param may be loaded only via `ldarg` (e.g. by `boxed_params()`),
+            // leaving its named local binding unused; the slot is still declared.
+            #[allow(unused_variables)]
             let #name: ::hao::dotnet::il::ManagedLocal = {
                 let __local = ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);
                 __e.ldarg(#idx);
@@ -1505,9 +1578,15 @@ fn collect_type_tokens(
         }
     };
     let add_box_local = |out: &mut std::collections::BTreeMap<String, LocalType>, id: &Ident| {
-        if let Some(t) = ctx.full_types.get(&id.to_string()) {
-            if boxes_as_value(t) {
-                add(out, t);
+        if let Some(t) = ctx.box_type(id) {
+            add(out, t);
+        }
+    };
+    let add_boxed_params = |out: &mut std::collections::BTreeMap<String, LocalType>| {
+        add(out, &LocalType::Object);
+        for (_, pty) in &ctx.params {
+            if boxes_as_value(pty) {
+                add(out, pty);
             }
         }
     };
@@ -1516,6 +1595,7 @@ fn collect_type_tokens(
             match a {
                 Arg::Box(id) => add_box_local(out, id),
                 Arg::Typeof(t) => add(out, t.as_ref()),
+                Arg::BoxedParams => add_boxed_params(out),
                 _ => {}
             }
         }
@@ -1555,10 +1635,11 @@ fn collect_type_tokens(
             Stmt::LetBox { src, .. } => add_box_local(out, src),
             Stmt::LetCast { target, .. } => add(out, target),
             Stmt::LetTypeof { target, .. } => add(out, target),
+            Stmt::LetBoxedParams { .. } => add_boxed_params(out),
             Stmt::ArrayStore { arr, val, .. } => {
                 let is_object_array = matches!(
                     ctx.full_types.get(&arr.to_string()),
-                    Some(LocalType::Array(inner)) if matches!(**inner, LocalType::Object)
+                    Some(Some(LocalType::Array(inner))) if matches!(**inner, LocalType::Object)
                 );
                 if is_object_array {
                     match val {

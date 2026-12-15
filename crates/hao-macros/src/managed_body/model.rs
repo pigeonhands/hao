@@ -109,6 +109,8 @@ pub(crate) enum Arg {
     /// `typeof(T)` — the `System.Type` for `T` (`ldtoken T; call
     /// Type.GetTypeFromHandle`). Boxed to keep [`Arg`] small.
     Typeof(Box<LocalType>),
+    /// `boxed_params()` — an `object[]` of all the method's params, each boxed.
+    BoxedParams,
 }
 
 pub(crate) enum Stmt {
@@ -174,6 +176,12 @@ pub(crate) enum Stmt {
         dst: Ident,
         ty: LocalType,
         target: LocalType,
+    },
+    /// `let a: [object] = boxed_params();` — an `object[]` of all the method's
+    /// params, each boxed (the reflection-invoke marshal array).
+    LetBoxedParams {
+        dst: Ident,
+        ty: LocalType,
     },
     /// `init_array(arr, Type::Field);` — fill the array `arr` from a static
     /// array-initializer data field (`ldtoken Type::Field; call

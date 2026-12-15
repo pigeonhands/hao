@@ -38,6 +38,7 @@ pub(super) mod kw {
     syn::custom_keyword!(array);
     syn::custom_keyword!(is);
     syn::custom_keyword!(init_array);
+    syn::custom_keyword!(boxed_params);
 }
 
 impl Parse for Operand {
@@ -143,6 +144,15 @@ pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
         } else if peek_typeof(&content) {
             // `typeof(T)` — a `System.Type` argument.
             out.push(Arg::Typeof(Box::new(parse_typeof(&content)?)));
+        } else if content.peek(kw::boxed_params) && content.peek2(syn::token::Paren) {
+            // `boxed_params()` — the object[] of boxed params, as an argument.
+            content.parse::<kw::boxed_params>()?;
+            let inner;
+            parenthesized!(inner in content);
+            if !inner.is_empty() {
+                return Err(inner.error("`boxed_params()` takes no arguments"));
+            }
+            out.push(Arg::BoxedParams);
         } else if content.peek(Token![ref]) || content.peek(kw::out) {
             // `out x` / `ref x` — pass local `x` by reference (`ldloca`). `out`
             // and `ref` are identical in IL (both a managed pointer); the keyword
@@ -555,6 +565,17 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         let arr: Ident = content.parse()?;
         input.parse::<Token![;]>()?;
         return Ok(Stmt::LetLen { dst, arr });
+    }
+    // `boxed_params()` — an object[] of every param, each boxed.
+    if input.peek(kw::boxed_params) && input.peek2(syn::token::Paren) {
+        input.parse::<kw::boxed_params>()?;
+        let content;
+        parenthesized!(content in input);
+        if !content.is_empty() {
+            return Err(content.error("`boxed_params()` takes no arguments"));
+        }
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetBoxedParams { dst, ty });
     }
     // `typeof(T)` — materialize a `System.Type` into the declared local.
     if peek_typeof(input) {
