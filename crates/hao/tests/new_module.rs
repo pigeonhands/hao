@@ -220,6 +220,62 @@ fn metadata_seam_can_edit_rows_and_heaps() {
     assert!(reloaded.find_method("Hello.Greeter", "Greet").is_some());
 }
 
+/// Two owned hooks registered through `add_hook` both fire, in registration
+/// order, for `on_metadata` and `on_image_bytes`.
+#[test]
+fn metadata_seam_runs_multiple_owned_hooks_in_order() {
+    use std::sync::{Arc, Mutex};
+
+    use hao::dotnet::{MetadataEdit, WriterHook, WriterOptions};
+
+    // Each hook records its label into a shared log on both callbacks, so the
+    // log captures the order the two hooks ran in each phase.
+    struct Recorder {
+        label: &'static str,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl WriterHook for Recorder {
+        fn on_metadata(&mut self, _md: &mut MetadataEdit) -> hao::error::Result<()> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("meta:{}", self.label));
+            Ok(())
+        }
+        fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("bytes:{}", self.label));
+            bytes.extend_from_slice(self.label.as_bytes());
+            Ok(())
+        }
+    }
+
+    let module = hello_world();
+    let log = Arc::new(Mutex::new(Vec::new()));
+
+    let mut options = WriterOptions::default();
+    options.add_hook(Box::new(Recorder {
+        label: "first",
+        log: log.clone(),
+    }));
+    options.add_hook(Box::new(Recorder {
+        label: "second",
+        log: log.clone(),
+    }));
+    let bytes = module.write_with_options(options).unwrap();
+
+    // Both hooks fired, metadata phase before bytes phase, each in order.
+    assert_eq!(
+        *log.lock().unwrap(),
+        ["meta:first", "meta:second", "bytes:first", "bytes:second"]
+    );
+    // Trailers were appended in order and the image still loads.
+    assert!(bytes.ends_with(b"firstsecond"));
+    assert!(Module::from_bytes(&bytes).is_ok());
+}
+
 /// A new assembly calling a method defined in another loaded assembly.
 #[test]
 fn call_into_another_module() {

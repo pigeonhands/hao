@@ -16,4 +16,7 @@ pub use metadata::Metadata;
 pub use module::Module;
 #[cfg(feature = "signing")]
 pub use writer::SnkKey;
-pub use writer::{MetadataEdit, MetadataTable, NoHook, WriterHook, WriterOptions};
+pub use writer::{
+    DecoyStreamHook, MetadataEdit, MetadataTable, NoHook, UnsortedTablesHook, WriterHook,
+    WriterOptions,
+};
