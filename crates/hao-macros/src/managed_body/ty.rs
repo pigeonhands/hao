@@ -19,6 +19,11 @@ pub(crate) enum LocalType {
     String,
     Object,
     Array(Box<LocalType>),
+    /// `*T` — an unmanaged pointer (`TypeSig::ptr`), e.g. `*u8`.
+    Ptr(Box<LocalType>),
+    /// `&T` — a managed reference / byref (`TypeSig::ByRef`), e.g. the `&int` a
+    /// field address (`ldflda`) or an `out`/`ref` parameter has.
+    ByRef(Box<LocalType>),
     /// `{ expr }` — a verbatim `TypeSig` expression.
     Expr(Expr),
     /// A `types`-declared name.
@@ -46,6 +51,15 @@ impl Parse for LocalType {
             let content;
             bracketed!(content in input);
             return Ok(LocalType::Array(Box::new(content.parse()?)));
+        }
+        // `*T` — an unmanaged pointer; `&T` — a managed reference (byref).
+        if input.peek(Token![*]) {
+            input.parse::<Token![*]>()?;
+            return Ok(LocalType::Ptr(Box::new(input.parse()?)));
+        }
+        if input.peek(Token![&]) {
+            input.parse::<Token![&]>()?;
+            return Ok(LocalType::ByRef(Box::new(input.parse()?)));
         }
         if input.peek(syn::token::Brace) {
             let content;
@@ -140,6 +154,14 @@ impl LocalType {
             LocalType::Array(inner) => {
                 let inner = inner.type_sig();
                 quote!(::hao::dotnet::signature::TypeSig::sz_array(#inner))
+            }
+            LocalType::Ptr(inner) => {
+                let inner = inner.type_sig();
+                quote!(::hao::dotnet::signature::TypeSig::ptr(#inner))
+            }
+            LocalType::ByRef(inner) => {
+                let inner = inner.type_sig();
+                quote!(::hao::dotnet::signature::TypeSig::ByRef(::std::boxed::Box::new(#inner)))
             }
             LocalType::Expr(e) => quote!(#e),
             LocalType::Named(id) => quote!(#id.clone()),

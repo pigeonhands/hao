@@ -86,6 +86,9 @@ pub(crate) enum Operand {
     /// literal mix with `r4`/`r8` locals in arithmetic, so a single variant
     /// suffices; a typed bare constant (`let x: f32 = …;`) narrows to `r4`.
     Float(TokenStream),
+    /// The `null` literal (`ldnull`): a null reference, usable anywhere an
+    /// operand source is (a bare `let x: object = null;`, `x = null;`, an arg).
+    Null,
 }
 
 /// Comma-separated call arguments: a local, `const expr`, `str expr`, or a
@@ -97,6 +100,17 @@ pub(crate) enum Arg {
     /// `out x` / `ref x` — the local `x` passed by reference (`ldloca`), for a
     /// `byref`/`out` parameter (e.g. a P/Invoke `out` argument).
     Ref(Ident),
+    /// `null` — a null reference argument (`ldnull`).
+    Null,
+    /// `box x` — the value-type local `x` boxed to an object reference
+    /// (`ldloc; box <x's type>`), for an `object` parameter. A reference-typed
+    /// `x` is loaded as-is.
+    Box(Ident),
+    /// `typeof(T)` — the `System.Type` for `T` (`ldtoken T; call
+    /// Type.GetTypeFromHandle`). Boxed to keep [`Arg`] small.
+    Typeof(Box<LocalType>),
+    /// `boxed_params()` — an `object[]` of all the method's params, each boxed.
+    BoxedParams,
 }
 
 pub(crate) enum Stmt {
@@ -134,6 +148,49 @@ pub(crate) enum Stmt {
         arr: Ident,
         idx: Operand,
     },
+    /// `let a: [T] = array(n);` — allocate a single-dimension array of `T` with
+    /// `n` elements (`newarr`). `n` is a local or an integer literal.
+    LetArrayAlloc {
+        dst: Ident,
+        ty: LocalType,
+        n: Operand,
+    },
+    /// `let o: object = box x;` — the value-type local `x` boxed (`box <x's type>`).
+    LetBox {
+        dst: Ident,
+        ty: LocalType,
+        src: Ident,
+    },
+    /// `let v: T = x as T;` (`unbox.any`) or `let v: T = x as! T;` (`castclass`).
+    /// `target` is the explicit cast type; `unbox` picks the opcode.
+    LetCast {
+        dst: Ident,
+        ty: LocalType,
+        src: Ident,
+        target: LocalType,
+        unbox: bool,
+    },
+    /// `let t: Ty = typeof(T);` — materialize a `System.Type` (`ldtoken T; call
+    /// Type.GetTypeFromHandle`).
+    LetTypeof {
+        dst: Ident,
+        ty: LocalType,
+        target: LocalType,
+    },
+    /// `let a: [object] = boxed_params();` — an `object[]` of all the method's
+    /// params, each boxed (the reflection-invoke marshal array).
+    LetBoxedParams {
+        dst: Ident,
+        ty: LocalType,
+    },
+    /// `init_array(arr, Type::Field);` — fill the array `arr` from a static
+    /// array-initializer data field (`ldtoken Type::Field; call
+    /// RuntimeHelpers.InitializeArray`), the const/resource decrypt-stub shape.
+    InitArray {
+        arr: Operand,
+        type_name: Ident,
+        field: Ident,
+    },
     LetConst {
         dst: Ident,
         ty: LocalType,
@@ -154,6 +211,37 @@ pub(crate) enum Stmt {
         ty: LocalType,
         obj: Ident,
         field: Ident,
+    },
+    /// `let dst: ty = &obj.Field;` — the address of a field of a `bind(T)` local
+    /// (`ldflda`), e.g. to pass a field by reference. Mirrors [`LetField`].
+    LetFieldAddr {
+        dst: Ident,
+        ty: LocalType,
+        obj: Ident,
+        field: Ident,
+    },
+    /// `let dst: ty = Type::Field;` — read a static field (`ldsfld`). `Type` is a
+    /// `types`/`import`-bound type whose static field `Field` is resolved against
+    /// the module in the preamble.
+    LetStaticField {
+        dst: Ident,
+        ty: LocalType,
+        type_name: Ident,
+        field: Ident,
+    },
+    /// `Type::Field = v;` — store into a static field (`stsfld`).
+    StaticFieldStore {
+        type_name: Ident,
+        field: Ident,
+        val: Operand,
+    },
+    /// `Type::Field = a <op> b;` — `stsfld` the result of a binary op.
+    StaticFieldStoreBinop {
+        type_name: Ident,
+        field: Ident,
+        a: Operand,
+        op: Ident,
+        b: Operand,
     },
     /// `obj.Field = val;` — store into a field of a `bind(T)` local.
     FieldStore {
@@ -281,6 +369,8 @@ pub(crate) enum Stmt {
 pub(crate) enum ResultSource {
     /// `const <expr>` — a constant pushed with `ldc_i4`.
     Const(Expr),
+    /// `null` — a null reference (`ldnull`).
+    Null,
     /// a local, loaded.
     Local(Ident),
     /// `recv.m(args)` — an instance call.
@@ -330,6 +420,13 @@ pub(crate) enum IfCond {
     Call {
         m: Ident,
         args: Vec<Arg>,
+    },
+    /// `x is T` — a type test (`isinst`): pushes `x` typed as `T` or `null`, which
+    /// the enclosing `if`/`while` consumes with `brtrue`/`brfalse`. `ty` is boxed so
+    /// the (small) [`Cond::Leaf`] variant stays compact.
+    IsInst {
+        x: Ident,
+        ty: Box<LocalType>,
     },
     Truthy(Ident),
 }

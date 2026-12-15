@@ -34,10 +34,20 @@ pub(super) mod kw {
     syn::custom_keyword!(switch);
     syn::custom_keyword!(case);
     syn::custom_keyword!(default);
+    syn::custom_keyword!(null);
+    syn::custom_keyword!(array);
+    syn::custom_keyword!(is);
+    syn::custom_keyword!(init_array);
+    syn::custom_keyword!(boxed_params);
 }
 
 impl Parse for Operand {
     fn parse(input: ParseStream) -> syn::Result<Self> {
+        // `null` lexes as an ident, so match it before the local-name fallback.
+        if input.peek(kw::null) {
+            input.parse::<kw::null>()?;
+            return Ok(Operand::Null);
+        }
         if input.peek(Ident) {
             return Ok(Operand::Local(input.parse()?));
         }
@@ -123,6 +133,26 @@ pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
         } else if content.peek(syn::LitInt) {
             // A bare integer literal: no `const` tag needed.
             out.push(Arg::Const(content.parse()?));
+        } else if content.peek(kw::null) {
+            // `null` lexes as an ident, so match it before the bare-local case.
+            content.parse::<kw::null>()?;
+            out.push(Arg::Null);
+        } else if content.peek(Token![box]) {
+            // `box x` — box the value-type local `x` for an `object` parameter.
+            content.parse::<Token![box]>()?;
+            out.push(Arg::Box(content.parse()?));
+        } else if peek_typeof(&content) {
+            // `typeof(T)` — a `System.Type` argument.
+            out.push(Arg::Typeof(Box::new(parse_typeof(&content)?)));
+        } else if content.peek(kw::boxed_params) && content.peek2(syn::token::Paren) {
+            // `boxed_params()` — the object[] of boxed params, as an argument.
+            content.parse::<kw::boxed_params>()?;
+            let inner;
+            parenthesized!(inner in content);
+            if !inner.is_empty() {
+                return Err(inner.error("`boxed_params()` takes no arguments"));
+            }
+            out.push(Arg::BoxedParams);
         } else if content.peek(Token![ref]) || content.peek(kw::out) {
             // `out x` / `ref x` — pass local `x` by reference (`ldloca`). `out`
             // and `ref` are identical in IL (both a managed pointer); the keyword
@@ -159,6 +189,21 @@ fn parse_index(input: ParseStream) -> syn::Result<Operand> {
     content.parse()
 }
 
+/// Whether the stream starts with `typeof(` (a reserved word, so it is matched
+/// with `parse_any` rather than as a custom keyword).
+fn peek_typeof(input: ParseStream) -> bool {
+    let fork = input.fork();
+    matches!(fork.call(Ident::parse_any), Ok(id) if id == "typeof") && fork.peek(syn::token::Paren)
+}
+
+/// Consume `typeof(T)` and return `T`.
+fn parse_typeof(input: ParseStream) -> syn::Result<LocalType> {
+    input.call(Ident::parse_any)?; // `typeof`
+    let content;
+    parenthesized!(content in input);
+    content.parse()
+}
+
 /// Parse the right-hand side shared by `result = <source>;` and
 /// `return <source>;` (consuming the trailing `;`): a `const <expr>`, a bare
 /// local, a `recv.m(args)` instance call, or an `m(args)` direct call.
@@ -168,6 +213,11 @@ fn parse_result_source(input: ParseStream) -> syn::Result<ResultSource> {
         let c: Expr = input.parse()?;
         input.parse::<Token![;]>()?;
         return Ok(ResultSource::Const(c));
+    }
+    if input.peek(kw::null) {
+        input.parse::<kw::null>()?;
+        input.parse::<Token![;]>()?;
+        return Ok(ResultSource::Null);
     }
     let first: Ident = input.call(Ident::parse_any)?;
     if input.peek(Token![;]) {
@@ -316,6 +366,23 @@ impl Parse for Stmt {
             input.parse::<Token![;]>()?;
             return Ok(Stmt::DiscardCall { m: first, args });
         }
+        // `init_array(arr, Type::Field);` — fill an array from a static data field.
+        if input.peek(kw::init_array) && input.peek2(syn::token::Paren) {
+            input.parse::<kw::init_array>()?;
+            let content;
+            parenthesized!(content in input);
+            let arr: Operand = content.parse()?;
+            content.parse::<Token![,]>()?;
+            let type_name: Ident = content.parse()?;
+            content.parse::<Token![::]>()?;
+            let field: Ident = content.parse()?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::InitArray {
+                arr,
+                type_name,
+                field,
+            });
+        }
         // Otherwise: starts with an ident `x` — assignment / void call / array store / compound.
         parse_ident_stmt(input)
     }
@@ -394,6 +461,14 @@ fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
             a: first,
             op: Ident::new("Cgt", Span::call_site()),
             b,
+        });
+    }
+    if input.peek(kw::is) {
+        input.parse::<kw::is>()?;
+        let ty: LocalType = input.parse()?;
+        return Ok(IfCond::IsInst {
+            x: first,
+            ty: Box::new(ty),
         });
     }
     if input.peek(Token![.]) {
@@ -491,9 +566,69 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         input.parse::<Token![;]>()?;
         return Ok(Stmt::LetLen { dst, arr });
     }
-    // RHS starting with an ident: call / recv-call / array-index / binop.
-    if input.peek(Ident) {
+    // `boxed_params()` — an object[] of every param, each boxed.
+    if input.peek(kw::boxed_params) && input.peek2(syn::token::Paren) {
+        input.parse::<kw::boxed_params>()?;
+        let content;
+        parenthesized!(content in input);
+        if !content.is_empty() {
+            return Err(content.error("`boxed_params()` takes no arguments"));
+        }
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetBoxedParams { dst, ty });
+    }
+    // `typeof(T)` — materialize a `System.Type` into the declared local.
+    if peek_typeof(input) {
+        let target = parse_typeof(input)?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetTypeof { dst, ty, target });
+    }
+    // `array(n)` — allocate an array of the declared `[T]` element type (`newarr`).
+    if input.peek(kw::array) && input.peek2(syn::token::Paren) {
+        input.parse::<kw::array>()?;
+        let content;
+        parenthesized!(content in input);
+        let n: Operand = content.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetArrayAlloc { dst, ty, n });
+    }
+    // `box x` — the value-type local `x` boxed into the declared (object) local.
+    if input.peek(Token![box]) {
+        input.parse::<Token![box]>()?;
+        let src: Ident = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetBox { dst, ty, src });
+    }
+    // `&obj.Field` — the address of a bound local's field (`ldflda`).
+    if input.peek(Token![&]) {
+        input.parse::<Token![&]>()?;
+        let obj: Ident = input.parse()?;
+        input.parse::<Token![.]>()?;
+        let field: Ident = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetFieldAddr {
+            dst,
+            ty,
+            obj,
+            field,
+        });
+    }
+    // RHS starting with an ident: call / recv-call / array-index / binop. `null`
+    // lexes as an ident, so exclude it and let the bare-operand fallback handle it.
+    if input.peek(Ident) && !input.peek(kw::null) {
         let first: Ident = input.parse()?;
+        // `Type::Field` — a static field read (`ldsfld`).
+        if input.peek(Token![::]) {
+            input.parse::<Token![::]>()?;
+            let field: Ident = input.parse()?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::LetStaticField {
+                dst,
+                ty,
+                type_name: first,
+                field,
+            });
+        }
         if input.peek(Token![.]) {
             input.parse::<Token![.]>()?;
             let m: Ident = input.parse()?;
@@ -542,6 +677,23 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
                 idx,
             });
         }
+        // `x as T` (`unbox.any`) / `x as! T` (`castclass`).
+        if input.peek(Token![as]) {
+            input.parse::<Token![as]>()?;
+            let bang = input.peek(Token![!]);
+            if bang {
+                input.parse::<Token![!]>()?;
+            }
+            let target: LocalType = input.parse()?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::LetCast {
+                dst,
+                ty,
+                src: first,
+                target,
+                unbox: !bang,
+            });
+        }
         // binop with a local left operand.
         let op = parse_binop(input)?;
         let b: Operand = input.parse()?;
@@ -569,6 +721,31 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
 
 fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
     let x: Ident = input.parse()?;
+    // `Type::Field = v;` or `Type::Field = a <op> b;` — a static field write (`stsfld`).
+    if input.peek(Token![::]) {
+        input.parse::<Token![::]>()?;
+        let field: Ident = input.parse()?;
+        input.parse::<Token![=]>()?;
+        let a: Operand = input.parse()?;
+        if input.peek(Token![;]) {
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::StaticFieldStore {
+                type_name: x,
+                field,
+                val: a,
+            });
+        }
+        let op = parse_binop(input)?;
+        let b: Operand = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::StaticFieldStoreBinop {
+            type_name: x,
+            field,
+            a,
+            op,
+            b,
+        });
+    }
     // `recv.m(args);` or `obj.Field = val;`
     if input.peek(Token![.]) {
         input.parse::<Token![.]>()?;
@@ -622,7 +799,8 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
     }
     // `x = ...`
     input.parse::<Token![=]>()?;
-    if input.peek(Ident) {
+    // `null` lexes as an ident; let the bare-operand fallback handle `x = null;`.
+    if input.peek(Ident) && !input.peek(kw::null) {
         let first: Ident = input.parse()?;
         if input.peek(Token![.]) {
             input.parse::<Token![.]>()?;

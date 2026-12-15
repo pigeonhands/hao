@@ -25,7 +25,27 @@
 //!   integer literal);
 //! - **arrays** — `[u8]`/`[i32]`/`[i64]`/`[object]` locals with element load
 //!   `let v: Ty = arr[i];` and store `arr[i] = v;` (the right `ldelem`/`stelem`
-//!   comes from the array local's [`ElemKind`]);
+//!   comes from the array local's [`ElemKind`]); `*T`/`&T` name a pointer /
+//!   managed-reference local;
+//! - **references** — the `null` literal (`ldnull`) as any operand/argument/result
+//!   source, and `&obj.Field` for a field's address (`ldflda`, the byref mirror of
+//!   the `obj.Field` read);
+//! - **static fields** — `let v: Ty = Type::Field;` (`ldsfld`) and
+//!   `Type::Field = v;` / `Type::Field = a <op> b;` (`stsfld`), where `Type` is a
+//!   `types`/`import`-bound type whose static field is resolved from the module;
+//! - **allocation, boxing and casts** — `let a: [T] = array(n);` (`newarr`); `box x`
+//!   as an argument or a `let` source (boxing a value-type local), with an
+//!   `[object]` element store auto-boxing a value; `let v: T = x as T;`
+//!   (`unbox.any`), `let v: T = x as! T;` (`castclass`), and `x is T` as an
+//!   `if`/`while` leaf (`isinst`). The type tokens resolve against the module, so
+//!   these need a `module:`;
+//! - **data-init tokens** — `typeof(T)` (`ldtoken T; call Type.GetTypeFromHandle`)
+//!   as a `let` source or argument, and `init_array(arr, Type::Field)` (`ldtoken
+//!   Type::Field; call RuntimeHelpers.InitializeArray`) for the array-initializer
+//!   decrypt-stub shape;
+//! - **reflection marshal** — `boxed_params()` builds an `object[]` of all the
+//!   method's params, each value type boxed, for the box-args → invoke → unbox
+//!   reflection-call stub (as a `let` source or a call argument);
 //! - **control flow** — `if`/`for`, an infinite `loop { .. }` (exited by
 //!   `return;`), and a `switch (idx) { case { .. } .. default { .. } }` jump
 //!   table.

@@ -51,6 +51,37 @@ let body = hao::managed_body! {
 };
 ```
 
+With a `module:` in scope (or inside a `dotnet_class!` method), bodies can also
+emit metadata-token forms — static fields, references, boxing, casts and the
+reflection-marshal shape:
+
+```rust
+// object[] Marshal(int a, string b) {
+//     Holder::Count = a;                 // stsfld
+//     object x = b as! object;           // castclass
+//     return b is string ? boxed_params() : null;
+// }
+let body = hao::managed_body! {
+    module: &mut module,
+    types { Holder: class(holder_ty) },
+    params(a: i32, b: string),
+    result: [object],
+    body {
+        Holder::Count = a;                 // static field write (ldsfld/stsfld)
+        if b is string {                   // isinst
+            let args: [object] = boxed_params();   // object[] of boxed params
+            return args;
+        }
+        let o: object = b as! object;      // castclass (`as` is unbox.any)
+        return null;                       // ldnull
+    },
+};
+```
+
+Also available (all needing a `module:`): `&obj.Field` (ldflda), `*T`/`&T` local
+types, `let a: [T] = array(n);` (newarr), `box x` arguments, `typeof(T)`, and
+`init_array(arr, Type::Field)` for array-initializer decrypt stubs.
+
 `if` and `while` conditions compose with `&&`, `||`, `!` and parentheses, and
 lower to a short-circuit branch chain (a bare comparison keeps its original
 single-branch lowering):

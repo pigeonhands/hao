@@ -1070,3 +1070,329 @@ fn integrates_with_dotnet_class() {
     // The string local survived the round trip.
     assert!(body.locals.contains(&TypeSig::STRING));
 }
+
+/// `null` lowers to `ldnull` as a bare `let` source, an assignment, and a
+/// return source — matching a hand-built body opcode for opcode.
+#[test]
+fn null_literal_matches_hand_built() {
+    let generated = hao::managed_body! {
+        params(o: object),
+        result: object,
+        body {
+            let a: object = null;
+            o = a;
+            return null;
+        },
+    };
+
+    let expected = Emitter::build(|e| {
+        let o = e.declare_local(TypeSig::OBJECT);
+        e.ldarg(0).stloc(o);
+        let result = e.declare_local(TypeSig::OBJECT);
+        let a = e.declare_local(TypeSig::OBJECT);
+        e.ldnull().stloc(a); // let a: object = null;
+        e.ldloc(a).stloc(o); // o = a;
+        let done = e.label();
+        e.ldnull().stloc(result); // return null; (store the slot...)
+        e.branch(OpCode::Br, done); // ...then exit to the epilogue
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// `Type::Field` reads/writes an in-module static field via `ldsfld`/`stsfld`,
+/// resolved against the module from the bound `TypeSig`.
+#[test]
+fn static_field_matches_hand_built() {
+    let mut module = test_module();
+    let holder = module.add_static_class("App", "Holder").unwrap();
+    let count = holder.add_field(Field::new(
+        FieldFlags::Static | FieldFlags::Public,
+        "Count",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let holder_t = TypeDefOrRef::TypeDef(holder.clone());
+
+    // `int Step(int v) { int cur = Holder.Count; Holder.Count = v; return cur; }`
+    let generated = hao::managed_body! {
+        module: &mut module,
+        types { Holder: class(holder_t.clone()) },
+        params(v: i32),
+        result: i32 = 0,
+        body {
+            let cur: i32 = Holder::Count;
+            Holder::Count = v;
+            return cur;
+        },
+    }
+    .unwrap();
+
+    let expected = Emitter::build(|e| {
+        let v = e.declare_local(TypeSig::INT32);
+        e.ldarg(0).stloc(v);
+        let result = e.declare_local(TypeSig::INT32);
+        e.ldc_i4(0).stloc(result);
+        let cur = e.declare_local(TypeSig::INT32);
+        e.ldsfld(count.clone()).stloc(cur); // let cur = Holder::Count;
+        e.ldloc(v).stsfld(count.clone()); // Holder::Count = v;
+        let done = e.label();
+        e.ldloc(cur).stloc(result); // return cur; (store slot...)
+        e.branch(OpCode::Br, done); // ...then exit
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// `x is T` (isinst) and `x as T` (unbox.any) lower to the same IL a hand-rolled
+/// `Emitter` body would, carrying the corlib type token.
+#[test]
+fn isinst_and_unbox_match_hand_built() {
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        params(o: object),
+        result: i32 = 0,
+        body {
+            if o is i32 {
+                let v: i32 = o as i32;
+                result = v;
+            }
+            return;
+        },
+    }
+    .unwrap();
+
+    let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
+    let expected = Emitter::build(|e| {
+        let o = e.declare_local(TypeSig::OBJECT);
+        e.ldarg(0).stloc(o);
+        let result = e.declare_local(TypeSig::INT32);
+        e.ldc_i4(0).stloc(result);
+        let done = e.label();
+        e.ldloc(o).isinst(int32.clone());
+        e.if_then(|e| {
+            let v = e.declare_local(TypeSig::INT32);
+            e.ldloc(o).unbox_any(int32.clone()).stloc(v);
+            e.ldloc(v).stloc(result);
+        });
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// `let a: [object] = array(n);` (newarr) plus an object-array store that
+/// auto-boxes an `int` value — the reflection-marshal shape — matches hand-built.
+#[test]
+fn array_alloc_and_autobox_match_hand_built() {
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        params(n: i32),
+        result: [object],
+        body {
+            let a: [object] = array(1);
+            a[0] = n;
+            return a;
+        },
+    }
+    .unwrap();
+
+    let object = MemberToken::from(module.corlib_type(SystemType::Object).unwrap());
+    let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
+    let expected = Emitter::build(|e| {
+        let n = e.declare_local(TypeSig::INT32);
+        e.ldarg(0).stloc(n);
+        let result = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
+        let done = e.label();
+        let a = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
+        e.ldc_i4(1).newarr(object).stloc(a); // array(1)
+        e.ldloc(a).ldc_i4(0).ldloc(n).box_(int32).stelem_ref(); // a[0] = n (auto-box)
+        e.ldloc(a).stloc(result); // return a;
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// `typeof(T)` lowers to `ldtoken T; call Type.GetTypeFromHandle`, matching a
+/// hand-rolled body.
+#[test]
+fn typeof_matches_hand_built() {
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        result: object,
+        body {
+            let t: object = typeof(i32);
+            return t;
+        },
+    }
+    .unwrap();
+
+    let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
+    let get_type_from_handle = module
+        .import_well_known_method(WellKnownMethod::Type(TypeMethod::GetTypeFromHandle))
+        .unwrap();
+    let expected = Emitter::build(|e| {
+        let result = e.declare_local(TypeSig::OBJECT);
+        let done = e.label();
+        let t = e.declare_local(TypeSig::OBJECT);
+        e.ldtoken(int32).call(get_type_from_handle).stloc(t); // typeof(i32)
+        e.ldloc(t).stloc(result);
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// `init_array(arr, Type::Field)` lowers to `ldloc arr; ldtoken Type::Field; call
+/// RuntimeHelpers.InitializeArray` — the array-initializer decrypt-stub shape.
+#[test]
+fn init_array_matches_hand_built() {
+    let mut module = test_module();
+    let holder = module.add_static_class("App", "Holder").unwrap();
+    let data = holder.add_field(Field::new(
+        FieldFlags::Static | FieldFlags::Assembly,
+        "Data",
+        FieldSig {
+            ty: TypeSig::byte_array(),
+        },
+    ));
+    let holder_t = TypeDefOrRef::TypeDef(holder.clone());
+
+    let generated = hao::managed_body! {
+        module: &mut module,
+        types { Holder: class(holder_t.clone()) },
+        params(buf: [u8]),
+        result: (),
+        body {
+            init_array(buf, Holder::Data);
+            return;
+        },
+    }
+    .unwrap();
+
+    let init_array = module
+        .import_well_known_method(WellKnownMethod::RuntimeHelpers(
+            RuntimeHelpersMethod::InitializeArray,
+        ))
+        .unwrap();
+    let expected = Emitter::build(|e| {
+        let buf = e.declare_local(TypeSig::byte_array());
+        e.ldarg(0).stloc(buf);
+        let done = e.label();
+        e.ldloc(buf).ldtoken(data.clone()).call(init_array);
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// `boxed_params()` builds the reflection-invoke `object[]` of boxed params,
+/// matching the hand-rolled stub shape (`newarr object` + per-param
+/// `dup; ldc.i4 i; ldarg i; box; stelem.ref`).
+#[test]
+fn boxed_params_matches_hand_built() {
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        params(x: i32, y: i32),
+        result: [object],
+        body {
+            let a: [object] = boxed_params();
+            return a;
+        },
+    }
+    .unwrap();
+
+    let object = MemberToken::from(module.corlib_type(SystemType::Object).unwrap());
+    let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
+    let expected = Emitter::build(|e| {
+        let x = e.declare_local(TypeSig::INT32);
+        e.ldarg(0).stloc(x);
+        let y = e.declare_local(TypeSig::INT32);
+        e.ldarg(1).stloc(y);
+        let result = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
+        let done = e.label();
+        let a = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
+        e.ldc_i4(2).newarr(object);
+        e.dup().ldc_i4(0).ldarg(0).box_(int32.clone()).stelem_ref();
+        e.dup().ldc_i4(1).ldarg(1).box_(int32.clone()).stelem_ref();
+        e.stloc(a);
+        e.ldloc(a).stloc(result); // return a;
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// The Rust type bound to the in-module `Game.Widget`.
+#[derive(hao::dotnet::bind::DotnetObject)]
+#[dotnet(name = "Game.Widget")]
+#[allow(dead_code)]
+struct Widget {
+    #[dotnet(rename = "Count")]
+    count: i32,
+}
+
+/// `&obj.Field` lowers to `ldflda` against the resolved field token, where the
+/// plain field read `obj.Field` would emit `ldfld`.
+#[test]
+fn field_addr_matches_hand_built() {
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    hao::dotnet_class! { &mut module =>
+        class "Game".Widget {
+            field Count: i32;
+        }
+    }
+    .unwrap();
+
+    // `void Touch(Game.Widget w) { ref int p = ref w.Count; }` — the field address.
+    let generated = hao::managed_body! {
+        module: &mut module,
+        params(w: bind(Widget)),
+        result: (),
+        body {
+            let p: &i32 = &w.Count;
+            return;
+        },
+    }
+    .unwrap();
+
+    let count = module.find_field("Game.Widget", "Count").unwrap();
+    let expected = Emitter::build(|e| {
+        let w = e.declare_local(TypeSig::class(module.import_type("Game.Widget").unwrap()));
+        e.ldarg(0).stloc(w);
+        let p = e.declare_local(TypeSig::ByRef(Box::new(TypeSig::INT32)));
+        e.ldloc(w).ldflda(count.clone()).stloc(p); // &w.Count
+        let done = e.label();
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
