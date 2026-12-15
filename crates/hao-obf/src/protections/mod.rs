@@ -21,6 +21,7 @@ pub mod controlflow;
 pub mod field_proxy;
 #[cfg(feature = "integrity")]
 pub mod integrity;
+pub mod interleaved_mba;
 pub mod mba;
 pub mod metadata_tricks;
 pub mod opaque;

@@ -60,8 +60,8 @@ use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection, Symbol};
 use protections::{
-    anti_debug, anti_ildasm, arithmetic, constants, controlflow, field_proxy, mba, metadata_tricks,
-    opaque, reference_proxy, rename, typescramble,
+    anti_debug, anti_ildasm, arithmetic, constants, controlflow, field_proxy, interleaved_mba, mba,
+    metadata_tricks, opaque, reference_proxy, rename, typescramble,
 };
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
@@ -128,8 +128,8 @@ impl Obfuscator {
 
     /// An obfuscator with a curated subset of the built-in protections, at
     /// their default settings, in the recommended order (arithmetic, constants,
-    /// MBA, reference proxy, field proxy, rename, anti-debug, control-flow,
-    /// opaque predicates, type scramble, anti-ILDASM).
+    /// MBA, interleaved MBA, reference proxy, field proxy, rename, anti-debug,
+    /// control-flow, opaque predicates, type scramble, anti-ILDASM).
     ///
     /// This is deliberately *not* every protection: the heavy or opt-in ones —
     /// VM virtualization ([`protections::vm`]), RSA-signed
@@ -146,6 +146,7 @@ impl Obfuscator {
             .add_protection(arithmetic::Arithmetic::default())
             .add_protection(constants::Constants::default())
             .add_protection(mba::Mba::default())
+            .add_protection(interleaved_mba::InterleavedMba::default())
             .add_protection(reference_proxy::ReferenceProxy::default())
             .add_protection(field_proxy::FieldProxy::default())
             .add_protection(rename::Rename::default())

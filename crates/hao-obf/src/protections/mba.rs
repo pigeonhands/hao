@@ -125,7 +125,7 @@ impl Protection for Mba {
 /// The `add`/`sub` expansions may splice `ldc.i4` constants (their operands are
 /// gated to int32); the `or`/`and`/`xor` expansions are constant-free so they
 /// stay well-typed for int64 operands too. Every identity holds mod 2ⁿ.
-fn expansions(
+pub(crate) fn expansions(
     op: OpCode,
     a: &Instruction,
     b: &Instruction,
@@ -182,7 +182,7 @@ fn expansions(
 
 /// Whether `op` is a side-effect-free, idempotent value load, so it can be
 /// re-emitted to duplicate an operand.
-fn is_pure_load(op: OpCode) -> bool {
+pub(crate) fn is_pure_load(op: OpCode) -> bool {
     use OpCode::*;
     matches!(
         op,
@@ -217,7 +217,7 @@ fn is_pure_load(op: OpCode) -> bool {
 /// `ldarg`/`ldloc` of an integer-typed parameter/local. Conservative: anything it
 /// can't prove integer (floats, object refs, field/call results, unknown) is `false`,
 /// so `+`/`-` are never rewritten into the integer-only bitwise identities for them.
-fn loads_integer(
+pub(crate) fn loads_integer(
     instr: &Instruction,
     has_this: bool,
     params: &[TypeSig],
@@ -248,7 +248,7 @@ fn loads_integer(
 }
 
 /// The argument index a load-argument opcode refers to, if it is one.
-fn arg_index(instr: &Instruction) -> Option<u16> {
+pub(crate) fn arg_index(instr: &Instruction) -> Option<u16> {
     use OpCode::*;
     Some(match instr.opcode {
         Ldarg_0 => 0,
@@ -264,7 +264,7 @@ fn arg_index(instr: &Instruction) -> Option<u16> {
 }
 
 /// The local index a load-local opcode refers to, if it is one.
-fn local_index(instr: &Instruction) -> Option<u16> {
+pub(crate) fn local_index(instr: &Instruction) -> Option<u16> {
     use OpCode::*;
     Some(match instr.opcode {
         Ldloc_0 => 0,
@@ -288,7 +288,7 @@ fn local_index(instr: &Instruction) -> Option<u16> {
 /// `int64` in the spliced `mul`/`add` — invalid, unverifiable IL. `int32`
 /// (shorter integers widen to it on the stack) and native int both accept
 /// `int32` operands in binary numeric ops, so they stay well-typed.
-fn is_integer_sig(ty: &TypeSig) -> bool {
+pub(crate) fn is_integer_sig(ty: &TypeSig) -> bool {
     matches!(
         ty,
         TypeSig::Primitive(

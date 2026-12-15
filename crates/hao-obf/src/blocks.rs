@@ -253,6 +253,79 @@ impl Cfg {
         self.generate(&order)
     }
 
+    /// Regenerates the body with each block's instructions **replaced** by the
+    /// matching entry in `new_blocks` (same block order), appending `extra_locals`
+    /// to the locals table. Branch targets and handler boundaries are recomputed
+    /// for the new block lengths exactly as [`generate`] does.
+    ///
+    /// Block order is the identity, so fall-through successors stay adjacent and
+    /// no `br` is inserted. The caller must preserve each block's single entry and
+    /// its terminator (a block's interior has no branch targets of its own), and
+    /// may reference locals `self.locals.len() .. + extra_locals.len()` — the slots
+    /// `extra_locals` adds.
+    pub fn generate_with(
+        &self,
+        new_blocks: &[Vec<Instruction>],
+        extra_locals: &[TypeSig],
+    ) -> MethodBody {
+        assert_eq!(
+            new_blocks.len(),
+            self.blocks.len(),
+            "one instruction list per block"
+        );
+        let n = self.blocks.len();
+
+        // New start index of each block, from the replacement lengths.
+        let mut new_start_by_block = vec![0usize; n];
+        let mut cursor = 0usize;
+        for (b, instrs) in new_blocks.iter().enumerate() {
+            new_start_by_block[b] = cursor;
+            cursor += instrs.len();
+        }
+        let new_len = cursor;
+
+        let remap = |i: usize| -> usize {
+            if i >= self.orig_len {
+                new_len
+            } else {
+                new_start_by_block[self.block_at_start(i)]
+            }
+        };
+
+        let mut out = Vec::with_capacity(new_len);
+        for instrs in new_blocks {
+            for instr in instrs {
+                out.push(remap_instruction(instr, &remap));
+            }
+        }
+
+        let handlers = self
+            .handlers
+            .iter()
+            .map(|h| ExceptionHandler {
+                kind: match &h.kind {
+                    HandlerKind::Filter(l) => HandlerKind::Filter(Label(remap(l.0))),
+                    other => other.clone(),
+                },
+                try_start: Label(remap(h.try_start.0)),
+                try_end: Label(remap(h.try_end.0)),
+                handler_start: Label(remap(h.handler_start.0)),
+                handler_end: Label(remap(h.handler_end.0)),
+            })
+            .collect();
+
+        let mut locals = self.locals.clone();
+        locals.extend_from_slice(extra_locals);
+
+        MethodBody {
+            instructions: out,
+            exception_handlers: handlers,
+            locals,
+            init_locals: self.init_locals || !extra_locals.is_empty(),
+            max_stack: self.max_stack,
+        }
+    }
+
     /// The block index whose original start is `index`, if any.
     pub fn block_starting_at(&self, index: usize) -> Option<usize> {
         self.blocks
