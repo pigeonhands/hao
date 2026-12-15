@@ -291,6 +291,147 @@ fn jump_mode_preserves_behaviour() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "15\n55\n");
 }
 
+/// A keyed flatten of a method whose straight-line prefix (an `if`/`else`)
+/// precedes a `try`/`catch`: the prefix is flattened through a switch dispatcher
+/// while the exception region is preserved verbatim, and the result still runs.
+#[test]
+fn keyed_mode_flattens_prefix_before_try_catch() {
+    use hao_obf::protections::controlflow::Mode;
+
+    let mut module = Module::new("Guard2", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let exception = module.corlib_type(("System", "Exception")).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    // int Classify(int x) {
+    //     int r; if (x > 0) r = 1; else r = 2;      // straight-line prefix
+    //     try { r = r + 100 / x; } catch { r = -1; } // region (x==0 throws)
+    //     return r;
+    // }
+    let classify = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Classify",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let r = e.declare_local(TypeSig::INT32);
+            e.ldarg(0).ldc_i4(0).op(OpCode::Cgt);
+            e.if_else(
+                |e| {
+                    e.ldc_i4(1).stloc(r);
+                },
+                |e| {
+                    e.ldc_i4(2).stloc(r);
+                },
+            );
+            e.try_catch(
+                exception,
+                |e| {
+                    e.ldloc(r)
+                        .ldc_i4(100)
+                        .ldarg(0)
+                        .op(OpCode::Div)
+                        .op(OpCode::Add)
+                        .stloc(r);
+                },
+                |e| {
+                    e.pop();
+                    e.ldc_i4(-1).stloc(r);
+                },
+            );
+            e.ldloc(r).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            for x in [5, -4, 0] {
+                e.ldc_i4(x).emit(Instruction::call(classify.clone()));
+                e.emit(Instruction::call(write_line.clone()));
+            }
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+
+    Obfuscator::new()
+        .add_protection(ControlFlow {
+            mode: Mode::KeyedSwitch,
+        })
+        .obfuscate(&mut module)
+        .unwrap();
+
+    // The prefix was flattened (a switch dispatcher appeared) and the exception
+    // region survives intact.
+    assert!(
+        method_has_switch(&module, "Classify"),
+        "the prefix before the try should be flattened through a switch"
+    );
+    let classify = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Classify")
+        .unwrap();
+    assert!(
+        !classify
+            .get()
+            .body
+            .as_ref()
+            .unwrap()
+            .exception_handlers
+            .is_empty(),
+        "exception region preserved"
+    );
+
+    let data = module.write().expect("write");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cflow_prefix");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Guard2.dll"), &data).unwrap();
+    std::fs::write(
+        dir.join("Guard2.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let Ok(output) = Command::new("dotnet").arg(dir.join("Guard2.dll")).output() else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "prefix-flattened exe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Classify(5)=1+20=21, Classify(-4)=2+(-25)=-23, Classify(0) throws -> -1.
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "21\n-23\n-1\n");
+}
+
 #[test]
 fn jump_mode_handles_exception_regions() {
     use hao::prelude::well_known::SystemType;

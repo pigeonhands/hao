@@ -76,12 +76,19 @@ impl Protection for ControlFlow {
                         Some(body) => {
                             let returns_value = !md.signature.ret.is_void();
                             match self.mode {
-                                // Fall back to Jump for methods a switch can't
-                                // flatten (exception handlers, non-empty stack
-                                // boundaries), so they are still obfuscated.
+                                // For a switch mode, try full flattening first;
+                                // for a method with exception handlers (which full
+                                // flattening rejects) fall back to flattening the
+                                // straight-line prefix before the first region;
+                                // and failing that, to Jump, so every method is
+                                // still obfuscated somehow.
                                 Mode::KeyedSwitch => flatten(body, returns_value, true, &mut rng)
+                                    .or_else(|| flatten_prefix(body, returns_value, true, &mut rng))
                                     .or_else(|| jumble(body, &mut rng)),
                                 Mode::Switch => flatten(body, returns_value, false, &mut rng)
+                                    .or_else(|| {
+                                        flatten_prefix(body, returns_value, false, &mut rng)
+                                    })
                                     .or_else(|| jumble(body, &mut rng)),
                                 Mode::Jump => jumble(body, &mut rng),
                             }
@@ -278,6 +285,240 @@ fn flatten(
     let mut new_body = e.finish();
     new_body.init_locals = true;
     Some(new_body)
+}
+
+/// Flattens the straight-line **prefix** of a method with exception handlers:
+/// the run of basic blocks before the first protected region. The region, and
+/// everything after it, is copied through verbatim (its branch targets and
+/// handler boundaries shifted by the prefix's new length), so full flattening's
+/// "no exception handlers" restriction is sidestepped for the common shape of a
+/// method that does straight-line work and only then enters a `try`.
+///
+/// It is deliberately conservative — it only fires when the region is entered by
+/// a single fall-through from the last prefix block, which is emitted physically
+/// last so that fall-through is *preserved* (control is never branched into the
+/// `try`, which would be invalid IL). Returns `None` whenever the shape isn't
+/// one it can prove safe, leaving [`jumble`] as the fallback.
+///
+/// All handler kinds (catch/filter/finally/fault) are preserved, since the
+/// handler table is rebuilt directly rather than through the emitter.
+fn flatten_prefix(
+    body: &MethodBody,
+    returns_value: bool,
+    keyed: bool,
+    rng: &mut Random,
+) -> Option<MethodBody> {
+    let handlers = &body.exception_handlers;
+    if handlers.is_empty() {
+        return None; // `flatten` already covers handler-free methods.
+    }
+
+    // The earliest instruction touched by any region (its try/handler/filter).
+    let split = handlers
+        .iter()
+        .flat_map(|h| {
+            let mut v = vec![h.try_start.0, h.handler_start.0];
+            if let HandlerKind::Filter(f) = h.kind {
+                v.push(f.0);
+            }
+            v
+        })
+        .min()?;
+    let len = body.instructions.len();
+    if split == 0 || split >= len {
+        return None; // nothing before the first region, or degenerate.
+    }
+
+    if body.instructions[..split]
+        .iter()
+        .any(|i| i.opcode == OpCode::Switch)
+    {
+        return None;
+    }
+
+    let cfg = Cfg::parse(body);
+    let blocks = cfg.blocks();
+    // The prefix is the blocks strictly before `split`; the block at `split` is a
+    // leader (region boundaries are always leaders), so the split is clean.
+    let p = blocks.iter().take_while(|b| b.orig_start() < split).count();
+    if blocks.get(p).map(|b| b.orig_start()) != Some(split) || p < 3 {
+        return None;
+    }
+
+    // Stack must be empty at every prefix block boundary (as for full flatten).
+    let heights = stack_heights(&body.instructions, returns_value);
+    for block in &blocks[..p] {
+        if heights.get(block.orig_start()).copied().flatten() != Some(0) {
+            return None;
+        }
+    }
+
+    // Classify each prefix block's terminator in terms of prefix block indices.
+    // The last block (index `p-1`) must fall straight into the region (block `p`);
+    // no other prefix edge may leave the prefix.
+    // Edges may stay inside the prefix (block index `< p`) or enter the region
+    // (block index exactly `p`, the block starting at `split`); the region-entry
+    // edge becomes an explicit `br` to the region, which is legal IL — a `try`
+    // may be entered by a branch to its first instruction (only branching *into*
+    // a handler/filter, or *out* of a region other than via `leave`, is illegal).
+    // Any edge reaching further (`> p`, i.e. inside or past the region) is not
+    // something this pass reasons about, so bail.
+    let mut terms = Vec::with_capacity(p);
+    for (i, block) in blocks[..p].iter().enumerate() {
+        let last = block.instructions.last()?;
+        let edge = |target: usize| -> Option<usize> { (target <= p).then_some(target) };
+        let term = match last.opcode.flow_control() {
+            FlowControl::Return | FlowControl::Throw => Terminator::Leaves,
+            FlowControl::Branch => match &last.operand {
+                Operand::Target(l) => Terminator::Branch(edge(cfg.block_starting_at(l.0)?)?),
+                _ => return None,
+            },
+            FlowControl::CondBranch => {
+                let target = match &last.operand {
+                    Operand::Target(l) => edge(cfg.block_starting_at(l.0)?)?,
+                    _ => return None,
+                };
+                let fall = edge(i + 1)?;
+                Terminator::Cond {
+                    opcode: last.opcode,
+                    target,
+                    fall,
+                }
+            }
+            _ => Terminator::Fall(edge(i + 1)?),
+        };
+        terms.push(term);
+    }
+
+    // The region (and everything after it) must not branch back into the prefix,
+    // or relocating the prefix would break those edges.
+    for instr in &body.instructions[split..] {
+        let into_prefix = match &instr.operand {
+            Operand::Target(l) => l.0 < split,
+            Operand::Switch(ts) => ts.iter().any(|l| l.0 < split),
+            _ => false,
+        };
+        if into_prefix {
+            return None;
+        }
+    }
+
+    // Build the flattened prefix. Every block is reached through the dispatcher,
+    // so physical order is free; `region` is marked once, immediately before the
+    // appended region/suffix, and every edge into the region branches there.
+    let mut e = Emitter::new();
+    for local in &body.locals {
+        e.declare_local(local.clone());
+    }
+    let state = e.declare_local(TypeSig::INT32);
+
+    let mut slot_of: Vec<u32> = (0..p as u32).collect();
+    rng.shuffle(&mut slot_of);
+    let mask = rng.next_u32();
+    let encoded = |block: usize| -> i32 { (slot_of[block] ^ mask) as i32 };
+    let mut block_for_slot = vec![0usize; p];
+    for (block, &slot) in slot_of.iter().enumerate() {
+        block_for_slot[slot as usize] = block;
+    }
+
+    let dispatch = e.label();
+    let region = e.label();
+    let block_label: Vec<_> = (0..p).map(|_| e.label()).collect();
+    let switch_targets: Vec<_> = block_for_slot.iter().map(|&b| block_label[b]).collect();
+
+    e.ldc_i4(encoded(0))
+        .stloc(state)
+        .branch(OpCode::Br, dispatch);
+    e.mark(dispatch);
+    e.ldloc(state)
+        .ldc_i4(mask as i32)
+        .op(OpCode::Xor)
+        .switch(switch_targets);
+    e.branch(OpCode::Br, dispatch); // unreachable for a valid state
+
+    let mut order: Vec<usize> = (0..p).collect();
+    rng.shuffle(&mut order);
+
+    for &i in &order {
+        e.mark(block_label[i]);
+        let block = &blocks[i];
+        // `to == p` is the region: branch straight there; else chain via dispatch.
+        let goto = |e: &mut Emitter, to: usize| {
+            if to == p {
+                e.branch(OpCode::Br, region);
+            } else {
+                goto_block(e, state, keyed, encoded(i), encoded(to), dispatch);
+            }
+        };
+        match &terms[i] {
+            Terminator::Leaves => {
+                for instr in &block.instructions {
+                    e.emit(instr.clone());
+                }
+            }
+            Terminator::Fall(next) => {
+                for instr in &block.instructions {
+                    e.emit(instr.clone());
+                }
+                goto(&mut e, *next);
+            }
+            Terminator::Branch(target) => {
+                for instr in &block.instructions[..block.instructions.len() - 1] {
+                    e.emit(instr.clone());
+                }
+                goto(&mut e, *target);
+            }
+            Terminator::Cond {
+                opcode,
+                target,
+                fall,
+            } => {
+                for instr in &block.instructions[..block.instructions.len() - 1] {
+                    e.emit(instr.clone());
+                }
+                let on_true = e.label();
+                e.branch(*opcode, on_true);
+                goto(&mut e, *fall);
+                e.mark(on_true);
+                goto(&mut e, *target);
+            }
+        }
+    }
+
+    e.mark(region);
+    let mut prefix_body = e.finish();
+    let suffix_base = prefix_body.instructions.len();
+    // Append the region (and the rest) verbatim, shifting every label by the
+    // prefix's new length: original index `j >= split` lands at `j - split +
+    // suffix_base`.
+    let shift = |j: usize| Label(j - split + suffix_base);
+    for instr in &body.instructions[split..] {
+        let operand = match &instr.operand {
+            Operand::Target(l) => Operand::Target(shift(l.0)),
+            Operand::Switch(ts) => Operand::Switch(ts.iter().map(|l| shift(l.0)).collect()),
+            other => other.clone(),
+        };
+        prefix_body.instructions.push(Instruction {
+            opcode: instr.opcode,
+            operand,
+        });
+    }
+
+    prefix_body.exception_handlers = handlers
+        .iter()
+        .map(|h| ExceptionHandler {
+            kind: match &h.kind {
+                HandlerKind::Filter(l) => HandlerKind::Filter(shift(l.0)),
+                other => other.clone(),
+            },
+            try_start: shift(h.try_start.0),
+            try_end: shift(h.try_end.0),
+            handler_start: shift(h.handler_start.0),
+            handler_end: shift(h.handler_end.0),
+        })
+        .collect();
+    prefix_body.init_locals = true;
+    Some(prefix_body)
 }
 
 /// Shuffles a method's basic blocks and reconnects them with explicit branches

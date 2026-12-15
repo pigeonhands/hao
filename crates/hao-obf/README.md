@@ -20,13 +20,13 @@ applying their hooks).
 
 | Protection | Struct (under `hao_obf::`) | What it does |
 | --- | --- | --- |
-| Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) and array-initializer blobs (`InitializeArray`), decoded at runtime by injected methods. Configurable per kind (`strings`/`numbers`/`arrays`); `storage` selects the per-literal `ldstr` shape or a `FieldRVA byte[]` buffer (`InitializeArray`-filled) that leaves no literal blobs at the call sites. |
+| Constants | `protections::constants::Constants` | Encrypts string and full-width numeric literals (`ldstr`, `ldc.i4/i8/r4/r8`) and array-initializer blobs (`InitializeArray`), decoded at runtime by injected methods. Configurable per kind (`strings`/`numbers`/`arrays`); `storage` selects the per-literal `ldstr` shape or a `FieldRVA byte[]` buffer (`InitializeArray`-filled) that leaves no literal blobs at the call sites. `per_site_keys` (per-literal storage) gives each site its own key, passed inline as an extra `int` decoder argument, so a literal encodes differently per site and the decoder can't run on the ciphertext alone. |
 | Reference proxy | `protections::reference_proxy::ReferenceProxy` | Redirects `call`/`callvirt` (static, and intra-module instance/virtual on reference types) and `newobj` of intra-module reference-type constructors through generated static forwarder methods, hiding the target at the call site. `Mode::Delegate` additionally routes static targets through a generated delegate bound in a `.cctor` and invoked via `Invoke`, so no direct target token remains in the forwarder. (Generic-instance `MethodSpec` and `constrained.`/value-type targets are left unchanged.) |
 | Field proxy | `protections::field_proxy::FieldProxy` | Redirects intra-module `ldfld`/`stfld`/`ldsfld`/`stsfld` (on non-generic declaring types; instance accesses on reference types) through generated static `get_N`/`set_N` methods emitted into the field's own declaring type, so they keep its accessibility. |
 | Rename | `protections::rename::Rename` | Renames types, methods, fields and (optionally) parameters (references fixed up via shared handles + member-ref fixup for generics); vtable-aware for interface-free `NewSlot` virtual groups; `Short`/`Sequential`/`Confusable` (Unicode homoglyph) modes, optional token-equal name `reuse` across types; `symbols.map` via the report. |
 | Anti-debug | `protections::anti_debug::AntiDebug` | Injects a `<Module>` static constructor that exits if a managed debugger is attached (BCL-only, no P/Invoke). |
 | Anti-dump (opt-in) | `protections::anti_dump::AntiDump` | Scrubs the assembly's in-memory PE headers at startup (zeroes the PE signature and the Cor20 metadata-directory entry) so a process dump can't be rebuilt into a valid .NET assembly, while the already-loaded CLR keeps running. Emits `kernel32` `GetModuleHandleW`/`VirtualProtect` P/Invokes; **Windows only** (a copy-on-write PE mapping is required — Linux maps the assembly read-only and file-backed, so the scrub both can't and needn't run), gated by an explicit `RuntimeInformation.IsOSPlatform` check that makes it a clean no-op elsewhere. Opt-in (not in `all()`). |
-| Control flow | `protections::controlflow::ControlFlow` | `KeyedSwitch` (default) flattens a method into a `switch` dispatcher whose state is chained per edge (`state ^= delta`) so the dispatch isn't readable from a single operand; `Switch` stores the next state as a plain (xor-masked) constant; both need stack-empty boundaries. `Jump` shuffles basic blocks and reconnects them with branches (applies more broadly). |
+| Control flow | `protections::controlflow::ControlFlow` | `KeyedSwitch` (default) flattens a method into a `switch` dispatcher whose state is chained per edge (`state ^= delta`) so the dispatch isn't readable from a single operand; `Switch` stores the next state as a plain (xor-masked) constant; both need stack-empty boundaries. For a method with exception handlers (which full flattening rejects) the switch modes instead flatten the straight-line **prefix** before the first protected region, copying the region and everything after it through verbatim (all handler kinds preserved). `Jump` shuffles basic blocks and reconnects them with branches (applies more broadly). |
 | Opaque predicates | `protections::opaque::OpaquePredicates` | Guards each method entry with an always-taken predicate and a dead junk block; the predicate form is chosen per site from a catalogue of provably-constant shapes (`a\|1`, `a==a`, `a^a`, `a-a`, mixing `brtrue`/`brfalse`), each keyed by a random constant. |
 | TypeScramble | `protections::typescramble::TypeScramble` | Rewrites a method's signature (and, at higher `Aggression`, body locals and whole type definitions) into generic parameters, re-supplying the original types at each call site (signature-opaquing, runs on CoreCLR). |
 | Resources (opt-in) | `protections::resources::Resources` | Encrypts embedded manifest resources and wraps `GetManifestResourceStream(string)` calls to decrypt on read. Not in `all()` (apps reading via `ResourceManager` aren't covered). |
@@ -45,9 +45,10 @@ A few further passes exist for explicit use (`protections::arithmetic`,
 `protections::mba`, `protections::constant_pool`, `protections::opaque_field`)
 but are not in `all()`.
 
-**Planned / out of scope:** control-flow exception-handler support, broader
-vtable-aware rename, and invalid-metadata (on the roadmap); x86/native modes and
-the whole-assembly packer (out of scope).
+**Planned / out of scope:** fuller control-flow exception-handler support
+(straight-line prefix flattening is done; per-region flattening of the protected
+blocks themselves is deferred), broader vtable-aware rename, and invalid-metadata
+(on the roadmap); x86/native modes and the whole-assembly packer (out of scope).
 
 ```rust
 use hao::prelude::*;
@@ -149,7 +150,8 @@ cargo run -p hao-obf -- input.dll --only anti-tamper --symbols names.map -v
 ```
 
 Options: `-o/--output`, `--seed <n>`, `--only <list>`, `--without <list>`,
-`--rename-public`, `--cf-mode keyed|switch|jump`, `--symbols <path>`,
+`--rename-public`, `--const-buffer`, `--const-per-site-key`,
+`--cf-mode keyed|switch|jump`, `--symbols <path>`,
 `-v/--verbose`, `-h/--help`. Protection names: `constants`, `reference-proxy`,
 `field-proxy`, `rename`, `anti-debug`, `control-flow`, `opaque-predicates`,
 `typescramble`, `resources`, `anti-tamper`, `integrity`, `anti-ildasm`, and the
