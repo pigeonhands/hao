@@ -96,37 +96,34 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
     let exit = module.import_well_known_method(EnvironmentMethod::Exit)?;
 
     // `Fnv(data)` hashes all of `data`; the frame helpers slice out the body and
-    // locate the stored hash. Hand-emitted (loop / offset arithmetic) so
-    // `Verify` reads as straight-line calls.
-    let fnv_body = Emitter::build(move |e| {
-        let h = e.declare_local(TypeSig::INT64);
-        let i = e.declare_local(TypeSig::INT32);
-        let top = e.label();
-        let done = e.label();
-        e.emit(Instruction::new(
-            OpCode::Ldc_I8,
-            Operand::Int64(FNV_OFFSET as i64),
-        ));
-        e.stloc(h).ldc_i4(0).stloc(i);
-        e.mark(top);
-        e.ldloc(i).ldarg(0).op(OpCode::Ldlen).op(OpCode::Conv_I4);
-        e.branch(OpCode::Bge, done);
-        e.ldloc(h)
-            .ldarg(0)
-            .ldloc(i)
-            .op(OpCode::Ldelem_U1)
-            .op(OpCode::Conv_U8)
-            .op(OpCode::Xor);
-        e.emit(Instruction::new(
-            OpCode::Ldc_I8,
-            Operand::Int64(FNV_PRIME as i64),
-        ));
-        e.op(OpCode::Mul).stloc(h);
-        e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
-        e.branch(OpCode::Br, top);
-        e.mark(done);
-        e.ldloc(h).ret();
-    });
+    // locate the stored hash. The FNV-1a-64 loop reads as a `while` over the
+    // byte array; the two 64-bit constants and the widening byte load
+    // (`ldelem.u1; conv.u8`) have no `managed_body!` form, so they stay in tight
+    // `raw` blocks.
+    let fnv_body = hao::managed_body! {
+        params(data: [u8]),
+        result: i64,
+        body {
+            let h: i64 = raw |e| { e.ldc_i8(FNV_OFFSET as i64); };
+            let prime: i64 = raw |e| { e.ldc_i8(FNV_PRIME as i64); };
+            let n: i32 = len(data);
+            let i: i32 = 0;
+            while i < n {
+                // (u64)data[i] — ldelem.u1 then conv.u8 (not expressible as a
+                // typed `let`, which would store an i32 into an i64 local).
+                let b: i64 = raw |e| {
+                    data.load(e);
+                    i.load(e);
+                    e.op(OpCode::Ldelem_U1);
+                    e.op(OpCode::Conv_U8);
+                };
+                h = h ^ b;
+                h = h * prime;
+                i += 1;
+            }
+            return h;
+        },
+    };
     let frame_start_body = trailer::frame_start_body(MAGIC_ANTITAMPER);
     let slice_body = trailer::slice_body(block_copy, byte_tok);
 
