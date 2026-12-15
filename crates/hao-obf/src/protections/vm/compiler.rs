@@ -178,6 +178,16 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Ldfld(idx)
         }
+        O::Ldsfld => {
+            let tok = token(insn)?;
+            let idx = push_index(&mut tables.fields, tok)?;
+            VmInstr::Ldsfld(idx)
+        }
+        O::Stsfld => {
+            let tok = token(insn)?;
+            let idx = push_index(&mut tables.fields, tok)?;
+            VmInstr::Stsfld(idx)
+        }
         O::Ldstr => {
             let s = match &insn.operand {
                 Operand::String(s) => s.clone(),
@@ -205,6 +215,15 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
         O::Ldc_I4_7 => VmInstr::LdcI4(7),
         O::Ldc_I4_8 => VmInstr::LdcI4(8),
         O::Ldc_I4_S | O::Ldc_I4 => VmInstr::LdcI4(int32(insn)?),
+        O::Ldc_I8 => VmInstr::LdcI8(int64(insn)?),
+
+        // integer conversions (polymorphic over the source's int/long type)
+        O::Conv_I4 => VmInstr::ConvI4,
+        O::Conv_I8 => VmInstr::ConvI8,
+        O::Conv_U4 => VmInstr::ConvU4,
+        O::Conv_U8 => VmInstr::ConvU8,
+        O::Conv_U1 => VmInstr::ConvU1,
+        O::Conv_U2 => VmInstr::ConvU2,
 
         // arguments
         O::Ldarg_0 => VmInstr::Ldarg(0),
@@ -327,6 +346,13 @@ fn token(insn: &Instruction) -> Result<MemberToken, CompileError> {
 fn int32(insn: &Instruction) -> Result<i32, CompileError> {
     match insn.operand {
         Operand::Int32(v) => Ok(v),
+        _ => Err(CompileError::BadOperand(insn.opcode)),
+    }
+}
+
+fn int64(insn: &Instruction) -> Result<i64, CompileError> {
+    match insn.operand {
+        Operand::Int64(v) => Ok(v),
         _ => Err(CompileError::BadOperand(insn.opcode)),
     }
 }
@@ -499,7 +525,7 @@ mod tests {
 
     #[test]
     fn unsupported_opcode_is_rejected() {
-        // ldsfld is not in the v1 subset.
+        // ldarg.0 is in the modeled subset.
         let body = Emitter::build(|e| {
             e.op(OpCode::Ldarg_0);
             e.ret();

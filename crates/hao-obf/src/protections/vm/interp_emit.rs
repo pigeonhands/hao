@@ -12,8 +12,11 @@
 //! stack is allocated lazily per thread by `EnsureStack` (a `.cctor` can only
 //! initialize a thread-static field for its own thread).
 //!
-//! Scope matches [`compiler`](super::compiler): the 32-bit integer core. The
-//! operand stack holds boxed `int`s; `int`-typed args/locals move as `object`.
+//! Scope matches [`compiler`](super::compiler): the integer core, 32- and
+//! 64-bit. The operand stack holds boxed `int`s and boxed `long`s; the
+//! arithmetic/comparison/conversion handlers dispatch on each boxed operand's
+//! runtime type (`isinst int64`), so one handler serves both widths. `int`- and
+//! `long`-typed args/locals move as `object`.
 //!
 //! The blob is stored xor-encrypted (an LCG keystream, [`encrypt_blob`]) with
 //! its opcode tags already permuted by the compiler; the `.cctor` decrypts
@@ -94,6 +97,7 @@ pub fn emit(
     let object = module.corlib_type(SystemType::Object)?;
     let byte = module.corlib_type(SystemType::Byte)?;
     let int = module.corlib_type(SystemType::Int32)?;
+    let long_t = module.corlib_type(SystemType::Int64)?;
     let string_type = module.corlib_type(SystemType::String)?;
     let byte_sig = TypeSig::value_type(byte.clone());
 
@@ -122,6 +126,11 @@ pub fn emit(
         ("System.Reflection", "FieldInfo"),
         "GetValue",
         MethodSig::new_instance(TypeSig::OBJECT, vec![TypeSig::OBJECT]),
+    )?;
+    let field_set = module.import_method(
+        ("System.Reflection", "FieldInfo"),
+        "SetValue",
+        MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::OBJECT, TypeSig::OBJECT]),
     )?;
     let get_method = module.import_method(
         ("System.Reflection", "MethodBase"),
@@ -351,6 +360,286 @@ pub fn emit(
         }),
     );
 
+    // ── i64 support: a polymorphic (int32|int64) value model ──
+    //
+    // The operand stack boxes both `int` and `long`; these helpers pop their
+    // operands as `object`, test the boxed runtime type with `isinst int64`, and
+    // run the `int` or `long` form of the operation. One VM opcode therefore
+    // serves both widths, so the compiler never has to track stack types.
+
+    // ReadI8(ip): the little-endian int64 at Code[ip..ip+8].
+    let read_i8 = helper(
+        "ReadI8",
+        TypeSig::INT64,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            e.ldsfld(code.clone())
+                .ldarg(0)
+                .op(OpCode::Ldelem_U1)
+                .op(OpCode::Conv_I8);
+            for k in 1..8i32 {
+                e.ldsfld(code.clone())
+                    .ldarg(0)
+                    .ldc_i4(k)
+                    .op(OpCode::Add)
+                    .op(OpCode::Ldelem_U1)
+                    .op(OpCode::Conv_I8)
+                    .ldc_i4(8 * k)
+                    .op(OpCode::Shl)
+                    .op(OpCode::Or);
+            }
+            e.ret();
+        }),
+    );
+    // PushI8(v): Stack[Sp] = box v; Sp = Sp + 1;
+    let push_i8 = helper(
+        "PushI8",
+        TypeSig::VOID,
+        vec![TypeSig::INT64],
+        Emitter::build(|e| {
+            e.ldsfld(stack.clone())
+                .ldsfld(sp.clone())
+                .ldarg(0)
+                .box_(long_t.clone())
+                .op(OpCode::Stelem_Ref);
+            e.ldsfld(sp.clone())
+                .ldc_i4(1)
+                .op(OpCode::Add)
+                .stsfld(sp.clone())
+                .ret();
+        }),
+    );
+    // PopBool(): pop a value (int or long), return 1 if non-zero else 0.
+    let pop_bool = helper(
+        "PopBool",
+        TypeSig::INT32,
+        vec![],
+        Emitter::build(|e| {
+            let v = e.declare_local(TypeSig::OBJECT);
+            let is_long = e.label();
+            let truthy = e.label();
+            e.call(pop.clone()).stloc(v);
+            e.ldloc(v)
+                .isinst(long_t.clone())
+                .branch(OpCode::Brtrue, is_long);
+            e.ldloc(v)
+                .unbox_any(int.clone())
+                .branch(OpCode::Brtrue, truthy);
+            e.ldc_i4(0).ret();
+            e.mark(is_long);
+            e.ldloc(v)
+                .unbox_any(long_t.clone())
+                .branch(OpCode::Brtrue, truthy);
+            e.ldc_i4(0).ret();
+            e.mark(truthy);
+            e.ldc_i4(1).ret();
+        }),
+    );
+
+    // Builders for the polymorphic binary/unary/compare helpers: they differ
+    // only in the one CIL opcode each path applies (and, for the long path of a
+    // shift, the shift count stays int32).
+    let bin_body = |op: OpCode, shift: bool| -> MethodBody {
+        let (int, long_t, push, pop) = (int.clone(), long_t.clone(), push.clone(), pop.clone());
+        Emitter::build(move |e| {
+            let a = e.declare_local(TypeSig::OBJECT);
+            let b = e.declare_local(TypeSig::OBJECT);
+            let long_path = e.label();
+            let done = e.label();
+            e.call(pop.clone()).stloc(b);
+            e.call(pop.clone()).stloc(a);
+            e.ldloc(a)
+                .isinst(long_t.clone())
+                .branch(OpCode::Brtrue, long_path);
+            e.ldloc(a).unbox_any(int.clone());
+            e.ldloc(b).unbox_any(int.clone());
+            e.op(op).box_(int.clone()).call(push.clone());
+            e.branch(OpCode::Br, done);
+            e.mark(long_path);
+            e.ldloc(a).unbox_any(long_t.clone());
+            e.ldloc(b)
+                .unbox_any(if shift { int.clone() } else { long_t.clone() });
+            e.op(op).box_(long_t.clone()).call(push.clone());
+            e.mark(done);
+            e.ret();
+        })
+    };
+    let un_body = |op: OpCode| -> MethodBody {
+        let (int, long_t, push, pop) = (int.clone(), long_t.clone(), push.clone(), pop.clone());
+        Emitter::build(move |e| {
+            let a = e.declare_local(TypeSig::OBJECT);
+            let long_path = e.label();
+            let done = e.label();
+            e.call(pop.clone()).stloc(a);
+            e.ldloc(a)
+                .isinst(long_t.clone())
+                .branch(OpCode::Brtrue, long_path);
+            e.ldloc(a)
+                .unbox_any(int.clone())
+                .op(op)
+                .box_(int.clone())
+                .call(push.clone());
+            e.branch(OpCode::Br, done);
+            e.mark(long_path);
+            e.ldloc(a)
+                .unbox_any(long_t.clone())
+                .op(op)
+                .box_(long_t.clone())
+                .call(push.clone());
+            e.mark(done);
+            e.ret();
+        })
+    };
+    let cmp_body = |op: OpCode| -> MethodBody {
+        let (int, long_t, pop) = (int.clone(), long_t.clone(), pop.clone());
+        Emitter::build(move |e| {
+            let a = e.declare_local(TypeSig::OBJECT);
+            let b = e.declare_local(TypeSig::OBJECT);
+            let long_path = e.label();
+            e.call(pop.clone()).stloc(b);
+            e.call(pop.clone()).stloc(a);
+            e.ldloc(a)
+                .isinst(long_t.clone())
+                .branch(OpCode::Brtrue, long_path);
+            e.ldloc(a).unbox_any(int.clone());
+            e.ldloc(b).unbox_any(int.clone());
+            e.op(op).ret();
+            e.mark(long_path);
+            e.ldloc(a).unbox_any(long_t.clone());
+            e.ldloc(b).unbox_any(long_t.clone());
+            e.op(op).ret();
+        })
+    };
+    // Conversion body: pop one value; if the source is a long, run the long path,
+    // else the int path. An empty path (no ops, no box) re-pushes the value as-is
+    // (the conversion is a no-op for that source type).
+    let conv_body = |int_ops: Vec<OpCode>,
+                     int_box: Option<TypeDefOrRef>,
+                     long_ops: Vec<OpCode>,
+                     long_box: Option<TypeDefOrRef>|
+     -> MethodBody {
+        let (int, long_t, push, pop) = (int.clone(), long_t.clone(), push.clone(), pop.clone());
+        Emitter::build(move |e| {
+            let v = e.declare_local(TypeSig::OBJECT);
+            let long_path = e.label();
+            let done = e.label();
+            e.call(pop.clone()).stloc(v);
+            e.ldloc(v)
+                .isinst(long_t.clone())
+                .branch(OpCode::Brtrue, long_path);
+            if int_ops.is_empty() && int_box.is_none() {
+                e.ldloc(v).call(push.clone());
+            } else {
+                e.ldloc(v).unbox_any(int.clone());
+                for op in &int_ops {
+                    e.op(*op);
+                }
+                if let Some(t) = &int_box {
+                    e.box_(t.clone());
+                }
+                e.call(push.clone());
+            }
+            e.branch(OpCode::Br, done);
+            e.mark(long_path);
+            if long_ops.is_empty() && long_box.is_none() {
+                e.ldloc(v).call(push.clone());
+            } else {
+                e.ldloc(v).unbox_any(long_t.clone());
+                for op in &long_ops {
+                    e.op(*op);
+                }
+                if let Some(t) = &long_box {
+                    e.box_(t.clone());
+                }
+                e.call(push.clone());
+            }
+            e.mark(done);
+            e.ret();
+        })
+    };
+
+    let add_op = helper("AddOp", TypeSig::VOID, vec![], bin_body(OpCode::Add, false));
+    let sub_op = helper("SubOp", TypeSig::VOID, vec![], bin_body(OpCode::Sub, false));
+    let mul_op = helper("MulOp", TypeSig::VOID, vec![], bin_body(OpCode::Mul, false));
+    let div_op = helper("DivOp", TypeSig::VOID, vec![], bin_body(OpCode::Div, false));
+    let div_un_op = helper(
+        "DivUnOp",
+        TypeSig::VOID,
+        vec![],
+        bin_body(OpCode::Div_Un, false),
+    );
+    let rem_op = helper("RemOp", TypeSig::VOID, vec![], bin_body(OpCode::Rem, false));
+    let rem_un_op = helper(
+        "RemUnOp",
+        TypeSig::VOID,
+        vec![],
+        bin_body(OpCode::Rem_Un, false),
+    );
+    let and_op = helper("AndOp", TypeSig::VOID, vec![], bin_body(OpCode::And, false));
+    let or_op = helper("OrOp", TypeSig::VOID, vec![], bin_body(OpCode::Or, false));
+    let xor_op = helper("XorOp", TypeSig::VOID, vec![], bin_body(OpCode::Xor, false));
+    let shl_op = helper("ShlOp", TypeSig::VOID, vec![], bin_body(OpCode::Shl, true));
+    let shr_op = helper("ShrOp", TypeSig::VOID, vec![], bin_body(OpCode::Shr, true));
+    let shr_un_op = helper(
+        "ShrUnOp",
+        TypeSig::VOID,
+        vec![],
+        bin_body(OpCode::Shr_Un, true),
+    );
+    let neg_op = helper("NegOp", TypeSig::VOID, vec![], un_body(OpCode::Neg));
+    let not_op = helper("NotOp", TypeSig::VOID, vec![], un_body(OpCode::Not));
+    let cmp_eq = helper("CmpEq", TypeSig::INT32, vec![], cmp_body(OpCode::Ceq));
+    let cmp_gt = helper("CmpGt", TypeSig::INT32, vec![], cmp_body(OpCode::Cgt));
+    let cmp_gt_un = helper("CmpGtUn", TypeSig::INT32, vec![], cmp_body(OpCode::Cgt_Un));
+    let cmp_lt = helper("CmpLt", TypeSig::INT32, vec![], cmp_body(OpCode::Clt));
+    let cmp_lt_un = helper("CmpLtUn", TypeSig::INT32, vec![], cmp_body(OpCode::Clt_Un));
+    let conv_i4 = helper(
+        "ConvI4",
+        TypeSig::VOID,
+        vec![],
+        conv_body(vec![], None, vec![OpCode::Conv_I4], Some(int.clone())),
+    );
+    let conv_i8 = helper(
+        "ConvI8",
+        TypeSig::VOID,
+        vec![],
+        conv_body(vec![OpCode::Conv_I8], Some(long_t.clone()), vec![], None),
+    );
+    let conv_u4 = helper(
+        "ConvU4",
+        TypeSig::VOID,
+        vec![],
+        conv_body(vec![], None, vec![OpCode::Conv_U4], Some(int.clone())),
+    );
+    let conv_u8 = helper(
+        "ConvU8",
+        TypeSig::VOID,
+        vec![],
+        conv_body(vec![OpCode::Conv_U8], Some(long_t.clone()), vec![], None),
+    );
+    let conv_u1 = helper(
+        "ConvU1",
+        TypeSig::VOID,
+        vec![],
+        conv_body(
+            vec![OpCode::Conv_U1],
+            Some(int.clone()),
+            vec![OpCode::Conv_U1],
+            Some(int.clone()),
+        ),
+    );
+    let conv_u2 = helper(
+        "ConvU2",
+        TypeSig::VOID,
+        vec![],
+        conv_body(
+            vec![OpCode::Conv_U2],
+            Some(int.clone()),
+            vec![OpCode::Conv_U2],
+            Some(int.clone()),
+        ),
+    );
+
     // EnsureStack(): lazily allocate this thread's `[ThreadStatic]` stack. A
     // thread-static field can't be initialized by the `.cctor` (that only runs
     // for the thread that triggers it), so `Run` calls this on entry; it is a
@@ -471,6 +760,31 @@ pub fn emit(
                 .ret();
         }),
     );
+    // LoadStaticField(idx): Push(Fields[idx].GetValue(null));  (static → null obj)
+    let load_sfld = helper(
+        "LoadStaticField",
+        TypeSig::VOID,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            e.ldsfld(fields_f.clone()).ldarg(0).op(OpCode::Ldelem_Ref);
+            e.ldnull()
+                .callvirt(field_get.clone())
+                .call(push.clone())
+                .ret();
+        }),
+    );
+    // StoreStaticField(idx): v = Pop(); Fields[idx].SetValue(null, v);
+    let store_sfld = helper(
+        "StoreStaticField",
+        TypeSig::VOID,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            let v = e.declare_local(TypeSig::OBJECT);
+            e.call(pop.clone()).stloc(v);
+            e.ldsfld(fields_f.clone()).ldarg(0).op(OpCode::Ldelem_Ref);
+            e.ldnull().ldloc(v).callvirt(field_set.clone()).ret();
+        }),
+    );
 
     // ── the dispatcher, Run(int methodId, object[] args) -> object ──
     let object_for_locals = object.clone();
@@ -484,13 +798,44 @@ pub fn emit(
             map_op: static map_op.clone(),
             read_u16: static read_u16.clone(),
             read_i4: static read_i4.clone(),
+            read_i8: static read_i8.clone(),
             push: static push.clone(),
             pop: static pop.clone(),
             push_i4: static push_i4.clone(),
             pop_i4: static pop_i4.clone(),
+            push_i8: static push_i8.clone(),
+            pop_bool: static pop_bool.clone(),
+            add_op: static add_op.clone(),
+            sub_op: static sub_op.clone(),
+            mul_op: static mul_op.clone(),
+            div_op: static div_op.clone(),
+            div_un_op: static div_un_op.clone(),
+            rem_op: static rem_op.clone(),
+            rem_un_op: static rem_un_op.clone(),
+            and_op: static and_op.clone(),
+            or_op: static or_op.clone(),
+            xor_op: static xor_op.clone(),
+            shl_op: static shl_op.clone(),
+            shr_op: static shr_op.clone(),
+            shr_un_op: static shr_un_op.clone(),
+            neg_op: static neg_op.clone(),
+            not_op: static not_op.clone(),
+            cmp_eq: static cmp_eq.clone(),
+            cmp_gt: static cmp_gt.clone(),
+            cmp_gt_un: static cmp_gt_un.clone(),
+            cmp_lt: static cmp_lt.clone(),
+            cmp_lt_un: static cmp_lt_un.clone(),
+            conv_i4: static conv_i4.clone(),
+            conv_i8: static conv_i8.clone(),
+            conv_u4: static conv_u4.clone(),
+            conv_u8: static conv_u8.clone(),
+            conv_u1: static conv_u1.clone(),
+            conv_u2: static conv_u2.clone(),
             invoke: static invoke.clone(),
             load_field: static load_field.clone(),
             load_str: static load_str.clone(),
+            load_sfld: static load_sfld.clone(),
+            store_sfld: static store_sfld.clone(),
         },
         params(method_id: i32, args: [object]),
         result: object,
@@ -528,111 +873,73 @@ pub fn emit(
                         let n: i32 = read_u16(ip); ip += 2;
                         let v: object = pop(); locals[n] = v;
                     }
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a + b; push_i4(s); } // 9  Add
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a - b; push_i4(s); } // 10 Sub
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a * b; push_i4(s); } // 11 Mul
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a / b; push_i4(s); } // 12 Div
-                    case {                                                      // 13 DivUn
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let s: i32 = raw |e| { a.load(e); b.load(e); e.op(OpCode::Div_Un); };
-                        push_i4(s);
-                    }
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a % b; push_i4(s); } // 14 Rem
-                    case {                                                      // 15 RemUn
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let s: i32 = raw |e| { a.load(e); b.load(e); e.op(OpCode::Rem_Un); };
-                        push_i4(s);
-                    }
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a & b; push_i4(s); } // 16 And
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a | b; push_i4(s); } // 17 Or
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a ^ b; push_i4(s); } // 18 Xor
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a << b; push_i4(s); } // 19 Shl
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a >> b; push_i4(s); } // 20 Shr
-                    case {                                                      // 21 ShrUn
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let s: i32 = raw |e| { a.load(e); b.load(e); e.op(OpCode::Shr_Un); };
-                        push_i4(s);
-                    }
-                    case {                                                      // 22 Neg
-                        let a: i32 = pop_i4();
-                        let s: i32 = raw |e| { a.load(e); e.op(OpCode::Neg); };
-                        push_i4(s);
-                    }
-                    case {                                                      // 23 Not
-                        let a: i32 = pop_i4();
-                        let s: i32 = raw |e| { a.load(e); e.op(OpCode::Not); };
-                        push_i4(s);
-                    }
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a == b; push_i4(s); } // 24 Ceq
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a > b; push_i4(s); }  // 25 Cgt
-                    case {                                                      // 26 CgtUn
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let s: i32 = raw |e| { a.load(e); b.load(e); e.op(OpCode::Cgt_Un); };
-                        push_i4(s);
-                    }
-                    case { let b: i32 = pop_i4(); let a: i32 = pop_i4(); let s: i32 = a < b; push_i4(s); }  // 27 Clt
-                    case {                                                      // 28 CltUn
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let s: i32 = raw |e| { a.load(e); b.load(e); e.op(OpCode::Clt_Un); };
-                        push_i4(s);
-                    }
+                    case { add_op(); }                                          // 9  Add
+                    case { sub_op(); }                                          // 10 Sub
+                    case { mul_op(); }                                          // 11 Mul
+                    case { div_op(); }                                          // 12 Div
+                    case { div_un_op(); }                                       // 13 DivUn
+                    case { rem_op(); }                                          // 14 Rem
+                    case { rem_un_op(); }                                       // 15 RemUn
+                    case { and_op(); }                                          // 16 And
+                    case { or_op(); }                                           // 17 Or
+                    case { xor_op(); }                                          // 18 Xor
+                    case { shl_op(); }                                          // 19 Shl
+                    case { shr_op(); }                                          // 20 Shr
+                    case { shr_un_op(); }                                       // 21 ShrUn
+                    case { neg_op(); }                                          // 22 Neg
+                    case { not_op(); }                                          // 23 Not
+                    case { let s: i32 = cmp_eq(); push_i4(s); }                 // 24 Ceq
+                    case { let s: i32 = cmp_gt(); push_i4(s); }                 // 25 Cgt
+                    case { let s: i32 = cmp_gt_un(); push_i4(s); }              // 26 CgtUn
+                    case { let s: i32 = cmp_lt(); push_i4(s); }                 // 27 Clt
+                    case { let s: i32 = cmp_lt_un(); push_i4(s); }              // 28 CltUn
                     case { ip = read_i4(ip); }                                  // 29 Br
                     case {                                                      // 30 Brtrue
-                        let c: i32 = pop_i4();
+                        let c: i32 = pop_bool();
                         if c { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 31 Brfalse
-                        let c: i32 = pop_i4();
+                        let c: i32 = pop_bool();
                         if c { ip += 4; } else { ip = read_i4(ip); }
                     }
                     case {                                                      // 32 Beq
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let eq: i32 = a == b;
+                        let eq: i32 = cmp_eq();
                         if eq { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 33 BneUn
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let eq: i32 = a == b;
+                        let eq: i32 = cmp_eq();
                         if eq { ip += 4; } else { ip = read_i4(ip); }
                     }
                     case {                                                      // 34 Bge  (!(a < b))
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let lt: i32 = a < b;
+                        let lt: i32 = cmp_lt();
                         if lt { ip += 4; } else { ip = read_i4(ip); }
                     }
                     case {                                                      // 35 BgeUn (!(a <un b))
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let lt: i32 = raw |e| { a.load(e); b.load(e); e.op(OpCode::Clt_Un); };
+                        let lt: i32 = cmp_lt_un();
                         if lt { ip += 4; } else { ip = read_i4(ip); }
                     }
                     case {                                                      // 36 Bgt
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let gt: i32 = a > b;
+                        let gt: i32 = cmp_gt();
                         if gt { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 37 BgtUn
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let gt: i32 = raw |e| { a.load(e); b.load(e); e.op(OpCode::Cgt_Un); };
+                        let gt: i32 = cmp_gt_un();
                         if gt { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 38 Ble  (!(a > b))
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let gt: i32 = a > b;
+                        let gt: i32 = cmp_gt();
                         if gt { ip += 4; } else { ip = read_i4(ip); }
                     }
                     case {                                                      // 39 BleUn (!(a >un b))
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let gt: i32 = raw |e| { a.load(e); b.load(e); e.op(OpCode::Cgt_Un); };
+                        let gt: i32 = cmp_gt_un();
                         if gt { ip += 4; } else { ip = read_i4(ip); }
                     }
                     case {                                                      // 40 Blt
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let lt: i32 = a < b;
+                        let lt: i32 = cmp_lt();
                         if lt { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 41 BltUn
-                        let b: i32 = pop_i4(); let a: i32 = pop_i4();
-                        let lt: i32 = raw |e| { a.load(e); b.load(e); e.op(OpCode::Clt_Un); };
+                        let lt: i32 = cmp_lt_un();
                         if lt { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 42 Switch
@@ -667,6 +974,23 @@ pub fn emit(
                         let n: i32 = read_u16(ip); ip += 2;
                         load_str(n);
                     }
+                    case {                                                      // 47 Ldsfld
+                        let n: i32 = read_u16(ip); ip += 2;
+                        load_sfld(n);
+                    }
+                    case {                                                      // 48 Stsfld
+                        let n: i32 = read_u16(ip); ip += 2;
+                        store_sfld(n);
+                    }
+                    case {                                                      // 49 LdcI8
+                        let v: i64 = read_i8(ip); ip += 8; push_i8(v);
+                    }
+                    case { conv_i4(); }                                         // 50 ConvI4
+                    case { conv_i8(); }                                         // 51 ConvI8
+                    case { conv_u4(); }                                         // 52 ConvU4
+                    case { conv_u8(); }                                         // 53 ConvU8
+                    case { conv_u1(); }                                         // 54 ConvU1
+                    case { conv_u2(); }                                         // 55 ConvU2
                     default { }                                                 // unreachable (supported gate)
                 }
             }
