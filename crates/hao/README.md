@@ -113,7 +113,9 @@ string or a `(namespace, name)` pair — so querying mirrors `import_type`.
 
 Members of other loaded modules are referenced with `import_foreign_method`,
 `import_foreign_type` and `import_foreign_signature`, which copy the needed type and assembly
-references across.
+references across. `import_foreign_custom_attribute` (and the `copy_attributes_from` convenience)
+deep-imports an attribute the same way, rewriting only its constructor and copying the encoded
+value blob verbatim.
 
 ## Custom attributes
 

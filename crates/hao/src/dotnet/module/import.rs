@@ -595,4 +595,126 @@ impl Module {
             MemberRefSig::Field(FieldSig { ty }),
         )))
     }
+
+    /// Deep-imports a custom attribute that belongs to `source` so it can be
+    /// applied to an entry of this module, returning a `self`-owned copy.
+    ///
+    /// Only the [`constructor`](CustomAttribute::constructor) is rewritten: its
+    /// method or member reference is imported through the `import_foreign_*`
+    /// family (so its attribute type and assembly are pulled in). The encoded
+    /// [`value`](CustomAttribute::value) blob is copied verbatim — it stores any
+    /// type references as reflection type-name strings (II.23.3), not metadata
+    /// tokens, so it needs no rewriting.
+    ///
+    /// Like the rest of the family, this must run before `source` is dropped.
+    pub fn import_foreign_custom_attribute(
+        &mut self,
+        attribute: &CustomAttribute,
+        source: &Module,
+    ) -> Result<CustomAttribute> {
+        let constructor = match &attribute.constructor {
+            CustomAttributeCtor::Method(m) => {
+                CustomAttributeCtor::try_from(self.import_foreign_method(m, source)?)
+                    .map_err(|_| HaoError::Import("attribute constructor is not a method".into()))?
+            }
+            CustomAttributeCtor::MemberRef(r) => {
+                let (parent, name, signature) = {
+                    let r = r.get();
+                    (r.parent.as_type(), r.name.clone(), r.signature.clone())
+                };
+                let parent = parent.ok_or_else(|| {
+                    HaoError::Import("attribute constructor's parent isn't a type".into())
+                })?;
+                let parent = self.import_foreign_type(&parent, source)?;
+                let signature = match signature {
+                    MemberRefSig::Method(sig) => {
+                        MemberRefSig::Method(self.import_foreign_method_sig(&sig, source)?)
+                    }
+                    MemberRefSig::Field(sig) => MemberRefSig::Field(FieldSig {
+                        ty: self.import_foreign_signature(&sig.ty, source)?,
+                    }),
+                };
+                CustomAttributeCtor::MemberRef(self.import_member_ref(parent, &name, signature))
+            }
+        };
+        Ok(CustomAttribute {
+            constructor,
+            value: attribute.value.clone(),
+        })
+    }
+
+    /// Deep-imports every attribute carried by `holder` — a type, method, field,
+    /// property, event or parameter of `source` — returning `self`-owned copies
+    /// ready to attach to an entry of this module. A convenience over
+    /// [`import_foreign_custom_attribute`](Self::import_foreign_custom_attribute).
+    pub fn copy_attributes_from(
+        &mut self,
+        holder: &impl HasCustomAttributes,
+        source: &Module,
+    ) -> Result<Vec<CustomAttribute>> {
+        holder
+            .custom_attributes()
+            .iter()
+            .map(|a| self.import_foreign_custom_attribute(a, source))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::prelude::well_known::SystemType;
+    use crate::prelude::*;
+
+    /// Deep-importing an attribute rewrites its constructor into `dest` while the
+    /// encoded value blob is carried over byte for byte.
+    #[test]
+    fn import_foreign_custom_attribute_rewrites_ctor_keeps_blob() {
+        // Source: an attribute type with a `(string)` ctor, applied to a target.
+        let mut source = Module::new("Lib", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let attribute_base = source.corlib_type(SystemType::Attribute).unwrap();
+        let attr_ty = source.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Lib",
+            "MarkAttribute",
+            Some(attribute_base),
+        ));
+        let ctor = attr_ty.add_method(Method::new_ctor(vec![TypeSig::STRING]));
+
+        let value = CustomAttributeValue {
+            fixed: vec!["hello".into()],
+            named: vec![],
+        };
+        let attribute = CustomAttribute::new(CustomAttributeCtor::Method(ctor), &value).unwrap();
+        let blob = attribute.value.clone();
+
+        let object = source.corlib_type(SystemType::Object).unwrap();
+        let target = source.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Lib",
+            "Target",
+            Some(object),
+        ));
+        target.get_mut().custom_attributes.push(attribute);
+
+        // Import into a fresh module while `source` is still alive.
+        let mut dest = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let imported = {
+            let holder = target.get();
+            dest.copy_attributes_from(&*holder, &source).unwrap()
+        };
+        assert_eq!(imported.len(), 1);
+        let ca = &imported[0];
+
+        // The blob survives verbatim and the ctor resolves inside `dest`.
+        assert_eq!(ca.value, blob);
+        assert_eq!(ca.type_name(), "Lib.MarkAttribute");
+        match &ca.constructor {
+            CustomAttributeCtor::MemberRef(r) => {
+                assert_eq!(r.get().name, ".ctor");
+                assert!(dest.member_refs.iter().any(|m| m.key() == r.key()));
+            }
+            other => panic!("expected a member ref ctor, got {:?}", other),
+        }
+        assert!(dest.find_assembly_ref("Lib").is_some());
+    }
 }
