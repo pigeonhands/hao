@@ -15,10 +15,30 @@
 //! labels to these offsets, the same single-map remap the block emitter already
 //! does for IL.
 //!
-//! This is the v1 integer core (consts, args/locals, arithmetic/bitwise,
-//! comparisons, branches, `ret`). Floats, conversions, arrays and strings join
-//! in later slices; a method using anything not yet modeled is simply left
-//! unvirtualized (see the `supported` gate, added with the compiler).
+//! This is the 32-bit integer core (consts, args/locals, arithmetic/bitwise,
+//! comparisons, branches, `ret`) plus method calls, `ldstr`, and field access —
+//! instance (`ldfld`) and static (`ldsfld`/`stsfld`). A method using anything
+//! not yet modeled is simply left unvirtualized (see the `supported` gate, added
+//! with the compiler).
+//!
+//! **Deferred (keep in lockstep with `hao-deob`'s `vm::lift_one`):** several
+//! capabilities are intentionally *not* modeled yet, so adding any one means
+//! adding a `VmInstr` variant + tag here, a `translate` arm + eligibility in the
+//! compiler, an interpreter handler, and a `lift_one` arm in the devirtualizer —
+//! all four together. The deferred set, roughly by cost:
+//! - **`ldc.i8` / `conv.*` / Int64 arithmetic** — needs the value model widened
+//!   from int-only to int+long. The boxed `object[]` stack already holds a long,
+//!   but the shared, type-erased arithmetic/compare/branch opcodes would each
+//!   need runtime int-vs-long dispatch (or a stack-type tracker feeding typed
+//!   opcodes), and the devirt lifter would need to infer each local's type
+//!   instead of declaring every slot `int32`.
+//! - **Floating point** (`ldc.r4`/`ldc.r8`, `conv.r*`, float arithmetic) — a
+//!   third stack element type with its own ordered/unordered compare rules.
+//! - **Arrays** (`newarr`/`ldelem*`/`stelem*`/`ldlen`) — element-typed memory.
+//! - **`ldflda`/`stfld`** — managed pointers / instance field writes.
+//! - **`box`/`unbox`** — boxing a value type named by a token.
+//! - **Exception regions** — try/catch/finally handler tables (the compiler
+//!   already rejects any method that has them).
 //!
 //! The canonical tag bytes are fixed here, but a build does not have to use
 //! them: [`TagPermutation`] remaps the leading tag byte at the encode/decode
@@ -146,6 +166,10 @@ pub enum VmInstr {
     },
     /// Load an instance field: pop the object, push `Fields[field]`'s value.
     Ldfld(u16),
+    /// Load a static field: push `Fields[field]`'s value (no receiver).
+    Ldsfld(u16),
+    /// Store a static field: pop a value into `Fields[field]` (no receiver).
+    Stsfld(u16),
     /// Push string literal `Strings[string]`.
     Ldstr(u16),
 
@@ -244,11 +268,13 @@ mod tag {
     pub const CALL: u8 = 44;
     pub const LDFLD: u8 = 45;
     pub const LDSTR: u8 = 46;
+    pub const LDSFLD: u8 = 47;
+    pub const STSFLD: u8 = 48;
 }
 
 /// The number of distinct VM opcodes; the interpreter's dispatch table has this
 /// many entries (tags are `0..OPCODE_COUNT`).
-pub const OPCODE_COUNT: usize = (tag::LDSTR as usize) + 1;
+pub const OPCODE_COUNT: usize = (tag::STSFLD as usize) + 1;
 
 /// A per-build remapping of the opcode tag byte.
 ///
@@ -337,7 +363,9 @@ impl VmInstr {
             | VmInstr::BltUn(_) => 1 + 4,
             VmInstr::Switch(targets) => 1 + 4 + targets.len() * 4,
             VmInstr::Call { .. } => 1 + 2 + 1 + 1,
-            VmInstr::Ldfld(_) | VmInstr::Ldstr(_) => 1 + 2,
+            VmInstr::Ldfld(_) | VmInstr::Ldsfld(_) | VmInstr::Stsfld(_) | VmInstr::Ldstr(_) => {
+                1 + 2
+            }
             // Every nullary instruction is a lone tag byte.
             _ => 1,
         }
@@ -415,6 +443,8 @@ impl VmInstr {
                 out.push(*flags);
             }
             VmInstr::Ldfld(n) => push_u16(out, tag::LDFLD, *n),
+            VmInstr::Ldsfld(n) => push_u16(out, tag::LDSFLD, *n),
+            VmInstr::Stsfld(n) => push_u16(out, tag::STSFLD, *n),
             VmInstr::Ldstr(n) => push_u16(out, tag::LDSTR, *n),
 
             VmInstr::Ret => out.push(tag::RET),
@@ -522,6 +552,8 @@ impl VmInstr {
                 }
             }
             tag::LDFLD => VmInstr::Ldfld(read_u16(bytes, pos)?),
+            tag::LDSFLD => VmInstr::Ldsfld(read_u16(bytes, pos)?),
+            tag::STSFLD => VmInstr::Stsfld(read_u16(bytes, pos)?),
             tag::LDSTR => VmInstr::Ldstr(read_u16(bytes, pos)?),
 
             tag::RET => VmInstr::Ret,
@@ -657,6 +689,8 @@ mod tests {
                 flags: call_flags::HAS_THIS | call_flags::PUSH_RESULT,
             },
             VmInstr::Ldfld(6),
+            VmInstr::Ldsfld(8),
+            VmInstr::Stsfld(9),
             VmInstr::Ldstr(7),
             VmInstr::Ret,
         ]

@@ -58,7 +58,8 @@ has no runtime dependency. First target: **ConfuserEx**.
       bytecode blob + LCG key, the opcode-tag permutation (`OpMap`), the per-method entry offsets,
       and the method/field/string tables, then decrypt and decode each method (reusing hao-obf's
       public ISA decoder) and lift every `VmInstr` back to CIL onto its stub — so the `HaoVm` type
-      falls dead and is removed
+      falls dead and is removed. Covers the integer core, calls, `ldstr` and field access
+      (`ldfld`/`ldsfld`/`stsfld`); locals are modeled as `int32` (int+long widening is future work)
 - [x] symbol recovery (`passes::rename`): restore original names from an hao-obf `symbols.map`
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
 - [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, resource decryption,

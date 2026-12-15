@@ -123,6 +123,11 @@ pub fn emit(
         "GetValue",
         MethodSig::new_instance(TypeSig::OBJECT, vec![TypeSig::OBJECT]),
     )?;
+    let field_set = module.import_method(
+        ("System.Reflection", "FieldInfo"),
+        "SetValue",
+        MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::OBJECT, TypeSig::OBJECT]),
+    )?;
     let get_method = module.import_method(
         ("System.Reflection", "MethodBase"),
         "GetMethodFromHandle",
@@ -471,6 +476,31 @@ pub fn emit(
                 .ret();
         }),
     );
+    // LoadStaticField(idx): Push(Fields[idx].GetValue(null));  (static → null obj)
+    let load_sfld = helper(
+        "LoadStaticField",
+        TypeSig::VOID,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            e.ldsfld(fields_f.clone()).ldarg(0).op(OpCode::Ldelem_Ref);
+            e.ldnull()
+                .callvirt(field_get.clone())
+                .call(push.clone())
+                .ret();
+        }),
+    );
+    // StoreStaticField(idx): v = Pop(); Fields[idx].SetValue(null, v);
+    let store_sfld = helper(
+        "StoreStaticField",
+        TypeSig::VOID,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            let v = e.declare_local(TypeSig::OBJECT);
+            e.call(pop.clone()).stloc(v);
+            e.ldsfld(fields_f.clone()).ldarg(0).op(OpCode::Ldelem_Ref);
+            e.ldnull().ldloc(v).callvirt(field_set.clone()).ret();
+        }),
+    );
 
     // ── the dispatcher, Run(int methodId, object[] args) -> object ──
     let object_for_locals = object.clone();
@@ -491,6 +521,8 @@ pub fn emit(
             invoke: static invoke.clone(),
             load_field: static load_field.clone(),
             load_str: static load_str.clone(),
+            load_sfld: static load_sfld.clone(),
+            store_sfld: static store_sfld.clone(),
         },
         params(method_id: i32, args: [object]),
         result: object,
@@ -666,6 +698,14 @@ pub fn emit(
                     case {                                                      // 46 Ldstr
                         let n: i32 = read_u16(ip); ip += 2;
                         load_str(n);
+                    }
+                    case {                                                      // 47 Ldsfld
+                        let n: i32 = read_u16(ip); ip += 2;
+                        load_sfld(n);
+                    }
+                    case {                                                      // 48 Stsfld
+                        let n: i32 = read_u16(ip); ip += 2;
+                        store_sfld(n);
                     }
                     default { }                                                 // unreachable (supported gate)
                 }

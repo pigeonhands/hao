@@ -178,6 +178,16 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Ldfld(idx)
         }
+        O::Ldsfld => {
+            let tok = token(insn)?;
+            let idx = push_index(&mut tables.fields, tok)?;
+            VmInstr::Ldsfld(idx)
+        }
+        O::Stsfld => {
+            let tok = token(insn)?;
+            let idx = push_index(&mut tables.fields, tok)?;
+            VmInstr::Stsfld(idx)
+        }
         O::Ldstr => {
             let s = match &insn.operand {
                 Operand::String(s) => s.clone(),
@@ -499,7 +509,7 @@ mod tests {
 
     #[test]
     fn unsupported_opcode_is_rejected() {
-        // ldsfld is not in the v1 subset.
+        // ldarg.0 is in the modeled subset.
         let body = Emitter::build(|e| {
             e.op(OpCode::Ldarg_0);
             e.ret();

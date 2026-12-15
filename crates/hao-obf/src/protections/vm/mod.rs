@@ -16,9 +16,10 @@
 //!
 //! The modeled subset is the 32-bit integer core (consts, args/locals,
 //! arithmetic/bitwise, comparisons, branches) plus method **calls** — `call`,
-//! `callvirt` and `newobj` invoked by reflection — `ldfld` and `ldstr`. The
-//! outer method signature must still be `int(int…)` (the stub's ABI); anything
-//! the body uses beyond the subset leaves the method unvirtualized.
+//! `callvirt` and `newobj` invoked by reflection — `ldstr`, and field access:
+//! instance (`ldfld`) and static (`ldsfld`/`stsfld`). The outer method signature
+//! must still be `int(int…)` (the stub's ABI); anything the body uses beyond the
+//! subset leaves the method unvirtualized.
 
 pub mod compiler;
 pub mod interp_emit;
@@ -38,8 +39,8 @@ use crate::Result;
 ///
 /// Virtualizes static `int(int…)` methods with no exception handlers whose body
 /// uses only the opcodes [`compiler::supported`] admits — the integer core plus
-/// reflection-invoked calls (`call`/`callvirt`/`newobj`), `ldfld` and `ldstr`.
-/// Anything else is left untouched.
+/// reflection-invoked calls (`call`/`callvirt`/`newobj`), `ldstr`, and field
+/// access (`ldfld`/`ldsfld`/`stsfld`). Anything else is left untouched.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Vm {}

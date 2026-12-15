@@ -433,6 +433,112 @@ fn virtualized_calls_run_the_same_under_dotnet() {
     }
 }
 
+/// A console app exercising static-field access: a `static int Counter`, and a
+/// `Bump(int n) -> int` that does `Counter = Counter + n; return Counter;`
+/// (`ldsfld`, `stsfld`). `Main` prints `Bump(5)` then `Bump(3)` → 5, 8.
+fn static_field_module() -> Module {
+    let mut module = Module::new("VmSf", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let counter = program.add_field(Field::public_static(
+        "Counter",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    // int Bump(int n) { Counter = Counter + n; return Counter; }
+    let bump = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Bump",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldsfld(counter.clone())
+                .ldarg(0)
+                .op(OpCode::Add)
+                .stsfld(counter.clone());
+            e.ldsfld(counter.clone()).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(5)
+                .emit(Instruction::call(bump.clone()))
+                .emit(Instruction::call(write_line_int.clone()));
+            e.ldc_i4(3)
+                .emit(Instruction::call(bump.clone()))
+                .emit(Instruction::call(write_line_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// `Bump` reads and writes a static field through the VM (`ldsfld`/`stsfld`) and
+/// still produces identical output under dotnet.
+#[test]
+fn virtualized_static_field_runs_the_same_under_dotnet() {
+    let reference = static_field_module();
+    let mut module = static_field_module();
+    Obfuscator::new()
+        .add_protection_for(Vm::new(), Scope::named("Bump"))
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Bump was virtualized");
+
+    // Bump's static-field access moved into the VM: no ldsfld/stsfld left in it.
+    let bump = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Bump")
+        .unwrap();
+    let body = bump.get().body.clone().unwrap();
+    assert!(
+        !body
+            .instructions
+            .iter()
+            .any(|i| matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)),
+        "Bump's static-field access moved into the VM"
+    );
+
+    let expected = run_named(&reference, "VmSf", "vm_sf_reference");
+    match (run_named(&module, "VmSf", "vm_sf"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "5\n8\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
 /// How many worker threads hammer the virtualized method, and how many times
 /// each recomputes it. Enough overlap that a *shared* (non-thread-local) VM
 /// operand stack would be corrupted by concurrent push/pop.

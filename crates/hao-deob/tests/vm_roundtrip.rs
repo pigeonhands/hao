@@ -96,7 +96,26 @@ fn build_module() -> Module {
         })),
     );
 
-    // static void Main() { WriteLine(Add(3,4)); WriteLine(Compute(0|1|5)); }
+    // static int Counter;  static int Tick(int n) { Counter = Counter + n; return Counter; }
+    let counter = program.add_field(Field::public_static(
+        "Counter",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let tick = program.add_method(
+        Method::public_static(
+            "Tick",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldsfld(counter.clone())
+                .ldarg(0)
+                .op(OpCode::Add)
+                .stsfld(counter.clone());
+            e.ldsfld(counter.clone()).ret();
+        })),
+    );
+
+    // static void Main() { WriteLine(Add(3,4)); WriteLine(Compute(0|1|5)); WriteLine(Tick(10|5)); }
     let main = program.add_method(
         Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
             Emitter::build(move |e| {
@@ -106,6 +125,9 @@ fn build_module() -> Module {
                     .call(write_int.clone());
                 for n in [0, 1, 5] {
                     e.ldc_i4(n).call(compute.clone()).call(write_int.clone());
+                }
+                for n in [10, 5] {
+                    e.ldc_i4(n).call(tick.clone()).call(write_int.clone());
                 }
                 e.ret();
             }),
@@ -148,12 +170,16 @@ fn devirtualizer_recovers_the_original_il() {
     let want_add = opcodes(&method_body(&original, "Add"));
     let want_helper = opcodes(&method_body(&original, "Helper"));
     let want_compute = opcodes(&method_body(&original, "Compute"));
+    let want_tick = opcodes(&method_body(&original, "Tick"));
     // `Compute` really does carry a switch, branches and a call.
     assert!(want_compute.contains(&OpCode::Switch));
     assert!(want_compute.contains(&OpCode::Call));
     assert!(want_compute
         .iter()
         .any(|o| matches!(o, OpCode::Bgt | OpCode::Bgt_S)));
+    // `Tick` really does read and write a static field.
+    assert!(want_tick.contains(&OpCode::Ldsfld));
+    assert!(want_tick.contains(&OpCode::Stsfld));
 
     let mut module = virtualized();
     // Obfuscated: the interpreter is present and `Compute` is now a stub calling
@@ -177,11 +203,12 @@ fn devirtualizer_recovers_the_original_il() {
     // Devirtualize directly (before any generic cleanup), so the recovered IL is
     // exactly the lifter's output.
     let n = hao_deob::engine::passes::vm::devirtualize(&mut module).unwrap();
-    assert_eq!(n, 3, "Add, Helper and Compute were all virtualized");
+    assert_eq!(n, 4, "Add, Helper, Compute and Tick were all virtualized");
 
     assert_eq!(opcodes(&method_body(&module, "Add")), want_add);
     assert_eq!(opcodes(&method_body(&module, "Helper")), want_helper);
     assert_eq!(opcodes(&method_body(&module, "Compute")), want_compute);
+    assert_eq!(opcodes(&method_body(&module, "Tick")), want_tick);
 }
 
 #[test]
@@ -230,8 +257,9 @@ fn devirtualized_assembly_runs_identically() {
     };
     let recovered = hao_deob::deobfuscate(virtualized()).unwrap();
     let got = run(&recovered, "vm_recovered").unwrap();
-    // Add(3,4)=7, Compute(0)=Helper(10)=20, Compute(1)=101, Compute(5)=25.
-    assert_eq!(baseline, "7\n20\n101\n25\n");
+    // Add(3,4)=7, Compute(0)=Helper(10)=20, Compute(1)=101, Compute(5)=25,
+    // Tick(10)=10, Tick(5)=15 (Counter accumulates).
+    assert_eq!(baseline, "7\n20\n101\n25\n10\n15\n");
     assert_eq!(
         got, baseline,
         "devirtualized program must match the original"

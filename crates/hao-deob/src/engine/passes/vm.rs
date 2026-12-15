@@ -24,6 +24,21 @@
 //!
 //! The leftover `HaoVm` type is then unreferenced (every stub now runs real
 //! code) and removed by the hao-obf protector's scaffolding cleanup.
+//!
+//! **Lockstep with hao-obf's ISA.** [`lift_one`] is the exact inverse of the
+//! compiler's `translate`, so it carries a `V::…` arm for every [`VmInstr`]
+//! variant. Covered: the 32-bit integer core (consts, args/locals, arithmetic/
+//! bitwise, comparisons, branches, `ret`), method calls, `ldstr`, and field
+//! access — instance (`ldfld`) and static (`ldsfld`/`stsfld`). Every slot a
+//! `Ldloc`/`Stloc` touches is declared `int32` (the modeled subset is int-only),
+//! so widening the value model to int+long would mean teaching [`lift`] to
+//! infer each local's type rather than assuming `int32`.
+//!
+//! **Deferred (keep in step with `vm::isa`'s deferred list):** when hao-obf adds
+//! any of `ldc.i8`/`conv.*`/Int64 arithmetic, floating point, arrays
+//! (`newarr`/`ldelem`/`stelem`/`ldlen`), `ldflda`/`stfld`, `box`/`unbox`, or
+//! exception regions, a matching `lift_one` arm (and, for i64/float, local
+//! type inference) must land here in the same change.
 
 use std::collections::HashMap;
 
@@ -431,6 +446,22 @@ fn lift_one(
                 .cloned()
                 .ok_or_else(|| Error::Deob(format!("vm: field index {n} out of range")))?;
             e.ldfld(tok);
+        }
+        V::Ldsfld(n) => {
+            let tok = tables
+                .fields
+                .get(*n as usize)
+                .cloned()
+                .ok_or_else(|| Error::Deob(format!("vm: field index {n} out of range")))?;
+            e.ldsfld(tok);
+        }
+        V::Stsfld(n) => {
+            let tok = tables
+                .fields
+                .get(*n as usize)
+                .cloned()
+                .ok_or_else(|| Error::Deob(format!("vm: field index {n} out of range")))?;
+            e.stsfld(tok);
         }
         V::Ldstr(n) => {
             let s = tables
