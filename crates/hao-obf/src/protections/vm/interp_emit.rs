@@ -28,7 +28,7 @@ use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 
-use super::isa::{TagPermutation, OPCODE_COUNT};
+use super::isa::{OperandCipher, TagPermutation, OPCODE_COUNT};
 use crate::Result;
 
 /// Operand-stack depth and local-slot count a virtualized method may use.
@@ -93,7 +93,13 @@ pub fn emit(
     tables: &super::compiler::Tables,
     perm: &TagPermutation,
     key: i32,
+    cipher: &OperandCipher,
 ) -> Result<HaoVm> {
+    // Per-build operand keys, baked as `ldc` literals into the read helpers so
+    // each inverts the cipher the compiler applied (XOR is self-inverse). A zero
+    // key emits no XOR, so an identity cipher reproduces the pre-cipher IL.
+    let (key_u16, key_i32, key_i64) = (cipher.u16_key, cipher.i32_key, cipher.i64_key);
+
     let object = module.corlib_type(SystemType::Object)?;
     let byte = module.corlib_type(SystemType::Byte)?;
     let int = module.corlib_type(SystemType::Int32)?;
@@ -254,7 +260,7 @@ pub fn emit(
                 .ret();
         }),
     );
-    // return Code[ip] | Code[ip+1]<<8
+    // return (Code[ip] | Code[ip+1]<<8) ^ key_u16   (the cipher's inverse)
     let read_u16 = helper(
         "ReadU16",
         TypeSig::INT32,
@@ -268,10 +274,14 @@ pub fn emit(
                 .op(OpCode::Ldelem_U1)
                 .ldc_i4(8)
                 .op(OpCode::Shl);
-            e.op(OpCode::Or).ret();
+            e.op(OpCode::Or);
+            if key_u16 != 0 {
+                e.ldc_i4(key_u16 as i32).op(OpCode::Xor);
+            }
+            e.ret();
         }),
     );
-    // return Code[ip] | Code[ip+1]<<8 | Code[ip+2]<<16 | Code[ip+3]<<24
+    // return (Code[ip] | Code[ip+1]<<8 | Code[ip+2]<<16 | Code[ip+3]<<24) ^ key_i32
     let read_i4 = helper(
         "ReadI4",
         TypeSig::INT32,
@@ -287,6 +297,9 @@ pub fn emit(
                     .ldc_i4(8 * k)
                     .op(OpCode::Shl)
                     .op(OpCode::Or);
+            }
+            if key_i32 != 0 {
+                e.ldc_i4(key_i32).op(OpCode::Xor);
             }
             e.ret();
         }),
@@ -367,7 +380,7 @@ pub fn emit(
     // run the `int` or `long` form of the operation. One VM opcode therefore
     // serves both widths, so the compiler never has to track stack types.
 
-    // ReadI8(ip): the little-endian int64 at Code[ip..ip+8].
+    // ReadI8(ip): the little-endian int64 at Code[ip..ip+8], XORed by key_i64.
     let read_i8 = helper(
         "ReadI8",
         TypeSig::INT64,
@@ -387,6 +400,9 @@ pub fn emit(
                     .ldc_i4(8 * k)
                     .op(OpCode::Shl)
                     .op(OpCode::Or);
+            }
+            if key_i64 != 0 {
+                e.ldc_i8(key_i64).op(OpCode::Xor);
             }
             e.ret();
         }),

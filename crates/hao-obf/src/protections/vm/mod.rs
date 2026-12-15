@@ -29,7 +29,7 @@ pub mod stub;
 use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
 
-use self::isa::{TagPermutation, OPCODE_COUNT};
+use self::isa::{OperandCipher, TagPermutation, OPCODE_COUNT};
 use crate::pipeline::{Context, Protection};
 use crate::Result;
 
@@ -72,8 +72,10 @@ impl Protection for Vm {
         // never themselves virtualized.
         let methods: Vec<Entry<Method>> = cx.target_methods().collect();
 
-        // Per-build hardening: a shuffled opcode-tag alphabet and an encryption
-        // key for the bytecode blob, both drawn from this run's RNG.
+        // Per-build hardening, all drawn from this run's RNG: a shuffled
+        // opcode-tag alphabet, an encryption key for the bytecode blob, and an
+        // operand cipher that XOR-keys every slot index, immediate and branch
+        // target so two builds share no operand bytes.
         let mut rng = cx.rng.stream(self.name());
         let mut forward = [0u8; OPCODE_COUNT];
         for (i, slot) in forward.iter_mut().enumerate() {
@@ -82,6 +84,11 @@ impl Protection for Vm {
         rng.shuffle(&mut forward);
         let perm = TagPermutation::new(forward);
         let key = rng.next_u32() as i32;
+        let cipher = OperandCipher {
+            u16_key: rng.next_u32() as u16,
+            i32_key: rng.next_u32() as i32,
+            i64_key: rng.next_u64() as i64,
+        };
 
         // Compile each eligible method into the shared blob; record its entry.
         // The method/field/string tables are shared too, so a call/ldfld/ldstr
@@ -107,7 +114,8 @@ impl Protection for Vm {
                 tables.fields.len(),
                 tables.strings.len(),
             );
-            let Ok(bytecode) = compiler::compile_with(body, base, &mut tables, &perm) else {
+            let Ok(bytecode) = compiler::compile_with(body, base, &mut tables, &perm, &cipher)
+            else {
                 tables.methods.truncate(saved.0);
                 tables.fields.truncate(saved.1);
                 tables.strings.truncate(saved.2);
@@ -123,7 +131,7 @@ impl Protection for Vm {
             return Ok(());
         }
 
-        let vm = interp_emit::emit(cx.module, &blob, &entries, &tables, &perm, key)?;
+        let vm = interp_emit::emit(cx.module, &blob, &entries, &tables, &perm, key, &cipher)?;
         for (method, id) in &chosen {
             stub::install(cx.module, method, &vm.run, *id)?;
         }

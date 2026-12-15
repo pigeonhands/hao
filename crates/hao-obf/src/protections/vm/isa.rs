@@ -44,10 +44,11 @@
 //!   already rejects any method that has them).
 //!
 //! The canonical tag bytes are fixed here, but a build does not have to use
-//! them: [`TagPermutation`] remaps the leading tag byte at the encode/decode
-//! boundary (via [`encode_with`](VmInstr::encode_with) /
-//! [`decode_with`](VmInstr::decode_with)) without changing [`VmInstr`], so each
-//! obfuscation run ships a shuffled tag alphabet.
+//! them: [`TagPermutation`] remaps the leading tag byte and [`OperandCipher`]
+//! XORs the operand values, both at the encode boundary (via
+//! [`encode_with`](VmInstr::encode_with)) without changing [`VmInstr`]. So each
+//! obfuscation run ships a shuffled tag alphabet *and* per-build-keyed operands;
+//! two builds of the same method share no bytes beyond structure.
 
 /// A single decoded VM instruction. Branch operands are absolute offsets into
 /// the bytecode stream.
@@ -311,11 +312,11 @@ pub const OPCODE_COUNT: usize = (tag::CONV_U2 as usize) + 1;
 ///
 /// The canonical tags above are fixed in the source, but each obfuscation run
 /// writes the blob with a shuffled tag alphabet so two builds of the same method
-/// look different and a reader cannot match tags against this table. Only the
-/// leading tag byte of each instruction is remapped; operands are untouched. The
-/// emitted interpreter carries the [`inverse`](Self::inverse) table (as its
-/// `OpMap` field) and maps each fetched tag back to its canonical index before
-/// dispatching.
+/// look different and a reader cannot match tags against this table. This remaps
+/// only the leading tag byte; operand *values* are randomized separately by
+/// [`OperandCipher`]. The emitted interpreter carries the
+/// [`inverse`](Self::inverse_table) table (as its `OpMap` field) and maps each
+/// fetched tag back to its canonical index before dispatching.
 #[derive(Debug, Clone)]
 pub struct TagPermutation {
     /// `forward[canonical] = tag byte written to the blob`.
@@ -352,6 +353,93 @@ impl TagPermutation {
     /// can map each fetched tag back before dispatch.
     pub fn inverse_table(&self) -> &[u8; OPCODE_COUNT] {
         &self.inverse
+    }
+}
+
+/// A per-build cipher over instruction *operand values* (not the tag byte,
+/// which [`TagPermutation`] owns). Each rich operand width carries its own XOR
+/// key drawn from the build RNG, so two builds encode the same slot index,
+/// immediate or branch target as different bytes.
+///
+/// XOR is self-inverse: the compiler applies the key at encode time
+/// ([`VmInstr::encode_with`]) and the interpreter's operand-read helpers
+/// (`ReadU16`/`ReadI4`/`ReadI8`) XOR the same key back as they decode. The keys
+/// live only as `ldc` literals inside those helpers, so — unlike the tag
+/// `OpMap` — no extra blob field is needed. The 1-byte `Call` operands
+/// (`argc`/`flags`) are deliberately left plaintext: they are read through the
+/// same byte helper as the opcode tag, which [`TagPermutation`] already covers.
+#[derive(Debug, Clone, Copy)]
+pub struct OperandCipher {
+    /// XOR key for `u16` operands: slot indices and the `Call` method-table
+    /// index.
+    pub u16_key: u16,
+    /// XOR key for 32-bit operands: `ldc.i4` immediates, branch targets, and the
+    /// `switch` count and each of its table entries.
+    pub i32_key: i32,
+    /// XOR key for `ldc.i8` 64-bit immediates.
+    pub i64_key: i64,
+}
+
+impl OperandCipher {
+    /// The no-op cipher (all keys zero): XOR leaves every operand unchanged, so
+    /// encoding matches the plain [`VmInstr::encode`]. Used by the plaintext
+    /// [`compile`](super::compiler::compile) path and the decode tests.
+    pub fn identity() -> Self {
+        Self {
+            u16_key: 0,
+            i32_key: 0,
+            i64_key: 0,
+        }
+    }
+
+    /// Returns a copy of `instr` with its operand values XORed by the matching
+    /// key. Self-inverse (the same call enciphers and deciphers). The `switch`
+    /// *count* is not an operand of [`VmInstr`] — it is derived from the target
+    /// list at encode time — so [`VmInstr::encode_with`] ciphers it separately.
+    fn apply(&self, instr: &VmInstr) -> VmInstr {
+        let k16 = self.u16_key;
+        let k32 = self.i32_key as u32;
+        match instr {
+            VmInstr::LdcI4(v) => VmInstr::LdcI4(v ^ self.i32_key),
+            VmInstr::LdcI8(v) => VmInstr::LdcI8(v ^ self.i64_key),
+
+            VmInstr::Ldarg(n) => VmInstr::Ldarg(n ^ k16),
+            VmInstr::Starg(n) => VmInstr::Starg(n ^ k16),
+            VmInstr::Ldloc(n) => VmInstr::Ldloc(n ^ k16),
+            VmInstr::Stloc(n) => VmInstr::Stloc(n ^ k16),
+
+            VmInstr::Br(t) => VmInstr::Br(t ^ k32),
+            VmInstr::Brtrue(t) => VmInstr::Brtrue(t ^ k32),
+            VmInstr::Brfalse(t) => VmInstr::Brfalse(t ^ k32),
+            VmInstr::Beq(t) => VmInstr::Beq(t ^ k32),
+            VmInstr::BneUn(t) => VmInstr::BneUn(t ^ k32),
+            VmInstr::Bge(t) => VmInstr::Bge(t ^ k32),
+            VmInstr::BgeUn(t) => VmInstr::BgeUn(t ^ k32),
+            VmInstr::Bgt(t) => VmInstr::Bgt(t ^ k32),
+            VmInstr::BgtUn(t) => VmInstr::BgtUn(t ^ k32),
+            VmInstr::Ble(t) => VmInstr::Ble(t ^ k32),
+            VmInstr::BleUn(t) => VmInstr::BleUn(t ^ k32),
+            VmInstr::Blt(t) => VmInstr::Blt(t ^ k32),
+            VmInstr::BltUn(t) => VmInstr::BltUn(t ^ k32),
+            VmInstr::Switch(targets) => VmInstr::Switch(targets.iter().map(|t| t ^ k32).collect()),
+
+            VmInstr::Call {
+                method,
+                argc,
+                flags,
+            } => VmInstr::Call {
+                method: method ^ k16,
+                argc: *argc,
+                flags: *flags,
+            },
+            VmInstr::Ldfld(n) => VmInstr::Ldfld(n ^ k16),
+            VmInstr::Ldsfld(n) => VmInstr::Ldsfld(n ^ k16),
+            VmInstr::Stsfld(n) => VmInstr::Stsfld(n ^ k16),
+            VmInstr::Ldstr(n) => VmInstr::Ldstr(n ^ k16),
+
+            // Nullary instructions and ones with no rich operand are unchanged.
+            other => other.clone(),
+        }
     }
 }
 
@@ -479,12 +567,23 @@ impl VmInstr {
     }
 
     /// Appends this instruction's bytes with its leading tag byte remapped
-    /// through `perm` (operands unchanged). The canonical tag is always
-    /// [`encode`](Self::encode)'s first byte, so only that one byte is remapped.
-    pub fn encode_with(&self, out: &mut Vec<u8>, perm: &TagPermutation) {
+    /// through `perm` and its operand values enciphered by `cipher`. The
+    /// canonical tag is always [`encode`](Self::encode)'s first byte, so only
+    /// that one byte is remapped; the operand bytes come out pre-XORed because
+    /// `encode` runs on the already-ciphered instruction.
+    pub fn encode_with(&self, out: &mut Vec<u8>, perm: &TagPermutation, cipher: &OperandCipher) {
         let start = out.len();
-        self.encode(out);
+        cipher.apply(self).encode(out);
         out[start] = perm.forward[out[start] as usize];
+        // The `switch` count is written by `encode` from the target list's
+        // length, so `cipher.apply` can't reach it; XOR it here with the same
+        // 32-bit key so the interpreter's `ReadI4` inverts it like any other
+        // 32-bit operand.
+        if matches!(self, VmInstr::Switch(_)) {
+            let at = start + 1;
+            let count = u32::from_le_bytes(out[at..at + 4].try_into().unwrap());
+            out[at..at + 4].copy_from_slice(&(count ^ cipher.i32_key as u32).to_le_bytes());
+        }
     }
 
     /// Decodes one instruction from `bytes` starting at `*pos`, advancing `*pos`
@@ -795,8 +894,9 @@ mod tests {
         let instrs = sample();
         let mut permuted = Vec::new();
         let mut plain = Vec::new();
+        let plain_cipher = OperandCipher::identity();
         for i in &instrs {
-            i.encode_with(&mut permuted, &perm);
+            i.encode_with(&mut permuted, &perm, &plain_cipher);
             i.encode(&mut plain);
         }
         // The permuted stream is genuinely different (tags remapped)...
@@ -814,14 +914,85 @@ mod tests {
     }
 
     #[test]
-    fn identity_permutation_matches_plain_encoding() {
+    fn identity_tag_and_cipher_match_plain_encoding() {
         let perm = TagPermutation::identity();
+        let cipher = OperandCipher::identity();
         let instrs = sample();
         let (mut a, mut b) = (Vec::new(), Vec::new());
         for i in &instrs {
-            i.encode_with(&mut a, &perm);
+            i.encode_with(&mut a, &perm, &cipher);
             i.encode(&mut b);
         }
         assert_eq!(a, b);
+    }
+
+    /// A non-zero operand cipher (with the identity tag map, to isolate the
+    /// operand axis): the enciphered stream differs from the plain one, yet
+    /// XORing the same keys back recovers every operand — exactly the inverse
+    /// the interpreter's `ReadU16`/`ReadI4`/`ReadI8` helpers apply at run time.
+    ///
+    /// `Switch` is excluded here: its count is ciphered too (see
+    /// [`switch_count_and_targets_are_ciphered`]), which makes the stream
+    /// deliberately *not* walkable by the generic structural decoder without the
+    /// key — so it is checked at the byte level instead.
+    #[test]
+    fn operand_cipher_round_trips() {
+        let perm = TagPermutation::identity();
+        let cipher = OperandCipher {
+            u16_key: 0xBEEF,
+            i32_key: 0x1234_5678,
+            i64_key: -0x0123_4567_89AB_CDEF,
+        };
+
+        let instrs: Vec<VmInstr> = sample()
+            .into_iter()
+            .filter(|i| !matches!(i, VmInstr::Switch(_)))
+            .collect();
+        let mut ciphered = Vec::new();
+        let mut plain = Vec::new();
+        for i in &instrs {
+            i.encode_with(&mut ciphered, &perm, &cipher);
+            i.encode(&mut plain);
+        }
+        // Enciphering genuinely changes the bytes (the sample has rich operands).
+        assert_ne!(
+            ciphered, plain,
+            "a non-zero cipher changes the operand bytes"
+        );
+
+        // Decode the ciphered stream, then XOR each operand's key back and
+        // confirm we land on the originals.
+        let decoded: Vec<VmInstr> = decode_all_with(&ciphered, &perm)
+            .unwrap()
+            .into_iter()
+            .map(|(_, i)| cipher.apply(&i))
+            .collect();
+        assert_eq!(decoded, instrs);
+    }
+
+    /// The `switch` count *and* every table entry are XORed with the 32-bit key,
+    /// so the interpreter's `ReadI4` (which ciphers uniformly) inverts the count
+    /// just like a target. Checked at the byte level because a ciphered count
+    /// makes the stream unwalkable by the generic decoder.
+    #[test]
+    fn switch_count_and_targets_are_ciphered() {
+        let perm = TagPermutation::identity();
+        let cipher = OperandCipher {
+            u16_key: 0,
+            i32_key: 0x0BAD_F00D,
+            i64_key: 0,
+        };
+        let k = cipher.i32_key as u32;
+
+        let targets = [100u32, 200, 300];
+        let mut got = Vec::new();
+        VmInstr::Switch(targets.to_vec()).encode_with(&mut got, &perm, &cipher);
+
+        let mut want = vec![tag::SWITCH];
+        want.extend_from_slice(&((targets.len() as u32) ^ k).to_le_bytes());
+        for t in targets {
+            want.extend_from_slice(&(t ^ k).to_le_bytes());
+        }
+        assert_eq!(got, want);
     }
 }

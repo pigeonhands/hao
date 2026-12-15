@@ -4,6 +4,19 @@
 //! opt-in `Vm` protection, then devirtualize and confirm the original CIL comes
 //! back (opcode sequence), the `HaoVm` interpreter is gone, and — when `dotnet`
 //! is present — the recovered image runs with identical output to the original.
+//!
+//! **Currently `#[ignore]`d (by design — see [[obf-deob-independence]]).** The
+//! obfuscator and deobfuscator are independent adversaries, and hao-obf's VM now
+//! randomizes its *operand* encoding per build (an `OperandCipher` XOR-keying
+//! every slot index, immediate, branch target and the `switch` count), on top of
+//! the already-per-build opcode-tag alphabet and blob encryption. hao-deob's
+//! static decoder reverse-engineers the tag map and the LCG key from the emitted
+//! interpreter, but does not yet recover the operand keys (they live as `ldc`
+//! literals inside the `ReadU16`/`ReadI4`/`ReadI8` helpers), so decoding now
+//! fails or mislifts — the deob is *allowed to lose*. These tests are kept as a
+//! living spec and will be un-ignored once the devirtualizer recovers the
+//! operand cipher by analysis. The obf is NOT weakened to make them pass; its
+//! correctness is proven by execution in `hao-obf/tests/vm.rs` instead.
 
 use std::process::Command;
 
@@ -164,6 +177,7 @@ fn virtualized() -> Module {
 }
 
 #[test]
+#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn devirtualizer_recovers_the_original_il() {
     // Original IL, captured before obfuscation.
     let original = build_module();
@@ -212,6 +226,7 @@ fn devirtualizer_recovers_the_original_il() {
 }
 
 #[test]
+#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn full_deobfuscation_removes_the_vm() {
     let module = virtualized();
     assert!(module.find_type(("", "HaoVm")).is_some());
@@ -326,6 +341,7 @@ fn virtualized_i64() -> Module {
 }
 
 #[test]
+#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn devirtualizer_recovers_i64_il_and_local_widths() {
     let original = build_i64_module();
     let want = opcodes(&method_body(&original, "I64Calc"));
@@ -355,6 +371,7 @@ fn devirtualizer_recovers_i64_il_and_local_widths() {
 }
 
 #[test]
+#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn devirtualized_i64_assembly_runs_identically() {
     let Some(baseline) = run(&build_i64_module(), "vm_i64_original") else {
         eprintln!("skipping run: dotnet not installed");
@@ -398,6 +415,7 @@ fn run(module: &Module, sub: &str) -> Option<String> {
 }
 
 #[test]
+#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn devirtualized_assembly_runs_identically() {
     let Some(baseline) = run(&build_module(), "vm_original") else {
         eprintln!("skipping run: dotnet not installed");

@@ -17,7 +17,7 @@
 use hao::dotnet::il::{Instruction, Label, MemberToken, MethodBody, OpCode, Operand};
 use hao::dotnet::signature::TypeSig;
 
-use super::isa::{call_flags, TagPermutation, VmInstr};
+use super::isa::{call_flags, OperandCipher, TagPermutation, VmInstr};
 
 /// The method, field and string references a blob's instructions index into,
 /// shared across every method compiled into one blob. The interpreter builds
@@ -84,18 +84,26 @@ pub fn supported(body: &MethodBody) -> bool {
 /// absolute blob offsets (the method's entry point is `base`); pass 0 for a
 /// standalone method.
 pub fn compile(body: &MethodBody, base: u32, tables: &mut Tables) -> Result<Vec<u8>, CompileError> {
-    compile_with(body, base, tables, &TagPermutation::identity())
+    compile_with(
+        body,
+        base,
+        tables,
+        &TagPermutation::identity(),
+        &OperandCipher::identity(),
+    )
 }
 
 /// Like [`compile`], but writes each instruction's tag byte through `perm` (the
-/// per-build opcode-tag permutation). Branch-offset arithmetic is unaffected:
-/// the permutation changes only the value of each leading tag byte, never any
-/// instruction's encoded length.
+/// per-build opcode-tag permutation) and enciphers its operand values with
+/// `cipher` (the per-build operand keys). Neither affects branch-offset
+/// arithmetic: the tag permutation changes only each leading tag byte, and the
+/// cipher only operand *values*, never any instruction's encoded length.
 pub fn compile_with(
     body: &MethodBody,
     base: u32,
     tables: &mut Tables,
     perm: &TagPermutation,
+    cipher: &OperandCipher,
 ) -> Result<Vec<u8>, CompileError> {
     if !body.exception_handlers.is_empty() {
         return Err(CompileError::HasExceptionHandlers);
@@ -123,10 +131,11 @@ pub fn compile_with(
         retarget(i, &offsets)?;
     }
 
-    // Emit, remapping each tag byte through the permutation.
+    // Emit, remapping each tag byte through the permutation and enciphering
+    // each operand with the per-build cipher.
     let mut out = Vec::with_capacity(acc as usize);
     for i in &vm {
-        i.encode_with(&mut out, perm);
+        i.encode_with(&mut out, perm, cipher);
     }
     Ok(out)
 }
