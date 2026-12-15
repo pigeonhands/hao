@@ -26,10 +26,12 @@ pub mod protectors;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 
+pub use engine::pass::{engine_passes, Pass};
 pub use engine::passes::deadcode::remove_unreachable_types;
 pub use engine::passes::rename::{rename_back, SymbolMap, SymbolRename};
 pub use error::{Error, Result};
 pub use pipeline::{
-    deobfuscate, Deobfuscator, Detection, NoProgress, Pipeline, Progress, ProgressEvent,
+    deobfuscate, simplify_methods, simplify_methods_with, Deobfuscator, Detection, NoProgress,
+    Pipeline, Progress, ProgressEvent,
 };
 pub use protectors::{AgileNet, Babel, ConfuserEx, HaoObf};

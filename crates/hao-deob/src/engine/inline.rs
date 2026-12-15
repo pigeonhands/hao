@@ -87,6 +87,7 @@ fn try_resolve(
 /// Side-effect freedom is enforced by [`interp::is_interpretable`]: no calls,
 /// field/array access or exception handling, so inlining the returned value is
 /// semantics-preserving.
+#[derive(Default)]
 pub struct PureMethodResolver;
 
 impl CallResolver for PureMethodResolver {

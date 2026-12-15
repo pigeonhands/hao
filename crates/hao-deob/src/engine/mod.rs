@@ -15,6 +15,7 @@ pub mod dataflow;
 pub mod inline;
 pub mod locals;
 pub mod mba;
+pub mod pass;
 pub mod passes;
 
 // The IL evaluator now lives in its own crate; re-export so engine passes and

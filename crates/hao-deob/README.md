@@ -180,6 +180,28 @@ clean.write_to_path("Clean.dll")?;
 A forced deobfuscator's passes still only change what they recognize, so forcing the wrong one is
 normally a no-op rather than corruption.
 
+#### Choosing which engine passes run
+
+The generic per-method cleanup is an ordered, selectable set of `Pass`es — `inline`, `mba`,
+`cflow`, `cleanup` (which iterate together to a fixpoint) then the finalizing `prune-locals`
+(`engine_passes()` is the default set). Subset or extend it on the `Pipeline`:
+
+```rust
+use hao_deob::{engine_passes, Pipeline};
+use hao_deob::engine::pass::Cleanup;
+
+// Drop a pass by name, or run only an explicit subset.
+let p = Pipeline::with_builtins().without_pass("mba");
+let only_cleanup = Pipeline::new().only_passes(vec![Box::new(Cleanup)]);
+assert_eq!(p.pass_names().filter(|n| *n == "mba").count(), 0);
+let _ = (p, only_cleanup, engine_passes());
+```
+
+Passes whose `in_fixpoint()` is set iterate together (so subsetting never costs the
+inline↔mba↔cflow↔cleanup interplay); the rest run once after it settles. `with_pass` appends your
+own `Pass`. The protector-internal cleanup always uses the full default set; selection customizes
+the *pipeline-level* generic cleanup.
+
 ### Recovering original names
 
 If you kept the `symbols.map` hao-obf emitted when it renamed an assembly, feed it to the

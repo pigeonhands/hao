@@ -21,7 +21,7 @@
 use hao::Module;
 
 use crate::engine::blocks::Blocks;
-use crate::engine::{cflow, cleanup, inline, locals, mba};
+use crate::engine::pass::{engine_passes, Pass};
 use crate::Result;
 
 /// The outcome of a [`Deobfuscator::detect`] check: whether — and how
@@ -177,14 +177,36 @@ pub trait Deobfuscator {
     fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()>;
 }
 
-/// An ordered selection of [`Deobfuscator`]s to run against a module.
+/// An ordered selection of [`Deobfuscator`]s to run against a module, the
+/// engine [`Pass`]es the generic cleanup applies, and the re-run ceiling.
 ///
-/// Build one with [`Pipeline::new`] (empty) or [`Pipeline::with_builtins`] (all
-/// bundled protectors), chain [`with`](Pipeline::with) to include more — built-in
-/// or your own — then [`run`](Pipeline::run) it.
-#[derive(Default)]
+/// Build one with [`Pipeline::new`] (no deobfuscators) or
+/// [`Pipeline::with_builtins`] (all bundled protectors), chain
+/// [`with`](Pipeline::with) to include more — built-in or your own — then
+/// [`run`](Pipeline::run) it. The engine passes default to
+/// [`engine_passes`]; [`with_pass`](Pipeline::with_pass)/
+/// [`without_pass`](Pipeline::without_pass)/[`only_passes`](Pipeline::only_passes)
+/// customize them.
 pub struct Pipeline {
     deobfuscators: Vec<Registered>,
+    /// The engine passes applied as the generic per-method cleanup, in order.
+    passes: Vec<Box<dyn Pass>>,
+    /// The ceiling on pipeline re-runs (see [`max_rounds`](Pipeline::max_rounds)).
+    max_rounds: u32,
+}
+
+/// The default pipeline re-run ceiling: enough rounds for one deobfuscator's
+/// output to unlock another's, while a hostile/oscillating input still halts.
+const DEFAULT_MAX_ROUNDS: u32 = 8;
+
+impl Default for Pipeline {
+    fn default() -> Self {
+        Self {
+            deobfuscators: Vec::new(),
+            passes: engine_passes(),
+            max_rounds: DEFAULT_MAX_ROUNDS,
+        }
+    }
 }
 
 /// A deobfuscator in a [`Pipeline`], and whether it runs regardless of detection.
@@ -249,6 +271,41 @@ impl Pipeline {
         self.deobfuscators.iter().map(|r| r.deobfuscator.name())
     }
 
+    /// Appends an engine [`Pass`] to the generic cleanup, after the current set.
+    pub fn with_pass(mut self, pass: impl Pass + 'static) -> Self {
+        self.passes.push(Box::new(pass));
+        self
+    }
+
+    /// Removes every engine pass whose [`name`](Pass::name) equals `name`.
+    /// Unknown names are a no-op. Chainable, e.g. to drop a pass you don't want.
+    pub fn without_pass(mut self, name: &str) -> Self {
+        self.passes.retain(|p| p.name() != name);
+        self
+    }
+
+    /// Replaces the engine passes with exactly `passes`, in the given order —
+    /// for running a specific subset (the fixpoint loop still applies to the
+    /// ones whose [`in_fixpoint`](Pass::in_fixpoint) is set).
+    pub fn only_passes(mut self, passes: Vec<Box<dyn Pass>>) -> Self {
+        self.passes = passes;
+        self
+    }
+
+    /// The names of the engine passes in this pipeline, in run order.
+    pub fn pass_names(&self) -> impl Iterator<Item = &str> {
+        self.passes.iter().map(|p| p.name())
+    }
+
+    /// Sets the pipeline re-run ceiling (default [`DEFAULT_MAX_ROUNDS`]). The
+    /// pipeline re-runs the whole detect→deobfuscate→cleanup sequence until a
+    /// full round changes nothing, bounded by this many rounds so a hostile or
+    /// oscillating input cannot loop forever. `0` is treated as `1`.
+    pub fn max_rounds(mut self, rounds: u32) -> Self {
+        self.max_rounds = rounds.max(1);
+        self
+    }
+
     /// Runs the pipeline over `module`: each deobfuscator that detects the module
     /// (or was added with [`force`](Self::force)) runs in order, then
     /// protector-agnostic cleanup is applied to every method, and the cleaned
@@ -284,7 +341,7 @@ impl Pipeline {
                 });
             }
         }
-        simplify_methods(&module);
+        simplify_methods_with(&module, &self.passes);
         progress.event(&ProgressEvent::End);
         Ok(module)
     }
@@ -313,39 +370,55 @@ pub fn deobfuscate(module: Module) -> Result<Module> {
     Pipeline::with_builtins().run(module)
 }
 
-/// Runs the engine passes (inlining, control-flow simplification, cleanup) over
-/// every method body, to a fixpoint. A method is rewritten only when something
-/// actually changed, so methods we do not improve keep their exact original IL.
-pub fn simplify_methods(module: &Module) {
-    let resolver = inline::PureMethodResolver;
+/// Runs the default engine passes ([`engine_passes`]) over every method body to
+/// a fixpoint; returns whether any method changed. A method is rewritten only
+/// when something actually changed, so methods we do not improve keep their
+/// exact original IL. This is the full default set — the protector strategies
+/// call it directly; [`Pipeline`] uses its own (possibly subset) passes via
+/// [`simplify_methods_with`].
+pub fn simplify_methods(module: &Module) -> bool {
+    simplify_methods_with(module, &engine_passes())
+}
+
+/// Like [`simplify_methods`], but with a caller-chosen, ordered set of
+/// [`Pass`]es. The passes whose [`in_fixpoint`](Pass::in_fixpoint) is set
+/// iterate together until none changes anything (inlining exposes new constants
+/// the MBA and control-flow passes fold, whose dead code the cleanup removes,
+/// which can expose more); the remaining finalizing passes then run once.
+/// Returns whether any method changed.
+pub fn simplify_methods_with(module: &Module, passes: &[Box<dyn Pass>]) -> bool {
+    let mut any = false;
     for method in module.all_methods() {
-        method.edit_body(|body| {
-            let mut blocks = Blocks::from_body(body);
-            let mut changed = false;
-            // Inlining exposes new constants for simplification, whose dead code
-            // the cleanup then removes, which can expose more — so iterate.
-            loop {
-                let inlined = inline::inline_calls(&mut blocks, &resolver);
-                let demba = mba::simplify(&mut blocks);
-                let simplified = cflow::simplify(&mut blocks);
-                let cleaned = cleanup::cleanup(&mut blocks);
-                if inlined || demba || simplified || cleaned {
-                    changed = true;
-                } else {
-                    break;
+        let changed = method
+            .edit_body(|body| {
+                let mut blocks = Blocks::from_body(body);
+                let mut changed = false;
+                loop {
+                    let mut round = false;
+                    for pass in passes.iter().filter(|p| p.in_fixpoint()) {
+                        round |= pass.run(&mut blocks);
+                    }
+                    if round {
+                        changed = true;
+                    } else {
+                        break;
+                    }
                 }
-            }
-            // After the value/control-flow fixpoint, prune the locals nothing
-            // references any more (a flattened method's state register, inlined
-            // scratch) and the residual `nop`s — de4dot's final tidy-up.
-            if locals::prune_locals(&mut blocks) {
-                changed = true;
-            }
-            if changed {
-                *body = blocks.to_body();
-            }
-        });
+                // After the value/control-flow fixpoint, the finalizing passes
+                // (local pruning, residual-`nop` removal) run once — they must
+                // see the final set of referenced locals.
+                for pass in passes.iter().filter(|p| !p.in_fixpoint()) {
+                    changed |= pass.run(&mut blocks);
+                }
+                if changed {
+                    *body = blocks.to_body();
+                }
+                changed
+            })
+            .unwrap_or(false);
+        any |= changed;
     }
+    any
 }
 
 #[cfg(test)]
@@ -362,6 +435,65 @@ mod tests {
         assert_eq!(Pipeline::new().names().count(), 0);
         let picked = Pipeline::new().with(crate::protectors::confuserex::ConfuserEx);
         assert_eq!(picked.names().collect::<Vec<_>>(), ["ConfuserEx"]);
+    }
+
+    #[test]
+    fn default_engine_passes_in_order() {
+        assert_eq!(
+            Pipeline::new().pass_names().collect::<Vec<_>>(),
+            ["inline", "mba", "cflow", "cleanup", "prune-locals"]
+        );
+    }
+
+    #[test]
+    fn passes_are_selectable() {
+        use crate::engine::pass::{Cflow, Cleanup};
+
+        // Drop one by name.
+        let dropped = Pipeline::new().without_pass("mba");
+        assert!(!dropped.pass_names().any(|n| n == "mba"));
+        assert!(dropped.pass_names().any(|n| n == "cflow"));
+
+        // Replace with an explicit subset, then append one.
+        let subset = Pipeline::new()
+            .only_passes(vec![Box::new(Cleanup)])
+            .with_pass(Cflow);
+        assert_eq!(
+            subset.pass_names().collect::<Vec<_>>(),
+            ["cleanup", "cflow"]
+        );
+
+        // `without_pass` on an unknown name is a no-op.
+        assert_eq!(Pipeline::new().without_pass("nope").pass_names().count(), 5);
+    }
+
+    #[test]
+    fn cleanup_pass_dispatches_to_the_engine() {
+        use crate::engine::pass::{Cflow, Cleanup, Pass};
+        use hao::dotnet::il::{Emitter, OpCode, Operand};
+
+        // ldc 20; ldc 22; add; ret  — the Cleanup pass folds it; Cflow does not
+        // touch straight-line arithmetic, proving the wrappers dispatch distinctly.
+        let body = Emitter::build(|e| {
+            e.ldc_i4(20);
+            e.ldc_i4(22);
+            e.op(OpCode::Add);
+            e.ret();
+        });
+
+        let mut folded = Blocks::from_body(&body);
+        assert!(Cleanup.run(&mut folded), "cleanup folds the constant add");
+        assert!(folded
+            .to_body()
+            .instructions
+            .iter()
+            .any(|i| i.operand == Operand::Int32(42)));
+
+        let mut untouched = Blocks::from_body(&body);
+        assert!(
+            !Cflow.run(&mut untouched),
+            "cflow leaves straight-line arithmetic alone"
+        );
     }
 
     #[test]
