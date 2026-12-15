@@ -104,6 +104,8 @@ pub fn emit(
     let byte = module.corlib_type(SystemType::Byte)?;
     let int = module.corlib_type(SystemType::Int32)?;
     let long_t = module.corlib_type(SystemType::Int64)?;
+    let single_t = module.corlib_type(SystemType::Single)?;
+    let double_t = module.corlib_type(SystemType::Double)?;
     let string_type = module.corlib_type(SystemType::String)?;
     let byte_sig = TypeSig::value_type(byte.clone());
 
@@ -147,6 +149,19 @@ pub fn emit(
         ("System.Reflection", "FieldInfo"),
         "GetFieldFromHandle",
         MethodSig::new_static(field_info_sig.clone(), vec![rfh, rth]),
+    )?;
+    // Reinterpret the raw bits of a float literal (the compiler stores r4/r8 as
+    // their IEEE bit pattern, carried through the `i32`/`i64` operand cipher).
+    let bit_converter = module.corlib_type(("System", "BitConverter"))?;
+    let bits_to_single = module.import_method_on(
+        &bit_converter,
+        "Int32BitsToSingle",
+        MethodSig::new_static(TypeSig::FLOAT32, vec![TypeSig::INT32]),
+    )?;
+    let bits_to_double = module.import_method_on(
+        &bit_converter,
+        "Int64BitsToDouble",
+        MethodSig::new_static(TypeSig::FLOAT64, vec![TypeSig::INT64]),
     )?;
 
     let holder = module.add_static_class("", "HaoVm")?;
@@ -425,6 +440,44 @@ pub fn emit(
                 .ret();
         }),
     );
+    // PushR4(bits): Stack[Sp] = box (Single)BitConverter.Int32BitsToSingle(bits); Sp++;
+    let push_r4 = helper(
+        "PushR4",
+        TypeSig::VOID,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            e.ldsfld(stack.clone())
+                .ldsfld(sp.clone())
+                .ldarg(0)
+                .call(bits_to_single.clone())
+                .box_(single_t.clone())
+                .op(OpCode::Stelem_Ref);
+            e.ldsfld(sp.clone())
+                .ldc_i4(1)
+                .op(OpCode::Add)
+                .stsfld(sp.clone())
+                .ret();
+        }),
+    );
+    // PushR8(bits): Stack[Sp] = box (Double)BitConverter.Int64BitsToDouble(bits); Sp++;
+    let push_r8 = helper(
+        "PushR8",
+        TypeSig::VOID,
+        vec![TypeSig::INT64],
+        Emitter::build(|e| {
+            e.ldsfld(stack.clone())
+                .ldsfld(sp.clone())
+                .ldarg(0)
+                .call(bits_to_double.clone())
+                .box_(double_t.clone())
+                .op(OpCode::Stelem_Ref);
+            e.ldsfld(sp.clone())
+                .ldc_i4(1)
+                .op(OpCode::Add)
+                .stsfld(sp.clone())
+                .ret();
+        }),
+    );
     // PopBool(): pop a value (int or long), return 1 if non-zero else 0.
     let pop_bool = helper(
         "PopBool",
@@ -452,9 +505,15 @@ pub fn emit(
         }),
     );
 
-    // Builders for the polymorphic binary/unary/compare helpers: they differ
-    // only in the one CIL opcode each path applies (and, for the long path of a
-    // shift, the shift count stays int32).
+    // Builders for the polymorphic value helpers. Each pops its operand(s) as
+    // `object`, tests the boxed runtime type, and runs the int / long / double /
+    // single form, so one VM opcode serves every width and the compiler never
+    // tracks stack types. Bitwise/shift ops (`bin_body`, `un_body`) are
+    // integer-only (2-way); arithmetic/compare/convert also handle floats.
+
+    // A 2-way (int/long) binary helper for the integer-only opcodes (bitwise,
+    // shifts, unsigned div/rem). For a shift the count stays `int32` on the long
+    // path.
     let bin_body = |op: OpCode, shift: bool| -> MethodBody {
         let (int, long_t, push, pop) = (int.clone(), long_t.clone(), push.clone(), pop.clone());
         Emitter::build(move |e| {
@@ -480,6 +539,7 @@ pub fn emit(
             e.ret();
         })
     };
+    // A 2-way (int/long) unary helper — used for `not` (floats never reach it).
     let un_body = |op: OpCode| -> MethodBody {
         let (int, long_t, push, pop) = (int.clone(), long_t.clone(), push.clone(), pop.clone());
         Emitter::build(move |e| {
@@ -506,85 +566,221 @@ pub fn emit(
             e.ret();
         })
     };
-    let cmp_body = |op: OpCode| -> MethodBody {
-        let (int, long_t, pop) = (int.clone(), long_t.clone(), pop.clone());
-        Emitter::build(move |e| {
-            let a = e.declare_local(TypeSig::OBJECT);
-            let b = e.declare_local(TypeSig::OBJECT);
-            let long_path = e.label();
-            e.call(pop.clone()).stloc(b);
-            e.call(pop.clone()).stloc(a);
+
+    // 4-way dispatch on operand `a`'s boxed type (long / double / single / int),
+    // emitting `path(e, kind)` for whichever matches and re-joining at `done`.
+    // `path` emits the body for that element type (it must not itself branch to
+    // `done`).
+    #[derive(Clone, Copy)]
+    enum Kind {
+        Int,
+        Long,
+        Double,
+        Single,
+    }
+    /// Emits the per-element-type body for one [`Kind`] arm of a `four_way`.
+    type KindPath = Box<dyn FnMut(&mut Emitter, Kind)>;
+    let four_way = {
+        let (long_t, double_t, single_t) = (long_t.clone(), double_t.clone(), single_t.clone());
+        move |e: &mut Emitter, a: u16, mut path: KindPath| {
+            let long_p = e.label();
+            let double_p = e.label();
+            let single_p = e.label();
+            let done = e.label();
             e.ldloc(a)
                 .isinst(long_t.clone())
-                .branch(OpCode::Brtrue, long_path);
-            e.ldloc(a).unbox_any(int.clone());
-            e.ldloc(b).unbox_any(int.clone());
-            e.op(op).ret();
-            e.mark(long_path);
-            e.ldloc(a).unbox_any(long_t.clone());
-            e.ldloc(b).unbox_any(long_t.clone());
-            e.op(op).ret();
-        })
-    };
-    // Conversion body: pop one value; if the source is a long, run the long path,
-    // else the int path. An empty path (no ops, no box) re-pushes the value as-is
-    // (the conversion is a no-op for that source type).
-    let conv_body = |int_ops: Vec<OpCode>,
-                     int_box: Option<TypeDefOrRef>,
-                     long_ops: Vec<OpCode>,
-                     long_box: Option<TypeDefOrRef>|
-     -> MethodBody {
-        let (int, long_t, push, pop) = (int.clone(), long_t.clone(), push.clone(), pop.clone());
-        Emitter::build(move |e| {
-            let v = e.declare_local(TypeSig::OBJECT);
-            let long_path = e.label();
-            let done = e.label();
-            e.call(pop.clone()).stloc(v);
-            e.ldloc(v)
-                .isinst(long_t.clone())
-                .branch(OpCode::Brtrue, long_path);
-            if int_ops.is_empty() && int_box.is_none() {
-                e.ldloc(v).call(push.clone());
-            } else {
-                e.ldloc(v).unbox_any(int.clone());
-                for op in &int_ops {
-                    e.op(*op);
-                }
-                if let Some(t) = &int_box {
-                    e.box_(t.clone());
-                }
-                e.call(push.clone());
-            }
+                .branch(OpCode::Brtrue, long_p);
+            e.ldloc(a)
+                .isinst(double_t.clone())
+                .branch(OpCode::Brtrue, double_p);
+            e.ldloc(a)
+                .isinst(single_t.clone())
+                .branch(OpCode::Brtrue, single_p);
+            path(e, Kind::Int);
             e.branch(OpCode::Br, done);
-            e.mark(long_path);
-            if long_ops.is_empty() && long_box.is_none() {
-                e.ldloc(v).call(push.clone());
-            } else {
-                e.ldloc(v).unbox_any(long_t.clone());
-                for op in &long_ops {
-                    e.op(*op);
-                }
-                if let Some(t) = &long_box {
-                    e.box_(t.clone());
-                }
-                e.call(push.clone());
-            }
+            e.mark(long_p);
+            path(e, Kind::Long);
+            e.branch(OpCode::Br, done);
+            e.mark(double_p);
+            path(e, Kind::Double);
+            e.branch(OpCode::Br, done);
+            e.mark(single_p);
+            path(e, Kind::Single);
             e.mark(done);
-            e.ret();
-        })
+        }
+    };
+    let type_of = {
+        let (int, long_t, double_t, single_t) = (
+            int.clone(),
+            long_t.clone(),
+            double_t.clone(),
+            single_t.clone(),
+        );
+        move |kind: Kind| match kind {
+            Kind::Int => int.clone(),
+            Kind::Long => long_t.clone(),
+            Kind::Double => double_t.clone(),
+            Kind::Single => single_t.clone(),
+        }
     };
 
-    let add_op = helper("AddOp", TypeSig::VOID, vec![], bin_body(OpCode::Add, false));
-    let sub_op = helper("SubOp", TypeSig::VOID, vec![], bin_body(OpCode::Sub, false));
-    let mul_op = helper("MulOp", TypeSig::VOID, vec![], bin_body(OpCode::Mul, false));
-    let div_op = helper("DivOp", TypeSig::VOID, vec![], bin_body(OpCode::Div, false));
+    // Arithmetic (`add`/`sub`/`mul`/`div`/`rem`): 4-way, same CIL op per path
+    // (float div is IEEE; float rem is `fmod`). Result boxed as the operand type.
+    let arith_body = {
+        let (push, pop, four_way, type_of) =
+            (push.clone(), pop.clone(), four_way.clone(), type_of.clone());
+        move |op: OpCode| -> MethodBody {
+            let (push, pop, four_way, type_of) =
+                (push.clone(), pop.clone(), four_way.clone(), type_of.clone());
+            Emitter::build(move |e| {
+                let a = e.declare_local(TypeSig::OBJECT);
+                let b = e.declare_local(TypeSig::OBJECT);
+                e.call(pop.clone()).stloc(b);
+                e.call(pop.clone()).stloc(a);
+                let (push, type_of) = (push.clone(), type_of.clone());
+                four_way(
+                    e,
+                    a,
+                    Box::new(move |e, kind| {
+                        let t = type_of(kind);
+                        e.ldloc(a).unbox_any(t.clone());
+                        e.ldloc(b).unbox_any(t.clone());
+                        e.op(op).box_(t).call(push.clone());
+                    }),
+                );
+                e.ret();
+            })
+        }
+    };
+    // Negation: 4-way unary arithmetic.
+    let neg_body = {
+        let (push, pop, four_way, type_of) =
+            (push.clone(), pop.clone(), four_way.clone(), type_of.clone());
+        move || -> MethodBody {
+            let (push, pop, four_way, type_of) =
+                (push.clone(), pop.clone(), four_way.clone(), type_of.clone());
+            Emitter::build(move |e| {
+                let a = e.declare_local(TypeSig::OBJECT);
+                e.call(pop.clone()).stloc(a);
+                let (push, type_of) = (push.clone(), type_of.clone());
+                four_way(
+                    e,
+                    a,
+                    Box::new(move |e, kind| {
+                        let t = type_of(kind);
+                        e.ldloc(a)
+                            .unbox_any(t.clone())
+                            .op(OpCode::Neg)
+                            .box_(t)
+                            .call(push.clone());
+                    }),
+                );
+                e.ret();
+            })
+        }
+    };
+    // A compare returning 0/1: 4-way, applying `op` directly per type (the CIL
+    // compare opcodes carry correct int/long/float semantics themselves). Used
+    // for ceq/cgt/clt and their `.un` forms — which need no negation.
+    let cmp_body = {
+        let (pop, four_way, type_of) = (pop.clone(), four_way.clone(), type_of.clone());
+        move |op: OpCode| -> MethodBody {
+            let (pop, four_way, type_of) = (pop.clone(), four_way.clone(), type_of.clone());
+            Emitter::build(move |e| {
+                let a = e.declare_local(TypeSig::OBJECT);
+                let b = e.declare_local(TypeSig::OBJECT);
+                let r = e.declare_local(TypeSig::INT32);
+                e.call(pop.clone()).stloc(b);
+                e.call(pop.clone()).stloc(a);
+                let type_of = type_of.clone();
+                four_way(
+                    e,
+                    a,
+                    Box::new(move |e, kind| {
+                        let t = type_of(kind);
+                        e.ldloc(a).unbox_any(t.clone());
+                        e.ldloc(b).unbox_any(t.clone());
+                        e.op(op).stloc(r);
+                    }),
+                );
+                e.ldloc(r).ret();
+            })
+        }
+    };
+    // A negated compare for `bge`/`ble` (and their `.un` forms), which have no
+    // direct CIL opcode. These fork by element kind: integers negate the
+    // signedness-matched `int_op`, floats negate `float_op` (the opposite
+    // un-ness — ordered `bge` is `!(a <un b)`, unordered `bge.un` is `!(a < b)`).
+    let cmp_neg = {
+        let (pop, four_way, type_of) = (pop.clone(), four_way.clone(), type_of.clone());
+        move |int_op: OpCode, float_op: OpCode| -> MethodBody {
+            let (pop, four_way, type_of) = (pop.clone(), four_way.clone(), type_of.clone());
+            Emitter::build(move |e| {
+                let a = e.declare_local(TypeSig::OBJECT);
+                let b = e.declare_local(TypeSig::OBJECT);
+                let r = e.declare_local(TypeSig::INT32);
+                e.call(pop.clone()).stloc(b);
+                e.call(pop.clone()).stloc(a);
+                let type_of = type_of.clone();
+                four_way(
+                    e,
+                    a,
+                    Box::new(move |e, kind| {
+                        let t = type_of(kind);
+                        let op = match kind {
+                            Kind::Double | Kind::Single => float_op,
+                            _ => int_op,
+                        };
+                        e.ldloc(a).unbox_any(t.clone());
+                        e.ldloc(b).unbox_any(t.clone());
+                        // r = !(a op b)  ==  (a op b) == 0
+                        e.op(op).ldc_i4(0).op(OpCode::Ceq).stloc(r);
+                    }),
+                );
+                e.ldloc(r).ret();
+            })
+        }
+    };
+    // Conversion to a target type: pop one value, dispatch on its source type,
+    // apply the CIL conversion opcode (polymorphic over the stack type), box the
+    // declared target. Covers int/long targets and the float targets r4/r8.
+    let conv_to = {
+        let (push, pop, four_way, type_of) =
+            (push.clone(), pop.clone(), four_way.clone(), type_of.clone());
+        move |conv_op: OpCode, target: TypeDefOrRef| -> MethodBody {
+            let (push, pop, four_way, type_of) =
+                (push.clone(), pop.clone(), four_way.clone(), type_of.clone());
+            Emitter::build(move |e| {
+                let v = e.declare_local(TypeSig::OBJECT);
+                e.call(pop.clone()).stloc(v);
+                let (push, type_of, target) = (push.clone(), type_of.clone(), target.clone());
+                four_way(
+                    e,
+                    v,
+                    Box::new(move |e, kind| {
+                        e.ldloc(v)
+                            .unbox_any(type_of(kind))
+                            .op(conv_op)
+                            .box_(target.clone())
+                            .call(push.clone());
+                    }),
+                );
+                e.ret();
+            })
+        }
+    };
+
+    let add_op = helper("AddOp", TypeSig::VOID, vec![], arith_body(OpCode::Add));
+    let sub_op = helper("SubOp", TypeSig::VOID, vec![], arith_body(OpCode::Sub));
+    let mul_op = helper("MulOp", TypeSig::VOID, vec![], arith_body(OpCode::Mul));
+    let div_op = helper("DivOp", TypeSig::VOID, vec![], arith_body(OpCode::Div));
     let div_un_op = helper(
         "DivUnOp",
         TypeSig::VOID,
         vec![],
         bin_body(OpCode::Div_Un, false),
     );
-    let rem_op = helper("RemOp", TypeSig::VOID, vec![], bin_body(OpCode::Rem, false));
+    let rem_op = helper("RemOp", TypeSig::VOID, vec![], arith_body(OpCode::Rem));
     let rem_un_op = helper(
         "RemUnOp",
         TypeSig::VOID,
@@ -602,58 +798,91 @@ pub fn emit(
         vec![],
         bin_body(OpCode::Shr_Un, true),
     );
-    let neg_op = helper("NegOp", TypeSig::VOID, vec![], un_body(OpCode::Neg));
+    let neg_op = helper("NegOp", TypeSig::VOID, vec![], neg_body());
     let not_op = helper("NotOp", TypeSig::VOID, vec![], un_body(OpCode::Not));
     let cmp_eq = helper("CmpEq", TypeSig::INT32, vec![], cmp_body(OpCode::Ceq));
     let cmp_gt = helper("CmpGt", TypeSig::INT32, vec![], cmp_body(OpCode::Cgt));
     let cmp_gt_un = helper("CmpGtUn", TypeSig::INT32, vec![], cmp_body(OpCode::Cgt_Un));
     let cmp_lt = helper("CmpLt", TypeSig::INT32, vec![], cmp_body(OpCode::Clt));
     let cmp_lt_un = helper("CmpLtUn", TypeSig::INT32, vec![], cmp_body(OpCode::Clt_Un));
+    // bge = !(a <un b)[float] / !(a < b)[int];  bge.un = !(a < b)[float] / !(a <un b)[int].
+    let cmp_ge = helper(
+        "CmpGe",
+        TypeSig::INT32,
+        vec![],
+        cmp_neg(OpCode::Clt, OpCode::Clt_Un),
+    );
+    let cmp_ge_un = helper(
+        "CmpGeUn",
+        TypeSig::INT32,
+        vec![],
+        cmp_neg(OpCode::Clt_Un, OpCode::Clt),
+    );
+    let cmp_le = helper(
+        "CmpLe",
+        TypeSig::INT32,
+        vec![],
+        cmp_neg(OpCode::Cgt, OpCode::Cgt_Un),
+    );
+    let cmp_le_un = helper(
+        "CmpLeUn",
+        TypeSig::INT32,
+        vec![],
+        cmp_neg(OpCode::Cgt_Un, OpCode::Cgt),
+    );
     let conv_i4 = helper(
         "ConvI4",
         TypeSig::VOID,
         vec![],
-        conv_body(vec![], None, vec![OpCode::Conv_I4], Some(int.clone())),
+        conv_to(OpCode::Conv_I4, int.clone()),
     );
     let conv_i8 = helper(
         "ConvI8",
         TypeSig::VOID,
         vec![],
-        conv_body(vec![OpCode::Conv_I8], Some(long_t.clone()), vec![], None),
+        conv_to(OpCode::Conv_I8, long_t.clone()),
     );
     let conv_u4 = helper(
         "ConvU4",
         TypeSig::VOID,
         vec![],
-        conv_body(vec![], None, vec![OpCode::Conv_U4], Some(int.clone())),
+        conv_to(OpCode::Conv_U4, int.clone()),
     );
     let conv_u8 = helper(
         "ConvU8",
         TypeSig::VOID,
         vec![],
-        conv_body(vec![OpCode::Conv_U8], Some(long_t.clone()), vec![], None),
+        conv_to(OpCode::Conv_U8, long_t.clone()),
     );
     let conv_u1 = helper(
         "ConvU1",
         TypeSig::VOID,
         vec![],
-        conv_body(
-            vec![OpCode::Conv_U1],
-            Some(int.clone()),
-            vec![OpCode::Conv_U1],
-            Some(int.clone()),
-        ),
+        conv_to(OpCode::Conv_U1, int.clone()),
     );
     let conv_u2 = helper(
         "ConvU2",
         TypeSig::VOID,
         vec![],
-        conv_body(
-            vec![OpCode::Conv_U2],
-            Some(int.clone()),
-            vec![OpCode::Conv_U2],
-            Some(int.clone()),
-        ),
+        conv_to(OpCode::Conv_U2, int.clone()),
+    );
+    let conv_r4 = helper(
+        "ConvR4",
+        TypeSig::VOID,
+        vec![],
+        conv_to(OpCode::Conv_R4, single_t.clone()),
+    );
+    let conv_r8 = helper(
+        "ConvR8",
+        TypeSig::VOID,
+        vec![],
+        conv_to(OpCode::Conv_R8, double_t.clone()),
+    );
+    let conv_r_un = helper(
+        "ConvRUn",
+        TypeSig::VOID,
+        vec![],
+        conv_to(OpCode::Conv_R_Un, double_t.clone()),
     );
 
     // EnsureStack(): lazily allocate this thread's `[ThreadStatic]` stack. A
@@ -856,12 +1085,21 @@ pub fn emit(
             cmp_gt_un: static cmp_gt_un.clone(),
             cmp_lt: static cmp_lt.clone(),
             cmp_lt_un: static cmp_lt_un.clone(),
+            cmp_ge: static cmp_ge.clone(),
+            cmp_ge_un: static cmp_ge_un.clone(),
+            cmp_le: static cmp_le.clone(),
+            cmp_le_un: static cmp_le_un.clone(),
             conv_i4: static conv_i4.clone(),
             conv_i8: static conv_i8.clone(),
             conv_u4: static conv_u4.clone(),
             conv_u8: static conv_u8.clone(),
             conv_u1: static conv_u1.clone(),
             conv_u2: static conv_u2.clone(),
+            conv_r4: static conv_r4.clone(),
+            conv_r8: static conv_r8.clone(),
+            conv_r_un: static conv_r_un.clone(),
+            push_r4: static push_r4.clone(),
+            push_r8: static push_r8.clone(),
             invoke: static invoke.clone(),
             load_field: static load_field.clone(),
             load_str: static load_str.clone(),
@@ -942,13 +1180,13 @@ pub fn emit(
                         let eq: i32 = cmp_eq();
                         if eq { ip += 4; } else { ip = read_i4(ip); }
                     }
-                    case {                                                      // 34 Bge  (!(a < b))
-                        let lt: i32 = cmp_lt();
-                        if lt { ip += 4; } else { ip = read_i4(ip); }
+                    case {                                                      // 34 Bge
+                        let ge: i32 = cmp_ge();
+                        if ge { ip = read_i4(ip); } else { ip += 4; }
                     }
-                    case {                                                      // 35 BgeUn (!(a <un b))
-                        let lt: i32 = cmp_lt_un();
-                        if lt { ip += 4; } else { ip = read_i4(ip); }
+                    case {                                                      // 35 BgeUn
+                        let ge: i32 = cmp_ge_un();
+                        if ge { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 36 Bgt
                         let gt: i32 = cmp_gt();
@@ -958,13 +1196,13 @@ pub fn emit(
                         let gt: i32 = cmp_gt_un();
                         if gt { ip = read_i4(ip); } else { ip += 4; }
                     }
-                    case {                                                      // 38 Ble  (!(a > b))
-                        let gt: i32 = cmp_gt();
-                        if gt { ip += 4; } else { ip = read_i4(ip); }
+                    case {                                                      // 38 Ble
+                        let le: i32 = cmp_le();
+                        if le { ip = read_i4(ip); } else { ip += 4; }
                     }
-                    case {                                                      // 39 BleUn (!(a >un b))
-                        let gt: i32 = cmp_gt_un();
-                        if gt { ip += 4; } else { ip = read_i4(ip); }
+                    case {                                                      // 39 BleUn
+                        let le: i32 = cmp_le_un();
+                        if le { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 40 Blt
                         let lt: i32 = cmp_lt();
@@ -1027,6 +1265,15 @@ pub fn emit(
                         let n: i32 = read_u16(ip); ip += 2;
                         store_field(n);
                     }
+                    case {                                                      // 57 LdcR4
+                        let bits: i32 = read_i4(ip); ip += 4; push_r4(bits);
+                    }
+                    case {                                                      // 58 LdcR8
+                        let bits: i64 = read_i8(ip); ip += 8; push_r8(bits);
+                    }
+                    case { conv_r4(); }                                         // 59 ConvR4
+                    case { conv_r8(); }                                         // 60 ConvR8
+                    case { conv_r_un(); }                                       // 61 ConvRUn
                     default { }                                                 // unreachable (supported gate)
                 }
             }

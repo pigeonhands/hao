@@ -25,6 +25,8 @@ pub fn install(
     let object = module.corlib_type(SystemType::Object)?;
     let int = module.corlib_type(SystemType::Int32)?;
     let long_t = module.corlib_type(SystemType::Int64)?;
+    let single_t = module.corlib_type(SystemType::Single)?;
+    let double_t = module.corlib_type(SystemType::Double)?;
     let string_t = module.corlib_type(SystemType::String)?;
     let sig = method.get().signature.clone();
     let has_this = sig.has_this();
@@ -49,6 +51,12 @@ pub fn install(
                     Some(AbiClass::Long) => {
                         e.box_(long_t.clone());
                     }
+                    Some(AbiClass::Single) => {
+                        e.box_(single_t.clone());
+                    }
+                    Some(AbiClass::Double) => {
+                        e.box_(double_t.clone());
+                    }
                     // Ref: store the reference directly. `None` cannot occur —
                     // the gate admitted this signature.
                     _ => {}
@@ -64,6 +72,12 @@ pub fn install(
             }
             Some(AbiClass::Long) => {
                 e.unbox_any(long_t.clone());
+            }
+            Some(AbiClass::Single) => {
+                e.unbox_any(single_t.clone());
+            }
+            Some(AbiClass::Double) => {
+                e.unbox_any(double_t.clone());
             }
             Some(AbiClass::Ref) => match &sig.ret {
                 // `object` needs no cast; `string`/a class must `castclass` to

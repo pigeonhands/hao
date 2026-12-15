@@ -72,17 +72,23 @@ pub(super) enum AbiClass {
     /// straight into the `object[]` (no box); a non-`object` return needs a
     /// `castclass` to stay verifiable.
     Ref,
+    /// `float` (`System.Single`): boxed as `Single`.
+    Single,
+    /// `double` (`System.Double`): boxed as `Double`.
+    Double,
 }
 
 /// The [`AbiClass`] of `ty`, or `None` if the VM cannot marshal it across the
-/// stub boundary (floats — a later step — native int, structs, generics,
-/// arrays, pointers, by-ref, and `void`).
+/// stub boundary (native int, structs, generics, arrays, pointers, by-ref, and
+/// `void`).
 pub(super) fn abi_class(ty: &TypeSig) -> Option<AbiClass> {
     use PrimitiveType as P;
     Some(match ty {
         TypeSig::Primitive(p) => match p {
             P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 | P::U4 => AbiClass::Int,
             P::I8 | P::U8 => AbiClass::Long,
+            P::R4 => AbiClass::Single,
+            P::R8 => AbiClass::Double,
             P::String | P::Object => AbiClass::Ref,
             _ => return None,
         },

@@ -691,7 +691,8 @@ pub fn is_interpretable_with_statics(body: &MethodBody) -> bool {
 /// For `isinst T`: `Some(true)`/`Some(false)` when `value`'s concrete type is
 /// known to be / not be the primitive well-known type `T` names, else `None`
 /// (unmodeled target, or an operand we can't pin down). Only primitive targets
-/// are decided — enough for the VM interpreter's `isinst int64` type dispatch.
+/// are decided — enough for the VM interpreter's `isinst int64`/`double`/`single`
+/// run-time type dispatch.
 fn isinst_primitive(insn: &Instruction, value: &Value) -> Option<bool> {
     use hao::prelude::well_known::{SystemType, WellKnown};
     let Operand::Token(t) = &insn.operand else {
@@ -703,12 +704,19 @@ fn isinst_primitive(insn: &Instruction, value: &Value) -> Option<bool> {
     let WellKnown::System(st) = r.get().well_known()? else {
         return None;
     };
+    use crate::value::FloatWidth;
     match (st, value) {
         (SystemType::Int64, Value::I64(_)) => Some(true),
         (SystemType::Int32, Value::I32(_)) => Some(true),
-        (SystemType::Int64 | SystemType::Int32, Value::I32(_) | Value::I64(_) | Value::F64(..)) => {
-            Some(false)
-        }
+        (SystemType::Double, Value::F64(_, FloatWidth::R8)) => Some(true),
+        (SystemType::Single, Value::F64(_, FloatWidth::R4)) => Some(true),
+        // A concretely-typed numeric value that is not the named type: the VM
+        // interpreter's `isinst int64`/`double`/`single` dispatch needs a
+        // definite `false` here (not `None`) so the fall-through path is taken.
+        (
+            SystemType::Int64 | SystemType::Int32 | SystemType::Double | SystemType::Single,
+            Value::I32(_) | Value::I64(_) | Value::F64(..),
+        ) => Some(false),
         _ => None,
     }
 }

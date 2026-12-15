@@ -1215,3 +1215,209 @@ fn virtualized_wide_signatures_run_the_same_under_dotnet() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A console app exercising floating point end to end: `double` and `float`
+/// arithmetic, `int`↔float conversions, float literals, and an **ordered**
+/// `bge` (whose NaN case distinguishes ordered from unordered). All six methods
+/// are virtualized; the output must match the reference bit-for-bit.
+///
+/// - `Davg(a,b) = (a+b)/2.0` (double add/div + ldc.r8)
+/// - `Fcombine(a,b) = a*b - a` (float mul/sub, Single boxing)
+/// - `Trunc(x) = (int)x` (conv.i4 from double)
+/// - `Widen(n) = (double)n / 4.0` (conv.r8 from int)
+/// - `Ge(a,b) = a>=b ? 7 : 3` (ordered bge on doubles)
+/// - `GeNaN() = (0.0/0.0)>=1.0 ? 7 : 3` → 3 (ordered: NaN compares false)
+fn float_module() -> Module {
+    fn r8(v: f64) -> Instruction {
+        Instruction::new(OpCode::Ldc_R8, Operand::Float64(v))
+    }
+    fn r4(v: f32) -> Instruction {
+        Instruction::new(OpCode::Ldc_R4, Operand::Float32(v))
+    }
+
+    let mut module = Module::new("Float", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let wl_double = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::FLOAT64]),
+        )
+        .unwrap();
+    let wl_float = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::FLOAT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let m = |name: &str, ret: TypeSig, params: Vec<TypeSig>, body: MethodBody| {
+        program.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+                name,
+                MethodSig::new_static(ret, params),
+            )
+            .with_body(body),
+        )
+    };
+
+    let davg = m(
+        "Davg",
+        TypeSig::FLOAT64,
+        vec![TypeSig::FLOAT64, TypeSig::FLOAT64],
+        Emitter::build(|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Add);
+            e.emit(r8(2.0)).op(OpCode::Div).ret();
+        }),
+    );
+    let fcombine = m(
+        "Fcombine",
+        TypeSig::FLOAT32,
+        vec![TypeSig::FLOAT32, TypeSig::FLOAT32],
+        Emitter::build(|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Mul);
+            e.ldarg(0).op(OpCode::Sub).ret();
+        }),
+    );
+    let trunc = m(
+        "Trunc",
+        TypeSig::INT32,
+        vec![TypeSig::FLOAT64],
+        Emitter::build(|e| {
+            e.ldarg(0).op(OpCode::Conv_I4).ret();
+        }),
+    );
+    let widen = m(
+        "Widen",
+        TypeSig::FLOAT64,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            e.ldarg(0).op(OpCode::Conv_R8);
+            e.emit(r8(4.0)).op(OpCode::Div).ret();
+        }),
+    );
+    let ge = m(
+        "Ge",
+        TypeSig::INT32,
+        vec![TypeSig::FLOAT64, TypeSig::FLOAT64],
+        Emitter::build(|e| {
+            let yes = e.label();
+            e.ldarg(0).ldarg(1).branch(OpCode::Bge, yes);
+            e.ldc_i4(3).ret();
+            e.mark(yes);
+            e.ldc_i4(7).ret();
+        }),
+    );
+    let ge_nan = m(
+        "GeNaN",
+        TypeSig::INT32,
+        vec![],
+        Emitter::build(|e| {
+            let yes = e.label();
+            e.emit(r8(0.0)).emit(r8(0.0)).op(OpCode::Div); // NaN
+            e.emit(r8(1.0)).branch(OpCode::Bge, yes);
+            e.ldc_i4(3).ret();
+            e.mark(yes);
+            e.ldc_i4(7).ret();
+        }),
+    );
+
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            let call_d = |e: &mut Emitter, a: f64, b: f64| {
+                e.emit(r8(a))
+                    .emit(r8(b))
+                    .emit(Instruction::call(davg.clone()))
+                    .emit(Instruction::call(wl_double.clone()));
+            };
+            call_d(e, 3.0, 4.0);
+            call_d(e, -1.0, 2.0);
+            e.emit(r4(2.5))
+                .emit(r4(4.0))
+                .emit(Instruction::call(fcombine.clone()))
+                .emit(Instruction::call(wl_float.clone()));
+            e.emit(r8(9.7))
+                .emit(Instruction::call(trunc.clone()))
+                .emit(Instruction::call(wl_int.clone()));
+            e.emit(r8(-2.3))
+                .emit(Instruction::call(trunc.clone()))
+                .emit(Instruction::call(wl_int.clone()));
+            e.ldc_i4(10)
+                .emit(Instruction::call(widen.clone()))
+                .emit(Instruction::call(wl_double.clone()));
+            let call_ge = |e: &mut Emitter, a: f64, b: f64| {
+                e.emit(r8(a))
+                    .emit(r8(b))
+                    .emit(Instruction::call(ge.clone()))
+                    .emit(Instruction::call(wl_int.clone()));
+            };
+            call_ge(e, 3.0, 2.0);
+            call_ge(e, 2.0, 3.0);
+            e.emit(Instruction::call(ge_nan.clone()))
+                .emit(Instruction::call(wl_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+#[test]
+fn virtualized_floats_run_the_same_under_dotnet() {
+    let reference = float_module();
+    let mut module = float_module();
+    Obfuscator::new()
+        .add_protection_for(
+            Vm::new(),
+            Scope::matching(|m| {
+                matches!(
+                    m.get().name.as_str(),
+                    "Davg" | "Fcombine" | "Trunc" | "Widen" | "Ge" | "GeNaN"
+                )
+            }),
+        )
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module));
+
+    let expected = run_named(&reference, "Float", "vm_float_reference");
+    match (run_named(&module, "Float", "vm_float"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want, "virtualized float output matches the reference");
+            assert_eq!(got.lines().count(), 9, "nine result lines");
+            // The ordered `bge` NaN case must be 3 (unordered would give 7).
+            assert_eq!(got.lines().last(), Some("3"), "GeNaN ordered bge");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}

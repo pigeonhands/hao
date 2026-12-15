@@ -230,14 +230,20 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
         O::Ldc_I4_8 => VmInstr::LdcI4(8),
         O::Ldc_I4_S | O::Ldc_I4 => VmInstr::LdcI4(int32(insn)?),
         O::Ldc_I8 => VmInstr::LdcI8(int64(insn)?),
+        // float literals: carried as their IEEE bit pattern.
+        O::Ldc_R4 => VmInstr::LdcR4(float32(insn)?.to_bits() as i32),
+        O::Ldc_R8 => VmInstr::LdcR8(float64(insn)?.to_bits() as i64),
 
-        // integer conversions (polymorphic over the source's int/long type)
+        // conversions (polymorphic over the source's int/long/float type)
         O::Conv_I4 => VmInstr::ConvI4,
         O::Conv_I8 => VmInstr::ConvI8,
         O::Conv_U4 => VmInstr::ConvU4,
         O::Conv_U8 => VmInstr::ConvU8,
         O::Conv_U1 => VmInstr::ConvU1,
         O::Conv_U2 => VmInstr::ConvU2,
+        O::Conv_R4 => VmInstr::ConvR4,
+        O::Conv_R8 => VmInstr::ConvR8,
+        O::Conv_R_Un => VmInstr::ConvRUn,
 
         // arguments
         O::Ldarg_0 => VmInstr::Ldarg(0),
@@ -367,6 +373,20 @@ fn int32(insn: &Instruction) -> Result<i32, CompileError> {
 fn int64(insn: &Instruction) -> Result<i64, CompileError> {
     match insn.operand {
         Operand::Int64(v) => Ok(v),
+        _ => Err(CompileError::BadOperand(insn.opcode)),
+    }
+}
+
+fn float32(insn: &Instruction) -> Result<f32, CompileError> {
+    match insn.operand {
+        Operand::Float32(v) => Ok(v),
+        _ => Err(CompileError::BadOperand(insn.opcode)),
+    }
+}
+
+fn float64(insn: &Instruction) -> Result<f64, CompileError> {
+    match insn.operand {
+        Operand::Float64(v) => Ok(v),
         _ => Err(CompileError::BadOperand(insn.opcode)),
     }
 }
@@ -547,13 +567,13 @@ mod tests {
         assert!(supported(&body));
 
         let body2 = Emitter::build(|e| {
-            e.op(OpCode::Conv_R8); // not yet modeled
+            e.op(OpCode::Ldlen); // arrays are not yet modeled
             e.ret();
         });
         assert!(!supported(&body2));
         assert_eq!(
             compile(&body2, 0, &mut Tables::default()),
-            Err(CompileError::Unsupported(OpCode::Conv_R8))
+            Err(CompileError::Unsupported(OpCode::Ldlen))
         );
     }
 }

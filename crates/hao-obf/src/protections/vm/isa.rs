@@ -17,17 +17,22 @@
 //!
 //! This is the integer core — 32-bit *and* 64-bit (`ldc.i4`/`ldc.i8`, `conv.*`,
 //! and arithmetic/bitwise/compare/branch opcodes that are polymorphic over an
-//! operand's `int`/`long` runtime type) — plus method calls, `ldstr`, and field
-//! access: instance (`ldfld`/`stfld`) and static (`ldsfld`/`stsfld`). A method
-//! using anything not yet modeled is simply left unvirtualized (see the
-//! `supported` gate, added with the compiler).
+//! operand's `int`/`long` runtime type) — **plus floating point** (`ldc.r4`/
+//! `ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`, and float arithmetic/compares) —
+//! plus method calls, `ldstr`, and field access: instance (`ldfld`/`stfld`) and
+//! static (`ldsfld`/`stsfld`). A method using anything not yet modeled is simply
+//! left unvirtualized (see the `supported` gate, added with the compiler).
 //!
-//! The int/long value model is carried entirely at *run time*: the boxed
-//! `object[]` stack holds a boxed `int` or boxed `long`, and each arithmetic /
-//! comparison / conversion opcode dispatches on the operand's boxed type, so one
-//! opcode serves both widths and the compiler never tracks stack types. The
-//! devirtualizer, which *must* declare each local's CIL type, recovers int-vs-
-//! long per local by abstract interpretation of the lifted stream.
+//! The value model is carried entirely at *run time*: the boxed `object[]` stack
+//! holds a boxed `int`, `long`, `float` (`Single`) or `double`, and each
+//! arithmetic / comparison / conversion opcode dispatches on the operand's boxed
+//! type, so one opcode serves every width and the compiler never tracks stack
+//! types. Bitwise opcodes stay integer-only; the `.un` compares/branches fork by
+//! operand type — *unsigned* for integers, *unordered* (NaN-aware) for floats.
+//! `Single` and `Double` are kept distinct (not widened to one float type) so
+//! reflection — field get/set, call argument/return boxing — sees the exact
+//! declared type. The devirtualizer, which *must* declare each local's CIL type,
+//! recovers the per-local type by abstract interpretation of the lifted stream.
 //!
 //! **Deferred:** several capabilities are intentionally *not* modeled yet.
 //! Adding one means a `VmInstr` variant + tag here, a `translate` arm +
@@ -35,8 +40,6 @@
 //! obfuscator-side touchpoints. A devirtualizer is a separate, independent
 //! concern that recovers the VM by analysis; it is not kept in lockstep with
 //! this ISA. The deferred set, roughly by cost:
-//! - **Floating point** (`ldc.r4`/`ldc.r8`, `conv.r*`, float arithmetic) — a
-//!   third stack element type with its own ordered/unordered compare rules.
 //! - **Arrays** (`newarr`/`ldelem*`/`stelem*`/`ldlen`) — element-typed memory.
 //! - **`ldflda`** — managed pointers.
 //! - **`box`/`unbox`** — boxing a value type named by a token.
@@ -69,6 +72,12 @@ pub enum VmInstr {
     LdcI4(i32),
     /// Push a 64-bit integer immediate.
     LdcI8(i64),
+    /// Push a `float32` immediate, carried as its IEEE-754 bit pattern (so it
+    /// ciphers and serializes exactly like an `i32`; the interpreter
+    /// reinterprets the bits).
+    LdcR4(i32),
+    /// Push a `float64` immediate, carried as its IEEE-754 bit pattern.
+    LdcR8(i64),
 
     // ── arguments / locals (by slot index) ──
     /// Push argument `n`.
@@ -130,6 +139,12 @@ pub enum VmInstr {
     ConvU1,
     /// Convert to `uint16`, zero-extended to `int32`.
     ConvU2,
+    /// Convert to `float32`.
+    ConvR4,
+    /// Convert to `float64`.
+    ConvR8,
+    /// Convert an *unsigned* integer to `float64`.
+    ConvRUn,
 
     // ── comparisons (pop two, push 0/1) ──
     /// Push 1 if equal.
@@ -307,11 +322,17 @@ mod tag {
     pub const CONV_U2: u8 = 55;
 
     pub const STFLD: u8 = 56;
+
+    pub const LDC_R4: u8 = 57;
+    pub const LDC_R8: u8 = 58;
+    pub const CONV_R4: u8 = 59;
+    pub const CONV_R8: u8 = 60;
+    pub const CONV_R_UN: u8 = 61;
 }
 
 /// The number of distinct VM opcodes; the interpreter's dispatch table has this
 /// many entries (tags are `0..OPCODE_COUNT`).
-pub const OPCODE_COUNT: usize = (tag::STFLD as usize) + 1;
+pub const OPCODE_COUNT: usize = (tag::CONV_R_UN as usize) + 1;
 
 /// A per-build remapping of the opcode tag byte.
 ///
@@ -407,6 +428,8 @@ impl OperandCipher {
         match instr {
             VmInstr::LdcI4(v) => VmInstr::LdcI4(v ^ self.i32_key),
             VmInstr::LdcI8(v) => VmInstr::LdcI8(v ^ self.i64_key),
+            VmInstr::LdcR4(v) => VmInstr::LdcR4(v ^ self.i32_key),
+            VmInstr::LdcR8(v) => VmInstr::LdcR8(v ^ self.i64_key),
 
             VmInstr::Ldarg(n) => VmInstr::Ldarg(n ^ k16),
             VmInstr::Starg(n) => VmInstr::Starg(n ^ k16),
@@ -455,8 +478,8 @@ impl VmInstr {
     /// target's value, so offsets can be computed before targets are resolved.
     pub fn encoded_len(&self) -> usize {
         match self {
-            VmInstr::LdcI4(_) => 1 + 4,
-            VmInstr::LdcI8(_) => 1 + 8,
+            VmInstr::LdcI4(_) | VmInstr::LdcR4(_) => 1 + 4,
+            VmInstr::LdcI8(_) | VmInstr::LdcR8(_) => 1 + 8,
             VmInstr::Ldarg(_) | VmInstr::Starg(_) | VmInstr::Ldloc(_) | VmInstr::Stloc(_) => 1 + 2,
             VmInstr::Br(_)
             | VmInstr::Brtrue(_)
@@ -499,6 +522,14 @@ impl VmInstr {
                 out.push(tag::LDC_I8);
                 out.extend_from_slice(&v.to_le_bytes());
             }
+            VmInstr::LdcR4(v) => {
+                out.push(tag::LDC_R4);
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            VmInstr::LdcR8(v) => {
+                out.push(tag::LDC_R8);
+                out.extend_from_slice(&v.to_le_bytes());
+            }
 
             VmInstr::Ldarg(n) => push_u16(out, tag::LDARG, *n),
             VmInstr::Starg(n) => push_u16(out, tag::STARG, *n),
@@ -527,6 +558,9 @@ impl VmInstr {
             VmInstr::ConvU8 => out.push(tag::CONV_U8),
             VmInstr::ConvU1 => out.push(tag::CONV_U1),
             VmInstr::ConvU2 => out.push(tag::CONV_U2),
+            VmInstr::ConvR4 => out.push(tag::CONV_R4),
+            VmInstr::ConvR8 => out.push(tag::CONV_R8),
+            VmInstr::ConvRUn => out.push(tag::CONV_R_UN),
 
             VmInstr::Ceq => out.push(tag::CEQ),
             VmInstr::Cgt => out.push(tag::CGT),
@@ -627,6 +661,8 @@ impl VmInstr {
 
             tag::LDC_I4 => VmInstr::LdcI4(read_i32(bytes, pos)?),
             tag::LDC_I8 => VmInstr::LdcI8(read_i64(bytes, pos)?),
+            tag::LDC_R4 => VmInstr::LdcR4(read_i32(bytes, pos)?),
+            tag::LDC_R8 => VmInstr::LdcR8(read_i64(bytes, pos)?),
 
             tag::LDARG => VmInstr::Ldarg(read_u16(bytes, pos)?),
             tag::STARG => VmInstr::Starg(read_u16(bytes, pos)?),
@@ -655,6 +691,9 @@ impl VmInstr {
             tag::CONV_U8 => VmInstr::ConvU8,
             tag::CONV_U1 => VmInstr::ConvU1,
             tag::CONV_U2 => VmInstr::ConvU2,
+            tag::CONV_R4 => VmInstr::ConvR4,
+            tag::CONV_R8 => VmInstr::ConvR8,
+            tag::CONV_R_UN => VmInstr::ConvRUn,
 
             tag::CEQ => VmInstr::Ceq,
             tag::CGT => VmInstr::Cgt,
@@ -795,6 +834,8 @@ mod tests {
             VmInstr::LdNull,
             VmInstr::LdcI4(-123456),
             VmInstr::LdcI8(-9_000_000_000),
+            VmInstr::LdcR4(0x3fc0_0000u32 as i32), // 1.5f bits
+            VmInstr::LdcR8(0x4010_0000_0000_0000u64 as i64), // 4.0 bits
             VmInstr::Ldarg(1),
             VmInstr::Starg(2),
             VmInstr::Ldloc(3),
@@ -820,6 +861,9 @@ mod tests {
             VmInstr::ConvU8,
             VmInstr::ConvU1,
             VmInstr::ConvU2,
+            VmInstr::ConvR4,
+            VmInstr::ConvR8,
+            VmInstr::ConvRUn,
             VmInstr::Ceq,
             VmInstr::Cgt,
             VmInstr::CgtUn,
