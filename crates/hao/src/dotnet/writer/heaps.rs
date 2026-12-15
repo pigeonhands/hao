@@ -31,6 +31,24 @@ impl StringsHeap {
         self.map.insert(value.to_owned(), offset);
         offset
     }
+
+    /// Appends `value` (NUL-terminated) without consulting or updating the
+    /// dedup map, so an identical string already present is stored again.
+    /// Returns the offset of the fresh copy.
+    pub fn add_no_dedup(&mut self, value: &str) -> u32 {
+        let offset = self.data.len() as u32;
+        self.data.extend_from_slice(value.as_bytes());
+        self.data.push(0);
+        offset
+    }
+
+    /// Appends raw bytes to the heap verbatim (no terminator, no dedup) and
+    /// returns the offset they start at.
+    pub fn push_raw(&mut self, bytes: &[u8]) -> u32 {
+        let offset = self.data.len() as u32;
+        self.data.extend_from_slice(bytes);
+        offset
+    }
 }
 
 #[derive(Debug)]
@@ -60,6 +78,24 @@ impl BlobHeap {
         encode_compressed_u32(&mut self.data, value.len() as u32).expect("blob too large");
         self.data.extend_from_slice(value);
         self.map.insert(value.to_vec(), offset);
+        offset
+    }
+
+    /// Appends a length-prefixed blob without consulting or updating the dedup
+    /// map, so identical bytes already present are stored again. Returns the
+    /// offset of the fresh copy.
+    pub fn add_no_dedup(&mut self, value: &[u8]) -> u32 {
+        let offset = self.data.len() as u32;
+        encode_compressed_u32(&mut self.data, value.len() as u32).expect("blob too large");
+        self.data.extend_from_slice(value);
+        offset
+    }
+
+    /// Appends raw bytes to the heap verbatim (no length prefix, no dedup) and
+    /// returns the offset they start at.
+    pub fn push_raw(&mut self, bytes: &[u8]) -> u32 {
+        let offset = self.data.len() as u32;
+        self.data.extend_from_slice(bytes);
         offset
     }
 }

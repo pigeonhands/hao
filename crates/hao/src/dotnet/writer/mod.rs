@@ -5,12 +5,14 @@
 //! after the COR20 header inside the existing code section. The import table
 //! is rebuilt at the end of the section so the IAT stays valid.
 
+mod edit;
 mod heaps;
 mod pe_layout;
 #[cfg(feature = "signing")]
 mod signing;
 mod tables;
 
+pub use edit::{MetadataEdit, MetadataTable};
 #[cfg(feature = "signing")]
 pub use signing::SnkKey;
 
@@ -148,6 +150,10 @@ struct ModuleWriter<'m> {
     emit_unsorted_tables: bool,
     /// Append an extra, unreferenced metadata stream.
     append_decoy_stream: bool,
+    /// Per-table advertised row-count overrides, keyed by the table's bit in the
+    /// tables-stream `Valid` mask. Set via the mid-build [`MetadataEdit`] seam;
+    /// empty by default, which reproduces hao's normal output exactly.
+    row_count_overrides: HashMap<u8, u32>,
 }
 
 fn err(msg: impl Into<String>) -> HaoError {
@@ -186,6 +192,7 @@ impl<'m> ModuleWriter<'m> {
             pending_field_rvas: Vec::new(),
             emit_unsorted_tables: false,
             append_decoy_stream: false,
+            row_count_overrides: HashMap::new(),
         }
     }
 
@@ -1068,9 +1075,20 @@ impl<'m> ModuleWriter<'m> {
         macro_rules! tables {
             ($($bit:literal => $field:ident),* $(,)?) => {
                 $(
-                    if !r.$field.is_empty() {
-                        valid |= 1 << $bit;
-                        counts.push(r.$field.len() as u32);
+                    {
+                        // The advertised count is the real row count unless the
+                        // mid-build seam overrode it (an oversized/mismatched
+                        // count trick); the row bodies below are written as-is.
+                        let actual = r.$field.len() as u32;
+                        let advertised = self
+                            .row_count_overrides
+                            .get(&$bit)
+                            .copied()
+                            .unwrap_or(actual);
+                        if actual != 0 || advertised != 0 {
+                            valid |= 1 << $bit;
+                            counts.push(advertised);
+                        }
                     }
                 )*
                 $(
@@ -1232,13 +1250,25 @@ impl BodyEncoder for ModuleWriter<'_> {
     }
 }
 
-/// A hook into module writing. Lets a caller transform the final serialized PE
-/// bytes — e.g. append a tamper-detection trailer or a signature. The bytes
-/// after the last section are ignored by the CLR loader, so appending is safe.
+/// A hook into module writing. Lets a caller inspect or modify the metadata
+/// mid-build ([`on_metadata`](Self::on_metadata)) and transform the final
+/// serialized PE bytes ([`on_image_bytes`](Self::on_image_bytes) — e.g. append
+/// a tamper-detection trailer or a signature; the bytes after the last section
+/// are ignored by the CLR loader, so appending is safe).
 pub trait WriterHook {
     /// Called with the final serialized image, before it is returned.
     fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> Result<()> {
         let _ = bytes;
+        Ok(())
+    }
+
+    /// Called after the metadata tables and heaps are assembled but before they
+    /// are serialized, with a [`MetadataEdit`] seam for advanced, low-level
+    /// tweaks (duplicate rows, un-deduplicated heap entries, mismatched row
+    /// counts). The default implementation does nothing, so the output stays
+    /// byte-identical to [`Module::write`].
+    fn on_metadata(&mut self, md: &mut MetadataEdit) -> Result<()> {
+        let _ = md;
         Ok(())
     }
 }
@@ -1338,7 +1368,7 @@ impl<'a> WriterOptions<'a> {
 pub(crate) fn write_module_with_image(
     module: &Module,
     base: Option<PEImageDef>,
-    options: WriterOptions,
+    mut options: WriterOptions,
 ) -> Result<Vec<u8>> {
     let mut cor20 = module.cor20.clone();
     if !cor20.vtable_fixups.is_null() {
@@ -1376,6 +1406,19 @@ pub(crate) fn write_module_with_image(
     writer.append_decoy_stream = options.append_decoy_stream;
     let security = writer.build()?;
     writer.finish_tables(security)?;
+
+    // Mid-build seam: the metadata rows and heaps are assembled but not yet
+    // serialized. With no `on_metadata` hook this is a no-op and the output
+    // stays byte-identical to the plain write path.
+    if let Some(hook) = options.hook.as_deref_mut() {
+        let mut edit = MetadataEdit {
+            rows: &mut writer.rows,
+            strings: &mut writer.strings,
+            blobs: &mut writer.blobs,
+            row_count_overrides: &mut writer.row_count_overrides,
+        };
+        hook.on_metadata(&mut edit)?;
+    }
 
     let mut data = std::mem::take(&mut writer.code);
     data.resize(align_up(data.len(), 8), 0);

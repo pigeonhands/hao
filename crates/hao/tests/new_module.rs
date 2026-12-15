@@ -154,6 +154,72 @@ fn write_new_module() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "Hello, hao\n");
 }
 
+/// The mid-build metadata seam is byte-identical to the plain write path when
+/// the hook leaves the metadata untouched. `NoHook` runs the seam (its
+/// `on_metadata` default is a no-op), so these bytes exercise the new code path
+/// yet must match `Module::write` exactly.
+#[test]
+fn metadata_seam_default_is_byte_identical() {
+    use hao::dotnet::{NoHook, WriterOptions};
+
+    let module = hello_world();
+    let plain = module.write().unwrap();
+
+    // Default options (hook is `None`, the seam is skipped entirely).
+    let default_opts = module.write_with_options(WriterOptions::default()).unwrap();
+    assert_eq!(
+        plain, default_opts,
+        "default options must match Module::write"
+    );
+
+    // A no-op hook: the seam runs and calls `on_metadata`, which does nothing.
+    let mut hook = NoHook;
+    let through_seam = module
+        .write_with_options(WriterOptions::default().with_hook(&mut hook))
+        .unwrap();
+    assert_eq!(
+        plain, through_seam,
+        "running the seam with a no-op on_metadata must stay byte-identical"
+    );
+}
+
+/// The mid-build seam can duplicate a row and inject an un-deduplicated blob;
+/// the irregular metadata still round-trips through the loader.
+#[test]
+fn metadata_seam_can_edit_rows_and_heaps() {
+    use hao::dotnet::{MetadataEdit, MetadataTable, WriterHook, WriterOptions};
+
+    struct Edit {
+        type_refs_before: usize,
+        type_refs_after: usize,
+    }
+    impl WriterHook for Edit {
+        fn on_metadata(&mut self, md: &mut MetadataEdit) -> hao::error::Result<()> {
+            self.type_refs_before = md.row_count(MetadataTable::TypeRef);
+            // An un-deduplicated heap blob and a duplicated TypeRef decoy row.
+            let _ = md.add_blob_no_dedup(b"hao-decoy-blob");
+            assert!(md.duplicate_last_row(MetadataTable::TypeRef));
+            self.type_refs_after = md.row_count(MetadataTable::TypeRef);
+            Ok(())
+        }
+    }
+
+    let module = hello_world();
+    let mut hook = Edit {
+        type_refs_before: 0,
+        type_refs_after: 0,
+    };
+    let bytes = module
+        .write_with_options(WriterOptions::default().with_hook(&mut hook))
+        .unwrap();
+    assert_eq!(hook.type_refs_after, hook.type_refs_before + 1);
+
+    // The edited image still loads and its code is intact.
+    let reloaded = Module::from_bytes(&bytes).unwrap();
+    assert_eq!(reloaded.name(), "Hello.exe");
+    assert!(reloaded.find_method("Hello.Greeter", "Greet").is_some());
+}
+
 /// A new assembly calling a method defined in another loaded assembly.
 #[test]
 fn call_into_another_module() {
