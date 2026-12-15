@@ -143,6 +143,171 @@ fn packed_executable_still_runs_with_args() {
     );
 }
 
+/// A minimal console/GUI program: a `Program.Main(string[])` that just returns,
+/// so it can be packed and written for any target runtime without external
+/// dependencies beyond the core library.
+fn minimal_exe(kind: ModuleKind, runtime: TargetRuntime) -> Module {
+    let mut module = Module::new("App", kind, runtime);
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::sz_array(TypeSig::STRING)]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// Reads the PE optional-header `Subsystem` field (2 = Windows GUI, 3 = console)
+/// straight out of written image bytes, since a reloaded [`Module`] does not
+/// recover its kind from the subsystem.
+fn pe_subsystem(bytes: &[u8]) -> u16 {
+    let e_lfanew = u32::from_le_bytes(bytes[0x3C..0x40].try_into().unwrap()) as usize;
+    // PE signature (4) + COFF header (20) + offset of Subsystem in the PE32
+    // optional header (68).
+    let off = e_lfanew + 4 + 20 + 68;
+    u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap())
+}
+
+#[test]
+fn winexe_stays_windows_after_packing() {
+    // A GUI app (WinExe) must not repack as a console app (console-window flash).
+    let mut module = minimal_exe(ModuleKind::Windows, TargetRuntime::NetCore(9));
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    assert_eq!(
+        module.kind(),
+        ModuleKind::Windows,
+        "the stub keeps the original image kind"
+    );
+    let bytes = module.write().expect("write stub");
+    assert_eq!(
+        pe_subsystem(&bytes),
+        2,
+        "the written stub is a Windows GUI subsystem image"
+    );
+}
+
+#[test]
+fn preserves_assembly_version_culture_and_public_key() {
+    let mut module = minimal_exe(ModuleKind::Console, TargetRuntime::NetCore(9));
+    let public_key = vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    {
+        let assembly = module.assembly.as_ref().unwrap();
+        let mut assembly = assembly.get_mut();
+        assembly.version = Version {
+            major: 4,
+            minor: 2,
+            build: 1,
+            revision: 0,
+        };
+        assembly.culture = "en-GB".into();
+        assembly.flags = AssemblyFlags::PublicKey;
+        assembly.public_key = public_key.clone();
+    }
+
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let bytes = module.write().expect("write stub");
+    let reloaded = Module::from_bytes(&bytes).expect("reload");
+
+    let assembly = reloaded.assembly.as_ref().expect("stub assembly").clone();
+    let assembly = assembly.get();
+    assert_eq!(
+        (
+            assembly.version.major,
+            assembly.version.minor,
+            assembly.version.build
+        ),
+        (4, 2, 1),
+        "the original assembly version is carried onto the stub"
+    );
+    assert_eq!(assembly.culture, "en-GB", "the culture is preserved");
+    assert_eq!(
+        assembly.public_key, public_key,
+        "the strong-name public key is carried onto the stub"
+    );
+    assert!(
+        assembly.flags.contains(AssemblyFlags::PublicKey),
+        "the assembly flags are preserved"
+    );
+}
+
+#[test]
+fn framework_module_uses_system_ecma_refs() {
+    // A .NET Framework target must pull DeflateStream/CompressionMode from
+    // System.dll (ECMA token), not the Core System.IO.Compression facade.
+    let mut module = minimal_exe(ModuleKind::Console, TargetRuntime::NetFramework);
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let bytes = module.write().expect("write framework stub");
+    let reloaded = Module::from_bytes(&bytes).expect("reload");
+
+    const ECMA: [u8; 8] = [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89];
+    let system = reloaded
+        .find_assembly_ref("System")
+        .expect("a reference to System.dll");
+    assert_eq!(system.get().public_key_or_token, ECMA.to_vec());
+    assert_eq!(system.get().version.major, 4);
+    assert!(
+        reloaded
+            .find_assembly_ref("System.IO.Compression")
+            .is_none(),
+        "the Core compression facade must not be referenced on Framework"
+    );
+    // The DeflateStream type reference resolves through System.dll.
+    let deflate = reloaded
+        .type_refs
+        .iter()
+        .find(|t| t.get().name == "DeflateStream")
+        .expect("a DeflateStream type reference")
+        .clone();
+    let deflate = deflate.get();
+    assert_eq!(deflate.full_name(), "System.IO.Compression.DeflateStream");
+    let scope_asm = match deflate.scope.as_ref().expect("a resolution scope") {
+        ResolutionScope::AssemblyRef(a) => a.get().name.clone(),
+        other => panic!("DeflateStream should resolve through an assembly ref, got {other:?}"),
+    };
+    assert_eq!(scope_asm, "System");
+}
+
+#[cfg(feature = "integrity")]
+#[test]
+fn integrity_then_compressor_is_rejected() {
+    use hao_obf::protections::integrity::Integrity;
+
+    // Packing integrity-protected code would emit a binary that throws at
+    // launch (Assembly.Load(byte[]) => empty Location); the compressor must
+    // fail loudly instead.
+    let mut module = minimal_exe(ModuleKind::Console, TargetRuntime::NetCore(9));
+    let result = Obfuscator::new()
+        .add_protection(Integrity::new())
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module);
+    let err = result.expect_err("integrity + compressor must be rejected");
+    assert!(
+        err.to_string().contains("integrity"),
+        "the error names the integrity incompatibility: {err}"
+    );
+}
+
 #[test]
 fn library_without_entry_point_is_left_untouched() {
     // No entry point -> nothing to invoke -> the module must be unchanged.
