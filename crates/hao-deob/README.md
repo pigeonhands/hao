@@ -22,7 +22,8 @@ has no runtime dependency. First target: **ConfuserEx**.
 - [x] switch-dispatcher unflattening (`passes::control_flow`): the plain/masked-constant form
       (ConfuserEx, hao-obf `Switch`) and the keyed/chained form (hao-obf's default `KeyedSwitch`,
       `state ^= enc(from) ^ enc(to)`), recovered by forward state-propagation of the dispatch
-      register
+      register (one emulator is reused and reset across a method's dispatchers, not reallocated
+      per block/edge)
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
       stores, push/pop)
@@ -39,6 +40,13 @@ has no runtime dependency. First target: **ConfuserEx**.
       loader stub by its call sequence (`GetManifestResourceStream("payload")` → `DeflateStream`
       decompress → `Assembly.Load` → invoke), raw-INFLATEs the embedded payload and replaces the
       stub with the recovered inner module, so the rest of the passes see the real assembly
+- [x] VM devirtualization (`passes::vm`): the inverse of hao-obf's opt-in VM protection —
+      recognize the injected `HaoVm` interpreter by its stable surface (a static `HaoVm` with a
+      `Run` method and a table-building `.cctor`), statically read the `.cctor` to recover the
+      bytecode blob + LCG key, the opcode-tag permutation (`OpMap`), the per-method entry offsets,
+      and the method/field/string tables, then decrypt and decode each method (reusing hao-obf's
+      public ISA decoder) and lift every `VmInstr` back to CIL onto its stub — so the `HaoVm` type
+      falls dead and is removed
 - [x] symbol recovery (`passes::rename`): restore original names from an hao-obf `symbols.map`
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
 - [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, resource decryption,
@@ -207,8 +215,8 @@ clean.write_to_path("Clean.dll")?;
 
 - `engine/` — the protector-agnostic machinery: `blocks` (basic-block CFG), `emul` (emulator),
   `cflow` (control-flow simplification), `inline` (pure-call inlining), `cleanup` (peephole), and
-  the module-wide `passes` (`compressor` whole-assembly unpacking, `constants` decryption,
-  `control_flow` unflattening, `proxies` forwarder/delegate restoration, `deadcode` dead-type
-  removal, `rename` symbol recovery).
+  the module-wide `passes` (`compressor` whole-assembly unpacking, `vm` VM devirtualization,
+  `constants` decryption, `control_flow` unflattening, `proxies` forwarder/delegate restoration,
+  `deadcode` dead-type removal, `rename` symbol recovery).
 - `protectors/` — one `Deobfuscator` per obfuscator (`protectors::confuserex::ConfuserEx`).
 - `pipeline` — the `Pipeline`, the `Deobfuscator` trait, and the `Detection` outcome.

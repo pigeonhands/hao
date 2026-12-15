@@ -13,6 +13,9 @@ keywords = ["dotnet", "deobfuscator", "confuserex", "reverse-engineering"]
 [dependencies]
 hao = { version = "0.0.23", path = "../hao" }
 hao-vm = { version = "0.0.3", path = "../hao-vm" }
+# hao-obf's public VM ISA/decoder is reused by the VM devirtualizer (acyclic:
+# hao-obf does not depend on hao-deob).
+hao-obf = { version = "0.0.3", path = "../hao-obf" }
 flate2 = "1"
 thiserror = "2"
 facet = { version = "0.50.0-rc.7", optional = true }
@@ -20,9 +23,6 @@ facet = { version = "0.50.0-rc.7", optional = true }
 [features]
 # Expose reflection roots (facet shapes) for consumers like xur.
 reflect = ["dep:facet", "hao/reflect"]
-
-[dev-dependencies]
-hao-obf = { version = "0.0.3", path = "../hao-obf" }
 
 [package.metadata.docs.rs]
 all-features = true

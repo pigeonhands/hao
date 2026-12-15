@@ -91,6 +91,11 @@ pub enum ProgressEvent {
         /// Number of methods whose dispatcher was removed.
         count: usize,
     },
+    /// VM devirtualization restored the original CIL of this many methods.
+    MethodsDevirtualized {
+        /// Number of methods lifted out of the `HaoVm` interpreter.
+        count: usize,
+    },
     /// A deobfuscator has finished.
     DeobfuscateEnd {
         /// The deobfuscator name.

@@ -34,6 +34,10 @@ use crate::prelude::*;
 pub fn unflatten(blocks: &mut Blocks) -> bool {
     let dispatchers = find_dispatchers(blocks);
     let mut changed = false;
+    // One emulator, reused (reset between runs) across every dispatcher and edge
+    // of this method rather than freshly allocated per block: on a many-dispatcher
+    // method the per-block/per-edge `Emulator::new` was O(D·N) heap churn.
+    let mut emu = Emulator::new(0, blocks.locals.len());
     for disp in dispatchers {
         let cases = blocks.blocks[disp].targets.clone();
         // The state register the dispatcher switches on, and its compile-time
@@ -41,7 +45,7 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
         // depends on the state a fragment was entered with).
         let state_local = dispatcher_state_local(&blocks.blocks[disp]);
         let entry_state = match state_local {
-            Some(sl) => propagate_state(blocks, disp, sl),
+            Some(sl) => propagate_state(blocks, disp, sl, &mut emu),
             None => HashMap::new(),
         };
         // Predecessors as of the start of this dispatcher's pass; rewiring one
@@ -52,7 +56,7 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
                 continue;
             }
             let seed = entry_state.get(&p).copied();
-            let Some(k) = dispatch_index(blocks, p, disp, state_local, seed) else {
+            let Some(k) = dispatch_index(blocks, p, disp, state_local, seed, &mut emu) else {
                 continue;
             };
             if let Some(&target) = cases.get(k) {
@@ -98,15 +102,26 @@ fn dispatch_index(
     disp: BlockId,
     state_local: Option<u16>,
     seed: Option<i32>,
+    e: &mut Emulator,
 ) -> Option<usize> {
-    let mut e = Emulator::new(0, blocks.locals.len());
+    reset(e, blocks.locals.len());
     if let (Some(sl), Some(v)) = (state_local, seed) {
         e.set_local(sl as usize, Value::I32(v));
     }
     for insn in &blocks.blocks[p].instructions {
         e.emulate(insn);
     }
-    dispatch_selector(blocks, disp, &mut e)
+    dispatch_selector(blocks, disp, e)
+}
+
+/// Clears a reused [`Emulator`] to a clean start — empty model stack, every local
+/// back to [`Value::Unknown`] — so one emulator can be reset and reused across a
+/// method's dispatchers and edges instead of allocating a fresh one each run.
+fn reset(e: &mut Emulator, num_locals: usize) {
+    e.clear_stack();
+    for i in 0..num_locals {
+        e.set_local(i, Value::Unknown);
+    }
 }
 
 /// Emulates the dispatcher's prefix (everything up to its trailing `switch`) on
@@ -160,7 +175,12 @@ fn loaded_local(insn: &Instruction) -> Option<u16> {
 /// The closure only ever *drops* recoveries (conservative, so safe against an
 /// adversarial dispatcher) and is a no-op on well-formed output, which never
 /// poisons.
-fn propagate_state(blocks: &Blocks, disp: BlockId, state_local: u16) -> HashMap<BlockId, i32> {
+fn propagate_state(
+    blocks: &Blocks,
+    disp: BlockId,
+    state_local: u16,
+    e: &mut Emulator,
+) -> HashMap<BlockId, i32> {
     let n = blocks.blocks.len();
     let mut state_of: HashMap<BlockId, i32> = HashMap::new();
     let mut poisoned: HashSet<BlockId> = HashSet::new();
@@ -189,7 +209,7 @@ fn propagate_state(blocks: &Blocks, disp: BlockId, state_local: u16) -> HashMap<
             continue; // body already walked (loops are finite over blocks)
         }
 
-        let mut e = Emulator::new(0, blocks.locals.len());
+        reset(e, blocks.locals.len());
         e.set_local(state_local as usize, sv);
         for insn in &blocks.blocks[b].instructions {
             e.emulate(insn);
@@ -199,10 +219,12 @@ fn propagate_state(blocks: &Blocks, disp: BlockId, state_local: u16) -> HashMap<
         for succ in successors(&blocks.blocks[b]) {
             if succ == disp {
                 // Resolve the dispatcher per incoming state: the case it selects
-                // inherits the same (pass-through) state value.
-                let mut de = Emulator::new(0, blocks.locals.len());
-                de.set_local(state_local as usize, exit.clone());
-                if let Some(sel) = dispatch_selector(blocks, disp, &mut de) {
+                // inherits the same (pass-through) state value. The block body is
+                // fully emulated above (`exit` already captured), so the shared
+                // emulator is free to reset and drive the dispatcher prefix.
+                reset(e, blocks.locals.len());
+                e.set_local(state_local as usize, exit.clone());
+                if let Some(sel) = dispatch_selector(blocks, disp, e) {
                     if let Some(&case) = blocks.blocks[disp].targets.get(sel) {
                         work.push((case, exit.clone()));
                     }
@@ -514,7 +536,8 @@ mod tests {
             "block {disp} is the switch used as the dispatcher"
         );
 
-        let state_of = propagate_state(&blocks, disp, 0);
+        let mut emu = Emulator::new(0, blocks.locals.len());
+        let state_of = propagate_state(&blocks, disp, 0, &mut emu);
         // The merge is reached with 10 and 20 -> poisoned.
         assert!(
             !state_of.contains_key(&m),
