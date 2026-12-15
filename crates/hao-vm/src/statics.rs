@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 
-use crate::interp::{is_interpretable_with_statics, run, VmOptions, VmReport, MAX_CALL_DEPTH};
+use crate::interp::{is_interpretable_with_statics, run, VmOptions, VmReport};
 use crate::value::{zero_default, Value};
 
 /// A shared static-field store: each static's value, matched by the field's
@@ -92,7 +92,11 @@ pub(crate) fn ensure_init(
     depth: usize,
     report: &mut VmReport,
 ) {
-    if !opts.init_types || statics.is_initialized(ty) || depth >= MAX_CALL_DEPTH {
+    if !opts.init_types || statics.is_initialized(ty) {
+        return;
+    }
+    if depth >= opts.limits.call_depth {
+        report.limit_hit = Some(crate::interp::Limit::CallDepth);
         return;
     }
     statics.mark_initialized(ty);

@@ -32,6 +32,14 @@ pub struct Emulator {
     pub stack: Vec<Value>,
     args: Vec<Value>,
     locals: Vec<Value>,
+    /// The largest `newarr` length that is still modeled as a real array;
+    /// `None` uses the default [`MAX_MODELED_ARRAY_LEN`]. The concrete
+    /// interpreter sets this from its execution limits.
+    pub(crate) max_array_len: Option<i32>,
+    /// Set when a `newarr` whose length exceeded [`max_array_len`](Self::max_array_len)
+    /// was modeled as `Unknown` instead of allocated. The concrete interpreter
+    /// reads this to surface a limit error; the abstract path ignores it.
+    pub(crate) hit_array_cap: bool,
 }
 
 impl Emulator {
@@ -47,6 +55,8 @@ impl Emulator {
             stack: Vec::with_capacity(max_stack),
             args: vec![Value::Unknown; num_args],
             locals: vec![Value::Unknown; num_locals],
+            max_array_len: None,
+            hit_array_cap: false,
         }
     }
 
@@ -498,20 +508,29 @@ impl Emulator {
             O::Clt_Un => self.compare(Cmp::Lt, true),
             O::Newarr => {
                 let len = self.pop();
-                self.push(match len.as_i32() {
+                let cap = self.max_array_len.unwrap_or(MAX_MODELED_ARRAY_LEN);
+                let array = match len.as_i32() {
                     // The length is constant-folded from attacker-controlled IL, so
                     // an outsized `newarr` (e.g. `ldc.i4 0x7FFFFFFF`) would try to
                     // allocate gigabytes and OOM while deobfuscating untrusted input.
                     // Model an over-cap array as `Unknown` instead of allocating;
                     // folding stops there rather than crashing the host.
-                    Some(n) if (0..=MAX_MODELED_ARRAY_LEN).contains(&n) => {
+                    Some(n) if (0..=cap).contains(&n) => {
                         Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![
                             Value::I32(0);
                             n as usize
                         ])))
                     }
+                    // A known length past the cap: record it so the concrete
+                    // interpreter can surface a limit error (the abstract path
+                    // ignores the flag and just degrades to `Unknown`).
+                    Some(n) if n > cap => {
+                        self.hit_array_cap = true;
+                        Value::Unknown
+                    }
                     _ => Value::Unknown,
-                });
+                };
+                self.push(array);
             }
             O::Ldlen => {
                 let array = self.pop();

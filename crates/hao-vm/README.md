@@ -27,10 +27,18 @@ Two layers share one [`Value`] model:
 This is a *static-analysis* evaluator, not a conformant CLR: no GC, threading, reflection or
 exception semantics, and it models only the BCL surface analysis needs.
 
-Because the input IL is untrusted, resource use is bounded: interpretation stops after a step
-budget (so loops always terminate), and a `newarr` whose constant-folded length exceeds
-`MAX_MODELED_ARRAY_LEN` (a few million) is modeled as `Unknown` rather than allocated, so a
-hostile `ldc.i4 0x7FFFFFFF; newarr` can't OOM the host.
+Because the input IL is untrusted, resource use is bounded by `VmLimits` on `VmOptions`
+(`VmOptions::limits`): a **cumulative** step budget across nested calls (so a non-terminating
+loop or deep chain can't run away), a nested-call-depth cap (runaway recursion), and a `newarr`
+length cap (a hostile `ldc.i4 0x7FFFFFFF; newarr` can't OOM the host). When a run bails on a
+limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` naming which one —
+so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
+pointing the VM at untrusted input tightens them.
+
+Environment-dependent BCL values the VM can't know on its own are injectable: supply an
+`EnvProvider` in `VmOptions::env` and `Environment.ProcessorCount` folds to the value you choose
+(with none it degrades to `Unknown`, like any unmodeled call) — so a decrypter keyed on the
+environment collapses to a controlled constant.
 
 ## Abstract emulation — fold a straight-line run
 

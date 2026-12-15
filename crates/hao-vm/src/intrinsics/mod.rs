@@ -13,6 +13,7 @@
 mod collections;
 #[cfg(feature = "hashing")]
 mod crypto;
+mod env;
 mod io;
 mod reflection;
 mod runtime_helpers;
@@ -29,7 +30,7 @@ use hao::dotnet::il::{Instruction, Operand};
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
-use crate::interp::{FileIo, ResourceProvider};
+use crate::interp::{EnvProvider, FileIo, ResourceProvider};
 use crate::value::Value;
 
 /// A BCL call the interpreter evaluates itself, grouped by declaring namespace.
@@ -41,6 +42,7 @@ pub(crate) enum Intrinsic {
     System(system::Op),
     Collections(collections::Op),
     Reflection(reflection::Op),
+    Env(env::Op),
     #[cfg(feature = "hashing")]
     Crypto(crypto::Op),
 }
@@ -77,6 +79,7 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::IEnumeratorT(m) => Intrinsic::Collections(collections::recognize_enumerator(m)?),
         W::MethodBase(m) => Intrinsic::Reflection(reflection::recognize_methodbase(m)?),
         W::FieldInfo(m) => Intrinsic::Reflection(reflection::recognize_fieldinfo(m)?),
+        W::Environment(m) => Intrinsic::Env(env::recognize(m)?),
         #[cfg(feature = "hashing")]
         W::Sha256(m) => Intrinsic::Crypto(crypto::sha256(m)?),
         #[cfg(feature = "hashing")]
@@ -92,6 +95,7 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
 /// Performs a recognized intrinsic's stack effect. `code`/`pc` locate the call
 /// (InitializeArray reads the field in the preceding `ldtoken`). Returns `None`
 /// to abandon the whole evaluation (an argument it needed wasn't known).
+#[allow(clippy::too_many_arguments)] // inherent plumbing: the call site + its hosts
 pub(crate) fn apply(
     intrinsic: Intrinsic,
     emu: &mut Emulator,
@@ -100,6 +104,7 @@ pub(crate) fn apply(
     pc: usize,
     io: Option<&dyn FileIo>,
     resources: Option<&dyn ResourceProvider>,
+    env: Option<&dyn EnvProvider>,
 ) -> Option<()> {
     match intrinsic {
         Intrinsic::RuntimeHelpers(op) => runtime_helpers::apply(op, emu, code, pc),
@@ -108,6 +113,7 @@ pub(crate) fn apply(
         Intrinsic::System(op) => system::apply(op, emu, insn),
         Intrinsic::Collections(op) => collections::apply(op, emu),
         Intrinsic::Reflection(op) => reflection::apply(op, emu, code, pc),
+        Intrinsic::Env(op) => env::apply(op, emu, env),
         #[cfg(feature = "hashing")]
         Intrinsic::Crypto(op) => crypto::apply(op, emu),
     }

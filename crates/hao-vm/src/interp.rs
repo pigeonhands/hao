@@ -72,12 +72,68 @@ pub trait ResourceProvider {
     fn resource(&self, name: &str) -> Option<Vec<u8>>;
 }
 
+/// A host for environment-dependent BCL values the interpreter would otherwise
+/// have to guess (e.g. `Environment.ProcessorCount`). Like [`FileIo`], the
+/// interpreter calls through this only when one is supplied in
+/// [`VmOptions::env`]; with none, those reads degrade to `Unknown`. Supplying one
+/// lets a deobfuscator fold an environment predicate to a concrete, controlled
+/// value — a decrypter keyed on `ProcessorCount` collapses to a constant.
+pub trait EnvProvider {
+    /// The value to report for `System.Environment.ProcessorCount`.
+    fn processor_count(&self) -> i32;
+}
+
+/// A resource limit the interpreter stopped on (see [`VmError::LimitExceeded`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// The cumulative instruction budget ([`VmLimits::steps`]) was exhausted —
+    /// typically a non-terminating loop in hostile input.
+    Steps,
+    /// The nested in-module call depth ([`VmLimits::call_depth`]) was exceeded —
+    /// typically runaway recursion.
+    CallDepth,
+    /// A `newarr` asked for more elements than [`VmLimits::array_len`] — a
+    /// memory-exhaustion vector.
+    ArrayLen,
+}
+
+/// Bounds on a single VM run, so a hostile or obfuscated input cannot exhaust
+/// the host (non-terminating loop, runaway recursion, huge allocation). Start
+/// from [`VmLimits::default`] and tighten as needed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VmLimits {
+    /// Total instructions executed across the whole run (including nested calls)
+    /// before it bails. Cumulative, not per-frame — so deep call chains can't
+    /// multiply the budget.
+    pub steps: usize,
+    /// Maximum nested in-module call depth before giving up.
+    pub call_depth: usize,
+    /// The largest `newarr` length still modeled as a real array; a larger known
+    /// length bails rather than allocating.
+    pub array_len: i32,
+}
+
+impl Default for VmLimits {
+    fn default() -> Self {
+        Self {
+            steps: DEFAULT_BUDGET,
+            call_depth: MAX_CALL_DEPTH,
+            array_len: crate::emul::MAX_MODELED_ARRAY_LEN,
+        }
+    }
+}
+
 /// Tunables for a VM run. Start from [`VmOptions::default`] and adjust fields;
 /// [`eval`] and [`run_method`] use the defaults (sandboxed, no file IO).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct VmOptions<'a> {
-    /// Instructions executed before a run bails (guards non-termination).
-    pub budget: usize,
+    /// Resource bounds for the run (step budget, call depth, array size) — so a
+    /// hostile or obfuscated input cannot exhaust the host.
+    pub limits: VmLimits,
+    /// The environment-value host, or `None` (the default). When `None`,
+    /// `Environment.ProcessorCount` and friends degrade to `Unknown`; set it to
+    /// fold an environment-keyed predicate to a concrete, controlled value.
+    pub env: Option<&'a dyn EnvProvider>,
     /// The file-read host, or `None` (the default) to keep the run fully
     /// sandboxed. When `None`, `File.ReadAllBytes`/`ReadAllText` degrade to
     /// `Unknown` instead of touching any filesystem. Set it only to interpret
@@ -100,22 +156,11 @@ pub struct VmOptions<'a> {
     pub init_types: bool,
 }
 
-impl Default for VmOptions<'_> {
-    fn default() -> Self {
-        Self {
-            budget: DEFAULT_BUDGET,
-            io: None,
-            resources: None,
-            debug: None,
-            init_types: false,
-        }
-    }
-}
-
 impl std::fmt::Debug for VmOptions<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VmOptions")
-            .field("budget", &self.budget)
+            .field("limits", &self.limits)
+            .field("env", &self.env.is_some())
             .field("io", &self.io.is_some())
             .field("resources", &self.resources.is_some())
             .field("debug", &self.debug.is_some())
@@ -137,7 +182,10 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
         return None;
     }
     let opts = VmOptions {
-        budget,
+        limits: VmLimits {
+            steps: budget,
+            ..VmLimits::default()
+        },
         ..VmOptions::default()
     };
     run(
@@ -238,6 +286,11 @@ pub struct VmReport {
     pub unmodeled_calls: Vec<String>,
     /// A debugger stopped the run.
     pub stopped: bool,
+    /// Total instructions executed so far — cumulative across nested calls, so
+    /// this is what the step budget ([`VmLimits::steps`]) is checked against.
+    pub steps: usize,
+    /// Set when the run bailed on a resource limit (see [`VmError::LimitExceeded`]).
+    pub limit_hit: Option<Limit>,
 }
 
 /// Why [`run_method_explained`] could not fold a concrete value.
@@ -250,6 +303,9 @@ pub enum VmError {
     Unresolved(VmReport),
     /// A debugger ([`VmOptions::debug`]) stopped the run.
     Stopped,
+    /// The run exceeded a resource limit (non-terminating loop, runaway
+    /// recursion, or an oversized allocation) — bounded work on hostile input.
+    LimitExceeded(Limit),
 }
 
 impl std::fmt::Display for VmError {
@@ -257,6 +313,11 @@ impl std::fmt::Display for VmError {
         match self {
             VmError::NotInterpretable => f.write_str("method is not interpretable"),
             VmError::Stopped => f.write_str("stopped by the debugger"),
+            VmError::LimitExceeded(limit) => match limit {
+                Limit::Steps => f.write_str("exceeded the step budget"),
+                Limit::CallDepth => f.write_str("exceeded the call-depth limit"),
+                Limit::ArrayLen => f.write_str("exceeded the array-length limit"),
+            },
             VmError::Unresolved(r) if r.unmodeled_calls.is_empty() => {
                 f.write_str("could not fold a concrete value")
             }
@@ -293,6 +354,9 @@ pub fn run_method_explained_with(
     match run(Some(method), body, args, opts, statics, 0, &mut report).filter(Value::is_known) {
         Some(v) => Ok(v),
         None if report.stopped => Err(VmError::Stopped),
+        None if report.limit_hit.is_some() => {
+            Err(VmError::LimitExceeded(report.limit_hit.unwrap()))
+        }
         None => Err(VmError::Unresolved(report)),
     }
 }
@@ -338,15 +402,18 @@ pub(crate) fn run(
     }
     let mut body = std::borrow::Cow::Borrowed(body);
     let mut emu = Emulator::with_max_stack(args.len(), body.locals.len(), body.max_stack as usize);
+    emu.max_array_len = Some(opts.limits.array_len);
     for (i, a) in args.iter().enumerate() {
         emu.set_arg(i, a.clone());
     }
 
     let mut pc = 0usize;
-    let mut steps = 0usize;
     while pc < body.instructions.len() {
-        steps += 1;
-        if steps > opts.budget {
+        // The step budget is cumulative across nested calls (`report.steps` is
+        // shared), so a deep call chain can't multiply the allowance.
+        report.steps += 1;
+        if report.steps > opts.limits.steps {
+            report.limit_hit = Some(Limit::Steps);
             return None;
         }
         if let Some(hook) = opts.debug {
@@ -554,7 +621,16 @@ pub(crate) fn run(
             }
             OpCode::Call | OpCode::Callvirt => {
                 if let Some(intr) = intrinsics::recognize(insn) {
-                    intrinsics::apply(intr, &mut emu, insn, code, pc, opts.io, opts.resources)?;
+                    intrinsics::apply(
+                        intr,
+                        &mut emu,
+                        insn,
+                        code,
+                        pc,
+                        opts.io,
+                        opts.resources,
+                        opts.env,
+                    )?;
                 } else if let Operand::Token(token) = &insn.operand {
                     match callee_method(token) {
                         // An in-module method: interpret its body recursively,
@@ -577,6 +653,13 @@ pub(crate) fn run(
             }
             _ => {
                 emu.emulate(insn);
+                // A `newarr` past the array-length limit degrades to `Unknown` in
+                // the emulator; surface it as a hard limit here so a huge-alloc
+                // input is reported, not silently folded away.
+                if emu.hit_array_cap {
+                    report.limit_hit = Some(Limit::ArrayLen);
+                    return None;
+                }
                 pc + 1
             }
         };
@@ -944,7 +1027,8 @@ fn invoke(
     depth: usize,
     report: &mut VmReport,
 ) -> CallEval {
-    if depth >= MAX_CALL_DEPTH {
+    if depth >= opts.limits.call_depth {
+        report.limit_hit = Some(Limit::CallDepth);
         return CallEval::Unevaluable;
     }
     // Hold the entry borrowed and pass `&body` into `run` rather than cloning the
@@ -1008,7 +1092,8 @@ fn construct(
     depth: usize,
     report: &mut VmReport,
 ) -> Option<()> {
-    if depth >= MAX_CALL_DEPTH {
+    if depth >= opts.limits.call_depth {
+        report.limit_hit = Some(Limit::CallDepth);
         return None;
     }
     let Operand::Token(token) = &insn.operand else {
