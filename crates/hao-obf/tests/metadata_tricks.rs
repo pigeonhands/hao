@@ -1,8 +1,10 @@
-//! The opt-in metadata tricks (unsorted tables, decoy stream) wired through
-//! the obfuscator's write path.
+//! The opt-in metadata tricks (unsorted tables, decoy stream), now expressed as
+//! protections that contribute a write-time [`WriterHook`] and aggregated by the
+//! obfuscator's write path.
 
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
+use hao_obf::protections::metadata_tricks::{DecoyStream, UnsortedTables};
 use hao_obf::Obfuscator;
 
 /// A small module with a type and a method, so the written image has real
@@ -27,6 +29,57 @@ fn sample() -> Module {
         })),
     );
     module
+}
+
+/// Locates the CLI metadata root (`BSJB`) in a written image and returns, for
+/// each metadata stream, its name and byte offset from the metadata root.
+fn metadata_streams(image: &[u8]) -> Vec<(String, usize)> {
+    const SIGNATURE: [u8; 4] = [0x42, 0x53, 0x4A, 0x42]; // "BSJB"
+    let root = image
+        .windows(4)
+        .position(|w| w == SIGNATURE)
+        .expect("metadata root (BSJB) present");
+
+    let read_u16 = |off: usize| u16::from_le_bytes([image[off], image[off + 1]]);
+    let read_u32 = |off: usize| {
+        u32::from_le_bytes([image[off], image[off + 1], image[off + 2], image[off + 3]])
+    };
+
+    // MetadataRoot: signature(4) major(2) minor(2) reserved(4) version_len(4)
+    // version(version_len, padded to 4) flags(2) stream_count(2) then headers.
+    let version_len = read_u32(root + 12) as usize;
+    let version_padded = version_len.div_ceil(4) * 4;
+    let mut off = root + 16 + version_padded;
+    let stream_count = read_u16(off + 2) as usize;
+    off += 4;
+
+    let mut streams = Vec::new();
+    for _ in 0..stream_count {
+        let stream_offset = read_u32(off) as usize;
+        // StreamHeader: offset(4) size(4) name(null-terminated, padded to 4).
+        let name_start = off + 8;
+        let name_end = (name_start..image.len())
+            .find(|&i| image[i] == 0)
+            .expect("stream name terminator");
+        let name = String::from_utf8_lossy(&image[name_start..name_end]).into_owned();
+        let name_len_padded = (name_end - name_start + 1).div_ceil(4) * 4;
+        off = name_start + name_len_padded;
+        streams.push((name, root + stream_offset));
+    }
+    streams
+}
+
+/// Reads the `Sorted` table mask from the `#~` (compressed tables) stream.
+fn sorted_mask(image: &[u8]) -> u64 {
+    let streams = metadata_streams(image);
+    let (_, tables_at) = streams
+        .iter()
+        .find(|(name, _)| name == "#~" || name == "#-")
+        .expect("tables stream present");
+    // TablesStream header: reserved(4) major(1) minor(1) heap_sizes(1)
+    // reserved(1) valid(8) sorted(8).
+    let sorted_off = tables_at + 16;
+    u64::from_le_bytes(image[sorted_off..sorted_off + 8].try_into().unwrap())
 }
 
 #[test]
@@ -68,4 +121,50 @@ fn metadata_tricks_change_the_output_but_still_parse() {
             "{label}: the type survives the round-trip"
         );
     }
+}
+
+/// The write-time tricks run through the generic protection path
+/// (`add_protection` + the aggregated `writer_hook`s), and the trick actually
+/// lands in the written image: `SORTED = 0` for unsorted tables, an extra
+/// stream for the decoy.
+#[test]
+fn trick_protections_contribute_writer_hooks() {
+    let module = sample();
+
+    // A plain write advertises a non-zero SORTED mask and the fixed stream set.
+    let plain = Obfuscator::new().write(&module).expect("plain write");
+    assert_ne!(sorted_mask(&plain), 0, "plain write sorts its tables");
+    let plain_streams = metadata_streams(&plain).len();
+
+    // Registering the protection directly (not the builder) contributes the
+    // unsorted-tables hook, which advertises SORTED = 0.
+    let unsorted = Obfuscator::new()
+        .add_protection(UnsortedTables::new())
+        .write(&module)
+        .expect("unsorted write");
+    assert_eq!(
+        sorted_mask(&unsorted),
+        0,
+        "the UnsortedTables protection advertises SORTED = 0"
+    );
+    assert!(
+        Module::from_bytes(&unsorted).is_ok(),
+        "the unsorted image still reloads"
+    );
+
+    // The decoy-stream protection appends an extra metadata stream.
+    let decoy = Obfuscator::new()
+        .add_protection(DecoyStream::new())
+        .write(&module)
+        .expect("decoy write");
+    let decoy_streams = metadata_streams(&decoy);
+    assert_eq!(
+        decoy_streams.len(),
+        plain_streams + 1,
+        "the DecoyStream protection appends one extra stream"
+    );
+    assert!(
+        Module::from_bytes(&decoy).is_ok(),
+        "the decoy image still reloads"
+    );
 }

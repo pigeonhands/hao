@@ -8,11 +8,24 @@ use crate::protections::compressor::Compressor;
 #[cfg(feature = "integrity")]
 use crate::protections::integrity::Integrity;
 use crate::protections::{
-    anti_debug::AntiDebug, anti_dump::AntiDump, anti_ildasm::AntiIlDasm, anti_tamper::AntiTamper,
-    arithmetic::Arithmetic, constant_pool::ConstantPool, constants::Constants,
-    controlflow::ControlFlow, field_proxy::FieldProxy, mba::Mba, opaque::OpaquePredicates,
-    opaque_field::OpaqueFieldPredicates, reference_proxy::ReferenceProxy, rename::Rename,
-    resources::Resources, typescramble::TypeScramble, vm::Vm,
+    anti_debug::AntiDebug,
+    anti_dump::AntiDump,
+    anti_ildasm::AntiIlDasm,
+    anti_tamper::AntiTamper,
+    arithmetic::Arithmetic,
+    constant_pool::ConstantPool,
+    constants::Constants,
+    controlflow::ControlFlow,
+    field_proxy::FieldProxy,
+    mba::Mba,
+    metadata_tricks::{DecoyStream, UnsortedTables},
+    opaque::OpaquePredicates,
+    opaque_field::OpaqueFieldPredicates,
+    reference_proxy::ReferenceProxy,
+    rename::Rename,
+    resources::Resources,
+    typescramble::TypeScramble,
+    vm::Vm,
 };
 use crate::Result;
 
@@ -112,6 +125,10 @@ builtin_protections! {
     AntiIlDasm(AntiIlDasm),
     /// Check a hash of the file on load, exiting if it was modified.
     AntiTamper(AntiTamper),
+    /// Write the sort-dependent metadata tables unsorted (a write-time trick).
+    UnsortedTables(UnsortedTables),
+    /// Append an unreferenced decoy metadata stream (a write-time trick).
+    DecoyStream(DecoyStream),
     /// Encrypt embedded resources, decrypted when they're read.
     Resources(Resources),
     /// Mixed Boolean-Arithmetic: rewrite a binary op as an equal MBA expression.
