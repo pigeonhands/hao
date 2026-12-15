@@ -7,12 +7,14 @@
 
 mod edit;
 mod heaps;
+mod hooks;
 mod pe_layout;
 #[cfg(feature = "signing")]
 mod signing;
 mod tables;
 
 pub use edit::{MetadataEdit, MetadataTable};
+pub use hooks::{DecoyStreamHook, UnsortedTablesHook};
 #[cfg(feature = "signing")]
 pub use signing::SnkKey;
 
@@ -150,10 +152,6 @@ struct ModuleWriter<'m> {
     section_rva: u32,
     pending_field_rvas: Vec<(u32, Vec<u8>)>,
 
-    /// Leave the sort-dependent tables unsorted and mark SORTED = 0.
-    emit_unsorted_tables: bool,
-    /// Append an extra, unreferenced metadata stream.
-    append_decoy_stream: bool,
     /// Per-table advertised row-count overrides, keyed by the table's bit in the
     /// tables-stream `Valid` mask. Set via the mid-build [`MetadataEdit`] seam;
     /// empty by default, which reproduces hao's normal output exactly.
@@ -200,8 +198,6 @@ impl<'m> ModuleWriter<'m> {
             resources: Vec::new(),
             section_rva,
             pending_field_rvas: Vec::new(),
-            emit_unsorted_tables: false,
-            append_decoy_stream: false,
             row_count_overrides: HashMap::new(),
             extra_streams: Vec::new(),
             sorted_mask: SORTED_TABLES_MASK,
@@ -967,9 +963,7 @@ impl<'m> ModuleWriter<'m> {
         &mut self,
         mut security: Vec<(HasDeclSecurityToken, u32, DeclSecurity)>,
     ) -> Result<()> {
-        if !self.emit_unsorted_tables {
-            security.sort_by_key(|(target, rid, _)| CodedToken::new(*target, *rid).encode());
-        }
+        security.sort_by_key(|(target, rid, _)| CodedToken::new(*target, *rid).encode());
         for (target, rid, s) in security {
             let permission_set = self.blob(&s.permission_set);
             self.rows.decl_security.push(DeclSecurityTableRow {
@@ -999,22 +993,22 @@ impl<'m> ModuleWriter<'m> {
             });
         }
 
-        // The runtime requires these tables sorted by their key; leaving them
-        // unsorted is a (runtime-tolerated) trick that trips naive parsers.
-        if !self.emit_unsorted_tables {
-            let r = &mut self.rows;
-            r.constant.sort_by_key(|row| row.parent.encode());
-            r.custom_attribute.sort_by_key(|row| row.parent.encode());
-            r.field_marshal.sort_by_key(|row| row.parent.encode());
-            r.method_semantics
-                .sort_by_key(|row| row.association.encode());
-            r.impl_map.sort_by_key(|row| row.member_forwarded.encode());
-            r.field_layout.sort_by_key(|row| row.field.0);
-            r.field_rva.sort_by_key(|row| row.field.0);
-            r.class_layout.sort_by_key(|row| row.parent.0);
-            r.nested_class.sort_by_key(|row| row.nested_class.0);
-            r.method_impl.sort_by_key(|row| row.class.0);
-        }
+        // The runtime requires these tables sorted by their key. Leaving them
+        // unsorted is a (runtime-tolerated) trick that trips naive parsers; it
+        // is reached through the mid-build seam (see `UnsortedTablesHook`),
+        // which reorders them *after* this sort.
+        let r = &mut self.rows;
+        r.constant.sort_by_key(|row| row.parent.encode());
+        r.custom_attribute.sort_by_key(|row| row.parent.encode());
+        r.field_marshal.sort_by_key(|row| row.parent.encode());
+        r.method_semantics
+            .sort_by_key(|row| row.association.encode());
+        r.impl_map.sort_by_key(|row| row.member_forwarded.encode());
+        r.field_layout.sort_by_key(|row| row.field.0);
+        r.field_rva.sort_by_key(|row| row.field.0);
+        r.class_layout.sort_by_key(|row| row.parent.0);
+        r.nested_class.sort_by_key(|row| row.nested_class.0);
+        r.method_impl.sort_by_key(|row| row.class.0);
         Ok(())
     }
 
@@ -1147,13 +1141,9 @@ impl<'m> ModuleWriter<'m> {
             0x2C => generic_param_constraint,
         }
 
-        // When the sort-dependent tables are left unsorted, advertise SORTED = 0
-        // to keep the header honest.
-        let sorted = if self.emit_unsorted_tables {
-            0
-        } else {
-            self.sorted_mask
-        };
+        // The advertised SORTED mask; `UnsortedTablesHook` clears the bits of
+        // tables it leaves unsorted, to keep the header honest.
+        let sorted = self.sorted_mask;
         let mut out = Vec::new();
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&[2, 0, flags.bits(), 1]);
@@ -1190,13 +1180,8 @@ impl<'m> ModuleWriter<'m> {
                 padded(std::mem::take(&mut self.blobs.data)),
             ),
         ];
-        if self.append_decoy_stream {
-            // An extra, unknown-named stream the CLR (and hao) skip. A duplicate
-            // of `#Strings` so it passes for a real heap to shallow parsers.
-            let decoy = streams[1].1.clone();
-            streams.push(("#Str".to_owned(), decoy));
-        }
-        // Extra streams requested through the mid-build seam, in push order.
+        // Extra streams requested through the mid-build seam, in push order
+        // (see `DecoyStreamHook`).
         for (name, data) in std::mem::take(&mut self.extra_streams) {
             streams.push((name, padded(data)));
         }
@@ -1305,6 +1290,23 @@ pub trait WriterHook {
 pub struct NoHook;
 impl WriterHook for NoHook {}
 
+/// One registered hook in [`WriterOptions`]: either borrowed from the caller
+/// (so they can read its state after the write) or owned by the options (for
+/// accumulating built-in and boxed hooks).
+enum HookSlot<'a> {
+    Borrowed(&'a mut dyn WriterHook),
+    Owned(Box<dyn WriterHook>),
+}
+
+impl HookSlot<'_> {
+    fn as_mut(&mut self) -> &mut dyn WriterHook {
+        match self {
+            HookSlot::Borrowed(hook) => *hook,
+            HookSlot::Owned(hook) => hook.as_mut(),
+        }
+    }
+}
+
 /// Options for the public write path ([`Module::write_with_options`]).
 ///
 /// `Default` reproduces exactly the behavior of [`Module::write`], so new
@@ -1335,11 +1337,24 @@ impl WriterHook for NoHook {}
 /// Strong-name signing rides the same options via
 /// [`with_signing_key`](WriterOptions::with_signing_key) (the `signing`
 /// feature).
+///
+/// # Multiple hooks
+///
+/// Hooks compose: register several and each one's
+/// [`on_metadata`](WriterHook::on_metadata) runs (in registration order) before
+/// serialization, and each one's [`on_image_bytes`](WriterHook::on_image_bytes)
+/// runs (in the same order) after. Borrow a hook with
+/// [`with_hook`](Self::with_hook) to read its state after the write, or hand
+/// over an owned one with [`add_hook`](Self::add_hook) /
+/// [`with_added_hook`](Self::with_added_hook). The built-in tricks
+/// [`with_unsorted_tables`](Self::with_unsorted_tables) and
+/// [`with_decoy_stream`](Self::with_decoy_stream) just add owned built-in hooks.
 #[derive(Default)]
 pub struct WriterOptions<'a> {
-    /// A hook to transform the final serialized PE bytes — e.g. append a
-    /// tamper-detection trailer or a signature. `None` applies no transform.
-    pub hook: Option<&'a mut dyn WriterHook>,
+    /// The registered hooks, run in order. Borrowed entries let the caller read
+    /// hook state after the write; owned entries accumulate built-in and boxed
+    /// hooks.
+    hooks: Vec<HookSlot<'a>>,
 
     /// A strong-name key to sign the image with (the `signing` feature). A full
     /// key pair signs for real; a public-only key delay-signs (reserves the
@@ -1347,25 +1362,30 @@ pub struct WriterOptions<'a> {
     /// unsigned, exactly as before.
     #[cfg(feature = "signing")]
     pub signing_key: Option<SnkKey>,
-
-    /// Write the sort-dependent metadata tables unsorted and advertise
-    /// `SORTED = 0`. Runtime-legal (the CLR re-sorts on load) but it trips naive
-    /// parsers that assume the standard order.
-    pub emit_unsorted_tables: bool,
-
-    /// Append an extra, unreferenced metadata stream the CLR ignores — a cheap
-    /// decoy that breaks tools assuming the fixed five-stream set.
-    pub append_decoy_stream: bool,
     //
     // The heavier metadata tricks (oversized or mismatched table row counts,
-    // duplicate rows in deduplicated tables, bypassing heap deduplication) need
-    // deeper surgery in the row/heap writers and are deliberately left out here.
+    // duplicate rows in deduplicated tables, bypassing heap deduplication) reach
+    // the writer through the [`MetadataEdit`] seam on a custom [`WriterHook`].
 }
 
 impl<'a> WriterOptions<'a> {
-    /// Sets the [`WriterHook`] (builder style).
+    /// Registers a borrowed [`WriterHook`] (builder style). The borrow lets the
+    /// caller inspect the hook's state after the write returns. Appends to any
+    /// hooks already registered.
     pub fn with_hook(mut self, hook: &'a mut dyn WriterHook) -> Self {
-        self.hook = Some(hook);
+        self.hooks.push(HookSlot::Borrowed(hook));
+        self
+    }
+
+    /// Registers an owned [`WriterHook`], appending to any already registered.
+    pub fn add_hook(&mut self, hook: Box<dyn WriterHook>) {
+        self.hooks.push(HookSlot::Owned(hook));
+    }
+
+    /// Registers an owned [`WriterHook`] (builder style), appending to any
+    /// already registered.
+    pub fn with_added_hook(mut self, hook: Box<dyn WriterHook>) -> Self {
+        self.add_hook(hook);
         self
     }
 
@@ -1376,16 +1396,16 @@ impl<'a> WriterOptions<'a> {
         self
     }
 
-    /// Enables the unsorted-tables trick (builder style).
-    pub fn with_unsorted_tables(mut self) -> Self {
-        self.emit_unsorted_tables = true;
-        self
+    /// Enables the unsorted-tables trick by adding a [`UnsortedTablesHook`]
+    /// (builder style).
+    pub fn with_unsorted_tables(self) -> Self {
+        self.with_added_hook(Box::new(UnsortedTablesHook::new()))
     }
 
-    /// Enables the decoy-stream trick (builder style).
-    pub fn with_decoy_stream(mut self) -> Self {
-        self.append_decoy_stream = true;
-        self
+    /// Enables the decoy-stream trick by adding a [`DecoyStreamHook`] (builder
+    /// style).
+    pub fn with_decoy_stream(self) -> Self {
+        self.with_added_hook(Box::new(DecoyStreamHook::new()))
     }
 }
 
@@ -1430,15 +1450,14 @@ pub(crate) fn write_module_with_image(
     let section_rva = code_va + content_offset as u32;
 
     let mut writer = ModuleWriter::new(module, section_rva);
-    writer.emit_unsorted_tables = options.emit_unsorted_tables;
-    writer.append_decoy_stream = options.append_decoy_stream;
     let security = writer.build()?;
     writer.finish_tables(security)?;
 
     // Mid-build seam: the metadata rows and heaps are assembled but not yet
-    // serialized. With no `on_metadata` hook this is a no-op and the output
-    // stays byte-identical to the plain write path.
-    if let Some(hook) = options.hook.as_deref_mut() {
+    // serialized. Every registered hook's `on_metadata` runs here, in order.
+    // With no hooks (or only no-op ones) the output stays byte-identical to the
+    // plain write path.
+    for slot in options.hooks.iter_mut() {
         let mut edit = MetadataEdit {
             rows: &mut writer.rows,
             strings: &mut writer.strings,
@@ -1447,7 +1466,7 @@ pub(crate) fn write_module_with_image(
             extra_streams: &mut writer.extra_streams,
             sorted_mask: &mut writer.sorted_mask,
         };
-        hook.on_metadata(&mut edit)?;
+        slot.as_mut().on_metadata(&mut edit)?;
     }
 
     let mut data = std::mem::take(&mut writer.code);
@@ -1599,8 +1618,8 @@ pub(crate) fn write_module_with_image(
         bytes = apply_strong_name(&mut image, bytes, rva, key, module)?;
     }
 
-    if let Some(hook) = options.hook {
-        hook.on_image_bytes(&mut bytes)?;
+    for slot in options.hooks.iter_mut() {
+        slot.as_mut().on_image_bytes(&mut bytes)?;
     }
     Ok(bytes)
 }
