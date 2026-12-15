@@ -1,10 +1,11 @@
 //! Unpacker for hao-obf's whole-assembly compressor/packer.
 //!
 //! hao-obf's [`Compressor`] replaces the real assembly with a tiny *loader stub*:
-//! a `Loader` type whose static `Main` reads a raw-DEFLATE-compressed manifest
-//! resource (`"payload"`), decompresses it, `Assembly.Load`s the inner image and
-//! invokes its original entry point. The shipped file carries only the packed
-//! blob and the loader — the original types and metadata are gone.
+//! a `Loader` type whose static `Main` reads an **encrypted**, raw-DEFLATE-
+//! compressed manifest resource (`"payload"`), XOR-decrypts it with an LCG
+//! keystream, decompresses it, `Assembly.Load`s the inner image and invokes its
+//! original entry point. The shipped file carries only the packed blob and the
+//! loader — the original types and metadata are gone.
 //!
 //! This pass reverses that transform statically, without running the stub:
 //!
@@ -12,10 +13,14 @@
 //!    offsets): a static entry point whose body calls
 //!    `GetManifestResourceStream(<name>)`, constructs a `DeflateStream`, calls
 //!    `Assembly.Load`, and `Invoke`s the loaded entry point. The string fed to
-//!    `GetManifestResourceStream` is the packed resource name.
-//! 2. [`unpack`] pulls those embedded bytes, raw-INFLATEs them (no zlib/gzip
-//!    framing, matching .NET's `DeflateStream` and hao-obf's
-//!    `flate2::write::DeflateEncoder`), parses the result as a [`Module`] and
+//!    `GetManifestResourceStream` is the packed resource name. It also recovers
+//!    the keystream `key` from the loader's in-place decrypt loop — the same IL
+//!    shape the VM devirtualizer reads (`ldc.i4 key; stloc state` feeding a
+//!    `ldloc state; ldc.i4 0xff; and`), see [`passes::vm`](super::vm).
+//! 2. [`unpack`] pulls those embedded bytes, **XOR-decrypts** them with the
+//!    recovered `key` via the shared [`decrypt_blob`] keystream, then raw-INFLATEs
+//!    the result (no zlib/gzip framing, matching .NET's `DeflateStream` and
+//!    hao-obf's `flate2::write::DeflateEncoder`), parses it as a [`Module`] and
 //!    *replaces the current module with it* — mirroring how the packer does
 //!    `*cx.module = stub`, here `*module = inner`.
 //!
@@ -26,6 +31,8 @@
 use std::io::Read;
 
 use flate2::read::DeflateDecoder;
+use hao::dotnet::il::Const;
+use hao_obf::protections::vm::interp_emit::decrypt_blob;
 
 use crate::prelude::*;
 
@@ -46,12 +53,15 @@ pub fn unpack_all(module: &mut Module) -> Result<usize> {
 /// recovered inner module and returns `true`; otherwise leaves it untouched and
 /// returns `false`.
 pub fn unpack(module: &mut Module) -> Result<bool> {
-    let Some(resource_name) = recognize(module) else {
+    let Some((resource_name, key)) = recognize(module) else {
         return Ok(false);
     };
-    let Some(compressed) = module.embedded_resource(&resource_name) else {
+    let Some(encrypted) = module.embedded_resource(&resource_name) else {
         return Ok(false);
     };
+    // The payload is `encrypt(deflate(module))`: undo the XOR keystream with the
+    // recovered key (shared with the encrypt side), then raw-inflate.
+    let compressed = decrypt_blob(&encrypted, key);
     let payload = raw_inflate(&compressed)?;
     let inner = Module::from_bytes(&payload)?;
     *module = inner;
@@ -64,13 +74,15 @@ pub fn is_loader_stub(module: &Module) -> bool {
 }
 
 /// Recognizes the loader stub by the call sequence of its entry point and
-/// returns the name of the manifest resource it unpacks, or `None` if `module`
-/// is not a packed stub.
+/// returns the name of the manifest resource it unpacks together with the
+/// keystream `key` the loader decrypts it with, or `None` if `module` is not a
+/// packed stub.
 ///
 /// Robust to renaming and IL layout: it keys off *what the entry point calls*,
 /// in order, not on offsets or the `Loader`/`Main` identifiers. The resource
-/// name is the last string pushed before the `GetManifestResourceStream` call.
-fn recognize(module: &Module) -> Option<String> {
+/// name is the last string pushed before the `GetManifestResourceStream` call;
+/// the `key` comes from [`recover_key`] reading the decrypt loop's shape.
+fn recognize(module: &Module) -> Option<(String, i32)> {
     let entry = module.entry_point.as_ref()?;
     let entry = entry.get();
     let body = entry.body.as_ref()?;
@@ -111,9 +123,65 @@ fn recognize(module: &Module) -> Option<String> {
     }
 
     if got_resource && got_deflate && got_load && got_invoke {
-        resource_name
+        // The payload is encrypted; the loader must carry a recoverable decrypt
+        // key. (A stub without one is not a packed image this pass can reverse.)
+        let key = recover_key(&body.instructions)?;
+        Some((resource_name?, key))
     } else {
         None
+    }
+}
+
+/// Recovers the LCG `key` the loader seeds its in-place decrypt loop with — the
+/// exact IL shape the VM devirtualizer reads ([`passes::vm`](super::vm)). The
+/// loop masks the state local with `& 0xff`, so the `ldloc state` feeding that
+/// `and` pins the state local; the key is the constant stored into it before the
+/// loop (`ldc.i4 key; stloc state`).
+fn recover_key(instrs: &[Instruction]) -> Option<i32> {
+    let state = instrs.windows(3).find_map(|w| {
+        (is_i4(&w[1], 0xff) && w[2].opcode == OpCode::And).then(|| loaded_local(&w[0]))?
+    })?;
+    instrs.windows(2).find_map(|w| {
+        let k = match w[0].const_value() {
+            Some(Const::I4(v)) => v,
+            _ => return None,
+        };
+        (stored_local(&w[1]) == Some(state)).then_some(k)
+    })
+}
+
+/// Whether `insn` is `ldc.i4 value`.
+fn is_i4(insn: &Instruction, value: i32) -> bool {
+    insn.const_value() == Some(Const::I4(value))
+}
+
+/// The local index an `ldloc`/`ldloc.s`/`ldloc.N` loads.
+fn loaded_local(insn: &Instruction) -> Option<u16> {
+    match insn.opcode {
+        OpCode::Ldloc_0 => Some(0),
+        OpCode::Ldloc_1 => Some(1),
+        OpCode::Ldloc_2 => Some(2),
+        OpCode::Ldloc_3 => Some(3),
+        OpCode::Ldloc | OpCode::Ldloc_S => match insn.operand {
+            Operand::Local(i) => Some(i),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The local index a `stloc`/`stloc.s`/`stloc.N` stores into.
+fn stored_local(insn: &Instruction) -> Option<u16> {
+    match insn.opcode {
+        OpCode::Stloc_0 => Some(0),
+        OpCode::Stloc_1 => Some(1),
+        OpCode::Stloc_2 => Some(2),
+        OpCode::Stloc_3 => Some(3),
+        OpCode::Stloc | OpCode::Stloc_S => match insn.operand {
+            Operand::Local(i) => Some(i),
+            _ => None,
+        },
+        _ => None,
     }
 }
 

@@ -38,8 +38,10 @@ has no runtime dependency. First target: **ConfuserEx**.
       left unreferenced after inlining; never touches visible/referenced types
 - [x] whole-assembly unpacking (`passes::compressor`): recognizes hao-obf's compressor/packer
       loader stub by its call sequence (`GetManifestResourceStream("payload")` → `DeflateStream`
-      decompress → `Assembly.Load` → invoke), raw-INFLATEs the embedded payload and replaces the
-      stub with the recovered inner module, so the rest of the passes see the real assembly
+      decompress → `Assembly.Load` → invoke), recovers the LCG keystream `key` from the loader's
+      decrypt loop (the same IL shape the VM devirtualizer reads), XOR-**decrypts** the embedded
+      payload with it, raw-INFLATEs the result and replaces the stub with the recovered inner
+      module, so the rest of the passes see the real assembly
 - [x] VM devirtualization (`passes::vm`): the inverse of hao-obf's opt-in VM protection —
       recognize the injected `HaoVm` interpreter by its stable surface (a static `HaoVm` with a
       `Run` method and a table-building `.cctor`), statically read the `.cctor` to recover the
