@@ -1,20 +1,26 @@
 //! Mixed Boolean-Arithmetic (MBA) substitution.
 //!
 //! Replaces a primitive binary operation with an equal mixed bitwise/arithmetic
-//! expression. All identities hold in two's-complement mod 2ⁿ, so they are valid
-//! on IL `int32`/native int without range checks:
+//! expression. Each eligible op has *several* equivalent expansions and one is
+//! chosen at random per site (see [`expansions`]), so the same primitive does
+//! not always read as the same shape. All identities hold in two's-complement
+//! mod 2ⁿ, so they are valid on IL integers without range checks — for example:
 //!
 //! ```text
-//!   a + b  =  (a ^ b) + 2*(a & b)
-//!   a - b  =  a + ~b + 1
-//!   a ^ b  =  (a | b) - (a & b)
-//!   a & b  =  (a | b) - (a ^ b)
-//!   a | b  =  (a & b) + (a ^ b)
+//!   a + b  =  (a ^ b) + 2*(a & b)   =  (a | b) + (a & b)   =  2*(a | b) - (a ^ b)
+//!   a - b  =  a + ~b + 1            =  (a ^ b) - 2*(~a & b)
+//!   a ^ b  =  (a | b) - (a & b)     =  (a | b) & ~(a & b)
+//!   a & b  =  (a | b) - (a ^ b)     =  a + b - (a | b)
+//!   a | b  =  (a & b) + (a ^ b)     =  a + b - (a & b)
 //! ```
 //!
-//! For the four that need each operand twice, the operation is substituted only
-//! when both operands are *pure loads* (`ldarg`/`ldloc`/`ldc.i4`) that can be
-//! re-emitted with no side effects.
+//! Randomizing the identity per site defeats a fixed reverse-codebook that keys
+//! on one shape. The strength is chosen on its own merits — an algebraic
+//! simplifier or solver can still reduce any of these, which is expected.
+//!
+//! For the expansions that need each operand twice, the operation is substituted
+//! only when both operands are *pure loads* (`ldarg`/`ldloc`/`ldc.i4`) that can
+//! be re-emitted with no side effects.
 //!
 //! The bitwise ops these identities introduce (`not`/`and`/`or`/`xor`) are
 //! **integer-only** in IL, but `+`/`-` are equally valid on `float32`/`float64`.
@@ -50,6 +56,7 @@ impl Protection for Mba {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
+        let mut rng = cx.rng.stream(self.name());
         let mut substituted = 0usize;
         for method in cx.target_methods() {
             let mut md = method.get_mut();
@@ -71,46 +78,37 @@ impl Protection for Mba {
             // and the expanded ops (inserted above `i`) are never revisited.
             for i in (0..body.instructions.len()).rev() {
                 let op = body.instructions[i].opcode;
-                match op {
-                    // `a - b = a + ~b + 1`; operands stay on the stack (used once).
-                    // Integer-only: `not` is illegal on floats.
-                    OpCode::Sub if integer_operands(body, i) => {
-                        body.instructions[i] = Instruction::simple(OpCode::Not);
-                        body.insert(
-                            i + 1,
-                            [
-                                Instruction::simple(OpCode::Add),
-                                Instruction::ldc_i4(1),
-                                Instruction::simple(OpCode::Add),
-                            ],
-                        );
-                        substituted += 1;
-                    }
-                    // `+` is also valid on floats, so it needs the same integer gate
-                    // (and, like `|`/`&`/`^`, it re-emits each operand, hence pure loads).
-                    OpCode::Add if integer_operands(body, i) => {
-                        let a = body.instructions[i - 2].clone();
-                        let b = body.instructions[i - 1].clone();
-                        let (first, tail) = expand(op, a, b);
-                        body.instructions[i] = first;
-                        body.insert(i + 1, tail);
-                        substituted += 1;
-                    }
-                    // `|`/`&`/`^` are integer-only in valid IL already — no float risk.
-                    OpCode::Or | OpCode::And | OpCode::Xor
-                        if i >= 2
+                let eligible = match op {
+                    // `+`/`-` are valid on floats and int64 too; the integer gate
+                    // proves both operands are int32-stack pure loads, so the
+                    // `add`/`sub` expansions' spliced `ldc.i4` constants stay
+                    // well-typed. `not` is also illegal on floats — same gate.
+                    OpCode::Add | OpCode::Sub => integer_operands(body, i),
+                    // `|`/`&`/`^` are integer-only in valid IL already; their
+                    // expansions are constant-free, so they are correct for int32
+                    // and int64 alike — only a re-emittable pure-load pair is
+                    // required.
+                    OpCode::Or | OpCode::And | OpCode::Xor => {
+                        i >= 2
                             && is_pure_load(body.instructions[i - 2].opcode)
-                            && is_pure_load(body.instructions[i - 1].opcode) =>
-                    {
-                        let a = body.instructions[i - 2].clone();
-                        let b = body.instructions[i - 1].clone();
-                        let (first, tail) = expand(op, a, b);
-                        body.instructions[i] = first;
-                        body.insert(i + 1, tail);
-                        substituted += 1;
+                            && is_pure_load(body.instructions[i - 1].opcode)
                     }
-                    _ => {}
+                    _ => false,
+                };
+                if !eligible {
+                    continue;
                 }
+                let a = body.instructions[i - 2].clone();
+                let b = body.instructions[i - 1].clone();
+                let forms = expansions(op, &a, &b);
+                let pick = rng.below(forms.len() as u32) as usize;
+                let (first, tail) = forms
+                    .into_iter()
+                    .nth(pick)
+                    .expect("every eligible op has at least one expansion");
+                body.instructions[i] = first;
+                body.insert(i + 1, tail);
+                substituted += 1;
             }
         }
         cx.report_count(substituted, "ops MBA-substituted");
@@ -118,31 +116,60 @@ impl Protection for Mba {
     }
 }
 
-/// The expansion for `a <op> b` where `a`/`b` are on the stack: the first sub-op
-/// consumes them; the tail re-emits the (pure-load) operands as needed. Returns
-/// `(instruction replacing the op, instructions inserted after it)`.
-fn expand(op: OpCode, a: Instruction, b: Instruction) -> (Instruction, Vec<Instruction>) {
+/// The equivalent expansions for `a <op> b` where `a`/`b` are on the stack: the
+/// first sub-op consumes them; the tail re-emits the (pure-load) operands as
+/// needed. Each entry is `(instruction replacing the op, instructions inserted
+/// after it)`, and every entry's net stack effect is `(.., a, b) -> (.., a op b)`.
+/// One entry is chosen at random per site.
+///
+/// The `add`/`sub` expansions may splice `ldc.i4` constants (their operands are
+/// gated to int32); the `or`/`and`/`xor` expansions are constant-free so they
+/// stay well-typed for int64 operands too. Every identity holds mod 2ⁿ.
+fn expansions(op: OpCode, a: &Instruction, b: &Instruction) -> Vec<(Instruction, Vec<Instruction>)> {
+    use OpCode::*;
     let s = Instruction::simple;
+    let la = || a.clone();
+    let lb = || b.clone();
+    let c = Instruction::ldc_i4;
     match op {
-        // (a ^ b) + 2*(a & b)
-        OpCode::Add => (
-            s(OpCode::Xor),
-            vec![
-                a,
-                b,
-                s(OpCode::And),
-                Instruction::ldc_i4(2),
-                s(OpCode::Mul),
-                s(OpCode::Add),
-            ],
-        ),
-        // (a & b) + (a ^ b)
-        OpCode::Or => (s(OpCode::And), vec![a, b, s(OpCode::Xor), s(OpCode::Add)]),
-        // (a | b) - (a ^ b)
-        OpCode::And => (s(OpCode::Or), vec![a, b, s(OpCode::Xor), s(OpCode::Sub)]),
-        // (a | b) - (a & b)
-        OpCode::Xor => (s(OpCode::Or), vec![a, b, s(OpCode::And), s(OpCode::Sub)]),
-        _ => unreachable!("expand called with a non-substituted op"),
+        // a + b  (operands int32)
+        Add => vec![
+            // (a ^ b) + 2*(a & b)
+            (s(Xor), vec![la(), lb(), s(And), c(2), s(Mul), s(Add)]),
+            // (a | b) + (a & b)
+            (s(Or), vec![la(), lb(), s(And), s(Add)]),
+            // 2*(a | b) - (a ^ b)
+            (s(Or), vec![c(2), s(Mul), la(), lb(), s(Xor), s(Sub)]),
+        ],
+        // a - b  (operands int32)
+        Sub => vec![
+            // a + ~b + 1   (in place: the stack operands stay)
+            (s(Not), vec![s(Add), c(1), s(Add)]),
+            // (a ^ b) - 2*(~a & b)
+            (s(Xor), vec![la(), s(Not), lb(), s(And), c(2), s(Mul), s(Sub)]),
+        ],
+        // a | b
+        Or => vec![
+            // (a & b) + (a ^ b)
+            (s(And), vec![la(), lb(), s(Xor), s(Add)]),
+            // a + b - (a & b)
+            (s(Add), vec![la(), lb(), s(And), s(Sub)]),
+        ],
+        // a & b
+        And => vec![
+            // (a | b) - (a ^ b)
+            (s(Or), vec![la(), lb(), s(Xor), s(Sub)]),
+            // a + b - (a | b)
+            (s(Add), vec![la(), lb(), s(Or), s(Sub)]),
+        ],
+        // a ^ b
+        Xor => vec![
+            // (a | b) - (a & b)
+            (s(Or), vec![la(), lb(), s(And), s(Sub)]),
+            // (a | b) & ~(a & b)
+            (s(Or), vec![la(), lb(), s(And), s(Not), s(And)]),
+        ],
+        _ => unreachable!("expansions called with a non-substituted op"),
     }
 }
 
@@ -276,7 +303,7 @@ fn is_integer_sig(ty: &TypeSig) -> bool {
 mod tests {
     use super::{Mba, Protection};
     use crate::pipeline::{Context, NoProgress};
-    use hao::dotnet::il::OpCode;
+    use hao::dotnet::il::{Const, OpCode};
     use hao::prelude::*;
 
     /// `static int Add(int a, int b) => a + b;`
@@ -335,15 +362,27 @@ mod tests {
             .unwrap()
     }
 
+    /// Whether the body introduced a bitwise op — every MBA expansion emits at
+    /// least one of `and`/`or`/`xor`/`not`, so this is a shape-agnostic "was
+    /// substituted?" signal that holds whichever random form was chosen.
+    fn has_bitwise(body: &hao::dotnet::il::MethodBody) -> bool {
+        body.instructions.iter().any(|i| {
+            matches!(
+                i.opcode,
+                OpCode::And | OpCode::Or | OpCode::Xor | OpCode::Not
+            )
+        })
+    }
+
     #[test]
     fn substitutes_add() {
         let mut module = module_with_add();
         run_mba(&mut module);
         let body = op_body(&module);
-        // `a + b` became `(a^b) + 2*(a&b)`: xor/and/mul now present.
-        assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Xor));
-        assert!(body.instructions.iter().any(|i| i.opcode == OpCode::And));
-        assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Mul));
+        // `a + b` was replaced by one of its MBA expansions (bitwise ops appear,
+        // and the body grew past the original ldarg;ldarg;add;ret).
+        assert!(has_bitwise(&body), "add gained an MBA expansion: {body:?}");
+        assert!(body.instructions.len() > 4, "the op expanded");
     }
 
     #[test]
@@ -391,10 +430,91 @@ mod tests {
 
     #[test]
     fn substitutes_integer_sub() {
-        // The int case still rewrites `a - b` to `a + ~b + 1` (not present on floats).
+        // An integer `a - b` is rewritten into one of its MBA forms (not present
+        // on the float case, which is left alone).
         let mut module = module_with_binop(TypeSig::INT32, OpCode::Sub);
         run_mba(&mut module);
         let body = op_body(&module);
-        assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Not));
+        assert!(has_bitwise(&body), "int sub gained an MBA expansion");
+    }
+
+    /// Evaluate a body built from `module_with_binop` on `args` using a tiny
+    /// stack machine. It only has to handle the opcodes MBA can produce:
+    /// arg/const loads, `add`/`sub`/`mul`/`and`/`or`/`xor`, `not`, and `ret`.
+    fn eval_body(body: &hao::dotnet::il::MethodBody, args: &[i32]) -> i32 {
+        let mut stack: Vec<i32> = Vec::new();
+        for insn in &body.instructions {
+            use OpCode::*;
+            match insn.opcode {
+                Ret => break,
+                Not => {
+                    let x = stack.pop().expect("not operand");
+                    stack.push(!x);
+                }
+                Add | Sub | Mul | And | Or | Xor => {
+                    let b = stack.pop().expect("rhs");
+                    let a = stack.pop().expect("lhs");
+                    stack.push(match insn.opcode {
+                        Add => a.wrapping_add(b),
+                        Sub => a.wrapping_sub(b),
+                        Mul => a.wrapping_mul(b),
+                        And => a & b,
+                        Or => a | b,
+                        Xor => a ^ b,
+                        _ => unreachable!(),
+                    });
+                }
+                _ => {
+                    if let Some(Const::I4(v)) = insn.const_value() {
+                        stack.push(v);
+                    } else if let Some(idx) = super::arg_index(insn) {
+                        stack.push(args[idx as usize]);
+                    } else {
+                        panic!("unhandled opcode in MBA body: {:?}", insn.opcode);
+                    }
+                }
+            }
+        }
+        stack.pop().expect("a result")
+    }
+
+    #[test]
+    fn mba_preserves_semantics() {
+        // Correctness proven by evaluation, independent of any deobfuscator:
+        // across every op and many random streams, the substituted body must
+        // compute the same value as the primitive for a spread of inputs.
+        use OpCode::*;
+        let ops: [(OpCode, fn(i32, i32) -> i32); 5] = [
+            (Add, |a, b| a.wrapping_add(b)),
+            (Sub, |a, b| a.wrapping_sub(b)),
+            (And, |a, b| a & b),
+            (Or, |a, b| a | b),
+            (Xor, |a, b| a ^ b),
+        ];
+        let inputs = [
+            (0, 0),
+            (1, 2),
+            (-5, 7),
+            (i32::MIN, i32::MAX),
+            (123_456, -987_654),
+            (-1, -1),
+            (0x7FFF_FFFE, 3),
+        ];
+        for (op, reference) in ops {
+            for seed in 0..64u64 {
+                let mut module = module_with_binop(TypeSig::INT32, op);
+                let mut progress = NoProgress;
+                let mut cx = Context::new(&mut module, seed, &mut progress);
+                Mba::new().run(&mut cx).unwrap();
+                let body = op_body(&module);
+                for (a, b) in inputs {
+                    assert_eq!(
+                        eval_body(&body, &[a, b]),
+                        reference(a, b),
+                        "op={op:?} seed={seed} a={a} b={b}"
+                    );
+                }
+            }
+        }
     }
 }
