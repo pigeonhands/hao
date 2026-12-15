@@ -35,6 +35,10 @@ has no runtime dependency. First target: **ConfuserEx**.
       real target
 - [x] reachability-based dead-type removal (`passes::deadcode`): drops non-visible helper types
       left unreferenced after inlining; never touches visible/referenced types
+- [x] whole-assembly unpacking (`passes::compressor`): recognizes hao-obf's compressor/packer
+      loader stub by its call sequence (`GetManifestResourceStream("payload")` → `DeflateStream`
+      decompress → `Assembly.Load` → invoke), raw-INFLATEs the embedded payload and replaces the
+      stub with the recovered inner module, so the rest of the passes see the real assembly
 - [x] symbol recovery (`passes::rename`): restore original names from an hao-obf `symbols.map`
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
 - [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, resource decryption,
@@ -203,7 +207,8 @@ clean.write_to_path("Clean.dll")?;
 
 - `engine/` — the protector-agnostic machinery: `blocks` (basic-block CFG), `emul` (emulator),
   `cflow` (control-flow simplification), `inline` (pure-call inlining), `cleanup` (peephole), and
-  the module-wide `passes` (`constants` decryption, `control_flow` unflattening, `proxies`
-  forwarder/delegate restoration, `deadcode` dead-type removal, `rename` symbol recovery).
+  the module-wide `passes` (`compressor` whole-assembly unpacking, `constants` decryption,
+  `control_flow` unflattening, `proxies` forwarder/delegate restoration, `deadcode` dead-type
+  removal, `rename` symbol recovery).
 - `protectors/` — one `Deobfuscator` per obfuscator (`protectors::confuserex::ConfuserEx`).
 - `pipeline` — the `Pipeline`, the `Deobfuscator` trait, and the `Detection` outcome.

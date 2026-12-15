@@ -2,6 +2,7 @@
 //! strategies (ConfuserEx, hao-obf): constant/string decryption and control-flow
 //! unflattening.
 
+pub mod compressor;
 pub mod constants;
 pub mod control_flow;
 pub mod deadcode;
@@ -15,6 +16,13 @@ use crate::prelude::*;
 /// control-flow unflattening, reporting counts through `progress`. Shared by the
 /// per-protector strategies; the generic engine cleanup in the pipeline runs after.
 pub fn run(module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+    // Undo the whole-assembly packer first: if this is a compressor loader stub,
+    // replace it with the recovered inner module so every pass below sees the
+    // real assembly. A no-op on an unpacked module.
+    let layers = compressor::unpack_all(module)?;
+    if layers > 0 {
+        progress.event(&ProgressEvent::AssemblyUnpacked { layers });
+    }
     let decrypted = constants::decrypt(module);
     if decrypted > 0 {
         progress.event(&ProgressEvent::StringsDecrypted { count: decrypted });

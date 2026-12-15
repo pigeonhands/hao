@@ -75,6 +75,12 @@ pub enum ProgressEvent {
         /// The deobfuscator name.
         name: String,
     },
+    /// The whole-assembly compressor/packer was undone, recovering the inner
+    /// module. `layers` is how many nested packings were peeled (normally 1).
+    AssemblyUnpacked {
+        /// Number of loader-stub layers unpacked.
+        layers: usize,
+    },
     /// String/constant decryption folded this many decrypter calls back to literals.
     StringsDecrypted {
         /// Number of calls inlined to constants.

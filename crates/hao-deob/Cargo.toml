@@ -13,6 +13,7 @@ keywords = ["dotnet", "deobfuscator", "confuserex", "reverse-engineering"]
 [dependencies]
 hao = { version = "0.0.23", path = "../hao" }
 hao-vm = { version = "0.0.3", path = "../hao-vm" }
+flate2 = "1"
 thiserror = "2"
 facet = { version = "0.50.0-rc.7", optional = true }
 
