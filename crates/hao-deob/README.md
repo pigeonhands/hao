@@ -246,11 +246,13 @@ impl Deobfuscator for MyProtector {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         // undo the protection on `module` in place; the engine's control-flow
-        // simplification, inlining and cleanup run automatically afterwards
+        // simplification, inlining and cleanup run automatically afterwards.
+        // Return whether anything changed — the pipeline re-runs while any
+        // deobfuscator reports change (bounded by `max_rounds`).
         let _ = (module, progress);
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -258,6 +260,11 @@ let module = Module::from_path("Protected.dll")?;
 let clean = Pipeline::with_builtins().with(MyProtector).run(module)?;
 clean.write_to_path("Clean.dll")?;
 ```
+
+The pipeline re-runs the whole detect→deobfuscate→cleanup sequence until a full round changes
+nothing, so one deobfuscator's output can unlock another's. Each deobfuscator runs at most
+`max_runs()` times (default `1`), and the whole loop is capped by `Pipeline::max_rounds` (default
+8), so a hostile or oscillating input cannot make it loop forever.
 
 ## Layout
 

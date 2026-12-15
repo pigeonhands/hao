@@ -80,18 +80,21 @@ impl Deobfuscator for HaoObf {
         Detection::NotDetected
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         // The shared static passes handle hao-obf's masked switch dispatcher and
         // its `HaoStrings`/constant decoders; the pipeline's generic cleanup runs
         // afterwards.
-        passes::run(module, progress)?;
+        let changed = passes::run(module, progress)?;
         // Strip the runtime guards hao-obf injects into `<Module>::.cctor`
         // (anti-debug / integrity / anti-tamper): a fresh image has no tamper
         // trailer, so a surviving check would fail at runtime.
         strip_module_cctor_checks(module);
         // Then drop the now-dead injected scaffolding types and the marker.
         remove_dead_scaffolding(module);
-        Ok(())
+        // The strip/remove steps are terminal one-shots (idempotent on a second
+        // pass), so the re-run signal is just whether the static passes changed
+        // anything.
+        Ok(changed)
     }
 }
 

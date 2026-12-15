@@ -30,7 +30,7 @@ impl Deobfuscator for ConfuserEx {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         // The shared static passes (constant/string decryption, then control-flow
         // unflattening); the generic engine cleanup in the pipeline runs afterwards.
         passes::run(module, progress)

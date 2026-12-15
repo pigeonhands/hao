@@ -171,9 +171,8 @@ impl Deobfuscator for SymbolRename {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module, _progress: &mut dyn Progress) -> Result<()> {
-        rename_back(module, &self.symbols);
-        Ok(())
+    fn deobfuscate(&self, module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
+        Ok(rename_back(module, &self.symbols) > 0)
     }
 }
 

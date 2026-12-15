@@ -29,7 +29,7 @@ impl Deobfuscator for AgileNet {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         // The constant fold runs the type initializers (populating any key array)
         // then executes the string decrypter over its literal arguments.
         passes::run(module, progress)

@@ -150,10 +150,11 @@ impl<F: FnMut(&ProgressEvent)> Progress for F {
 ///             Detection::NotDetected
 ///         }
 ///     }
-///     fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
-///         // undo the protection on `module` in place, reporting via `progress`
+///     fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+///         // undo the protection on `module` in place, reporting via `progress`;
+///         // return whether anything changed (drives the pipeline re-run).
 ///         let _ = (module, progress);
-///         Ok(())
+///         Ok(false)
 ///     }
 /// }
 ///
@@ -174,7 +175,17 @@ pub trait Deobfuscator {
 
     /// Applies protector-specific cleanup to `module` in place, reporting what it
     /// did through `progress` (counts, messages). Pass [`NoProgress`] to ignore.
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()>;
+    /// Returns whether it changed anything — the signal the pipeline uses to
+    /// decide whether another re-run round could make further progress.
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool>;
+
+    /// How many times the pipeline may re-run this deobfuscator (default `1`).
+    /// Raise it for a protector whose own output it can further reduce on a
+    /// second pass; the pipeline's [`max_rounds`](Pipeline::max_rounds) ceiling
+    /// still bounds the total work on a hostile or oscillating input.
+    fn max_runs(&self) -> u32 {
+        1
+    }
 }
 
 /// An ordered selection of [`Deobfuscator`]s to run against a module, the
@@ -318,30 +329,50 @@ impl Pipeline {
     /// deobfuscator did to a [`Progress`] sink (counts of strings decrypted /
     /// methods unflattened). `progress` may be a closure
     /// `|e: &ProgressEvent| { .. }`.
+    ///
+    /// The whole detect→deobfuscate→cleanup sequence repeats until a full round
+    /// changes nothing (so one deobfuscator's work can unlock another's),
+    /// bounded by [`max_rounds`](Self::max_rounds) and by each deobfuscator's
+    /// [`max_runs`](Deobfuscator::max_runs) so a hostile or oscillating input
+    /// cannot loop forever.
     pub fn run_with(&self, mut module: Module, progress: &mut dyn Progress) -> Result<Module> {
         progress.event(&ProgressEvent::Begin {
             deobfuscators: self.deobfuscators.len(),
         });
-        for r in &self.deobfuscators {
-            let confidence = r.deobfuscator.detect(&module);
-            if confidence.is_detected() {
-                progress.event(&ProgressEvent::Detected {
-                    name: r.deobfuscator.name().to_owned(),
-                    confidence,
-                });
+        let mut runs = vec![0u32; self.deobfuscators.len()];
+        let mut round = 0u32;
+        loop {
+            let mut changed = false;
+            for (r, count) in self.deobfuscators.iter().zip(runs.iter_mut()) {
+                if *count >= r.deobfuscator.max_runs() {
+                    continue;
+                }
+                let confidence = r.deobfuscator.detect(&module);
+                if confidence.is_detected() {
+                    progress.event(&ProgressEvent::Detected {
+                        name: r.deobfuscator.name().to_owned(),
+                        confidence,
+                    });
+                }
+                if r.forced || confidence.is_detected() {
+                    let name = r.deobfuscator.name();
+                    progress.event(&ProgressEvent::DeobfuscateBegin {
+                        name: name.to_owned(),
+                    });
+                    let did = r.deobfuscator.deobfuscate(&mut module, progress)?;
+                    progress.event(&ProgressEvent::DeobfuscateEnd {
+                        name: name.to_owned(),
+                    });
+                    *count += 1;
+                    changed |= did;
+                }
             }
-            if r.forced || confidence.is_detected() {
-                let name = r.deobfuscator.name();
-                progress.event(&ProgressEvent::DeobfuscateBegin {
-                    name: name.to_owned(),
-                });
-                r.deobfuscator.deobfuscate(&mut module, progress)?;
-                progress.event(&ProgressEvent::DeobfuscateEnd {
-                    name: name.to_owned(),
-                });
+            changed |= simplify_methods_with(&module, &self.passes);
+            round += 1;
+            if !changed || round >= self.max_rounds {
+                break;
             }
         }
-        simplify_methods_with(&module, &self.passes);
         progress.event(&ProgressEvent::End);
         Ok(module)
     }
@@ -513,9 +544,33 @@ mod tests {
         fn detect(&self, _module: &Module) -> Detection {
             Detection::NotDetected
         }
-        fn deobfuscate(&self, _module: &mut Module, _progress: &mut dyn Progress) -> Result<()> {
+        fn deobfuscate(&self, _module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
             self.0.set(true);
-            Ok(())
+            Ok(false)
+        }
+    }
+
+    /// Always detects; counts its runs and reports "changed" for its first
+    /// `changed_runs` invocations, then settles. Used to exercise the re-run loop.
+    struct Counter {
+        runs: std::rc::Rc<std::cell::Cell<u32>>,
+        changed_runs: u32,
+        max_runs: u32,
+    }
+    impl Deobfuscator for Counter {
+        fn name(&self) -> &str {
+            "Counter"
+        }
+        fn detect(&self, _module: &Module) -> Detection {
+            Detection::Certain
+        }
+        fn deobfuscate(&self, _module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
+            let n = self.runs.get() + 1;
+            self.runs.set(n);
+            Ok(n <= self.changed_runs)
+        }
+        fn max_runs(&self) -> u32 {
+            self.max_runs
         }
     }
 
@@ -548,5 +603,63 @@ mod tests {
             ran.get(),
             "forced deobfuscator must run even when undetected"
         );
+    }
+
+    #[test]
+    fn default_max_runs_is_one() {
+        // changed_runs huge (always reports changed), but default max_runs=1 →
+        // it runs exactly once, in the first round.
+        let runs = std::rc::Rc::new(std::cell::Cell::new(0));
+        Pipeline::new()
+            .with(Counter {
+                runs: runs.clone(),
+                changed_runs: u32::MAX,
+                max_runs: 1,
+            })
+            .run(empty_module())
+            .unwrap();
+        assert_eq!(
+            runs.get(),
+            1,
+            "default max_runs=1 runs the deobfuscator once"
+        );
+    }
+
+    #[test]
+    fn rerun_stops_once_settled() {
+        // Reports "changed" for 2 runs, then settles; max_runs is generous.
+        // The loop should stop the round it changes nothing: 2 changed + 1 that
+        // reports no change = 3 runs, well under the default 8-round ceiling.
+        let runs = std::rc::Rc::new(std::cell::Cell::new(0));
+        Pipeline::new()
+            .with(Counter {
+                runs: runs.clone(),
+                changed_runs: 2,
+                max_runs: 10,
+            })
+            .run(empty_module())
+            .unwrap();
+        assert_eq!(
+            runs.get(),
+            3,
+            "re-run settles after the first no-change round"
+        );
+    }
+
+    #[test]
+    fn rerun_is_capped_on_a_non_settling_input() {
+        // Never settles (always reports changed) and never exhausts max_runs;
+        // only the pipeline's max_rounds cap stops it — proving it halts.
+        let runs = std::rc::Rc::new(std::cell::Cell::new(0));
+        Pipeline::new()
+            .max_rounds(3)
+            .with(Counter {
+                runs: runs.clone(),
+                changed_runs: u32::MAX,
+                max_runs: u32::MAX,
+            })
+            .run(empty_module())
+            .unwrap();
+        assert_eq!(runs.get(), 3, "max_rounds caps a non-settling input");
     }
 }

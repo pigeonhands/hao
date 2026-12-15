@@ -30,7 +30,7 @@ impl Deobfuscator for Babel {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
+    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         // Executes the string decrypter over its literal arguments (and, once the
         // VM can read resources, the resource-keyed V2 forms too).
         passes::run(module, progress)
