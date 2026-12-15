@@ -143,6 +143,60 @@ fn packed_executable_still_runs_with_args() {
     );
 }
 
+/// A console program whose `int Main(string[])` returns a fixed exit code, to
+/// check the stub propagates the inner entry point's return value.
+fn exit_code_module(code: i32) -> Module {
+    let mut module = Module::new("Exit", ModuleKind::Console, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::sz_array(TypeSig::STRING)]),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldc_i4(code).ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+#[test]
+fn packed_executable_propagates_the_exit_code() {
+    let mut module = exit_code_module(7);
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let data = module.write().expect("write");
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("compressor_exit");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Exit.dll"), &data).unwrap();
+    std::fs::write(
+        dir.join("Exit.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+
+    let Ok(status) = Command::new("dotnet").arg(dir.join("Exit.dll")).status() else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert_eq!(
+        status.code(),
+        Some(7),
+        "the stub returned the inner entry point's exit code"
+    );
+}
+
 /// A minimal console/GUI program: a `Program.Main(string[])` that just returns,
 /// so it can be packed and written for any target runtime without external
 /// dependencies beyond the core library.

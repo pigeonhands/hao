@@ -13,8 +13,8 @@
 //! there is nothing to invoke.
 //!
 //! v1 is compression only: there is no encryption layer over the blob yet (a
-//! documented follow-up). Exit-code propagation is also deferred — the stub is
-//! a `static void Main(string[])` that ignores the inner entry point's return.
+//! documented follow-up). The stub is a `static int Main(string[])` that
+//! propagates the inner entry point's exit code (its `int` return, else 0).
 
 use std::io::Write;
 
@@ -266,7 +266,7 @@ fn import_compression_types(
     Ok((deflate_ty, compression_mode_ty))
 }
 
-/// Builds the `Loader` type with a `static void Main(string[])` that mirrors the
+/// Builds the `Loader` type with a `static int Main(string[])` that mirrors the
 /// validated C# stub and sets it as `module`'s entry point:
 ///
 /// ```text
@@ -278,10 +278,15 @@ fn import_compression_types(
 /// var asm = Assembly.Load(ms.ToArray());
 /// var ep = asm.EntryPoint;
 /// object[] a = ep.GetParameters().Length == 0 ? null : new object[] { args };
-/// ep.Invoke(null, a);
+/// return ep.Invoke(null, a) is int code ? code : 0;
 /// ```
+///
+/// The `int` return propagates the inner entry point's own exit code: an
+/// `int Main` boxes its result through `MethodInfo.Invoke`, while a `void Main`
+/// (or a non-`int` return) yields `null` and the stub returns 0.
 fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
     let object = module.corlib_type(SystemType::Object)?;
+    let int32 = module.corlib_type(SystemType::Int32)?;
 
     // Types from the well-known catalog.
     let assembly_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
@@ -349,6 +354,7 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
     )?;
 
     let object_token = object.clone();
+    let int32_token = int32.clone();
     let body = Emitter::build(move |e| {
         let rs = e.declare_local(stream_sig.clone());
         let ds = e.declare_local(stream_sig.clone());
@@ -404,13 +410,22 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
         e.stloc(args);
         e.mark(done);
 
-        // ep.Invoke(null, a)
+        // return ep.Invoke(null, a) is int code ? code : 0;
+        let is_int = e.label();
         e.ldloc(ep);
         e.ldnull();
         e.ldloc(args);
         e.emit(Instruction::callvirt(invoke.clone()));
+        e.isinst(int32_token.clone());
+        e.dup();
+        e.branch(OpCode::Brtrue, is_int);
+        // Not an int (void entry / non-int return): drop the null, return 0.
         e.pop();
-
+        e.ldc_i4(0);
+        e.ret();
+        // Boxed int: unbox to its value and return it as the exit code.
+        e.mark(is_int);
+        e.unbox_any(int32_token.clone());
         e.ret();
     });
 
@@ -424,7 +439,7 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
         Method::new(
             MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
             "Main",
-            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::sz_array(TypeSig::STRING)]),
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::sz_array(TypeSig::STRING)]),
         )
         .with_body(body),
     );
