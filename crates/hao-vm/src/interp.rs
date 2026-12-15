@@ -494,6 +494,22 @@ pub(crate) fn run(
             }
             // `box`/`unbox.any` are identity in our (already-unboxed) value model.
             OpCode::Box | OpCode::Unbox_Any => pc + 1,
+            // `isinst T` as a type test. The emitted VM interpreter uses
+            // `isinst int64` to pick its int-vs-long path, and its result feeds
+            // only a `brtrue`/`brfalse` null-test (never used as a reference).
+            // Model it for a known primitive target: push a non-null sentinel
+            // (`I32(1)`, truthy) when the operand's concrete type IS that
+            // primitive, `Null` (falsy) when it is a different known primitive,
+            // `Unknown` otherwise.
+            OpCode::Isinst => {
+                let value = emu.pop();
+                emu.push(match isinst_primitive(insn, &value) {
+                    Some(true) => Value::I32(1),
+                    Some(false) => Value::Null,
+                    None => Value::Unknown,
+                });
+                pc + 1
+            }
             // `sizeof` of a generic/unmodeled type: unknown (used only on paths
             // we don't fold, e.g. the array branch of a generic decrypter).
             OpCode::Sizeof => {
@@ -672,6 +688,31 @@ pub fn is_interpretable_with_statics(body: &MethodBody) -> bool {
     interpretable(body, true)
 }
 
+/// For `isinst T`: `Some(true)`/`Some(false)` when `value`'s concrete type is
+/// known to be / not be the primitive well-known type `T` names, else `None`
+/// (unmodeled target, or an operand we can't pin down). Only primitive targets
+/// are decided — enough for the VM interpreter's `isinst int64` type dispatch.
+fn isinst_primitive(insn: &Instruction, value: &Value) -> Option<bool> {
+    use hao::prelude::well_known::{SystemType, WellKnown};
+    let Operand::Token(t) = &insn.operand else {
+        return None;
+    };
+    let TypeDefOrRef::TypeRef(r) = t.as_type()? else {
+        return None;
+    };
+    let WellKnown::System(st) = r.get().well_known()? else {
+        return None;
+    };
+    match (st, value) {
+        (SystemType::Int64, Value::I64(_)) => Some(true),
+        (SystemType::Int32, Value::I32(_)) => Some(true),
+        (SystemType::Int64 | SystemType::Int32, Value::I32(_) | Value::I64(_) | Value::F64(..)) => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
 fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
     body.exception_handlers.is_empty()
         && body.instructions.iter().all(|i| {
@@ -684,6 +725,7 @@ fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                     i.opcode,
                     OpCode::Box
                         | OpCode::Unbox_Any
+                        | OpCode::Isinst
                         | OpCode::Ldloca
                         | OpCode::Ldloca_S
                         | OpCode::Initobj
