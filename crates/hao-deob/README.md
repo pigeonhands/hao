@@ -24,7 +24,11 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
 - [x] abstract-interpretation IL emulator (`emul`): folds arithmetic/bitwise/conversions and
       arrays over a model stack; loads and calls yield `Unknown` (per-bit valid masks still to come)
 - [x] bounded concrete interpreter (`interp`): executes a side-effect-free method (branches,
-      loops, local arrays) with concrete arguments, under a step budget
+      loops, local arrays) with concrete arguments, under `hao-vm`'s `VmLimits` — a *cumulative*
+      step budget (across nested calls), a call-depth cap and a `newarr` size cap — so a crafted
+      hostile binary can't hang or OOM the deobfuscator. (Environment values such as
+      `Environment.ProcessorCount` are left as `Unknown`, not folded: baking a host-specific value
+      into the cleaned binary would not be semantics-preserving.)
 - [x] cross-block dataflow framework (`dataflow`): a worklist fixpoint over the block graph that
       threads an abstract state (model stack + slot→value maps for args/locals) across edges,
       reusing the `emul` emulator as the per-block transfer function. A sound value lattice over
