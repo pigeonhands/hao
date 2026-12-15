@@ -157,7 +157,12 @@ let signed = Obfuscator::all().with_signing_key(key);
 
 - `with_unsorted_tables()` / `with_decoy_stream()` are runtime-legal metadata
   tricks (the CLR re-sorts tables on load and ignores extra streams) that trip
-  naive parsers; they apply to **all** output written through `Obfuscator::write`.
+  naive parsers; they apply to output written through `Obfuscator::write`. Each
+  is a thin protection (`protections::metadata_tricks::UnsortedTables` /
+  `DecoyStream`) that contributes a write-time `WriterHook` via
+  `Protection::writer_hook`, so these builders are just
+  `add_protection(…)` shorthands — a protection of your own can inject metadata
+  tricks the same way.
 - `with_signing_key(key)` signs the written image for real (behind the `signing`
   feature, which enables `hao/signing`). Without a key, a module that already
   carries a strong-name public key — e.g. a compressor stub that inherited one —

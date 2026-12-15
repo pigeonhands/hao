@@ -51,8 +51,8 @@ use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection, Symbol};
 use protections::{
-    anti_debug, anti_ildasm, constants, controlflow, field_proxy, opaque, reference_proxy, rename,
-    typescramble,
+    anti_debug, anti_ildasm, constants, controlflow, field_proxy, metadata_tricks, opaque,
+    reference_proxy, rename, typescramble,
 };
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
@@ -73,12 +73,6 @@ pub struct Obfuscator {
     /// feature). When unset, a module that carries a public key is delay-signed.
     #[cfg(feature = "signing")]
     signing_key: Option<hao::dotnet::SnkKey>,
-    /// Write sort-dependent metadata tables unsorted (opt-in; see
-    /// [`with_unsorted_tables`](Self::with_unsorted_tables)).
-    emit_unsorted_tables: bool,
-    /// Append an unreferenced decoy metadata stream (opt-in; see
-    /// [`with_decoy_stream`](Self::with_decoy_stream)).
-    append_decoy_stream: bool,
 }
 
 /// A registered protection plus the method [`Scope`] it runs against.
@@ -103,8 +97,6 @@ impl Obfuscator {
             protections: Vec::new(),
             #[cfg(feature = "signing")]
             signing_key: None,
-            emit_unsorted_tables: false,
-            append_decoy_stream: false,
         }
     }
 
@@ -171,17 +163,23 @@ impl Obfuscator {
     /// `SORTED = 0`). Runtime-legal — the CLR re-sorts on load — but it trips
     /// naive parsers that assume the standard order. Off by default; applies to
     /// all output written through [`write`](Self::write).
-    pub fn with_unsorted_tables(mut self) -> Self {
-        self.emit_unsorted_tables = true;
-        self
+    ///
+    /// Registers a [`metadata_tricks::UnsortedTables`] protection, whose
+    /// write-time [`writer_hook`](Protection::writer_hook) performs the trick;
+    /// equivalent to `add_protection(metadata_tricks::UnsortedTables::new())`.
+    pub fn with_unsorted_tables(self) -> Self {
+        self.add_protection(metadata_tricks::UnsortedTables::new())
     }
 
     /// Appends an extra, unreferenced metadata stream the CLR ignores — a cheap
     /// decoy that breaks tools assuming the fixed five-stream set. Off by
     /// default; applies to all output written through [`write`](Self::write).
-    pub fn with_decoy_stream(mut self) -> Self {
-        self.append_decoy_stream = true;
-        self
+    ///
+    /// Registers a [`metadata_tricks::DecoyStream`] protection, whose write-time
+    /// [`writer_hook`](Protection::writer_hook) performs the trick; equivalent
+    /// to `add_protection(metadata_tricks::DecoyStream::new())`.
+    pub fn with_decoy_stream(self) -> Self {
+        self.add_protection(metadata_tricks::DecoyStream::new())
     }
 
     /// Appends a protection, run after the ones already added. Works for both
@@ -256,32 +254,16 @@ impl Obfuscator {
     /// after obfuscating, so those take effect; with none of them configured it
     /// is equivalent to [`Module::write`].
     pub fn write(&self, module: &Module) -> Result<Vec<u8>> {
-        let mut hooks: Vec<Box<dyn hao::dotnet::WriterHook>> = self
-            .protections
-            .iter()
-            .filter_map(|r| r.protection.writer_hook())
-            .collect();
-        struct Chain<'a>(&'a mut [Box<dyn hao::dotnet::WriterHook>]);
-        impl hao::dotnet::WriterHook for Chain<'_> {
-            fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
-                for h in self.0.iter_mut() {
-                    h.on_image_bytes(bytes)?;
-                }
-                Ok(())
-            }
-        }
-
-        let has_hooks = !hooks.is_empty();
-        let mut chain = Chain(&mut hooks);
+        // Each protection that contributes a write-time hook adds it to the
+        // writer options, in protection (registration) order. The writer runs
+        // every hook's `on_metadata` (mid-build) and `on_image_bytes`
+        // (post-serialize) in that order, so a protection can inject metadata
+        // tricks or final-image edits when its output is serialized.
         let mut options = hao::dotnet::WriterOptions::default();
-        if has_hooks {
-            options = options.with_hook(&mut chain);
-        }
-        if self.emit_unsorted_tables {
-            options = options.with_unsorted_tables();
-        }
-        if self.append_decoy_stream {
-            options = options.with_decoy_stream();
+        for r in &self.protections {
+            if let Some(hook) = r.protection.writer_hook() {
+                options.add_hook(hook);
+            }
         }
 
         #[cfg(feature = "signing")]
