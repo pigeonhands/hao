@@ -1,6 +1,8 @@
 //! Every built-in protection as a single enum, [`BuiltinProtection`].
 
 use crate::pipeline::{Context, Protection};
+#[cfg(feature = "body_encryption")]
+use crate::protections::body_encryption::BodyEncryption;
 #[cfg(feature = "compressor")]
 use crate::protections::compressor::Compressor;
 #[cfg(feature = "integrity")]
@@ -130,4 +132,7 @@ builtin_protections! {
     /// Pack the whole assembly into a compressed resource inside a loader stub.
     #[cfg(feature = "compressor")]
     Compressor(Compressor),
+    /// Encrypt eligible method IL bodies at rest, rebuilt at load (.NET Core).
+    #[cfg(feature = "body_encryption")]
+    BodyEncryption(BodyEncryption),
 }

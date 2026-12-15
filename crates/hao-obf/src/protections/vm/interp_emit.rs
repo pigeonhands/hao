@@ -5,9 +5,12 @@
 //! The dispatcher is written with the extended
 //! [`managed_body!`](hao::managed_body) — a `loop` over a `switch (op)` whose
 //! cases are the handlers — calling small helper methods for the operand-stack
-//! and blob reads. For the call-free v1 the stack and its pointer are **static**
-//! fields, so there is no VM re-entry to clobber them and the push/pop helpers
-//! can be ordinary methods (the box/unbox lives in their short raw bodies).
+//! and blob reads. The operand stack and its pointer are `[ThreadStatic]` fields
+//! (`Stack`/`Sp`), so concurrent `Run` calls on different threads each get their
+//! own stack and cannot corrupt one another; within a single thread the `base`/
+//! `Sp` save-restore keeps a re-entrant (reflective) nested call correct. The
+//! stack is allocated lazily per thread by `EnsureStack` (a `.cctor` can only
+//! initialize a thread-static field for its own thread).
 //!
 //! Scope matches [`compiler`](super::compiler): the 32-bit integer core. The
 //! operand stack holds boxed `int`s; `int`-typed args/locals move as `object`.
@@ -133,6 +136,15 @@ pub fn emit(
 
     let holder = module.add_static_class("", "HaoVm")?;
 
+    // `[ThreadStatic]`: the evaluation stack and its pointer are *per thread*, so
+    // two threads running `Run` concurrently never share — and so never clobber —
+    // the operand stack (#11a). Single-thread re-entry (a virtualized method
+    // reflectively invoking another) still shares the one thread's stack, so the
+    // `base`/`Sp` save-restore in `Run` keeps nested frames correct. The
+    // devirtualizer keys only on the `.cctor` tables and `Run`, never on these
+    // fields, so marking them thread-static is transparent to it.
+    let thread_static = module.corlib_attribute(("System", "ThreadStaticAttribute"))?;
+
     // ── fields ──
     let field = |name: &str, ty: TypeSig| {
         holder.add_field(Field::new(
@@ -141,11 +153,21 @@ pub fn emit(
             FieldSig { ty },
         ))
     };
+    let thread_static_field = |name: &str, ty: TypeSig| {
+        let mut f = Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            name,
+            FieldSig { ty },
+        );
+        f.custom_attributes
+            .push(CustomAttribute::without_arguments(thread_static.clone()));
+        holder.add_field(f)
+    };
     let code = field("Code", TypeSig::sz_array(byte_sig.clone()));
     let op_map = field("OpMap", TypeSig::sz_array(byte_sig));
     let entries_f = field("Entries", TypeSig::sz_array(TypeSig::INT32));
-    let stack = field("Stack", TypeSig::sz_array(TypeSig::OBJECT));
-    let sp = field("Sp", TypeSig::INT32);
+    let stack = thread_static_field("Stack", TypeSig::sz_array(TypeSig::OBJECT));
+    let sp = thread_static_field("Sp", TypeSig::INT32);
     let methods_f = field("Methods", TypeSig::sz_array(method_base_sig.clone()));
     let fields_f = field("Fields", TypeSig::sz_array(field_info_sig.clone()));
     let strings_f = field("Strings", TypeSig::sz_array(TypeSig::STRING));
@@ -329,6 +351,29 @@ pub fn emit(
         }),
     );
 
+    // EnsureStack(): lazily allocate this thread's `[ThreadStatic]` stack. A
+    // thread-static field can't be initialized by the `.cctor` (that only runs
+    // for the thread that triggers it), so `Run` calls this on entry; it is a
+    // no-op once the current thread's stack exists. `Sp` defaults to 0 per thread.
+    let object_for_ensure = object.clone();
+    let stack_for_ensure = stack.clone();
+    let ensure_stack = helper(
+        "EnsureStack",
+        TypeSig::VOID,
+        vec![],
+        Emitter::build(move |e| {
+            let alloc = e.label();
+            e.ldsfld(stack_for_ensure.clone())
+                .branch(OpCode::Brfalse, alloc);
+            e.ret();
+            e.mark(alloc);
+            e.ldc_i4(STACK_SIZE)
+                .newarr(object_for_ensure.clone())
+                .stsfld(stack_for_ensure.clone())
+                .ret();
+        }),
+    );
+
     // Invoke(idx, argc, flags): pop argc args (reverse) into object[], pop a
     // receiver when HAS_THIS, invoke Methods[idx] (ctor builds a new object),
     // push the result when PUSH_RESULT / a ctor.
@@ -431,6 +476,7 @@ pub fn emit(
     let object_for_locals = object.clone();
     let run_body = hao::managed_body! {
         methods {
+            ensure_stack: static ensure_stack.clone(),
             get_sp: static get_sp.clone(),
             set_sp: static set_sp.clone(),
             entry_of: static entry_of.clone(),
@@ -449,6 +495,7 @@ pub fn emit(
         params(method_id: i32, args: [object]),
         result: object,
         body {
+            ensure_stack();
             let base: i32 = get_sp();
             let ip: i32 = entry_of(method_id);
             let locals: [object] = raw |e| {
@@ -727,10 +774,9 @@ pub fn emit(
                 .op(OpCode::Stelem_I4);
         }
         e.stsfld(entries_f.clone());
-        // Stack = new object[STACK_SIZE];
-        e.ldc_i4(STACK_SIZE)
-            .newarr(object.clone())
-            .stsfld(stack.clone());
+        // `Stack` is `[ThreadStatic]` and allocated lazily per thread by
+        // `EnsureStack` (a cctor can't initialize a thread-static field for every
+        // thread), so it is intentionally not allocated here.
         // Methods = new MethodBase[n]; Methods[i] = GetMethodFromHandle(m, t);
         e.ldc_i4(methods_tbl.len() as i32)
             .newarr(method_base.clone());

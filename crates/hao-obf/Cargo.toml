@@ -27,6 +27,9 @@ integrity = ["dep:rsa", "dep:sha2"]
 # Whole-assembly compressor/packer. On by default; disable with
 # --no-default-features to drop the DEFLATE dependency.
 compressor = ["dep:flate2"]
+# Method-body encryption (opt-in, .NET Core only). No extra dependencies; off by
+# default like the other heavy, opt-in protections.
+body_encryption = []
 # Strong-name signing on the output write path (real signing of a stub/module
 # from a full SNK). Off by default; enables hao's `signing` feature (RSA/SHA).
 signing = ["hao/signing"]

@@ -432,3 +432,241 @@ fn virtualized_calls_run_the_same_under_dotnet() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// How many worker threads hammer the virtualized method, and how many times
+/// each recomputes it. Enough overlap that a *shared* (non-thread-local) VM
+/// operand stack would be corrupted by concurrent push/pop.
+const THREADS: i32 = 8;
+const ITERATIONS: i32 = 400;
+/// Fixed input so every call must return the identical result.
+const SEED: i32 = 1234567;
+
+/// A console app that stresses the VM stack from many threads at once.
+///
+/// `Busy(int) -> int` runs a 64-iteration arithmetic loop (lots of VM
+/// push/pop). `Main` computes `Expected = Busy(SEED)` single-threaded, then
+/// starts [`THREADS`] tasks each of which recomputes `Busy(SEED)`
+/// [`ITERATIONS`] times and throws if any result differs from `Expected`. A
+/// thrown exception propagates out of `Task.Wait`, so a corrupted shared stack
+/// makes the process exit non-zero (and the test fail). On success it prints
+/// `Expected` once — matched against the unobfuscated reference.
+fn concurrency_module() -> Module {
+    let mut module = Module::new("VmMt", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    module.add_assembly_ref((
+        WellKnownModule::SystemThreadingTasks,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    // System.Action (delegate) and System.Threading.Tasks.Task.
+    let action_ty = module.corlib_type(("System", "Action")).unwrap();
+    let action_sig = TypeSig::class(action_ty.clone());
+    let action_ctor = module
+        .import_method_on(
+            &action_ty,
+            ".ctor",
+            MethodSig::new_instance(
+                TypeSig::VOID,
+                vec![TypeSig::OBJECT, TypeSig::Primitive(PrimitiveType::I)],
+            ),
+        )
+        .unwrap();
+    let task_ty = module
+        .import_type_from("System.Threading.Tasks", ("System.Threading.Tasks", "Task"))
+        .unwrap();
+    let task_sig = TypeSig::class(task_ty.clone());
+    let task_run = module
+        .import_method_on(
+            &task_ty,
+            "Run",
+            MethodSig::new_static(task_sig.clone(), vec![action_sig.clone()]),
+        )
+        .unwrap();
+    let task_wait = module
+        .import_method_on(
+            &task_ty,
+            "Wait",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+    let exception_ty = module.corlib_type(SystemType::Exception).unwrap();
+    let exception_ctor = module
+        .import_method_on(
+            &exception_ty,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object.clone()),
+    ));
+    let expected_field = program.add_field(Field::public_static(
+        "Expected",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+
+    // int Busy(int seed): acc = seed; for (i=0;i<64;i++){ acc=acc*31+i; acc^=acc>>3; } return acc;
+    let busy = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Busy",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let acc = e.declare_local(TypeSig::INT32);
+            let i = e.declare_local(TypeSig::INT32);
+            let body = e.label();
+            let cond = e.label();
+            e.ldarg(0).stloc(acc);
+            e.ldc_i4(0).stloc(i);
+            e.branch(OpCode::Br, cond);
+            e.mark(body);
+            e.ldloc(acc)
+                .ldc_i4(31)
+                .op(OpCode::Mul)
+                .ldloc(i)
+                .op(OpCode::Add)
+                .stloc(acc); // acc = acc*31 + i
+            e.ldloc(acc)
+                .ldloc(acc)
+                .ldc_i4(3)
+                .op(OpCode::Shr)
+                .op(OpCode::Xor)
+                .stloc(acc); // acc ^= acc >> 3
+            e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i); // i++
+            e.mark(cond);
+            e.ldloc(i).ldc_i4(64).branch(OpCode::Blt, body);
+            e.ldloc(acc).ret();
+        })),
+    );
+
+    // void Worker(): for (r=0;r<ITERATIONS;r++) if (Busy(SEED) != Expected) throw new Exception();
+    let worker = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Worker",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            let r = e.declare_local(TypeSig::INT32);
+            let body = e.label();
+            let cond = e.label();
+            let ok = e.label();
+            e.ldc_i4(0).stloc(r);
+            e.branch(OpCode::Br, cond);
+            e.mark(body);
+            e.ldc_i4(SEED)
+                .emit(Instruction::call(busy.clone()))
+                .ldsfld(expected_field.clone())
+                .branch(OpCode::Beq, ok);
+            e.newobj(exception_ctor.clone()).op(OpCode::Throw);
+            e.mark(ok);
+            e.ldloc(r).ldc_i4(1).op(OpCode::Add).stloc(r);
+            e.mark(cond);
+            e.ldloc(r).ldc_i4(ITERATIONS).branch(OpCode::Blt, body);
+            e.ret();
+        })),
+    );
+
+    // Main: Expected = Busy(SEED); spawn THREADS Task.Run(Worker); Wait all; print Expected.
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            let tasks = e.declare_local(TypeSig::sz_array(task_sig.clone()));
+            let i = e.declare_local(TypeSig::INT32);
+            // Expected = Busy(SEED);
+            e.ldc_i4(SEED)
+                .emit(Instruction::call(busy.clone()))
+                .stsfld(expected_field.clone());
+            // tasks = new Task[THREADS];
+            e.ldc_i4(THREADS).newarr(task_ty.clone()).stloc(tasks);
+            // for (i=0;i<THREADS;i++) tasks[i] = Task.Run(new Action(Worker));
+            let spawn = e.label();
+            let spawn_done = e.label();
+            e.ldc_i4(0).stloc(i);
+            e.branch(OpCode::Br, spawn_done);
+            e.mark(spawn);
+            e.ldloc(tasks).ldloc(i);
+            e.ldnull()
+                .ldftn(worker.clone())
+                .newobj(action_ctor.clone())
+                .emit(Instruction::call(task_run.clone()));
+            e.stelem_ref();
+            e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
+            e.mark(spawn_done);
+            e.ldloc(i).ldc_i4(THREADS).branch(OpCode::Blt, spawn);
+            // for (i=0;i<THREADS;i++) tasks[i].Wait();
+            let join = e.label();
+            let join_done = e.label();
+            e.ldc_i4(0).stloc(i);
+            e.branch(OpCode::Br, join_done);
+            e.mark(join);
+            e.ldloc(tasks)
+                .ldloc(i)
+                .op(OpCode::Ldelem_Ref)
+                .callvirt(task_wait.clone());
+            e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
+            e.mark(join_done);
+            e.ldloc(i).ldc_i4(THREADS).branch(OpCode::Blt, join);
+            // Console.WriteLine(Expected);
+            e.ldsfld(expected_field.clone())
+                .emit(Instruction::call(write_line_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// `Busy` virtualized and hammered from many threads returns the same result on
+/// every call: the per-thread (`[ThreadStatic]`) VM stack is not corrupted by
+/// concurrent `Run` calls. (A shared static stack made the workers throw.)
+#[test]
+fn virtualized_method_is_thread_safe_under_dotnet() {
+    let reference = concurrency_module();
+    let mut module = concurrency_module();
+    Obfuscator::new()
+        .add_protection_for(Vm::new(), Scope::named("Busy"))
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Busy was virtualized");
+
+    // No thrown exception escaped a worker (the process exited 0) and the single
+    // printed value matches the unobfuscated reference.
+    let expected = run_named(&reference, "VmMt", "vm_mt_reference");
+    match (run_named(&module, "VmMt", "vm_mt"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want, "virtualized output matches the reference");
+            assert_eq!(got.lines().count(), 1, "exactly one result line");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}

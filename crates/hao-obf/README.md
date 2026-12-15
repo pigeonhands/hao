@@ -15,8 +15,8 @@ deobfuscator can detect and reverse it (the two validate each other round-trip).
 All are in [`hao_obf::protections`](https://docs.rs/hao-obf/latest/hao_obf/protections/index.html);
 each has a `::new()` / `::default()`. `Obfuscator::all()` enables a curated
 always-on subset; the opt-in protections (Resources, Anti-tamper, Integrity, VM,
-Compressor) run only when added explicitly (the writer-hook ones rely on
-`Obfuscator::write` applying their hooks).
+Compressor, Body encryption) run only when added explicitly (the writer-hook
+ones rely on `Obfuscator::write` applying their hooks).
 
 | Protection | Struct (under `hao_obf::`) | What it does |
 | --- | --- | --- |
@@ -33,8 +33,9 @@ Compressor) run only when added explicitly (the writer-hook ones rely on
 | Anti-ILDasm | `protections::anti_ildasm::AntiIlDasm` | Stamps `SuppressIldasmAttribute` so `ildasm` refuses to disassemble (pure metadata, execution-neutral). |
 | Anti-tamper (opt-in) | `protections::anti_tamper::AntiTamper` | Appends an FNV-1a-64 hash in a self-describing frame trailer (via a writer hook) and injects a `HaoAntiTamper` `<Module>` check that re-hashes the on-disk image and exits on mismatch. Requires `Obfuscator::write`. |
 | Integrity (opt-in) | `protections::integrity::Integrity` | Signs the image with an ephemeral RSA-2048 key (SHA-256 / PKCS#1 v1.5), appends the signature in a frame trailer (writer hook), and injects a `HaoIntegrity` RSA verify against the embedded public key: fail-closed, and unforgeable without the discarded private key. Behind the default-on `integrity` feature; requires `Obfuscator::write`. |
-| VM (opt-in, per-method) | `protections::vm::Vm` | Virtualizes eligible `int(int…)` methods into custom bytecode run by an emitted interpreter. Each build ships a shuffled opcode-tag alphabet and an xor-encrypted bytecode blob (decrypted by the interpreter's `.cctor` at startup). Heavy; register via `add_protection_for` against a narrow `Scope`. |
+| VM (opt-in, per-method) | `protections::vm::Vm` | Virtualizes eligible `int(int…)` methods into custom bytecode run by an emitted interpreter. Each build ships a shuffled opcode-tag alphabet and an xor-encrypted bytecode blob (decrypted by the interpreter's `.cctor` at startup). The interpreter's operand stack is `[ThreadStatic]` (allocated lazily per thread), so concurrent calls on different threads don't corrupt one another while single-thread re-entry (a virtualized method reflectively calling another) stays correct. Heavy; register via `add_protection_for` against a narrow `Scope`. |
 | Compressor (opt-in) | `protections::compressor::Compressor` | Packs the whole (already-obfuscated) assembly: serializes the module, raw-DEFLATE compresses it (via `flate2`, matching .NET `DeflateStream`), **encrypts** the compressed bytes with an LCG XOR keystream seeded by a fresh per-build 32-bit key (the same keystream the VM protection uses for its bytecode, `interp_emit::encrypt_blob`), and embeds the result as a `payload` manifest resource inside a tiny **stub** whose `int Main` reads the resource into a `byte[]`, **decrypts it** with the key (embedded as an `ldc.i4` constant), decompresses the blob, `Assembly.Load`s the inner image, invokes its original entry point and **propagates its exit code** (handling `Main()` vs `Main(string[])`; an inner `int Main`'s return becomes the stub's, else 0). The original types and metadata no longer sit in the shipped file. Runs last and rewrites the module into the stub, so it's opt-in and composes after the other passes. Behind the default-on `compressor` feature. A library (no entry point) is left untouched. Targets both **.NET (Core)** — `DeflateStream`/`CompressionMode` from the `System.IO.Compression` facade — and **.NET Framework**, where those types live in `System.dll` (v4.0.0.0, ECMA-key signed); the stub references the right assembly for the packed image's runtime. The stub keeps the original image **kind/subsystem** (a WinExe stays a GUI app, no console-window flash) and the original assembly **version/culture/flags/public key**, deep-imports the inner module's **assembly/module custom attributes** (e.g. `TargetFrameworkAttribute`) so they survive the pack, and is itself stamped **anti-ILDasm**. For a strong-named input the stub is **delay-signed** (slot + `STRONG_NAME_SIGNED` reserved for a later `sn -R`), or fully signed from a supplied SNK (`Obfuscator::with_signing_key`, the `signing` feature). **Incompatible with Integrity**: that pass's cctor hashes the running assembly's own file via `Assembly.Location`, which is empty for a memory-loaded inner module, so enabling both is rejected with a clear error rather than emitting a binary that throws at launch. The embedded `payload` resource is **encrypted** (see above), so it is not a standalone DEFLATE stream — inflating it directly fails until the loader's keystream decrypts it. |
+| Body encryption (opt-in) | `protections::body_encryption::BodyEncryption` | Encrypts eligible method IL **bodies at rest**: each body's CIL is XOR-encrypted with the shared LCG keystream (`interp_emit::encrypt_blob`, the same one the VM/compressor use) and stored as a `byte[]` in an injected `HaoBodies` type; the shipped method keeps its name/signature but its body becomes a small reflection stub. An injected `<Module>` initializer (`HaoBodies.Build`, run at load before any body is JIT-compiled) decrypts each blob and rebuilds the real body as a `DynamicMethod` via `DynamicILInfo.SetCode` — a supported CoreCLR reflection API — so the plaintext IL never sits in the file. **Scope: .NET Core / CoreCLR only.** Rather than patch the JIT's in-memory view of a body (which depends on runtime internals and is fragile), v1 rebuilds via `DynamicMethod`, which constrains eligibility to the shape that rebuilds with **no metadata-token fixups**: `static int(int…)` methods whose body is **token-free** (pure integer arithmetic, locals, branches, `switch` — no `call`/`newobj`/`ldstr`/`ldsfld`/`ldtoken`/…), with only `int` locals and no exception handlers. Anything else is left untouched. Methods that call into the BCL are out of scope for v1; broader coverage (token remapping via `DynamicILInfo.GetTokenFor`) is future work. Behind the `body_encryption` feature (off by default); register via `add_protection`/`add_protection_for`. |
 
 Anti-tamper and integrity use *self-describing frame trailers* ([`len`][`magic`] framing) and distinct injected types, so enabling both composes: each verify walks the frames from the end of the file and peels any that aren't its own.
 
@@ -185,7 +186,8 @@ Options: `-o/--output`, `--seed <n>`, `--only <list>`, `--without <list>`,
 `field-proxy`, `rename`, `anti-debug`, `control-flow`, `opaque-predicates`,
 `typescramble`, `resources`, `anti-tamper`, `integrity`, `anti-ildasm`, and the
 explicit-use passes (`mba`, `arithmetic`, `opaque-field-predicates`,
-`constant-pool`, `vm`, `compressor`).
+`constant-pool`, `vm`, `compressor`, `body-encryption` with the
+`body_encryption` feature).
 
 ## Documentation
 
@@ -202,6 +204,12 @@ The `compressor` feature (on by default) enables the Compressor packer; it pulls
 in `flate2` for build-time DEFLATE compression (the runtime decompression is
 BCL-only, via `System.IO.Compression.DeflateStream`). Disable it with
 `--no-default-features`.
+
+The `body_encryption` feature (off by default) enables the Body-encryption
+protection. It adds no build dependencies (the shared LCG keystream is reused)
+and the runtime decrypt-and-rebuild is BCL-only (`DynamicMethod` /
+`DynamicILInfo.SetCode`), but it is **.NET Core / CoreCLR only** and applies to a
+restricted method shape — see the Body-encryption row above.
 
 The `signing` feature (off by default) enables the strong-name write path
 (`Obfuscator::with_signing_key` and the automatic delay-sign of a module that
