@@ -1029,3 +1029,189 @@ fn virtualized_stfld_runs_the_same_under_dotnet() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A console app exercising the widened VM signature gate in one build:
+/// - `static long LMul(long a, long b)` → `a*b - 1` (64-bit params + return),
+/// - instance `Counter.AddTo(int x)` → `this.Base + x` (reference `this`, read
+///   via `ldfld`), and
+/// - `static string Pick(string a, string b, int which)` → `which==0 ? a : b`
+///   (reference params *and* a reference return needing a `castclass`).
+///
+/// All three are virtualized. `Main` prints LMul(7,6), LMul(-3,10),
+/// `new Counter(10).AddTo(5)`, `new Counter(100).AddTo(7)`, Pick("x","y",0),
+/// Pick("x","y",1) → "41\n-31\n15\n107\nx\ny\n".
+fn abi_module() -> Module {
+    let mut module = Module::new("Abi", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let wl_long = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT64]),
+        )
+        .unwrap();
+    let wl_str = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::STRING]),
+        )
+        .unwrap();
+    let object_ctor = module
+        .import_method_on(
+            &object,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+
+    // class Counter { public int Base; Counter(int b){ base(); Base = b; }
+    //                 public int AddTo(int x) => Base + x; }
+    let counter = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "",
+        "Counter",
+        Some(object.clone()),
+    ));
+    let base_field = counter.add_field(Field::new(
+        FieldFlags::Public,
+        "Base",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let counter_ctor = counter.add_method(Method::new_ctor(vec![TypeSig::INT32]).with_body(
+        Emitter::build(|e| {
+            e.ldarg(0).emit(Instruction::call(object_ctor.clone()));
+            e.ldarg(0).ldarg(1).stfld(base_field.clone());
+            e.ret();
+        }),
+    ));
+    let add_to = counter.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig,
+            "AddTo",
+            MethodSig::new_instance(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldfld(base_field.clone());
+            e.ldarg(1).op(OpCode::Add).ret();
+        })),
+    );
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    // static long LMul(long a, long b) => a * b - 1;
+    let lmul = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "LMul",
+            MethodSig::new_static(TypeSig::INT64, vec![TypeSig::INT64, TypeSig::INT64]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Mul);
+            e.ldc_i8(1).op(OpCode::Sub).ret();
+        })),
+    );
+    // static string Pick(string a, string b, int which) => which == 0 ? a : b;
+    let pick = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Pick",
+            MethodSig::new_static(
+                TypeSig::STRING,
+                vec![TypeSig::STRING, TypeSig::STRING, TypeSig::INT32],
+            ),
+        )
+        .with_body(Emitter::build(|e| {
+            let elseb = e.label();
+            e.ldarg(2).branch(OpCode::Brtrue, elseb); // which != 0 → b
+            e.ldarg(0).ret();
+            e.mark(elseb);
+            e.ldarg(1).ret();
+        })),
+    );
+
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i8(7)
+                .ldc_i8(6)
+                .emit(Instruction::call(lmul.clone()))
+                .emit(Instruction::call(wl_long.clone()));
+            e.ldc_i8(-3)
+                .ldc_i8(10)
+                .emit(Instruction::call(lmul.clone()))
+                .emit(Instruction::call(wl_long.clone()));
+            e.ldc_i4(10)
+                .newobj(counter_ctor.clone())
+                .ldc_i4(5)
+                .callvirt(add_to.clone())
+                .emit(Instruction::call(wl_int.clone()));
+            e.ldc_i4(100)
+                .newobj(counter_ctor.clone())
+                .ldc_i4(7)
+                .callvirt(add_to.clone())
+                .emit(Instruction::call(wl_int.clone()));
+            e.ldstr("x")
+                .ldstr("y")
+                .ldc_i4(0)
+                .emit(Instruction::call(pick.clone()))
+                .emit(Instruction::call(wl_str.clone()));
+            e.ldstr("x")
+                .ldstr("y")
+                .ldc_i4(1)
+                .emit(Instruction::call(pick.clone()))
+                .emit(Instruction::call(wl_str.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+#[test]
+fn virtualized_wide_signatures_run_the_same_under_dotnet() {
+    let reference = abi_module();
+    let mut module = abi_module();
+    Obfuscator::new()
+        .add_protection_for(
+            Vm::new(),
+            Scope::matching(|m| matches!(m.get().name.as_str(), "LMul" | "AddTo" | "Pick")),
+        )
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module));
+
+    let expected = run_named(&reference, "Abi", "vm_abi_reference");
+    match (run_named(&module, "Abi", "vm_abi"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "41\n-31\n15\n107\nx\ny\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}

@@ -18,9 +18,10 @@
 //! arithmetic/bitwise, comparisons, branches) plus method **calls** — `call`,
 //! `callvirt` and `newobj` invoked by reflection — `ldstr`, and field access:
 //! instance (`ldfld`/`stfld`) and static (`ldsfld`/`stsfld`). The outer method
-//! signature
-//! must still be `int(int…)` (the stub's ABI); anything the body uses beyond the
-//! subset leaves the method unvirtualized.
+//! signature may use the int-family, `long`, and reference types (`string`/
+//! `object`/a class) for its params and non-void return, and may be an instance
+//! method whose `this` is a reference; anything the body or signature uses beyond
+//! the modeled subset leaves the method unvirtualized.
 
 pub mod compiler;
 pub mod interp_emit;
@@ -38,10 +39,13 @@ use crate::Result;
 /// [`add_protection_for`](crate::Obfuscator::add_protection_for) and a narrow
 /// [`Scope`](crate::Scope).
 ///
-/// Virtualizes static `int(int…)` methods with no exception handlers whose body
-/// uses only the opcodes [`compiler::supported`] admits — the integer core plus
+/// Virtualizes methods with no exception handlers whose body uses only the
+/// opcodes [`compiler::supported`] admits — the integer core plus
 /// reflection-invoked calls (`call`/`callvirt`/`newobj`), `ldstr`, and field
-/// access (`ldfld`/`stfld`/`ldsfld`/`stsfld`). Anything else is left untouched.
+/// access (`ldfld`/`stfld`/`ldsfld`/`stsfld`) — and whose signature is
+/// [`signature_supported`] (int-family / `long` / reference params and non-void
+/// return; instance methods with a reference `this`). Anything else is left
+/// untouched.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Vm {}
@@ -53,14 +57,49 @@ impl Vm {
     }
 }
 
-/// Whether `ty` is `System.Int32`.
-fn is_i32(ty: &TypeSig) -> bool {
-    matches!(ty, TypeSig::Primitive(PrimitiveType::I4))
+/// How a value of a given type crosses the VM's boxed-`object[]` ABI boundary
+/// (the `Run(int, object[]) -> object` stub ↔ interpreter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AbiClass {
+    /// Int-family (`bool`/`char`/`i1`/`u1`/`i2`/`u2`/`i4`/`u4`): these are all
+    /// `int32` on the CIL stack, so the stub boxes them as **`Int32`** (the
+    /// interpreter's handlers `unbox.any int32`, which would throw on a value
+    /// boxed as its narrower declared type).
+    Int,
+    /// 64-bit integer (`i8`/`u8`): boxed as `Int64`.
+    Long,
+    /// A reference type (`string`/`object`/a class): the reference is stored
+    /// straight into the `object[]` (no box); a non-`object` return needs a
+    /// `castclass` to stay verifiable.
+    Ref,
 }
 
-/// Whether the v1 VM can virtualize a method with this signature: `int(int…)`.
-fn signature_supported(sig: &MethodSig) -> bool {
-    !sig.has_this() && is_i32(&sig.ret) && sig.params.iter().all(is_i32)
+/// The [`AbiClass`] of `ty`, or `None` if the VM cannot marshal it across the
+/// stub boundary (floats — a later step — native int, structs, generics,
+/// arrays, pointers, by-ref, and `void`).
+pub(super) fn abi_class(ty: &TypeSig) -> Option<AbiClass> {
+    use PrimitiveType as P;
+    Some(match ty {
+        TypeSig::Primitive(p) => match p {
+            P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 | P::U4 => AbiClass::Int,
+            P::I8 | P::U8 => AbiClass::Long,
+            P::String | P::Object => AbiClass::Ref,
+            _ => return None,
+        },
+        TypeSig::Class(_) => AbiClass::Ref,
+        _ => return None,
+    })
+}
+
+/// Whether the VM can virtualize a method with this signature. Params and the
+/// (non-void) return must each be an [`abi_class`]-marshalable type; an instance
+/// method is allowed only when its `this` is a reference (`declaring_is_value`
+/// is false) — a struct `this` is a managed pointer the VM does not model.
+fn signature_supported(sig: &MethodSig, declaring_is_value: bool) -> bool {
+    if sig.has_this() && declaring_is_value {
+        return false;
+    }
+    abi_class(&sig.ret).is_some() && sig.params.iter().all(|p| abi_class(p).is_some())
 }
 
 impl Protection for Vm {
@@ -103,7 +142,12 @@ impl Protection for Vm {
             let Some(body) = md.body.as_ref() else {
                 continue;
             };
-            if !signature_supported(&md.signature)
+            let declaring_is_value = md
+                .declaring_type
+                .upgrade()
+                .map(|t| t.get().is_value_type())
+                .unwrap_or(false);
+            if !signature_supported(&md.signature, declaring_is_value)
                 || !body.exception_handlers.is_empty()
                 || body.locals.len() > interp_emit::MAX_LOCALS as usize
             {

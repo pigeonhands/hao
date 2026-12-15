@@ -1,13 +1,18 @@
 //! Replace a virtualized method's body with a stub that calls `HaoVm.Run`.
 //!
-//! The stub boxes the method's arguments into an `object[]`, calls
-//! `Run(methodId, args)`, and unboxes the result. v1 assumes `int` parameters
-//! and an `int` return — the [`Vm`](super::Vm) protection's gate guarantees it.
+//! The stub marshals the method's arguments into an `object[]`, calls
+//! `Run(methodId, args)`, and converts the `object` result back to the declared
+//! return type. Each slot crosses the boxed-`object[]` boundary by its
+//! [`AbiClass`](super::AbiClass): an int-family value is boxed as `Int32`, a
+//! `long` as `Int64`, and a reference is stored as-is. For an instance method,
+//! `args[0]` is the receiver (`this`), so the VM body's `ldarg.0` finds it.
 
-use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::il::OpCode;
+use hao::dotnet::signature::{PrimitiveType, TypeSig};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 
+use super::{abi_class, AbiClass};
 use crate::Result;
 
 /// Replaces `method`'s body with the VM call stub for `method_id`.
@@ -19,28 +24,61 @@ pub fn install(
 ) -> Result<()> {
     let object = module.corlib_type(SystemType::Object)?;
     let int = module.corlib_type(SystemType::Int32)?;
+    let long_t = module.corlib_type(SystemType::Int64)?;
+    let string_t = module.corlib_type(SystemType::String)?;
     let sig = method.get().signature.clone();
-    let nparams = sig.params.len();
-    // Arg 0 is `this` for an instance method, so real params start one later.
-    let base: u16 = if sig.has_this() { 1 } else { 0 };
+    let has_this = sig.has_this();
+    // ABI slots, in `ldarg` order: `this` (if any) at 0, then the declared
+    // params. `ldarg(slot)` in the stub matches `Ldarg(slot)` in the VM body.
+    let total = sig.params.len() + has_this as usize;
 
     let body = Emitter::build(|e| {
         e.ldc_i4(method_id);
-        e.ldc_i4(nparams as i32);
+        e.ldc_i4(total as i32);
         e.newarr(object.clone());
-        for i in 0..nparams {
-            e.dup().ldc_i4(i as i32).ldarg(base + i as u16);
-            e.emit(Instruction::new(
-                OpCode::Box,
-                Operand::Token(int.clone().into()),
-            ));
+        for slot in 0..total {
+            e.dup().ldc_i4(slot as i32).ldarg(slot as u16);
+            // `this` is a reference (a struct `this` is rejected by the gate), so
+            // it needs no box; params box per their ABI class.
+            if !(has_this && slot == 0) {
+                let param = &sig.params[slot - has_this as usize];
+                match abi_class(param) {
+                    Some(AbiClass::Int) => {
+                        e.box_(int.clone());
+                    }
+                    Some(AbiClass::Long) => {
+                        e.box_(long_t.clone());
+                    }
+                    // Ref: store the reference directly. `None` cannot occur —
+                    // the gate admitted this signature.
+                    _ => {}
+                }
+            }
             e.op(OpCode::Stelem_Ref);
         }
         e.call(run.clone());
-        e.emit(Instruction::new(
-            OpCode::Unbox_Any,
-            Operand::Token(int.clone().into()),
-        ));
+        // Convert the boxed `object` result to the declared return type.
+        match abi_class(&sig.ret) {
+            Some(AbiClass::Int) => {
+                e.unbox_any(int.clone());
+            }
+            Some(AbiClass::Long) => {
+                e.unbox_any(long_t.clone());
+            }
+            Some(AbiClass::Ref) => match &sig.ret {
+                // `object` needs no cast; `string`/a class must `castclass` to
+                // stay verifiable (`Run` is typed to return `object`).
+                TypeSig::Primitive(PrimitiveType::Object) => {}
+                TypeSig::Primitive(PrimitiveType::String) => {
+                    e.castclass(string_t.clone());
+                }
+                TypeSig::Class(tdr) => {
+                    e.castclass(tdr.clone());
+                }
+                _ => {}
+            },
+            None => {}
+        }
         e.ret();
     });
     method.get_mut().body = Some(body);
