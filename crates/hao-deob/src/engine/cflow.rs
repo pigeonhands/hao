@@ -117,7 +117,7 @@ fn compare_branch(op: OpCode, a: &Value, b: &Value) -> Option<bool> {
         Some(match (a, b) {
             (Value::I32(x), Value::I32(y)) => Some(x.cmp(y)),
             (Value::I64(x), Value::I64(y)) => Some(x.cmp(y)),
-            (Value::F64(x), Value::F64(y)) => x.partial_cmp(y),
+            (Value::F64(x, _), Value::F64(y, _)) => x.partial_cmp(y),
             _ => return None,
         })
     };
@@ -141,21 +141,23 @@ fn compare_branch(op: OpCode, a: &Value, b: &Value) -> Option<bool> {
         OpCode::Blt => ordered(a, b)? == Some(Ordering::Less),
         // `.un` forms: unsigned for integers; "unordered or <rel>" for floats.
         OpCode::Bge_Un => match (a, b) {
-            (Value::F64(_), Value::F64(_)) => !matches!(ordered(a, b)?, Some(Ordering::Less)),
+            (Value::F64(_, _), Value::F64(_, _)) => !matches!(ordered(a, b)?, Some(Ordering::Less)),
             _ => matches!(unsigned(a, b)?, Ordering::Greater | Ordering::Equal),
         },
         OpCode::Bgt_Un => match (a, b) {
-            (Value::F64(_), Value::F64(_)) => {
+            (Value::F64(_, _), Value::F64(_, _)) => {
                 ordered(a, b)? != Some(Ordering::Less) && ordered(a, b)? != Some(Ordering::Equal)
             }
             _ => unsigned(a, b)? == Ordering::Greater,
         },
         OpCode::Ble_Un => match (a, b) {
-            (Value::F64(_), Value::F64(_)) => !matches!(ordered(a, b)?, Some(Ordering::Greater)),
+            (Value::F64(_, _), Value::F64(_, _)) => {
+                !matches!(ordered(a, b)?, Some(Ordering::Greater))
+            }
             _ => matches!(unsigned(a, b)?, Ordering::Less | Ordering::Equal),
         },
         OpCode::Blt_Un => match (a, b) {
-            (Value::F64(_), Value::F64(_)) => {
+            (Value::F64(_, _), Value::F64(_, _)) => {
                 ordered(a, b)? != Some(Ordering::Greater) && ordered(a, b)? != Some(Ordering::Equal)
             }
             _ => unsigned(a, b)? == Ordering::Less,
