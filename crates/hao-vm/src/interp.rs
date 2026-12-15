@@ -401,6 +401,35 @@ fn init_owner(
     }
 }
 
+/// The outcome of executing one instruction: what the driver loop should do with
+/// the program counter next. This is the unit the single opcode-semantics core
+/// ([`builtin_step`]) speaks, so the concrete pc-loop (here) and later an
+/// abstract driver share one set of handlers.
+pub(crate) enum Step {
+    /// Fall through to the next instruction (`pc + 1`).
+    Advance,
+    /// Jump to an absolute instruction index.
+    Jump(usize),
+    /// The method returned this value (`ret`).
+    Return(Value),
+    /// Couldn't evaluate — abandon the whole run (the `None`-is-a-bail contract).
+    Bail,
+}
+
+/// The run-scoped context a context-needing handler reaches through: the shared
+/// static store, the report, the call depth, the options, and the current
+/// instruction stream + pc (for branch targets and the call-site lookups that
+/// read neighbouring instructions). Built fresh per instruction over reborrows,
+/// so it holds no state of its own beyond `pc`.
+pub(crate) struct Ctx<'c, 'm> {
+    pub opts: VmOptions<'m>,
+    pub statics: &'c mut StaticStore,
+    pub depth: usize,
+    pub report: &'c mut VmReport,
+    pub code: &'c [Instruction],
+    pub pc: usize,
+}
+
 pub(crate) fn run(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
@@ -460,225 +489,264 @@ pub(crate) fn run(
                 }
             }
         }
-        let code = &body.instructions;
+        let code: &[Instruction] = &body.instructions;
         let insn = &code[pc];
-        pc = match insn.opcode {
-            // Reaching `ret` is a successful completion: return the value on the
-            // stack (possibly `Unknown`, e.g. for a `void` method). `None` from
-            // `run` is reserved strictly for a *bail* — budget, an unsupported op,
-            // an unknown branch — so a caller can tell "ran, produced nothing
-            // foldable" from "couldn't interpret", and never trusts a half-run
-            // method's side effects.
-            OpCode::Ret => return Some(emu.peek()),
-            OpCode::Br | OpCode::Br_S => target(insn)?,
-            OpCode::Brtrue | OpCode::Brtrue_S => {
-                if emu.pop().as_bool()? {
-                    target(insn)?
-                } else {
-                    pc + 1
-                }
-            }
-            OpCode::Brfalse | OpCode::Brfalse_S => {
-                if emu.pop().as_bool()? {
-                    pc + 1
-                } else {
-                    target(insn)?
-                }
-            }
-            OpCode::Beq | OpCode::Beq_S => branch_if(&mut emu, insn, pc, Cmp::Eq, false)?,
-            OpCode::Bne_Un | OpCode::Bne_Un_S => branch_if(&mut emu, insn, pc, Cmp::Ne, true)?,
-            OpCode::Bge | OpCode::Bge_S => branch_if(&mut emu, insn, pc, Cmp::Ge, false)?,
-            OpCode::Bge_Un | OpCode::Bge_Un_S => branch_if(&mut emu, insn, pc, Cmp::Ge, true)?,
-            OpCode::Bgt | OpCode::Bgt_S => branch_if(&mut emu, insn, pc, Cmp::Gt, false)?,
-            OpCode::Bgt_Un | OpCode::Bgt_Un_S => branch_if(&mut emu, insn, pc, Cmp::Gt, true)?,
-            OpCode::Ble | OpCode::Ble_S => branch_if(&mut emu, insn, pc, Cmp::Le, false)?,
-            OpCode::Ble_Un | OpCode::Ble_Un_S => branch_if(&mut emu, insn, pc, Cmp::Le, true)?,
-            OpCode::Blt | OpCode::Blt_S => branch_if(&mut emu, insn, pc, Cmp::Lt, false)?,
-            OpCode::Blt_Un | OpCode::Blt_Un_S => branch_if(&mut emu, insn, pc, Cmp::Lt, true)?,
-            OpCode::Switch => {
-                let index = emu.pop().as_i32()?;
-                let labels = match &insn.operand {
-                    Operand::Switch(labels) => labels,
-                    _ => return None,
-                };
-                usize::try_from(index)
-                    .ok()
-                    .and_then(|i| labels.get(i))
-                    .map(|l| l.0)
-                    .unwrap_or(pc + 1)
-            }
-            // A runtime handle we don't model as a value; its only consumer here
-            // is `InitializeArray`, which reads the field via the preceding ldtoken.
-            OpCode::Ldtoken => {
-                emu.push(Value::Unknown);
-                pc + 1
-            }
-            // The address of a local, as a `LocalRef` pointer: lets `initobj`
-            // zero-initialize a value-type local and lets value-type method/field
-            // access reach the struct in place.
-            OpCode::Ldloca | OpCode::Ldloca_S => {
-                let n = match &insn.operand {
-                    Operand::Local(n) => *n as usize,
-                    _ => return None,
-                };
-                emu.push(Value::LocalRef(n));
-                pc + 1
-            }
-            // `initobj T` zero-initializes the pointed-to storage. A value-type
-            // local of an in-module struct becomes a fresh modeled object; other
-            // targets stay as-is (a later store overwrites them, and a primitive
-            // default is rarely read before assignment).
-            OpCode::Initobj => {
-                if let Value::LocalRef(n) = emu.pop() {
-                    if let Operand::Token(t) = &insn.operand {
-                        if let Some(TypeDefOrRef::TypeDef(td)) = t.as_type() {
-                            emu.set_local(
-                                n,
-                                Value::Object(Rc::new(RefCell::new(ObjectState::new(td)))),
-                            );
-                        }
-                    }
-                }
-                pc + 1
-            }
-            OpCode::Ldsfld => {
-                let field = field_operand(insn)?;
-                init_owner(&field, statics, opts, depth, report);
-                let value = statics.get(&field);
-                emu.push(value);
-                pc + 1
-            }
-            OpCode::Stsfld => {
-                let value = emu.pop();
-                let field = field_operand(insn)?;
-                init_owner(&field, statics, opts, depth, report);
-                statics.set(&field, value);
-                pc + 1
-            }
-            // Instance-field read/write on a modeled object (or a value-type
-            // array element accessed through its `ldelema` pointer).
-            OpCode::Ldfld => {
-                let field = field_operand(insn)?;
-                let receiver = emu.pop();
-                let obj = field_receiver(receiver, &field, &mut emu)?;
-                let value = obj.borrow().load(&field);
-                emu.push(value);
-                pc + 1
-            }
-            OpCode::Stfld => {
-                let field = field_operand(insn)?;
-                let value = emu.pop();
-                let receiver = emu.pop();
-                let obj = field_receiver(receiver, &field, &mut emu)?;
-                obj.borrow_mut().store(&field, value);
-                pc + 1
-            }
-            // `ldflda` — the address of a field, as a FieldRef pointer. Used to
-            // access a value-type struct field in place or pass a field by ref.
-            OpCode::Ldflda => {
-                let field = field_operand(insn)?;
-                let receiver = emu.pop();
-                let obj = field_receiver(receiver, &field, &mut emu)?;
-                emu.push(Value::FieldRef(obj, field));
-                pc + 1
-            }
-            // `box`/`unbox.any` are identity in our (already-unboxed) value model.
-            OpCode::Box | OpCode::Unbox_Any => pc + 1,
-            // `isinst T` as a type test. The emitted VM interpreter uses
-            // `isinst int64` to pick its int-vs-long path, and its result feeds
-            // only a `brtrue`/`brfalse` null-test (never used as a reference).
-            // Model it for a known primitive target: push a non-null sentinel
-            // (`I32(1)`, truthy) when the operand's concrete type IS that
-            // primitive, `Null` (falsy) when it is a different known primitive,
-            // `Unknown` otherwise.
-            OpCode::Isinst => {
-                let value = emu.pop();
-                emu.push(match isinst_primitive(insn, &value) {
-                    Some(true) => Value::I32(1),
-                    Some(false) => Value::Null,
-                    None => Value::Unknown,
-                });
-                pc + 1
-            }
-            // `sizeof` of a generic/unmodeled type: unknown (used only on paths
-            // we don't fold, e.g. the array branch of a generic decrypter).
-            OpCode::Sizeof => {
-                emu.push(Value::Unknown);
-                pc + 1
-            }
-            // `newobj MemoryStream(byte[])`: wrap the byte buffer in a stream.
-            OpCode::Newobj if intrinsics::is_memorystream_ctor(insn) => {
-                intrinsics::newobj_stream(insn, &mut emu)?;
-                pc + 1
-            }
-            // `newobj DeflateStream|GZipStream(Stream, Decompress)`: fold to a
-            // stream over the inflated bytes.
-            #[cfg(feature = "compression")]
-            OpCode::Newobj if intrinsics::is_decompress_stream_ctor(insn).is_some() => {
-                let codec = intrinsics::is_decompress_stream_ctor(insn)
-                    .unwrap_or(intrinsics::Codec::Deflate);
-                intrinsics::newobj_decompress_stream(insn, &mut emu, codec)?;
-                pc + 1
-            }
-            // `newobj StringBuilder(..)`: a fresh modeled builder.
-            OpCode::Newobj if intrinsics::is_stringbuilder_ctor(insn) => {
-                intrinsics::newobj_stringbuilder(insn, &mut emu)?;
-                pc + 1
-            }
-            // `newobj String(char[])`: build the string from the char array.
-            OpCode::Newobj if intrinsics::is_string_ctor(insn) => {
-                intrinsics::newobj_string(insn, &mut emu)?;
-                pc + 1
-            }
-            // `newobj` of an in-module type: allocate the instance and run its
-            // constructor over it. A BCL type we can't model yields an `Unknown`
-            // instance (its ctor args consumed per the signature).
-            OpCode::Newobj => {
-                match &insn.operand {
-                    Operand::Token(token) if callee_method(token).is_some() => {
-                        construct(insn, &mut emu, opts, statics, depth, report)?;
-                    }
-                    _ => intrinsics::unmodeled_call(insn, &mut emu, true, report)?,
-                }
-                pc + 1
-            }
-            OpCode::Call | OpCode::Callvirt => {
-                if let Some(intr) = intrinsics::recognize(insn) {
-                    intrinsics::apply(intr, &mut emu, insn, code, pc, &opts.host)?;
-                } else if let Operand::Token(token) = &insn.operand {
-                    match callee_method(token) {
-                        // An in-module method: interpret its body recursively,
-                        // sharing the static store (so a cctor can run a decoder).
-                        Some(method) => {
-                            match invoke(&method, &mut emu, opts, statics, depth, report) {
-                                CallEval::Value(v) => emu.push(v),
-                                CallEval::Void => {}
-                                CallEval::Unevaluable => return None,
-                            }
-                        }
-                        // A BCL method with no IL to interpret: consume its
-                        // arguments per the signature and yield Unknown.
-                        None => intrinsics::unmodeled_call(insn, &mut emu, false, report)?,
-                    }
-                } else {
-                    return None;
-                }
-                pc + 1
-            }
-            _ => {
-                emu.emulate(insn);
-                // A `newarr` past the array-length limit degrades to `Unknown` in
-                // the emulator; surface it as a hard limit here so a huge-alloc
-                // input is reported, not silently folded away.
-                if emu.hit_array_cap {
-                    report.limit_hit = Some(Limit::ArrayLen);
-                    return None;
-                }
-                pc + 1
-            }
+        let mut ctx = Ctx {
+            opts,
+            statics,
+            depth,
+            report,
+            code,
+            pc,
         };
+        match builtin_step(insn, &mut emu, &mut ctx) {
+            Step::Advance => pc += 1,
+            Step::Jump(to) => pc = to,
+            Step::Return(v) => return Some(v),
+            Step::Bail => return None,
+        }
     }
     None
+}
+
+/// Executes one instruction's default semantics over the machine state (`emu`)
+/// and the run context (`ctx`), returning the [`Step`] the driver takes next.
+/// This is the single opcode-semantics core shared by the concrete driver
+/// ([`run`]) and, later, the abstract emulator — a `Bail` is the "couldn't
+/// evaluate; abandon the run" (`None`-is-a-bail) contract.
+pub(crate) fn builtin_step(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Step {
+    builtin_step_inner(insn, emu, ctx).unwrap_or(Step::Bail)
+}
+
+fn builtin_step_inner(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Option<Step> {
+    // Re-bind the context under the names the arms use, so each arm reads like
+    // the original interpreter loop. A `?` or an explicit `return None` in any
+    // arm becomes `Step::Bail` via `builtin_step`'s `unwrap_or`.
+    let opts = ctx.opts;
+    let depth = ctx.depth;
+    let pc = ctx.pc;
+    let code = ctx.code;
+    let statics = &mut *ctx.statics;
+    let report = &mut *ctx.report;
+    let next = match insn.opcode {
+        // Reaching `ret` is a successful completion: return the value on the
+        // stack (possibly `Unknown`, e.g. for a `void` method). A `Bail` is
+        // reserved strictly for "couldn't interpret" — budget, an unsupported
+        // op, an unknown branch — so a caller can tell that apart from "ran,
+        // produced nothing foldable", and never trusts a half-run method.
+        OpCode::Ret => return Some(Step::Return(emu.peek())),
+        OpCode::Br | OpCode::Br_S => target(insn)?,
+        OpCode::Brtrue | OpCode::Brtrue_S => {
+            if emu.pop().as_bool()? {
+                target(insn)?
+            } else {
+                pc + 1
+            }
+        }
+        OpCode::Brfalse | OpCode::Brfalse_S => {
+            if emu.pop().as_bool()? {
+                pc + 1
+            } else {
+                target(insn)?
+            }
+        }
+        OpCode::Beq | OpCode::Beq_S => branch_if(emu, insn, pc, Cmp::Eq, false)?,
+        OpCode::Bne_Un | OpCode::Bne_Un_S => branch_if(emu, insn, pc, Cmp::Ne, true)?,
+        OpCode::Bge | OpCode::Bge_S => branch_if(emu, insn, pc, Cmp::Ge, false)?,
+        OpCode::Bge_Un | OpCode::Bge_Un_S => branch_if(emu, insn, pc, Cmp::Ge, true)?,
+        OpCode::Bgt | OpCode::Bgt_S => branch_if(emu, insn, pc, Cmp::Gt, false)?,
+        OpCode::Bgt_Un | OpCode::Bgt_Un_S => branch_if(emu, insn, pc, Cmp::Gt, true)?,
+        OpCode::Ble | OpCode::Ble_S => branch_if(emu, insn, pc, Cmp::Le, false)?,
+        OpCode::Ble_Un | OpCode::Ble_Un_S => branch_if(emu, insn, pc, Cmp::Le, true)?,
+        OpCode::Blt | OpCode::Blt_S => branch_if(emu, insn, pc, Cmp::Lt, false)?,
+        OpCode::Blt_Un | OpCode::Blt_Un_S => branch_if(emu, insn, pc, Cmp::Lt, true)?,
+        OpCode::Switch => {
+            let index = emu.pop().as_i32()?;
+            let labels = match &insn.operand {
+                Operand::Switch(labels) => labels,
+                _ => return None,
+            };
+            usize::try_from(index)
+                .ok()
+                .and_then(|i| labels.get(i))
+                .map(|l| l.0)
+                .unwrap_or(pc + 1)
+        }
+        // A runtime handle we don't model as a value; its only consumer here
+        // is `InitializeArray`, which reads the field via the preceding ldtoken.
+        OpCode::Ldtoken => {
+            emu.push(Value::Unknown);
+            pc + 1
+        }
+        // The address of a local, as a `LocalRef` pointer: lets `initobj`
+        // zero-initialize a value-type local and lets value-type method/field
+        // access reach the struct in place.
+        OpCode::Ldloca | OpCode::Ldloca_S => {
+            let n = match &insn.operand {
+                Operand::Local(n) => *n as usize,
+                _ => return None,
+            };
+            emu.push(Value::LocalRef(n));
+            pc + 1
+        }
+        // `initobj T` zero-initializes the pointed-to storage. A value-type
+        // local of an in-module struct becomes a fresh modeled object; other
+        // targets stay as-is (a later store overwrites them, and a primitive
+        // default is rarely read before assignment).
+        OpCode::Initobj => {
+            if let Value::LocalRef(n) = emu.pop() {
+                if let Operand::Token(t) = &insn.operand {
+                    if let Some(TypeDefOrRef::TypeDef(td)) = t.as_type() {
+                        emu.set_local(
+                            n,
+                            Value::Object(Rc::new(RefCell::new(ObjectState::new(td)))),
+                        );
+                    }
+                }
+            }
+            pc + 1
+        }
+        OpCode::Ldsfld => {
+            let field = field_operand(insn)?;
+            init_owner(&field, statics, opts, depth, report);
+            let value = statics.get(&field);
+            emu.push(value);
+            pc + 1
+        }
+        OpCode::Stsfld => {
+            let value = emu.pop();
+            let field = field_operand(insn)?;
+            init_owner(&field, statics, opts, depth, report);
+            statics.set(&field, value);
+            pc + 1
+        }
+        // Instance-field read/write on a modeled object (or a value-type
+        // array element accessed through its `ldelema` pointer).
+        OpCode::Ldfld => {
+            let field = field_operand(insn)?;
+            let receiver = emu.pop();
+            let obj = field_receiver(receiver, &field, emu)?;
+            let value = obj.borrow().load(&field);
+            emu.push(value);
+            pc + 1
+        }
+        OpCode::Stfld => {
+            let field = field_operand(insn)?;
+            let value = emu.pop();
+            let receiver = emu.pop();
+            let obj = field_receiver(receiver, &field, emu)?;
+            obj.borrow_mut().store(&field, value);
+            pc + 1
+        }
+        // `ldflda` — the address of a field, as a FieldRef pointer. Used to
+        // access a value-type struct field in place or pass a field by ref.
+        OpCode::Ldflda => {
+            let field = field_operand(insn)?;
+            let receiver = emu.pop();
+            let obj = field_receiver(receiver, &field, emu)?;
+            emu.push(Value::FieldRef(obj, field));
+            pc + 1
+        }
+        // `box`/`unbox.any` are identity in our (already-unboxed) value model.
+        OpCode::Box | OpCode::Unbox_Any => pc + 1,
+        // `isinst T` as a type test. The emitted VM interpreter uses
+        // `isinst int64` to pick its int-vs-long path, and its result feeds
+        // only a `brtrue`/`brfalse` null-test (never used as a reference).
+        // Model it for a known primitive target: push a non-null sentinel
+        // (`I32(1)`, truthy) when the operand's concrete type IS that
+        // primitive, `Null` (falsy) when it is a different known primitive,
+        // `Unknown` otherwise.
+        OpCode::Isinst => {
+            let value = emu.pop();
+            emu.push(match isinst_primitive(insn, &value) {
+                Some(true) => Value::I32(1),
+                Some(false) => Value::Null,
+                None => Value::Unknown,
+            });
+            pc + 1
+        }
+        // `sizeof` of a generic/unmodeled type: unknown (used only on paths
+        // we don't fold, e.g. the array branch of a generic decrypter).
+        OpCode::Sizeof => {
+            emu.push(Value::Unknown);
+            pc + 1
+        }
+        // `newobj MemoryStream(byte[])`: wrap the byte buffer in a stream.
+        OpCode::Newobj if intrinsics::is_memorystream_ctor(insn) => {
+            intrinsics::newobj_stream(insn, emu)?;
+            pc + 1
+        }
+        // `newobj DeflateStream|GZipStream(Stream, Decompress)`: fold to a
+        // stream over the inflated bytes.
+        #[cfg(feature = "compression")]
+        OpCode::Newobj if intrinsics::is_decompress_stream_ctor(insn).is_some() => {
+            let codec =
+                intrinsics::is_decompress_stream_ctor(insn).unwrap_or(intrinsics::Codec::Deflate);
+            intrinsics::newobj_decompress_stream(insn, emu, codec)?;
+            pc + 1
+        }
+        // `newobj StringBuilder(..)`: a fresh modeled builder.
+        OpCode::Newobj if intrinsics::is_stringbuilder_ctor(insn) => {
+            intrinsics::newobj_stringbuilder(insn, emu)?;
+            pc + 1
+        }
+        // `newobj String(char[])`: build the string from the char array.
+        OpCode::Newobj if intrinsics::is_string_ctor(insn) => {
+            intrinsics::newobj_string(insn, emu)?;
+            pc + 1
+        }
+        // `newobj` of an in-module type: allocate the instance and run its
+        // constructor over it. A BCL type we can't model yields an `Unknown`
+        // instance (its ctor args consumed per the signature).
+        OpCode::Newobj => {
+            match &insn.operand {
+                Operand::Token(token) if callee_method(token).is_some() => {
+                    construct(insn, emu, opts, statics, depth, report)?;
+                }
+                _ => intrinsics::unmodeled_call(insn, emu, true, report)?,
+            }
+            pc + 1
+        }
+        OpCode::Call | OpCode::Callvirt => {
+            if let Some(intr) = intrinsics::recognize(insn) {
+                intrinsics::apply(intr, emu, insn, code, pc, &opts.host)?;
+            } else if let Operand::Token(token) = &insn.operand {
+                match callee_method(token) {
+                    // An in-module method: interpret its body recursively,
+                    // sharing the static store (so a cctor can run a decoder).
+                    Some(method) => match invoke(&method, emu, opts, statics, depth, report) {
+                        CallEval::Value(v) => emu.push(v),
+                        CallEval::Void => {}
+                        CallEval::Unevaluable => return None,
+                    },
+                    // A BCL method with no IL to interpret: consume its
+                    // arguments per the signature and yield Unknown.
+                    None => intrinsics::unmodeled_call(insn, emu, false, report)?,
+                }
+            } else {
+                return None;
+            }
+            pc + 1
+        }
+        _ => {
+            emu.emulate(insn);
+            // A `newarr` past the array-length limit degrades to `Unknown` in
+            // the emulator; surface it as a hard limit here so a huge-alloc
+            // input is reported, not silently folded away.
+            if emu.hit_array_cap {
+                report.limit_hit = Some(Limit::ArrayLen);
+                return None;
+            }
+            pc + 1
+        }
+    };
+    // Fall-through to the next instruction is the common case; distinguish it
+    // from a real jump so the driver (and overrides) can treat it cheaply.
+    Some(if next == pc + 1 {
+        Step::Advance
+    } else {
+        Step::Jump(next)
+    })
 }
 
 #[derive(Clone, Copy)]
