@@ -7,7 +7,12 @@
 
 mod heaps;
 mod pe_layout;
+#[cfg(feature = "signing")]
+mod signing;
 mod tables;
+
+#[cfg(feature = "signing")]
+pub use signing::SnkKey;
 
 use std::collections::HashMap;
 
@@ -1229,12 +1234,26 @@ pub struct WriterOptions<'a> {
     /// A hook to transform the final serialized PE bytes — e.g. append a
     /// tamper-detection trailer or a signature. `None` applies no transform.
     pub hook: Option<&'a mut dyn WriterHook>,
+
+    /// A strong-name key to sign the image with (the `signing` feature). A full
+    /// key pair signs for real; a public-only key delay-signs (reserves the
+    /// slot and sets the flag, with no signature). `None` leaves the image
+    /// unsigned, exactly as before.
+    #[cfg(feature = "signing")]
+    pub signing_key: Option<SnkKey>,
 }
 
 impl<'a> WriterOptions<'a> {
     /// Sets the [`WriterHook`] (builder style).
     pub fn with_hook(mut self, hook: &'a mut dyn WriterHook) -> Self {
         self.hook = Some(hook);
+        self
+    }
+
+    /// Sets the strong-name signing key (builder style).
+    #[cfg(feature = "signing")]
+    pub fn with_signing_key(mut self, key: SnkKey) -> Self {
+        self.signing_key = Some(key);
         self
     }
 }
@@ -1297,6 +1316,17 @@ pub(crate) fn write_module_with_image(
     let metadata_rva = section_rva + data.len() as u32;
     data.extend_from_slice(&metadata);
 
+    // Reserve a zeroed strong-name signature slot after the metadata (the CLR
+    // locates it by RVA, so its position in the section is free). It is signed
+    // over as zero, matching how the loader re-zeroes it to verify.
+    #[cfg(feature = "signing")]
+    let sign_slot = options.signing_key.as_ref().map(|key| {
+        data.resize(align_up(data.len(), 4), 0);
+        let rva = section_rva + data.len() as u32;
+        data.resize(data.len() + key.signature_len(), 0);
+        (rva, key.signature_len() as u32)
+    });
+
     cor20.metadata = ImageDataDirectory {
         virtual_address: metadata_rva,
         size: metadata.len() as u32,
@@ -1310,6 +1340,14 @@ pub(crate) fn write_module_with_image(
         ImageDataDirectory::default()
     };
     cor20.flags.remove(Cor20Flags::STRONG_NAME_SIGNED);
+    #[cfg(feature = "signing")]
+    if let Some((rva, size)) = sign_slot {
+        cor20.strong_name_signature = ImageDataDirectory {
+            virtual_address: rva,
+            size,
+        };
+        cor20.flags.insert(Cor20Flags::STRONG_NAME_SIGNED);
+    }
     if !cor20.managed_native_header.is_null() {
         cor20.managed_native_header = ImageDataDirectory::default();
         cor20.flags.remove(Cor20Flags::IL_LIBRARY);
@@ -1404,9 +1442,71 @@ pub(crate) fn write_module_with_image(
     image.strip_certificate();
 
     let mut bytes = image.write_file().map_err(HaoError::PeError)?;
+
+    // Strong-name sign over the serialized image, after the certificate and the
+    // signature slot are already zero, then write the reversed signature in and
+    // fix the checksum. Done before the hook, whose trailer must not be hashed.
+    #[cfg(feature = "signing")]
+    if let (Some((rva, _)), Some(key)) = (sign_slot, options.signing_key.as_ref()) {
+        bytes = apply_strong_name(&mut image, bytes, rva, key, module)?;
+    }
+
     if let Some(hook) = options.hook {
         hook.on_image_bytes(&mut bytes)?;
     }
+    Ok(bytes)
+}
+
+/// The file offset of the 4-byte optional-header checksum field.
+#[cfg(feature = "signing")]
+fn checksum_offset(image: &PEImageDef) -> usize {
+    // e_lfanew + "PE\0\0" (4) + COFF header (20) + 64 bytes into the optional
+    // header, where CheckSum sits in both PE32 and PE32+.
+    image.dos_header.e_lfanew as usize + 4 + 20 + 64
+}
+
+/// Signs the already-serialized `bytes` (or delay-signs) and returns the final
+/// image. The strong-name hash excludes the checksum field, the stripped
+/// certificate directory and the zeroed signature slot; the signature is stored
+/// byte-reversed at `rva` and the PE checksum recomputed over the result.
+#[cfg(feature = "signing")]
+fn apply_strong_name(
+    image: &mut PEImageDef,
+    mut bytes: Vec<u8>,
+    rva: u32,
+    key: &signing::SnkKey,
+    module: &Module,
+) -> Result<Vec<u8>> {
+    use pewter::pe::definition::pe_checksum;
+
+    let checksum_at = checksum_offset(image);
+    if checksum_at + 4 > bytes.len() {
+        return Err(err("checksum field is outside the image"));
+    }
+
+    if key.can_sign() {
+        // Hash the image with the checksum field zeroed (the slot is already
+        // zero and the certificate already stripped), then sign.
+        let mut to_hash = bytes;
+        to_hash[checksum_at..checksum_at + 4].fill(0);
+        let alg_id = module
+            .assembly
+            .as_ref()
+            .map_or(0x8004, |a| a.get().hash_alg_id);
+        let signature = key.sign(signing::SnHash::from_alg_id(alg_id), &to_hash)?;
+
+        let mut reversed = signature;
+        reversed.reverse();
+        image
+            .write_at_rva(rva, &reversed)
+            .map_err(HaoError::PeError)?;
+        bytes = image.write_file().map_err(HaoError::PeError)?;
+    }
+
+    // Recompute the checksum over the final bytes (the loader checks it even on
+    // a delay-signed image).
+    let checksum = pe_checksum(&bytes, checksum_at);
+    bytes[checksum_at..checksum_at + 4].copy_from_slice(&checksum.to_le_bytes());
     Ok(bytes)
 }
 

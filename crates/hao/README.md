@@ -181,6 +181,20 @@ rather than listing them. It implies `sync`, since facet can reflect `Arc`/`RwLo
 
 [`facet::Facet`]: https://docs.rs/facet
 
+## Strong-name signing
+
+The `signing` feature adds strong-name signing to the write path. Parse a CAPI key blob (the raw
+`sn -k` output) with `SnkKey::from_snk` and pass it through `WriterOptions`:
+
+```rust,ignore
+let key = SnkKey::from_snk(&std::fs::read("key.snk")?)?;
+let signed = module.write_with_options(WriterOptions::default().with_signing_key(key))?;
+```
+
+A full key pair signs for real (the signature is hashed over the image per the assembly's
+`HashAlgId` and stored byte-reversed in a reserved slot); a public-only blob delay-signs. It pulls
+in the `rsa`/`sha1`/`sha2` crates, so the default write path stays dependency-free.
+
 ## Documentation
 
 The API docs are on [docs.rs](https://docs.rs/hao/latest/hao/); every item is documented, and the main
