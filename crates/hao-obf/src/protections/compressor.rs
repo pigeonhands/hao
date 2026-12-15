@@ -37,6 +37,11 @@ const ECMA_TOKEN: [u8; 8] = [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89];
 /// reads back.
 const RESOURCE_NAME: &str = "payload";
 
+/// The type the [`integrity`](super::integrity) pass injects (namespace, name).
+/// Its presence marks a module whose `<Module>` cctor does a self-file hash
+/// check that cannot survive being packed and loaded from memory.
+const INTEGRITY_MARKER: (&str, &str) = ("", "HaoIntegrity");
+
 /// The whole-assembly compressor/packer protection.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -59,6 +64,24 @@ impl Protection for Compressor {
         if cx.module.entry_point.is_none() {
             return Ok(());
         }
+
+        // The integrity pass injects a `<Module>` cctor that reads the running
+        // assembly's own file via `Assembly.Location`. A packed inner module is
+        // loaded with `Assembly.Load(byte[])`, whose `Location` is `""`, so that
+        // check throws `ArgumentException` at launch. Fail loudly rather than
+        // emit a binary that crashes on startup.
+        if cx.module.find_type(INTEGRITY_MARKER).is_some() {
+            return Err(crate::Error::Protection(
+                "compressor is incompatible with the integrity protection: the packed inner \
+                 module is loaded from memory (Assembly.Load(byte[])), so its Location is empty \
+                 and the integrity cctor throws at launch — enable at most one of them"
+                    .into(),
+            ));
+        }
+
+        // NOTE: anti-ILDasm's SuppressIldasm flag is applied to the inner module
+        // and so ends up only on the packed blob, not the shipped stub (ILDasm
+        // can still open the stub). Not fixed here.
 
         // Capture the identity of the inner assembly, then serialize it (with
         // every prior protection already applied) to the bytes we will pack.

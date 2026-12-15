@@ -288,6 +288,26 @@ fn framework_module_uses_system_ecma_refs() {
     assert_eq!(scope_asm, "System");
 }
 
+#[cfg(feature = "integrity")]
+#[test]
+fn integrity_then_compressor_is_rejected() {
+    use hao_obf::protections::integrity::Integrity;
+
+    // Packing integrity-protected code would emit a binary that throws at
+    // launch (Assembly.Load(byte[]) => empty Location); the compressor must
+    // fail loudly instead.
+    let mut module = minimal_exe(ModuleKind::Console, TargetRuntime::NetCore(9));
+    let result = Obfuscator::new()
+        .add_protection(Integrity::new())
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module);
+    let err = result.expect_err("integrity + compressor must be rejected");
+    assert!(
+        err.to_string().contains("integrity"),
+        "the error names the integrity incompatibility: {err}"
+    );
+}
+
 #[test]
 fn library_without_entry_point_is_left_untouched() {
     // No entry point -> nothing to invoke -> the module must be unchanged.
