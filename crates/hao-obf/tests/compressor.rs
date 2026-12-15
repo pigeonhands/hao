@@ -105,6 +105,36 @@ fn packs_away_the_original_program() {
 }
 
 #[test]
+fn payload_resource_is_encrypted() {
+    use std::io::Read;
+
+    let mut module = echo_module();
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    let resource = module
+        .embedded_resource("payload")
+        .expect("the packed image is embedded as the \"payload\" resource");
+
+    // The payload is `encrypt(deflate(module))`: XOR'd with a per-build LCG
+    // keystream, so the stored bytes are no longer a valid raw-DEFLATE stream.
+    // Inflating the resource directly must therefore fail, or (if the corrupt
+    // stream happens to inflate) yield garbage that is not a loadable module —
+    // either way it is not the original payload.
+    let mut decoder = flate2::read::DeflateDecoder::new(&resource[..]);
+    let mut out = Vec::new();
+    match decoder.read_to_end(&mut out) {
+        Err(_) => {} // corrupt stream — expected: the bytes are encrypted
+        Ok(_) => assert!(
+            Module::from_bytes(&out).is_err(),
+            "the encrypted payload must not inflate directly to a valid module"
+        ),
+    }
+}
+
+#[test]
 fn packed_executable_still_runs_with_args() {
     let mut module = echo_module();
     Obfuscator::new()

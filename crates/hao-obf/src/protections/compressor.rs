@@ -12,9 +12,14 @@
 //! A library (no [`entry_point`](hao::Module::entry_point)) is left untouched —
 //! there is nothing to invoke.
 //!
-//! v1 is compression only: there is no encryption layer over the blob yet (a
-//! documented follow-up). The stub is a `static int Main(string[])` that
-//! propagates the inner entry point's exit code (its `int` return, else 0).
+//! The packed payload is encrypted: after deflating, the bytes are XOR'd with an
+//! LCG keystream seeded by a fresh per-build 32-bit key (the same keystream the
+//! VM protection uses for its bytecode blob — [`interp_emit::encrypt_blob`]), so
+//! the embedded `"payload"` resource is not a valid DEFLATE stream on its own.
+//! The key is embedded as an `ldc.i4` constant in the loader, which decrypts the
+//! resource bytes with that keystream before `DeflateStream`. The stub is a
+//! `static int Main(string[])` that propagates the inner entry point's exit code
+//! (its `int` return, else 0).
 
 use std::io::Write;
 
@@ -22,6 +27,7 @@ use flate2::write::DeflateEncoder;
 use flate2::Compression;
 
 use crate::pipeline::{Context, Protection};
+use crate::protections::vm::interp_emit;
 use crate::Result;
 use hao::prelude::well_known::{
     MemoryStreamMethod, StreamMethod, SystemIoType, SystemReflectionType,
@@ -95,11 +101,17 @@ impl Protection for Compressor {
         let payload = cx.module.write()?;
         let compressed = raw_deflate(&payload)?;
 
+        // Encrypt the deflated payload with a fresh per-build LCG keystream so the
+        // embedded resource is not a standalone DEFLATE stream. The loader carries
+        // `key` and decrypts the bytes back before inflating.
+        let key = cx.rng.stream(self.name()).next_u32() as i32;
+        let encrypted = interp_emit::encrypt_blob(&compressed, key);
+
         // Build a fresh stub (preserving the original image kind/subsystem and
         // assembly identity) that carries the packed image and loads it.
         let mut stub = Module::new(&assembly_name, kind, runtime);
-        stub.add_embedded_resource(RESOURCE_NAME, ManifestResourceFlags::Public, compressed);
-        build_loader(&mut stub, runtime)?;
+        stub.add_embedded_resource(RESOURCE_NAME, ManifestResourceFlags::Public, encrypted);
+        build_loader(&mut stub, runtime, key)?;
         identity.apply(&mut stub);
 
         // Deep-import the inner module's assembly/module custom attributes onto
@@ -272,7 +284,15 @@ fn import_compression_types(
 /// ```text
 /// var self = Assembly.GetExecutingAssembly();
 /// var rs = self.GetManifestResourceStream("payload");
-/// var ds = new DeflateStream(rs, CompressionMode.Decompress);
+/// var tmp = new MemoryStream();
+/// rs.CopyTo(tmp);
+/// byte[] buf = tmp.ToArray();                 // encrypted(deflate(module))
+/// uint state = (uint)key;
+/// for (int i = 0; i < buf.Length; i++) {      // XOR-decrypt the keystream
+///     buf[i] = (byte)(buf[i] ^ (byte)(state & 0xff));
+///     state = state * A + C;
+/// }
+/// var ds = new DeflateStream(new MemoryStream(buf), CompressionMode.Decompress);
 /// var ms = new MemoryStream();
 /// ds.CopyTo(ms);
 /// var asm = Assembly.Load(ms.ToArray());
@@ -281,10 +301,14 @@ fn import_compression_types(
 /// return ep.Invoke(null, a) is int code ? code : 0;
 /// ```
 ///
+/// `key` is the per-build keystream seed embedded as an `ldc.i4` constant; the
+/// decrypt loop is the exact inverse of [`interp_emit::encrypt_blob`] and reuses
+/// its LCG constants ([`interp_emit::LCG_A`]/[`interp_emit::LCG_C`]).
+///
 /// The `int` return propagates the inner entry point's own exit code: an
 /// `int Main` boxes its result through `MethodInfo.Invoke`, while a `void Main`
 /// (or a non-`int` return) yields `null` and the stub returns 0.
-fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
+fn build_loader(module: &mut Module, runtime: TargetRuntime, key: i32) -> Result<()> {
     let object = module.corlib_type(SystemType::Object)?;
     let int32 = module.corlib_type(SystemType::Int32)?;
 
@@ -324,7 +348,7 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
     let assembly_load = module.import_method_on(
         &assembly_ty,
         "Load",
-        MethodSig::new_static(assembly_sig.clone(), vec![byte_array]),
+        MethodSig::new_static(assembly_sig.clone(), vec![byte_array.clone()]),
     )?;
     let get_entry_point = module.import_method_on(
         &assembly_ty,
@@ -340,6 +364,7 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
         ),
     )?;
     let memory_stream_ctor = module.import_well_known_method(MemoryStreamMethod::New)?;
+    let memory_stream_from_bytes = module.import_well_known_method(MemoryStreamMethod::NewBytes)?;
     let copy_to = module.import_well_known_method(StreamMethod::CopyTo)?;
     let to_array = module.import_well_known_method(MemoryStreamMethod::ToArray)?;
     let get_parameters = module.import_method_on(
@@ -357,11 +382,15 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
     let int32_token = int32.clone();
     let body = Emitter::build(move |e| {
         let rs = e.declare_local(stream_sig.clone());
+        let tmp = e.declare_local(memory_stream_sig.clone());
+        let buf = e.declare_local(byte_array.clone());
         let ds = e.declare_local(stream_sig.clone());
         let ms = e.declare_local(memory_stream_sig.clone());
         let asm = e.declare_local(assembly_sig.clone());
         let ep = e.declare_local(method_info_sig.clone());
         let args = e.declare_local(object_array.clone());
+        let state = e.declare_local(TypeSig::INT32);
+        let di = e.declare_local(TypeSig::INT32);
 
         // rs = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload")
         e.emit(Instruction::call(get_executing.clone()));
@@ -369,8 +398,53 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
         e.emit(Instruction::callvirt(get_resource_stream.clone()));
         e.stloc(rs);
 
-        // ds = new DeflateStream(rs, CompressionMode.Decompress /* 0 */)
+        // buf = read the resource fully: tmp = new MemoryStream(); rs.CopyTo(tmp);
+        // buf = tmp.ToArray();  (the encrypted deflate bytes)
+        e.newobj(memory_stream_ctor.clone());
+        e.stloc(tmp);
         e.ldloc(rs);
+        e.ldloc(tmp);
+        e.emit(Instruction::callvirt(copy_to.clone()));
+        e.ldloc(tmp);
+        e.emit(Instruction::callvirt(to_array.clone()));
+        e.stloc(buf);
+
+        // Decrypt buf in place with the LCG keystream seeded by `key` — the exact
+        // inverse of `interp_emit::encrypt_blob`:
+        //   state = key;
+        //   for (di = 0; di < buf.Length; di++) {
+        //       buf[di] = (byte)(buf[di] ^ (state & 0xff));
+        //       state = state * A + C;
+        //   }
+        e.ldc_i4(key).stloc(state);
+        e.ldc_i4(0).stloc(di);
+        let top = e.label();
+        let done = e.label();
+        e.mark(top);
+        e.ldloc(di)
+            .ldloc(buf)
+            .op(OpCode::Ldlen)
+            .op(OpCode::Conv_I4)
+            .branch(OpCode::Bge, done);
+        // buf[di] = (buf[di] ^ (state & 0xff))
+        e.ldloc(buf).ldloc(di); // array, index
+        e.ldloc(buf).ldloc(di).op(OpCode::Ldelem_U1); // buf[di]
+        e.ldloc(state).ldc_i4(0xff).op(OpCode::And);
+        e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
+        // state = state * A + C
+        e.ldloc(state)
+            .ldc_i4(interp_emit::LCG_A)
+            .op(OpCode::Mul)
+            .ldc_i4(interp_emit::LCG_C)
+            .op(OpCode::Add)
+            .stloc(state);
+        e.ldloc(di).ldc_i4(1).op(OpCode::Add).stloc(di);
+        e.branch(OpCode::Br, top);
+        e.mark(done);
+
+        // ds = new DeflateStream(new MemoryStream(buf), CompressionMode.Decompress /* 0 */)
+        e.ldloc(buf);
+        e.newobj(memory_stream_from_bytes.clone());
         e.ldc_i4(0);
         e.newobj(deflate_ctor.clone());
         e.stloc(ds);
