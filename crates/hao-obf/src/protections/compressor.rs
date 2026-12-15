@@ -461,9 +461,7 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime, key: i32) -> Result
             // a = ep.GetParameters().Length == 0 ? null : new object[] { args }
             let ps: [object] = ep.get_parameters();
             let np: i32 = len(ps);
-            let a: [object] = raw |e| {
-                e.ldnull();
-            };
+            let a: [object] = null;
             if np {
                 let one: [object] = array(1);
                 one[0] = args;

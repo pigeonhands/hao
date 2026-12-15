@@ -418,6 +418,27 @@ fn const_expr_array_count_lowers_to_ldc_i4_newarr() {
 }
 
 #[test]
+fn const_expr_array_index_lowers_to_ldc_i4_ldelem() {
+    // `arr[const <expr>]` pushes the compile-time index with `ldc.i4` before the
+    // element load, mirroring the `const` array-count source. This lets a site
+    // index with a macro-expansion-time Rust value instead of a `raw` block.
+    let s = expand_str(quote! {
+        module: m,
+        params(xs: [object]),
+        result: object,
+        body {
+            let v: object = xs[const idx];
+            return v;
+        }
+    });
+    assert!(
+        s.contains("ldc_i4(idx)"),
+        "const <expr> index pushes the Rust expression via ldc.i4: {s}"
+    );
+    assert!(s.contains("load_elem"), "indexed load emits an element load: {s}");
+}
+
+#[test]
 fn mixed_and_or_precedence_parses() {
     // `a < z || b < z && c < z` parses as `a < z || (b < z && c < z)`.
     let s = expand_str(quote! {

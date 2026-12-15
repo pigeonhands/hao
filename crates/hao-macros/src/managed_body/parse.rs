@@ -186,7 +186,9 @@ pub(super) fn parse_block_stmts(input: ParseStream) -> syn::Result<Vec<Stmt>> {
 fn parse_index(input: ParseStream) -> syn::Result<Operand> {
     let content;
     bracketed!(content in input);
-    content.parse()
+    // An index may be a local, a bare literal, or a compile-time `const <expr>`
+    // (e.g. `arr[const i]` for a macro-expansion-time Rust value).
+    parse_operand_or_const(&content)
 }
 
 /// Parse an operand that may additionally be a compile-time `const <expr>`

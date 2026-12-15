@@ -493,10 +493,8 @@ fn install_stub(
         result: i32,
         body {
             let mi_arr: [MethodInfo] = HaoBodies::Bodies;   // ldsfld Bodies
-            // The method id is a run-time value, so load it in a `raw` block to
-            // index the array.
-            let slot: i32 = raw |e| { e.ldc_i4(id); };
-            let mi: MethodInfo = mi_arr[slot];              // Bodies[id]
+            // Bodies[id] — `id` is a macro-expansion-time Rust value.
+            let mi: MethodInfo = mi_arr[const id];
             // object[] of the method's (all-int) args, each boxed. The param
             // count is only known at run time, so the array is built in a `raw`
             // loop rather than `boxed_params()` (which boxes a compile-time-fixed
