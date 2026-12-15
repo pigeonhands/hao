@@ -310,7 +310,6 @@ fn import_compression_types(
 /// (or a non-`int` return) yields `null` and the stub returns 0.
 fn build_loader(module: &mut Module, runtime: TargetRuntime, key: i32) -> Result<()> {
     let object = module.corlib_type(SystemType::Object)?;
-    let int32 = module.corlib_type(SystemType::Int32)?;
 
     // Types from the well-known catalog.
     let assembly_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
@@ -329,7 +328,6 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime, key: i32) -> Result
     let assembly_sig = TypeSig::class(assembly_ty.clone());
     let method_info_sig = TypeSig::class(method_info_ty.clone());
     let stream_sig = TypeSig::class(stream_ty.clone());
-    let memory_stream_sig = TypeSig::class(memory_stream_ty);
     let byte_array = TypeSig::sz_array(TypeSig::U1);
     let object_array = TypeSig::sz_array(TypeSig::OBJECT);
     let parameter_info_array = TypeSig::sz_array(TypeSig::class(parameter_info_ty));
@@ -378,130 +376,108 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime, key: i32) -> Result
         MethodSig::new_instance(TypeSig::OBJECT, vec![TypeSig::OBJECT, object_array.clone()]),
     )?;
 
-    let object_token = object.clone();
-    let int32_token = int32.clone();
-    let body = Emitter::build(move |e| {
-        let rs = e.declare_local(stream_sig.clone());
-        let tmp = e.declare_local(memory_stream_sig.clone());
-        let buf = e.declare_local(byte_array.clone());
-        let ds = e.declare_local(stream_sig.clone());
-        let ms = e.declare_local(memory_stream_sig.clone());
-        let asm = e.declare_local(assembly_sig.clone());
-        let ep = e.declare_local(method_info_sig.clone());
-        let args = e.declare_local(object_array.clone());
-        let state = e.declare_local(TypeSig::INT32);
-        let di = e.declare_local(TypeSig::INT32);
-
-        // rs = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload")
-        e.emit(Instruction::call(get_executing.clone()));
-        e.ldstr(RESOURCE_NAME);
-        e.emit(Instruction::callvirt(get_resource_stream.clone()));
-        e.stloc(rs);
-
-        // buf = read the resource fully: tmp = new MemoryStream(); rs.CopyTo(tmp);
-        // buf = tmp.ToArray();  (the encrypted deflate bytes)
-        e.newobj(memory_stream_ctor.clone());
-        e.stloc(tmp);
-        e.ldloc(rs);
-        e.ldloc(tmp);
-        e.emit(Instruction::callvirt(copy_to.clone()));
-        e.ldloc(tmp);
-        e.emit(Instruction::callvirt(to_array.clone()));
-        e.stloc(buf);
-
-        // Decrypt buf in place with the LCG keystream seeded by `key` — the exact
-        // inverse of `interp_emit::encrypt_blob`:
-        //   state = key;
-        //   for (di = 0; di < buf.Length; di++) {
-        //       buf[di] = (byte)(buf[di] ^ (state & 0xff));
-        //       state = state * A + C;
-        //   }
-        e.ldc_i4(key).stloc(state);
-        e.ldc_i4(0).stloc(di);
-        let top = e.label();
-        let done = e.label();
-        e.mark(top);
-        e.ldloc(di)
-            .ldloc(buf)
-            .op(OpCode::Ldlen)
-            .op(OpCode::Conv_I4)
-            .branch(OpCode::Bge, done);
-        // buf[di] = (buf[di] ^ (state & 0xff))
-        e.ldloc(buf).ldloc(di); // array, index
-        e.ldloc(buf).ldloc(di).op(OpCode::Ldelem_U1); // buf[di]
-        e.ldloc(state).ldc_i4(0xff).op(OpCode::And);
-        e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
-        // state = state * A + C
-        e.ldloc(state)
-            .ldc_i4(interp_emit::LCG_A)
-            .op(OpCode::Mul)
-            .ldc_i4(interp_emit::LCG_C)
-            .op(OpCode::Add)
-            .stloc(state);
-        e.ldloc(di).ldc_i4(1).op(OpCode::Add).stloc(di);
-        e.branch(OpCode::Br, top);
-        e.mark(done);
-
-        // ds = new DeflateStream(new MemoryStream(buf), CompressionMode.Decompress /* 0 */)
-        e.ldloc(buf);
-        e.newobj(memory_stream_from_bytes.clone());
-        e.ldc_i4(0);
-        e.newobj(deflate_ctor.clone());
-        e.stloc(ds);
-
-        // ms = new MemoryStream()
-        e.newobj(memory_stream_ctor.clone());
-        e.stloc(ms);
-
-        // ds.CopyTo(ms)
-        e.ldloc(ds);
-        e.ldloc(ms);
-        e.emit(Instruction::callvirt(copy_to.clone()));
-
-        // asm = Assembly.Load(ms.ToArray())
-        e.ldloc(ms);
-        e.emit(Instruction::callvirt(to_array.clone()));
-        e.emit(Instruction::call(assembly_load.clone()));
-        e.stloc(asm);
-
-        // ep = asm.EntryPoint
-        e.ldloc(asm);
-        e.emit(Instruction::callvirt(get_entry_point.clone()));
-        e.stloc(ep);
-
-        // a = ep.GetParameters().Length == 0 ? null : new object[] { args }
-        let has_params = e.label();
-        let done = e.label();
-        e.ldloc(ep);
-        e.emit(Instruction::callvirt(get_parameters.clone()));
-        e.op(OpCode::Ldlen).op(OpCode::Conv_I4);
-        e.branch(OpCode::Brtrue, has_params);
-        e.ldnull().stloc(args);
-        e.branch(OpCode::Br, done);
-        e.mark(has_params);
-        e.ldc_i4(1).newarr(object_token.clone());
-        e.dup().ldc_i4(0).ldarg(0).stelem_ref();
-        e.stloc(args);
-        e.mark(done);
-
-        // return ep.Invoke(null, a) is int code ? code : 0;
-        let is_int = e.label();
-        e.ldloc(ep);
-        e.ldnull();
-        e.ldloc(args);
-        e.emit(Instruction::callvirt(invoke.clone()));
-        e.isinst(int32_token.clone());
-        e.dup();
-        e.branch(OpCode::Brtrue, is_int);
-        // Not an int (void entry / non-int return): drop the null, return 0.
-        e.pop();
-        e.ldc_i4(0);
-        e.ret();
-        // Boxed int: unbox to its value and return it as the exit code.
-        e.mark(is_int);
-        e.unbox_any(int32_token.clone());
-        e.ret();
-    });
+    let body = hao::managed_body! {
+        module: &mut *module,
+        types {
+            Assembly: class(assembly_ty.clone()),
+            MethodInfo: class(method_info_ty.clone()),
+            Stream: class(stream_ty.clone()),
+            MemStream: class(memory_stream_ty.clone()),
+        },
+        methods {
+            get_exec: static get_executing,
+            get_resource_stream: virtual get_resource_stream,
+            ms_ctor: ctor memory_stream_ctor,
+            copy_to: virtual copy_to,
+            to_array: virtual to_array,
+            ms_from_bytes: ctor memory_stream_from_bytes,
+            deflate_ctor: ctor deflate_ctor,
+            asm_load: static assembly_load,
+            get_entry_point: virtual get_entry_point,
+            get_parameters: virtual get_parameters,
+            invoke: virtual invoke,
+        },
+        params(args: [string]),
+        result: i32,
+        body {
+            // rs = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload")
+            let asm0: Assembly = get_exec();
+            let rs: Stream = asm0.get_resource_stream(str RESOURCE_NAME);
+            // buf = read the resource fully: the encrypted deflate bytes.
+            let tmp: MemStream = ms_ctor();
+            rs.copy_to(tmp);
+            let buf: [u8] = tmp.to_array();
+            // Decrypt buf in place with the LCG keystream seeded by `key` — the
+            // exact inverse of `interp_emit::encrypt_blob`:
+            //   state = key;
+            //   for (di = 0; di < buf.Length; di++) {
+            //       buf[di] = (byte)(buf[di] ^ (state & 0xff));
+            //       state = state * A + C;
+            //   }
+            // Kept in `raw`: the in-place byte XOR needs `ldelem.u1`/`conv.u1`/
+            // `stelem.i1`, and the `ldc.i4 key; stloc state` + `ldloc state;
+            // ldc.i4 0xff; and` shape is what the deobfuscator's unpacker reads to
+            // recover the key (see hao-deob `passes::compressor::recover_key`).
+            raw |e| {
+                let state = ManagedLocal::declare(e, TypeSig::INT32);
+                e.ldc_i4(key);
+                state.store(e);
+                let di = ManagedLocal::declare(e, TypeSig::INT32);
+                e.ldc_i4(0);
+                di.store(e);
+                let top = e.label();
+                let done = e.label();
+                e.mark(top);
+                di.load(e);
+                buf.load(e);
+                e.op(OpCode::Ldlen).op(OpCode::Conv_I4).branch(OpCode::Bge, done);
+                buf.load(e);
+                di.load(e); // array, index
+                buf.load(e);
+                di.load(e);
+                e.op(OpCode::Ldelem_U1); // buf[di]
+                state.load(e);
+                e.ldc_i4(0xff).op(OpCode::And);
+                e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
+                state.load(e);
+                e.ldc_i4(interp_emit::LCG_A).op(OpCode::Mul);
+                e.ldc_i4(interp_emit::LCG_C).op(OpCode::Add);
+                state.store(e);
+                di.load(e);
+                e.ldc_i4(1).op(OpCode::Add);
+                di.store(e);
+                e.branch(OpCode::Br, top);
+                e.mark(done);
+            }
+            // ds = new DeflateStream(new MemoryStream(buf), CompressionMode.Decompress /* 0 */)
+            let inner_ms: MemStream = ms_from_bytes(buf);
+            let ds: Stream = deflate_ctor(inner_ms, 0);
+            // ms = new MemoryStream(); ds.CopyTo(ms); asm = Assembly.Load(ms.ToArray())
+            let out_ms: MemStream = ms_ctor();
+            ds.copy_to(out_ms);
+            let img: [u8] = out_ms.to_array();
+            let asm: Assembly = asm_load(img);
+            let ep: MethodInfo = asm.get_entry_point();
+            // a = ep.GetParameters().Length == 0 ? null : new object[] { args }
+            let ps: [object] = ep.get_parameters();
+            let np: i32 = len(ps);
+            let a: [object] = raw |e| {
+                e.ldnull();
+            };
+            if np {
+                let one: [object] = array(1);
+                one[0] = args;
+                a = one;
+            }
+            // return ep.Invoke(null, a) is int code ? code : 0;
+            let ret: object = ep.invoke(null, a);
+            if ret is i32 {
+                let code: i32 = ret as i32;
+                return code;
+            }
+            return const 0;
+        },
+    }?;
 
     let loader = module.add_type(TypeDef::new(
         TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
