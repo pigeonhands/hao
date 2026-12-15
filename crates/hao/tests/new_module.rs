@@ -337,9 +337,7 @@ fn field_rva_external_value_type_is_lenient() {
     // Opt-out restores the hard error.
     let err = Module::from_bytes_with_options(
         &bytes,
-        ModuleLoadOptions {
-            strict_field_rva: true,
-        },
+        ModuleLoadOptions::default().with_strict_field_rva(true),
     )
     .unwrap_err();
     assert!(
@@ -365,6 +363,48 @@ fn set_rid_on_created_entries() {
     let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
     let run = reloaded.find_method("Rids.Holder", "Run").unwrap();
     assert_eq!(run.rid(), 1);
+}
+
+/// `skip_method_bodies` leaves bodies `None` while metadata stays intact.
+#[test]
+fn skip_method_bodies_leaves_bodies_none() {
+    let mut module = Module::new("Skip", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let ty = module.add_static_class("Skip", "Holder").unwrap();
+    ty.add_method(
+        Method::public_static(
+            "Run",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(
+            body(vec![
+                Instruction::new(OpCode::Ldarg_0, Operand::None),
+                Instruction::new(OpCode::Ret, Operand::None),
+            ])
+            .unwrap(),
+        ),
+    );
+    let bytes = module.write().unwrap();
+
+    // Eager (default) load decodes the body.
+    let eager = Module::from_bytes(&bytes).unwrap();
+    let run = eager.find_method("Skip.Holder", "Run").unwrap();
+    assert!(
+        run.get().body.is_some(),
+        "default load should decode bodies"
+    );
+
+    // Skipping leaves the body `None` but keeps metadata and signature.
+    let lazy = Module::from_bytes_with_options(
+        &bytes,
+        ModuleLoadOptions::default().with_skip_method_bodies(true),
+    )
+    .unwrap();
+    let ty = lazy.find_type(("Skip", "Holder")).expect("Skip.Holder");
+    let run = ty.get().find_method("Run").expect("Run method");
+    let run = run.get();
+    assert!(run.body.is_none(), "skipped body should be None");
+    assert_eq!(run.signature.params, vec![TypeSig::INT32]);
+    assert_eq!(run.signature.ret, TypeSig::INT32);
 }
 
 #[test]

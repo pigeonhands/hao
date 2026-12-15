@@ -98,6 +98,26 @@ pub struct ModuleLoadOptions {
     /// stays `None`) so the module still opens. Set `true` to restore the hard
     /// `BadImageFormat` error.
     pub strict_field_rva: bool,
+    /// Skip decoding method bodies, leaving every [`Method::body`](crate::dotnet::entries::Method::body)
+    /// `None` while all other metadata (types, methods, signatures) is loaded.
+    ///
+    /// Default `false`: bodies are decoded eagerly. Set `true` to load faster
+    /// when only metadata is needed.
+    pub skip_method_bodies: bool,
+}
+
+impl ModuleLoadOptions {
+    /// Sets [`strict_field_rva`](Self::strict_field_rva), returning `self`.
+    pub fn with_strict_field_rva(mut self, strict_field_rva: bool) -> Self {
+        self.strict_field_rva = strict_field_rva;
+        self
+    }
+
+    /// Sets [`skip_method_bodies`](Self::skip_method_bodies), returning `self`.
+    pub fn with_skip_method_bodies(mut self, skip_method_bodies: bool) -> Self {
+        self.skip_method_bodies = skip_method_bodies;
+        self
+    }
 }
 
 impl Module {
