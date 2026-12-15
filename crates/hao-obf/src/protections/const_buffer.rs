@@ -13,9 +13,7 @@
 
 use crate::Result;
 use hao::dotnet::entries::ClassLayout;
-use hao::prelude::well_known::{
-    BitConverterMethod, EncodingMethod, RuntimeHelpersMethod, SystemType,
-};
+use hao::prelude::well_known::{BitConverterMethod, EncodingMethod, SystemTextType, SystemType};
 use hao::prelude::*;
 
 /// The injected holder type.
@@ -52,7 +50,6 @@ pub(crate) fn inject(
     let byte_array = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
     let byte_tok: MemberToken = module.corlib_type(SystemType::Byte)?.into();
     let value_type = module.corlib_type(SystemType::ValueType)?;
-    let init_array = module.import_well_known_method(RuntimeHelpersMethod::InitializeArray)?;
 
     // A sized value type: `[StructLayout(LayoutKind.Explicit, Pack=1, Size=N)]`,
     // the shape `InitializeArray` reads its source bytes from.
@@ -78,7 +75,9 @@ pub(crate) fn inject(
         },
     );
     data.initial_value = Some(blob.to_vec());
-    let data_field = holder.add_field(data);
+    // Added for its FieldRVA blob; the cctor reaches it by name via
+    // `init_array(_, HaoConstBuffer::Data)`, so the handle isn't needed here.
+    holder.add_field(data);
 
     // `static byte[] Buf`, filled from the FieldRVA data at module load.
     let buf_field = holder.add_field(Field::new(
@@ -90,12 +89,28 @@ pub(crate) fn inject(
     ));
 
     let blob_len = blob.len() as i32;
+    let holder_t = TypeDefOrRef::TypeDef(holder.clone());
     let cctor_body = {
-        let (buf, data_tok, byte_tok) = (buf_field.clone(), data_field.clone(), byte_tok.clone());
-        Emitter::build(move |e| {
-            e.ldc_i4(blob_len).newarr(byte_tok).stsfld(buf.clone());
-            e.ldsfld(buf).ldtoken(data_tok).call(init_array).ret();
-        })
+        let byte_tok = byte_tok.clone();
+        hao::managed_body! {
+            module: &mut *module,
+            types { HaoConstBuffer: class(holder_t.clone()) },
+            params(),
+            result: (),
+            body {
+                // Buf = new byte[blob_len]; the length is a Rust compile-time
+                // value, so the newarr is a raw push (`array(n)` takes only a
+                // managed count).
+                let buf: [u8] = raw |e| {
+                    e.ldc_i4(blob_len);
+                    e.newarr(byte_tok.clone());
+                };
+                HaoConstBuffer::Buf = buf;
+                // RuntimeHelpers.InitializeArray(Buf, &Data) — fill the byte[]
+                // from the FieldRVA blob.
+                init_array(buf, HaoConstBuffer::Data);
+            },
+        }?
     };
     holder.add_method(Method::new_cctor().with_body(cctor_body));
 
@@ -140,14 +155,27 @@ pub(crate) fn inject(
     };
 
     let string = if want_string {
+        let encoding_ty = module.import_well_known_type(SystemTextType::Encoding)?;
         let get_utf8 = module.import_well_known_method(EncodingMethod::GetUtf8)?;
         let get_string = module.import_well_known_method(EncodingMethod::GetString)?;
         let slice = slice.clone();
-        let body = Emitter::build(move |e| {
-            e.emit(Instruction::call(get_utf8));
-            e.ldarg(0).ldarg(1).emit(Instruction::call(slice));
-            e.emit(Instruction::callvirt(get_string)).ret();
-        });
+        // Encoding.UTF8.GetString(Slice(off, len)).
+        let body = hao::managed_body! {
+            module: &mut *module,
+            types { Encoding: class(encoding_ty) },
+            methods {
+                get_utf8: static get_utf8,
+                get_string: virtual get_string,
+                slice: static slice,
+            },
+            params(off: i32, len: i32),
+            result: string,
+            body {
+                let enc: Encoding = get_utf8();
+                let bytes: [u8] = slice(off, len);
+                return enc.get_string(bytes);
+            },
+        }?;
         Some(
             holder.add_method(
                 Method::public_static(
@@ -171,14 +199,17 @@ pub(crate) fn inject(
          -> Result<Entry<Method>> {
             let to = module.import_well_known_method(wk)?;
             let slice = slice.clone();
-            let body = Emitter::build(move |e| {
-                e.ldarg(0)
-                    .ldc_i4(width)
-                    .emit(Instruction::call(slice))
-                    .ldc_i4(0)
-                    .emit(Instruction::call(to))
-                    .ret();
-            });
+            let body = hao::managed_body! {
+                module: &mut *module,
+                methods { slice: static slice, to: static to },
+                params(off: i32),
+                result: { ret.clone() },
+                body {
+                    // `width` is a Rust value, so it rides in as a `const` arg.
+                    let bytes: [u8] = slice(off, const width);
+                    return to(bytes, 0);
+                },
+            }?;
             Ok(holder.add_method(
                 Method::public_static(name, MethodSig::new_static(ret, vec![TypeSig::INT32]))
                     .with_body(body),
