@@ -414,10 +414,10 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime, key: i32) -> Result
             //       buf[di] = (byte)(buf[di] ^ (state & 0xff));
             //       state = state * A + C;
             //   }
-            // Kept in `raw`: the in-place byte XOR needs `ldelem.u1`/`conv.u1`/
-            // `stelem.i1`, and the `ldc.i4 key; stloc state` + `ldloc state;
-            // ldc.i4 0xff; and` shape is what the deobfuscator's unpacker reads to
-            // recover the key (see hao-deob `passes::compressor::recover_key`).
+            // Kept in `raw`: the in-place byte XOR needs byte-level element ops
+            // (`ldelem.u1`/`conv.u1`/`stelem.i1`) that have no `managed_body!`
+            // form. (The plaintext `ldc.i4 key` seed is a known weakness; a
+            // follow-up derives the key at runtime instead.)
             raw |e| {
                 let state = ManagedLocal::declare(e, TypeSig::INT32);
                 e.ldc_i4(key);

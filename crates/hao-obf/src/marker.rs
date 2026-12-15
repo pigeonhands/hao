@@ -1,7 +1,8 @@
-//! The marker attribute stamped on every obfuscated module.
+//! The provenance marker attribute stamped on an obfuscated module.
 //!
-//! A deobfuscator detects this crate's output by the presence of the
-//! [`MARKER_ATTRIBUTE`] type.
+//! [`MARKER_ATTRIBUTE`] identifies a module as hao-obf's output. It is a
+//! provenance stamp, not a cooperative signal: emitting a recognizable marker is
+//! itself a tell, so whether to stamp it is the caller's choice.
 
 use crate::Result;
 use hao::prelude::*;

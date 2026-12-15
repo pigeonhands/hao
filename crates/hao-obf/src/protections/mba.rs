@@ -23,9 +23,6 @@
 //! is left alone, or the pass would emit invalid IL. `and`/`or`/`xor` are already
 //! integer-only in valid input, so they need no such check.
 //!
-//! hao-deob reverses these with a reverse-codebook peephole (the exact identities
-//! here), after which constant folding finishes any now-constant result.
-//!
 //! Refs: Zhou et al. (WISA'07); OLLVM instruction substitution; the identities are
 //! the standard carry/borrow forms (Warren, *Hacker's Delight*).
 

@@ -17,10 +17,11 @@
 //! chosen per site from a small catalogue (see [`Form`]): some are always-true
 //! (`brtrue` taken), some always-false (`brfalse` taken), each keyed by a random
 //! constant so no two sites read identically. A reader (or a scanner) sees a
-//! branch and an unreachable block; the predicate is deliberately foldable, so
-//! hao-deob's control-flow simplification resolves the branch and drops the
-//! junk. Methods with exception handlers are skipped — the guard would branch
-//! into a protected region, which is invalid IL.
+//! branch and an unreachable block. The predicate form is currently a simple
+//! constant test that a constant-folding analysis can resolve; a follow-up
+//! strengthens it into predicates with real runtime dependence that do not fold
+//! trivially. Methods with exception handlers are skipped — the guard would
+//! branch into a protected region, which is invalid IL.
 
 use hao::dotnet::il::{Instruction, Label, OpCode, Operand};
 

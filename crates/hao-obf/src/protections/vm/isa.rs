@@ -29,11 +29,12 @@
 //! devirtualizer, which *must* declare each local's CIL type, recovers int-vs-
 //! long per local by abstract interpretation of the lifted stream.
 //!
-//! **Deferred (keep in lockstep with `hao-deob`'s `vm::lift_one`):** several
-//! capabilities are intentionally *not* modeled yet, so adding any one means
-//! adding a `VmInstr` variant + tag here, a `translate` arm + eligibility in the
-//! compiler, an interpreter handler, and a `lift_one` arm in the devirtualizer —
-//! all four together. The deferred set, roughly by cost:
+//! **Deferred:** several capabilities are intentionally *not* modeled yet.
+//! Adding one means a `VmInstr` variant + tag here, a `translate` arm +
+//! eligibility in the compiler, and an interpreter handler — the three
+//! obfuscator-side touchpoints. A devirtualizer is a separate, independent
+//! concern that recovers the VM by analysis; it is not kept in lockstep with
+//! this ISA. The deferred set, roughly by cost:
 //! - **Floating point** (`ldc.r4`/`ldc.r8`, `conv.r*`, float arithmetic) — a
 //!   third stack element type with its own ordered/unordered compare rules.
 //! - **Arrays** (`newarr`/`ldelem*`/`stelem*`/`ldlen`) — element-typed memory.

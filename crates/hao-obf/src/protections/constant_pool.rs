@@ -5,11 +5,10 @@
 //! ldelem.i4`. The literal no longer appears at its use site — it lives in one
 //! array, built once in the pool type's `.cctor`.
 //!
-//! Unlike the [`arithmetic`](super::arithmetic) protection (which a peephole
-//! folds), reversing this needs the deobfuscator to know the pool array's
-//! contents — i.e. to run the initializer and read the element back out. hao-deob
-//! does exactly that (its constant pass runs `.cctor`s into a static store, then
-//! folds `ldsfld pool; ldc idx; ldelem` against it).
+//! Unlike the [`arithmetic`](super::arithmetic) protection (which a local
+//! peephole folds), reversing this requires knowing the pool array's contents —
+//! i.e. running the `.cctor` initializer and reading the element back out, which
+//! is strictly more work for an analyzer than a per-site peephole.
 
 use std::collections::HashMap;
 

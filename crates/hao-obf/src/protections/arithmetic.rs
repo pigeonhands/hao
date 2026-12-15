@@ -1,11 +1,15 @@
 //! The arithmetic protection: integer constant mutation.
 //!
 //! Each 32-bit integer load (`ldc.i4` and its short forms) is replaced with an
-//! equal arithmetic expression, `ldc (V ^ K); ldc K; xor`, for a random `K`. The
-//! value computed is unchanged — `(V ^ K) ^ K == V` — but the literal no longer
-//! appears in the IL, so a casual reader (or a naive scanner) sees arithmetic
-//! rather than the constant. It is deliberately light: a static deobfuscator that
-//! folds constant arithmetic reverses it, which is exactly what hao-deob does.
+//! equal arithmetic expression that computes the same value, so the literal no
+//! longer appears in the IL: a reader (or a scanner) sees arithmetic rather than
+//! the constant.
+//!
+//! The current masking is a single `ldc (V ^ K); ldc K; xor` for a random `K`
+//! (`(V ^ K) ^ K == V`). That one fixed identity is weak — a follow-up
+//! strengthens this into a randomized family of value-preserving identities. The
+//! strength of the mutation is chosen on its own merits, never with regard to
+//! what any deobfuscator can fold back.
 
 use hao::dotnet::il::{Const, Instruction, OpCode};
 

@@ -7,9 +7,16 @@
 //! helper a protection needs is emitted as IL (or calls the BCL), never a
 //! compiled C# shim.
 //!
-//! This crate is the counterpart of a hao-based deobfuscator: output is stamped
-//! with a marker attribute ([`marker::MARKER_ATTRIBUTE`]) so a deobfuscator can
-//! detect and reverse it.
+//! Output carries a provenance marker attribute ([`marker::MARKER_ATTRIBUTE`]).
+//!
+//! # Independence from deobfuscation
+//!
+//! hao-obf and any deobfuscator (including a hao-based one) are independent
+//! adversaries. This crate chooses its IL and metadata purely for runtime
+//! correctness and resistance to analysis — never so that something can reverse
+//! it. Obfuscation strength is never traded away to keep a deobfuscator working;
+//! correctness is verified by *executing* the obfuscated assembly, not by
+//! round-tripping it back through a deobfuscator.
 //!
 //! ```no_run
 //! use hao::prelude::*;

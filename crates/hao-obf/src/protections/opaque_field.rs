@@ -12,10 +12,11 @@
 //! ```
 //!
 //! `K` is written only in a `.cctor`, so it is invariant at runtime — but a reader
-//! (and a naive analyzer) sees a field load rather than a constant. hao-deob
-//! reverses it by folding the load of a cctor-only field back to its constant,
-//! after which the guard resolves like any constant predicate. Methods with
-//! exception handlers are skipped (branching into a try region is invalid IL).
+//! (and a naive analyzer) sees a field load rather than a constant. A
+//! constant-propagation analysis that folds a cctor-only field back to its
+//! literal resolves the guard; a follow-up strengthens the guard so it is not
+//! reducible to a single invariant field. Methods with exception handlers are
+//! skipped (branching into a try region is invalid IL).
 
 use hao::dotnet::il::{Instruction, Label, OpCode, Operand};
 use hao::prelude::*;
@@ -61,10 +62,9 @@ impl Protection for OpaqueFieldPredicates {
             "K",
             FieldSig { ty: TypeSig::INT32 },
         ));
-        // `K = key;` in the guard type's `.cctor`. `key` is a run-time Rust
-        // `i32`, emitted as a `const` static-field store (`ldc.i4 key; stsfld K`)
-        // — the same IL the hand-rolled emitter produced, which hao-deob's
-        // constants pass folds back to a literal.
+        // `K = key;` in the guard type's `.cctor`. `key` is a macro-expansion-time
+        // Rust `i32`, emitted as a `const` static-field store
+        // (`ldc.i4 key; stsfld K`).
         let holder_t = TypeDefOrRef::TypeDef(holder.clone());
         let cctor_body = hao::managed_body! {
             module: &mut *cx.module,

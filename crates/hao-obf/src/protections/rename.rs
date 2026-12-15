@@ -6,8 +6,9 @@
 //! [`Rename::reuse`] gives members of different types *token-equal* names (the
 //! same short string recurs, so they differ only by metadata token); and
 //! [`Rename::rename_params`] (on by default) also rewrites parameter names.
-//! Every type/method/field rename is still recorded in the symbol map, so
-//! `symbols.map` recovery keeps working.
+//! Every type/method/field rename is recorded in the symbol map the obfuscator
+//! hands back to its own user (like ProGuard's `mapping.txt`): it lets the owner
+//! de-obfuscate their own stack traces, and is not emitted into the output.
 //!
 //! What is *not* renamed (first-cut, correctness-first policy): the global
 //! `<Module>` type and the marker type; constructors and other special-name
