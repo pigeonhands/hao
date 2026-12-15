@@ -150,8 +150,16 @@ fn loaded_local(insn: &Instruction) -> Option<u16> {
 /// incoming state selects (the dispatcher only reads the state, passing it
 /// through). Every other block is emulated with its entry state seeded, yielding
 /// the exit state its edges carry on. A block reached with two differing
-/// constants is dropped (not a valid flattening) so a later rewire never trusts
-/// an ambiguous value.
+/// constants is *poisoned* (not a valid flattening) so a later rewire never
+/// trusts an ambiguous value.
+///
+/// Poison is propagated transitively to everything downstream of a poisoned
+/// block: a block's body is emulated only on its first visit, so once its entry
+/// state is ambiguous every exit state derived from it — and, through the
+/// dispatcher, any case such a state could select — is equally untrustworthy.
+/// The closure only ever *drops* recoveries (conservative, so safe against an
+/// adversarial dispatcher) and is a no-op on well-formed output, which never
+/// poisons.
 fn propagate_state(blocks: &Blocks, disp: BlockId, state_local: u16) -> HashMap<BlockId, i32> {
     let n = blocks.blocks.len();
     let mut state_of: HashMap<BlockId, i32> = HashMap::new();
@@ -205,7 +213,30 @@ fn propagate_state(blocks: &Blocks, disp: BlockId, state_local: u16) -> HashMap<
         }
     }
 
-    for b in poisoned {
+    // Transitively taint everything reachable from a poisoned block. A poisoned
+    // state entering the dispatcher could select any case, so expand that edge
+    // to every switch target.
+    let mut tainted = poisoned;
+    let mut stack: Vec<BlockId> = tainted.iter().copied().collect();
+    while let Some(b) = stack.pop() {
+        if b >= n {
+            continue;
+        }
+        let mut reached: Vec<BlockId> = Vec::new();
+        for succ in successors(&blocks.blocks[b]) {
+            if succ == disp {
+                reached.extend(blocks.blocks[disp].targets.iter().copied());
+            } else {
+                reached.push(succ);
+            }
+        }
+        for r in reached {
+            if tainted.insert(r) {
+                stack.push(r);
+            }
+        }
+    }
+    for b in tainted {
         state_of.remove(&b);
     }
     state_of
@@ -421,6 +452,80 @@ mod tests {
             .any(|i| matches!(i.operand, Operand::Int32(10))));
         assert!(out.instructions.iter().any(|i| i.opcode == OpCode::Add));
         assert!(out.instructions.iter().any(|i| i.opcode == OpCode::Ret));
+    }
+
+    /// An adversarial graph in which a merge block `M` is reached with two
+    /// differing state constants (10 and 20) and transforms the state by `+1`,
+    /// so its single downstream successor `C` would — under a predecessor-only
+    /// view — be recorded with a single value derived from just one incoming
+    /// state. `propagate_state` must poison `M` *and* taint `C`, recording
+    /// neither, so no later rewire trusts the ambiguous value.
+    fn poisoned_merge() -> hao::dotnet::il::MethodBody {
+        let mut e = Emitter::new();
+        let state = e.declare_local(TypeSig::INT32); // local 0
+        let pb = e.label();
+        let m = e.label();
+        let c = e.label();
+        let disp = e.label();
+
+        // block0: if (arg0) goto PB; else fall through to PA
+        e.ldarg(0);
+        e.branch(OpCode::Brtrue, pb);
+        // PA: state = 10; goto M
+        e.ldc_i4(10);
+        e.stloc(state);
+        e.branch(OpCode::Br, m);
+        // PB: state = 20; goto M
+        e.mark(pb);
+        e.ldc_i4(20);
+        e.stloc(state);
+        e.branch(OpCode::Br, m);
+        // M (poisoned merge): state = state + 1; goto C
+        e.mark(m);
+        e.ldloc(state);
+        e.ldc_i4(1);
+        e.op(OpCode::Add);
+        e.stloc(state);
+        e.branch(OpCode::Br, c);
+        // C: filler that leaves state untouched; return
+        e.mark(c);
+        e.ldc_i4(0);
+        e.op(OpCode::Pop);
+        e.ret();
+        // DISP: an unreachable switch block, used only as the `disp` argument.
+        e.mark(disp);
+        e.ldloc(state);
+        e.switch(vec![disp]);
+        e.finish()
+    }
+
+    #[test]
+    fn poison_is_propagated_to_successors() {
+        let body = poisoned_merge();
+        let blocks = Blocks::from_body(&body);
+
+        // Block ids: 0=entry, 1=PA, 2=PB, 3=M, 4=C, 5=DISP(switch).
+        let m = 3;
+        let c = 4;
+        let disp = 5;
+        assert_eq!(
+            blocks.blocks[disp].instructions.last().map(|i| i.opcode),
+            Some(OpCode::Switch),
+            "block {disp} is the switch used as the dispatcher"
+        );
+
+        let state_of = propagate_state(&blocks, disp, 0);
+        // The merge is reached with 10 and 20 -> poisoned.
+        assert!(
+            !state_of.contains_key(&m),
+            "the poisoned merge block must not carry a recovered state"
+        );
+        // ...and the taint reaches its successor, so `C` is not trusted with the
+        // single value a predecessor-only walk would have recorded.
+        assert!(
+            !state_of.contains_key(&c),
+            "poison must propagate to the merge's successor"
+        );
     }
 
     #[test]

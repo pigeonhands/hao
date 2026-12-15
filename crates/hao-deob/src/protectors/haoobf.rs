@@ -55,10 +55,16 @@ impl Deobfuscator for HaoObf {
         // hao-obf stamps an `ObfuscatedByHaoAttribute` on the module/assembly — a
         // precise, zero-false-positive signal, so a match is `Certain`.
         if detect::marker_attribute_contains(module, "ObfuscatedByHao") {
-            Detection::Certain
-        } else {
-            Detection::NotDetected
+            return Detection::Certain;
         }
+        // A compressor loader stub carries no marker (the marked, obfuscated
+        // image is the *packed* payload). Recognize it by its loader shape so
+        // the unpacker runs; confidence is `Heuristic` since the stub is a
+        // generic packer form rather than a hao-obf-specific stamp.
+        if passes::compressor::is_loader_stub(module) {
+            return Detection::Heuristic;
+        }
+        Detection::NotDetected
     }
 
     fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
