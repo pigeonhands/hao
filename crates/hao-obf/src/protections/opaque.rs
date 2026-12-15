@@ -1,90 +1,90 @@
 //! The opaque-predicates protection.
 //!
 //! Each eligible method is prefixed with an always-taken predicate that guards
-//! the real entry, with a dead junk block on the never-taken edge, e.g.:
+//! the real entry, with a dead junk block on the never-taken edge. The predicate
+//! is built on a *runtime* integer — `System.Environment.ProcessorCount`, a BCL
+//! call a static analyzer cannot evaluate — so it does not fold to a constant:
 //!
 //! ```text
-//!   ldc.i4 a        ; a is random
+//!   call int32 Environment::get_ProcessorCount()  ; x, opaque to analysis
 //!   ldc.i4 1
-//!   or              ; a | 1 is always non-zero (odd) -> the branch is always taken
+//!   or              ; x | 1 is always non-zero (odd) -> the branch is always taken
 //!   brtrue  L       ; L = the original first instruction
 //!   ldc.i4 <junk>   ; dead: the predicate is always true
 //!   pop
 //! L: <original code>
 //! ```
 //!
-//! Rather than always emitting that one shape, a distinct predicate **form** is
-//! chosen per site from a small catalogue (see [`Form`]): some are always-true
-//! (`brtrue` taken), some always-false (`brfalse` taken), each keyed by a random
-//! constant so no two sites read identically. A reader (or a scanner) sees a
-//! branch and an unreachable block. The predicate form is currently a simple
-//! constant test that a constant-folding analysis can resolve; a follow-up
-//! strengthens it into predicates with real runtime dependence that do not fold
-//! trivially. Methods with exception handlers are skipped — the guard would
-//! branch into a protected region, which is invalid IL.
+//! A distinct predicate **form** is chosen per site from a small catalogue (see
+//! [`Form`]): some always-true (`brtrue` taken), some always-false (`brfalse`
+//! taken). Every form is a *value-agnostic* identity — it holds for all 32-bit
+//! `x` under two's-complement wrapping (`x | 1` is odd; `x*(x+1)` and `x*x + x`
+//! are even) — so the branch is invariant at runtime regardless of the actual
+//! processor count, yet it reads as data-dependent and cannot be constant-folded
+//! (the value comes from an un-evaluable call, not a literal). Methods with
+//! exception handlers are skipped — the guard would branch into a protected
+//! region, which is invalid IL.
 
-use hao::dotnet::il::{Instruction, Label, OpCode, Operand};
+use hao::dotnet::il::{Instruction, Label, MemberToken, OpCode, Operand};
+use hao::prelude::well_known::EnvironmentMethod;
 
 use crate::pipeline::{Context, Protection};
 use crate::rng::Random;
 use crate::Result;
 
-/// One always-taken predicate shape. Every form pushes a value whose sign/zero
-/// status is known at build time, then branches past a dead junk block: the
-/// true forms with `brtrue` (value non-zero), the false forms with `brfalse`
-/// (value zero). All are provably constant for every 32-bit input, so they are
-/// invariant at runtime yet look data-dependent to a reader.
+/// One always-taken predicate shape, built on a runtime integer `x` (the result
+/// of `call`ing a BCL method). Every form is a *value-agnostic* identity over
+/// 32-bit `x`: the `brtrue` forms push a provably-non-zero value, the `brfalse`
+/// forms a provably-zero one, for *every* `x` — so the branch is invariant yet
+/// unfoldable, since `x` itself is opaque to static analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Form {
-    /// `a | 1` is odd, hence non-zero -> `brtrue`.
-    OrOne,
-    /// `a == a` is 1 -> `brtrue`.
-    SelfEq,
-    /// `a ^ a` is 0 -> `brfalse`.
-    SelfXor,
-    /// `a - a` is 0 -> `brfalse`.
-    SelfSub,
+    /// `x | 1` is odd, hence non-zero -> `brtrue`.
+    OrOdd,
+    /// `x * (x + 1)` is even (consecutive integers) -> `& 1 == 0` -> `brfalse`.
+    ConsecutiveEven,
+    /// `x*x + x` is even -> `& 1 == 0` -> `brfalse`.
+    SquareEven,
 }
 
 impl Form {
     /// The forms, indexed by [`Random::below`].
-    const ALL: [Form; 4] = [Form::OrOne, Form::SelfEq, Form::SelfXor, Form::SelfSub];
+    const ALL: [Form; 3] = [Form::OrOdd, Form::ConsecutiveEven, Form::SquareEven];
 
-    /// Builds this form's guard prologue, keyed by random `a`/`junk`. The branch
-    /// is always taken and targets the first original instruction, which — after
-    /// the prologue is prepended — sits at index `prologue.len()`.
-    fn prologue(self, a: i32, junk: i32) -> Vec<Instruction> {
-        let dup = || Instruction::simple(OpCode::Dup);
+    /// Builds this form's guard prologue: push the runtime value with `call x`,
+    /// compute the invariant predicate, then branch past a dead junk block to the
+    /// first original instruction, which — after the prologue is prepended —
+    /// sits at index `prologue.len()`.
+    fn prologue(self, x: &MemberToken, junk: i32) -> Vec<Instruction> {
+        let s = |op| Instruction::simple(op);
+        let call = || Instruction::call(x.clone());
+        let one = || Instruction::ldc_i4(1);
         let (mut instrs, branch_op) = match self {
-            Form::OrOne => (
+            // x | 1
+            Form::OrOdd => (vec![call(), one(), s(OpCode::Or)], OpCode::Brtrue),
+            // (x * (x + 1)) & 1
+            Form::ConsecutiveEven => (
                 vec![
-                    Instruction::ldc_i4(a),
-                    Instruction::ldc_i4(1),
-                    Instruction::simple(OpCode::Or),
-                ],
-                OpCode::Brtrue,
-            ),
-            Form::SelfEq => (
-                vec![
-                    Instruction::ldc_i4(a),
-                    dup(),
-                    Instruction::simple(OpCode::Ceq),
-                ],
-                OpCode::Brtrue,
-            ),
-            Form::SelfXor => (
-                vec![
-                    Instruction::ldc_i4(a),
-                    dup(),
-                    Instruction::simple(OpCode::Xor),
+                    call(),
+                    s(OpCode::Dup),
+                    one(),
+                    s(OpCode::Add),
+                    s(OpCode::Mul),
+                    one(),
+                    s(OpCode::And),
                 ],
                 OpCode::Brfalse,
             ),
-            Form::SelfSub => (
+            // (x*x + x) & 1
+            Form::SquareEven => (
                 vec![
-                    Instruction::ldc_i4(a),
-                    dup(),
-                    Instruction::simple(OpCode::Sub),
+                    call(),
+                    s(OpCode::Dup),
+                    s(OpCode::Dup),
+                    s(OpCode::Mul),
+                    s(OpCode::Add),
+                    one(),
+                    s(OpCode::And),
                 ],
                 OpCode::Brfalse,
             ),
@@ -101,12 +101,11 @@ impl Form {
     }
 }
 
-/// Picks a form and builds its keyed guard prologue.
-fn guard_prologue(rng: &mut Random) -> Vec<Instruction> {
-    let a = rng.next_u32() as i32;
+/// Picks a form and builds its guard prologue over the runtime value `x`.
+fn guard_prologue(rng: &mut Random, x: &MemberToken) -> Vec<Instruction> {
     let junk = rng.next_u32() as i32;
     let form = Form::ALL[rng.below(Form::ALL.len() as u32) as usize];
-    form.prologue(a, junk)
+    form.prologue(x, junk)
 }
 
 /// Opaque-predicate injection (see [module docs](self)).
@@ -128,6 +127,12 @@ impl Protection for OpaquePredicates {
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
         let mut rng = cx.rng.stream(self.name());
+        // Import a runtime int source once: `Environment.ProcessorCount` (>= 1),
+        // a BCL call whose value a static analyzer cannot evaluate — so the
+        // predicates built on it do not fold to a constant.
+        let runtime_int = cx
+            .module
+            .import_well_known_method(EnvironmentMethod::GetProcessorCount)?;
         let mut inserted = 0usize;
         for method in cx.target_methods() {
             let mut md = method.get_mut();
@@ -139,7 +144,7 @@ impl Protection for OpaquePredicates {
             if !body.exception_handlers.is_empty() || body.instructions.is_empty() {
                 continue;
             }
-            body.prefix(guard_prologue(&mut rng));
+            body.prefix(guard_prologue(&mut rng, &runtime_int));
             inserted += 1;
         }
         cx.report_count(inserted, "opaque predicates inserted");
@@ -152,8 +157,17 @@ mod tests {
     use super::{Form, OpaquePredicates};
     use crate::pipeline::{Context, NoProgress, Protection};
     use crate::rng::Random;
-    use hao::dotnet::il::{OpCode, Operand};
+    use hao::dotnet::il::{MemberToken, OpCode, Operand};
+    use hao::prelude::well_known::EnvironmentMethod;
     use hao::prelude::*;
+
+    /// A token for `Environment.ProcessorCount`, the runtime int source the
+    /// prologues call. Imported into `module` so the token resolves.
+    fn runtime_int(module: &mut Module) -> MemberToken {
+        module
+            .import_well_known_method(EnvironmentMethod::GetProcessorCount)
+            .unwrap()
+    }
 
     fn module_with_method() -> Module {
         let mut module = Module::new("Op", ModuleKind::Dll, TargetRuntime::NetCore(9));
@@ -193,8 +207,10 @@ mod tests {
     /// prologue (to the first original instruction).
     #[test]
     fn each_form_branches_past_its_prologue() {
+        let mut module = module_with_method();
+        let x = runtime_int(&mut module);
         for form in Form::ALL {
-            let p = form.prologue(0x1234_5678, 0x55);
+            let p = form.prologue(&x, 0x55);
             let branch = p
                 .iter()
                 .position(|i| matches!(i.opcode, OpCode::Brtrue | OpCode::Brfalse))
@@ -207,14 +223,16 @@ mod tests {
     }
 
     /// Across many sites more than one predicate shape is emitted (variety),
-    /// not the single fixed form the pass used to always inject.
+    /// not a single fixed form.
     #[test]
     fn picks_a_variety_of_forms() {
+        let mut module = module_with_method();
+        let x = runtime_int(&mut module);
         let mut rng = Random::new(99);
         let mut seen = std::collections::HashSet::new();
         for _ in 0..200 {
             // Signature of a prologue: the opcode sequence up to the branch.
-            let p = super::guard_prologue(&mut rng);
+            let p = super::guard_prologue(&mut rng, &x);
             let shape: Vec<OpCode> = p.iter().map(|i| i.opcode).collect();
             seen.insert(shape);
         }

@@ -1,8 +1,21 @@
-//! Round-trips hao-obf's opaque-predicates protection -> hao-deob: inject an
-//! always-true guard and a junk block, then deobfuscate and confirm the guard is
-//! resolved away and the junk block removed, with the value preserved.
+//! hao-obf's opaque-predicates protection vs hao-deob, best-effort.
+//!
+//! hao-obf builds its guard on a runtime integer (`Environment.ProcessorCount`,
+//! an un-evaluable BCL call), so a static constant-fold *cannot* prove the
+//! branch and the dead block cannot be dropped — by design. The obf is never
+//! shaped to be resolvable. What this asserts:
+//!
+//! 1. hao-obf injected a guard whose predicate is genuinely runtime-sourced (a
+//!    conditional branch plus a `call` to `get_ProcessorCount`, not a literal).
+//! 2. The original code survives the prologue (the value is still there).
+//! 3. hao-deob is sound: it runs without error and does not corrupt the method —
+//!    the value is still present afterward, whether or not the guard remained.
+//!
+//! Runtime correctness of the strengthened predicate (that the guarded method
+//! still runs and returns the original value) is proven by execution in
+//! hao-obf's `real_sample` test, not here.
 
-use hao::dotnet::il::{Const, OpCode};
+use hao::dotnet::il::{Const, MemberToken, OpCode, Operand};
 use hao::prelude::*;
 use hao_obf::protections::opaque::OpaquePredicates;
 use hao_obf::Obfuscator;
@@ -36,8 +49,19 @@ fn get_body(module: &Module) -> hao::dotnet::il::MethodBody {
         .expect("Get has a body")
 }
 
-fn has_opcode(body: &hao::dotnet::il::MethodBody, opcode: OpCode) -> bool {
-    body.instructions.iter().any(|i| i.opcode == opcode)
+fn has_guard_branch(body: &hao::dotnet::il::MethodBody) -> bool {
+    body.instructions
+        .iter()
+        .any(|i| matches!(i.opcode, OpCode::Brtrue | OpCode::Brfalse))
+}
+
+/// Whether the body calls a method named `get_ProcessorCount` — evidence the
+/// predicate is sourced from an un-evaluable runtime value, not a literal.
+fn calls_processor_count(body: &hao::dotnet::il::MethodBody) -> bool {
+    body.instructions.iter().any(|i| {
+        matches!(&i.operand, Operand::Token(MemberToken::MemberRef(r))
+            if r.get().name == "get_ProcessorCount")
+    })
 }
 
 fn holds_i4(body: &hao::dotnet::il::MethodBody, value: i32) -> bool {
@@ -47,7 +71,7 @@ fn holds_i4(body: &hao::dotnet::il::MethodBody, value: i32) -> bool {
 }
 
 #[test]
-fn deobfuscates_opaque_predicate() {
+fn opaque_predicate_is_runtime_sourced_and_deob_stays_sound() {
     let mut module = module_with_method();
     Obfuscator::new()
         .with_seed(1)
@@ -55,24 +79,21 @@ fn deobfuscates_opaque_predicate() {
         .obfuscate(&mut module)
         .unwrap();
 
-    // Obfuscated: a guard branch now fronts the method.
+    // 1 + 2. hao-obf injected a runtime-sourced guard and left the original code.
     let obf = get_body(&module);
+    assert!(has_guard_branch(&obf), "hao-obf should inject a guard branch");
     assert!(
-        has_opcode(&obf, OpCode::Brtrue),
-        "hao-obf should inject a guard"
+        calls_processor_count(&obf),
+        "the predicate must be sourced from a runtime BCL call, not a literal"
     );
+    assert!(holds_i4(&obf, VALUE), "the original value survives the prologue");
 
-    // Deobfuscate: the always-true predicate resolves and the junk block is
-    // dropped — no conditional guard remains, and the value is intact.
+    // 3. hao-deob is sound: best-effort (it cannot resolve a runtime predicate),
+    //    but it must not corrupt the method — the value is still present.
     let module = hao_deob::deobfuscate(module).unwrap();
     let deob = get_body(&module);
     assert!(
-        !has_opcode(&deob, OpCode::Brtrue),
-        "the opaque guard should be resolved away"
+        holds_i4(&deob, VALUE),
+        "the value must be preserved through best-effort deob"
     );
-    assert!(
-        !has_opcode(&deob, OpCode::Or),
-        "the dead predicate computation should be gone"
-    );
-    assert!(holds_i4(&deob, VALUE), "the value should be preserved");
 }
