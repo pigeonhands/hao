@@ -71,7 +71,10 @@ impl Protection for Arithmetic {
 /// Returns `ldc base; (ldc k; op)+` where each `op` (`add`/`sub`/`xor`) is
 /// inverted so the sequence evaluates back to `value` under unchecked 32-bit
 /// wrapping. Always at least one step, so the literal never survives verbatim.
-fn mutate_constant(rng: &mut Random, value: i32) -> Vec<Instruction> {
+///
+/// Shared with the [`compressor`](super::compressor), which uses it to emit its
+/// decrypt key without a single plaintext `ldc.i4`.
+pub(crate) fn mutate_constant(rng: &mut Random, value: i32) -> Vec<Instruction> {
     let depth = 1 + rng.below(MAX_DEPTH);
     // Peel steps off the outside, tracking the value the remaining prefix must
     // still produce; `acc` ends as the base literal to load first.

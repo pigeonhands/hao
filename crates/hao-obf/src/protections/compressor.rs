@@ -16,8 +16,10 @@
 //! LCG keystream seeded by a fresh per-build 32-bit key (the same keystream the
 //! VM protection uses for its bytecode blob — [`interp_emit::encrypt_blob`]), so
 //! the embedded `"payload"` resource is not a valid DEFLATE stream on its own.
-//! The key is embedded as an `ldc.i4` constant in the loader, which decrypts the
-//! resource bytes with that keystream before `DeflateStream`. The stub is a
+//! A random key has to be stored for the loader to decrypt, but it is emitted as
+//! a value-preserving arithmetic chain (see [`super::arithmetic::mutate_constant`])
+//! rather than a single plaintext `ldc.i4`, so recovering it statically means
+//! evaluating the randomized-shape chain, not reading one literal. The stub is a
 //! `static int Main(string[])` that propagates the inner entry point's exit code
 //! (its `int` return, else 0).
 
@@ -102,16 +104,21 @@ impl Protection for Compressor {
         let compressed = raw_deflate(&payload)?;
 
         // Encrypt the deflated payload with a fresh per-build LCG keystream so the
-        // embedded resource is not a standalone DEFLATE stream. The loader carries
-        // `key` and decrypts the bytes back before inflating.
-        let key = cx.rng.stream(self.name()).next_u32() as i32;
+        // embedded resource is not a standalone DEFLATE stream.
+        let mut rng = cx.rng.stream(self.name());
+        let key = rng.next_u32() as i32;
         let encrypted = interp_emit::encrypt_blob(&compressed, key);
+        // The loader must reconstruct `key` at runtime, but a random key has to be
+        // stored somehow — so store it as a value-preserving arithmetic chain
+        // rather than a single plaintext `ldc.i4 key`. Recovering it statically
+        // means evaluating the (randomized-shape) chain, not reading one literal.
+        let key_chain = super::arithmetic::mutate_constant(&mut rng, key);
 
         // Build a fresh stub (preserving the original image kind/subsystem and
         // assembly identity) that carries the packed image and loads it.
         let mut stub = Module::new(&assembly_name, kind, runtime);
         stub.add_embedded_resource(RESOURCE_NAME, ManifestResourceFlags::Public, encrypted);
-        build_loader(&mut stub, runtime, key)?;
+        build_loader(&mut stub, runtime, key_chain)?;
         identity.apply(&mut stub);
 
         // Deep-import the inner module's assembly/module custom attributes onto
@@ -301,14 +308,20 @@ fn import_compression_types(
 /// return ep.Invoke(null, a) is int code ? code : 0;
 /// ```
 ///
-/// `key` is the per-build keystream seed embedded as an `ldc.i4` constant; the
-/// decrypt loop is the exact inverse of [`interp_emit::encrypt_blob`] and reuses
-/// its LCG constants ([`interp_emit::LCG_A`]/[`interp_emit::LCG_C`]).
+/// `key_chain` is a value-preserving instruction chain that reconstructs the
+/// per-build keystream seed at runtime (see [`super::arithmetic::mutate_constant`]):
+/// the seed is not a single plaintext `ldc.i4`. The decrypt loop is the exact
+/// inverse of [`interp_emit::encrypt_blob`] and reuses its LCG constants
+/// ([`interp_emit::LCG_A`]/[`interp_emit::LCG_C`]).
 ///
 /// The `int` return propagates the inner entry point's own exit code: an
 /// `int Main` boxes its result through `MethodInfo.Invoke`, while a `void Main`
 /// (or a non-`int` return) yields `null` and the stub returns 0.
-fn build_loader(module: &mut Module, runtime: TargetRuntime, key: i32) -> Result<()> {
+fn build_loader(
+    module: &mut Module,
+    runtime: TargetRuntime,
+    key_chain: Vec<Instruction>,
+) -> Result<()> {
     let object = module.corlib_type(SystemType::Object)?;
 
     // Types from the well-known catalog.
@@ -416,11 +429,13 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime, key: i32) -> Result
             //   }
             // Kept in `raw`: the in-place byte XOR needs byte-level element ops
             // (`ldelem.u1`/`conv.u1`/`stelem.i1`) that have no `managed_body!`
-            // form. (The plaintext `ldc.i4 key` seed is a known weakness; a
-            // follow-up derives the key at runtime instead.)
+            // form. The seed is emitted as a value-preserving chain (`key_chain`),
+            // not a single plaintext `ldc.i4`, so there is no literal to read.
             raw |e| {
                 let state = ManagedLocal::declare(e, TypeSig::INT32);
-                e.ldc_i4(key);
+                for insn in &key_chain {
+                    e.emit(insn.clone());
+                }
                 state.store(e);
                 let di = ManagedLocal::declare(e, TypeSig::INT32);
                 e.ldc_i4(0);
