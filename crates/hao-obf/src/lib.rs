@@ -69,6 +69,10 @@ const DEFAULT_SEED: u64 = 0x0068_616F_5F6F_6266;
 pub struct Obfuscator {
     seed: u64,
     protections: Vec<Registered>,
+    /// A full strong-name key to sign the written output with (the `signing`
+    /// feature). When unset, a module that carries a public key is delay-signed.
+    #[cfg(feature = "signing")]
+    signing_key: Option<hao::dotnet::SnkKey>,
 }
 
 /// A registered protection plus the method [`Scope`] it runs against.
@@ -91,6 +95,8 @@ impl Obfuscator {
         Self {
             seed: DEFAULT_SEED,
             protections: Vec::new(),
+            #[cfg(feature = "signing")]
+            signing_key: None,
         }
     }
 
@@ -122,6 +128,35 @@ impl Obfuscator {
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
         self
+    }
+
+    /// Signs the written output with a full strong-name key (parse one from an
+    /// `sn -k` SNK blob via [`hao::dotnet::SnkKey::from_snk`]). Requires the
+    /// `signing` feature.
+    ///
+    /// Without a key, output is still delay-signed when the module carries a
+    /// strong-name public key (e.g. a compressor stub that inherited one from
+    /// the packed assembly): the signature slot and `STRONG_NAME_SIGNED` flag
+    /// are reserved so a later `sn -R` can complete the signature.
+    #[cfg(feature = "signing")]
+    pub fn with_signing_key(mut self, key: hao::dotnet::SnkKey) -> Self {
+        self.signing_key = Some(key);
+        self
+    }
+
+    /// The key [`write`](Self::write) signs with: a user-supplied full SNK signs
+    /// for real; otherwise a public-only key recovered from the module's assembly
+    /// delay-signs. `None` leaves the output unsigned.
+    #[cfg(feature = "signing")]
+    fn resolve_signing_key(&self, module: &Module) -> Option<hao::dotnet::SnkKey> {
+        if let Some(key) = &self.signing_key {
+            return Some(key.clone());
+        }
+        let public_key = module.assembly.as_ref()?.get().public_key.clone();
+        if public_key.is_empty() {
+            return None;
+        }
+        hao::dotnet::SnkKey::from_snk(&public_key).ok()
     }
 
     /// Appends a protection, run after the ones already added. Works for both
@@ -189,18 +224,16 @@ impl Obfuscator {
     }
 
     /// Writes `module`, applying any write-side hooks the protections provide
-    /// (e.g. the anti-tamper trailer). Use this instead of [`Module::write`]
-    /// after obfuscating, so those hooks take effect; with no such protection it
-    /// is equivalent to [`Module::write`].
+    /// (e.g. the anti-tamper trailer) and the configured write options
+    /// (strong-name [signing](Self::with_signing_key)). Use this instead of
+    /// [`Module::write`] after obfuscating, so those take effect; with no hook
+    /// and no signing key it is equivalent to [`Module::write`].
     pub fn write(&self, module: &Module) -> Result<Vec<u8>> {
         let mut hooks: Vec<Box<dyn hao::dotnet::WriterHook>> = self
             .protections
             .iter()
             .filter_map(|r| r.protection.writer_hook())
             .collect();
-        if hooks.is_empty() {
-            return Ok(module.write()?);
-        }
         struct Chain<'a>(&'a mut [Box<dyn hao::dotnet::WriterHook>]);
         impl hao::dotnet::WriterHook for Chain<'_> {
             fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
@@ -210,8 +243,20 @@ impl Obfuscator {
                 Ok(())
             }
         }
+
+        let has_hooks = !hooks.is_empty();
         let mut chain = Chain(&mut hooks);
-        Ok(module.write_with_hook(&mut chain)?)
+        let mut options = hao::dotnet::WriterOptions::default();
+        if has_hooks {
+            options = options.with_hook(&mut chain);
+        }
+
+        #[cfg(feature = "signing")]
+        if let Some(key) = self.resolve_signing_key(module) {
+            options = options.with_signing_key(key);
+        }
+
+        Ok(module.write_with_options(options)?)
     }
 }
 
