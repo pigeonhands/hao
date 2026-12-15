@@ -30,7 +30,7 @@ use hao::dotnet::il::{Instruction, Operand};
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
-use crate::interp::{EnvProvider, FileIo, ResourceProvider};
+use crate::interp::Host;
 use crate::value::Value;
 
 /// A BCL call the interpreter evaluates itself, grouped by declaring namespace.
@@ -95,25 +95,22 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
 /// Performs a recognized intrinsic's stack effect. `code`/`pc` locate the call
 /// (InitializeArray reads the field in the preceding `ldtoken`). Returns `None`
 /// to abandon the whole evaluation (an argument it needed wasn't known).
-#[allow(clippy::too_many_arguments)] // inherent plumbing: the call site + its hosts
 pub(crate) fn apply(
     intrinsic: Intrinsic,
     emu: &mut Emulator,
     insn: &Instruction,
     code: &[Instruction],
     pc: usize,
-    io: Option<&dyn FileIo>,
-    resources: Option<&dyn ResourceProvider>,
-    env: Option<&dyn EnvProvider>,
+    host: &Host,
 ) -> Option<()> {
     match intrinsic {
         Intrinsic::RuntimeHelpers(op) => runtime_helpers::apply(op, emu, code, pc),
         Intrinsic::Text(op) => text::apply(op, emu, insn),
-        Intrinsic::Io(op) => io::apply(op, emu, io, resources),
+        Intrinsic::Io(op) => io::apply(op, emu, host.io, host.resources),
         Intrinsic::System(op) => system::apply(op, emu, insn),
         Intrinsic::Collections(op) => collections::apply(op, emu),
         Intrinsic::Reflection(op) => reflection::apply(op, emu, code, pc),
-        Intrinsic::Env(op) => env::apply(op, emu, env),
+        Intrinsic::Env(op) => env::apply(op, emu, host.env),
         #[cfg(feature = "hashing")]
         Intrinsic::Crypto(op) => crypto::apply(op, emu),
     }

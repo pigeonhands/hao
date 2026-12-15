@@ -22,7 +22,7 @@ use hao::dotnet::entries::{
 use hao::dotnet::il::{Const, Instruction, MemberToken, MethodBody, OpCode, Operand};
 use hao::dotnet::signature::MemberRefSig;
 
-use crate::engine::interp::{self, ResourceProvider, StaticStore, VmOptions};
+use crate::engine::interp::{self, Host, ResourceProvider, StaticStore, VmOptions};
 use crate::engine::{blocks::Blocks, inline};
 use crate::prelude::*;
 use hao_vm::debug::{DebugAction, DebugHook, Frame};
@@ -291,7 +291,10 @@ fn fold_readonly_static_scalars(
                         ..Default::default()
                     };
                     let opts = VmOptions {
-                        resources: Some(resources),
+                        host: Host {
+                            resources: Some(resources),
+                            ..Host::default()
+                        },
                         ..VmOptions::default()
                     };
                     if let Some(Value::I32(v)) =
@@ -353,7 +356,10 @@ fn fold_static_array_reads(
                             ..Default::default()
                         };
                         let opts = VmOptions {
-                            resources: Some(resources),
+                            host: Host {
+                                resources: Some(resources),
+                                ..Host::default()
+                            },
                             ..VmOptions::default()
                         };
                         if let Some(Value::I32(v)) =
@@ -425,7 +431,10 @@ fn run_initializers(
             let method = method.get();
             if let Some(body) = method.body.as_ref() {
                 let opts = VmOptions {
-                    resources: Some(resources),
+                    host: Host {
+                        resources: Some(resources),
+                        ..Host::default()
+                    },
                     ..VmOptions::default()
                 };
                 interp::eval_with_statics_options(body, &[], statics, opts);
@@ -447,8 +456,11 @@ fn run_initializers(
         };
         let completion = CctorCompletion::default();
         let opts = VmOptions {
-            resources: Some(resources),
-            debug: Some(&completion),
+            host: Host {
+                resources: Some(resources),
+                debug: Some(&completion),
+                ..Host::default()
+            },
             ..VmOptions::default()
         };
         interp::eval_with_statics_options(body, &[], statics, opts);
@@ -508,7 +520,10 @@ impl inline::CallResolver for DecrypterResolver<'_> {
             return None;
         }
         let opts = VmOptions {
-            resources: Some(&self.resources),
+            host: Host {
+                resources: Some(&self.resources),
+                ..Host::default()
+            },
             ..VmOptions::default()
         };
         let result =

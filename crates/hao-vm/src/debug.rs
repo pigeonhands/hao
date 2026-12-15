@@ -1,5 +1,5 @@
 //! Stepping through a run: a [`DebugHook`] set in
-//! [`VmOptions::debug`](crate::VmOptions::debug) sees every instruction before
+//! [`Host::debug`](crate::Host::debug) sees every instruction before
 //! it executes, with the frame it runs in, and can change the frame (its
 //! arguments, locals, stack and instructions), move to another instruction, or
 //! stop the run. A debugger pauses by not returning until it's told to go on.
@@ -52,7 +52,7 @@ mod tests {
     use hao::prelude::*;
 
     use super::*;
-    use crate::interp::{eval_with_statics_options, StaticStore, VmOptions};
+    use crate::interp::{eval_with_statics_options, Host, StaticStore, VmOptions};
     use crate::value::Value;
 
     /// A hook that runs `f` on each step and records (depth, pc, opcode).
@@ -71,7 +71,10 @@ mod tests {
 
     fn run(body: &MethodBody, args: &[Value], hook: &dyn DebugHook) -> Option<Value> {
         let opts = VmOptions {
-            debug: Some(hook),
+            host: Host {
+                debug: Some(hook),
+                ..Host::default()
+            },
             ..VmOptions::default()
         };
         eval_with_statics_options(body, args, &mut StaticStore::new(), opts)
@@ -229,7 +232,10 @@ mod tests {
             f: |_: &mut Frame<'_>| DebugAction::Stop,
         };
         let opts = VmOptions {
-            debug: Some(&stop),
+            host: Host {
+                debug: Some(&stop),
+                ..Host::default()
+            },
             ..VmOptions::default()
         };
         let result = crate::interp::run_method_explained_with(

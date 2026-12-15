@@ -123,17 +123,15 @@ impl Default for VmLimits {
     }
 }
 
-/// Tunables for a VM run. Start from [`VmOptions::default`] and adjust fields;
-/// [`eval`] and [`run_method`] use the defaults (sandboxed, no file IO).
+/// The embedder-supplied capabilities a run may reach out through — file reads,
+/// embedded resources, environment values, and a debugger. Each is `None` by
+/// default, which keeps a run fully sandboxed: the corresponding BCL calls
+/// degrade to `Unknown` (or, for `debug`, nothing observes the run) rather than
+/// touching the outside world. Bundle them here and hand the whole `Host` to the
+/// parts of the VM that model effectful calls, instead of threading four
+/// separate options.
 #[derive(Clone, Copy, Default)]
-pub struct VmOptions<'a> {
-    /// Resource bounds for the run (step budget, call depth, array size) — so a
-    /// hostile or obfuscated input cannot exhaust the host.
-    pub limits: VmLimits,
-    /// The environment-value host, or `None` (the default). When `None`,
-    /// `Environment.ProcessorCount` and friends degrade to `Unknown`; set it to
-    /// fold an environment-keyed predicate to a concrete, controlled value.
-    pub env: Option<&'a dyn EnvProvider>,
+pub struct Host<'a> {
     /// The file-read host, or `None` (the default) to keep the run fully
     /// sandboxed. When `None`, `File.ReadAllBytes`/`ReadAllText` degrade to
     /// `Unknown` instead of touching any filesystem. Set it only to interpret
@@ -145,9 +143,37 @@ pub struct VmOptions<'a> {
     /// interpret a decrypter that reads a key/blob from a manifest resource (a
     /// deobfuscator backs it with the module's own resources).
     pub resources: Option<&'a dyn ResourceProvider>,
+    /// The environment-value host, or `None` (the default). When `None`,
+    /// `Environment.ProcessorCount` and friends degrade to `Unknown`; set it to
+    /// fold an environment-keyed predicate to a concrete, controlled value.
+    pub env: Option<&'a dyn EnvProvider>,
     /// A debugger, or `None` (the default): sees every instruction before it
     /// executes and can change the frame, jump, or stop (see [`DebugHook`]).
     pub debug: Option<&'a dyn DebugHook>,
+}
+
+impl std::fmt::Debug for Host<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Host")
+            .field("io", &self.io.is_some())
+            .field("resources", &self.resources.is_some())
+            .field("env", &self.env.is_some())
+            .field("debug", &self.debug.is_some())
+            .finish()
+    }
+}
+
+/// Tunables for a VM run. Start from [`VmOptions::default`] and adjust fields;
+/// [`eval`] and [`run_method`] use the defaults (sandboxed, no file IO).
+#[derive(Clone, Copy, Default)]
+pub struct VmOptions<'a> {
+    /// Resource bounds for the run (step budget, call depth, array size) — so a
+    /// hostile or obfuscated input cannot exhaust the host.
+    pub limits: VmLimits,
+    /// The embedder-supplied capabilities the run may reach through (file IO,
+    /// resources, environment, debugger). Default is fully sandboxed — see
+    /// [`Host`].
+    pub host: Host<'a>,
     /// Initialize types as .NET does (`false` by default): a type's static
     /// constructor runs on its first use in a run (a static field read or
     /// written, or a method of it run), once per [`StaticStore`]. Off, statics
@@ -160,10 +186,7 @@ impl std::fmt::Debug for VmOptions<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VmOptions")
             .field("limits", &self.limits)
-            .field("env", &self.env.is_some())
-            .field("io", &self.io.is_some())
-            .field("resources", &self.resources.is_some())
-            .field("debug", &self.debug.is_some())
+            .field("host", &self.host)
             .field("init_types", &self.init_types)
             .finish()
     }
@@ -416,7 +439,7 @@ pub(crate) fn run(
             report.limit_hit = Some(Limit::Steps);
             return None;
         }
-        if let Some(hook) = opts.debug {
+        if let Some(hook) = opts.host.debug {
             let mut frame = Frame {
                 method,
                 depth,
@@ -621,16 +644,7 @@ pub(crate) fn run(
             }
             OpCode::Call | OpCode::Callvirt => {
                 if let Some(intr) = intrinsics::recognize(insn) {
-                    intrinsics::apply(
-                        intr,
-                        &mut emu,
-                        insn,
-                        code,
-                        pc,
-                        opts.io,
-                        opts.resources,
-                        opts.env,
-                    )?;
+                    intrinsics::apply(intr, &mut emu, insn, code, pc, &opts.host)?;
                 } else if let Operand::Token(token) = &insn.operand {
                     match callee_method(token) {
                         // An in-module method: interpret its body recursively,
@@ -1447,7 +1461,10 @@ mod tests {
             &[],
             &mut statics,
             VmOptions {
-                resources: Some(&Res),
+                host: Host {
+                    resources: Some(&Res),
+                    ..Host::default()
+                },
                 ..VmOptions::default()
             },
         );
@@ -2569,7 +2586,10 @@ mod tests {
                 &[],
                 &mut StaticStore::new(),
                 VmOptions {
-                    io: Some(&io),
+                    host: Host {
+                        io: Some(&io),
+                        ..Host::default()
+                    },
                     ..VmOptions::default()
                 },
             ),
@@ -2611,7 +2631,10 @@ mod tests {
                 &[],
                 &mut StaticStore::new(),
                 VmOptions {
-                    io: Some(&io),
+                    host: Host {
+                        io: Some(&io),
+                        ..Host::default()
+                    },
                     ..VmOptions::default()
                 },
             ),

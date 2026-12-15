@@ -10,7 +10,8 @@ use hao::dotnet::il::{Emitter, Instruction, OpCode};
 use hao::prelude::well_known::{EnvironmentMethod, SystemType, WellKnownMethod};
 use hao::prelude::*;
 use hao_vm::{
-    run_method_explained_with, EnvProvider, Limit, StaticStore, Value, VmError, VmLimits, VmOptions,
+    run_method_explained_with, EnvProvider, Host, Limit, StaticStore, Value, VmError, VmLimits,
+    VmOptions,
 };
 
 fn tight(limits: VmLimits) -> VmOptions<'static> {
@@ -172,7 +173,10 @@ fn processor_count_folds_only_with_a_provider() {
     // With a provider the predicate folds to the configured constant.
     let provider = Cpus(8);
     let opts = VmOptions {
-        env: Some(&provider),
+        host: Host {
+            env: Some(&provider),
+            ..Host::default()
+        },
         ..VmOptions::default()
     };
     assert_eq!(
