@@ -566,12 +566,26 @@ impl CustomAttribute {
         Ok(Self {
             constructor,
             value: value.encode()?,
+            decoded: Default::default(),
         })
     }
 
     /// Decodes the arguments. `module` is used to find enum types, so load its
     /// dependencies first if attributes use enums from other assemblies.
+    ///
+    /// The result is memoized on the attribute, so repeated calls return the
+    /// cached value instead of re-parsing the blob. A failed decode is not
+    /// cached, so it can be retried (e.g. after loading dependencies).
     pub fn decode(&self, module: &Module) -> Result<CustomAttributeValue> {
+        if let Some(cached) = crate::sync::read(&self.decoded.0).as_ref() {
+            return Ok(cached.clone());
+        }
+        let value = self.decode_uncached(module)?;
+        *crate::sync::write(&self.decoded.0) = Some(value.clone());
+        Ok(value)
+    }
+
+    fn decode_uncached(&self, module: &Module) -> Result<CustomAttributeValue> {
         let params = constructor_params(&self.constructor)?;
         let mut r = Reader {
             data: &self.value,
@@ -657,5 +671,43 @@ mod tests {
         assert_eq!(decoded.named("Bar").unwrap().as_i64(), Some(2));
         assert_eq!(decoded.named.len(), 1);
         assert!(!decoded.named[0].is_field); // a property, not a field
+    }
+
+    #[test]
+    fn decode_is_memoized() {
+        let mut module = Module::new("Attr", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let attribute_base = module.corlib_type(("System", "Attribute")).unwrap();
+
+        let foo = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Attr",
+            "FooAttribute",
+            Some(attribute_base),
+        ));
+        let ctor = foo.add_method(Method::new_ctor(vec![TypeSig::INT32, TypeSig::STRING]));
+
+        let args = CustomAttributeValue::default()
+            .arg(1)
+            .arg("x")
+            .property("Bar", 2);
+        let target = TypeDef::new(TypeAttributes::Public, "Attr", "Target", None)
+            .with_attribute_args(CustomAttributeCtor::Method(ctor), &args)
+            .unwrap();
+        let attribute = &target.custom_attributes[0];
+
+        // Cache starts empty.
+        assert!(crate::sync::read(&attribute.decoded.0).is_none());
+
+        let first = attribute.decode(&module).unwrap();
+
+        // After one decode the slot is populated, so a second call is a lookup.
+        assert!(crate::sync::read(&attribute.decoded.0).is_some());
+        let second = attribute.decode(&module).unwrap();
+
+        assert_eq!(first, second);
+        assert_eq!(
+            *crate::sync::read(&attribute.decoded.0),
+            Some(first.clone())
+        );
     }
 }
