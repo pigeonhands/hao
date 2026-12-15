@@ -158,7 +158,6 @@ fn base64(data: &[u8]) -> String {
 /// [`trailer`](super::trailer) helpers.
 fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method>> {
     let bytes = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
-    let byte_tok: MemberToken = module.corlib_type(SystemType::Byte)?.into();
     let asm_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
     let rsa_ty = module.import_well_known_type(SystemSecurityCryptographyType::RSA)?;
     let han_ty =
@@ -184,7 +183,7 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
     // image use the shared trailer helpers (offset arithmetic + newarr),
     // so `Verify` is straight-line crypto calls.
     let frame_start_body = trailer::frame_start_body(MAGIC_INTEGRITY);
-    let slice_body = trailer::slice_body(block_copy.clone(), byte_tok.clone());
+    let slice_body = trailer::slice_body(&mut *module, block_copy)?;
 
     let class = hao::dotnet_class! { &mut *module =>
         static class "".HaoIntegrity {

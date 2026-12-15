@@ -113,15 +113,27 @@ pub(crate) fn frame_start_body(magic: u32) -> MethodBody {
 /// The body of `Slice(byte[] data, int off, int len) -> byte[]`: a fresh
 /// `len`-byte array holding `data[off .. off + len]`, via `Buffer.BlockCopy`. A
 /// negative `len`/`off` (e.g. a `FrameStart` of `-1`) throws, failing closed.
-pub(crate) fn slice_body(block_copy: impl Into<MemberToken>, byte_tok: MemberToken) -> MethodBody {
+///
+/// `array(len)` resolves the `byte` element token from the module (so no
+/// separately imported `byte_tok` is needed), and `Buffer.BlockCopy` is a plain
+/// static call — the body is EH-free, so it stays VM-interpretable.
+pub(crate) fn slice_body(
+    module: &mut Module,
+    block_copy: impl Into<MemberToken>,
+) -> hao::error::Result<MethodBody> {
     let block_copy = block_copy.into();
-    Emitter::build(move |e| {
-        let result = e.declare_local(TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1)));
-        e.ldarg(2).newarr(byte_tok).stloc(result);
-        // Buffer.BlockCopy(data, off, result, 0, len)
-        e.ldarg(0).ldarg(1).ldloc(result).ldc_i4(0).ldarg(2);
-        e.call(block_copy).ldloc(result).ret();
-    })
+    hao::managed_body! {
+        module: &mut *module,
+        methods { block_copy: static block_copy },
+        params(data: [u8], off: i32, len: i32),
+        result: [u8],
+        body {
+            let result: [u8] = array(len);
+            // Buffer.BlockCopy(data, off, result, 0, len)
+            block_copy(data, off, result, 0, len);
+            return result;
+        },
+    }
 }
 
 #[cfg(test)]

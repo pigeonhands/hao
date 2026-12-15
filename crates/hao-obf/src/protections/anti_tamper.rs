@@ -83,7 +83,6 @@ impl Protection for AntiTamper {
 /// if it mismatches the frame's stored hash.
 fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
     let bytes = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
-    let byte_tok: MemberToken = module.corlib_type(SystemType::Byte)?.into();
     let asm_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
     let exception = module.corlib_type(SystemType::Exception)?;
 
@@ -125,7 +124,7 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
         },
     };
     let frame_start_body = trailer::frame_start_body(MAGIC_ANTITAMPER);
-    let slice_body = trailer::slice_body(block_copy, byte_tok);
+    let slice_body = trailer::slice_body(&mut *module, block_copy)?;
 
     let class = hao::dotnet_class! { &mut *module =>
         static class "".HaoAntiTamper {
