@@ -9,6 +9,8 @@ pub mod anti_dump;
 pub mod anti_ildasm;
 pub mod anti_tamper;
 pub mod arithmetic;
+#[cfg(feature = "body_encryption")]
+pub mod body_encryption;
 pub mod builtin;
 #[cfg(feature = "compressor")]
 pub mod compressor;
