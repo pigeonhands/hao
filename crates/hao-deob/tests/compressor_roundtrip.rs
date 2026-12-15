@@ -83,6 +83,38 @@ fn packed_echo() -> Module {
 }
 
 #[test]
+fn packed_payload_is_encrypted_then_unpacks() {
+    use std::io::Read;
+
+    // The packer now encrypts the payload: raw-inflating the stored resource
+    // directly must fail (or yield garbage), proving it is not a standalone
+    // DEFLATE stream...
+    let packed = packed_echo();
+    let resource = packed
+        .embedded_resource("payload")
+        .expect("the packed image is embedded as the \"payload\" resource");
+    let mut decoder = flate2::read::DeflateDecoder::new(&resource[..]);
+    let mut out = Vec::new();
+    match decoder.read_to_end(&mut out) {
+        Err(_) => {} // corrupt stream — expected: the bytes are encrypted
+        Ok(_) => assert!(
+            Module::from_bytes(&out).is_err(),
+            "the encrypted payload must not inflate directly to a valid module"
+        ),
+    }
+
+    // ...yet the unpacker recovers the key from the loader, decrypts and inflates,
+    // restoring the inner module.
+    let recovered = hao_deob::deobfuscate(packed).unwrap();
+    assert!(
+        recovered.find_type(("", "Program")).is_some(),
+        "the original Program type must be recovered from the encrypted payload"
+    );
+    assert!(recovered.find_type(("", "Loader")).is_none());
+    assert!(recovered.embedded_resource("payload").is_none());
+}
+
+#[test]
 fn unpacks_the_loader_stub_back_to_the_inner_module() {
     let packed = packed_echo();
     // Sanity: the packer really did replace the program with a loader stub.

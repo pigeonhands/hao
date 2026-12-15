@@ -24,6 +24,11 @@ facet = { version = "0.50.0-rc.7", optional = true }
 # Expose reflection roots (facet shapes) for consumers like xur.
 reflect = ["dep:facet", "hao/reflect"]
 
+[dev-dependencies]
+# For asserting the compressor's packed payload is encrypted (not a standalone
+# raw-DEFLATE stream) in the round-trip test.
+flate2 = "1"
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]

@@ -34,9 +34,13 @@ pub const MAX_LOCALS: i32 = 256;
 /// stored xor'd with `(state & 0xff)`, `state` advancing `state = state*A + C`
 /// (32-bit wrapping) per byte; the `.cctor` decrypts it at VM startup. Shared by
 /// the Rust-side encryption and the emitted decrypt loop so they stay in step.
-const LCG_A: i32 = 1_103_515_245;
+///
+/// `pub` so the compressor's loader-stub decrypt loop emits the *same* recurrence
+/// over the same keystream rather than redefining the constants (see
+/// [`crate::protections::compressor`]).
+pub const LCG_A: i32 = 1_103_515_245;
 /// Increment of the keystream LCG (see [`LCG_A`]).
-const LCG_C: i32 = 12_345;
+pub const LCG_C: i32 = 12_345;
 
 /// Encrypts `blob` with the LCG keystream seeded by `key` (the inverse of the
 /// decrypt loop the `.cctor` emits).
@@ -50,7 +54,13 @@ pub fn decrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
     encrypt_blob(blob, key)
 }
 
-fn encrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
+/// Encrypts `blob` with the LCG keystream seeded by `key`.
+///
+/// Identical to [`decrypt_blob`] — the keystream is XORed byte-for-byte, so the
+/// operation is its own inverse. Exposed under this name so an encrypting caller
+/// (the compressor packing its payload, the VM packing its bytecode) reads as an
+/// *encrypt* while sharing the single keystream definition with the decrypt side.
+pub fn encrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
     let mut state = key as u32;
     blob.iter()
         .map(|&b| {
