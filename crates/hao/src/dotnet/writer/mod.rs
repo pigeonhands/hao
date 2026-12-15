@@ -143,6 +143,11 @@ struct ModuleWriter<'m> {
     resources: Vec<u8>,
     section_rva: u32,
     pending_field_rvas: Vec<(u32, Vec<u8>)>,
+
+    /// Leave the sort-dependent tables unsorted and mark SORTED = 0.
+    emit_unsorted_tables: bool,
+    /// Append an extra, unreferenced metadata stream.
+    append_decoy_stream: bool,
 }
 
 fn err(msg: impl Into<String>) -> HaoError {
@@ -179,6 +184,8 @@ impl<'m> ModuleWriter<'m> {
             resources: Vec::new(),
             section_rva,
             pending_field_rvas: Vec::new(),
+            emit_unsorted_tables: false,
+            append_decoy_stream: false,
         }
     }
 
@@ -941,7 +948,9 @@ impl<'m> ModuleWriter<'m> {
         &mut self,
         mut security: Vec<(HasDeclSecurityToken, u32, DeclSecurity)>,
     ) -> Result<()> {
-        security.sort_by_key(|(target, rid, _)| CodedToken::new(*target, *rid).encode());
+        if !self.emit_unsorted_tables {
+            security.sort_by_key(|(target, rid, _)| CodedToken::new(*target, *rid).encode());
+        }
         for (target, rid, s) in security {
             let permission_set = self.blob(&s.permission_set);
             self.rows.decl_security.push(DeclSecurityTableRow {
@@ -971,18 +980,22 @@ impl<'m> ModuleWriter<'m> {
             });
         }
 
-        let r = &mut self.rows;
-        r.constant.sort_by_key(|row| row.parent.encode());
-        r.custom_attribute.sort_by_key(|row| row.parent.encode());
-        r.field_marshal.sort_by_key(|row| row.parent.encode());
-        r.method_semantics
-            .sort_by_key(|row| row.association.encode());
-        r.impl_map.sort_by_key(|row| row.member_forwarded.encode());
-        r.field_layout.sort_by_key(|row| row.field.0);
-        r.field_rva.sort_by_key(|row| row.field.0);
-        r.class_layout.sort_by_key(|row| row.parent.0);
-        r.nested_class.sort_by_key(|row| row.nested_class.0);
-        r.method_impl.sort_by_key(|row| row.class.0);
+        // The runtime requires these tables sorted by their key; leaving them
+        // unsorted is a (runtime-tolerated) trick that trips naive parsers.
+        if !self.emit_unsorted_tables {
+            let r = &mut self.rows;
+            r.constant.sort_by_key(|row| row.parent.encode());
+            r.custom_attribute.sort_by_key(|row| row.parent.encode());
+            r.field_marshal.sort_by_key(|row| row.parent.encode());
+            r.method_semantics
+                .sort_by_key(|row| row.association.encode());
+            r.impl_map.sort_by_key(|row| row.member_forwarded.encode());
+            r.field_layout.sort_by_key(|row| row.field.0);
+            r.field_rva.sort_by_key(|row| row.field.0);
+            r.class_layout.sort_by_key(|row| row.parent.0);
+            r.nested_class.sort_by_key(|row| row.nested_class.0);
+            r.method_impl.sort_by_key(|row| row.class.0);
+        }
         Ok(())
     }
 
@@ -1105,11 +1118,14 @@ impl<'m> ModuleWriter<'m> {
         }
 
         const SORTED: u64 = 0x0000_1600_3301_FA00;
+        // When the sort-dependent tables are left unsorted, advertise SORTED = 0
+        // to keep the header honest.
+        let sorted = if self.emit_unsorted_tables { 0 } else { SORTED };
         let mut out = Vec::new();
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&[2, 0, flags.bits(), 1]);
         out.extend_from_slice(&valid.to_le_bytes());
-        out.extend_from_slice(&SORTED.to_le_bytes());
+        out.extend_from_slice(&sorted.to_le_bytes());
         for count in counts {
             out.extend_from_slice(&count.to_le_bytes());
         }
@@ -1125,13 +1141,19 @@ impl<'m> ModuleWriter<'m> {
         // The heaps aren't read after their stream is built, so move their
         // backing buffers out instead of cloning them.
         let tables = padded(self.tables_stream());
-        let streams: [(&str, Vec<u8>); 5] = [
+        let mut streams: Vec<(&str, Vec<u8>)> = vec![
             ("#~", tables),
             ("#Strings", padded(std::mem::take(&mut self.strings.data))),
             ("#US", padded(std::mem::take(&mut self.user_strings.data))),
             ("#GUID", std::mem::take(&mut self.guids.data)),
             ("#Blob", padded(std::mem::take(&mut self.blobs.data))),
         ];
+        if self.append_decoy_stream {
+            // An extra, unknown-named stream the CLR (and hao) skip. A duplicate
+            // of `#Strings` so it passes for a real heap to shallow parsers.
+            let decoy = streams[1].1.clone();
+            streams.push(("#Str", decoy));
+        }
 
         let mut version = self.module.runtime_version.as_bytes().to_vec();
         version.push(0);
@@ -1241,6 +1263,19 @@ pub struct WriterOptions<'a> {
     /// unsigned, exactly as before.
     #[cfg(feature = "signing")]
     pub signing_key: Option<SnkKey>,
+
+    /// Write the sort-dependent metadata tables unsorted and advertise
+    /// `SORTED = 0`. Runtime-legal (the CLR re-sorts on load) but it trips naive
+    /// parsers that assume the standard order.
+    pub emit_unsorted_tables: bool,
+
+    /// Append an extra, unreferenced metadata stream the CLR ignores — a cheap
+    /// decoy that breaks tools assuming the fixed five-stream set.
+    pub append_decoy_stream: bool,
+    //
+    // The heavier metadata tricks (oversized or mismatched table row counts,
+    // duplicate rows in deduplicated tables, bypassing heap deduplication) need
+    // deeper surgery in the row/heap writers and are deliberately left out here.
 }
 
 impl<'a> WriterOptions<'a> {
@@ -1254,6 +1289,18 @@ impl<'a> WriterOptions<'a> {
     #[cfg(feature = "signing")]
     pub fn with_signing_key(mut self, key: SnkKey) -> Self {
         self.signing_key = Some(key);
+        self
+    }
+
+    /// Enables the unsorted-tables trick (builder style).
+    pub fn with_unsorted_tables(mut self) -> Self {
+        self.emit_unsorted_tables = true;
+        self
+    }
+
+    /// Enables the decoy-stream trick (builder style).
+    pub fn with_decoy_stream(mut self) -> Self {
+        self.append_decoy_stream = true;
         self
     }
 }
@@ -1299,6 +1346,8 @@ pub(crate) fn write_module_with_image(
     let section_rva = code_va + content_offset as u32;
 
     let mut writer = ModuleWriter::new(module, section_rva);
+    writer.emit_unsorted_tables = options.emit_unsorted_tables;
+    writer.append_decoy_stream = options.append_decoy_stream;
     let security = writer.build()?;
     writer.finish_tables(security)?;
 
