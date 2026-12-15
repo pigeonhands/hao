@@ -187,6 +187,42 @@ impl Emulator {
 
     fn conv(&mut self, kind: Conv) {
         let v = self.pop();
+        // A known float converting to an integer target truncates toward zero
+        // (C# `(int)3.9 == 3`, `(int)-3.9 == -3`), then narrows exactly as the
+        // integer-source path below (`as i8 as i32`, …). `conv.*` (non-`.ovf`)
+        // leaves the result *unspecified* for a NaN/±inf source or a truncated
+        // value that doesn't fit the intermediate integer width (int32 for the
+        // `I32`-producing conversions, int64 for `i8`/`u8`), so we *decline*
+        // (push `Unknown`) there rather than emit a wrong constant — this only
+        // ADDS definitely-correct folds. Float *targets* (`r4`/`r8`/`r.un`)
+        // have no interval and fall through to the shared path, which already
+        // handles a float source.
+        if let (Value::F64(f, _), Some((lo, hi))) = (&v, conv_float_src_interval(kind)) {
+            let t = f.trunc();
+            // The bounds comparisons reject NaN and ±inf (every comparison with
+            // NaN is false, and ±inf falls outside the half-open interval), so
+            // the else-branch covers both non-finite and out-of-range.
+            let r = if lo <= t && t < hi {
+                let s = t as i128;
+                match kind {
+                    Conv::I1 => Value::I32(s as i8 as i32),
+                    Conv::U1 => Value::I32(s as u8 as i32),
+                    Conv::I2 => Value::I32(s as i16 as i32),
+                    Conv::U2 => Value::I32(s as u16 as i32),
+                    Conv::I4 => Value::I32(s as i32),
+                    Conv::U4 => Value::I32(s as u32 as i32),
+                    Conv::I8 => Value::I64(s as i64),
+                    Conv::U8 => Value::I64(s as u64 as i64),
+                    Conv::R4 | Conv::R8 | Conv::RUn => {
+                        unreachable!("float target has no conv_float_src_interval")
+                    }
+                }
+            } else {
+                Value::Unknown
+            };
+            self.push(r);
+            return;
+        }
         let as_i64 = v.as_i64();
         let as_f = match &v {
             Value::F64(f, _) => Some(*f),
@@ -634,6 +670,23 @@ fn conv_range(kind: Conv) -> Option<(i128, i128)> {
     })
 }
 
+/// For an integer-target non-`.ovf` `conv.*`, the half-open interval
+/// `[min, -min)` as `f64` that a truncated float source must land in to fold —
+/// the range of the *signed intermediate* the conversion produces before any
+/// narrowing (int32 for the `I32`-yielding conversions, int64 for `i8`/`u8`),
+/// not the final small type (whose out-of-range bits are masked, as on the
+/// integer path). Both bounds are exact powers of two in `f64`, so an
+/// integer-valued truncated source is admitted iff it genuinely fits. `None`
+/// for the float targets (`r4`/`r8`/`r.un`), which keep their own handling.
+fn conv_float_src_interval(kind: Conv) -> Option<(f64, f64)> {
+    let min = match kind {
+        Conv::I1 | Conv::U1 | Conv::I2 | Conv::U2 | Conv::I4 | Conv::U4 => i32::MIN as f64,
+        Conv::I8 | Conv::U8 => i64::MIN as f64,
+        Conv::R4 | Conv::R8 | Conv::RUn => return None,
+    };
+    Some((min, -min))
+}
+
 fn cmp_ints(a: i64, b: i64, op: Cmp, unsigned: bool, bits: u32) -> bool {
     match op {
         Cmp::Eq => a == b,
@@ -972,5 +1025,54 @@ mod tests {
         });
         assert_eq!(mixed, Value::F64(3.5, FloatWidth::R8));
         assert_eq!(mixed.load_instruction().unwrap().opcode, OpCode::Ldc_R8);
+    }
+
+    #[test]
+    fn conv_truncates_known_float_toward_zero() {
+        // `(int)3.9 == 3` and `(int)-3.9 == -3` — truncation toward zero, not
+        // rounding or flooring.
+        let pos = eval(&[], |e| {
+            e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(3.9)));
+            e.op(OpCode::Conv_I4);
+        });
+        assert_eq!(pos, Value::I32(3));
+
+        let neg = eval(&[], |e| {
+            e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(-3.9)));
+            e.op(OpCode::Conv_I4);
+        });
+        assert_eq!(neg, Value::I32(-3));
+    }
+
+    #[test]
+    fn conv_u1_of_float_masks_like_the_integer_path() {
+        // 300.0 truncates to 300 (in the int32 intermediate), then `conv.u1`
+        // narrows to a byte: `300 & 0xFF == 44`, as the integer-source path does.
+        let top = eval(&[], |e| {
+            e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(300.0)));
+            e.op(OpCode::Conv_U1);
+        });
+        assert_eq!(top, Value::I32(44));
+    }
+
+    #[test]
+    fn conv_of_nan_declines() {
+        // NaN -> int is unspecified in .NET `conv.*`, so decline.
+        let top = eval(&[], |e| {
+            e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(f64::NAN)));
+            e.op(OpCode::Conv_I4);
+        });
+        assert_eq!(top, Value::Unknown);
+    }
+
+    #[test]
+    fn conv_of_out_of_range_float_declines() {
+        // A double far outside int32 doesn't fit the intermediate -> unspecified
+        // in .NET, so decline rather than emit a wrapped constant.
+        let top = eval(&[], |e| {
+            e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(1e30)));
+            e.op(OpCode::Conv_I4);
+        });
+        assert_eq!(top, Value::Unknown);
     }
 }
