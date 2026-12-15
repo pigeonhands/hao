@@ -156,6 +156,16 @@ source is modeled at `newobj` time as a read-only stream over the *inflated* byt
 pure-Rust `miniz_oxide` backend, so the `compression` feature still builds for `wasm32`. The
 write side (`Compress` mode) is not modeled.
 
+## Hashing (`hashing` feature)
+
+`SHA256`/`SHA1`/`MD5` over a known buffer fold to the concrete digest — an integrity
+check or key-derivation step that hashes a constant resolves statically. Both the static
+`SHA256.HashData(bytes)` shortcut and the `SHA256.Create().ComputeHash(bytes)` instance pair
+are modeled (`Create` yields a native hash object carrying the algorithm, which the inherited
+`HashAlgorithm.ComputeHash` reads back). The digests come from the pure-Rust RustCrypto
+crates, so this feature also builds for `wasm32`. Block ciphers (`Aes`, `ICryptoTransform`)
+are not modeled.
+
 ## Examples
 
 Runnable, each building its module in memory with `hao`:

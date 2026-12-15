@@ -11,6 +11,8 @@
 //! method can never be mistaken for a BCL call.
 
 mod collections;
+#[cfg(feature = "hashing")]
+mod crypto;
 mod io;
 mod reflection;
 mod runtime_helpers;
@@ -41,6 +43,8 @@ pub(crate) enum Intrinsic {
     System(system::Op),
     Collections(collections::Op),
     Reflection(reflection::Op),
+    #[cfg(feature = "hashing")]
+    Crypto(crypto::Op),
 }
 
 /// The intrinsic a call targets, by the [`WellKnownMethod`] it resolves to, or
@@ -75,6 +79,14 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::IEnumeratorT(m) => Intrinsic::Collections(collections::recognize_enumerator(m)?),
         W::MethodBase(m) => Intrinsic::Reflection(reflection::recognize_methodbase(m)?),
         W::FieldInfo(m) => Intrinsic::Reflection(reflection::recognize_fieldinfo(m)?),
+        #[cfg(feature = "hashing")]
+        W::Sha256(m) => Intrinsic::Crypto(crypto::sha256(m)?),
+        #[cfg(feature = "hashing")]
+        W::Sha1(m) => Intrinsic::Crypto(crypto::sha1(m)?),
+        #[cfg(feature = "hashing")]
+        W::Md5(m) => Intrinsic::Crypto(crypto::md5(m)?),
+        #[cfg(feature = "hashing")]
+        W::HashAlgorithm(m) => Intrinsic::Crypto(crypto::hash_algorithm(m)?),
         _ => return None,
     })
 }
@@ -125,6 +137,8 @@ pub(crate) fn apply(
         Intrinsic::System(op) => system::apply(op, emu, insn),
         Intrinsic::Collections(op) => collections::apply(op, emu),
         Intrinsic::Reflection(op) => reflection::apply(op, emu, code, pc),
+        #[cfg(feature = "hashing")]
+        Intrinsic::Crypto(op) => crypto::apply(op, emu),
     }
 }
 

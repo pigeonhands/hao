@@ -14,16 +14,22 @@ keywords = ["dotnet", "il", "interpreter", "emulator", "reverse-engineering"]
 # `std-fs` provides `StdFileIo`, a `FileIo` backed by `std::fs`. On by default;
 # disable it (e.g. for `wasm32`, which has no filesystem) with
 # `default-features = false` and supply your own `FileIo`.
-default = ["std-fs", "compression"]
+default = ["std-fs", "compression", "hashing"]
 std-fs = []
 # `compression` folds `DeflateStream`/`GZipStream` decompression via flate2's
 # pure-Rust miniz_oxide backend (so it still builds for `wasm32`). On by default;
 # drop it with `default-features = false` for a leaner build.
 compression = ["dep:flate2"]
+# `hashing` folds `SHA256`/`SHA1`/`MD5` (`HashData`/`ComputeHash`) to the concrete
+# digest via the pure-Rust RustCrypto hashes. On by default.
+hashing = ["dep:sha1", "dep:sha2", "dep:md-5"]
 
 [dependencies]
 hao = { version = "0.0.23", path = "../hao" }
 flate2 = { version = "1", optional = true }
+sha1 = { version = "0.11", optional = true }
+sha2 = { version = "0.11", optional = true }
+md-5 = { version = "0.11", optional = true }
 
 [dev-dependencies]
 hao-obf = { version = "0.0.3", path = "../hao-obf" }
