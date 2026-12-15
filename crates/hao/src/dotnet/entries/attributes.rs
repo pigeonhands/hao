@@ -4,6 +4,36 @@ use super::{
 };
 use crate::dotnet::{il::MemberToken, md::streams::tables_stream::PInvokeMapFlags};
 use crate::error::Result;
+use crate::sync::Lock;
+
+/// Private memoization slot for [`CustomAttribute::decode`]. Uses the crate's
+/// `Lock` so decoding on a shared `&CustomAttribute` works in both the default
+/// (`RefCell`) and `sync` (`RwLock`) builds. The cache is transparent: two
+/// attributes compare equal and clone regardless of what each has decoded.
+#[derive(Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
+pub(crate) struct DecodeCache(pub(crate) Lock<Option<CustomAttributeValue>>);
+
+impl std::fmt::Debug for DecodeCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DecodeCache").finish_non_exhaustive()
+    }
+}
+
+impl Clone for DecodeCache {
+    fn clone(&self) -> Self {
+        // A fresh, empty cache; the decoded value is recomputed on demand.
+        Self::default()
+    }
+}
+
+impl PartialEq for DecodeCache {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for DecodeCache {}
 
 /// The constructor a [`CustomAttribute`] is applied with; its declaring type is
 /// the attribute type.
@@ -26,6 +56,10 @@ pub struct CustomAttribute {
     /// Constructor arguments and named fields/properties, encoded; see
     /// [`decode`](Self::decode) to read them.
     pub value: Vec<u8>,
+    /// Memoized result of [`decode`](Self::decode); not part of the attribute's
+    /// identity (ignored by `PartialEq`/`Clone`).
+    #[cfg_attr(feature = "reflect", facet(skip))]
+    pub(crate) decoded: DecodeCache,
 }
 
 impl TryFrom<MemberToken> for CustomAttributeCtor {
@@ -47,6 +81,7 @@ impl CustomAttribute {
         Self {
             constructor,
             value: vec![0x01, 0x00, 0x00, 0x00],
+            decoded: DecodeCache::default(),
         }
     }
 

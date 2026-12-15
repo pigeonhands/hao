@@ -640,6 +640,7 @@ impl Module {
         Ok(CustomAttribute {
             constructor,
             value: attribute.value.clone(),
+            decoded: Default::default(),
         })
     }
 

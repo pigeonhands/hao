@@ -390,6 +390,7 @@ impl Loader<'_> {
             let attribute = CustomAttribute {
                 constructor,
                 value: self.blob(row.value)?.to_vec(),
+                decoded: Default::default(),
             };
             let rid = row.parent.rid;
             // The owner-table name (used only in the not-found error) is the

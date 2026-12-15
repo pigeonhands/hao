@@ -631,6 +631,9 @@ impl<'a> Loader<'a> {
     }
 
     fn load_bodies(&self, rvas: &[u32]) -> Result<()> {
+        if self.options.skip_method_bodies {
+            return Ok(());
+        }
         for (method, rva) in self.t.methods.iter().zip(rvas) {
             let is_il = {
                 let m = method.get();
