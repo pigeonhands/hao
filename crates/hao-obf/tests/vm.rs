@@ -909,3 +909,123 @@ fn virtualized_method_is_thread_safe_under_dotnet() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A console app whose virtualized static `Mutate(int)` writes an instance field
+/// (`stfld`) on an object it constructs, then reads it back. Exercises the VM's
+/// `stfld` handler end to end.
+///
+/// `Mutate(a)`: `Box b = new Box(0); b.V = a + 7; return b.V;` → `a + 7`.
+/// `Main` prints `Mutate(5)` then `Mutate(10)` → "12\n17\n".
+fn stfld_module() -> Module {
+    let mut module = Module::new("Stfld", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let object_ctor = module
+        .import_method_on(
+            &object,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+
+    // class Box { public int V; Box(int v){ base(); V = v; } }
+    let boxt = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "",
+        "Box",
+        Some(object.clone()),
+    ));
+    let v_field = boxt.add_field(Field::new(
+        FieldFlags::Public,
+        "V",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let box_ctor = boxt.add_method(Method::new_ctor(vec![TypeSig::INT32]).with_body(
+        Emitter::build(|e| {
+            e.ldarg(0).emit(Instruction::call(object_ctor.clone()));
+            e.ldarg(0).ldarg(1).stfld(v_field.clone());
+            e.ret();
+        }),
+    ));
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    // static int Mutate(int a){ Box b = new Box(0); b.V = a + 7; return b.V; }
+    let mutate = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Mutate",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let b = e.declare_local(TypeSig::class(TypeDefOrRef::TypeDef(boxt.clone())));
+            e.ldc_i4(0).newobj(box_ctor.clone()).stloc(b);
+            e.ldloc(b)
+                .ldarg(0)
+                .ldc_i4(7)
+                .op(OpCode::Add)
+                .stfld(v_field.clone());
+            e.ldloc(b).ldfld(v_field.clone()).ret();
+        })),
+    );
+
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(5)
+                .emit(Instruction::call(mutate.clone()))
+                .emit(Instruction::call(write_line_int.clone()));
+            e.ldc_i4(10)
+                .emit(Instruction::call(mutate.clone()))
+                .emit(Instruction::call(write_line_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+#[test]
+fn virtualized_stfld_runs_the_same_under_dotnet() {
+    let reference = stfld_module();
+    let mut module = stfld_module();
+    Obfuscator::new()
+        .add_protection_for(Vm::new(), Scope::named("Mutate"))
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module));
+
+    // The virtualized method writes and reads an instance field via the VM.
+    let expected = run_named(&reference, "Stfld", "vm_stfld_reference");
+    match (run_named(&module, "Stfld", "vm_stfld"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "12\n17\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}

@@ -18,9 +18,9 @@
 //! This is the integer core — 32-bit *and* 64-bit (`ldc.i4`/`ldc.i8`, `conv.*`,
 //! and arithmetic/bitwise/compare/branch opcodes that are polymorphic over an
 //! operand's `int`/`long` runtime type) — plus method calls, `ldstr`, and field
-//! access: instance (`ldfld`) and static (`ldsfld`/`stsfld`). A method using
-//! anything not yet modeled is simply left unvirtualized (see the `supported`
-//! gate, added with the compiler).
+//! access: instance (`ldfld`/`stfld`) and static (`ldsfld`/`stsfld`). A method
+//! using anything not yet modeled is simply left unvirtualized (see the
+//! `supported` gate, added with the compiler).
 //!
 //! The int/long value model is carried entirely at *run time*: the boxed
 //! `object[]` stack holds a boxed `int` or boxed `long`, and each arithmetic /
@@ -38,7 +38,7 @@
 //! - **Floating point** (`ldc.r4`/`ldc.r8`, `conv.r*`, float arithmetic) — a
 //!   third stack element type with its own ordered/unordered compare rules.
 //! - **Arrays** (`newarr`/`ldelem*`/`stelem*`/`ldlen`) — element-typed memory.
-//! - **`ldflda`/`stfld`** — managed pointers / instance field writes.
+//! - **`ldflda`** — managed pointers.
 //! - **`box`/`unbox`** — boxing a value type named by a token.
 //! - **Exception regions** — try/catch/finally handler tables (the compiler
 //!   already rejects any method that has them).
@@ -190,6 +190,9 @@ pub enum VmInstr {
     },
     /// Load an instance field: pop the object, push `Fields[field]`'s value.
     Ldfld(u16),
+    /// Store an instance field: pop a value then a receiver, store into
+    /// `Fields[field]`.
+    Stfld(u16),
     /// Load a static field: push `Fields[field]`'s value (no receiver).
     Ldsfld(u16),
     /// Store a static field: pop a value into `Fields[field]` (no receiver).
@@ -302,11 +305,13 @@ mod tag {
     pub const CONV_U8: u8 = 53;
     pub const CONV_U1: u8 = 54;
     pub const CONV_U2: u8 = 55;
+
+    pub const STFLD: u8 = 56;
 }
 
 /// The number of distinct VM opcodes; the interpreter's dispatch table has this
 /// many entries (tags are `0..OPCODE_COUNT`).
-pub const OPCODE_COUNT: usize = (tag::CONV_U2 as usize) + 1;
+pub const OPCODE_COUNT: usize = (tag::STFLD as usize) + 1;
 
 /// A per-build remapping of the opcode tag byte.
 ///
@@ -433,6 +438,7 @@ impl OperandCipher {
                 flags: *flags,
             },
             VmInstr::Ldfld(n) => VmInstr::Ldfld(n ^ k16),
+            VmInstr::Stfld(n) => VmInstr::Stfld(n ^ k16),
             VmInstr::Ldsfld(n) => VmInstr::Ldsfld(n ^ k16),
             VmInstr::Stsfld(n) => VmInstr::Stsfld(n ^ k16),
             VmInstr::Ldstr(n) => VmInstr::Ldstr(n ^ k16),
@@ -467,9 +473,11 @@ impl VmInstr {
             | VmInstr::BltUn(_) => 1 + 4,
             VmInstr::Switch(targets) => 1 + 4 + targets.len() * 4,
             VmInstr::Call { .. } => 1 + 2 + 1 + 1,
-            VmInstr::Ldfld(_) | VmInstr::Ldsfld(_) | VmInstr::Stsfld(_) | VmInstr::Ldstr(_) => {
-                1 + 2
-            }
+            VmInstr::Ldfld(_)
+            | VmInstr::Stfld(_)
+            | VmInstr::Ldsfld(_)
+            | VmInstr::Stsfld(_)
+            | VmInstr::Ldstr(_) => 1 + 2,
             // Every nullary instruction is a lone tag byte.
             _ => 1,
         }
@@ -558,6 +566,7 @@ impl VmInstr {
                 out.push(*flags);
             }
             VmInstr::Ldfld(n) => push_u16(out, tag::LDFLD, *n),
+            VmInstr::Stfld(n) => push_u16(out, tag::STFLD, *n),
             VmInstr::Ldsfld(n) => push_u16(out, tag::LDSFLD, *n),
             VmInstr::Stsfld(n) => push_u16(out, tag::STSFLD, *n),
             VmInstr::Ldstr(n) => push_u16(out, tag::LDSTR, *n),
@@ -686,6 +695,7 @@ impl VmInstr {
                 }
             }
             tag::LDFLD => VmInstr::Ldfld(read_u16(bytes, pos)?),
+            tag::STFLD => VmInstr::Stfld(read_u16(bytes, pos)?),
             tag::LDSFLD => VmInstr::Ldsfld(read_u16(bytes, pos)?),
             tag::STSFLD => VmInstr::Stsfld(read_u16(bytes, pos)?),
             tag::LDSTR => VmInstr::Ldstr(read_u16(bytes, pos)?),
@@ -835,6 +845,7 @@ mod tests {
                 flags: call_flags::HAS_THIS | call_flags::PUSH_RESULT,
             },
             VmInstr::Ldfld(6),
+            VmInstr::Stfld(10),
             VmInstr::Ldsfld(8),
             VmInstr::Stsfld(9),
             VmInstr::Ldstr(7),

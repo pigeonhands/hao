@@ -801,6 +801,21 @@ pub fn emit(
             e.ldnull().ldloc(v).callvirt(field_set.clone()).ret();
         }),
     );
+    // StoreField(idx): v = Pop(); obj = Pop(); Fields[idx].SetValue(obj, v);
+    // CIL `stfld` pushes receiver then value, so the value is on top.
+    let store_field = helper(
+        "StoreField",
+        TypeSig::VOID,
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            let v = e.declare_local(TypeSig::OBJECT);
+            let obj = e.declare_local(TypeSig::OBJECT);
+            e.call(pop.clone()).stloc(v);
+            e.call(pop.clone()).stloc(obj);
+            e.ldsfld(fields_f.clone()).ldarg(0).op(OpCode::Ldelem_Ref);
+            e.ldloc(obj).ldloc(v).callvirt(field_set.clone()).ret();
+        }),
+    );
 
     // ── the dispatcher, Run(int methodId, object[] args) -> object ──
     let object_for_locals = object.clone();
@@ -852,6 +867,7 @@ pub fn emit(
             load_str: static load_str.clone(),
             load_sfld: static load_sfld.clone(),
             store_sfld: static store_sfld.clone(),
+            store_field: static store_field.clone(),
         },
         params(method_id: i32, args: [object]),
         result: object,
@@ -1007,6 +1023,10 @@ pub fn emit(
                     case { conv_u8(); }                                         // 53 ConvU8
                     case { conv_u1(); }                                         // 54 ConvU1
                     case { conv_u2(); }                                         // 55 ConvU2
+                    case {                                                      // 56 Stfld
+                        let n: i32 = read_u16(ip); ip += 2;
+                        store_field(n);
+                    }
                     default { }                                                 // unreachable (supported gate)
                 }
             }

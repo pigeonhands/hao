@@ -187,6 +187,11 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Ldfld(idx)
         }
+        O::Stfld => {
+            let tok = token(insn)?;
+            let idx = push_index(&mut tables.fields, tok)?;
+            VmInstr::Stfld(idx)
+        }
         O::Ldsfld => {
             let tok = token(insn)?;
             let idx = push_index(&mut tables.fields, tok)?;
