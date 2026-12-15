@@ -68,14 +68,16 @@ impl Protection for Compressor {
             .target_runtime()
             .unwrap_or(TargetRuntime::NetCore(9));
         let kind = cx.module.kind();
+        let identity = Identity::capture(cx.module);
         let payload = cx.module.write()?;
         let compressed = raw_deflate(&payload)?;
 
-        // Build a fresh stub (preserving the original image kind/subsystem) that
-        // carries the packed image and loads it.
+        // Build a fresh stub (preserving the original image kind/subsystem and
+        // assembly identity) that carries the packed image and loads it.
         let mut stub = Module::new(&assembly_name, kind, runtime);
         stub.add_embedded_resource(RESOURCE_NAME, ManifestResourceFlags::Public, compressed);
         build_loader(&mut stub, runtime)?;
+        identity.apply(&mut stub);
 
         *cx.module = stub;
         cx.report_count(1, "assembly packed");
@@ -88,6 +90,56 @@ fn raw_deflate(data: &[u8]) -> Result<Vec<u8>> {
     let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
     encoder.write_all(data)?;
     Ok(encoder.finish()?)
+}
+
+/// The inner assembly's identity, captured before packing so the stub presents
+/// the same version/culture/strong-name key rather than repacking as a bare
+/// `1.0.0.0`, culture-neutral assembly.
+///
+/// Assembly- and module-level custom attributes (e.g. `TargetFrameworkAttribute`)
+/// are *not* carried over: every reference entry (`MemberRef`/`TypeRef`/...) the
+/// attributes hang off is owned by the inner [`Module`], whose `Drop` clears
+/// those entries once it is replaced by the stub, so a shallow copy is wiped and
+/// a faithful copy would need a hao-side deep-import API (a documented
+/// follow-up). The attributes still live, intact, inside the packed inner image.
+#[derive(Default)]
+struct Identity {
+    version: Version,
+    culture: String,
+    flags: AssemblyFlags,
+    public_key: Vec<u8>,
+}
+
+impl Identity {
+    /// Captures `module`'s assembly identity.
+    fn capture(module: &Module) -> Self {
+        let Some(assembly) = &module.assembly else {
+            return Identity::default();
+        };
+        let assembly = assembly.get();
+        Identity {
+            version: assembly.version,
+            culture: assembly.culture.clone(),
+            flags: assembly.flags,
+            public_key: assembly.public_key.clone(),
+        }
+    }
+
+    /// Stamps the captured identity onto the freshly built `stub`.
+    fn apply(self, stub: &mut Module) {
+        let Some(assembly) = &stub.assembly else {
+            return;
+        };
+        let mut assembly = assembly.get_mut();
+        assembly.version = self.version;
+        assembly.culture = self.culture;
+        assembly.flags = self.flags;
+        // Carry the original public key so the identity (and its token) matches.
+        // TODO: strong-name re-signing — the stub is not re-signed, so a
+        // strong-named input yields a public key without a valid signature
+        // (tolerated by .NET Core, which does not verify strong names).
+        assembly.public_key = self.public_key;
+    }
 }
 
 /// References the assembly that carries `DeflateStream`/`CompressionMode` for

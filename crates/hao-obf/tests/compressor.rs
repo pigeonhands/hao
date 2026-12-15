@@ -169,6 +169,85 @@ fn minimal_exe(kind: ModuleKind, runtime: TargetRuntime) -> Module {
     module
 }
 
+/// Reads the PE optional-header `Subsystem` field (2 = Windows GUI, 3 = console)
+/// straight out of written image bytes, since a reloaded [`Module`] does not
+/// recover its kind from the subsystem.
+fn pe_subsystem(bytes: &[u8]) -> u16 {
+    let e_lfanew = u32::from_le_bytes(bytes[0x3C..0x40].try_into().unwrap()) as usize;
+    // PE signature (4) + COFF header (20) + offset of Subsystem in the PE32
+    // optional header (68).
+    let off = e_lfanew + 4 + 20 + 68;
+    u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap())
+}
+
+#[test]
+fn winexe_stays_windows_after_packing() {
+    // A GUI app (WinExe) must not repack as a console app (console-window flash).
+    let mut module = minimal_exe(ModuleKind::Windows, TargetRuntime::NetCore(9));
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    assert_eq!(
+        module.kind(),
+        ModuleKind::Windows,
+        "the stub keeps the original image kind"
+    );
+    let bytes = module.write().expect("write stub");
+    assert_eq!(
+        pe_subsystem(&bytes),
+        2,
+        "the written stub is a Windows GUI subsystem image"
+    );
+}
+
+#[test]
+fn preserves_assembly_version_culture_and_public_key() {
+    let mut module = minimal_exe(ModuleKind::Console, TargetRuntime::NetCore(9));
+    let public_key = vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+    {
+        let assembly = module.assembly.as_ref().unwrap();
+        let mut assembly = assembly.get_mut();
+        assembly.version = Version {
+            major: 4,
+            minor: 2,
+            build: 1,
+            revision: 0,
+        };
+        assembly.culture = "en-GB".into();
+        assembly.flags = AssemblyFlags::PublicKey;
+        assembly.public_key = public_key.clone();
+    }
+
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let bytes = module.write().expect("write stub");
+    let reloaded = Module::from_bytes(&bytes).expect("reload");
+
+    let assembly = reloaded.assembly.as_ref().expect("stub assembly").clone();
+    let assembly = assembly.get();
+    assert_eq!(
+        (
+            assembly.version.major,
+            assembly.version.minor,
+            assembly.version.build
+        ),
+        (4, 2, 1),
+        "the original assembly version is carried onto the stub"
+    );
+    assert_eq!(assembly.culture, "en-GB", "the culture is preserved");
+    assert_eq!(
+        assembly.public_key, public_key,
+        "the strong-name public key is carried onto the stub"
+    );
+    assert!(
+        assembly.flags.contains(AssemblyFlags::PublicKey),
+        "the assembly flags are preserved"
+    );
+}
+
 #[test]
 fn framework_module_uses_system_ecma_refs() {
     // A .NET Framework target must pull DeflateStream/CompressionMode from
