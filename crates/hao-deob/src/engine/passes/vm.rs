@@ -1,0 +1,515 @@
+//! Devirtualizer for hao-obf's VM protection — the inverse of
+//! [`hao_obf::protections::vm`].
+//!
+//! hao-obf virtualizes static `int(int…)` methods into a shared bytecode blob
+//! interpreted by an emitted `HaoVm` type, replacing each original body with a
+//! thin stub that calls `HaoVm.Run(methodId, args)`. This pass recovers the
+//! original CIL statically, without running the interpreter:
+//!
+//! 1. [`find_haovm`] recognizes the interpreter by its **stable surface**: a
+//!    static, empty-namespace type named `HaoVm` with a `Run` method and a
+//!    `.cctor` that builds the `Code`/`OpMap`/`Entries` and
+//!    `Methods`/`Fields`/`Strings` tables. It deliberately does *not* key on the
+//!    `Stack`/`Sp` fields, which a later hao-obf change relocates from static
+//!    fields to per-invocation locals.
+//! 2. [`recover_tables`] statically reads the `.cctor` — the exact mirror of
+//!    `interp_emit`'s cctor emit — to recover the encrypted blob bytes, the LCG
+//!    `key`, the `OpMap` tag-inverse table, the `Entries` offsets, and the
+//!    method/field/string operand tables (the `Methods`/`Fields` tokens come
+//!    straight off the `ldtoken` operands).
+//! 3. The blob is decrypted with [`decrypt_blob`] and decoded per method with
+//!    [`decode_all_with`] (driven by the recovered [`TagPermutation`]); [`lift`]
+//!    turns each [`VmInstr`] back into CIL (the 1:1 inverse of the compiler's
+//!    `translate`), and the recovered body is restored onto its stub method.
+//!
+//! The leftover `HaoVm` type is then unreferenced (every stub now runs real
+//! code) and removed by the hao-obf protector's scaffolding cleanup.
+
+use std::collections::HashMap;
+
+use hao::dotnet::entries::{Entry, Method, TypeDef};
+use hao::dotnet::il::{Const, EmitLabel, Emitter};
+use hao::dotnet::signature::TypeSig;
+use hao_obf::protections::vm::interp_emit::decrypt_blob;
+use hao_obf::protections::vm::isa::{
+    call_flags, decode_all_with, TagPermutation, VmInstr, OPCODE_COUNT,
+};
+
+use crate::prelude::*;
+
+/// Recovered contents of the `HaoVm` type's `.cctor`, everything the lifter needs
+/// to turn the blob back into CIL.
+struct VmTables {
+    /// The bytecode blob as stored in `Code` — still LCG-encrypted.
+    code: Vec<u8>,
+    /// The LCG keystream seed the `.cctor` decrypts `Code` with.
+    key: i32,
+    /// `OpMap[tag] = canonical opcode` — the per-build tag permutation's inverse.
+    opmap: [u8; OPCODE_COUNT],
+    /// `Entries[methodId]` — the blob offset each virtualized method starts at.
+    entries: Vec<u32>,
+    /// `Methods[i]` — the call/newobj target tokens.
+    methods: Vec<MemberToken>,
+    /// `Fields[i]` — the `ldfld` field tokens.
+    fields: Vec<MemberToken>,
+    /// `Strings[i]` — the `ldstr` literals.
+    strings: Vec<String>,
+}
+
+/// Devirtualizes every method hao-obf's VM protection virtualized, restoring the
+/// original CIL onto each stub. A no-op (returns 0) on a module with no `HaoVm`
+/// interpreter. The now-dead `HaoVm` type is left for the scaffolding cleanup.
+pub fn devirtualize(module: &mut Module) -> Result<usize> {
+    let Some(haovm) = find_haovm(module) else {
+        return Ok(0);
+    };
+    let Some(tables) = recover_tables(&haovm) else {
+        return Ok(0);
+    };
+
+    let perm = TagPermutation::from_inverse_table(tables.opmap);
+    let blob = decrypt_blob(&tables.code, tables.key);
+
+    let mut count = 0;
+    for (id, method) in find_stubs(module) {
+        let Some(&start) = tables.entries.get(id as usize) else {
+            continue;
+        };
+        let end = tables
+            .entries
+            .get(id as usize + 1)
+            .copied()
+            .unwrap_or(blob.len() as u32);
+        let slice = blob
+            .get(start as usize..end as usize)
+            .ok_or_else(|| Error::Deob(format!("vm: method {id} blob range out of bounds")))?;
+        let decoded = decode_all_with(slice, &perm)
+            .map_err(|e| Error::Deob(format!("vm: decoding method {id} failed: {e}")))?;
+        let body = lift(&decoded, start, &tables)?;
+        method.get_mut().body = Some(body);
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// The `HaoVm` interpreter type, recognized by its stable surface: an
+/// empty-namespace static type named `HaoVm` with a `Run` method and a `.cctor`.
+/// Intentionally independent of the `Stack`/`Sp` fields.
+fn find_haovm(module: &Module) -> Option<Entry<TypeDef>> {
+    module.all_types().into_iter().find(|t| {
+        let td = t.get();
+        td.namespace.is_empty()
+            && td.name == "HaoVm"
+            && td.methods.iter().any(|m| m.get().name == "Run")
+            && td.methods.iter().any(|m| m.get().is_cctor())
+    })
+}
+
+/// Statically evaluates the `HaoVm` `.cctor` into its [`VmTables`], mirroring
+/// `interp_emit`'s cctor emit. Returns `None` if a required table is missing.
+fn recover_tables(haovm: &Entry<TypeDef>) -> Option<VmTables> {
+    let cctor = haovm
+        .get()
+        .methods
+        .iter()
+        .find(|m| m.get().is_cctor())
+        .cloned()?;
+    let cctor = cctor.get();
+    let body = cctor.body.as_ref()?;
+    let instrs = &body.instructions;
+
+    let code: Vec<u8> = byte_array(instrs, "Code")?;
+    let opmap_vec = byte_array(instrs, "OpMap")?;
+    let opmap: [u8; OPCODE_COUNT] = opmap_vec.try_into().ok()?;
+    let entries: Vec<u32> = int_array(instrs, "Entries")?
+        .into_iter()
+        .map(|v| v as u32)
+        .collect();
+    let methods = token_array(instrs, "Methods")?;
+    let fields = token_array(instrs, "Fields")?;
+    let strings = string_array(instrs, "Strings")?;
+    let key = recover_key(instrs)?;
+
+    Some(VmTables {
+        code,
+        key,
+        opmap,
+        entries,
+        methods,
+        fields,
+        strings,
+    })
+}
+
+/// The slice of `.cctor` instructions that fills the array stored into static
+/// field `field_name`: from just after the array's `newarr` up to (not
+/// including) its `stsfld`. Each table is built `newarr …; (dup; …; stelem)*;
+/// stsfld F`, and the one non-array region in between (the in-place `Code`
+/// decrypt loop) contains no `newarr`, so the nearest preceding `newarr` always
+/// opens the right array.
+fn fill_region<'a>(instrs: &'a [Instruction], field_name: &str) -> Option<&'a [Instruction]> {
+    let stsfld = instrs
+        .iter()
+        .position(|i| i.opcode == OpCode::Stsfld && field_named(i, field_name))?;
+    let newarr = instrs[..stsfld]
+        .iter()
+        .rposition(|i| i.opcode == OpCode::Newarr)?;
+    Some(&instrs[newarr + 1..stsfld])
+}
+
+/// The `dup`-delimited element groups of an array fill region. Each group is
+/// `[dup, ldc idx, <value…>, stelem*]`.
+fn element_groups(region: &[Instruction]) -> Vec<&[Instruction]> {
+    let starts: Vec<usize> = region
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.opcode == OpCode::Dup)
+        .map(|(k, _)| k)
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(k, &s)| {
+            let end = starts.get(k + 1).copied().unwrap_or(region.len());
+            &region[s..end]
+        })
+        .collect()
+}
+
+/// Reads a `byte[]` table (`Code`, `OpMap`): the value in each group is the
+/// `ldc.i4` stored by `stelem.i1`.
+fn byte_array(instrs: &[Instruction], field: &str) -> Option<Vec<u8>> {
+    let region = fill_region(instrs, field)?;
+    element_groups(region)
+        .into_iter()
+        .map(|g| group_i4(g).map(|v| v as u8))
+        .collect()
+}
+
+/// Reads an `int[]` table (`Entries`).
+fn int_array(instrs: &[Instruction], field: &str) -> Option<Vec<i32>> {
+    let region = fill_region(instrs, field)?;
+    element_groups(region).into_iter().map(group_i4).collect()
+}
+
+/// Reads a `string[]` table (`Strings`): the `ldstr` literal in each group.
+fn string_array(instrs: &[Instruction], field: &str) -> Option<Vec<String>> {
+    let region = fill_region(instrs, field)?;
+    element_groups(region)
+        .into_iter()
+        .map(|g| {
+            g.iter().find_map(|i| match &i.operand {
+                Operand::String(s) if i.opcode == OpCode::Ldstr => Some(s.clone()),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+/// Reads a token table (`Methods`, `Fields`): each group is `dup; ldc idx;
+/// ldtoken member; ldtoken type; call GetXFromHandle; stelem.ref`, so the value
+/// is the first `ldtoken` operand (the member itself).
+fn token_array(instrs: &[Instruction], field: &str) -> Option<Vec<MemberToken>> {
+    let region = fill_region(instrs, field)?;
+    element_groups(region)
+        .into_iter()
+        .map(|g| {
+            g.iter().find_map(|i| match &i.operand {
+                Operand::Token(t) if i.opcode == OpCode::Ldtoken => Some(t.clone()),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+/// The `ldc.i4` value an element group stores (the one right before its
+/// `stelem`, i.e. the last constant in the group — the first `ldc.i4` is the
+/// index).
+fn group_i4(group: &[Instruction]) -> Option<i32> {
+    group.iter().rev().find_map(|i| match i.const_value() {
+        Some(Const::I4(v)) => Some(v),
+        _ => None,
+    })
+}
+
+/// Recovers the LCG `key` the `.cctor` seeds the `Code` decrypt loop with. The
+/// loop masks the state local with `& 0xff`, so the `ldloc state` feeding that
+/// `and` pins the state local; the key is the constant stored into it before the
+/// loop (`ldc.i4 key; stloc state`).
+fn recover_key(instrs: &[Instruction]) -> Option<i32> {
+    let state = instrs.windows(3).find_map(|w| {
+        (is_i4(&w[1], 0xff) && w[2].opcode == OpCode::And).then(|| loaded_local(&w[0]))?
+    })?;
+    instrs.windows(2).find_map(|w| {
+        let k = match w[0].const_value() {
+            Some(Const::I4(v)) => v,
+            _ => return None,
+        };
+        (stored_local(&w[1]) == Some(state)).then_some(k)
+    })
+}
+
+/// Every virtualized-method stub, as `(methodId, method)`. A stub calls
+/// `HaoVm.Run` and begins with `ldc.i4 <methodId>` (the stub shape from
+/// `stub::install`).
+fn find_stubs(module: &Module) -> Vec<(i32, Entry<Method>)> {
+    module
+        .all_methods()
+        .into_iter()
+        .filter_map(|m| {
+            let (is_stub, id) = {
+                let md = m.get();
+                let body = md.body.as_ref()?;
+                let is_stub = body.instructions.iter().any(calls_run);
+                let id = match body.instructions.first().and_then(|i| i.const_value()) {
+                    Some(Const::I4(v)) => v,
+                    _ => return None,
+                };
+                (is_stub, id)
+            };
+            is_stub.then_some((id, m))
+        })
+        .collect()
+}
+
+/// Whether `insn` calls `HaoVm.Run`.
+fn calls_run(insn: &Instruction) -> bool {
+    insn.callee().is_some_and(|t| {
+        t.name() == "Run" && t.declaring_type().is_some_and(|d| d.full_name() == "HaoVm")
+    })
+}
+
+/// Lifts a decoded method's VM bytecode back to a CIL [`MethodBody`] — the 1:1
+/// inverse of the compiler's `translate`. `start` is the method's base offset in
+/// the blob, so a branch's absolute blob-offset operand maps to the local
+/// instruction it targets.
+fn lift(decoded: &[(u32, VmInstr)], start: u32, tables: &VmTables) -> Result<MethodBody> {
+    // Absolute blob offset -> instruction index within this method.
+    let offset_to_index: HashMap<u32, usize> = decoded
+        .iter()
+        .enumerate()
+        .map(|(i, (at, _))| (start + at, i))
+        .collect();
+    let n = decoded.len();
+
+    // Locals: the VM models int-only, so every slot a Ldloc/Stloc touches is an
+    // int32; declare max-index-plus-one of them.
+    let num_locals = decoded
+        .iter()
+        .filter_map(|(_, vm)| match vm {
+            VmInstr::Ldloc(n) | VmInstr::Stloc(n) => Some(*n as usize + 1),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+
+    let mut e = Emitter::new();
+    for _ in 0..num_locals {
+        e.declare_local(TypeSig::INT32);
+    }
+    let labels: Vec<EmitLabel> = (0..n).map(|_| e.label()).collect();
+    let end = e.label();
+    let target = |abs: u32| -> EmitLabel {
+        match offset_to_index.get(&abs) {
+            Some(&i) => labels[i],
+            None => end,
+        }
+    };
+
+    for (i, (_, vm)) in decoded.iter().enumerate() {
+        e.mark(labels[i]);
+        lift_one(&mut e, vm, &target, tables)?;
+    }
+    e.mark(end);
+    Ok(e.finish())
+}
+
+/// Emits the CIL for one [`VmInstr`].
+fn lift_one(
+    e: &mut Emitter,
+    vm: &VmInstr,
+    target: &impl Fn(u32) -> EmitLabel,
+    tables: &VmTables,
+) -> Result<()> {
+    use VmInstr as V;
+    // Nullary opcodes that map straight to a CIL opcode.
+    if let Some(op) = simple_opcode(vm) {
+        e.op(op);
+        return Ok(());
+    }
+    match vm {
+        V::Nop => {
+            e.op(OpCode::Nop);
+        }
+        V::Pop => {
+            e.pop();
+        }
+        V::Dup => {
+            e.dup();
+        }
+        V::LdNull => {
+            e.ldnull();
+        }
+        V::LdcI4(v) => {
+            e.ldc_i4(*v);
+        }
+        V::Ldarg(n) => {
+            e.ldarg(*n);
+        }
+        V::Starg(n) => {
+            e.starg(*n);
+        }
+        V::Ldloc(n) => {
+            e.ldloc(*n);
+        }
+        V::Stloc(n) => {
+            e.stloc(*n);
+        }
+        V::Br(t) => {
+            e.branch(OpCode::Br, target(*t));
+        }
+        V::Brtrue(t) => {
+            e.branch(OpCode::Brtrue, target(*t));
+        }
+        V::Brfalse(t) => {
+            e.branch(OpCode::Brfalse, target(*t));
+        }
+        V::Beq(t) => {
+            e.branch(OpCode::Beq, target(*t));
+        }
+        V::BneUn(t) => {
+            e.branch(OpCode::Bne_Un, target(*t));
+        }
+        V::Bge(t) => {
+            e.branch(OpCode::Bge, target(*t));
+        }
+        V::BgeUn(t) => {
+            e.branch(OpCode::Bge_Un, target(*t));
+        }
+        V::Bgt(t) => {
+            e.branch(OpCode::Bgt, target(*t));
+        }
+        V::BgtUn(t) => {
+            e.branch(OpCode::Bgt_Un, target(*t));
+        }
+        V::Ble(t) => {
+            e.branch(OpCode::Ble, target(*t));
+        }
+        V::BleUn(t) => {
+            e.branch(OpCode::Ble_Un, target(*t));
+        }
+        V::Blt(t) => {
+            e.branch(OpCode::Blt, target(*t));
+        }
+        V::BltUn(t) => {
+            e.branch(OpCode::Blt_Un, target(*t));
+        }
+        V::Switch(ts) => {
+            e.switch(ts.iter().map(|&t| target(t)).collect());
+        }
+        V::Ret => {
+            e.ret();
+        }
+        V::Call { method, flags, .. } => {
+            let tok = tables
+                .methods
+                .get(*method as usize)
+                .cloned()
+                .ok_or_else(|| Error::Deob(format!("vm: method index {method} out of range")))?;
+            if flags & call_flags::IS_CTOR != 0 {
+                e.newobj(tok);
+            } else if flags & call_flags::HAS_THIS != 0 {
+                e.callvirt(tok);
+            } else {
+                e.call(tok);
+            }
+        }
+        V::Ldfld(n) => {
+            let tok = tables
+                .fields
+                .get(*n as usize)
+                .cloned()
+                .ok_or_else(|| Error::Deob(format!("vm: field index {n} out of range")))?;
+            e.ldfld(tok);
+        }
+        V::Ldstr(n) => {
+            let s = tables
+                .strings
+                .get(*n as usize)
+                .cloned()
+                .ok_or_else(|| Error::Deob(format!("vm: string index {n} out of range")))?;
+            e.ldstr(s);
+        }
+        // Handled by `simple_opcode` above.
+        _ => unreachable!("simple opcode not handled by simple_opcode"),
+    }
+    Ok(())
+}
+
+/// The CIL opcode a nullary arithmetic/bitwise/comparison [`VmInstr`] maps to.
+fn simple_opcode(vm: &VmInstr) -> Option<OpCode> {
+    use VmInstr as V;
+    Some(match vm {
+        V::Add => OpCode::Add,
+        V::Sub => OpCode::Sub,
+        V::Mul => OpCode::Mul,
+        V::Div => OpCode::Div,
+        V::DivUn => OpCode::Div_Un,
+        V::Rem => OpCode::Rem,
+        V::RemUn => OpCode::Rem_Un,
+        V::And => OpCode::And,
+        V::Or => OpCode::Or,
+        V::Xor => OpCode::Xor,
+        V::Shl => OpCode::Shl,
+        V::Shr => OpCode::Shr,
+        V::ShrUn => OpCode::Shr_Un,
+        V::Neg => OpCode::Neg,
+        V::Not => OpCode::Not,
+        V::Ceq => OpCode::Ceq,
+        V::Cgt => OpCode::Cgt,
+        V::CgtUn => OpCode::Cgt_Un,
+        V::Clt => OpCode::Clt,
+        V::CltUn => OpCode::Clt_Un,
+        _ => return None,
+    })
+}
+
+/// Whether `insn` is `stsfld`/`ldsfld`/etc. naming a field with this simple name.
+fn field_named(insn: &Instruction, name: &str) -> bool {
+    matches!(&insn.operand, Operand::Token(t) if t.name() == name)
+}
+
+/// Whether `insn` is `ldc.i4 value`.
+fn is_i4(insn: &Instruction, value: i32) -> bool {
+    insn.const_value() == Some(Const::I4(value))
+}
+
+/// The local index an `ldloc`/`ldloc.s`/`ldloc.N` loads.
+fn loaded_local(insn: &Instruction) -> Option<u16> {
+    match insn.opcode {
+        OpCode::Ldloc_0 => Some(0),
+        OpCode::Ldloc_1 => Some(1),
+        OpCode::Ldloc_2 => Some(2),
+        OpCode::Ldloc_3 => Some(3),
+        OpCode::Ldloc | OpCode::Ldloc_S => match insn.operand {
+            Operand::Local(i) => Some(i),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The local index a `stloc`/`stloc.s`/`stloc.N` stores into.
+fn stored_local(insn: &Instruction) -> Option<u16> {
+    match insn.opcode {
+        OpCode::Stloc_0 => Some(0),
+        OpCode::Stloc_1 => Some(1),
+        OpCode::Stloc_2 => Some(2),
+        OpCode::Stloc_3 => Some(3),
+        OpCode::Stloc | OpCode::Stloc_S => match insn.operand {
+            Operand::Local(i) => Some(i),
+            _ => None,
+        },
+        _ => None,
+    }
+}

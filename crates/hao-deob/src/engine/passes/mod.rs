@@ -8,6 +8,7 @@ pub mod control_flow;
 pub mod deadcode;
 pub mod proxies;
 pub mod rename;
+pub mod vm;
 
 use crate::prelude::*;
 
@@ -22,6 +23,16 @@ pub fn run(module: &mut Module, progress: &mut dyn Progress) -> Result<()> {
     let layers = compressor::unpack_all(module)?;
     if layers > 0 {
         progress.event(&ProgressEvent::AssemblyUnpacked { layers });
+    }
+    // Devirtualize the VM protection next, on the pristine (unpacked) `HaoVm`
+    // cctor — before the constant/control-flow passes below can rewrite it — so
+    // each stub holds real CIL again. A no-op when no `HaoVm` is present. The
+    // now-dead `HaoVm` type is dropped by the hao-obf scaffolding cleanup.
+    let devirtualized = vm::devirtualize(module)?;
+    if devirtualized > 0 {
+        progress.event(&ProgressEvent::MethodsDevirtualized {
+            count: devirtualized,
+        });
     }
     let decrypted = constants::decrypt(module);
     if decrypted > 0 {

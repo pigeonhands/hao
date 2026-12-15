@@ -1,0 +1,239 @@
+//! Round-trips hao-obf's VM protection through hao-deob's devirtualizer: build a
+//! small console program with a few static `int(int…)` methods (arithmetic, a
+//! `switch` with branches, and a static call), virtualize them with hao-obf's
+//! opt-in `Vm` protection, then devirtualize and confirm the original CIL comes
+//! back (opcode sequence), the `HaoVm` interpreter is gone, and — when `dotnet`
+//! is present — the recovered image runs with identical output to the original.
+
+use std::process::Command;
+
+use hao::dotnet::il::{Emitter, MethodBody, OpCode};
+use hao::prelude::well_known::SystemType;
+use hao::prelude::*;
+use hao_obf::protections::vm::Vm;
+use hao_obf::Obfuscator;
+
+/// Builds a console module with `Add`/`Helper`/`Compute` (all virtualizable
+/// `int(int…)` statics) and a `Main` that prints their results.
+fn build_module() -> Module {
+    let mut m = Module::new("VmApp", ModuleKind::Console, TargetRuntime::NetCore(9));
+    m.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = m.corlib_type(SystemType::Object).unwrap();
+    let console = m
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_int = m
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = m.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+
+    // static int Add(int a, int b) => a + b;
+    let add = program.add_method(
+        Method::public_static(
+            "Add",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Add).ret();
+        })),
+    );
+
+    // static int Helper(int x) => x * 2;
+    let helper = program.add_method(
+        Method::public_static(
+            "Helper",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldc_i4(2).op(OpCode::Mul).ret();
+        })),
+    );
+
+    // static int Compute(int n) {
+    //     switch (n) {
+    //         case 0: return Helper(10);
+    //         case 1: return n + 100;
+    //         default: if (n > 3) return n * n; else return -n;
+    //     }
+    // }
+    let helper_for_compute = helper.clone();
+    let compute = program.add_method(
+        Method::public_static(
+            "Compute",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(move |e| {
+            let case0 = e.label();
+            let case1 = e.label();
+            let big = e.label();
+            e.ldarg(0);
+            e.switch(vec![case0, case1]);
+            // default: if (n > 3) goto big; else return -n;
+            e.ldarg(0).ldc_i4(3).branch(OpCode::Bgt, big);
+            e.ldarg(0).op(OpCode::Neg).ret();
+            e.mark(big);
+            e.ldarg(0).ldarg(0).op(OpCode::Mul).ret();
+            e.mark(case0);
+            e.ldc_i4(10).call(helper_for_compute.clone()).ret();
+            e.mark(case1);
+            e.ldarg(0).ldc_i4(100).op(OpCode::Add).ret();
+        })),
+    );
+
+    // static void Main() { WriteLine(Add(3,4)); WriteLine(Compute(0|1|5)); }
+    let main = program.add_method(
+        Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(move |e| {
+                e.ldc_i4(3)
+                    .ldc_i4(4)
+                    .call(add.clone())
+                    .call(write_int.clone());
+                for n in [0, 1, 5] {
+                    e.ldc_i4(n).call(compute.clone()).call(write_int.clone());
+                }
+                e.ret();
+            }),
+        ),
+    );
+    m.entry_point = Some(main);
+    m
+}
+
+fn method_body(module: &Module, name: &str) -> MethodBody {
+    module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == name)
+        .unwrap_or_else(|| panic!("{name} exists"))
+        .get()
+        .body
+        .clone()
+        .unwrap_or_else(|| panic!("{name} has a body"))
+}
+
+fn opcodes(body: &MethodBody) -> Vec<OpCode> {
+    body.instructions.iter().map(|i| i.opcode).collect()
+}
+
+fn virtualized() -> Module {
+    let mut m = build_module();
+    Obfuscator::new()
+        .with_seed(7)
+        .add_protection(Vm::new())
+        .obfuscate(&mut m)
+        .unwrap();
+    m
+}
+
+#[test]
+fn devirtualizer_recovers_the_original_il() {
+    // Original IL, captured before obfuscation.
+    let original = build_module();
+    let want_add = opcodes(&method_body(&original, "Add"));
+    let want_helper = opcodes(&method_body(&original, "Helper"));
+    let want_compute = opcodes(&method_body(&original, "Compute"));
+    // `Compute` really does carry a switch, branches and a call.
+    assert!(want_compute.contains(&OpCode::Switch));
+    assert!(want_compute.contains(&OpCode::Call));
+    assert!(want_compute
+        .iter()
+        .any(|o| matches!(o, OpCode::Bgt | OpCode::Bgt_S)));
+
+    let mut module = virtualized();
+    // Obfuscated: the interpreter is present and `Compute` is now a stub calling
+    // `HaoVm.Run` rather than its real body.
+    assert!(
+        module.find_type(("", "HaoVm")).is_some(),
+        "VM should be injected"
+    );
+    let stub = method_body(&module, "Compute");
+    assert!(
+        stub.instructions
+            .iter()
+            .any(|i| i.callee().is_some_and(|t| t.name() == "Run")),
+        "Compute should be a VM stub"
+    );
+    assert!(
+        !opcodes(&stub).contains(&OpCode::Switch),
+        "stub has no real IL"
+    );
+
+    // Devirtualize directly (before any generic cleanup), so the recovered IL is
+    // exactly the lifter's output.
+    let n = hao_deob::engine::passes::vm::devirtualize(&mut module).unwrap();
+    assert_eq!(n, 3, "Add, Helper and Compute were all virtualized");
+
+    assert_eq!(opcodes(&method_body(&module, "Add")), want_add);
+    assert_eq!(opcodes(&method_body(&module, "Helper")), want_helper);
+    assert_eq!(opcodes(&method_body(&module, "Compute")), want_compute);
+}
+
+#[test]
+fn full_deobfuscation_removes_the_vm() {
+    let module = virtualized();
+    assert!(module.find_type(("", "HaoVm")).is_some());
+
+    let recovered = hao_deob::deobfuscate(module).unwrap();
+    assert!(
+        recovered.find_type(("", "HaoVm")).is_none(),
+        "the HaoVm interpreter must be gone after deobfuscation"
+    );
+    // The real IL is back (a devirtualized `Compute` has its switch again).
+    assert!(opcodes(&method_body(&recovered, "Compute")).contains(&OpCode::Switch));
+}
+
+/// Writes a module to a runnable net9.0 directory and returns its stdout, or
+/// `None` if `dotnet` is unavailable.
+fn run(module: &Module, sub: &str) -> Option<String> {
+    let data = module.write().expect("write module");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(sub);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("VmApp.dll"), &data).unwrap();
+    std::fs::write(
+        dir.join("VmApp.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let output = Command::new("dotnet")
+        .arg(dir.join("VmApp.dll"))
+        .output()
+        .ok()?;
+    assert!(
+        output.status.success(),
+        "run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[test]
+fn devirtualized_assembly_runs_identically() {
+    let Some(baseline) = run(&build_module(), "vm_original") else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    let recovered = hao_deob::deobfuscate(virtualized()).unwrap();
+    let got = run(&recovered, "vm_recovered").unwrap();
+    // Add(3,4)=7, Compute(0)=Helper(10)=20, Compute(1)=101, Compute(5)=25.
+    assert_eq!(baseline, "7\n20\n101\n25\n");
+    assert_eq!(
+        got, baseline,
+        "devirtualized program must match the original"
+    );
+}
