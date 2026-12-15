@@ -46,6 +46,13 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
       stores, push/pop)
+- [x] generic arithmetic/MBA simplifier (`simplify_expr`): a symbolic normalizer, not a fixed
+      reverse-codebook. Lifts each straight-line 32-bit integer expression to a canonical linear
+      combination `c + Σ kᵢ·atomᵢ` (`~x ≡ -x-1`, `-(−x) ≡ x`, like terms collected), applies the
+      two-variable MBA identities structurally — `(a^b)+2(a&b)→a+b`, `(a&b)+(a^b)→a|b`,
+      `(a|b)−(a^b)→a&b`, `(a|b)−(a&b)→a^b` — regardless of operand order or nesting, and re-emits
+      minimal IL. Every rewrite is a mod-2³² identity, sound on any matching code (no obfuscator
+      cooperation assumed)
 - [x] local/`nop` pruning (`locals`): after the fixpoint, drop locals nothing references any
       more (renumbering the survivors) and remove residual `nop`s — pinned (`fixed`) locals kept
 - [x] proxy-call restoration (`passes::proxies`): static and non-virtual instance thin
@@ -270,7 +277,8 @@ nothing, so one deobfuscator's output can unlock another's. Each deobfuscator ru
 
 - `engine/` — the protector-agnostic machinery: `blocks` (basic-block CFG), `emul` (emulator),
   `dataflow` (cross-block worklist fixpoint + value lattice), `cflow` (control-flow
-  simplification), `inline` (pure-call inlining), `cleanup` (peephole), and
+  simplification), `inline` (pure-call inlining), `simplify_expr` (symbolic arithmetic/MBA
+  normalizer), `cleanup` (peephole), `pass` (the selectable `Pass` set), and
   the module-wide `passes` (`compressor` whole-assembly unpacking, `vm` VM devirtualization,
   `constants` decryption, `control_flow` unflattening, `proxies` forwarder/delegate restoration,
   `deadcode` dead-type removal, `rename` symbol recovery).

@@ -1,7 +1,7 @@
 //! First-class, selectable engine passes.
 //!
 //! Each protector-agnostic transform in the engine ([`inline`](crate::engine::inline),
-//! [`mba`](crate::engine::mba), [`cflow`](crate::engine::cflow),
+//! [`mba`](crate::engine::simplify_expr), [`cflow`](crate::engine::cflow),
 //! [`cleanup`](crate::engine::cleanup), [`locals`](crate::engine::locals)) is
 //! exposed here as a [`Pass`] — a named `&mut Blocks -> bool` step. A
 //! [`Pipeline`](crate::Pipeline) holds an ordered, selectable list of them
@@ -17,7 +17,7 @@
 //! still needs.
 
 use crate::engine::blocks::Blocks;
-use crate::engine::{cflow, cleanup, inline, locals, mba};
+use crate::engine::{cflow, cleanup, inline, locals, simplify_expr};
 
 /// One selectable engine transform over a method's [`Blocks`].
 ///
@@ -54,7 +54,8 @@ impl Pass for Inline {
     }
 }
 
-/// MBA / arithmetic simplification ([`mba::simplify`]).
+/// Arithmetic / MBA simplification: the symbolic normalizer
+/// ([`simplify_expr::simplify`]).
 #[derive(Default)]
 pub struct Mba;
 
@@ -63,7 +64,7 @@ impl Pass for Mba {
         "mba"
     }
     fn run(&self, blocks: &mut Blocks) -> bool {
-        mba::simplify(blocks)
+        simplify_expr::simplify(blocks)
     }
 }
 

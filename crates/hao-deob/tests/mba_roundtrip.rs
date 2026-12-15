@@ -1,8 +1,8 @@
 //! hao-obf's MBA substitution vs hao-deob, best-effort.
 //!
-//! hao-obf randomizes the MBA identity per site; hao-deob's reverse-codebook
-//! (`engine::mba`) keys on a fixed subset of shapes, so full recovery is *not*
-//! guaranteed and the obf is never shaped to make it so. What this asserts
+//! hao-obf randomizes the MBA identity per site; hao-deob's symbolic normalizer
+//! (`engine::simplify_expr`) folds algebraically rather than by a fixed shape,
+//! but the obf is never shaped to make recovery succeed. What this asserts
 //! instead is the pair of properties that must always hold:
 //!
 //! 1. hao-obf actually substituted the op (a bitwise op appears, body grew).

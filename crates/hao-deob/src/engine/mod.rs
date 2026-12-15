@@ -14,9 +14,9 @@ pub mod cleanup;
 pub mod dataflow;
 pub mod inline;
 pub mod locals;
-pub mod mba;
 pub mod pass;
 pub mod passes;
+pub mod simplify_expr;
 
 // The IL evaluator now lives in its own crate; re-export so engine passes and
 // protectors keep using `crate::engine::{value, emul, interp}`.
