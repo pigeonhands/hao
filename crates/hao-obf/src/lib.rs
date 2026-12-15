@@ -165,7 +165,7 @@ impl Obfuscator {
     /// all output written through [`write`](Self::write).
     ///
     /// Registers a [`metadata_tricks::UnsortedTables`] protection, whose
-    /// write-time [`writer_hook`](Protection::writer_hook) performs the trick;
+    /// write-time [`on_write`](Protection::on_write) performs the trick;
     /// equivalent to `add_protection(metadata_tricks::UnsortedTables::new())`.
     pub fn with_unsorted_tables(self) -> Self {
         self.add_protection(metadata_tricks::UnsortedTables::new())
@@ -176,7 +176,7 @@ impl Obfuscator {
     /// default; applies to all output written through [`write`](Self::write).
     ///
     /// Registers a [`metadata_tricks::DecoyStream`] protection, whose write-time
-    /// [`writer_hook`](Protection::writer_hook) performs the trick; equivalent
+    /// [`on_write`](Protection::on_write) performs the trick; equivalent
     /// to `add_protection(metadata_tricks::DecoyStream::new())`.
     pub fn with_decoy_stream(self) -> Self {
         self.add_protection(metadata_tricks::DecoyStream::new())
@@ -254,16 +254,14 @@ impl Obfuscator {
     /// after obfuscating, so those take effect; with none of them configured it
     /// is equivalent to [`Module::write`].
     pub fn write(&self, module: &Module) -> Result<Vec<u8>> {
-        // Each protection that contributes a write-time hook adds it to the
-        // writer options, in protection (registration) order. The writer runs
+        // Each protection configures the write in protection (registration)
+        // order, typically by registering write-time hooks. The writer runs
         // every hook's `on_metadata` (mid-build) and `on_image_bytes`
         // (post-serialize) in that order, so a protection can inject metadata
         // tricks or final-image edits when its output is serialized.
         let mut options = hao::dotnet::WriterOptions::default();
         for r in &self.protections {
-            if let Some(hook) = r.protection.writer_hook() {
-                options.add_hook(hook);
-            }
+            r.protection.on_write(&mut options);
         }
 
         #[cfg(feature = "signing")]

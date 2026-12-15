@@ -206,10 +206,15 @@ pub trait Protection: std::any::Any + std::fmt::Debug {
     /// Applies the protection to the module in `cx`.
     fn run(&self, cx: &mut Context<'_>) -> Result<()>;
 
-    /// An optional hook to transform the final written bytes (e.g. append a
-    /// tamper-detection trailer). Applied by [`Obfuscator::write`](crate::Obfuscator::write).
-    fn writer_hook(&self) -> Option<Box<dyn hao::dotnet::WriterHook>> {
-        None
+    /// A chance to configure the write, called with the shared
+    /// [`WriterOptions`](hao::dotnet::WriterOptions) before the module is
+    /// serialized by [`Obfuscator::write`](crate::Obfuscator::write). A
+    /// protection may register any number of write-time hooks (e.g. a
+    /// tamper-detection trailer) via
+    /// [`add_hook`](hao::dotnet::WriterOptions::add_hook), or otherwise adjust
+    /// the options. Defaulted to a no-op.
+    fn on_write(&self, options: &mut hao::dotnet::WriterOptions) {
+        let _ = options;
     }
 }
 

@@ -159,8 +159,8 @@ let signed = Obfuscator::all().with_signing_key(key);
   tricks (the CLR re-sorts tables on load and ignores extra streams) that trip
   naive parsers; they apply to output written through `Obfuscator::write`. Each
   is a thin protection (`protections::metadata_tricks::UnsortedTables` /
-  `DecoyStream`) that contributes a write-time `WriterHook` via
-  `Protection::writer_hook`, so these builders are just
+  `DecoyStream`) that registers a write-time `WriterHook` from its
+  `Protection::on_write`, so these builders are just
   `add_protection(…)` shorthands — a protection of your own can inject metadata
   tricks the same way.
 - `with_signing_key(key)` signs the written image for real (behind the `signing`

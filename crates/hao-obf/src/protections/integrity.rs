@@ -118,10 +118,10 @@ impl Protection for Integrity {
         Ok(())
     }
 
-    fn writer_hook(&self) -> Option<Box<dyn WriterHook>> {
-        Some(Box::new(SignHook {
+    fn on_write(&self, options: &mut hao::dotnet::WriterOptions) {
+        options.add_hook(Box::new(SignHook {
             key: self.key.clone(),
-        }))
+        }));
     }
 }
 

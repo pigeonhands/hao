@@ -1,9 +1,11 @@
 //! The opt-in metadata tricks (unsorted tables, decoy stream), now expressed as
-//! protections that contribute a write-time [`WriterHook`] and aggregated by the
-//! obfuscator's write path.
+//! protections that register their write-time hooks through `on_write` and are
+//! aggregated by the obfuscator's write path.
 
+use hao::dotnet::WriterOptions;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
+use hao_obf::pipeline::Protection;
 use hao_obf::protections::metadata_tricks::{DecoyStream, UnsortedTables};
 use hao_obf::Obfuscator;
 
@@ -123,12 +125,13 @@ fn metadata_tricks_change_the_output_but_still_parse() {
     }
 }
 
-/// The write-time tricks run through the generic protection path
-/// (`add_protection` + the aggregated `writer_hook`s), and the trick actually
-/// lands in the written image: `SORTED = 0` for unsorted tables, an extra
-/// stream for the decoy.
+/// Builds the write directly through the `on_write` push seam: hand each
+/// protection a `WriterOptions` to register its hooks into, then write with
+/// those options. The trick lands in the image exactly as through the
+/// obfuscator's aggregated write path: `SORTED = 0` for unsorted tables, an
+/// extra stream for the decoy.
 #[test]
-fn trick_protections_contribute_writer_hooks() {
+fn trick_protections_register_hooks_via_on_write() {
     let module = sample();
 
     // A plain write advertises a non-zero SORTED mask and the fixed stream set.
@@ -136,12 +139,13 @@ fn trick_protections_contribute_writer_hooks() {
     assert_ne!(sorted_mask(&plain), 0, "plain write sorts its tables");
     let plain_streams = metadata_streams(&plain).len();
 
-    // Registering the protection directly (not the builder) contributes the
-    // unsorted-tables hook, which advertises SORTED = 0.
-    let unsorted = Obfuscator::new()
-        .add_protection(UnsortedTables::new())
-        .write(&module)
-        .expect("unsorted write");
+    // `on_write` lets the UnsortedTables protection register its hook, which
+    // advertises SORTED = 0.
+    let mut options = WriterOptions::default();
+    UnsortedTables::new().on_write(&mut options);
+    let unsorted = module
+        .write_with_options(options)
+        .expect("unsorted write via on_write");
     assert_eq!(
         sorted_mask(&unsorted),
         0,
@@ -152,11 +156,13 @@ fn trick_protections_contribute_writer_hooks() {
         "the unsorted image still reloads"
     );
 
-    // The decoy-stream protection appends an extra metadata stream.
-    let decoy = Obfuscator::new()
-        .add_protection(DecoyStream::new())
-        .write(&module)
-        .expect("decoy write");
+    // Likewise the DecoyStream protection registers a hook that appends an
+    // extra metadata stream.
+    let mut options = WriterOptions::default();
+    DecoyStream::new().on_write(&mut options);
+    let decoy = module
+        .write_with_options(options)
+        .expect("decoy write via on_write");
     let decoy_streams = metadata_streams(&decoy);
     assert_eq!(
         decoy_streams.len(),

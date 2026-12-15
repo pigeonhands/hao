@@ -32,7 +32,7 @@ use crate::Result;
 /// Generates [`BuiltinProtection`] from a single list of `Variant(PassType)`
 /// entries: the enum, [`all`](BuiltinProtection::all), a private `inner`
 /// accessor, and the [`Protection`] impl — which forwards `name`/`run`/
-/// `writer_hook` to the wrapped pass's own methods. One list is the only place
+/// `on_write` to the wrapped pass's own methods. One list is the only place
 /// the variants are named, so the forwarding can never drift from the passes.
 ///
 /// Each entry may carry doc comments (kept on the enum variant) and an optional
@@ -96,8 +96,8 @@ macro_rules! builtin_protections {
                 self.inner().run(cx)
             }
 
-            fn writer_hook(&self) -> Option<Box<dyn hao::dotnet::WriterHook>> {
-                self.inner().writer_hook()
+            fn on_write(&self, options: &mut hao::dotnet::WriterOptions) {
+                self.inner().on_write(options)
             }
         }
     };

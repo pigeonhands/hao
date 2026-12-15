@@ -1,8 +1,9 @@
 //! Write-time metadata tricks, expressed as protections.
 //!
 //! These protections make no change during the transform pass ([`run`] is a
-//! no-op); each contributes a write-time [`WriterHook`] through
-//! [`writer_hook`](Protection::writer_hook), so the trick runs when the module
+//! no-op); each registers a write-time [`WriterHook`](hao::dotnet::WriterHook)
+//! through
+//! [`on_write`](Protection::on_write), so the trick runs when the module
 //! is serialized through [`Obfuscator::write`](crate::Obfuscator::write). This
 //! keeps a write-time trick with the protection that wants it, rather than the
 //! obfuscator poking the writer directly.
@@ -15,7 +16,7 @@
 
 use crate::pipeline::{Context, Protection};
 use crate::Result;
-use hao::dotnet::{DecoyStreamHook, UnsortedTablesHook, WriterHook};
+use hao::dotnet::{DecoyStreamHook, UnsortedTablesHook, WriterOptions};
 
 /// Writes the sort-dependent metadata tables unsorted (advertising
 /// `SORTED = 0`) via an [`UnsortedTablesHook`]. Runtime-legal — the CLR re-sorts
@@ -40,8 +41,8 @@ impl Protection for UnsortedTables {
         Ok(())
     }
 
-    fn writer_hook(&self) -> Option<Box<dyn WriterHook>> {
-        Some(Box::new(UnsortedTablesHook::new()))
+    fn on_write(&self, options: &mut WriterOptions) {
+        options.add_hook(Box::new(UnsortedTablesHook::new()));
     }
 }
 
@@ -68,7 +69,7 @@ impl Protection for DecoyStream {
         Ok(())
     }
 
-    fn writer_hook(&self) -> Option<Box<dyn WriterHook>> {
-        Some(Box::new(DecoyStreamHook::new()))
+    fn on_write(&self, options: &mut WriterOptions) {
+        options.add_hook(Box::new(DecoyStreamHook::new()));
     }
 }

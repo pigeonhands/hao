@@ -73,8 +73,8 @@ impl Protection for AntiTamper {
         Ok(())
     }
 
-    fn writer_hook(&self) -> Option<Box<dyn WriterHook>> {
-        Some(Box::new(TrailerHook))
+    fn on_write(&self, options: &mut hao::dotnet::WriterOptions) {
+        options.add_hook(Box::new(TrailerHook));
     }
 }
 
