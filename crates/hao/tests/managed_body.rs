@@ -1149,6 +1149,84 @@ fn static_field_matches_hand_built() {
     assert_eq!(generated.instructions, expected.instructions);
 }
 
+/// `x is T` (isinst) and `x as T` (unbox.any) lower to the same IL a hand-rolled
+/// `Emitter` body would, carrying the corlib type token.
+#[test]
+fn isinst_and_unbox_match_hand_built() {
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        params(o: object),
+        result: i32 = 0,
+        body {
+            if o is i32 {
+                let v: i32 = o as i32;
+                result = v;
+            }
+            return;
+        },
+    }
+    .unwrap();
+
+    let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
+    let expected = Emitter::build(|e| {
+        let o = e.declare_local(TypeSig::OBJECT);
+        e.ldarg(0).stloc(o);
+        let result = e.declare_local(TypeSig::INT32);
+        e.ldc_i4(0).stloc(result);
+        let done = e.label();
+        e.ldloc(o).isinst(int32.clone());
+        e.if_then(|e| {
+            let v = e.declare_local(TypeSig::INT32);
+            e.ldloc(o).unbox_any(int32.clone()).stloc(v);
+            e.ldloc(v).stloc(result);
+        });
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
+/// `let a: [object] = array(n);` (newarr) plus an object-array store that
+/// auto-boxes an `int` value — the reflection-marshal shape — matches hand-built.
+#[test]
+fn array_alloc_and_autobox_match_hand_built() {
+    let mut module = test_module();
+    let generated = hao::managed_body! {
+        module: &mut module,
+        params(n: i32),
+        result: [object],
+        body {
+            let a: [object] = array(1);
+            a[0] = n;
+            return a;
+        },
+    }
+    .unwrap();
+
+    let object = MemberToken::from(module.corlib_type(SystemType::Object).unwrap());
+    let int32 = MemberToken::from(module.corlib_type(SystemType::Int32).unwrap());
+    let expected = Emitter::build(|e| {
+        let n = e.declare_local(TypeSig::INT32);
+        e.ldarg(0).stloc(n);
+        let result = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
+        let done = e.label();
+        let a = e.declare_local(TypeSig::sz_array(TypeSig::OBJECT));
+        e.ldc_i4(1).newarr(object).stloc(a); // array(1)
+        e.ldloc(a).ldc_i4(0).ldloc(n).box_(int32).stelem_ref(); // a[0] = n (auto-box)
+        e.ldloc(a).stloc(result); // return a;
+        e.branch(OpCode::Br, done);
+        e.mark(done);
+        e.ldloc(result).ret();
+    });
+
+    assert_eq!(generated.locals, expected.locals);
+    assert_eq!(generated.instructions, expected.instructions);
+}
+
 /// The Rust type bound to the in-module `Game.Widget`.
 #[derive(hao::dotnet::bind::DotnetObject)]
 #[dotnet(name = "Game.Widget")]

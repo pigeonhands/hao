@@ -33,6 +33,12 @@
 //! - **static fields** — `let v: Ty = Type::Field;` (`ldsfld`) and
 //!   `Type::Field = v;` / `Type::Field = a <op> b;` (`stsfld`), where `Type` is a
 //!   `types`/`import`-bound type whose static field is resolved from the module;
+//! - **allocation, boxing and casts** — `let a: [T] = array(n);` (`newarr`); `box x`
+//!   as an argument or a `let` source (boxing a value-type local), with an
+//!   `[object]` element store auto-boxing a value; `let v: T = x as T;`
+//!   (`unbox.any`), `let v: T = x as! T;` (`castclass`), and `x is T` as an
+//!   `if`/`while` leaf (`isinst`). The type tokens resolve against the module, so
+//!   these need a `module:`;
 //! - **control flow** — `if`/`for`, an infinite `loop { .. }` (exited by
 //!   `return;`), and a `switch (idx) { case { .. } .. default { .. } }` jump
 //!   table.

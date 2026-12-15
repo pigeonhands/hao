@@ -218,6 +218,58 @@ fn static_field_read_write_lower_to_ldsfld_stsfld() {
 }
 
 #[test]
+fn array_box_cast_forms_lower_to_expected_opcodes() {
+    let s = expand_str(quote! {
+        module: m,
+        types { Foo: class(foo_ty) },
+        methods { take: static &t },
+        params(o: object, n: i32),
+        result: i32 = 0,
+        body {
+            let a: [object] = array(n);   // newarr
+            a[0] = n;                     // auto-box an int into object[]
+            take(box n);                  // box a value-type argument
+            let i: i32 = o as i32;        // unbox.any
+            let f: Foo = o as! Foo;       // castclass
+            if o is i32 { result = i; }   // isinst
+            return;
+        }
+    });
+    assert!(s.contains("newarr"), "array(n) → newarr: {s}");
+    assert!(
+        s.matches("box_").count() >= 2,
+        "a boxed arg and the object-array auto-box both emit box: {s}"
+    );
+    assert!(s.contains("unbox_any"), "x as T → unbox.any: {s}");
+    assert!(s.contains("castclass"), "x as! T → castclass: {s}");
+    assert!(s.contains("isinst"), "x is T → isinst: {s}");
+    // Primitive tokens resolve via the module's corlib, named ones via the
+    // bound TypeSig — both in the fallible preamble.
+    assert!(
+        s.contains("corlib_type") && s.contains("type_def_or_ref"),
+        "type tokens are resolved in the preamble: {s}"
+    );
+}
+
+#[test]
+fn box_of_reference_local_loads_without_boxing() {
+    // A `box` of an already-reference local (object) is a plain load, not a `box`.
+    let s = expand_str(quote! {
+        module: m,
+        methods { take: static &t },
+        params(o: object),
+        result: (),
+        body {
+            take(box o);
+        }
+    });
+    assert!(
+        !s.contains("box_"),
+        "boxing a reference local is a no-op: {s}"
+    );
+}
+
+#[test]
 fn mixed_and_or_precedence_parses() {
     // `a < z || b < z && c < z` parses as `a < z || (b < z && c < z)`.
     let s = expand_str(quote! {

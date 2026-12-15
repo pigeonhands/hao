@@ -102,6 +102,10 @@ pub(crate) enum Arg {
     Ref(Ident),
     /// `null` — a null reference argument (`ldnull`).
     Null,
+    /// `box x` — the value-type local `x` boxed to an object reference
+    /// (`ldloc; box <x's type>`), for an `object` parameter. A reference-typed
+    /// `x` is loaded as-is.
+    Box(Ident),
 }
 
 pub(crate) enum Stmt {
@@ -138,6 +142,28 @@ pub(crate) enum Stmt {
         ty: LocalType,
         arr: Ident,
         idx: Operand,
+    },
+    /// `let a: [T] = array(n);` — allocate a single-dimension array of `T` with
+    /// `n` elements (`newarr`). `n` is a local or an integer literal.
+    LetArrayAlloc {
+        dst: Ident,
+        ty: LocalType,
+        n: Operand,
+    },
+    /// `let o: object = box x;` — the value-type local `x` boxed (`box <x's type>`).
+    LetBox {
+        dst: Ident,
+        ty: LocalType,
+        src: Ident,
+    },
+    /// `let v: T = x as T;` (`unbox.any`) or `let v: T = x as! T;` (`castclass`).
+    /// `target` is the explicit cast type; `unbox` picks the opcode.
+    LetCast {
+        dst: Ident,
+        ty: LocalType,
+        src: Ident,
+        target: LocalType,
+        unbox: bool,
     },
     LetConst {
         dst: Ident,
@@ -368,6 +394,13 @@ pub(crate) enum IfCond {
     Call {
         m: Ident,
         args: Vec<Arg>,
+    },
+    /// `x is T` — a type test (`isinst`): pushes `x` typed as `T` or `null`, which
+    /// the enclosing `if`/`while` consumes with `brtrue`/`brfalse`. `ty` is boxed so
+    /// the (small) [`Cond::Leaf`] variant stays compact.
+    IsInst {
+        x: Ident,
+        ty: Box<LocalType>,
     },
     Truthy(Ident),
 }

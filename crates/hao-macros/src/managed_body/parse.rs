@@ -35,6 +35,8 @@ pub(super) mod kw {
     syn::custom_keyword!(case);
     syn::custom_keyword!(default);
     syn::custom_keyword!(null);
+    syn::custom_keyword!(array);
+    syn::custom_keyword!(is);
 }
 
 impl Parse for Operand {
@@ -133,6 +135,10 @@ pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
             // `null` lexes as an ident, so match it before the bare-local case.
             content.parse::<kw::null>()?;
             out.push(Arg::Null);
+        } else if content.peek(Token![box]) {
+            // `box x` — box the value-type local `x` for an `object` parameter.
+            content.parse::<Token![box]>()?;
+            out.push(Arg::Box(content.parse()?));
         } else if content.peek(Token![ref]) || content.peek(kw::out) {
             // `out x` / `ref x` — pass local `x` by reference (`ldloca`). `out`
             // and `ref` are identical in IL (both a managed pointer); the keyword
@@ -411,6 +417,14 @@ fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
             b,
         });
     }
+    if input.peek(kw::is) {
+        input.parse::<kw::is>()?;
+        let ty: LocalType = input.parse()?;
+        return Ok(IfCond::IsInst {
+            x: first,
+            ty: Box::new(ty),
+        });
+    }
     if input.peek(Token![.]) {
         input.parse::<Token![.]>()?;
         let m: Ident = input.parse()?;
@@ -506,6 +520,22 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         input.parse::<Token![;]>()?;
         return Ok(Stmt::LetLen { dst, arr });
     }
+    // `array(n)` — allocate an array of the declared `[T]` element type (`newarr`).
+    if input.peek(kw::array) && input.peek2(syn::token::Paren) {
+        input.parse::<kw::array>()?;
+        let content;
+        parenthesized!(content in input);
+        let n: Operand = content.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetArrayAlloc { dst, ty, n });
+    }
+    // `box x` — the value-type local `x` boxed into the declared (object) local.
+    if input.peek(Token![box]) {
+        input.parse::<Token![box]>()?;
+        let src: Ident = input.parse()?;
+        input.parse::<Token![;]>()?;
+        return Ok(Stmt::LetBox { dst, ty, src });
+    }
     // `&obj.Field` — the address of a bound local's field (`ldflda`).
     if input.peek(Token![&]) {
         input.parse::<Token![&]>()?;
@@ -582,6 +612,23 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
                 ty,
                 arr: first,
                 idx,
+            });
+        }
+        // `x as T` (`unbox.any`) / `x as! T` (`castclass`).
+        if input.peek(Token![as]) {
+            input.parse::<Token![as]>()?;
+            let bang = input.peek(Token![!]);
+            if bang {
+                input.parse::<Token![!]>()?;
+            }
+            let target: LocalType = input.parse()?;
+            input.parse::<Token![;]>()?;
+            return Ok(Stmt::LetCast {
+                dst,
+                ty,
+                src: first,
+                target,
+                unbox: !bang,
             });
         }
         // binop with a local left operand.
