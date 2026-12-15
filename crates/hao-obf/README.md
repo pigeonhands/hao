@@ -34,7 +34,7 @@ Compressor) run only when added explicitly (the writer-hook ones rely on
 | Anti-tamper (opt-in) | `protections::anti_tamper::AntiTamper` | Appends an FNV-1a-64 hash in a self-describing frame trailer (via a writer hook) and injects a `HaoAntiTamper` `<Module>` check that re-hashes the on-disk image and exits on mismatch. Requires `Obfuscator::write`. |
 | Integrity (opt-in) | `protections::integrity::Integrity` | Signs the image with an ephemeral RSA-2048 key (SHA-256 / PKCS#1 v1.5), appends the signature in a frame trailer (writer hook), and injects a `HaoIntegrity` RSA verify against the embedded public key: fail-closed, and unforgeable without the discarded private key. Behind the default-on `integrity` feature; requires `Obfuscator::write`. |
 | VM (opt-in, per-method) | `protections::vm::Vm` | Virtualizes eligible `int(int…)` methods into custom bytecode run by an emitted interpreter. Each build ships a shuffled opcode-tag alphabet and an xor-encrypted bytecode blob (decrypted by the interpreter's `.cctor` at startup). Heavy; register via `add_protection_for` against a narrow `Scope`. |
-| Compressor (opt-in) | `protections::compressor::Compressor` | Packs the whole (already-obfuscated) assembly: serializes the module, raw-DEFLATE compresses it (via `flate2`, matching .NET `DeflateStream`) and embeds it as a `payload` manifest resource inside a tiny **stub** whose `Main` decompresses the blob, `Assembly.Load`s the inner image and invokes its original entry point (handling `Main()` vs `Main(string[])`). The original types and metadata no longer sit in the shipped file. Runs last and rewrites the module into the stub, so it's opt-in and composes after the other passes. Behind the default-on `compressor` feature. A library (no entry point) is left untouched. Targets both **.NET (Core)** — `DeflateStream`/`CompressionMode` from the `System.IO.Compression` facade — and **.NET Framework**, where those types live in `System.dll` (v4.0.0.0, ECMA-key signed); the stub references the right assembly for the packed image's runtime. The stub keeps the original image **kind/subsystem** (a WinExe stays a GUI app, no console-window flash) and the original assembly **version/culture/flags/public key**. **Incompatible with Integrity**: that pass's cctor hashes the running assembly's own file via `Assembly.Location`, which is empty for a memory-loaded inner module, so enabling both is rejected with a clear error rather than emitting a binary that throws at launch. (Anti-ILDasm's flag likewise lands only on the packed inner blob, not the stub.) **v1 is compression only** — an XOR/encryption layer over the packed blob, and exit-code (`int Main`) propagation, are documented follow-ups; so are **strong-name re-signing** (the public key is carried but the stub is not re-signed) and carrying **assembly/module custom attributes** (e.g. `TargetFrameworkAttribute`) onto the stub — they still live inside the packed inner image. |
+| Compressor (opt-in) | `protections::compressor::Compressor` | Packs the whole (already-obfuscated) assembly: serializes the module, raw-DEFLATE compresses it (via `flate2`, matching .NET `DeflateStream`) and embeds it as a `payload` manifest resource inside a tiny **stub** whose `int Main` decompresses the blob, `Assembly.Load`s the inner image, invokes its original entry point and **propagates its exit code** (handling `Main()` vs `Main(string[])`; an inner `int Main`'s return becomes the stub's, else 0). The original types and metadata no longer sit in the shipped file. Runs last and rewrites the module into the stub, so it's opt-in and composes after the other passes. Behind the default-on `compressor` feature. A library (no entry point) is left untouched. Targets both **.NET (Core)** — `DeflateStream`/`CompressionMode` from the `System.IO.Compression` facade — and **.NET Framework**, where those types live in `System.dll` (v4.0.0.0, ECMA-key signed); the stub references the right assembly for the packed image's runtime. The stub keeps the original image **kind/subsystem** (a WinExe stays a GUI app, no console-window flash) and the original assembly **version/culture/flags/public key**, deep-imports the inner module's **assembly/module custom attributes** (e.g. `TargetFrameworkAttribute`) so they survive the pack, and is itself stamped **anti-ILDasm**. For a strong-named input the stub is **delay-signed** (slot + `STRONG_NAME_SIGNED` reserved for a later `sn -R`), or fully signed from a supplied SNK (`Obfuscator::with_signing_key`, the `signing` feature). **Incompatible with Integrity**: that pass's cctor hashes the running assembly's own file via `Assembly.Location`, which is empty for a memory-loaded inner module, so enabling both is rejected with a clear error rather than emitting a binary that throws at launch. **v1 is compression only** — an XOR/encryption layer over the packed blob is a documented follow-up. |
 
 Anti-tamper and integrity use *self-describing frame trailers* ([`len`][`magic`] framing) and distinct injected types, so enabling both composes: each verify walks the frames from the end of the file and peels any that aren't its own.
 
@@ -48,8 +48,8 @@ but are not in `all()`.
 
 **Planned / out of scope:** fuller control-flow exception-handler support
 (straight-line prefix flattening is done; per-region flattening of the protected
-blocks themselves is deferred), broader vtable-aware rename, and invalid-metadata
-(on the roadmap); x86/native modes and the whole-assembly packer (out of scope).
+blocks themselves is deferred), broader vtable-aware rename, and heavier
+invalid-metadata tricks (on the roadmap); x86/native modes (out of scope).
 
 ```rust
 use hao::prelude::*;
@@ -135,6 +135,34 @@ let only_mine = Obfuscator::new().add_protection(Nopper);
 Draw any randomness from `cx.rng.stream("your-pass-name")` so your choices are reproducible and
 independent of the other passes.
 
+## Write-time options
+
+Some transforms apply when the output is written rather than during the pass
+pipeline, so they are configured on the `Obfuscator` and take effect through
+`Obfuscator::write` (all off/none by default):
+
+```rust
+use hao::dotnet::SnkKey;
+use hao_obf::Obfuscator;
+
+let obfuscator = Obfuscator::all()
+    .with_unsorted_tables()   // emit sort-dependent metadata tables unsorted
+    .with_decoy_stream();     // append an unreferenced decoy metadata stream
+
+// Strong-name sign the output with a full SNK (the `signing` feature):
+let key = SnkKey::from_snk(&snk_bytes)?;
+let signed = Obfuscator::all().with_signing_key(key);
+```
+
+- `with_unsorted_tables()` / `with_decoy_stream()` are runtime-legal metadata
+  tricks (the CLR re-sorts tables on load and ignores extra streams) that trip
+  naive parsers; they apply to **all** output written through `Obfuscator::write`.
+- `with_signing_key(key)` signs the written image for real (behind the `signing`
+  feature, which enables `hao/signing`). Without a key, a module that already
+  carries a strong-name public key — e.g. a compressor stub that inherited one —
+  is **delay-signed** so the signature slot and flag are in place for a later
+  `sn -R`.
+
 ## Command line
 
 The crate is also a binary. With no `--only`, it runs the default set
@@ -174,5 +202,12 @@ The `compressor` feature (on by default) enables the Compressor packer; it pulls
 in `flate2` for build-time DEFLATE compression (the runtime decompression is
 BCL-only, via `System.IO.Compression.DeflateStream`). Disable it with
 `--no-default-features`.
+
+The `signing` feature (off by default) enables the strong-name write path
+(`Obfuscator::with_signing_key` and the automatic delay-sign of a module that
+carries a public key), turning on `hao/signing` and its RSA/SHA deps. Both paths
+are behind the feature; delay-signing just needs no private key (a public-only
+key reserves the slot and sets the flag), while a real signature needs a full
+SNK.
 
 The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection).

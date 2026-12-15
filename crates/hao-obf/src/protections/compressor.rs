@@ -13,8 +13,8 @@
 //! there is nothing to invoke.
 //!
 //! v1 is compression only: there is no encryption layer over the blob yet (a
-//! documented follow-up). Exit-code propagation is also deferred — the stub is
-//! a `static void Main(string[])` that ignores the inner entry point's return.
+//! documented follow-up). The stub is a `static int Main(string[])` that
+//! propagates the inner entry point's exit code (its `int` return, else 0).
 
 use std::io::Write;
 
@@ -24,7 +24,8 @@ use flate2::Compression;
 use crate::pipeline::{Context, Protection};
 use crate::Result;
 use hao::prelude::well_known::{
-    MemoryStreamMethod, StreamMethod, SystemIoType, SystemReflectionType, SystemType,
+    MemoryStreamMethod, StreamMethod, SystemIoType, SystemReflectionType,
+    SystemRuntimeCompilerServicesType, SystemType,
 };
 use hao::prelude::*;
 
@@ -36,6 +37,9 @@ const ECMA_TOKEN: [u8; 8] = [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89];
 /// The manifest-resource name the packed image is stored under and the loader
 /// reads back.
 const RESOURCE_NAME: &str = "payload";
+
+/// The attribute that suppresses `ildasm`, stamped on the shipped stub.
+const SUPPRESS_ILDASM: &str = "SuppressIldasmAttribute";
 
 /// The type the [`integrity`](super::integrity) pass injects (namespace, name).
 /// Its presence marks a module whose `<Module>` cctor does a self-file hash
@@ -79,10 +83,6 @@ impl Protection for Compressor {
             ));
         }
 
-        // NOTE: anti-ILDasm's SuppressIldasm flag is applied to the inner module
-        // and so ends up only on the packed blob, not the shipped stub (ILDasm
-        // can still open the stub). Not fixed here.
-
         // Capture the identity of the inner assembly, then serialize it (with
         // every prior protection already applied) to the bytes we will pack.
         let assembly_name = cx.module.assembly_name();
@@ -102,6 +102,16 @@ impl Protection for Compressor {
         build_loader(&mut stub, runtime)?;
         identity.apply(&mut stub);
 
+        // Deep-import the inner module's assembly/module custom attributes onto
+        // the stub before the swap drops the inner module (and its reference
+        // tables the import reads).
+        carry_attributes(&mut stub, cx.module)?;
+
+        // The shipped stub is always marked anti-ILDasm: its loader IL would
+        // otherwise be trivially disassemblable. On the inner module the flag
+        // only ever rode in via the packed blob.
+        suppress_ildasm(&mut stub)?;
+
         *cx.module = stub;
         cx.report_count(1, "assembly packed");
         Ok(())
@@ -115,16 +125,57 @@ fn raw_deflate(data: &[u8]) -> Result<Vec<u8>> {
     Ok(encoder.finish()?)
 }
 
+/// Deep-imports the inner module's assembly-level (`[assembly: ...]`) and
+/// module-level (`[module: ...]`) custom attributes onto the freshly built
+/// `stub`, so markers like `TargetFrameworkAttribute` survive the pack rather
+/// than being left only inside the embedded blob.
+///
+/// Each attribute's constructor reference is rewritten through hao's
+/// `import_foreign_*` family (pulling in its attribute type and assembly); the
+/// encoded argument blob is copied verbatim. Must run while `inner` — the module
+/// about to be replaced — is still alive, since the import reads its reference
+/// tables (the inner [`Module`]'s `Drop` clears them on the swap).
+fn carry_attributes(stub: &mut Module, inner: &Module) -> Result<()> {
+    if let (Some(dest), Some(source)) = (stub.assembly.clone(), inner.assembly.clone()) {
+        let attributes = source.get().custom_attributes.clone();
+        for attribute in &attributes {
+            let imported = stub.import_foreign_custom_attribute(attribute, inner)?;
+            dest.get_mut().custom_attributes.push(imported);
+        }
+    }
+
+    let dest = stub.module.clone();
+    let attributes = inner.module.get().custom_attributes.clone();
+    for attribute in &attributes {
+        let imported = stub.import_foreign_custom_attribute(attribute, inner)?;
+        dest.get_mut().custom_attributes.push(imported);
+    }
+    Ok(())
+}
+
+/// Stamps `System.Runtime.CompilerServices.SuppressIldasmAttribute` on the stub
+/// assembly, deduped against any copy [`carry_attributes`] already brought over
+/// from an inner module that had the anti-ILDasm protection applied.
+fn suppress_ildasm(stub: &mut Module) -> Result<()> {
+    let ctor = stub.corlib_attribute(SystemRuntimeCompilerServicesType::SuppressIldasmAttribute)?;
+    let attribute = CustomAttribute::without_arguments(ctor);
+    if let Some(assembly) = stub.assembly.clone() {
+        let mut assembly = assembly.get_mut();
+        let already = assembly
+            .custom_attributes
+            .iter()
+            .any(|c| c.type_name().ends_with(SUPPRESS_ILDASM));
+        if !already {
+            assembly.custom_attributes.push(attribute);
+        }
+    }
+    Ok(())
+}
+
 /// The inner assembly's identity, captured before packing so the stub presents
 /// the same version/culture/strong-name key rather than repacking as a bare
-/// `1.0.0.0`, culture-neutral assembly.
-///
-/// Assembly- and module-level custom attributes (e.g. `TargetFrameworkAttribute`)
-/// are *not* carried over: every reference entry (`MemberRef`/`TypeRef`/...) the
-/// attributes hang off is owned by the inner [`Module`], whose `Drop` clears
-/// those entries once it is replaced by the stub, so a shallow copy is wiped and
-/// a faithful copy would need a hao-side deep-import API (a documented
-/// follow-up). The attributes still live, intact, inside the packed inner image.
+/// `1.0.0.0`, culture-neutral assembly. (Custom attributes are carried
+/// separately by [`carry_attributes`].)
 #[derive(Default)]
 struct Identity {
     version: Version,
@@ -215,7 +266,7 @@ fn import_compression_types(
     Ok((deflate_ty, compression_mode_ty))
 }
 
-/// Builds the `Loader` type with a `static void Main(string[])` that mirrors the
+/// Builds the `Loader` type with a `static int Main(string[])` that mirrors the
 /// validated C# stub and sets it as `module`'s entry point:
 ///
 /// ```text
@@ -227,10 +278,15 @@ fn import_compression_types(
 /// var asm = Assembly.Load(ms.ToArray());
 /// var ep = asm.EntryPoint;
 /// object[] a = ep.GetParameters().Length == 0 ? null : new object[] { args };
-/// ep.Invoke(null, a);
+/// return ep.Invoke(null, a) is int code ? code : 0;
 /// ```
+///
+/// The `int` return propagates the inner entry point's own exit code: an
+/// `int Main` boxes its result through `MethodInfo.Invoke`, while a `void Main`
+/// (or a non-`int` return) yields `null` and the stub returns 0.
 fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
     let object = module.corlib_type(SystemType::Object)?;
+    let int32 = module.corlib_type(SystemType::Int32)?;
 
     // Types from the well-known catalog.
     let assembly_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
@@ -298,6 +354,7 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
     )?;
 
     let object_token = object.clone();
+    let int32_token = int32.clone();
     let body = Emitter::build(move |e| {
         let rs = e.declare_local(stream_sig.clone());
         let ds = e.declare_local(stream_sig.clone());
@@ -353,13 +410,22 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
         e.stloc(args);
         e.mark(done);
 
-        // ep.Invoke(null, a)
+        // return ep.Invoke(null, a) is int code ? code : 0;
+        let is_int = e.label();
         e.ldloc(ep);
         e.ldnull();
         e.ldloc(args);
         e.emit(Instruction::callvirt(invoke.clone()));
+        e.isinst(int32_token.clone());
+        e.dup();
+        e.branch(OpCode::Brtrue, is_int);
+        // Not an int (void entry / non-int return): drop the null, return 0.
         e.pop();
-
+        e.ldc_i4(0);
+        e.ret();
+        // Boxed int: unbox to its value and return it as the exit code.
+        e.mark(is_int);
+        e.unbox_any(int32_token.clone());
         e.ret();
     });
 
@@ -373,7 +439,7 @@ fn build_loader(module: &mut Module, runtime: TargetRuntime) -> Result<()> {
         Method::new(
             MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
             "Main",
-            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::sz_array(TypeSig::STRING)]),
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::sz_array(TypeSig::STRING)]),
         )
         .with_body(body),
     );

@@ -143,6 +143,60 @@ fn packed_executable_still_runs_with_args() {
     );
 }
 
+/// A console program whose `int Main(string[])` returns a fixed exit code, to
+/// check the stub propagates the inner entry point's return value.
+fn exit_code_module(code: i32) -> Module {
+    let mut module = Module::new("Exit", ModuleKind::Console, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::sz_array(TypeSig::STRING)]),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldc_i4(code).ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+#[test]
+fn packed_executable_propagates_the_exit_code() {
+    let mut module = exit_code_module(7);
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let data = module.write().expect("write");
+
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("compressor_exit");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Exit.dll"), &data).unwrap();
+    std::fs::write(
+        dir.join("Exit.runtimeconfig.json"),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+
+    let Ok(status) = Command::new("dotnet").arg(dir.join("Exit.dll")).status() else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert_eq!(
+        status.code(),
+        Some(7),
+        "the stub returned the inner entry point's exit code"
+    );
+}
+
 /// A minimal console/GUI program: a `Program.Main(string[])` that just returns,
 /// so it can be packed and written for any target runtime without external
 /// dependencies beyond the core library.
@@ -286,6 +340,112 @@ fn framework_module_uses_system_ecma_refs() {
         other => panic!("DeflateStream should resolve through an assembly ref, got {other:?}"),
     };
     assert_eq!(scope_asm, "System");
+}
+
+#[test]
+fn carries_assembly_and_module_custom_attributes() {
+    // An inner module carrying an assembly-level attribute (with an argument)
+    // and a module-level attribute must have both deep-imported onto the stub,
+    // surviving a reload — not left only inside the packed blob.
+    let mut module = minimal_exe(ModuleKind::Console, TargetRuntime::NetCore(9));
+
+    // [assembly: TargetFrameworkAttribute(".NETCoreApp,Version=v9.0")]
+    let tfa = module
+        .corlib_type(("System.Runtime.Versioning", "TargetFrameworkAttribute"))
+        .unwrap();
+    let tfa_ctor: CustomAttributeCtor = module
+        .import_method_on(
+            &tfa,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::STRING]),
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let tfa_value = CustomAttributeValue {
+        fixed: vec![".NETCoreApp,Version=v9.0".into()],
+        named: vec![],
+    };
+    let tfa_attr = CustomAttribute::new(tfa_ctor, &tfa_value).unwrap();
+    let tfa_blob = tfa_attr.value.clone();
+    module
+        .assembly
+        .as_ref()
+        .unwrap()
+        .get_mut()
+        .custom_attributes
+        .push(tfa_attr);
+
+    // [module: CompilerGeneratedAttribute]
+    let cg_ctor = module
+        .corlib_attribute((
+            "System.Runtime.CompilerServices",
+            "CompilerGeneratedAttribute",
+        ))
+        .unwrap();
+    module
+        .module
+        .get_mut()
+        .custom_attributes
+        .push(CustomAttribute::without_arguments(cg_ctor));
+
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let bytes = module.write().expect("write stub");
+    let reloaded = Module::from_bytes(&bytes).expect("reload");
+
+    let assembly = reloaded.assembly.as_ref().expect("stub assembly").clone();
+    let carried = assembly
+        .get()
+        .custom_attributes
+        .iter()
+        .find(|a| a.type_name().ends_with("TargetFrameworkAttribute"))
+        .cloned()
+        .expect("the assembly-level TargetFrameworkAttribute was carried onto the stub");
+    assert_eq!(
+        carried.value, tfa_blob,
+        "the attribute's encoded argument blob survived verbatim"
+    );
+
+    assert!(
+        reloaded
+            .module
+            .get()
+            .custom_attributes
+            .iter()
+            .any(|a| a.type_name().ends_with("CompilerGeneratedAttribute")),
+        "the module-level attribute was carried onto the stub"
+    );
+}
+
+#[test]
+fn stub_is_marked_anti_ildasm() {
+    // The shipped stub is always anti-ILDasm, even when the compressor runs
+    // alone (no anti-ildasm pass): its loader IL would otherwise be trivially
+    // disassemblable.
+    let mut module = minimal_exe(ModuleKind::Console, TargetRuntime::NetCore(9));
+    Obfuscator::new()
+        .add_protection(Compressor::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let bytes = module.write().expect("write stub");
+    let reloaded = Module::from_bytes(&bytes).expect("reload");
+
+    let assembly = reloaded.assembly.as_ref().expect("stub assembly").clone();
+    let suppress: Vec<_> = assembly
+        .get()
+        .custom_attributes
+        .iter()
+        .filter(|a| a.type_name() == "System.Runtime.CompilerServices.SuppressIldasmAttribute")
+        .cloned()
+        .collect();
+    assert_eq!(
+        suppress.len(),
+        1,
+        "the stub assembly carries exactly one SuppressIldasmAttribute"
+    );
 }
 
 #[cfg(feature = "integrity")]

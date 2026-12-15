@@ -27,6 +27,13 @@ integrity = ["dep:rsa", "dep:sha2"]
 # Whole-assembly compressor/packer. On by default; disable with
 # --no-default-features to drop the DEFLATE dependency.
 compressor = ["dep:flate2"]
+# Strong-name signing on the output write path (real signing of a stub/module
+# from a full SNK). Off by default; enables hao's `signing` feature (RSA/SHA).
+signing = ["hao/signing"]
+
+[dev-dependencies]
+# For inspecting the written PE's COR20 header (strong-name flag) in tests.
+pewter = "0.0.13"
 
 [package.metadata.docs.rs]
 all-features = true
