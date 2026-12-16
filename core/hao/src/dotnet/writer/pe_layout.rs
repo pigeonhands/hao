@@ -23,19 +23,24 @@ use crate::dotnet::module::ModuleKind;
 pub(super) fn fix_section_overlaps(image: &mut PEImageDef, section_alignment: usize) {
     // Sections are sorted by VA in PEImageDef. Collect the relocations first.
     let mut deltas: Vec<(u32, u32, u32)> = Vec::new(); // (old_va, new_va, old_vsize)
+    let mut unmoved: Vec<(u32, u32)> = Vec::new(); // (va, end) of sections left in place
     let mut prev_end: usize = 0;
     for section in image.sections.iter_mut() {
         let va = section.virtual_address as usize;
+        let size = section.virtual_size().max(section.data.len());
         if prev_end > va {
             // This section overlaps the previous one. Push it forward.
             let new_va = align_up(prev_end, section_alignment) as u32;
             let old_va = section.virtual_address;
-            let old_vsize = section.virtual_size().max(section.data.len()) as u32;
-            deltas.push((old_va, new_va, old_vsize));
+            deltas.push((old_va, new_va, size as u32));
             section.virtual_address = new_va;
+        } else {
+            unmoved.push((
+                section.virtual_address,
+                section.virtual_address + size as u32,
+            ));
         }
-        prev_end =
-            section.virtual_address as usize + section.virtual_size().max(section.data.len());
+        prev_end = section.virtual_address as usize + size;
     }
 
     if deltas.is_empty() {
@@ -45,9 +50,16 @@ pub(super) fn fix_section_overlaps(image: &mut PEImageDef, section_alignment: us
     // Adjust data directories that point into moved sections.
     relocate_data_directories(&mut image.optional_header.data_directories, &deltas);
 
-    // Also adjust the PE entry point RVA if it was in a moved section.
+    // Adjust the PE entry point only if it pointed into a section that actually
+    // moved. The startup stub lives at the end of the (grown) stub section, whose
+    // tail can fall inside a later section's *old* VA range — the very overlap
+    // that forced the later section to move. Remapping by that section's delta
+    // would wrongly bump the entry point, so skip when it already lands in an
+    // unmoved section's final range (the normal case: the stub section is first
+    // and never moves).
     let entry = image.optional_header.standard_fields.address_of_entry_point;
-    if entry != 0 {
+    let in_unmoved = unmoved.iter().any(|&(va, end)| entry >= va && entry < end);
+    if entry != 0 && !in_unmoved {
         for &(old_va, new_va, old_vsize) in &deltas {
             if entry >= old_va && entry < old_va.saturating_add(old_vsize) {
                 image.optional_header.standard_fields.address_of_entry_point =

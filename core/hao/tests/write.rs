@@ -568,6 +568,42 @@ fn roundtrip_entry_point_valid() {
     );
 }
 
+/// A tight type-forwarder facade such as `netstandard.dll` once produced a PE
+/// entry point 0x2000 past the real startup stub: the stub sits at the end of the
+/// grown `.text`, whose tail fell inside `.rsrc`'s old VA range, so the
+/// overlap-fixer bumped the entry point into `.rsrc`. The write must be idempotent
+/// and the entry point must decode to the real `FF 25` thunk.
+#[test]
+fn entry_point_survives_section_overlap() {
+    use pewter::pe::definition::PEImageDef;
+
+    let Some(dir) = hao::resolver::PathAssemblyResolver::find_framework_dir() else {
+        return;
+    };
+    let Ok(module) = Module::from_path_no_resolve(dir.join("netstandard.dll")) else {
+        return;
+    };
+    let first = module.write().unwrap();
+    let second = Module::from_bytes(&first).unwrap().write().unwrap();
+    assert_eq!(first, second, "write must be idempotent");
+
+    let image = PEImageDef::parse(&first).unwrap();
+    let entry = image.optional_header.standard_fields.address_of_entry_point;
+    if entry == 0 {
+        return;
+    }
+    // The 32-bit startup stub is `FF 25 <abs addr>`. If the entry point were bumped
+    // into `.rsrc`, these bytes would be resource data, not the thunk.
+    let bytes = image
+        .data_at_rva(entry)
+        .expect("entry point RVA has no data");
+    assert_eq!(
+        &bytes[..2],
+        &[0xFF, 0x25],
+        "entry point 0x{entry:x} does not land on the startup stub"
+    );
+}
+
 #[test]
 fn modulepe_carries_pe_and_round_trips() {
     let sample = sample!();
