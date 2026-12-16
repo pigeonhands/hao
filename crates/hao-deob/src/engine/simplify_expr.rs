@@ -20,6 +20,7 @@
 //!   (a&b) + (a^b)    ->  a | b
 //!   (a|b) − (a^b)    ->  a & b
 //!   (a|b) − (a&b)    ->  a ^ b
+//!   (a&b) + (a|b)    ->  a + b
 //! ```
 //!
 //! Because the form is canonical these fire no matter how the obfuscator ordered
@@ -29,8 +30,22 @@
 //! `add`/`sub`/`mul`/`and`/`or`/`xor`/`neg`/`not`); any other instruction —
 //! `conv`, shifts, `div`/`rem`, `ldc.i8`, loads through a pointer, a call —
 //! bounds the window, so every lifted value keeps `int32` semantics.
+//!
+//! **Interleaved / procedural MBA** spills every subterm into a temporary
+//! (`t0 = a^b; t1 = a&b; …; t0 + 2·t1`) so that a `stloc`/`ldloc` — neither of
+//! which is liftable — bounds every window and the expression never coalesces.
+//! [`simplify`] defeats this with *symbolic single-definition forwarding*: a local
+//! that is stored exactly once in the method and never address-taken, whose store
+//! is fed by a complete liftable window, is bound to that window's normal form;
+//! later reads of it substitute the value symbolically, re-coalescing the
+//! expression so the `Lin` identities fire. A binding is recorded only when every
+//! leaf in it is **stable** from the store onward — an arg never written
+//! (`starg`/`ldarga`) or a forwardable local whose store has already executed in
+//! the same block — so the rewrite never depends on a particular obfuscator and
+//! stays sound against self-reference (`t = t + 1`) or a root reassigned between
+//! the store and a read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hao::dotnet::il::{Const, Instruction, OpCode};
 
@@ -309,6 +324,15 @@ fn apply_mba_rules(lin: &mut Lin) -> bool {
             lin.add_term(bit_atom(BitOp::Xor, &x, &y), c.or);
             return true;
         }
+        // (a&b) + (a|b) = a + b — holds for all integers; moves the pair of bit
+        // atoms back into linear leaf terms. This re-coalesces the residue an
+        // interleaved expansion of `a + b` leaves (e.g. `2a + 2b − (a&b) − (a|b)`).
+        if c.and != 0 && c.or == c.and {
+            remove_bit(lin, BitOp::And, &x, &y);
+            remove_bit(lin, BitOp::Or, &x, &y);
+            *lin = lin.clone().add(&x.scaled(c.and)).add(&y.scaled(c.and));
+            return true;
+        }
     }
     false
 }
@@ -393,11 +417,19 @@ fn window_len(code: &[Instruction]) -> usize {
     best
 }
 
-/// Evaluates a validated single-value window into its normal form.
-fn lift(window: &[Instruction]) -> Lin {
+/// Evaluates a validated single-value window into its normal form, substituting
+/// any forwarded local (bound in `env`) with its symbolic value.
+fn lift(window: &[Instruction], env: &BTreeMap<u16, Lin>) -> Lin {
     let mut stack: Vec<Lin> = Vec::new();
     for insn in window {
         match classify(insn).expect("window is all liftable") {
+            Kind::Load(Leaf::Local(i)) => {
+                stack.push(
+                    env.get(&i)
+                        .cloned()
+                        .unwrap_or_else(|| Lin::leaf(Leaf::Local(i))),
+                );
+            }
             Kind::Load(leaf) => stack.push(Lin::leaf(leaf)),
             Kind::Const(v) => stack.push(Lin::constant(v)),
             Kind::Unary(op) => {
@@ -502,22 +534,148 @@ fn emit_atom(out: &mut Vec<Instruction>, atom: &Atom) {
     }
 }
 
+// --- symbolic local forwarding ----------------------------------------------
+
+/// The local slot a `stloc` writes, if `insn` is one.
+fn store_local_of(insn: &Instruction) -> Option<u16> {
+    use hao::dotnet::il::Operand;
+    use OpCode::*;
+    Some(match (insn.opcode, &insn.operand) {
+        (Stloc_0, _) => 0,
+        (Stloc_1, _) => 1,
+        (Stloc_2, _) => 2,
+        (Stloc_3, _) => 3,
+        (Stloc | Stloc_S, Operand::Local(i)) => *i,
+        _ => return None,
+    })
+}
+
+/// Locals safe to *symbolically forward*: stored exactly once in the whole method
+/// and never address-taken (`ldloca`). Single-def + non-aliased means the slot
+/// holds one value for its whole life after that store, which is what makes
+/// substituting its value at a later read sound. Def-before-use and block-locality
+/// are enforced separately by the forward walk in [`simplify`].
+fn forwardable_locals(blocks: &Blocks) -> BTreeSet<u16> {
+    let mut store_count: BTreeMap<u16, u32> = BTreeMap::new();
+    let mut aliased: BTreeSet<u16> = BTreeSet::new();
+    for block in &blocks.blocks {
+        for insn in &block.instructions {
+            if let Some(t) = store_local_of(insn) {
+                *store_count.entry(t).or_insert(0) += 1;
+            }
+            if matches!(insn.opcode, OpCode::Ldloca | OpCode::Ldloca_S) {
+                if let hao::dotnet::il::Operand::Local(i) = insn.operand {
+                    aliased.insert(i);
+                }
+            }
+        }
+    }
+    store_count
+        .into_iter()
+        .filter(|&(t, n)| n == 1 && !aliased.contains(&t))
+        .map(|(t, _)| t)
+        .collect()
+}
+
+/// Args whose value is *not* stable across the method — written with `starg` or
+/// address-taken with `ldarga`. An `Arg` leaf of such an arg must not be frozen
+/// into a forwarded binding.
+fn unstable_args(blocks: &Blocks) -> BTreeSet<u16> {
+    let mut out = BTreeSet::new();
+    for block in &blocks.blocks {
+        for insn in &block.instructions {
+            if matches!(
+                insn.opcode,
+                OpCode::Starg | OpCode::Starg_S | OpCode::Ldarga | OpCode::Ldarga_S
+            ) {
+                if let hao::dotnet::il::Operand::Arg(i) = insn.operand {
+                    out.insert(i);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether every leaf in `lin` is stable from the current program point onward, so
+/// substituting `lin` for a local at any later read is sound: an arg that is never
+/// written (`!unstable_args`), or a forwardable local whose single store has
+/// already executed in this block (`frozen`). Forwarded locals are already
+/// expanded away by [`lift`], so the only `Local` leaves left are non-forwarded
+/// roots, which must be frozen.
+fn leaves_stable(
+    lin: &Lin,
+    unstable_args: &BTreeSet<u16>,
+    forwardable: &BTreeSet<u16>,
+    frozen: &BTreeSet<u16>,
+) -> bool {
+    lin.terms
+        .keys()
+        .all(|atom| atom_leaves_stable(atom, unstable_args, forwardable, frozen))
+}
+
+fn atom_leaves_stable(
+    atom: &Atom,
+    unstable_args: &BTreeSet<u16>,
+    forwardable: &BTreeSet<u16>,
+    frozen: &BTreeSet<u16>,
+) -> bool {
+    match atom {
+        Atom::Leaf(Leaf::Arg(a)) => !unstable_args.contains(a),
+        Atom::Leaf(Leaf::Local(x)) => forwardable.contains(x) && frozen.contains(x),
+        Atom::Bit(_, a, b) | Atom::Mul(a, b) => {
+            leaves_stable(a, unstable_args, forwardable, frozen)
+                && leaves_stable(b, unstable_args, forwardable, frozen)
+        }
+    }
+}
+
 // --- the pass ----------------------------------------------------------------
 
 /// Normalizes every straight-line integer expression window in `blocks` to its
 /// canonical form and re-emits the minimal IL. Returns whether anything changed.
+///
+/// Within each block it also forwards single-definition temporaries symbolically
+/// (see the module docs), so interleaved/procedural MBA — which spills every
+/// subterm to a temp — re-coalesces and folds. Dead stores the forwarding leaves
+/// behind are removed by [`cleanup`](crate::engine::cleanup) and
+/// [`locals`](crate::engine::locals) in the enclosing block fixpoint.
 pub fn simplify(blocks: &mut Blocks) -> bool {
+    let forwardable = forwardable_locals(blocks);
+    let unstable_args = unstable_args(blocks);
     let mut changed = false;
     for block in &mut blocks.blocks {
         let code = &mut block.instructions;
+        // Per-block forwarding state: `env` maps a slot to its symbolic value,
+        // `frozen` is the set of forwardable slots whose store we have passed (so
+        // a bare `Local` leaf of one is stable from here on).
+        let mut env: BTreeMap<u16, Lin> = BTreeMap::new();
+        let mut frozen: BTreeSet<u16> = BTreeSet::new();
         let mut i = 0;
         while i < code.len() {
             let len = window_len(&code[i..]);
             if len == 0 {
+                // A store to a forwardable slot freezes it for later reads.
+                if let Some(t) = store_local_of(&code[i]) {
+                    if forwardable.contains(&t) {
+                        frozen.insert(t);
+                    }
+                }
                 i += 1;
                 continue;
             }
-            let normalized = emit_lin(&reduce(lift(&code[i..i + len])));
+            let lin = reduce(lift(&code[i..i + len], &env));
+            // If this complete window feeds a store to a forwardable slot, bind it
+            // — but only when every leaf is stable from here on, so a later
+            // substitution is sound.
+            if let Some(t) = code.get(i + len).and_then(store_local_of) {
+                if forwardable.contains(&t)
+                    && leaves_stable(&lin, &unstable_args, &forwardable, &frozen)
+                {
+                    env.insert(t, lin.clone());
+                }
+            }
+            let normalized = emit_lin(&lin);
             if normalized != code[i..i + len] {
                 code.splice(i..i + len, normalized.iter().cloned());
                 changed = true;
@@ -694,6 +852,55 @@ mod tests {
             }),
             ["c42"]
         );
+    }
+
+    #[test]
+    fn forwards_single_def_temps_to_coalesce_interleaved_mba() {
+        // Interleaved form of `a + b`: each subterm spilled to a fresh temp, then
+        // read back —  t0 = a ^ b;  t1 = a & b;  t0 + 2*t1.
+        let out = simp(|e| {
+            e.ldarg(0);
+            e.ldarg(1);
+            e.op(OpCode::Xor);
+            e.stloc(0);
+            e.ldarg(0);
+            e.ldarg(1);
+            e.op(OpCode::And);
+            e.stloc(1);
+            e.ldloc(0);
+            e.ldloc(1);
+            e.ldc_i4(2);
+            e.op(OpCode::Mul);
+            e.op(OpCode::Add);
+            e.ret();
+        });
+        // The spill reads are forwarded symbolically and the expression coalesces
+        // back to `a + b`. (The now-dead stores are left for cleanup/prune-locals.)
+        assert!(
+            !out.iter().any(|t| t == "loc0" || t == "loc1"),
+            "spill reads forwarded away: {out:?}"
+        );
+        assert_eq!(
+            &out[out.len() - 3..],
+            ["arg0", "arg1", "Add"],
+            "coalesced tail: {out:?}"
+        );
+    }
+
+    #[test]
+    fn does_not_forward_self_referential_store() {
+        // `t0 = t0 + 1` reads t0 *before* its (single) store, so t0 is not frozen
+        // when the store is reached — forwarding it would be unsound, so the later
+        // read must stay a real `ldloc`.
+        let out = simp(|e| {
+            e.ldloc(0);
+            e.ldc_i4(1);
+            e.op(OpCode::Add);
+            e.stloc(0);
+            e.ldloc(0);
+            e.ret();
+        });
+        assert_eq!(out, ["loc0", "c1", "Add", "Stloc_0", "loc0"], "{out:?}");
     }
 
     #[test]
