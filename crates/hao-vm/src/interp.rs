@@ -23,6 +23,7 @@ use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
 pub use crate::statics::StaticStore;
 use crate::value::{Object, ObjectState, Value};
+use crate::vm::{OpCodeHandle, Vm};
 use crate::{intrinsics, opcodes};
 
 /// Instructions executed before giving up — guards loops and non-termination.
@@ -174,6 +175,11 @@ pub struct VmOptions<'a> {
     /// resources, environment, debugger). Default is fully sandboxed — see
     /// [`Host`].
     pub host: Host<'a>,
+    /// The VM whose per-opcode handles drive this run, or `None` (the default)
+    /// for the plain interpreter (every opcode uses its built-in semantics). Set
+    /// it to restrict the runnable opcodes (sandboxing untrusted IL) or to
+    /// override/trace specific opcodes — see [`Vm`].
+    pub vm: Option<&'a Vm>,
     /// Initialize types as .NET does (`false` by default): a type's static
     /// constructor runs on its first use in a run (a static field read or
     /// written, or a method of it run), once per [`StaticStore`]. Off, statics
@@ -187,6 +193,7 @@ impl std::fmt::Debug for VmOptions<'_> {
         f.debug_struct("VmOptions")
             .field("limits", &self.limits)
             .field("host", &self.host)
+            .field("vm", &self.vm.is_some())
             .field("init_types", &self.init_types)
             .finish()
     }
@@ -405,7 +412,7 @@ fn init_owner(
 /// the program counter next. This is the unit the single opcode-semantics core
 /// ([`builtin_step`]) speaks, so the concrete pc-loop (here) and later an
 /// abstract driver share one set of handlers.
-pub(crate) enum Step {
+pub enum Step {
     /// Fall through to the next instruction (`pc + 1`).
     Advance,
     /// Jump to an absolute instruction index.
@@ -421,7 +428,7 @@ pub(crate) enum Step {
 /// instruction stream + pc (for branch targets and the call-site lookups that
 /// read neighbouring instructions). Built fresh per instruction over reborrows,
 /// so it holds no state of its own beyond `pc`.
-pub(crate) struct Ctx<'c, 'm> {
+pub struct Ctx<'c, 'm> {
     pub opts: VmOptions<'m>,
     pub statics: &'c mut StaticStore,
     pub depth: usize,
@@ -499,7 +506,19 @@ pub(crate) fn run(
             code,
             pc,
         };
-        match builtin_step(insn, &mut emu, &mut ctx) {
+        // Dispatch through the VM's per-opcode handle when one is installed;
+        // with none, every opcode uses its built-in semantics.
+        let step = match opts.vm {
+            None => builtin_step(insn, &mut emu, &mut ctx),
+            Some(vm) => match vm.handle(insn.opcode) {
+                OpCodeHandle::Default => builtin_step(insn, &mut emu, &mut ctx),
+                OpCodeHandle::Handler(f) => f(insn, &mut emu, &mut ctx),
+                // A disabled opcode is unavailable in this VM: stop the run.
+                // (The configurable on-missing policy lands in a later phase.)
+                OpCodeHandle::Disabled => Step::Bail,
+            },
+        };
+        match step {
             Step::Advance => pc += 1,
             Step::Jump(to) => pc = to,
             Step::Return(v) => return Some(v),
@@ -514,7 +533,7 @@ pub(crate) fn run(
 /// This is the single opcode-semantics core shared by the concrete driver
 /// ([`run`]) and, later, the abstract emulator — a `Bail` is the "couldn't
 /// evaluate; abandon the run" (`None`-is-a-bail) contract.
-pub(crate) fn builtin_step(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Step {
+pub fn builtin_step(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Step {
     builtin_step_inner(insn, emu, ctx).unwrap_or(Step::Bail)
 }
 
