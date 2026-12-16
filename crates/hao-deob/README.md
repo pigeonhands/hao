@@ -11,7 +11,7 @@ has no runtime dependency. First target: **ConfuserEx**.
 by the real tools — the ConfuserEx, Babel and Agile.NET corpora are its primary yardstick, not
 any single cooperating producer. The sibling obfuscator [`hao-obf`](../hao-obf) is an
 *independent adversary*: hao-deob reverse-engineers its formats (e.g. the VM bytecode in
-`passes::vm_isa`) rather than importing them, and never relies on hao-obf shaping its output to
+`engine::vm::isa`) rather than importing them, and never relies on hao-obf shaping its output to
 be reversible. Consequently the hao-obf round-trip tests are **best-effort** — hao-deob wins
 where its analysis is strong enough and is allowed to lose where a strengthened protection
 defeats it. hao-deob takes no non-dev dependency on hao-obf.
@@ -42,7 +42,7 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       fold (`fold_constant_branches`) that uses the `dataflow` analysis to resolve a branch whose
       condition is constant on every path into its block (invisible to the per-block pass, which
       starts each block from unknown locals)
-- [x] switch-dispatcher unflattening (`passes::control_flow`): the plain/masked-constant form
+- [x] switch-dispatcher unflattening (`engine::control_flow`): the plain/masked-constant form
       (ConfuserEx, hao-obf `Switch`) and the keyed/chained form (hao-obf's default `KeyedSwitch`,
       `state ^= enc(from) ^ enc(to)`), recovered by forward state-propagation of the dispatch
       register (one emulator is reused and reset across a method's dispatchers, not reallocated
@@ -59,14 +59,14 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       cooperation assumed)
 - [x] local/`nop` pruning (`locals`): after the fixpoint, drop locals nothing references any
       more (renumbering the survivors) and remove residual `nop`s — pinned (`fixed`) locals kept
-- [x] proxy-call restoration (`passes::proxies`): static and non-virtual instance thin
+- [x] proxy-call restoration (`engine::proxies`): static and non-virtual instance thin
       forwarders, and static-delegate (`ldsfld F; … ; callvirt Invoke`) dispatch bound once in a
       `.cctor`, rewritten back to direct calls — including delegate-based reference proxies, where
       the call site is folded through the forwarder and its hidden delegate all the way to the
       real target
-- [x] reachability-based dead-type removal (`passes::deadcode`): drops non-visible helper types
+- [x] reachability-based dead-type removal (`engine::deadcode`): drops non-visible helper types
       left unreferenced after inlining; never touches visible/referenced types
-- [x] whole-assembly unpacking (`passes::compressor`), best-effort: recognizes a compressor/packer
+- [x] whole-assembly unpacking (`engine::compressor`), best-effort: recognizes a compressor/packer
       loader stub by its call sequence (`GetManifestResourceStream("payload")` → `DeflateStream`
       decompress → `Assembly.Load` → invoke) and, when the LCG `key` is a readable literal in the
       loader's decrypt loop, XOR-**decrypts** the payload, raw-INFLATEs it and replaces the stub
@@ -74,17 +74,28 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       chain rather than a plaintext `ldc.i4`, so static recovery no longer reads it and the stub is
       left intact — the obfuscator and deobfuscator are independent adversaries, and the obf is not
       shaped to be unpackable
-- [x] VM devirtualization (`passes::vm`): the inverse of hao-obf's opt-in VM protection —
-      recognize the injected `HaoVm` interpreter by its stable surface (a static `HaoVm` with a
-      `Run` method and a table-building `.cctor`), statically read the `.cctor` to recover the
+- [x] VM devirtualization (`engine::vm`, driven by the producer-agnostic `vm-devirt` built-in):
+      the inverse of hao-obf's opt-in VM protection — recognize the interpreter **structurally**,
+      independent of any name: a static class with a `(int32, object[]) -> object` dispatch method
+      and a `.cctor` whose static array fields recover into a complete table set *by shape* (the two
+      `byte[]`s told apart by which one the `.cctor` decrypts in place). Because it keys on signature
+      shape and unstrippable BCL element names (`MethodBase`/`FieldInfo`) rather than the
+      `HaoVm`/`Code`/… names, it fires on a fully-renamed build — or another obfuscator's
+      stack VM with the same bytecode format. It then statically reads the `.cctor` to recover the
       bytecode blob + LCG key, the opcode-tag permutation (`OpMap`), the per-method entry offsets,
-      and the method/field/string tables, then decrypt and decode each method with hao-deob's
-      **own** reverse-engineered decoder (`passes::vm_isa`, no hao-obf dependency) and lift every
-      `VmInstr` back to CIL onto its stub — so the `HaoVm` type falls dead and is removed. Covers the integer core — 32- and 64-bit (`ldc.i8`, `conv.*`,
-      long arithmetic) — calls, `ldstr` and field access (`ldfld`/`ldsfld`/`stsfld`); each
-      recovered local's width (`int32`/`int64`) is inferred by abstract interpretation of the
-      lifted stream
-- [x] symbol recovery (`passes::rename`): restore original names from an hao-obf `symbols.map`
+      and the method/field/string tables, recovers the **per-build operand cipher** — the three XOR
+      keys (`u16`/`i32`/`i64`) that mask every slot index, immediate, branch target and `switch`
+      count — from the `ldc` literals baked into the interpreter's own byte readers, then decrypt
+      and decode each method with hao-deob's **own** reverse-engineered decoder (`engine::vm::isa`,
+      no hao-obf dependency) and lift every `VmInstr` back to CIL onto its stub — then drop the
+      now-dead interpreter type (by identity, so even a `public` one goes). Covers the integer
+      core — 32- and 64-bit (`ldc.i8`, `conv.*`,
+      long arithmetic) — floating point (`ldc.r4`/`ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`), calls,
+      `ldstr` and field access (`ldfld`/`stfld`/`ldsfld`/`stsfld`); each recovered local's width
+      (`int32`/`int64`/`float32`/`float64`) is inferred by abstract interpretation of the lifted
+      stream. Recovery is all-or-nothing per method: an unmodeled opcode or an out-of-range operand
+      leaves that method virtualized rather than mis-lifting it
+- [x] symbol recovery (`engine::rename`): restore original names from an hao-obf `symbols.map`
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
 - [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, resource decryption,
       LZMA module unpack
@@ -95,7 +106,7 @@ Each protector has a `Deobfuscator` in a [`Pipeline`](#choosing-which-deobfuscat
 `deobfuscate` / `Pipeline::with_builtins` include all of them, and `hao-deob --list` prints the
 names. Coverage comes in two levels: **full** (detection + protector-specific passes) and
 **identify-only** (detection only — reported, then the generic engine cleanup runs; see
-[`protectors::catalog`](src/protectors/catalog.rs)).
+[`recognisers`](src/deobfuscators/protectors/recognisers.rs)).
 
 | Protector | Level | Detection tell |
 |-----------|-------|----------------|
@@ -116,8 +127,9 @@ names. Coverage comes in two levels: **full** (detection + protector-specific pa
 DeepSea, dotNET Reactor, Eazfuscator.NET, ILProtector, Mason Protector, MaxtoCode, MPRESS,
 Obfuscar, RATMalware, Rummage, Skater.NET, DoubleZero.
 
-Full strategies live under [`hao_deob::protectors`](src/protectors) (one module each, like
-`confuserex`); see [Adding your own deobfuscator](#adding-your-own-deobfuscator) to write one.
+Full strategies live under [`hao_deob::deobfuscators::protectors`](src/deobfuscators/protectors)
+(one module each, like `confuserex`); see
+[Adding your own deobfuscator](#adding-your-own-deobfuscator) to write one.
 
 ## Command line
 
@@ -191,27 +203,28 @@ clean.write_to_path("Clean.dll")?;
 A forced deobfuscator's passes still only change what they recognize, so forcing the wrong one is
 normally a no-op rather than corruption.
 
-#### Choosing which engine passes run
+#### How the engine composes
 
-The generic per-method cleanup is an ordered, selectable set of `Pass`es — `inline`, `mba`,
-`cflow`, `cleanup` (which iterate together to a fixpoint) then the finalizing `prune-locals`
-(`engine_passes()` is the default set). Subset or extend it on the `Pipeline`:
+There is no separate `Pass` concept: every undo step is a `Deobfuscator`, and one unit can do both
+jobs from a single registration — a whole-module hook, `deobfuscate(&mut self, …)`, whose analysis
+writes into the unit's *own* struct fields, and a per-method block hook, `deobfuscate_block(&self,
+&mut Blocks)`, that reads them. The two hooks are sequential phases, so a block hook sees what the
+module hook stashed with no interior mutability and no borrow juggling.
 
-```rust
-use hao_deob::{engine_passes, Pipeline};
-use hao_deob::engine::pass::Cleanup;
+Composition is by one combinator, `Group` (itself a `Deobfuscator`, so groups nest). A `Group`
+holds an ordered, name-deduped member list and **owns the shared fixpoint**. Each round it runs
+(1) every member's module hook, in order, then (2) one shared per-method block fixpoint over all
+members' block hooks — the block-scoped leaves (`inline`, `mba`, `unflatten`, `cflow`, `cleanup`)
+iterate together until none changes anything, then the finalizing `prune-locals` runs once — and it
+repeats the round to a fixpoint, so one member's work unlocks another's (unpacking exposes strings
+to decrypt, decryption exposes branches to fold). A protector is just a `Group` of the generic
+leaves it needs plus a `detect`.
 
-// Drop a pass by name, or run only an explicit subset.
-let p = Pipeline::with_builtins().without_pass("mba");
-let only_cleanup = Pipeline::new().only_passes(vec![Box::new(Cleanup)]);
-assert_eq!(p.pass_names().filter(|n| *n == "mba").count(), 0);
-let _ = (p, only_cleanup, engine_passes());
-```
-
-Passes whose `in_fixpoint()` is set iterate together (so subsetting never costs the
-inline↔mba↔cflow↔cleanup interplay); the rest run once after it settles. `with_pass` appends your
-own `Pass`. The protector-internal cleanup always uses the full default set; selection customizes
-the *pipeline-level* generic cleanup.
+The shared generic engine (unpack → decrypt → the block fixpoint → proxy-inline → dead types) is
+what every built-in protector runs, and the `Pipeline` applies that block fixpoint
+(`simplify_methods`) as a per-round cleanup so even an undetected module is tidied. VM
+devirtualization is not part of this engine: the `vm-devirt` built-in recognizes a VM interpreter
+structurally and detects/cleans up on its own, so it runs stand-alone on any VM-shaped module.
 
 ### Recovering original names
 
@@ -233,9 +246,12 @@ clean.write_to_path("Clean.dll")?;
 
 Implement `Deobfuscator` for your protector and `with` it onto a pipeline — on its own or
 alongside the built-ins. `detect` returns a `Detection` (`NotDetected` / `Heuristic` / `Certain`)
-rather than a bare bool, so a strategy can say *how* sure it is. `use hao_deob::prelude::*;`
-pulls in the trait, `Detection`, and the engine passes (`Blocks`, `cflow`, `emul`, `inline`,
-`cleanup`) a strategy drives:
+rather than a bare bool, so a strategy can say *how* sure it is. A `Deobfuscator` has two work
+hooks and you implement whichever fits (or both): `deobfuscate(&mut Module, …)` for a whole-module
+rewrite (shown below), and `deobfuscate_block(&mut Blocks) -> bool` for a per-method block rewrite
+the engine folds into its shared per-method fixpoint (so you never rebuild `Blocks` yourself).
+`use hao_deob::prelude::*;` pulls in the trait, `Detection`, and the engine building blocks
+(`Blocks`, `cflow`, `emul`, `inline`, `cleanup`) a strategy drives:
 
 ```rust
 use hao_deob::prelude::*;
@@ -257,9 +273,11 @@ impl Deobfuscator for MyProtector {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+    fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         // undo the protection on `module` in place; the engine's control-flow
         // simplification, inlining and cleanup run automatically afterwards.
+        // `&mut self` lets analysis here stash strongly-typed state in your struct
+        // for a `deobfuscate_block(&self, …)` hook to read in the same run.
         // Return whether anything changed — the pipeline re-runs while any
         // deobfuscator reports change (bounded by `max_rounds`).
         let _ = (module, progress);
@@ -277,14 +295,23 @@ nothing, so one deobfuscator's output can unlock another's. Each deobfuscator ru
 `max_runs()` times (default `1`), and the whole loop is capped by `Pipeline::max_rounds` (default
 8), so a hostile or oscillating input cannot make it loop forever.
 
+A real protector is usually a composite: a `Group` of the generic leaves it needs (unpacking,
+string decryption, the block cleanup, …) plus its own `detect` and any bespoke leaves. Because
+`Group` is itself a `Deobfuscator`, you compose protectors the same way you compose leaves — see
+`deobfuscators::protectors::confuserex` for a worked example.
+
 ## Layout
 
-- `engine/` — the protector-agnostic machinery: `blocks` (basic-block CFG), `emul` (emulator),
-  `dataflow` (cross-block worklist fixpoint + value lattice), `cflow` (control-flow
-  simplification), `inline` (pure-call inlining), `simplify_expr` (symbolic arithmetic/MBA
-  normalizer), `cleanup` (peephole), `pass` (the selectable `Pass` set), and
-  the module-wide `passes` (`compressor` whole-assembly unpacking, `vm` VM devirtualization,
-  `constants` decryption, `control_flow` unflattening, `proxies` forwarder/delegate restoration,
-  `deadcode` dead-type removal, `rename` symbol recovery).
-- `protectors/` — one `Deobfuscator` per obfuscator (`protectors::confuserex::ConfuserEx`).
-- `pipeline` — the `Pipeline`, the `Deobfuscator` trait, and the `Detection` outcome.
+- `engine/` — the protector-agnostic machinery: a library of mutually-recursive IL-rewriting
+  algorithms over a shared `blocks` (basic-block CFG) / `dataflow` (cross-block worklist fixpoint +
+  value lattice) substrate, plus the `emul` emulator. The algorithms: `cflow` (control-flow
+  simplification), `control_flow` (switch-dispatcher unflattening), `inline` (pure-call inlining),
+  `simplify_expr` (symbolic arithmetic/MBA normalizer), `cleanup` (peephole), `locals` (pruning),
+  `constants` (decryption), `proxies` (forwarder/delegate restoration), `compressor` (whole-assembly
+  unpacking), `vm` (VM devirtualization), `deadcode` (dead-type removal), `rename` (symbol recovery).
+- `deobfuscators/` — the unified `Deobfuscator` model: one thin leaf per engine algorithm
+  (`deobfuscators::generic`), the `Group` combinator and the `simplify_methods` block fixpoint
+  (`deobfuscators::group`), and the per-obfuscator composites (`deobfuscators::protectors`, e.g.
+  `protectors::confuserex::ConfuserEx`).
+- `pipeline` — the `Pipeline`, the `Detection` outcome, and the `deobfuscate` entry point; the
+  `Deobfuscator` trait lives in `deobfuscators`.
