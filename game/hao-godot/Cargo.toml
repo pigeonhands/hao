@@ -8,8 +8,8 @@ license = "MIT"
 readme = "README.md"
 
 [dependencies]
-hao = { version = "0.0.23", path = "../hao" }
-hao-runtime = { version = "0.0.20", path = "../hao-runtime" }
+hao = { version = "0.0.23", path = "../../core/hao" }
+hao-runtime = { version = "0.0.20", path = "../../runtime/hao-runtime" }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
@@ -17,7 +17,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 hooking = "0.9"
 
 [dev-dependencies]
-hao-runtime-macros = { version = "0.0.18", path = "../hao-runtime-macros" }
+hao-runtime-macros = { version = "0.0.18", path = "../../runtime/hao-runtime-macros" }
 
 [[example]]
 name = "capture"

@@ -1,0 +1,10 @@
+[package]
+name = "hao-runtime-tests"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dev-dependencies]
+hao = { path = "../../core/hao" }
+hao-runtime = { path = "../../runtime/hao-runtime", features = ["coreclr", "mono"] }
+hao-runtime-macros = { path = "../../runtime/hao-runtime-macros" }

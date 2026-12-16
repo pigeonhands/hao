@@ -8,5 +8,5 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-hao = { path = "../hao" }
-hao-il2cpp = { path = "../hao-il2cpp" }
+hao = { path = "../../core/hao" }
+hao-il2cpp = { path = "../../game/hao-il2cpp" }

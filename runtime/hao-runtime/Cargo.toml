@@ -15,7 +15,7 @@ libloading = "0.9"
 thiserror = "2"
 facet = { version = "0.50.0-rc.7", optional = true }
 tracing = "0.1"
-hao = { version = "0.0.23", path = "../hao", optional = true }
+hao = { version = "0.0.23", path = "../../core/hao", optional = true }
 
 # `attach` captures a running host by inline-hooking the loader; the hooking
 # crate's trampoline is x86_64-only (Linux and Windows).
@@ -29,7 +29,7 @@ windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
 
 [dev-dependencies]
 libloading = "0.9"
-hao = { path = "../hao" }
+hao = { path = "../../core/hao" }
 
 [[example]]
 name = "mono"

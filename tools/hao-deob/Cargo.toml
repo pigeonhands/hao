@@ -11,7 +11,7 @@ readme = "README.md"
 keywords = ["dotnet", "deobfuscator", "confuserex", "reverse-engineering"]
 
 [dependencies]
-hao = { version = "0.0.23", path = "../hao" }
+hao = { version = "0.0.23", path = "../../core/hao" }
 hao-vm = { version = "0.0.3", path = "../hao-vm" }
 flate2 = "1"
 thiserror = "2"
