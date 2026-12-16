@@ -155,8 +155,9 @@ pub use interp::StdFileIo;
 pub use interp::{
     builtin_step, eval, eval_with_budget, eval_with_statics, eval_with_statics_options,
     is_interpretable, is_interpretable_with_statics, run_method, run_method_explained,
-    run_method_explained_with, run_method_with, run_method_with_options, Ctx, EnvProvider, FileIo,
-    Host, Limit, ResourceProvider, StaticStore, Step, VmError, VmLimits, VmOptions, VmReport,
+    run_method_explained_with, run_method_reported_with, run_method_with, run_method_with_options,
+    Ctx, EnvProvider, FileIo, Host, Limit, ResourceProvider, StaticStore, Step, VmError, VmLimits,
+    VmOptions, VmReport,
 };
 pub use pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 #[cfg(feature = "native")]

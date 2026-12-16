@@ -31,7 +31,7 @@ native = ["dep:native"]
 # `reflect` derives `facet::Facet` on the plain configuration/report types
 # (`OnMissing`, ...), so an embedder can register them with a reflection-based
 # runtime. Off by default; pulls in `facet`.
-reflect = ["dep:facet"]
+reflect = ["dep:facet", "hao/reflect"]
 
 [dependencies]
 hao = { version = "0.0.23", path = "../hao" }

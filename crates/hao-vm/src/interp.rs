@@ -87,6 +87,7 @@ pub trait EnvProvider {
 
 /// A resource limit the interpreter stopped on (see [`VmError::LimitExceeded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum Limit {
     /// The cumulative instruction budget ([`VmLimits::steps`]) was exhausted —
     /// typically a non-terminating loop in hostile input.
@@ -322,6 +323,7 @@ pub fn run_method_with_options(
 
 /// What the interpreter collected about why a run produced no foldable value.
 #[derive(Debug, Default, Clone)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct VmReport {
     /// BCL/intrinsic methods called that the interpreter does not model, in the
     /// order encountered. The first is usually the thing to implement next.
@@ -416,6 +418,29 @@ pub fn run_method_explained_with(
         }
         None => Err(VmError::Unresolved(report)),
     }
+}
+
+/// Like [`run_method_explained_with`], but always returns the [`VmReport`]
+/// alongside the folded value (if the run produced a known one), whatever the
+/// outcome. For a caller that wants to inspect *why* a run did or did not fold —
+/// the unmodeled calls it hit, the limit it tripped, the opcode it was missing —
+/// rather than only a success/error. `Err` only when the method cannot be
+/// interpreted at all (no body, or a shape the interpreter rejects up front).
+pub fn run_method_reported_with(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Result<(Option<Value>, VmReport), VmError> {
+    let guard = method.get();
+    let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
+    if !is_interpretable_with_statics(body) {
+        return Err(VmError::NotInterpretable);
+    }
+    let mut report = VmReport::default();
+    let value =
+        run(Some(method), body, args, opts, statics, 0, &mut report).filter(Value::is_known);
+    Ok((value, report))
 }
 
 /// Maximum nested in-module call depth before giving up (guards recursion).
