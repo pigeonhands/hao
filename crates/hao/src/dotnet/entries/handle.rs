@@ -108,23 +108,29 @@ impl<T> Entry<T> {
         sync::try_write(&self.0.value)
     }
 
-    /// Borrows the value for the duration of `f` and returns its result.
+    /// Borrows the value (shared) for the duration of `f` and returns its result.
     ///
-    /// The borrow is taken when `f` is called and released the moment it
-    /// returns, so it can't outlive the call — the safe way to read an entry
-    /// while traversing the graph. Holding a [`get`](Self::get) guard across a
-    /// nested lookup that re-borrows the same entry is the `BorrowMutError`
-    /// (or, under `sync`, deadlock) foot-gun this avoids.
+    /// The borrow is released the moment `f` returns, so it can't outlive the
+    /// call — convenient for reading an entry while traversing the graph. It does
+    /// **not** make `f` re-entrancy-safe: the shared borrow is live throughout
+    /// `f`, so a nested [`get`](Self::get)/`with` on the same entry is fine (many
+    /// readers), but a nested [`get_mut`](Self::get_mut)/[`with_mut`](Self::with_mut)
+    /// on it still panics with `BorrowMutError` (or deadlocks under `sync`).
     #[inline(always)]
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         f(&sync::read(&self.0.value))
     }
 
-    /// Mutably borrows the value for the duration of `f` and returns its result.
+    /// Mutably borrows the value (exclusive) for the duration of `f` and returns
+    /// its result.
     ///
-    /// Like [`with`](Self::with), the borrow is released as soon as `f`
-    /// returns, so it can't outlive the call and can't overlap a re-borrow of
-    /// the same entry from inside `f`'s callees.
+    /// Like [`with`](Self::with) the borrow can't outlive the call, but the
+    /// exclusive borrow is live throughout `f`, so **any** nested re-borrow of the
+    /// same entry from inside `f` — [`get`](Self::get) or [`get_mut`](Self::get_mut),
+    /// directly or through a callee resolving metadata — panics (or deadlocks
+    /// under `sync`). To mutate an entry while `f` may touch it again, move the
+    /// field out, run `f`, then put it back (as [`Entry::edit_body`] does for a
+    /// method body), rather than holding this borrow across `f`.
     #[inline(always)]
     pub fn with_mut<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
         f(&mut sync::write(&self.0.value))
