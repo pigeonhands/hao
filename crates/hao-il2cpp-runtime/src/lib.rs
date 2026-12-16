@@ -48,7 +48,6 @@
 
 mod api;
 mod error;
-#[cfg(unix)]
 mod loader;
 #[cfg(feature = "reflect")]
 pub mod reflect;
@@ -64,7 +63,6 @@ use libloading::Library;
 
 pub use api::{Api, Ptr};
 pub use error::{Error, Result};
-#[cfg(unix)]
 pub use loader::on_init;
 pub use typed::{
     element, HookCallback, Il2CppString, Il2CppValue, MethodArgs, Object, Original, Parameter,

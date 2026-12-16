@@ -1,7 +1,8 @@
-//! Engine-agnostic egui overlay via OpenGL/Vulkan swapchain hooks.
+//! Engine-agnostic egui overlay via swapchain/present hooks: OpenGL and Vulkan
+//! on Unix, Direct3D11/DXGI on Windows.
 //!
-//! Both backends are hooked at init; whichever the game activates first is
-//! used. The draw callback runs on the render thread each frame.
+//! The available backends are hooked at init; whichever the game activates first
+//! is used. The draw callback runs on the render thread each frame.
 //!
 //! ```no_run
 //! hao_egui_overlay::on_frame(|ctx| {
@@ -17,13 +18,20 @@
 
 pub use egui;
 
+// The OpenGL backend is cross-platform (GLX symbol export on Unix, inline-hooked
+// wglSwapBuffers on Windows). The dlsym-interception `hook` is Unix-only.
 #[cfg(feature = "opengl")]
 pub mod gl_backend;
-#[cfg(feature = "hooking")]
+#[cfg(all(unix, feature = "hooking"))]
 mod hook;
 pub mod input;
+// Vulkan is cross-platform: on Unix it can also hook at load time via dlsym, but
+// the attach-time inline hook (the only option on Windows) works on both.
 #[cfg(feature = "vulkan")]
 pub mod vk_backend;
+// The Windows backend inline-hooks the DXGI present path, so it needs `hooking`.
+#[cfg(all(windows, feature = "hooking"))]
+pub mod dx_backend;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -85,23 +93,43 @@ pub fn is_visible() -> bool {
         .is_some_and(|b| b.visible.load(Ordering::Relaxed))
 }
 
-/// Install OpenGL and Vulkan hooks. The first renderer the game activates wins.
+/// Install the overlay's present hooks (OpenGL + Vulkan on Unix, Direct3D11/DXGI
+/// on Windows). The first renderer the game activates wins.
 pub fn init() {
     tracing::info!("hao-egui-overlay: installing hooks");
-    // Attach-time injection: the game may already have Vulkan loaded and its
-    // entry points resolved, so dlsym interception (below) would never fire.
-    // Inline-hook the live swapchain/present functions instead, and skip the
-    // load-time hooks entirely when that succeeds.
-    #[cfg(all(feature = "vulkan", feature = "hooking"))]
-    if vk_backend::attach::try_init() {
-        return;
+    #[cfg(unix)]
+    {
+        // Attach-time injection: the game may already have Vulkan loaded and its
+        // entry points resolved, so dlsym interception (below) would never fire.
+        // Inline-hook the live swapchain/present functions instead, and skip the
+        // load-time hooks entirely when that succeeds.
+        #[cfg(all(feature = "vulkan", feature = "hooking"))]
+        if vk_backend::attach::try_init() {
+            return;
+        }
+        #[cfg(feature = "hooking")]
+        hook::install();
+        #[cfg(feature = "opengl")]
+        gl_backend::install();
+        #[cfg(feature = "vulkan")]
+        vk_backend::install();
     }
-    #[cfg(feature = "hooking")]
-    hook::install();
-    #[cfg(feature = "opengl")]
-    gl_backend::install();
-    #[cfg(feature = "vulkan")]
-    vk_backend::install();
+    // Windows: hook every present path we can; whichever the game drives wins.
+    #[cfg(windows)]
+    {
+        // Vulkan games: inline-hook the live vkQueuePresentKHR (only if the game
+        // has already loaded Vulkan).
+        #[cfg(all(feature = "vulkan", feature = "hooking"))]
+        if vk_backend::attach::try_init() {
+            return;
+        }
+        // D3D10/11/12 games: hook IDXGISwapChain::Present.
+        #[cfg(feature = "hooking")]
+        dx_backend::install();
+        // OpenGL games: inline-hook wglSwapBuffers.
+        #[cfg(feature = "opengl")]
+        gl_backend::install();
+    }
 }
 
 pub(crate) fn get_draw() -> Option<Arc<DrawFn>> {
@@ -111,4 +139,43 @@ pub(crate) fn get_draw() -> Option<Arc<DrawFn>> {
         return None;
     }
     Some(Arc::clone(&bridge.draw))
+}
+
+/// Paint a software mouse cursor at egui's current pointer position, in a
+/// top-most layer, after the user's UI has been drawn.
+///
+/// Games commonly hide the OS hardware cursor and render their own into the
+/// frame *before* we present (most games under Wine/Proton do this), so the
+/// real cursor ends up visually *under* the overlay, making the menu hard to
+/// click. Drawing our own cursor on top keeps it visible and aligned with where
+/// clicks actually land. No-op when egui has no pointer position (pointer off
+/// the surface).
+pub(crate) fn paint_cursor(ctx: &egui::Context) {
+    // Only when the pointer is actually over the overlay UI: elsewhere the game
+    // owns the cursor, so painting ours across the whole screen is distracting.
+    // paint_cursor runs after the user's windows are laid out this pass, so this
+    // reflects the current frame's areas.
+    if !ctx.is_pointer_over_egui() {
+        return;
+    }
+    let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else {
+        return;
+    };
+    // A dedicated top-order layer; Id::NULL is fine since the Order already
+    // distinguishes it (and it's the same layer every frame).
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL);
+    let painter = ctx.layer_painter(layer);
+    // A classic arrowhead: a filled triangle whose tip sits exactly on the
+    // pointer hotspot, pointing down-right, white with a thin dark outline so it
+    // reads against any background.
+    let pts = vec![
+        pos,
+        pos + egui::vec2(0.0, 17.0),
+        pos + egui::vec2(12.0, 12.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        pts,
+        egui::Color32::WHITE,
+        egui::Stroke::new(1.0, egui::Color32::BLACK),
+    ));
 }

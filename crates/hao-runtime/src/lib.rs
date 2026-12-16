@@ -587,4 +587,20 @@ impl Runtime {
             Inner::Mono(mono) => mono.method_names(assembly, type_name),
         }
     }
+
+    /// The byte offset of instance `field` within `type_name` (in a loaded
+    /// `assembly`), for reading/writing the field at `object_address + offset`.
+    /// Mono only: CoreCLR field layout is not exposed this way.
+    #[cfg_attr(not(feature = "mono"), allow(unused_variables))]
+    pub fn field_offset(&self, assembly: &str, type_name: &str, field: &str) -> Result<usize> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(_) => Err(Error::UnsupportedOnBackend {
+                backend: Backend::CoreClr,
+                op: "field_offset",
+            }),
+            #[cfg(feature = "mono")]
+            Inner::Mono(mono) => mono.field_offset(assembly, type_name, field),
+        }
+    }
 }

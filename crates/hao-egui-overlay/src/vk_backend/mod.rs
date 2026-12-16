@@ -5,6 +5,8 @@
 //! Vulkan through us, and we intercept key functions while forwarding the rest.
 
 use std::collections::HashMap;
+// c_char/c_void/CStr are used only by the Unix load-time path.
+#[cfg(unix)]
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::Mutex;
 
@@ -18,7 +20,12 @@ use crate::input;
 #[cfg(feature = "hooking")]
 pub(crate) mod attach;
 
+// The load-time path (exporting vkGetInstanceProcAddr/vkGetDeviceProcAddr so the
+// ELF loader interposes them, plus dlsym to reach the real driver) only works on
+// Unix. Windows uses the attach path exclusively (see `attach`).
+#[cfg(unix)]
 static REAL_GET_INSTANCE_PROC: Mutex<Option<vk::PFN_vkGetInstanceProcAddr>> = Mutex::new(None);
+#[cfg(unix)]
 static REAL_GET_DEVICE_PROC: Mutex<Option<vk::PFN_vkGetDeviceProcAddr>> = Mutex::new(None);
 static STATE: Mutex<Option<VkOverlay>> = Mutex::new(None);
 static DEVICE_MAP: Mutex<Option<DeviceState>> = Mutex::new(None);
@@ -30,8 +37,14 @@ struct DeviceState {
     queue: vk::Queue,
     queue_family: u32,
     swapchain_fn: ash::khr::swapchain::Device,
+    // Read by the Unix load-time hooked WSI functions; on Windows the attach
+    // detours forward through hooking's trampoline instead, so these are only
+    // populated (as required by the struct), never read.
+    #[cfg_attr(windows, allow(dead_code))]
     real_queue_present: vk::PFN_vkQueuePresentKHR,
+    #[cfg_attr(windows, allow(dead_code))]
     real_create_swapchain: vk::PFN_vkCreateSwapchainKHR,
+    #[cfg_attr(windows, allow(dead_code))]
     real_destroy_swapchain: vk::PFN_vkDestroySwapchainKHR,
 }
 
@@ -113,12 +126,14 @@ struct VkBuffer {
 /// Log that the Vulkan path is ready. The hooks themselves are the exported
 /// `vkGetInstanceProcAddr`/`vkGetDeviceProcAddr` symbols, so there is nothing
 /// to patch at runtime; [`init`](crate::init) calls this.
+#[cfg(unix)]
 pub fn install() {
     tracing::info!("hao-egui-overlay: Vulkan hooks ready (via symbol export)");
 }
 
 /// Look up a Vulkan symbol, handling the RTLD_LOCAL case where libvulkan
 /// was dlopen'd without RTLD_GLOBAL (Godot, etc.).
+#[cfg(unix)]
 unsafe fn vk_dlsym(symbol: *const c_char) -> *mut c_void {
     let sym = libc::dlsym(libc::RTLD_NEXT, symbol);
     if !sym.is_null() {
@@ -148,6 +163,7 @@ unsafe fn vk_dlsym(symbol: *const c_char) -> *mut c_void {
     sym
 }
 
+#[cfg(unix)]
 fn get_real_get_instance_proc() -> Option<vk::PFN_vkGetInstanceProcAddr> {
     let mut guard = REAL_GET_INSTANCE_PROC.lock().unwrap();
     if let Some(f) = *guard {
@@ -849,7 +865,10 @@ impl VkOverlay {
             &mut self.keys_down,
             &mut self.last_pos,
         );
-        let mut output = self.ctx.run_pass(raw_input, |ctx| draw(ctx));
+        let mut output = self.ctx.run_pass(raw_input, |ctx| {
+            draw(ctx);
+            crate::paint_cursor(ctx);
+        });
 
         for (id, deltas) in &output.textures_delta.set {
             for delta in deltas {
@@ -1035,6 +1054,7 @@ impl VkOverlay {
 
 // --- Vulkan hook entry points ---
 
+#[cfg(unix)]
 #[no_mangle]
 /// # Safety
 /// Called by the Vulkan loader: `name` must be a valid NUL-terminated C string
@@ -1086,6 +1106,7 @@ pub unsafe extern "C" fn vkGetInstanceProcAddr(
     real(instance, name)
 }
 
+#[cfg(unix)]
 unsafe extern "C" fn hooked_create_device(
     physical_device: vk::PhysicalDevice,
     create_info: *const vk::DeviceCreateInfo,
@@ -1166,11 +1187,12 @@ unsafe extern "C" fn hooked_create_device(
     result
 }
 
-#[cfg(feature = "hooking")]
+#[cfg(all(unix, feature = "hooking"))]
 pub(crate) fn vk_get_device_proc_addr_raw() -> *const () {
     vkGetDeviceProcAddr as *const ()
 }
 
+#[cfg(unix)]
 fn get_real_get_device_proc() -> Option<vk::PFN_vkGetDeviceProcAddr> {
     let mut guard = REAL_GET_DEVICE_PROC.lock().unwrap();
     if let Some(f) = *guard {
@@ -1185,6 +1207,7 @@ fn get_real_get_device_proc() -> Option<vk::PFN_vkGetDeviceProcAddr> {
     Some(f)
 }
 
+#[cfg(unix)]
 #[no_mangle]
 /// # Safety
 /// Called by the Vulkan loader: `name` must be a valid NUL-terminated C string
@@ -1226,6 +1249,7 @@ pub unsafe extern "C" fn vkGetDeviceProcAddr(
     }
 }
 
+#[cfg(unix)]
 unsafe extern "C" fn hooked_create_swapchain(
     device: vk::Device,
     create_info: *const vk::SwapchainCreateInfoKHR,
@@ -1264,6 +1288,7 @@ unsafe extern "C" fn hooked_create_swapchain(
     result
 }
 
+#[cfg(unix)]
 unsafe extern "C" fn hooked_destroy_swapchain(
     device: vk::Device,
     swapchain: vk::SwapchainKHR,
@@ -1280,6 +1305,7 @@ unsafe extern "C" fn hooked_destroy_swapchain(
     }
 }
 
+#[cfg(unix)]
 unsafe extern "C" fn hooked_queue_present(
     queue: vk::Queue,
     present_info: *const vk::PresentInfoKHR,
