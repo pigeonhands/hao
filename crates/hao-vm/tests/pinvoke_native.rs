@@ -141,3 +141,21 @@ fn return_values_marshal_back_to_vm_values() {
         Value::I64(0x1000)
     );
 }
+
+// The one-call path: marshal -> load -> bind -> call -> marshal the return, end to
+// end, against libc's `int abs(int)` (a leaf pure function, safe to really call).
+#[test]
+#[cfg(all(target_os = "linux", any(target_arch = "x86", target_arch = "x86_64")))]
+fn call_native_runs_a_libc_function() {
+    let sig = MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]);
+    let args = [Value::I32(-5)];
+    let call = ExternCall {
+        library: "libc.so.6",
+        entry_point: "abs",
+        signature: &sig,
+        args: &args,
+    };
+    // SAFETY: `abs` has exactly this signature and no side effects.
+    let got = unsafe { call.call_native() }.expect("call libc abs");
+    assert_eq!(got, Value::I32(5));
+}

@@ -139,8 +139,13 @@ fn marshalling() {
     let nargs = call.native_args().expect("marshal args");
     println!("     signature: {:?} -> {:?}", nsig.args(), nsig.ret());
     println!("     arguments: {:?}", nargs);
-    println!("     (a handler would now Library::loaded(call.library).function(call.entry_point)");
-    println!("      .signature(nsig).build()?.call_values(&nargs), then value_from_native(&ret))");
+    // A handler that really runs the library is then a one-liner — no `native`
+    // import needed, since `call_native` (and `hao_vm::native`) wrap it:
+    //     match unsafe { call.call_native() } {
+    //         Ok(v) => ExternOutcome::Value(v),
+    //         Err(_) => ExternOutcome::Bail,
+    //     }
+    println!("     (a handler calls `unsafe {{ call.call_native() }}` to run it for real)");
 }
 
 #[cfg(not(feature = "native"))]

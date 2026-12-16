@@ -142,6 +142,11 @@ mod intrinsics;
 mod opcodes;
 mod statics;
 
+/// The [`native`](https://crates.io/crates/native) crate, re-exported so an
+/// embedder using the `native` feature can reach its `Library`/`Function`/`Value`
+/// without depending on it directly (the `native` feature).
+#[cfg(feature = "native")]
+pub use ::native;
 pub use convert::{into_vm, IntoVmObject, IntoVmValue};
 pub use debug::{DebugAction, DebugHook, Frame};
 pub use emul::Emulator;

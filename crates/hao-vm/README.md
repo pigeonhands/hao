@@ -189,20 +189,28 @@ impl ExternHandler for Canned {
 // call stays unevaluable, exactly as before the hook existed.
 ```
 
-To call the *real* library, enable the **`native` feature**: it marshals an `ExternCall` into the
-[`native`](https://crates.io/crates/native) crate's runtime-signature FFI. `call.native_signature()`
-builds a `native::Signature` from the .NET signature, `call.native_args()` converts the argument
-`Value`s to `native::Value`s of the types the parameters declare, and `value_from_native(&ret)`
-marshals the return value back. The marshalling does no I/O and makes no call (and builds on any
-target) — the handler loads the library, binds the function and calls it:
+To call the *real* library, enable the **`native` feature**: it bridges an `ExternCall` to the
+[`native`](https://crates.io/crates/native) crate's runtime-signature FFI — and re-exports that
+crate as `hao_vm::native`, so you depend on hao-vm alone. The one-call path is `call.call_native()`:
+it marshals the arguments, loads the library, binds the function, calls it, and marshals the return,
+so a handler never names the `native` crate:
 
 ```rust
-let (sig, args) = (call.native_signature()?, call.native_args()?);
-let lib = native::Library::loaded(call.library)?;
-let func = lib.function(call.entry_point)?.signature(sig).build()?;
-let ret = unsafe { func.call_values(&args)? };          // the handler's call
-Ok(ExternOutcome::Value(hao_vm::value_from_native(&ret)?))
+impl ExternHandler for RealLibraries {
+    fn call(&self, call: &ExternCall<'_>) -> ExternOutcome {
+        // SAFETY: we mean to actually run this import's native library.
+        match unsafe { call.call_native() } {
+            Ok(value) => ExternOutcome::Value(value),
+            Err(_) => ExternOutcome::Bail,
+        }
+    }
+}
 ```
+
+The pieces are also available separately: `call.native_signature()` / `call.native_args()` do the
+pure marshalling (no I/O, any target), `call.native_function()` marshals and binds without calling,
+and `value_from_native(&ret)` marshals a return value back. `call_native` / `native_function` need
+`x86`/`x86_64`, where `native` can generate call stubs.
 
 ## Objects
 
@@ -259,6 +267,8 @@ Runnable, each building its module in memory with `hao`:
 - `cargo run -p hao-vm --example capabilities` — sandbox by disabling opcodes, override/trace an
   opcode, and resolve a P/Invoke through an `ExternHandler` (add `--features native` to see
   `ExternCall` marshalled into the `native` crate).
+- `cargo run -p hao-vm --features native --example native_call` — interpret a method that calls a
+  **real** libc function (`int abs(int)`) through the P/Invoke hook (Linux, x86/x86_64).
 
 ## Layout
 

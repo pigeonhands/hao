@@ -2,49 +2,37 @@
 //!
 //! This bridges a resolved P/Invoke call site to the runtime-signature FFI of the
 //! [`native`] crate so an [`ExternHandler`](crate::ExternHandler) can call the real
-//! native function. It does the **marshalling only** — it never loads a library or
-//! calls anything (and so compiles on any target, even where `native`'s call
-//! machinery does not): building the library, resolving the symbol and the actual
-//! call stay in the handler.
+//! native function — **without depending on `native` directly**: the crate is
+//! re-exported as [`hao_vm::native`](crate::native), and the helpers here hide it.
 //!
-//! Three pieces: [`ExternCall::native_signature`] (the .NET [`MethodSig`] as a
-//! [`native::Signature`]), [`ExternCall::native_args`] (the VM argument [`Value`]s
-//! as [`native::Value`]s, each converted to the type its parameter declares), and
-//! [`value_from_native`] (the native return [`native::Value`] back into a VM
-//! [`Value`]).
+//! The one-call path is [`ExternCall::call_native`]: it marshals the arguments,
+//! loads the library, binds the function, calls it, and marshals the return — so a
+//! handler is a one-liner and never names the `native` crate:
 //!
 //! ```
 //! # #[cfg(any(target_arch = "x86", target_arch = "x86_64"))] {
-//! use hao_vm::pinvoke_native::value_from_native;
 //! use hao_vm::{ExternCall, ExternHandler, ExternOutcome};
 //!
-//! // An ExternHandler that calls the real library via the `native` crate.
 //! struct Native;
 //! impl ExternHandler for Native {
 //!     fn call(&self, call: &ExternCall<'_>) -> ExternOutcome {
-//!         // Marshal the signature and arguments (no call yet).
-//!         let (Ok(sig), Ok(args)) = (call.native_signature(), call.native_args()) else {
-//!             return ExternOutcome::Unknown;
-//!         };
-//!         // Load the library, bind the function, and call it — the handler's job.
-//!         let Ok(lib) = native::Library::loaded(call.library) else {
-//!             return ExternOutcome::Bail;
-//!         };
-//!         let Ok(func) = lib.function(call.entry_point).and_then(|b| b.signature(sig).build())
-//!         else {
-//!             return ExternOutcome::Bail;
-//!         };
-//!         // SAFETY: the signature came from the method's own P/Invoke declaration.
-//!         match unsafe { func.call_values(&args) } {
-//!             Ok(ret) => value_from_native(&ret)
-//!                 .map(ExternOutcome::Value)
-//!                 .unwrap_or(ExternOutcome::Unknown),
+//!         // SAFETY: we intend to really run this import's native library.
+//!         match unsafe { call.call_native() } {
+//!             Ok(value) => ExternOutcome::Value(value),
 //!             Err(_) => ExternOutcome::Bail,
 //!         }
 //!     }
 //! }
 //! # }
 //! ```
+//!
+//! The pieces are available separately when you need them: the pure marshalling —
+//! [`ExternCall::native_signature`] (the .NET [`MethodSig`] as a
+//! [`native::Signature`]), [`ExternCall::native_args`] (argument [`Value`]s as
+//! [`native::Value`]s), and [`value_from_native`] (a native return back to a VM
+//! [`Value`]) — builds on any target; [`ExternCall::native_function`] (marshal +
+//! load + bind, without calling) and [`call_native`](ExternCall::call_native) need
+//! `x86`/`x86_64`, where the `native` crate can generate call stubs.
 
 use hao::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
 use native::{CallConv, Signature, Type as NativeType, Value as NativeValue};
@@ -72,7 +60,8 @@ pub enum MarshalError {
         /// Arguments supplied.
         got: usize,
     },
-    /// The `native` crate rejected the built signature.
+    /// The `native` crate reported an error — building the signature, loading the
+    /// library, resolving the symbol, or the call itself.
     Native(String),
 }
 
@@ -86,7 +75,7 @@ impl std::fmt::Display for MarshalError {
             MarshalError::ArgCount { expected, got } => {
                 write!(f, "expected {expected} argument(s), got {got}")
             }
-            MarshalError::Native(e) => write!(f, "native signature error: {e}"),
+            MarshalError::Native(e) => write!(f, "native error: {e}"),
         }
     }
 }
@@ -240,5 +229,48 @@ impl ExternCall<'_> {
             .zip(self.args)
             .map(|(param, value)| marshal_arg(&native_type_of(param)?, value))
             .collect()
+    }
+}
+
+/// A `native` error as a [`MarshalError`].
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+fn native_err(e: native::Error) -> MarshalError {
+    MarshalError::Native(e.to_string())
+}
+
+/// Loading and calling the native function — the convenience that spares an
+/// [`ExternHandler`](crate::ExternHandler) from naming the [`native`] crate at all.
+/// Only on `x86`/`x86_64`, where the crate can generate call stubs.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+impl ExternCall<'_> {
+    /// Load this call's [`library`](Self::library), bind its
+    /// [`entry_point`](Self::entry_point) with the marshalled signature, and
+    /// return the bound [`native::Function`](native::Function) — **ready to call,
+    /// but not called**. Use this to inspect or cache the function; use
+    /// [`call_native`](Self::call_native) to call it directly.
+    pub fn native_function(&self) -> Result<native::Function, MarshalError> {
+        let signature = self.native_signature()?;
+        let library = native::Library::loaded(self.library).map_err(native_err)?;
+        library
+            .function(self.entry_point)
+            .and_then(|builder| builder.signature(signature).build())
+            .map_err(native_err)
+    }
+
+    /// Marshal, load the library, bind the function, **call it**, and marshal the
+    /// return back to a VM [`Value`] — the whole P/Invoke in one call, so a
+    /// handler is `Ok(v) => ExternOutcome::Value(v)`.
+    ///
+    /// # Safety
+    /// This calls arbitrary native code. The caller must trust the resolved
+    /// library and that the method's declared signature matches the real
+    /// function, and accept whatever the native code does (it is outside the VM's
+    /// sandbox). Only enable it for calls you mean to really execute.
+    pub unsafe fn call_native(&self) -> Result<Value, MarshalError> {
+        let function = self.native_function()?;
+        let args = self.native_args()?;
+        // SAFETY: the caller's contract (see this method's Safety section).
+        let ret = unsafe { function.call_values(&args) }.map_err(native_err)?;
+        value_from_native(&ret)
     }
 }

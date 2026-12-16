@@ -40,6 +40,11 @@ native = { version = "0.1", path = "../../../native", optional = true }
 [dev-dependencies]
 hao-obf = { version = "0.0.3", path = "../hao-obf" }
 
+# Built only when the `native` feature is on (it calls a real native library).
+[[example]]
+name = "native_call"
+required-features = ["native"]
+
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
