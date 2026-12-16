@@ -15,6 +15,7 @@
 //! The corpus itself ([`corpus`]) is never committed — see that module.
 
 pub mod corpus;
+pub mod difficult;
 pub mod fuzz;
 pub mod verify;
 

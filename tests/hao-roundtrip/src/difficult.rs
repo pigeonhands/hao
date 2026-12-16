@@ -1,0 +1,239 @@
+//! Deliberately difficult modules, built entirely in code with hao's own
+//! writer so the tests carry no committed binaries.
+//!
+//! Each generator starts from [`base_module`] and applies one metadata trick a
+//! real obfuscator (or a hostile hand-crafted assembly) would use to confuse a
+//! parser: duplicate heap streams, decoy/unknown streams, unsorted tables,
+//! duplicate rows, un-deduplicated heap entries, a forged `NestedClass` cycle.
+//! The round-trip test asserts two things per module:
+//!
+//! * the trick is actually present in the bytes (so the test isn't vacuous), and
+//! * hao reads the module back without panicking and recovers the same semantic
+//!   [`signature`](crate::signature) as the untricked base — the structural
+//!   trick is cosmetic to a correct reader.
+//!
+//! Write *idempotence* is deliberately not asserted here: the tricks live in a
+//! one-shot [`WriterHook`], so hao's plain re-write canonicalises them away.
+
+use hao::dotnet::{MetadataEdit, MetadataTable, WriterHook, WriterOptions};
+use hao::error::Result;
+use hao::prelude::well_known::SystemType;
+use hao::prelude::*;
+
+/// A [`WriterHook`] built from a closure, so each trick is a short expression.
+struct EditHook<F>(F);
+
+impl<F: FnMut(&mut MetadataEdit) -> Result<()>> WriterHook for EditHook<F> {
+    fn on_metadata(&mut self, md: &mut MetadataEdit) -> Result<()> {
+        (self.0)(md)
+    }
+}
+
+/// A rich-enough module that every heap (`#Strings`, `#US`, `#GUID`, `#Blob`)
+/// and the sort-dependent tables (CustomAttribute, NestedClass) carry rows.
+pub fn base_module() -> Module {
+    let mut module = Module::new("Difficult", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let serializable = module
+        .corlib_attribute(("System", "SerializableAttribute"))
+        .unwrap();
+
+    for i in 0..4 {
+        let ty = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "NS",
+            format!("T{i}"),
+            Some(object.clone()),
+        ));
+        ty.get_mut()
+            .add_attribute(CustomAttribute::without_arguments(serializable.clone()));
+        let body = Emitter::build(|e| {
+            e.ldstr(format!("string-{i}"));
+            e.pop();
+            e.ret();
+        });
+        ty.add_method(
+            Method::public_static(
+                format!("M{i}"),
+                MethodSig::new_static(TypeSig::VOID, vec![]),
+            )
+            .with_body(body),
+        );
+        ty.add_nested_type(TypeDef::new(
+            TypeAttributes::NestedPublic,
+            "",
+            format!("Inner{i}"),
+            Some(object.clone()),
+        ));
+    }
+    module
+}
+
+/// The base module written with no tricks — the canonical output to diff against.
+pub fn plain_bytes() -> Vec<u8> {
+    base_module().write().expect("write base module")
+}
+
+/// Writes `base_module()` with `hook` applied during metadata assembly.
+fn write_with(mut hook: impl WriterHook) -> Vec<u8> {
+    base_module()
+        .write_with_options(WriterOptions::default().with_hook(&mut hook))
+        .expect("write difficult module")
+}
+
+/// One difficult module: a label and the bytes.
+pub struct Variant {
+    pub name: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+/// Every hook-based difficult module. Each preserves the base module's
+/// semantics, so the round-trip test compares all of them against one base.
+pub fn hook_variants() -> Vec<Variant> {
+    let dup_stream = |name: &'static str, content: Vec<u8>| Variant {
+        name,
+        bytes: write_with(EditHook(move |md: &mut MetadataEdit| {
+            md.append_stream(name, content.clone());
+            Ok(())
+        })),
+    };
+
+    vec![
+        // Unsorted sort-dependent tables with SORTED advertised as 0.
+        Variant {
+            name: "unsorted_tables",
+            bytes: base_module()
+                .write_with_options(WriterOptions::default().with_unsorted_tables())
+                .unwrap(),
+        },
+        // A decoy stream the CLR ignores.
+        Variant {
+            name: "decoy_stream",
+            bytes: base_module()
+                .write_with_options(WriterOptions::default().with_decoy_stream())
+                .unwrap(),
+        },
+        // An extra unknown-named stream.
+        Variant {
+            name: "unknown_stream",
+            bytes: write_with(EditHook(|md: &mut MetadataEdit| {
+                md.append_stream("#Junk", vec![0xAA; 32]);
+                Ok(())
+            })),
+        },
+        // Byte-identical duplicate heap streams (AsmResolver's Double*Stream).
+        Variant {
+            name: "double_blob_stream",
+            bytes: write_with(EditHook(|md: &mut MetadataEdit| {
+                let copy = md.blob_bytes().to_vec();
+                md.append_stream("#Blob", copy);
+                Ok(())
+            })),
+        },
+        Variant {
+            name: "double_strings_stream",
+            bytes: write_with(EditHook(|md: &mut MetadataEdit| {
+                let copy = md.strings_bytes().to_vec();
+                md.append_stream("#Strings", copy);
+                Ok(())
+            })),
+        },
+        // #US / #GUID have no byte getter; a same-named decoy still tests that
+        // hao binds the heap to the first stream of that name.
+        dup_stream("#US", vec![0x00]),
+        dup_stream("#GUID", vec![0x00; 16]),
+        // Duplicate decoy rows in reference tables (semantics-neutral).
+        Variant {
+            name: "duplicate_typeref_row",
+            bytes: write_with(EditHook(|md: &mut MetadataEdit| {
+                md.duplicate_last_row(MetadataTable::TypeRef);
+                Ok(())
+            })),
+        },
+        Variant {
+            name: "duplicate_memberref_row",
+            bytes: write_with(EditHook(|md: &mut MetadataEdit| {
+                md.duplicate_last_row(MetadataTable::MemberRef);
+                Ok(())
+            })),
+        },
+        // Un-deduplicated heap entries (a real entry stored even though identical
+        // bytes already exist elsewhere in the heap).
+        Variant {
+            name: "blob_no_dedup",
+            bytes: write_with(EditHook(|md: &mut MetadataEdit| {
+                let existing = md.blob_bytes().get(1..3).unwrap_or(&[0x01]).to_vec();
+                md.add_blob_no_dedup(&existing);
+                Ok(())
+            })),
+        },
+        Variant {
+            name: "string_no_dedup",
+            bytes: write_with(EditHook(|md: &mut MetadataEdit| {
+                md.add_string_no_dedup("string-0");
+                Ok(())
+            })),
+        },
+    ]
+}
+
+/// A module whose `NestedClass` table encodes a cycle: type A nested in B and B
+/// nested in A. Built directly (no hook) by forging the nested-type links before
+/// writing. Walking it must terminate — see the round-trip test.
+pub fn nested_class_cycle() -> (Vec<u8>, Module) {
+    let mut module = base_module();
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let a = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Cyc",
+        "A",
+        Some(object.clone()),
+    ));
+    let b = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Cyc",
+        "B",
+        Some(object.clone()),
+    ));
+    // Forge both directions: the forward nested list and the weak back-pointer,
+    // so the writer emits a genuine NestedClass cycle.
+    a.get_mut().nested_types.push(b.clone());
+    b.get_mut().nested_types.push(a.clone());
+    b.get_mut().declaring_type = a.downgrade();
+    a.get_mut().declaring_type = b.downgrade();
+
+    let bytes = module.write().expect("write cyclic module");
+    (bytes, module)
+}
+
+/// The metadata-root stream names, in order, parsed out of a PE image by its
+/// `BSJB` signature. Lets a test confirm a duplicate/extra stream is present.
+pub fn stream_names(image: &[u8]) -> Vec<String> {
+    let root = image
+        .windows(4)
+        .position(|w| w == b"BSJB")
+        .expect("metadata root signature");
+    let md = &image[root..];
+    let u32_at = |o: usize| u32::from_le_bytes(md[o..o + 4].try_into().unwrap());
+    let u16_at = |o: usize| u16::from_le_bytes(md[o..o + 2].try_into().unwrap());
+
+    let version_len = u32_at(12) as usize;
+    let mut o = 16 + version_len + 2; // version string, then the flags field
+    let count = u16_at(o);
+    o += 2;
+
+    let mut names = Vec::new();
+    for _ in 0..count {
+        o += 8; // offset + size
+        let name_start = o;
+        while md[o] != 0 {
+            o += 1;
+        }
+        names.push(String::from_utf8_lossy(&md[name_start..o]).into_owned());
+        o += 1;
+        while !(o - name_start).is_multiple_of(4) {
+            o += 1;
+        }
+    }
+    names
+}

@@ -77,13 +77,26 @@ impl<'a> MetadataStreams<'a> {
             let stream_reader =
                 pe_image.create_reader(stream_rva, Some(stream_header.stream_size as usize))?;
 
+            // First occurrence of a stream name wins: a malformed or obfuscated
+            // image can carry a second `#US`/`#Blob`/… stream to shadow the real
+            // one, but the runtime (and dnlib) bind each heap to the first
+            // header with that name, so the later duplicate is ignored.
             match stream_header.name.as_ref() {
-                "#Strings" => strings_stream = Some(StringsStream::from_reader(stream_reader)?),
-                "#US" => user_strings_stream = Some(UserStringsStream::from_reader(stream_reader)?),
-                "#Blob" => blob_stream = Some(BlobStream::from_reader(stream_reader)?),
-                "#GUID" => guid_stream = Some(GuidStream::from_reader(stream_reader)?),
-                "#~" | "#-" => tables_stream = Some(TablesStreams::from_reader(stream_reader)?),
-                "#Pdb" => continue,
+                "#Strings" if strings_stream.is_none() => {
+                    strings_stream = Some(StringsStream::from_reader(stream_reader)?)
+                }
+                "#US" if user_strings_stream.is_none() => {
+                    user_strings_stream = Some(UserStringsStream::from_reader(stream_reader)?)
+                }
+                "#Blob" if blob_stream.is_none() => {
+                    blob_stream = Some(BlobStream::from_reader(stream_reader)?)
+                }
+                "#GUID" if guid_stream.is_none() => {
+                    guid_stream = Some(GuidStream::from_reader(stream_reader)?)
+                }
+                "#~" | "#-" if tables_stream.is_none() => {
+                    tables_stream = Some(TablesStreams::from_reader(stream_reader)?)
+                }
                 _ => {}
             }
         }
