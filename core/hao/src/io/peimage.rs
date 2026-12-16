@@ -1,8 +1,9 @@
 use crate::error::{HaoError, Result};
 use crate::io::DataReader;
 
+use pewter::pe::optional_header::data_directories::ImageDataDirectory;
 use pewter::pe::optional_header::OptionalHeader;
-use pewter::pe::sections::cor20::ImageCor20Header;
+use pewter::pe::sections::cor20::{Cor20Flags, ImageCor20Header};
 use pewter::pe::sections::SectionRow;
 use pewter::PEFile;
 
@@ -86,6 +87,57 @@ impl<'a> PEImage<'a> {
 
         Ok(header)
     }
+
+    /// Scans the raw image for the `BSJB` metadata root and synthesises a CLI
+    /// header pointing at it.
+    ///
+    /// For an image whose data-directory array was deliberately shrunk so the
+    /// CLI header's directory (#14) is gone — a header-shrinking trick — the
+    /// normal [`read_clr_rt_header`](Self::read_clr_rt_header) can't find it.
+    /// This locates the metadata by signature instead and fabricates a minimal
+    /// `IL_ONLY` header whose metadata directory covers the rest of the hosting
+    /// section. Stream sizes within the metadata root still bound every read, so
+    /// the synthesised directory size only needs to be an upper bound.
+    ///
+    /// Returns [`NotDotNetBinary`](HaoError::NotDotNetBinary) if no metadata root
+    /// is present. Opt-in, since a located signature is trusted; a native image
+    /// that merely contains the bytes `BSJB` would be mis-detected.
+    pub fn recover_clr_rt_header(&self) -> Result<ImageCor20Header> {
+        let data = self.pe.file_bytes();
+        let file_offset = data
+            .windows(4)
+            .position(|w| w == b"BSJB")
+            .ok_or(HaoError::NotDotNetBinary)?;
+
+        // Map the file offset back to an RVA through the section that owns it.
+        let (metadata_rva, section_end_rva) = self
+            .pe
+            .sections
+            .0
+            .iter()
+            .find_map(|section| {
+                let raw_start = section.row.pointer_to_raw_data as usize;
+                let raw_end = raw_start.saturating_add(section.row.size_of_raw_data as usize);
+                (raw_start..raw_end).contains(&file_offset).then(|| {
+                    let rva = section.row.virtual_address as usize + (file_offset - raw_start);
+                    let end =
+                        section.row.virtual_address as usize + section.row.virtual_size as usize;
+                    (rva as u32, end as u32)
+                })
+            })
+            .ok_or(HaoError::NotDotNetBinary)?;
+
+        Ok(ImageCor20Header {
+            major_rt_version: 2,
+            minor_rt_version: 5,
+            metadata: ImageDataDirectory {
+                virtual_address: metadata_rva,
+                size: section_end_rva.saturating_sub(metadata_rva),
+            },
+            flags: Cor20Flags::IL_ONLY,
+            ..ImageCor20Header::default()
+        })
+    }
 }
 
 #[cfg(test)]
@@ -105,5 +157,22 @@ mod tests {
             image.create_reader(rva, Some(usize::MAX)),
             Err(HaoError::BadRva(_))
         ));
+    }
+
+    #[test]
+    fn recovery_finds_the_same_metadata_root_as_the_real_header() {
+        let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let bytes = module.write().unwrap();
+        let image = PEImage::load_bytes(&bytes).unwrap();
+
+        let real = image.read_clr_rt_header().unwrap();
+        let recovered = image.recover_clr_rt_header().unwrap();
+
+        // The signature scan maps back to exactly the real metadata RVA.
+        assert_eq!(
+            recovered.metadata.virtual_address,
+            real.metadata.virtual_address
+        );
+        assert!(recovered.metadata.size > 0);
     }
 }

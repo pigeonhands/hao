@@ -26,6 +26,7 @@ pub use crate::{
         },
         module::{ModuleKind, ModuleLoadOptions, TargetRuntime},
         signature::*,
+        MetadataLoadOptions,
     },
     Module,
 };

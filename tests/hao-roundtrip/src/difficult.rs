@@ -206,6 +206,68 @@ pub fn nested_class_cycle() -> (Vec<u8>, Module) {
     (bytes, module)
 }
 
+/// Returns a copy of `image` with the metadata stream named `name` renamed to
+/// an equal-length unrecognised name, so a correct reader stops seeing it — the
+/// heap looks *absent* without moving any bytes (the renamed record keeps its
+/// length, and every stream's data offset is relative to the metadata root, so
+/// nothing downstream shifts). Panics if no such stream is present.
+///
+/// Used to exercise missing-heap tolerance: hao's writer always emits the five
+/// heaps, so the only way to test an absent one is to hide it after the fact.
+pub fn hide_stream(image: &[u8], name: &str) -> Vec<u8> {
+    let mut out = image.to_vec();
+    let root = out
+        .windows(4)
+        .position(|w| w == b"BSJB")
+        .expect("metadata root signature");
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let u16_at = |b: &[u8], o: usize| u16::from_le_bytes(b[o..o + 2].try_into().unwrap());
+
+    let version_len = u32_at(&out, root + 12) as usize;
+    let mut o = root + 16 + version_len + 2;
+    let count = u16_at(&out, o);
+    o += 2;
+
+    for _ in 0..count {
+        o += 8; // offset + size
+        let name_start = o;
+        while out[o] != 0 {
+            o += 1;
+        }
+        if &out[name_start..o] == name.as_bytes() {
+            // Flip the leading '#' so the reader treats it as an unknown stream.
+            out[name_start] = b'Z';
+            return out;
+        }
+        o += 1;
+        while !(o - name_start).is_multiple_of(4) {
+            o += 1;
+        }
+    }
+    panic!("stream {name} not found in image");
+}
+
+/// Returns a copy of `image` with the CLI header's data directory (#14) zeroed,
+/// so the normal lookup finds no .NET header — the effect of the header-
+/// shrinking trick that lowers `NumberOfRvaAndSizes` below 15, but done without
+/// resizing the array so the PE still parses. The metadata itself is untouched,
+/// so a signature scan can still recover it.
+pub fn hide_clr_directory(image: &[u8]) -> Vec<u8> {
+    let mut out = image.to_vec();
+    let u16_at = |b: &[u8], o: usize| u16::from_le_bytes(b[o..o + 2].try_into().unwrap());
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+
+    let pe_header = u32_at(&out, 0x3C) as usize; // e_lfanew
+    let optional_header = pe_header + 4 + 20; // PE signature + COFF header
+    let magic = u16_at(&out, optional_header);
+    // Data directories follow the fixed optional-header fields: 96 bytes for
+    // PE32 (magic 0x10b), 112 for PE32+ (0x20b).
+    let directories = optional_header + if magic == 0x20b { 112 } else { 96 };
+    let clr_directory = directories + 14 * 8; // directory #14, 8 bytes each
+    out[clr_directory..clr_directory + 8].fill(0);
+    out
+}
+
 /// The metadata-root stream names, in order, parsed out of a PE image by its
 /// `BSJB` signature. Lets a test confirm a duplicate/extra stream is present.
 pub fn stream_names(image: &[u8]) -> Vec<String> {

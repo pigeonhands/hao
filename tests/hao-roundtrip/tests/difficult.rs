@@ -1,6 +1,7 @@
 //! Round-trip deliberately difficult modules, all built in code (no committed
 //! binaries). See `hao_roundtrip::difficult` for how each is generated.
 
+use hao::prelude::{ModuleKind, ModuleLoadOptions, TargetRuntime};
 use hao::Module;
 use hao_roundtrip::{difficult, signature};
 
@@ -66,6 +67,67 @@ fn stream_tricks_are_present_in_the_image() {
     assert_eq!(count(&by_name["#GUID"], "#GUID"), 2);
     assert_eq!(count(&by_name["decoy_stream"], "#Str"), 1);
     assert_eq!(count(&by_name["unknown_stream"], "#Junk"), 1);
+}
+
+/// [`ModuleLoadOptions::with_strict_missing_heaps`] toggles the hard stop on an
+/// absent heap. Strict rejects the image with a "no blob stream" error; the
+/// default substitutes an empty heap and reads past that point — any later
+/// failure is a genuine index into the (now empty) heap, never the missing-
+/// stream hard stop. A real assembly that merely *has* no blobs (all blob
+/// indices 0) then loads clean; this synthetic module still references a blob,
+/// so the default path only has to get strictly further than the strict one.
+#[test]
+fn missing_heap_hard_stop_is_toggled_by_strict_option() {
+    let module = Module::new("Forwarder", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let bytes = module.write().expect("write minimal module");
+    let no_blob = difficult::hide_stream(&bytes, "#Blob");
+
+    // Strict: the absent heap itself is the error.
+    let strict = ModuleLoadOptions::default().with_strict_missing_heaps(true);
+    let strict_err = Module::from_bytes_with_options(&no_blob, strict)
+        .expect_err("strict load rejects the missing #Blob");
+    assert!(
+        strict_err.to_string().contains("No blob stream"),
+        "strict error should be the missing-stream hard stop, got: {strict_err}"
+    );
+
+    // Default: the hard stop is gone. The empty heap stands in, so the loader
+    // gets past stream binding; it may still fail on a real blob reference, but
+    // never with the missing-stream error.
+    if let Err(lenient_err) = Module::from_bytes(&no_blob) {
+        assert!(
+            !lenient_err.to_string().contains("No blob stream"),
+            "default load must not hit the missing-stream hard stop, got: {lenient_err}"
+        );
+    }
+}
+
+/// With the CLI header's data directory zeroed (the header-shrinking trick),
+/// hao rejects the image as non-.NET by default, but
+/// [`ModuleLoadOptions::with_recover_clr_header`] recovers it by scanning for
+/// the metadata root — and the recovered module matches the original.
+#[test]
+fn clr_header_recovery_reads_a_header_shrunk_image() {
+    let base = difficult::base_module();
+    let bytes = base.write().expect("write base");
+    let shrunk = difficult::hide_clr_directory(&bytes);
+
+    // Default: no CLI header means no .NET binary.
+    assert!(
+        Module::from_bytes(&shrunk).is_err(),
+        "a zeroed CLI directory must be rejected by default"
+    );
+
+    // Opt in to recovery: the module loads and matches the untouched original.
+    let opts = ModuleLoadOptions::default().with_recover_clr_header(true);
+    let recovered = Module::from_bytes_with_options(&shrunk, opts)
+        .expect("recovery locates the metadata root by signature");
+
+    let mut original_sig = signature(&Module::from_bytes(&bytes).unwrap());
+    let mut recovered_sig = signature(&recovered);
+    original_sig.sort();
+    recovered_sig.sort();
+    assert_eq!(recovered_sig, original_sig);
 }
 
 /// A forged `NestedClass` cycle (A nested in B, B nested in A) must survive a

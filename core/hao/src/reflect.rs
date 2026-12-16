@@ -26,9 +26,13 @@
 use facet::{Facet, Shape};
 
 use crate::{
-    dotnet::entries::{
-        well_known::{WellKnown, WellKnownMethod, WellKnownModule},
-        ConstantValue, TypeKind,
+    dotnet::{
+        entries::{
+            well_known::{WellKnown, WellKnownMethod, WellKnownModule},
+            ConstantValue, TypeKind,
+        },
+        module::ModuleLoadOptions,
+        MetadataLoadOptions,
     },
     Module,
 };
@@ -39,7 +43,9 @@ use crate::{
 /// from [`TypeDef::kind`](crate::dotnet::entries::TypeDef::kind)) and the
 /// [`WellKnown`] vocabulary (whose namespace sub-enums the walk reaches through
 /// its variants) that are not reachable from [`Module`], so they are listed
-/// explicitly.
+/// explicitly. The load-time option structs ([`ModuleLoadOptions`] and its
+/// nested [`MetadataLoadOptions`]) are parameters, not part of the stored graph,
+/// so they are listed here too for a consumer that wants to configure a load.
 pub fn roots() -> &'static [&'static Shape] {
     &[
         <Module as Facet>::SHAPE,
@@ -48,5 +54,7 @@ pub fn roots() -> &'static [&'static Shape] {
         <WellKnown as Facet>::SHAPE,
         <WellKnownMethod as Facet>::SHAPE,
         <WellKnownModule as Facet>::SHAPE,
+        <ModuleLoadOptions as Facet>::SHAPE,
+        <MetadataLoadOptions as Facet>::SHAPE,
     ]
 }

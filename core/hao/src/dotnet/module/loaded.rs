@@ -5,7 +5,10 @@ use super::{
     resolver::{AssemblyLoadResult, AssemblyResolver, PathAssemblyResolver},
 };
 use crate::{
-    dotnet::{entries::*, md::streams::tables_stream::ManifestResourceFlags, metadata::Metadata},
+    dotnet::{
+        entries::*, md::streams::tables_stream::ManifestResourceFlags, metadata::Metadata,
+        metadata::MetadataLoadOptions,
+    },
     error::{HaoError, Result},
 };
 
@@ -114,6 +117,7 @@ pub const DEFAULT_MAX_TABLE_ROWS: u32 = 0x0100_0000;
 
 /// Options controlling how a module is loaded.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ModuleLoadOptions {
     /// Fail to load when a field initializer's size can't be determined (an
     /// external value type in the last `FieldRVA` entry) instead of skipping it.
@@ -138,6 +142,9 @@ pub struct ModuleLoadOptions {
     /// enough for any real assembly. Lower it when loading untrusted input you
     /// know to be small; raise or clear it for unusually large assemblies.
     pub max_table_rows: Option<u32>,
+    /// Options for the metadata-parsing layer (heap tolerance, CLI-header
+    /// recovery). Usable on its own via [`Metadata::parse_with_options`].
+    pub metadata: MetadataLoadOptions,
 }
 
 impl Default for ModuleLoadOptions {
@@ -146,6 +153,7 @@ impl Default for ModuleLoadOptions {
             strict_field_rva: false,
             skip_method_bodies: false,
             max_table_rows: Some(DEFAULT_MAX_TABLE_ROWS),
+            metadata: MetadataLoadOptions::default(),
         }
     }
 }
@@ -155,6 +163,24 @@ impl ModuleLoadOptions {
     /// `None` to disable the explicit per-table row cap.
     pub fn with_max_table_rows(mut self, max_table_rows: Option<u32>) -> Self {
         self.max_table_rows = max_table_rows;
+        self
+    }
+
+    /// Replaces the nested [`metadata`](Self::metadata) options, returning `self`.
+    pub fn with_metadata_options(mut self, metadata: MetadataLoadOptions) -> Self {
+        self.metadata = metadata;
+        self
+    }
+
+    /// Sets [`MetadataLoadOptions::strict_missing_heaps`], returning `self`.
+    pub fn with_strict_missing_heaps(mut self, strict_missing_heaps: bool) -> Self {
+        self.metadata.strict_missing_heaps = strict_missing_heaps;
+        self
+    }
+
+    /// Sets [`MetadataLoadOptions::recover_clr_header`], returning `self`.
+    pub fn with_recover_clr_header(mut self, recover_clr_header: bool) -> Self {
+        self.metadata.recover_clr_header = recover_clr_header;
         self
     }
 
@@ -203,7 +229,10 @@ impl Module {
 
     /// Like [`Module::from_bytes`] with explicit [`ModuleLoadOptions`].
     pub fn from_bytes_with_options(data: &[u8], options: ModuleLoadOptions) -> Result<Self> {
-        Self::from_metadata_with_options(&Metadata::parse(data)?, options)
+        Self::from_metadata_with_options(
+            &Metadata::parse_with_options(data, options.metadata)?,
+            options,
+        )
     }
 
     /// Loads a module from a PE parsed with pewter, instead of re-parsing bytes.

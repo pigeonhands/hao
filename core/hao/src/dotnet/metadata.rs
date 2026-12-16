@@ -13,6 +13,46 @@ use crate::dotnet::md::metadata_header::{MetadataHeader, MetadataType};
 use crate::error::{HaoError, Result};
 use crate::io::PEImage;
 
+/// Options for parsing [`Metadata`] out of a PE image — the reader-layer
+/// subset of [`ModuleLoadOptions`](crate::dotnet::ModuleLoadOptions), usable on
+/// its own when parsing metadata without building a [`Module`](crate::Module).
+///
+/// All default to the strict, spec-faithful behaviour; each flag opts into a
+/// lenient recovery that a real obfuscator or a malformed image may require.
+#[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct MetadataLoadOptions {
+    /// Error when a `#Strings`, `#Blob`, or `#GUID` heap stream is absent,
+    /// instead of substituting an empty heap.
+    ///
+    /// Default `false`: a missing optional heap becomes an empty one (what the
+    /// runtime does), so an assembly that simply has no blobs still loads. Set
+    /// `true` to require every heap to be physically present.
+    pub strict_missing_heaps: bool,
+    /// When the PE's data-directory array is too short to include the CLI
+    /// header (a header-shrinking trick: `NumberOfRvaAndSizes` is lowered so
+    /// directory #14 is gone), scan the image for the metadata root instead of
+    /// rejecting it as a non-.NET binary.
+    ///
+    /// Default `false`: such an image is rejected. Set `true` to recover it —
+    /// an opt-in heuristic, since it trusts a located `BSJB` signature.
+    pub recover_clr_header: bool,
+}
+
+impl MetadataLoadOptions {
+    /// Sets [`strict_missing_heaps`](Self::strict_missing_heaps), returning `self`.
+    pub fn with_strict_missing_heaps(mut self, strict_missing_heaps: bool) -> Self {
+        self.strict_missing_heaps = strict_missing_heaps;
+        self
+    }
+
+    /// Sets [`recover_clr_header`](Self::recover_clr_header), returning `self`.
+    pub fn with_recover_clr_header(mut self, recover_clr_header: bool) -> Self {
+        self.recover_clr_header = recover_clr_header;
+        self
+    }
+}
+
 /// The raw .NET metadata of a PE image: its CLI header and the metadata streams
 /// (tables and heaps), before they are turned into entries.
 ///
@@ -40,14 +80,35 @@ impl<'a> Metadata<'a> {
     ///
     /// Fails with [`NotDotNetBinary`](HaoError::NotDotNetBinary) for a native image.
     pub fn parse(data: &'a [u8]) -> Result<Self> {
-        Self::from_image(PEImage::load_bytes(data)?)
+        Self::parse_with_options(data, MetadataLoadOptions::default())
+    }
+
+    /// Like [`parse`](Self::parse) with explicit [`MetadataLoadOptions`].
+    pub fn parse_with_options(data: &'a [u8], options: MetadataLoadOptions) -> Result<Self> {
+        Self::from_image_with_options(PEImage::load_bytes(data)?, options)
     }
 
     /// Reads .NET metadata from an already-parsed PE image, instead of parsing
     /// bytes.
     pub fn from_image(pe_image: PEImage<'a>) -> Result<Self> {
+        Self::from_image_with_options(pe_image, MetadataLoadOptions::default())
+    }
+
+    /// Like [`from_image`](Self::from_image) with explicit [`MetadataLoadOptions`].
+    pub fn from_image_with_options(
+        pe_image: PEImage<'a>,
+        options: MetadataLoadOptions,
+    ) -> Result<Self> {
         let data = pe_image.pe.file_bytes();
-        let cor20_header = pe_image.read_clr_rt_header()?;
+        let cor20_header = match pe_image.read_clr_rt_header() {
+            Ok(header) => header,
+            // A shrunk data-directory array hides the CLI header; recover the
+            // metadata root by signature if the caller opted in.
+            Err(HaoError::NotDotNetBinary) if options.recover_clr_header => {
+                pe_image.recover_clr_rt_header()?
+            }
+            Err(e) => return Err(e),
+        };
 
         if cor20_header.metadata.virtual_address == 0 {
             return Err(HaoError::BadImageFormat(".NET metadata RVA is 0"));
@@ -65,6 +126,7 @@ impl<'a> Metadata<'a> {
             &pe_image,
             &metadata_header.streams,
             cor20_header.metadata.virtual_address,
+            &options,
         )?;
 
         Ok(Self {

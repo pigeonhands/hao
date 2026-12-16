@@ -15,6 +15,7 @@ pub use values_streams::*;
 
 use super::metadata_header::StreamHeader;
 use crate::{
+    dotnet::metadata::MetadataLoadOptions,
     error::{HaoError, Result},
     io::PEImage,
 };
@@ -53,12 +54,15 @@ impl<'a> MetadataStreams<'a> {
     /// Finds each stream from its header. Stream offsets are relative to the
     /// metadata root, at RVA `metadata_virtual_address`.
     ///
-    /// Errors if the tables, `#Strings`, `#GUID` or `#Blob` stream is missing.
-    /// Unknown streams, such as `#Pdb`, are ignored.
+    /// The tables stream (`#~`/`#-`) is always required. A missing `#Strings`,
+    /// `#GUID` or `#Blob` heap becomes an empty heap unless
+    /// [`MetadataLoadOptions::strict_missing_heaps`] is set. Unknown streams,
+    /// such as `#Pdb`, are ignored.
     pub fn from_headers(
         pe_image: &PEImage<'a>,
         streams: &[StreamHeader],
         metadata_virtual_address: u32,
+        options: &MetadataLoadOptions,
     ) -> Result<Self> {
         let mut strings_stream = None;
         let mut tables_stream = None;
@@ -101,13 +105,46 @@ impl<'a> MetadataStreams<'a> {
             }
         }
 
+        // The tables stream is structural and always required. The heaps are
+        // optional per ECMA-335: an assembly that uses none of a heap may omit
+        // it, and the runtime treats the absence as an empty heap. Match that
+        // unless the caller asked to be strict.
+        let missing_heap = |name: &'static str| {
+            if options.strict_missing_heaps {
+                Err(HaoError::BadImageFormat(name))
+            } else {
+                Ok(())
+            }
+        };
+
         Ok(Self {
             tables_stream: tables_stream
                 .ok_or(HaoError::BadImageFormat("No .net tables stream (#~)"))?,
-            strings_stream: strings_stream
-                .ok_or(HaoError::BadImageFormat("No strings stream (#Strings)"))?,
-            guid_stream: guid_stream.ok_or(HaoError::BadImageFormat("No guid stream (#GUID)"))?,
-            blob_stream: blob_stream.ok_or(HaoError::BadImageFormat("No blob stream (#Blob)"))?,
+            // A physical empty `#Strings`/`#Blob` heap is a single `0x00` byte,
+            // so index 0 reads as the empty string / zero-length blob. `#GUID`
+            // is 16-byte records and index 0 is the nil GUID without a read, so
+            // a truly empty slice suffices.
+            strings_stream: match strings_stream {
+                Some(stream) => stream,
+                None => {
+                    missing_heap("No strings stream (#Strings)")?;
+                    StringsStream { heap_data: &[0] }
+                }
+            },
+            guid_stream: match guid_stream {
+                Some(stream) => stream,
+                None => {
+                    missing_heap("No guid stream (#GUID)")?;
+                    GuidStream { heap_data: &[] }
+                }
+            },
+            blob_stream: match blob_stream {
+                Some(stream) => stream,
+                None => {
+                    missing_heap("No blob stream (#Blob)")?;
+                    BlobStream { heap_data: &[0] }
+                }
+            },
             user_strings_stream,
         })
     }

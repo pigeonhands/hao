@@ -12,7 +12,7 @@ pub mod module;
 pub mod signature;
 mod writer;
 
-pub use metadata::Metadata;
+pub use metadata::{Metadata, MetadataLoadOptions};
 pub use module::Module;
 #[cfg(feature = "signing")]
 pub use writer::SnkKey;
