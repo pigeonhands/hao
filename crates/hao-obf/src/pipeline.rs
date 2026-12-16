@@ -74,6 +74,7 @@ impl<F: FnMut(&ProgressEvent)> Progress for F {
 
 /// A recorded name change (e.g. from the rename protection), old to new.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Symbol {
     /// The original name (a type's full name, or a member's simple name).
     pub old: String,

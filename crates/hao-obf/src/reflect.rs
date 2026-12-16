@@ -29,5 +29,6 @@ pub fn roots() -> &'static [&'static Shape] {
         <Aggression as Facet>::SHAPE,
         <ProgressEvent as Facet>::SHAPE,
         <BuiltinProtection as Facet>::SHAPE,
+        <crate::Report as Facet>::SHAPE,
     ]
 }

@@ -310,6 +310,7 @@ impl Obfuscator {
 
 /// What an obfuscation run produced, beyond the mutated module.
 #[derive(Debug, Default, Clone)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Report {
     /// Name changes recorded by the rename protection, old to new.
     pub symbols: Vec<Symbol>,
