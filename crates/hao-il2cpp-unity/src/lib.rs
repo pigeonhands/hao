@@ -62,7 +62,6 @@ mod scene;
 mod values;
 
 pub use hao_il2cpp_runtime as runtime;
-#[cfg(unix)]
 pub use hao_il2cpp_runtime::on_init;
 use hao_il2cpp_runtime::{Error, Il2Cpp, Result};
 pub use lifecycle::{is_shutting_down, on_render, on_update, shutdown};
