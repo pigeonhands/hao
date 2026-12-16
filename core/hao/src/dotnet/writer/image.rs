@@ -245,6 +245,12 @@ fn patch_cor20(
             size,
         };
         cor20.flags.insert(Cor20Flags::STRONG_NAME_SIGNED);
+    } else {
+        // Not re-signing: the rebuilt metadata invalidates any existing
+        // signature, and the original directory (inherited from the base image)
+        // can point past the rebuilt section. Strip it so the directory never
+        // dangles — the `signing` feature is what produces a valid signature.
+        cor20.strong_name_signature = ImageDataDirectory::default();
     }
     if !cor20.managed_native_header.is_null() {
         cor20.managed_native_header = ImageDataDirectory::default();

@@ -180,6 +180,43 @@ fn rewrite_ready_to_run() {
     Module::from_bytes(&written).unwrap();
 }
 
+/// Rewriting a strong-named assembly without the `signing` feature must strip the
+/// now-invalid signature directory. Leaving it in place pointed it past the
+/// rebuilt (smaller) section and produced a structurally invalid image.
+#[test]
+fn rewrite_strips_unsigned_strong_name() {
+    use pewter::pe::{sections::cor20::Cor20Flags, PEFile};
+
+    let Some(dir) = hao::resolver::PathAssemblyResolver::find_framework_dir() else {
+        return;
+    };
+    let path = dir.join("System.Security.Cryptography.Primitives.dll");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return;
+    };
+    // The framework assembly is strong-named to begin with.
+    let original = PEFile::parse(&bytes)
+        .unwrap()
+        .read_clr_runtime_header()
+        .unwrap()
+        .unwrap();
+    if original.strong_name_signature.is_null() {
+        return;
+    }
+
+    let written = Module::from_bytes(&bytes).unwrap().write().unwrap();
+    let cor20 = PEFile::parse(&written)
+        .unwrap()
+        .read_clr_runtime_header()
+        .unwrap()
+        .unwrap();
+    assert!(
+        cor20.strong_name_signature.is_null(),
+        "strong-name directory must be stripped when not re-signing"
+    );
+    assert!(!cor20.flags.contains(Cor20Flags::STRONG_NAME_SIGNED));
+}
+
 #[test]
 fn import_helpers() {
     use hao::dotnet::signature::{MethodSig, TypeSig};
