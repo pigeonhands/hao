@@ -8,11 +8,13 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use hao::dotnet::il::{Emitter, OpCode};
+use hao::dotnet::il::{Emitter, Instruction, OpCode};
 use hao::dotnet::signature::{MethodSig, TypeSig};
+use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_vm::{
-    builtin_step, run_method, run_method_with_options, StaticStore, Value, Vm, VmOptions,
+    builtin_step, run_method, run_method_explained_with, run_method_with_options, OnMissing,
+    StaticStore, Value, Vm, VmError, VmOptions,
 };
 
 /// A module with `static int Add(int a, int b) => a + b;`, returning its method.
@@ -104,4 +106,101 @@ fn an_override_can_decorate_and_delegate() {
         "delegating to builtin_step preserves semantics"
     );
     assert_eq!(hits.get(), 1, "the override must see the one add executed");
+}
+
+/// A module with `static int Alloc() => new int[4].Length;`, returning its method.
+fn alloc_module() -> (
+    Module,
+    hao::dotnet::entries::Entry<hao::dotnet::entries::Method>,
+) {
+    let mut module = Module::new("Cap", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let int32 = module.corlib_type(SystemType::Int32).unwrap();
+    let holder = module.add_static_class("Cap", "H").unwrap();
+    let alloc = holder.add_method(
+        Method::public_static("Alloc", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(move |e| {
+                e.ldc_i4(4);
+                e.emit(Instruction::newarr(int32.clone()));
+                e.op(OpCode::Ldlen);
+                e.op(OpCode::Conv_I4);
+                e.ret();
+            }),
+        ),
+    );
+    (module, alloc)
+}
+
+#[test]
+fn sandbox_blocks_allocation_and_reports_it() {
+    let (_module, alloc) = alloc_module();
+    let vm = Vm::sandbox();
+
+    // Pre-flight: the sandbox can't run a method that allocates.
+    {
+        let guard = alloc.get();
+        let body = guard.body.as_ref().unwrap();
+        assert_eq!(
+            vm.can_run(body),
+            Err(OpCode::Newarr),
+            "can_run must refuse the allocating method up front"
+        );
+    }
+
+    // Default policy (Error): the disabled opcode surfaces as MissingCapability.
+    let opts = VmOptions {
+        vm: Some(&vm),
+        ..VmOptions::default()
+    };
+    let err = run_method_explained_with(&alloc, &[], &mut StaticStore::new(), opts).unwrap_err();
+    assert!(
+        matches!(err, VmError::MissingCapability(OpCode::Newarr)),
+        "sandboxed newarr must surface as MissingCapability, got {err:?}"
+    );
+}
+
+#[test]
+fn on_missing_bail_is_quiet() {
+    let (_module, alloc) = alloc_module();
+    let vm = Vm::sandbox();
+    // Bail policy: the same disabled opcode is an ordinary "couldn't fold", not a
+    // loud MissingCapability.
+    let opts = VmOptions {
+        vm: Some(&vm),
+        on_missing: OnMissing::Bail,
+        ..VmOptions::default()
+    };
+    let err = run_method_explained_with(&alloc, &[], &mut StaticStore::new(), opts).unwrap_err();
+    assert!(
+        matches!(err, VmError::Unresolved(_)),
+        "under Bail a disabled opcode is a quiet non-fold, got {err:?}"
+    );
+}
+
+#[test]
+fn inspect_observes_every_instruction() {
+    let (_module, add) = add_module();
+    let count = Rc::new(Cell::new(0u32));
+    let seen = count.clone();
+    let vm = Vm::full().inspect(move |_insn| seen.set(seen.get() + 1));
+    let opts = VmOptions {
+        vm: Some(&vm),
+        ..VmOptions::default()
+    };
+    let got = run_method_with_options(
+        &add,
+        &[Value::I32(5), Value::I32(3)],
+        &mut StaticStore::new(),
+        opts,
+    );
+    assert_eq!(
+        got,
+        Some(Value::I32(8)),
+        "inspect must not change semantics"
+    );
+    // ldarg.0, ldarg.1, add, ret.
+    assert_eq!(
+        count.get(),
+        4,
+        "the inspector must see every executed instruction"
+    );
 }

@@ -23,7 +23,7 @@ use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
 pub use crate::statics::StaticStore;
 use crate::value::{Object, ObjectState, Value};
-use crate::vm::{OpCodeHandle, Vm};
+use crate::vm::{OnMissing, OpCodeHandle, Vm};
 use crate::{intrinsics, opcodes};
 
 /// Instructions executed before giving up — guards loops and non-termination.
@@ -180,6 +180,10 @@ pub struct VmOptions<'a> {
     /// it to restrict the runnable opcodes (sandboxing untrusted IL) or to
     /// override/trace specific opcodes — see [`Vm`].
     pub vm: Option<&'a Vm>,
+    /// What to do when the run reaches an opcode the [`vm`](Self::vm) disables.
+    /// Default [`OnMissing::Error`]. Ignored when no `vm` is installed (every
+    /// opcode is available).
+    pub on_missing: OnMissing,
     /// Initialize types as .NET does (`false` by default): a type's static
     /// constructor runs on its first use in a run (a static field read or
     /// written, or a method of it run), once per [`StaticStore`]. Off, statics
@@ -194,6 +198,7 @@ impl std::fmt::Debug for VmOptions<'_> {
             .field("limits", &self.limits)
             .field("host", &self.host)
             .field("vm", &self.vm.is_some())
+            .field("on_missing", &self.on_missing)
             .field("init_types", &self.init_types)
             .finish()
     }
@@ -321,6 +326,10 @@ pub struct VmReport {
     pub steps: usize,
     /// Set when the run bailed on a resource limit (see [`VmError::LimitExceeded`]).
     pub limit_hit: Option<Limit>,
+    /// Set when the run reached an opcode the installed [`Vm`] disables (no
+    /// registered handle) — recorded whatever the [`OnMissing`] policy, so even a
+    /// silent bail says which opcode stopped it.
+    pub missing: Option<OpCode>,
 }
 
 /// Why [`run_method_explained`] could not fold a concrete value.
@@ -336,6 +345,9 @@ pub enum VmError {
     /// The run exceeded a resource limit (non-terminating loop, runaway
     /// recursion, or an oversized allocation) — bounded work on hostile input.
     LimitExceeded(Limit),
+    /// The run reached an opcode the installed [`Vm`] disables, under the
+    /// [`OnMissing::Error`] policy. Carries the offending opcode.
+    MissingCapability(OpCode),
 }
 
 impl std::fmt::Display for VmError {
@@ -348,6 +360,9 @@ impl std::fmt::Display for VmError {
                 Limit::CallDepth => f.write_str("exceeded the call-depth limit"),
                 Limit::ArrayLen => f.write_str("exceeded the array-length limit"),
             },
+            VmError::MissingCapability(op) => {
+                write!(f, "opcode `{op}` is not enabled in this VM")
+            }
             VmError::Unresolved(r) if r.unmodeled_calls.is_empty() => {
                 f.write_str("could not fold a concrete value")
             }
@@ -386,6 +401,11 @@ pub fn run_method_explained_with(
         None if report.stopped => Err(VmError::Stopped),
         None if report.limit_hit.is_some() => {
             Err(VmError::LimitExceeded(report.limit_hit.unwrap()))
+        }
+        // A disabled opcode under the `Error` policy surfaces loudly; under
+        // `Bail` it is an ordinary "couldn't fold".
+        None if report.missing.is_some() && opts.on_missing == OnMissing::Error => {
+            Err(VmError::MissingCapability(report.missing.unwrap()))
         }
         None => Err(VmError::Unresolved(report)),
     }
@@ -510,13 +530,20 @@ pub(crate) fn run(
         // with none, every opcode uses its built-in semantics.
         let step = match opts.vm {
             None => builtin_step(insn, &mut emu, &mut ctx),
-            Some(vm) => match vm.handle(insn.opcode) {
-                OpCodeHandle::Default => builtin_step(insn, &mut emu, &mut ctx),
-                OpCodeHandle::Handler(f) => f(insn, &mut emu, &mut ctx),
-                // A disabled opcode is unavailable in this VM: stop the run.
-                // (The configurable on-missing policy lands in a later phase.)
-                OpCodeHandle::Disabled => Step::Bail,
-            },
+            Some(vm) => {
+                vm.observe(insn);
+                match vm.handle(insn.opcode) {
+                    OpCodeHandle::Default => builtin_step(insn, &mut emu, &mut ctx),
+                    OpCodeHandle::Handler(f) => f(insn, &mut emu, &mut ctx),
+                    // A disabled opcode is unavailable in this VM: record which
+                    // one and stop. The on-missing policy decides only how the
+                    // explained entry surfaces it.
+                    OpCodeHandle::Disabled => {
+                        ctx.report.missing = Some(insn.opcode);
+                        Step::Bail
+                    }
+                }
+            }
         };
         match step {
             Step::Advance => pc += 1,

@@ -85,4 +85,4 @@ pub use value::{
     Array, ArrayEnumerator, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState,
     ObjectVirtual, TextEncoding, Value, VirtualDispatch,
 };
-pub use vm::{OpCodeHandle, OpHandler, Vm};
+pub use vm::{Inspector, OnMissing, OpCodeHandle, OpHandler, Vm};

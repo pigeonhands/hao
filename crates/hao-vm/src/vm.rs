@@ -17,10 +17,27 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use hao::dotnet::il::{Instruction, OpCode};
+use hao::dotnet::il::{Instruction, MethodBody, OpCode};
 
 use crate::emul::Emulator;
 use crate::interp::{Ctx, Step};
+
+/// What a run does when it reaches an opcode no registered handle allows (an
+/// [`OpCodeHandle::Disabled`] slot). Either way the run stops and
+/// [`VmReport::missing`](crate::VmReport::missing) records the opcode (the
+/// "with some info" trail); the policy only changes how
+/// [`run_method_explained_with`](crate::run_method_explained_with) reports it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnMissing {
+    /// Surface it loudly as [`VmError::MissingCapability`](crate::VmError::MissingCapability)
+    /// — catches an embedder misconfiguration. The default.
+    #[default]
+    Error,
+    /// Treat it as an ordinary "couldn't fold" bail (the explained entry returns
+    /// the usual unresolved error). The choice when reaching an unregistered
+    /// opcode is expected — e.g. a decrypter that simply doesn't fold.
+    Bail,
+}
 
 /// An embedder-supplied opcode handler: given the instruction, the machine
 /// state and the run context, it produces the [`Step`] the driver takes next. It
@@ -45,10 +62,15 @@ pub enum OpCodeHandle {
 /// handle plus a set of overrides. Build one from a preset ([`Vm::full`]) and
 /// adjust it ([`Vm::override_op`], [`Vm::disable`]), then run through
 /// [`VmOptions::vm`](crate::VmOptions::vm).
+/// A per-instruction observer installed with [`Vm::inspect`] — called just
+/// before each instruction executes, for tracing/logging.
+pub type Inspector = Rc<dyn Fn(&Instruction)>;
+
 #[derive(Clone)]
 pub struct Vm {
     overrides: HashMap<OpCode, OpCodeHandle>,
     base: OpCodeHandle,
+    inspector: Option<Inspector>,
 }
 
 impl Vm {
@@ -58,7 +80,22 @@ impl Vm {
         Vm {
             overrides: HashMap::new(),
             base: OpCodeHandle::Default,
+            inspector: None,
         }
+    }
+
+    /// A computation-only sandbox for running untrusted IL: the allocation and
+    /// call opcodes (`newarr`, `newobj`, `call`, `callvirt`) are disabled, so the
+    /// method can do arithmetic, locals/arguments and control flow but **cannot**
+    /// allocate or invoke anything — it cannot exhaust memory or escape into
+    /// other code. Combine with a tight [`VmLimits`](crate::VmLimits) for the
+    /// step budget. Reaching a disabled opcode follows the on-missing policy.
+    pub fn sandbox() -> Self {
+        Self::full()
+            .disable(OpCode::Newarr)
+            .disable(OpCode::Newobj)
+            .disable(OpCode::Call)
+            .disable(OpCode::Callvirt)
     }
 
     /// Replace one opcode's handling with `f`. `f` may call
@@ -78,9 +115,40 @@ impl Vm {
         self
     }
 
+    /// Observe every instruction just before it executes — for tracing/logging.
+    /// `f` runs, then the instruction proceeds through its normal handle, so
+    /// "log every opcode, then run it" is one call. (To *change* an opcode's
+    /// behaviour, override it and delegate to
+    /// [`builtin_step`](crate::builtin_step) instead.)
+    pub fn inspect(mut self, f: impl Fn(&Instruction) + 'static) -> Self {
+        self.inspector = Some(Rc::new(f));
+        self
+    }
+
+    /// Checks that every opcode `body` uses has a handle that isn't
+    /// [`Disabled`](OpCodeHandle::Disabled) — i.e. this VM can run `body` without
+    /// hitting a missing capability. Returns the first offending opcode. A
+    /// pre-flight for the sandbox: refuse untrusted input up front rather than
+    /// partway through.
+    pub fn can_run(&self, body: &MethodBody) -> Result<(), OpCode> {
+        for insn in &body.instructions {
+            if matches!(self.handle(insn.opcode), OpCodeHandle::Disabled) {
+                return Err(insn.opcode);
+            }
+        }
+        Ok(())
+    }
+
     /// How `op` is handled in this VM.
     pub(crate) fn handle(&self, op: OpCode) -> &OpCodeHandle {
         self.overrides.get(&op).unwrap_or(&self.base)
+    }
+
+    /// Runs the installed inspector (if any) on `insn` before it executes.
+    pub(crate) fn observe(&self, insn: &Instruction) {
+        if let Some(f) = &self.inspector {
+            f(insn);
+        }
     }
 }
 
