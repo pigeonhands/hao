@@ -1,6 +1,9 @@
-//! X11 input for the overlay: mouse position/buttons and keyboard state via
-//! raw Xlib calls loaded through dlsym.
+//! Overlay input: mouse position/buttons and keyboard state. On Unix this comes
+//! from raw Xlib calls loaded through dlsym; on Windows from `GetCursorPos` /
+//! `GetAsyncKeyState`. Both produce the same pointer position, X11-style button
+//! mask and 32-byte keymap that [`gather`] turns into egui events.
 
+#[cfg(unix)]
 use std::sync::OnceLock;
 
 /// How many keyboard keys the overlay tracks; the size of the per-key
@@ -17,8 +20,21 @@ pub(crate) fn gather(
 ) -> egui::RawInput {
     let mut events = Vec::new();
 
-    let xlib = Xlib::get();
-    let (mx, my, buttons) = xlib.map(|x| x.query_pointer()).unwrap_or((0, 0, 0));
+    // Poll the OS for pointer position, button mask and a 32-byte keymap. The
+    // mask/keymap use the X11 bit layout the shared logic below expects; the
+    // Windows input backend (a later milestone) fills these in — until then it
+    // reports no pointer/keys so the crate builds and the overlay is inert.
+    #[cfg(unix)]
+    let (mx, my, buttons, keymap) = {
+        let xlib = Xlib::get();
+        let (mx, my, buttons) = xlib.map(|x| x.query_pointer()).unwrap_or((0, 0, 0));
+        let keymap = xlib.map(|x| x.query_keymap()).unwrap_or([0u8; 32]);
+        (mx, my, buttons, keymap)
+    };
+    #[cfg(windows)]
+    let (mx, my, buttons, keymap) = win_input::poll();
+    #[cfg(all(not(unix), not(windows)))]
+    let (mx, my, buttons, keymap): (i32, i32, u32, [u8; 32]) = (0, 0, 0, [0u8; 32]);
     // X11 coords are top-left origin in pixels. Scale to egui point space.
     let pos = egui::pos2(mx as f32 * inv, my as f32 * inv);
     // Only emit PointerMoved when the position actually changes. egui resets its
@@ -30,8 +46,6 @@ pub(crate) fn gather(
         events.push(egui::Event::PointerMoved(pos));
         *last_pos = Some(pos);
     }
-
-    let keymap = xlib.map(|x| x.query_keymap()).unwrap_or([0u8; 32]);
 
     let shift = keybit(&keymap, KEY_LSHIFT) || keybit(&keymap, KEY_RSHIFT);
     let ctrl = keybit(&keymap, KEY_LCTRL) || keybit(&keymap, KEY_RCTRL);
@@ -239,13 +253,18 @@ const KEYS: &[(u8, egui::Key)] = &[
     (71, egui::Key::F5),
 ];
 
-// --- Xlib FFI loaded at runtime via dlsym ---
+// --- Xlib FFI loaded at runtime via dlsym (Unix only) ---
 
+#[cfg(unix)]
 type Display = libc::c_void;
+#[cfg(unix)]
 type Window = libc::c_ulong;
 
+#[cfg(unix)]
 type XOpenDisplayFn = unsafe extern "C" fn(*const libc::c_char) -> *mut Display;
+#[cfg(unix)]
 type XDefaultRootWindowFn = unsafe extern "C" fn(*mut Display) -> Window;
+#[cfg(unix)]
 type XQueryPointerFn = unsafe extern "C" fn(
     *mut Display,
     Window,
@@ -257,8 +276,10 @@ type XQueryPointerFn = unsafe extern "C" fn(
     *mut libc::c_int,
     *mut libc::c_uint,
 ) -> libc::c_int;
+#[cfg(unix)]
 type XQueryKeymapFn = unsafe extern "C" fn(*mut Display, *mut [libc::c_char; 32]) -> libc::c_int;
 
+#[cfg(unix)]
 struct Xlib {
     display: *mut Display,
     root: Window,
@@ -266,11 +287,15 @@ struct Xlib {
     query_keymap_fn: XQueryKeymapFn,
 }
 
+#[cfg(unix)]
 unsafe impl Send for Xlib {}
+#[cfg(unix)]
 unsafe impl Sync for Xlib {}
 
+#[cfg(unix)]
 static XLIB: OnceLock<Option<Xlib>> = OnceLock::new();
 
+#[cfg(unix)]
 impl Xlib {
     fn get() -> Option<&'static Xlib> {
         XLIB.get_or_init(|| unsafe {
@@ -340,5 +365,149 @@ impl Xlib {
             (self.query_keymap_fn)(self.display, &mut keys);
             std::mem::transmute(keys)
         }
+    }
+}
+
+// --- Windows input via GetCursorPos / GetAsyncKeyState ---
+
+#[cfg(windows)]
+mod win_input {
+    use super::{KEYS, KEY_LALT, KEY_LCTRL, KEY_LSHIFT};
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    unsafe extern "system" {
+        fn GetCursorPos(point: *mut Point) -> i32;
+        fn GetForegroundWindow() -> *mut core::ffi::c_void;
+        fn ScreenToClient(hwnd: *mut core::ffi::c_void, point: *mut Point) -> i32;
+        fn GetAsyncKeyState(vkey: i32) -> i16;
+    }
+
+    const VK_LBUTTON: i32 = 0x01;
+    const VK_RBUTTON: i32 = 0x02;
+    const VK_SHIFT: i32 = 0x10;
+    const VK_CONTROL: i32 = 0x11;
+    const VK_MENU: i32 = 0x12;
+
+    fn down(vkey: i32) -> bool {
+        (unsafe { GetAsyncKeyState(vkey) } as u16) & 0x8000 != 0
+    }
+
+    fn set_bit(keymap: &mut [u8; 32], keycode: u8) {
+        keymap[keycode as usize / 8] |= 1 << (keycode % 8);
+    }
+
+    /// Poll the pointer (mapped to the foreground window's client area), mouse
+    /// buttons and tracked keys, returning them in the same `(x, y, button mask,
+    /// keymap)` layout the shared logic expects — the button mask uses the X11
+    /// bit positions and the keymap is indexed by the X11 keycodes in [`KEYS`].
+    pub(super) fn poll() -> (i32, i32, u32, [u8; 32]) {
+        let mut pt = Point { x: 0, y: 0 };
+        unsafe {
+            if GetCursorPos(&mut pt) != 0 {
+                let hwnd = GetForegroundWindow();
+                if !hwnd.is_null() {
+                    ScreenToClient(hwnd, &mut pt);
+                }
+            }
+        }
+
+        let mut buttons = 0u32;
+        if down(VK_LBUTTON) {
+            buttons |= 1 << 8;
+        }
+        if down(VK_RBUTTON) {
+            buttons |= 1 << 10;
+        }
+
+        let mut keymap = [0u8; 32];
+        if down(VK_SHIFT) {
+            set_bit(&mut keymap, KEY_LSHIFT);
+        }
+        if down(VK_CONTROL) {
+            set_bit(&mut keymap, KEY_LCTRL);
+        }
+        if down(VK_MENU) {
+            set_bit(&mut keymap, KEY_LALT);
+        }
+        for &(keycode, key) in KEYS {
+            if let Some(vk) = key_to_vk(key) {
+                if down(vk) {
+                    set_bit(&mut keymap, keycode);
+                }
+            }
+        }
+
+        (pt.x, pt.y, buttons, keymap)
+    }
+
+    fn key_to_vk(key: egui::Key) -> Option<i32> {
+        use egui::Key::*;
+        Some(match key {
+            A => 0x41,
+            B => 0x42,
+            C => 0x43,
+            D => 0x44,
+            E => 0x45,
+            F => 0x46,
+            G => 0x47,
+            H => 0x48,
+            I => 0x49,
+            J => 0x4A,
+            K => 0x4B,
+            L => 0x4C,
+            M => 0x4D,
+            N => 0x4E,
+            O => 0x4F,
+            P => 0x50,
+            Q => 0x51,
+            R => 0x52,
+            S => 0x53,
+            T => 0x54,
+            U => 0x55,
+            V => 0x56,
+            W => 0x57,
+            X => 0x58,
+            Y => 0x59,
+            Z => 0x5A,
+            Num0 => 0x30,
+            Num1 => 0x31,
+            Num2 => 0x32,
+            Num3 => 0x33,
+            Num4 => 0x34,
+            Num5 => 0x35,
+            Num6 => 0x36,
+            Num7 => 0x37,
+            Num8 => 0x38,
+            Num9 => 0x39,
+            Backspace => 0x08,
+            Delete => 0x2E,
+            Enter => 0x0D,
+            Tab => 0x09,
+            Escape => 0x1B,
+            ArrowLeft => 0x25,
+            ArrowUp => 0x26,
+            ArrowRight => 0x27,
+            ArrowDown => 0x28,
+            Home => 0x24,
+            End => 0x23,
+            PageUp => 0x21,
+            PageDown => 0x22,
+            Space => 0x20,
+            Minus => 0xBD,
+            Period => 0xBE,
+            Comma => 0xBC,
+            F1 => 0x70,
+            F2 => 0x71,
+            F3 => 0x72,
+            F4 => 0x73,
+            F5 => 0x74,
+            _ => return None,
+        })
     }
 }

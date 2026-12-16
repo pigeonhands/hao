@@ -1,7 +1,8 @@
-//! Engine-agnostic egui overlay via OpenGL/Vulkan swapchain hooks.
+//! Engine-agnostic egui overlay via swapchain/present hooks: OpenGL and Vulkan
+//! on Unix, Direct3D11/DXGI on Windows.
 //!
-//! Both backends are hooked at init; whichever the game activates first is
-//! used. The draw callback runs on the render thread each frame.
+//! The available backends are hooked at init; whichever the game activates first
+//! is used. The draw callback runs on the render thread each frame.
 //!
 //! ```no_run
 //! hao_egui_overlay::on_frame(|ctx| {
@@ -17,13 +18,18 @@
 
 pub use egui;
 
-#[cfg(feature = "opengl")]
+// The OpenGL (GLX) and Vulkan (dlopen/dlsym) backends and the dlsym-interception
+// hook are Unix-only; Windows uses the Direct3D/DXGI backend below.
+#[cfg(all(unix, feature = "opengl"))]
 pub mod gl_backend;
-#[cfg(feature = "hooking")]
+#[cfg(all(unix, feature = "hooking"))]
 mod hook;
 pub mod input;
-#[cfg(feature = "vulkan")]
+#[cfg(all(unix, feature = "vulkan"))]
 pub mod vk_backend;
+// The Windows backend inline-hooks the DXGI present path, so it needs `hooking`.
+#[cfg(all(windows, feature = "hooking"))]
+pub mod dx_backend;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -85,23 +91,30 @@ pub fn is_visible() -> bool {
         .is_some_and(|b| b.visible.load(Ordering::Relaxed))
 }
 
-/// Install OpenGL and Vulkan hooks. The first renderer the game activates wins.
+/// Install the overlay's present hooks (OpenGL + Vulkan on Unix, Direct3D11/DXGI
+/// on Windows). The first renderer the game activates wins.
 pub fn init() {
     tracing::info!("hao-egui-overlay: installing hooks");
-    // Attach-time injection: the game may already have Vulkan loaded and its
-    // entry points resolved, so dlsym interception (below) would never fire.
-    // Inline-hook the live swapchain/present functions instead, and skip the
-    // load-time hooks entirely when that succeeds.
-    #[cfg(all(feature = "vulkan", feature = "hooking"))]
-    if vk_backend::attach::try_init() {
-        return;
+    #[cfg(unix)]
+    {
+        // Attach-time injection: the game may already have Vulkan loaded and its
+        // entry points resolved, so dlsym interception (below) would never fire.
+        // Inline-hook the live swapchain/present functions instead, and skip the
+        // load-time hooks entirely when that succeeds.
+        #[cfg(all(feature = "vulkan", feature = "hooking"))]
+        if vk_backend::attach::try_init() {
+            return;
+        }
+        #[cfg(feature = "hooking")]
+        hook::install();
+        #[cfg(feature = "opengl")]
+        gl_backend::install();
+        #[cfg(feature = "vulkan")]
+        vk_backend::install();
     }
-    #[cfg(feature = "hooking")]
-    hook::install();
-    #[cfg(feature = "opengl")]
-    gl_backend::install();
-    #[cfg(feature = "vulkan")]
-    vk_backend::install();
+    // Windows: hook the Direct3D/DXGI present path.
+    #[cfg(all(windows, feature = "hooking"))]
+    dx_backend::install();
 }
 
 pub(crate) fn get_draw() -> Option<Arc<DrawFn>> {
