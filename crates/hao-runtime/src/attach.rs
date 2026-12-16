@@ -310,9 +310,7 @@ extern "C" fn coreclr_init_detour(
     host_handle: *mut *mut c_void,
     domain_id: *mut u32,
 ) -> c_int {
-    let original =
-        hooking::original_function_ptr().expect("original! inside the coreclr_initialize hook");
-    let original: CoreclrInitialize = unsafe { std::mem::transmute(original.as_ptr()) };
+    let original = hooking::original!(CoreclrInitialize);
 
     // Arm assembly interception BEFORE the original coreclr_initialize runs.
     // The CLR opens assemblies (including GodotSharp.dll) during init, so
@@ -377,9 +375,7 @@ fn install_loader_hook() {
 #[cfg(unix)]
 extern "C" fn dlopen_detour(filename: *const c_char, flags: c_int) -> *mut c_void {
     // Must be the first thing the detour does (it reads scratch registers).
-    let original = hooking::original_function_ptr().expect("original! inside the dlopen hook");
-    let original: unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void =
-        unsafe { std::mem::transmute(original.as_ptr()) };
+    let original = hooking::original!(unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void);
     let handle = unsafe { original(filename, flags) };
     if !handle.is_null() && !INIT_HOOKED.load(Ordering::SeqCst) {
         if !filename.is_null() {
@@ -443,9 +439,7 @@ extern "C" fn loadlibrary_detour(
     flags: u32,
 ) -> *mut c_void {
     let original =
-        hooking::original_function_ptr().expect("original! inside the LoadLibraryExW hook");
-    let original: unsafe extern "C" fn(*const u16, *mut c_void, u32) -> *mut c_void =
-        unsafe { std::mem::transmute(original.as_ptr()) };
+        hooking::original!(unsafe extern "C" fn(*const u16, *mut c_void, u32) -> *mut c_void);
     let handle = unsafe { original(filename, file, flags) };
     if !handle.is_null() && !INIT_HOOKED.load(Ordering::SeqCst) {
         if !filename.is_null() {
