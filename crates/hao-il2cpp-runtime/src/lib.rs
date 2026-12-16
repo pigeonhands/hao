@@ -754,18 +754,9 @@ pub unsafe fn write_field<T: Copy>(object: Object, offset: usize, value: T) {
 }
 
 /// Inside a detour from [`Method::hook_raw`], gets the function that calls the
-/// original method. Must be the first thing the detour does.
-#[macro_export]
-macro_rules! original {
-    ($fn_type:ty) => {{
-        let original =
-            $crate::__original_function_ptr().expect("original! must be used inside a hook");
-        unsafe { ::core::mem::transmute::<*mut ::core::ffi::c_void, $fn_type>(original.as_ptr()) }
-    }};
-}
-
-#[doc(hidden)]
-pub use hooking::original_function_ptr as __original_function_ptr;
+/// original method. Must be the first thing the detour does. Re-exported from
+/// [`hooking`], where the macro now lives.
+pub use hooking::original;
 
 #[cfg(test)]
 mod tests {

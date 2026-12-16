@@ -17,7 +17,7 @@ targets = ["x86_64-unknown-linux-gnu"]
 [dependencies]
 egui = "0.37"
 tracing = "0.1"
-hooking = { version = "0.8", optional = true }
+hooking = { version = "0.9", optional = true }
 
 # libc backs the Unix backends (GLX/dlsym/X11); the Windows backend uses the
 # `windows` crate below instead.
