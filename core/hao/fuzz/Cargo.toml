@@ -1,0 +1,51 @@
+[package]
+name = "hao-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+# Detach from the main workspace: this crate needs nightly + libFuzzer and must
+# never be pulled into `cargo build --workspace`.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.hao]
+path = ".."
+
+# For the metadata target's PE-wrapping helper (also used by the stable
+# regression test), reused instead of duplicated here.
+[dependencies.hao-roundtrip]
+path = "../../../tests/hao-roundtrip"
+
+[[bin]]
+name = "parse_module"
+path = "fuzz_targets/parse_module.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roundtrip_module"
+path = "fuzz_targets/roundtrip_module.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_pe"
+path = "fuzz_targets/parse_pe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metadata"
+path = "fuzz_targets/metadata.rs"
+test = false
+doc = false
+bench = false
