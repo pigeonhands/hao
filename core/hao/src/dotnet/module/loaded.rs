@@ -71,25 +71,49 @@ pub struct Module {
 /// included — the iterator returned by [`Module::iter_types`]. Yields each type
 /// before its nested types, matching [`Module::all_types`]. It owns cheap
 /// [`Entry`] handles, so it doesn't borrow the module.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct NestedTypes {
     stack: Vec<Entry<TypeDef>>,
+    /// Types already yielded, by identity. A valid module's nested-type
+    /// relation is a forest, so this never skips anything; a malformed module
+    /// can encode a `NestedClass` cycle (type A nested in B, B nested in A),
+    /// and skipping an already-seen type is what stops the walk from looping
+    /// forever and allocating without bound.
+    seen: std::collections::HashSet<Entry<TypeDef>>,
 }
 
 impl Iterator for NestedTypes {
     type Item = Entry<TypeDef>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let ty = self.stack.pop()?;
-        // Push nested types reversed so the first stays on top: pre-order.
-        let nested = ty.get().nested_types.clone();
-        self.stack.extend(nested.into_iter().rev());
-        Some(ty)
+        loop {
+            let ty = self.stack.pop()?;
+            if !self.seen.insert(ty.clone()) {
+                // Already walked this type: a cycle (or a type claiming more
+                // than one enclosing type). Skip it rather than recurse.
+                continue;
+            }
+            // Push nested types reversed so the first stays on top: pre-order.
+            let nested = ty.get().nested_types.clone();
+            self.stack.extend(nested.into_iter().rev());
+            return Some(ty);
+        }
     }
 }
 
+/// Default ceiling on a single metadata table's row count (see
+/// [`ModuleLoadOptions::max_table_rows`]).
+///
+/// 16,777,216 rows is far above any real assembly — the largest framework
+/// tables hold a few hundred thousand rows — yet finite, so a corrupt or
+/// hostile row count can't drive an unbounded per-row allocation. Reaching
+/// even this many rows legitimately would need a tables stream of tens of
+/// megabytes, so the cap combines with the "rows must fit the tables stream"
+/// bound to keep allocation proportional to the input.
+pub const DEFAULT_MAX_TABLE_ROWS: u32 = 0x0100_0000;
+
 /// Options controlling how a module is loaded.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct ModuleLoadOptions {
     /// Fail to load when a field initializer's size can't be determined (an
     /// external value type in the last `FieldRVA` entry) instead of skipping it.
@@ -104,9 +128,36 @@ pub struct ModuleLoadOptions {
     /// Default `false`: bodies are decoded eagerly. Set `true` to load faster
     /// when only metadata is needed.
     pub skip_method_bodies: bool,
+    /// Reject any metadata table that declares more rows than this *before*
+    /// allocating per-row storage, so a malformed or hostile row count can't
+    /// cause an out-of-memory abort.
+    ///
+    /// `None` disables the explicit cap; the implicit bound that a table's
+    /// rows must fit within the tables stream still applies. Default
+    /// [`Some(DEFAULT_MAX_TABLE_ROWS)`](DEFAULT_MAX_TABLE_ROWS) — generous
+    /// enough for any real assembly. Lower it when loading untrusted input you
+    /// know to be small; raise or clear it for unusually large assemblies.
+    pub max_table_rows: Option<u32>,
+}
+
+impl Default for ModuleLoadOptions {
+    fn default() -> Self {
+        Self {
+            strict_field_rva: false,
+            skip_method_bodies: false,
+            max_table_rows: Some(DEFAULT_MAX_TABLE_ROWS),
+        }
+    }
 }
 
 impl ModuleLoadOptions {
+    /// Sets [`max_table_rows`](Self::max_table_rows), returning `self`. Pass
+    /// `None` to disable the explicit per-table row cap.
+    pub fn with_max_table_rows(mut self, max_table_rows: Option<u32>) -> Self {
+        self.max_table_rows = max_table_rows;
+        self
+    }
+
     /// Sets [`strict_field_rva`](Self::strict_field_rva), returning `self`.
     pub fn with_strict_field_rva(mut self, strict_field_rva: bool) -> Self {
         self.strict_field_rva = strict_field_rva;
@@ -192,7 +243,7 @@ impl Module {
             resources,
             entry_point,
             ..
-        } = Loader::new_with_options(metadata, options).load()?;
+        } = Loader::new_with_options(metadata, options)?.load()?;
 
         Ok(Self {
             module: module
@@ -263,6 +314,7 @@ impl Module {
     pub fn iter_types(&self) -> NestedTypes {
         NestedTypes {
             stack: self.types.iter().rev().cloned().collect(),
+            seen: std::collections::HashSet::new(),
         }
     }
 

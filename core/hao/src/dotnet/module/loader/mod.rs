@@ -24,6 +24,20 @@ use crate::{
 
 mod link;
 
+/// Rejects a table whose declared row count exceeds the configured ceiling,
+/// before any per-row storage is allocated. This is the hard stop that keeps a
+/// malformed or hostile `#~` header from driving an out-of-memory abort; the
+/// implicit "rows must fit the tables stream" bound (enforced when the stream
+/// is parsed) still applies when `max_rows` is `None`.
+fn check_row_count(location: TableLocation, max_rows: Option<u32>) -> Result<()> {
+    match max_rows {
+        Some(max) if location.rows.0 > max => Err(HaoError::BadImageFormat(
+            "metadata table declares more rows than the reader limit allows",
+        )),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Tables {
     pub module: Vec<Entry<ModuleDef>>,
@@ -112,44 +126,51 @@ fn range<T>(
 }
 
 impl<'a> Loader<'a> {
-    pub fn new_with_options(md: &'a Metadata<'a>, options: ModuleLoadOptions) -> Self {
+    pub fn new_with_options(md: &'a Metadata<'a>, options: ModuleLoadOptions) -> Result<Self> {
         let streams = &md.metadata_streams;
         let locations = &streams.tables_stream.header.table_locations;
 
-        fn placeholders<T: Default>(location: TableLocation) -> Vec<Entry<T>> {
-            (1..=location.rows.0).map(Entry::placeholder).collect()
+        // Reject absurd row counts before allocating per-row storage, so a
+        // corrupt or hostile `#~` header can't drive an out-of-memory abort.
+        fn placeholders<T: Default>(
+            location: TableLocation,
+            max_rows: Option<u32>,
+        ) -> Result<Vec<Entry<T>>> {
+            check_row_count(location, max_rows)?;
+            Ok((1..=location.rows.0).map(Entry::placeholder).collect())
         }
 
+        let max = options.max_table_rows;
         let t = Tables {
-            module: placeholders(locations.module),
-            type_refs: placeholders(locations.type_ref),
-            type_defs: placeholders(locations.type_def),
-            fields: placeholders(locations.field),
-            methods: placeholders(locations.method),
-            params: placeholders(locations.param),
-            member_refs: placeholders(locations.member_ref),
-            properties: placeholders(locations.property),
-            events: placeholders(locations.event),
-            module_refs: placeholders(locations.module_ref),
-            type_specs: placeholders(locations.type_spec),
-            assembly: placeholders(locations.assembly),
-            assembly_refs: placeholders(locations.assembly_ref),
-            files: placeholders(locations.file),
-            exported_types: placeholders(locations.exported_type),
-            resources: placeholders(locations.manifest_resource),
-            generic_params: placeholders(locations.generic_param),
-            method_specs: placeholders(locations.method_spec),
+            module: placeholders(locations.module, max)?,
+            type_refs: placeholders(locations.type_ref, max)?,
+            type_defs: placeholders(locations.type_def, max)?,
+            fields: placeholders(locations.field, max)?,
+            methods: placeholders(locations.method, max)?,
+            params: placeholders(locations.param, max)?,
+            member_refs: placeholders(locations.member_ref, max)?,
+            properties: placeholders(locations.property, max)?,
+            events: placeholders(locations.event, max)?,
+            module_refs: placeholders(locations.module_ref, max)?,
+            type_specs: placeholders(locations.type_spec, max)?,
+            assembly: placeholders(locations.assembly, max)?,
+            assembly_refs: placeholders(locations.assembly_ref, max)?,
+            files: placeholders(locations.file, max)?,
+            exported_types: placeholders(locations.exported_type, max)?,
+            resources: placeholders(locations.manifest_resource, max)?,
+            generic_params: placeholders(locations.generic_param, max)?,
+            method_specs: placeholders(locations.method_spec, max)?,
             ..Default::default()
         };
 
-        Self {
+        Ok(Self {
             md,
             streams,
             locations,
             t,
             ptrs: PtrTables::default(),
             options,
-        }
+        })
     }
 
     pub fn load(mut self) -> Result<Tables> {
@@ -192,6 +213,7 @@ impl<'a> Loader<'a> {
     where
         TablesStreamReader<'a>: ReadData<T>,
     {
+        check_row_count(location, self.options.max_table_rows)?;
         self.streams.tables_stream.row_iter(location)?.collect()
     }
 

@@ -37,6 +37,6 @@ mod new;
 mod pe;
 pub mod resolver;
 mod well_known;
-pub use loaded::{Module, ModuleLoadOptions, NestedTypes};
+pub use loaded::{Module, ModuleLoadOptions, NestedTypes, DEFAULT_MAX_TABLE_ROWS};
 pub use new::{ModuleKind, TargetRuntime};
 pub use pe::ModulePe;
