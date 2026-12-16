@@ -11,9 +11,9 @@
 //! a static method that performs the allocation and returns the object. The
 //! forwarder keeps the original opcode internally, preserving virtual dispatch.
 //!
-//! Two [`Mode`]s shape the forwarder body:
-//! - [`Forwarder`](Mode::Forwarder): a direct `ldarg…; call target; ret`.
-//! - [`Delegate`](Mode::Delegate): for **static** targets, the call is hidden
+//! Two [`ProxyMode`]s shape the forwarder body:
+//! - [`Forwarder`](ProxyMode::Forwarder): a direct `ldarg…; call target; ret`.
+//! - [`Delegate`](ProxyMode::Delegate): for **static** targets, the call is hidden
 //!   behind a generated delegate type. A static delegate field is bound once in
 //!   a `.cctor` (`ldnull; ldftn target; newobj Delegate::.ctor`), and the
 //!   forwarder invokes through it (`ldsfld field; ldarg…; callvirt Invoke`).
@@ -41,7 +41,7 @@ const PROXY_TYPE: &str = "HaoProxies";
 /// How a reference proxy hides a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-pub enum Mode {
+pub enum ProxyMode {
     /// A direct forwarder (`ldarg…; call target; ret`). Lighter, but a plain
     /// forwarder is trivially inlined by a naive deobfuscator (the target token
     /// still sits in the forwarder body).
@@ -60,11 +60,11 @@ pub enum Mode {
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ReferenceProxy {
     /// How the forwarder hides the call.
-    pub mode: Mode,
+    pub mode: ProxyMode,
 }
 
 impl ReferenceProxy {
-    /// A reference-proxy protection with default settings ([`Mode::Delegate`]).
+    /// A reference-proxy protection with default settings ([`ProxyMode::Delegate`]).
     pub fn new() -> Self {
         Self::default()
     }
@@ -116,7 +116,7 @@ impl Protection for ReferenceProxy {
         for (n, site) in sites.into_iter().enumerate() {
             // Delegate mode hides static targets behind a delegate; instance
             // targets (virtual dispatch, no cctor receiver) use the forwarder.
-            let forwarder = if self.mode == Mode::Delegate && is_static_call(&site) {
+            let forwarder = if self.mode == ProxyMode::Delegate && is_static_call(&site) {
                 let sig = MethodSig::new_static(site.return_type.clone(), site.params.clone());
                 let deleg = make_delegate(cx.module, n, &sig)?;
                 let field = proxy_type.add_field(Field::new(

@@ -5,7 +5,7 @@ use std::process::Command;
 
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_obf::protections::reference_proxy::{Mode, ReferenceProxy};
+use hao_obf::protections::reference_proxy::{ProxyMode, ReferenceProxy};
 use hao_obf::Obfuscator;
 
 fn hello_module() -> Module {
@@ -102,7 +102,7 @@ fn delegate_mode_hides_static_calls_and_runs() {
     let mut module = hello_module();
     Obfuscator::new()
         .add_protection(ReferenceProxy {
-            mode: Mode::Delegate,
+            mode: ProxyMode::Delegate,
         })
         .obfuscate(&mut module)
         .unwrap();
