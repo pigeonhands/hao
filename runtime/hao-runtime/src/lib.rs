@@ -396,10 +396,13 @@ impl Runtime {
                 Some(first_param),
             ),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
-                backend: Backend::Mono,
-                op: "matching methods by parameter type",
-            }),
+            Inner::Mono(_) => {
+                let _ = (assembly, type_name, method, param_count, first_param);
+                Err(Error::UnsupportedOnBackend {
+                    backend: Backend::Mono,
+                    op: "matching methods by parameter type",
+                })
+            }
         }
     }
 
@@ -470,10 +473,13 @@ impl Runtime {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => clr.alloc_string(value).map(ClrObject),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
-                backend: Backend::Mono,
-                op: "new_managed_string",
-            }),
+            Inner::Mono(_) => {
+                let _ = value;
+                Err(Error::UnsupportedOnBackend {
+                    backend: Backend::Mono,
+                    op: "new_managed_string",
+                })
+            }
         }
     }
 
@@ -488,10 +494,13 @@ impl Runtime {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => Ok(clr.read_string(object.0)),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
-                backend: Backend::Mono,
-                op: "read_managed_string",
-            }),
+            Inner::Mono(_) => {
+                let _ = object;
+                Err(Error::UnsupportedOnBackend {
+                    backend: Backend::Mono,
+                    op: "read_managed_string",
+                })
+            }
         }
     }
 
