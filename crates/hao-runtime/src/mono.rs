@@ -56,6 +56,11 @@ struct Api {
     image_get_table_rows: unsafe extern "C" fn(Ptr, c_int) -> c_int,
     class_get: unsafe extern "C" fn(Ptr, u32) -> Ptr,
     get_corlib: unsafe extern "C" fn() -> Ptr,
+    // Resolve an already-loaded assembly's image by name (no path needed), and
+    // resolve an instance field to its byte offset within the object.
+    image_loaded: unsafe extern "C" fn(*const c_char) -> Ptr,
+    class_get_field_from_name: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
+    field_get_offset: unsafe extern "C" fn(Ptr) -> u32,
 }
 
 /// The `MONO_TABLE_TYPEDEF` index for `mono_image_get_table_rows`.
@@ -157,6 +162,9 @@ impl Mono {
             image_get_table_rows: symbol!("mono_image_get_table_rows"),
             class_get: symbol!("mono_class_get"),
             get_corlib: symbol!("mono_get_corlib"),
+            image_loaded: symbol!("mono_image_loaded"),
+            class_get_field_from_name: symbol!("mono_class_get_field_from_name"),
+            field_get_offset: symbol!("mono_field_get_offset"),
         };
         Ok((library, api))
     }
@@ -284,15 +292,53 @@ impl Mono {
         }
     }
 
-    /// The `MonoImage*` of a loaded assembly, from the registration cache.
+    /// The `MonoImage*` of a loaded assembly. Checks the registration cache
+    /// first, then falls back to `mono_image_loaded`, which finds an assembly
+    /// the host process already loaded (e.g. a Unity game's `Assembly-CSharp`)
+    /// without needing its path. A found image is cached for next time.
     fn image(&self, assembly: &str) -> Result<Ptr> {
-        let image = *self
+        if let Some(&image) = self
             .images
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(assembly)
-            .ok_or_else(|| Error::NotFound(format!("loaded assembly {}", assembly)))?;
+        {
+            return Ok(image as Ptr);
+        }
+        let c_name = cstring(assembly)?;
+        let image = unsafe { (self.api.image_loaded)(c_name.as_ptr()) };
+        if image.is_null() {
+            return Err(Error::NotFound(format!("loaded assembly {}", assembly)));
+        }
+        self.images
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(assembly.to_owned(), image as usize);
         Ok(image as Ptr)
+    }
+
+    /// The byte offset of instance field `field` within objects of
+    /// `type_name` (in a loaded `assembly`), via `mono_class_get_field_from_name`
+    /// + `mono_field_get_offset`. Read/write the field at `object_address + offset`.
+    pub fn field_offset(&self, assembly: &str, type_name: &str, field: &str) -> Result<usize> {
+        self.attach_thread();
+        let image = self.image(assembly)?;
+        let (namespace, name) = type_name.rsplit_once('.').unwrap_or(("", type_name));
+        let (namespace, name, field_c) = (cstring(namespace)?, cstring(name)?, cstring(field)?);
+        unsafe {
+            let class = (self.api.class_from_name)(image, namespace.as_ptr(), name.as_ptr());
+            if class.is_null() {
+                return Err(Error::NotFound(format!(
+                    "type {} in {}",
+                    type_name, assembly
+                )));
+            }
+            let field_ptr = (self.api.class_get_field_from_name)(class, field_c.as_ptr());
+            if field_ptr.is_null() {
+                return Err(Error::NotFound(format!("field {}::{}", type_name, field)));
+            }
+            Ok((self.api.field_get_offset)(field_ptr) as usize)
+        }
     }
 
     /// Resolves `type_name::method` to a `MonoMethod*`, matching any arity.
