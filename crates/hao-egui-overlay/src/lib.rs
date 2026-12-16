@@ -140,3 +140,42 @@ pub(crate) fn get_draw() -> Option<Arc<DrawFn>> {
     }
     Some(Arc::clone(&bridge.draw))
 }
+
+/// Paint a software mouse cursor at egui's current pointer position, in a
+/// top-most layer, after the user's UI has been drawn.
+///
+/// Games commonly hide the OS hardware cursor and render their own into the
+/// frame *before* we present (most games under Wine/Proton do this), so the
+/// real cursor ends up visually *under* the overlay, making the menu hard to
+/// click. Drawing our own cursor on top keeps it visible and aligned with where
+/// clicks actually land. No-op when egui has no pointer position (pointer off
+/// the surface).
+pub(crate) fn paint_cursor(ctx: &egui::Context) {
+    // Only when the pointer is actually over the overlay UI: elsewhere the game
+    // owns the cursor, so painting ours across the whole screen is distracting.
+    // paint_cursor runs after the user's windows are laid out this pass, so this
+    // reflects the current frame's areas.
+    if !ctx.is_pointer_over_egui() {
+        return;
+    }
+    let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else {
+        return;
+    };
+    // A dedicated top-order layer; Id::NULL is fine since the Order already
+    // distinguishes it (and it's the same layer every frame).
+    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL);
+    let painter = ctx.layer_painter(layer);
+    // A classic arrowhead: a filled triangle whose tip sits exactly on the
+    // pointer hotspot, pointing down-right, white with a thin dark outline so it
+    // reads against any background.
+    let pts = vec![
+        pos,
+        pos + egui::vec2(0.0, 17.0),
+        pos + egui::vec2(12.0, 12.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        pts,
+        egui::Color32::WHITE,
+        egui::Stroke::new(1.0, egui::Color32::BLACK),
+    ));
+}

@@ -66,7 +66,10 @@ fn paint_overlay(w: u32, h: u32) {
         &mut state.keys_down,
         &mut state.last_pos,
     );
-    let mut output = state.ctx.run_pass(raw_input, |ctx| draw(ctx));
+    let mut output = state.ctx.run_pass(raw_input, |ctx| {
+        draw(ctx);
+        crate::paint_cursor(ctx);
+    });
     let primitives = state.ctx.tessellate(output.shapes, scale);
     state
         .painter

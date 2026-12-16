@@ -865,7 +865,10 @@ impl VkOverlay {
             &mut self.keys_down,
             &mut self.last_pos,
         );
-        let mut output = self.ctx.run_pass(raw_input, |ctx| draw(ctx));
+        let mut output = self.ctx.run_pass(raw_input, |ctx| {
+            draw(ctx);
+            crate::paint_cursor(ctx);
+        });
 
         for (id, deltas) in &output.textures_delta.set {
             for delta in deltas {
