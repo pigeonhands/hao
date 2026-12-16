@@ -17,6 +17,7 @@ use crate::protections::{
     constants::Constants,
     controlflow::ControlFlow,
     field_proxy::FieldProxy,
+    interleaved_mba::InterleavedMba,
     mba::Mba,
     metadata_tricks::{DecoyStream, UnsortedTables},
     opaque::OpaquePredicates,
@@ -133,6 +134,8 @@ builtin_protections! {
     Resources(Resources),
     /// Mixed Boolean-Arithmetic: rewrite a binary op as an equal MBA expression.
     Mba(Mba),
+    /// Interleaved MBA: weave MBA expressions across nearby operations.
+    InterleavedMba(InterleavedMba),
     /// Integer constant mutation: each `ldc.i4` becomes an arithmetic expression.
     Arithmetic(Arithmetic),
     /// Prefix each method with an always-true opaque predicate.
@@ -152,4 +155,27 @@ builtin_protections! {
     /// Encrypt eligible method IL bodies at rest, rebuilt at load (.NET Core).
     #[cfg(feature = "body_encryption")]
     BodyEncryption(BodyEncryption),
+}
+
+impl BuiltinProtection {
+    /// The recommended default-on subset, in pipeline order — the exact set
+    /// [`Obfuscator::all`](crate::Obfuscator::all) applies. Hand-picked, unlike
+    /// [`all`](Self::all) (the full catalog), and the single source of truth for
+    /// that default so the two can't drift.
+    pub fn default_set() -> Vec<Self> {
+        vec![
+            Self::Arithmetic(Arithmetic::default()),
+            Self::Constants(Constants::default()),
+            Self::Mba(Mba::default()),
+            Self::InterleavedMba(InterleavedMba::default()),
+            Self::ReferenceProxy(ReferenceProxy::default()),
+            Self::FieldProxy(FieldProxy::default()),
+            Self::Rename(Rename::default()),
+            Self::AntiDebug(AntiDebug::default()),
+            Self::ControlFlow(ControlFlow::default()),
+            Self::OpaquePredicates(OpaquePredicates::default()),
+            Self::TypeScramble(TypeScramble::default()),
+            Self::AntiIlDasm(AntiIlDasm::default()),
+        ]
+    }
 }

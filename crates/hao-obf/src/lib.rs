@@ -59,10 +59,7 @@ use hao::Module;
 use std::any::Any;
 
 use pipeline::{Context, NoProgress, Progress, Protection, Symbol};
-use protections::{
-    anti_debug, anti_ildasm, arithmetic, constants, controlflow, field_proxy, interleaved_mba, mba,
-    metadata_tricks, opaque, reference_proxy, rename, typescramble,
-};
+use protections::metadata_tricks;
 
 /// The default seed for a run (ASCII `hao_obf`). A fixed value keeps runs
 /// reproducible; override it with [`Obfuscator::with_seed`].
@@ -142,19 +139,9 @@ impl Obfuscator {
     /// explicitly with [`add_protection`](Self::add_protection) /
     /// [`add_protection_for`](Self::add_protection_for).
     pub fn all() -> Self {
-        Self::new()
-            .add_protection(arithmetic::Arithmetic::default())
-            .add_protection(constants::Constants::default())
-            .add_protection(mba::Mba::default())
-            .add_protection(interleaved_mba::InterleavedMba::default())
-            .add_protection(reference_proxy::ReferenceProxy::default())
-            .add_protection(field_proxy::FieldProxy::default())
-            .add_protection(rename::Rename::default())
-            .add_protection(anti_debug::AntiDebug::default())
-            .add_protection(controlflow::ControlFlow::default())
-            .add_protection(opaque::OpaquePredicates::default())
-            .add_protection(typescramble::TypeScramble::default())
-            .add_protection(anti_ildasm::AntiIlDasm::default())
+        BuiltinProtection::default_set()
+            .into_iter()
+            .fold(Self::new(), |o, p| o.add_protection(p))
     }
 
     /// Sets the seed for this run's random choices.
