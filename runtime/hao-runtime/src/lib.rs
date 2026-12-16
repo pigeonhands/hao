@@ -34,6 +34,7 @@
 
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod attach;
+pub mod binding;
 pub mod bindings;
 pub mod call;
 pub mod console;
@@ -43,6 +44,7 @@ mod error;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;
 pub mod jit;
+pub mod math;
 pub mod memory;
 // Only CoreCLR consumes the `Hao.Loader` helper assembly; the `coreclr`
 // feature always enables `hao`, so this is where it belongs.
@@ -59,11 +61,13 @@ pub mod rewrite;
 
 use std::{ffi::c_void, path::Path, sync::Arc};
 
+pub use binding::{Binding, FromReturnRegister};
 pub use bindings::{BoundAssembly, Object};
 pub use call::{CallArgs, ClrAbi, ClrObject};
 pub use error::{Error, Result};
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub use hook::{HookCallback, MethodHook, Original};
+pub use math::{Vector2, Vector2I, Vector3};
 pub use memory::Field;
 
 /// The `hao` assembly-editing crate, re-exported so downstream crates can
