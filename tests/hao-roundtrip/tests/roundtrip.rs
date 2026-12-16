@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use hao_roundtrip::{corpus, sweep};
+use hao_roundtrip::{corpus, sweep, verify};
 
 /// Sort by file size ascending so the smoke test picks cheap assemblies.
 fn by_size(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -70,6 +70,51 @@ fn roundtrip_framework_all() {
         "round-tripped {}/{} shared-framework assemblies ({} non-.NET skipped)",
         result.ok, total, result.skipped
     );
+}
+
+/// Cross-checks hao's writer against Mono's metadata verifier: a round-trip must
+/// not introduce any verification failure the original did not already have.
+#[test]
+#[ignore = "needs the Mono peverify tool; run explicitly with --ignored"]
+fn peverify_introduces_no_errors() {
+    if !verify::available() {
+        eprintln!("peverify not installed; skipping");
+        return;
+    }
+    let paths = corpus::framework_assemblies();
+    if paths.is_empty() {
+        eprintln!("no shared framework installed; skipping");
+        return;
+    }
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("peverify");
+    std::fs::create_dir_all(&out).unwrap();
+
+    let sample: Vec<PathBuf> = by_size(paths).into_iter().take(40).collect();
+    let mut checked = 0;
+    let mut failures = Vec::new();
+    for path in &sample {
+        let Ok(module) = hao::Module::from_bytes(&std::fs::read(path).unwrap()) else {
+            continue;
+        };
+        let Ok(written) = module.write() else {
+            continue;
+        };
+        let rewritten = out.join(path.file_name().unwrap());
+        std::fs::write(&rewritten, &written).unwrap();
+        let introduced = verify::introduced_errors(path, &rewritten);
+        if introduced.is_empty() {
+            checked += 1;
+        } else {
+            failures.push(format!("{}: {:?}", path.display(), introduced));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} clean, failures:\n{}",
+        checked,
+        failures.join("\n")
+    );
+    println!("peverify: {checked} assemblies rewrote with no new metadata errors");
 }
 
 #[test]

@@ -15,6 +15,7 @@
 //! The corpus itself ([`corpus`]) is never committed — see that module.
 
 pub mod corpus;
+pub mod verify;
 
 use std::path::Path;
 
