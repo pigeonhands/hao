@@ -1,0 +1,52 @@
+//! `UnityEngine.Transform` — an object's position, rotation, scale and
+//! parent/child links.
+
+use hao_runtime::{Result, Runtime};
+
+use super::UnityType;
+use crate::Vector3;
+
+crate::bindings! {
+    GET_POSITION:    UnityType::Transform, "get_position"   0;
+    SET_POSITION:    UnityType::Transform, "set_position"   1;
+    GET_LOCAL_SCALE: UnityType::Transform, "get_localScale" 0;
+    SET_LOCAL_SCALE: UnityType::Transform, "set_localScale" 1;
+    GET_PARENT:      UnityType::Transform, "get_parent"     0;
+}
+
+/// A managed `UnityEngine.Transform`, held by object address.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Transform(pub usize);
+
+impl Transform {
+    /// Wrap a managed `Transform` address (0 is the null reference).
+    pub const fn from_addr(addr: usize) -> Self {
+        Self(addr)
+    }
+
+    /// The object's world-space position.
+    pub fn position(&self, rt: &Runtime) -> Result<Vector3> {
+        GET_POSITION.call_vector3(rt, self.0 as u64)
+    }
+
+    /// Set the object's world-space position.
+    pub fn set_position(&self, rt: &Runtime, position: Vector3) -> Result<()> {
+        SET_POSITION.call_with_vector3(rt, self.0 as u64, position)
+    }
+
+    /// The object's scale relative to its parent.
+    pub fn local_scale(&self, rt: &Runtime) -> Result<Vector3> {
+        GET_LOCAL_SCALE.call_vector3(rt, self.0 as u64)
+    }
+
+    /// Set the object's scale relative to its parent.
+    pub fn set_local_scale(&self, rt: &Runtime, scale: Vector3) -> Result<()> {
+        SET_LOCAL_SCALE.call_with_vector3(rt, self.0 as u64, scale)
+    }
+
+    /// The parent transform, or a null [`Transform`] (address 0) at the root.
+    pub fn parent(&self, rt: &Runtime) -> Result<Transform> {
+        Ok(Transform(GET_PARENT.call1(rt, self.0 as u64)? as usize))
+    }
+}
