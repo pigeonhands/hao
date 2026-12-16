@@ -598,6 +598,8 @@ pub enum FieldInfoMethod {
     GetFieldFromHandleGeneric,
     #[sig(instance "GetValue" (object) -> object)]
     GetValue,
+    #[sig(instance "SetValue" (object, object) -> void)]
+    SetValue,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
