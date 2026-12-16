@@ -69,6 +69,7 @@ pub(crate) fn try_init() -> bool {
     true
 }
 
+#[cfg(unix)]
 fn vulkan_loaded() -> bool {
     for name in [c"libvulkan.so.1", c"libvulkan.so"] {
         let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOLOAD | libc::RTLD_NOW) };
@@ -77,6 +78,18 @@ fn vulkan_loaded() -> bool {
         }
     }
     false
+}
+
+#[cfg(windows)]
+fn vulkan_loaded() -> bool {
+    unsafe extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    }
+    let name: Vec<u16> = "vulkan-1.dll"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null()
 }
 
 fn setup_own() -> Result<OwnVk, String> {

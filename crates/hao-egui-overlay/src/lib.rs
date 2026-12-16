@@ -18,14 +18,16 @@
 
 pub use egui;
 
-// The OpenGL (GLX) and Vulkan (dlopen/dlsym) backends and the dlsym-interception
-// hook are Unix-only; Windows uses the Direct3D/DXGI backend below.
-#[cfg(all(unix, feature = "opengl"))]
+// The OpenGL backend is cross-platform (GLX symbol export on Unix, inline-hooked
+// wglSwapBuffers on Windows). The dlsym-interception `hook` is Unix-only.
+#[cfg(feature = "opengl")]
 pub mod gl_backend;
 #[cfg(all(unix, feature = "hooking"))]
 mod hook;
 pub mod input;
-#[cfg(all(unix, feature = "vulkan"))]
+// Vulkan is cross-platform: on Unix it can also hook at load time via dlsym, but
+// the attach-time inline hook (the only option on Windows) works on both.
+#[cfg(feature = "vulkan")]
 pub mod vk_backend;
 // The Windows backend inline-hooks the DXGI present path, so it needs `hooking`.
 #[cfg(all(windows, feature = "hooking"))]
@@ -112,9 +114,22 @@ pub fn init() {
         #[cfg(feature = "vulkan")]
         vk_backend::install();
     }
-    // Windows: hook the Direct3D/DXGI present path.
-    #[cfg(all(windows, feature = "hooking"))]
-    dx_backend::install();
+    // Windows: hook every present path we can; whichever the game drives wins.
+    #[cfg(windows)]
+    {
+        // Vulkan games: inline-hook the live vkQueuePresentKHR (only if the game
+        // has already loaded Vulkan).
+        #[cfg(all(feature = "vulkan", feature = "hooking"))]
+        if vk_backend::attach::try_init() {
+            return;
+        }
+        // D3D10/11/12 games: hook IDXGISwapChain::Present.
+        #[cfg(feature = "hooking")]
+        dx_backend::install();
+        // OpenGL games: inline-hook wglSwapBuffers.
+        #[cfg(feature = "opengl")]
+        gl_backend::install();
+    }
 }
 
 pub(crate) fn get_draw() -> Option<Arc<DrawFn>> {
