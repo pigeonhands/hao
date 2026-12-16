@@ -21,6 +21,7 @@ use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
+use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 pub use crate::statics::StaticStore;
 use crate::value::{Object, ObjectState, Value};
 use crate::vm::{OnMissing, OpCodeHandle, Vm};
@@ -151,6 +152,11 @@ pub struct Host<'a> {
     /// A debugger, or `None` (the default): sees every instruction before it
     /// executes and can change the frame, jump, or stop (see [`DebugHook`]).
     pub debug: Option<&'a dyn DebugHook>,
+    /// The native-call host, or `None` (the default). When `None`, a `call` to a
+    /// P/Invoke (`extern`) method is unevaluable (as before this hook); set it to
+    /// resolve such calls with canned values or a real native library — see
+    /// [`ExternHandler`].
+    pub pinvoke: Option<&'a dyn ExternHandler>,
 }
 
 impl std::fmt::Debug for Host<'_> {
@@ -160,6 +166,7 @@ impl std::fmt::Debug for Host<'_> {
             .field("resources", &self.resources.is_some())
             .field("env", &self.env.is_some())
             .field("debug", &self.debug.is_some())
+            .field("pinvoke", &self.pinvoke.is_some())
             .finish()
     }
 }
@@ -1147,6 +1154,19 @@ enum CallEval {
 /// A `callvirt` is dispatched to the method the token names, not re-resolved
 /// against the receiver's concrete type — true virtual override resolution is a
 /// later refinement, unneeded for the non-polymorphic calls obfuscators emit.
+/// Maps an [`ExternHandler`]'s [`ExternOutcome`] onto a [`CallEval`], folding the
+/// `void`/value distinction: a `Value` on a void method is discarded, and an
+/// `Unknown` result pushes `Unknown` (as any unmodeled call does).
+fn extern_outcome(outcome: ExternOutcome, returns_value: bool) -> CallEval {
+    match outcome {
+        ExternOutcome::Value(v) if returns_value => CallEval::Value(v),
+        ExternOutcome::Value(_) => CallEval::Void,
+        ExternOutcome::Unknown if returns_value => CallEval::Value(Value::Unknown),
+        ExternOutcome::Unknown => CallEval::Void,
+        ExternOutcome::Bail => CallEval::Unevaluable,
+    }
+}
+
 fn invoke(
     method: &Entry<Method>,
     emu: &mut Emulator,
@@ -1163,11 +1183,27 @@ fn invoke(
     // whole body on every (nested) dispatch; `run` clones lazily only under a
     // debugger. `emu`/`statics` are independent of this borrow.
     let m = method.get();
-    let Some(body) = m.body.as_ref() else {
-        return CallEval::Unevaluable;
-    };
     let argc = m.signature.params.len() + usize::from(!m.is_static());
     let returns_value = !m.signature.ret.is_void();
+    let Some(body) = m.body.as_ref() else {
+        // No IL. A P/Invoke (`extern`) method is routed to the registered extern
+        // handler if there is one; otherwise it stays unevaluable, as before.
+        if let (Some(impl_map), Some(handler)) = (m.impl_map.as_ref(), opts.host.pinvoke) {
+            let mut call_args = vec![Value::Unknown; argc];
+            for slot in call_args.iter_mut().rev() {
+                *slot = emu.pop();
+            }
+            let library = impl_map.scope.get().name.clone();
+            let call = ExternCall {
+                library: &library,
+                entry_point: &impl_map.import_name,
+                signature: &m.signature,
+                args: &call_args,
+            };
+            return extern_outcome(handler.call(&call), returns_value);
+        }
+        return CallEval::Unevaluable;
+    };
 
     // The arguments sit on top of the stack and the receiver beneath them, so a
     // single reverse-order pop fills `[this, params..]` (the receiver last).

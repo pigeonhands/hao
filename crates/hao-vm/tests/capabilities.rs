@@ -13,8 +13,8 @@ use hao::dotnet::signature::{MethodSig, TypeSig};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_vm::{
-    builtin_step, run_method, run_method_explained_with, run_method_with_options, OnMissing,
-    StaticStore, Value, Vm, VmError, VmOptions,
+    builtin_step, run_method, run_method_explained_with, run_method_with_options, ExternCall,
+    ExternHandler, ExternOutcome, Host, OnMissing, StaticStore, Value, Vm, VmError, VmOptions,
 };
 
 /// A module with `static int Add(int a, int b) => a + b;`, returning its method.
@@ -202,5 +202,74 @@ fn inspect_observes_every_instruction() {
         count.get(),
         4,
         "the inspector must see every executed instruction"
+    );
+}
+
+/// `static int Caller() => GetTickCount() + 1;` where `GetTickCount` is a
+/// P/Invoke import of kernel32.dll, returning the caller.
+fn pinvoke_module() -> (
+    Module,
+    hao::dotnet::entries::Entry<hao::dotnet::entries::Method>,
+) {
+    let mut module = Module::new("Cap", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let kernel32 = module.add_module_ref("kernel32.dll");
+    let holder = module.add_static_class("Cap", "H").unwrap();
+    let tick = holder.add_method(Method::new_pinvoke(
+        "GetTickCount",
+        MethodSig::new_static(TypeSig::INT32, vec![]),
+        kernel32,
+        "GetTickCount",
+        PInvokeMapFlags::empty(),
+    ));
+    let caller = holder.add_method(
+        Method::public_static("Caller", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(move |e| {
+                e.call(tick.clone());
+                e.ldc_i4(1);
+                e.op(OpCode::Add);
+                e.ret();
+            }),
+        ),
+    );
+    (module, caller)
+}
+
+/// Answers `kernel32.dll!GetTickCount` with a constant; declines everything else.
+struct Canned;
+impl ExternHandler for Canned {
+    fn call(&self, call: &ExternCall<'_>) -> ExternOutcome {
+        if call.library == "kernel32.dll" && call.entry_point == "GetTickCount" {
+            ExternOutcome::Value(Value::I32(42))
+        } else {
+            ExternOutcome::Unknown
+        }
+    }
+}
+
+#[test]
+fn extern_handler_resolves_a_pinvoke() {
+    let (_module, caller) = pinvoke_module();
+
+    // With no extern handler, the native call can't be evaluated: Caller bails.
+    assert_eq!(
+        run_method(&caller, &[]),
+        None,
+        "without a handler a P/Invoke call is unevaluable"
+    );
+
+    // With a canned handler, GetTickCount folds to 42, so Caller folds to 43.
+    let handler = Canned;
+    let opts = VmOptions {
+        host: Host {
+            pinvoke: Some(&handler),
+            ..Host::default()
+        },
+        ..VmOptions::default()
+    };
+    let got = run_method_with_options(&caller, &[], &mut StaticStore::new(), opts);
+    assert_eq!(
+        got,
+        Some(Value::I32(43)),
+        "the extern handler's value must flow through the caller"
     );
 }

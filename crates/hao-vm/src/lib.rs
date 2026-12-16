@@ -54,6 +54,8 @@
 //! - [`interp`] — the concrete, control-flow-following interpreter.
 //! - [`debug`] — a [`DebugHook`] that sees each instruction of a run and can
 //!   change the frame, jump or stop: what a debugger is built on.
+//! - [`pinvoke`] — the [`ExternHandler`] hook for resolving `call`s to native
+//!   (`[DllImport]`) methods with canned values or a real native library.
 //! - `intrinsics` — the BCL methods the interpreter models directly, one
 //!   submodule per .NET namespace; the extension point for new library support
 //!   (crate-internal). Unmodeled calls fall back to a signature-driven stub.
@@ -63,6 +65,7 @@ pub mod convert;
 pub mod debug;
 pub mod emul;
 pub mod interp;
+pub mod pinvoke;
 pub mod value;
 pub mod vm;
 
@@ -81,6 +84,7 @@ pub use interp::{
     run_method_with, run_method_with_options, Ctx, EnvProvider, FileIo, Host, Limit,
     ResourceProvider, StaticStore, Step, VmError, VmLimits, VmOptions, VmReport,
 };
+pub use pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 pub use value::{
     Array, ArrayEnumerator, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState,
     ObjectVirtual, TextEncoding, Value, VirtualDispatch,
