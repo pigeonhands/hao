@@ -129,6 +129,66 @@ let body = Emitter::build(|e| {
 assert_eq!(eval(&body, &[Value::I32(5)]), Some(Value::I32(10))); // 0+1+2+3+4
 ```
 
+## Capabilities — sandbox, override, trace
+
+A `Vm` decides, per opcode, how a run handles it, and you install it through
+`VmOptions::vm` (the default, `None`, is the plain interpreter — every opcode enabled). This
+makes sandboxing *structural*: disable the opcodes untrusted IL must not use and it
+physically cannot reach them — no after-the-fact limit knob to get wrong. `Vm::sandbox()` is a
+ready-made preset (full minus allocation and calls); or disable individual opcodes:
+
+```rust
+use hao::dotnet::il::{Emitter, OpCode};
+use hao_vm::{eval_with_statics_options, StaticStore, Value, Vm, VmOptions};
+
+// int Double(int x) => x * 2;
+let body = Emitter::build(|e| {
+    e.ldarg(0);
+    e.ldc_i4(2);
+    e.op(OpCode::Mul);
+    e.ret();
+});
+
+let vm = Vm::full().disable(OpCode::Mul);
+let opts = VmOptions { vm: Some(&vm), ..VmOptions::default() };
+// The run can't take the `mul`, so it folds nothing (and records the opcode in
+// VmReport::missing). The OnMissing policy on VmOptions chooses whether the
+// `*_explained` entry surfaces it as VmError::MissingCapability or bails quietly.
+assert_eq!(
+    eval_with_statics_options(&body, &[Value::I32(21)], &mut StaticStore::new(), opts),
+    None,
+);
+```
+
+Because `builtin_step` is public, an override can *wrap* the built-in semantics (the decorator
+pattern) rather than reimplement them — `Vm::override_op(op, |insn, emu, ctx| { /* … */
+builtin_step(insn, emu, ctx) })` — and `Vm::inspect(f)` observes every instruction before it
+runs, for tracing. `Vm::can_run(body)` is a pre-flight that refuses a body using a disabled
+opcode up front.
+
+## Extern / P-Invoke hook
+
+A `[DllImport]`/`extern` method has no IL, so a `call` to one can't be interpreted. Register an
+`ExternHandler` on the `Host` to decide what such a call does — return a canned value, invoke a
+native library you choose to load, or decline — and the VM core never links or calls native
+code itself:
+
+```rust
+use hao_vm::{ExternCall, ExternHandler, ExternOutcome, Value};
+
+struct Canned;
+impl ExternHandler for Canned {
+    fn call(&self, call: &ExternCall<'_>) -> ExternOutcome {
+        match (call.library, call.entry_point) {
+            ("kernel32.dll", "GetTickCount") => ExternOutcome::Value(Value::I32(42)),
+            _ => ExternOutcome::Unknown,
+        }
+    }
+}
+// Set `host.pinvoke = Some(&Canned)` in VmOptions; with none (the default) a native
+// call stays unevaluable, exactly as before the hook existed.
+```
+
 ## Objects
 
 The interpreter models in-module reference types: `newobj` allocates an instance and runs
@@ -189,6 +249,8 @@ Runnable, each building its module in memory with `hao`:
 | `value`      | the [`Value`] model (scalars, arrays, element refs, streams, encodings) |
 | `emul`       | the abstract per-instruction emulator                                 |
 | `interp`     | the concrete, control-flow-following interpreter                      |
+| `vm`         | the `Vm` of per-opcode handles — sandbox, override, trace             |
+| `pinvoke`    | the `ExternHandler` hook for native (`[DllImport]`) calls             |
 | `intrinsics` | the BCL methods modeled directly — the extension point for new support |
 | `opcodes`    | opcode classification driving interpretability                        |
 

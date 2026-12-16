@@ -47,6 +47,71 @@
 //! For the abstract [`Emulator`], object support and decoder-style decryption,
 //! see the module docs and the crate's `examples/`.
 //!
+//! # Capabilities
+//!
+//! A [`Vm`] decides, per opcode, how a run handles it, so you can **restrict**
+//! which opcodes untrusted IL may use, **override** an opcode, or **trace** every
+//! one. Install it through [`VmOptions::vm`] (the default, `None`, is the plain
+//! interpreter — every opcode enabled).
+//!
+//! Sandbox untrusted IL by disabling the opcodes it must not use; reaching a
+//! disabled opcode stops the run and is recorded in [`VmReport::missing`]. Here a
+//! VM that forbids multiplication declines a body that multiplies:
+//!
+//! ```
+//! use hao::dotnet::il::{Emitter, OpCode};
+//! use hao_vm::{eval_with_statics_options, StaticStore, Value, Vm, VmOptions};
+//!
+//! // int Double(int x) => x * 2;
+//! let body = Emitter::build(|e| {
+//!     e.ldarg(0);
+//!     e.ldc_i4(2);
+//!     e.op(OpCode::Mul);
+//!     e.ret();
+//! });
+//!
+//! let vm = Vm::full().disable(OpCode::Mul);
+//! let opts = VmOptions { vm: Some(&vm), ..VmOptions::default() };
+//! // The run can't take the `mul`, so it folds nothing.
+//! let out = eval_with_statics_options(&body, &[Value::I32(21)], &mut StaticStore::new(), opts);
+//! assert_eq!(out, None);
+//!
+//! // `Vm::sandbox()` is a ready-made preset: full() minus allocation and calls.
+//! let _sandbox = Vm::sandbox();
+//! ```
+//!
+//! Trace or decorate without changing semantics: [`Vm::inspect`] observes every
+//! instruction before it runs (for `Vm::override_op` + [`builtin_step`] wrapping
+//! one opcode, see [`vm`]):
+//!
+//! ```
+//! use std::cell::Cell;
+//! use std::rc::Rc;
+//! use hao::dotnet::il::{Emitter, OpCode};
+//! use hao_vm::{eval_with_statics_options, StaticStore, Value, Vm, VmOptions};
+//!
+//! // int Inc(int x) => x + 1;
+//! let body = Emitter::build(|e| {
+//!     e.ldarg(0);
+//!     e.ldc_i4(1);
+//!     e.op(OpCode::Add);
+//!     e.ret();
+//! });
+//!
+//! let seen = Rc::new(Cell::new(0u32));
+//! let tally = seen.clone();
+//! let vm = Vm::full().inspect(move |_insn| tally.set(tally.get() + 1));
+//! let opts = VmOptions { vm: Some(&vm), ..VmOptions::default() };
+//! let out = eval_with_statics_options(&body, &[Value::I32(41)], &mut StaticStore::new(), opts);
+//! assert_eq!(out, Some(Value::I32(42)));   // semantics unchanged
+//! assert_eq!(seen.get(), 4);               // ldarg.0, ldc.i4.1, add, ret
+//! ```
+//!
+//! The [`OnMissing`] policy (a [`VmOptions`] field) chooses whether a disabled
+//! opcode surfaces loudly as [`VmError::MissingCapability`] or bails quietly, and
+//! the [`pinvoke`] module adds an [`ExternHandler`] hook for native
+//! (`[DllImport]`) calls. See the [`vm`] module for the full registration model.
+//!
 //! # Layout
 //!
 //! - [`value`] — the [`Value`] model shared by both layers.
@@ -79,10 +144,10 @@ pub use emul::Emulator;
 #[cfg(feature = "std-fs")]
 pub use interp::StdFileIo;
 pub use interp::{
-    builtin_step, eval, eval_with_budget, eval_with_statics, is_interpretable,
-    is_interpretable_with_statics, run_method, run_method_explained, run_method_explained_with,
-    run_method_with, run_method_with_options, Ctx, EnvProvider, FileIo, Host, Limit,
-    ResourceProvider, StaticStore, Step, VmError, VmLimits, VmOptions, VmReport,
+    builtin_step, eval, eval_with_budget, eval_with_statics, eval_with_statics_options,
+    is_interpretable, is_interpretable_with_statics, run_method, run_method_explained,
+    run_method_explained_with, run_method_with, run_method_with_options, Ctx, EnvProvider, FileIo,
+    Host, Limit, ResourceProvider, StaticStore, Step, VmError, VmLimits, VmOptions, VmReport,
 };
 pub use pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 pub use value::{

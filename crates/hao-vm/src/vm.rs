@@ -13,6 +13,44 @@
 //! use, so it *cannot* allocate or call) and for overriding or tracing specific
 //! opcodes. Dispatch is a single `HashMap` lookup falling back to a base handle,
 //! so a VM is cheap to build and clone.
+//!
+//! Build one from a preset — [`Vm::full`] (every opcode enabled) or
+//! [`Vm::sandbox`] (full minus allocation and calls) — and adjust it with
+//! [`Vm::override_op`], [`Vm::disable`] and [`Vm::inspect`]. What a run does when
+//! it reaches a [`Disabled`](OpCodeHandle::Disabled) opcode is set separately by
+//! the [`OnMissing`] policy on [`VmOptions`](crate::VmOptions), so one VM can run
+//! both loudly and quietly.
+//!
+//! Because [`builtin_step`](crate::builtin_step) is public, an override can *wrap*
+//! the built-in semantics — the decorator pattern — rather than reimplement them:
+//!
+//! ```
+//! use std::cell::Cell;
+//! use std::rc::Rc;
+//! use hao::dotnet::il::{Emitter, OpCode};
+//! use hao_vm::{builtin_step, eval_with_statics_options, StaticStore, Value, Vm, VmOptions};
+//!
+//! // int Inc(int x) => x + 1;
+//! let body = Emitter::build(|e| {
+//!     e.ldarg(0);
+//!     e.ldc_i4(1);
+//!     e.op(OpCode::Add);
+//!     e.ret();
+//! });
+//!
+//! // Count every `add`, then delegate to the built-in handling so the result
+//! // is unchanged.
+//! let adds = Rc::new(Cell::new(0u32));
+//! let tally = adds.clone();
+//! let vm = Vm::full().override_op(OpCode::Add, move |insn, emu, ctx| {
+//!     tally.set(tally.get() + 1);
+//!     builtin_step(insn, emu, ctx)
+//! });
+//! let opts = VmOptions { vm: Some(&vm), ..VmOptions::default() };
+//! let out = eval_with_statics_options(&body, &[Value::I32(41)], &mut StaticStore::new(), opts);
+//! assert_eq!(out, Some(Value::I32(42)));
+//! assert_eq!(adds.get(), 1);
+//! ```
 
 use std::collections::HashMap;
 use std::rc::Rc;
