@@ -23,6 +23,11 @@ compression = ["dep:flate2"]
 # `hashing` folds `SHA256`/`SHA1`/`MD5` (`HashData`/`ComputeHash`) to the concrete
 # digest via the pure-Rust RustCrypto hashes. On by default.
 hashing = ["dep:sha1", "dep:sha2", "dep:md-5"]
+# `native` marshals an `ExternCall` into the `native` crate's `Signature` + argument
+# `Value`s (and a native return `Value` back into a VM `Value`), so an `ExternHandler`
+# can load and call the real native library. Off by default; the marshalling itself
+# does not call anything and builds on any target. See `pinvoke_native`.
+native = ["dep:native"]
 
 [dependencies]
 hao = { version = "0.0.23", path = "../hao" }
@@ -30,6 +35,7 @@ flate2 = { version = "1", optional = true }
 sha1 = { version = "0.11", optional = true }
 sha2 = { version = "0.11", optional = true }
 md-5 = { version = "0.11", optional = true }
+native = { version = "0.1", path = "../../../native", optional = true }
 
 [dev-dependencies]
 hao-obf = { version = "0.0.3", path = "../hao-obf" }

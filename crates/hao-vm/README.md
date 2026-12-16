@@ -189,6 +189,21 @@ impl ExternHandler for Canned {
 // call stays unevaluable, exactly as before the hook existed.
 ```
 
+To call the *real* library, enable the **`native` feature**: it marshals an `ExternCall` into the
+[`native`](https://crates.io/crates/native) crate's runtime-signature FFI. `call.native_signature()`
+builds a `native::Signature` from the .NET signature, `call.native_args()` converts the argument
+`Value`s to `native::Value`s of the types the parameters declare, and `value_from_native(&ret)`
+marshals the return value back. The marshalling does no I/O and makes no call (and builds on any
+target) — the handler loads the library, binds the function and calls it:
+
+```rust
+let (sig, args) = (call.native_signature()?, call.native_args()?);
+let lib = native::Library::loaded(call.library)?;
+let func = lib.function(call.entry_point)?.signature(sig).build()?;
+let ret = unsafe { func.call_values(&args)? };          // the handler's call
+Ok(ExternOutcome::Value(hao_vm::value_from_native(&ret)?))
+```
+
 ## Objects
 
 The interpreter models in-module reference types: `newobj` allocates an instance and runs
@@ -241,6 +256,9 @@ Runnable, each building its module in memory with `hao`:
 
 - `cargo run -p hao-vm --example evaluate` — abstract emulation and concrete interpretation.
 - `cargo run -p hao-vm --example objects` — construct, mutate and read an in-module object.
+- `cargo run -p hao-vm --example capabilities` — sandbox by disabling opcodes, override/trace an
+  opcode, and resolve a P/Invoke through an `ExternHandler` (add `--features native` to see
+  `ExternCall` marshalled into the `native` crate).
 
 ## Layout
 

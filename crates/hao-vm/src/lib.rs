@@ -121,6 +121,8 @@
 //!   change the frame, jump or stop: what a debugger is built on.
 //! - [`pinvoke`] — the [`ExternHandler`] hook for resolving `call`s to native
 //!   (`[DllImport]`) methods with canned values or a real native library.
+//! - `pinvoke_native` — marshals an `ExternCall` into the `native` crate so a
+//!   handler can call the real library (the `native` feature).
 //! - `intrinsics` — the BCL methods the interpreter models directly, one
 //!   submodule per .NET namespace; the extension point for new library support
 //!   (crate-internal). Unmodeled calls fall back to a signature-driven stub.
@@ -131,6 +133,8 @@ pub mod debug;
 pub mod emul;
 pub mod interp;
 pub mod pinvoke;
+#[cfg(feature = "native")]
+pub mod pinvoke_native;
 pub mod value;
 pub mod vm;
 
@@ -150,6 +154,8 @@ pub use interp::{
     Host, Limit, ResourceProvider, StaticStore, Step, VmError, VmLimits, VmOptions, VmReport,
 };
 pub use pinvoke::{ExternCall, ExternHandler, ExternOutcome};
+#[cfg(feature = "native")]
+pub use pinvoke_native::{native_type_of, value_from_native, MarshalError};
 pub use value::{
     Array, ArrayEnumerator, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState,
     ObjectVirtual, TextEncoding, Value, VirtualDispatch,
