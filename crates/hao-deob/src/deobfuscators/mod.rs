@@ -1,0 +1,97 @@
+//! The single deobfuscation concept and every unit built on it.
+//!
+//! hao-deob is a decompilation engine with one trait — [`Deobfuscator`] — and two
+//! kinds of unit, organized here as peers:
+//!
+//! - [`generic`] — the protector-agnostic *leaf* deobfuscators, each wrapping one
+//!   reusable engine algorithm ([`crate::engine`]) as a composable unit:
+//!   block-scoped [`Mba`](generic::Mba)/[`Cflow`](generic::Cflow)/
+//!   [`Cleanup`](generic::Cleanup)/[`Inline`](generic::Inline)/
+//!   [`PruneLocals`](generic::PruneLocals), and module-scoped
+//!   [`Unpack`](generic::Unpack)/[`VmDevirt`](generic::VmDevirt)/
+//!   [`StringDecrypt`](generic::StringDecrypt)/[`ProxyInline`](generic::ProxyInline)/
+//!   [`Unflatten`](generic::Unflatten)/[`DeadCode`](generic::DeadCode).
+//! - [`protectors`] — the named protector composites ([`ConfuserEx`](protectors::ConfuserEx),
+//!   [`Babel`](protectors::Babel), …), each a [`Group`](group::Group) of the units it
+//!   needs plus a [`detect`](Deobfuscator::detect).
+//!
+//! The [`Group`](group::Group) combinator composes units into bigger units and is
+//! itself a [`Deobfuscator`], so groups nest; it owns the shared per-method block
+//! fixpoint. The engine ([`crate::engine`]) holds the *algorithms* (the "how");
+//! this module holds the *deobfuscators* (the "what to run").
+
+use hao::Module;
+
+use crate::engine::blocks::Blocks;
+use crate::pipeline::{Detection, Progress};
+use crate::Result;
+
+pub mod generic;
+pub mod group;
+pub mod protectors;
+
+/// A unit of deobfuscation. Implement it to teach the engine a new undo step or a
+/// new protector, then compose it into a [`Group`](group::Group) or register it on
+/// a [`Pipeline`](crate::Pipeline).
+///
+/// A unit does its work through one (or both) of two hooks:
+/// - [`deobfuscate`](Self::deobfuscate) — module-scoped work (unpack, devirtualize,
+///   decrypt strings, drop dead types).
+/// - [`deobfuscate_block`](Self::deobfuscate_block) — per-method work over the block
+///   graph (MBA/control-flow/cleanup); the engine owns the block graph and the
+///   per-method fixpoint, so a block-scoped unit never rebuilds [`Blocks`] itself.
+///
+/// A leaf unit usually implements one hook; a unit that both analyzes the module
+/// and rewrites its methods implements both — the module hook (`&mut self`) stashes
+/// the analysis in the unit's own fields and the block hook reads it. The
+/// [`Group`](group::Group) combinator implements [`deobfuscate`](Self::deobfuscate)
+/// to drive its members through both phases.
+pub trait Deobfuscator {
+    /// A short human-readable name, e.g. `"ConfuserEx"`. Also the identity used to
+    /// dedup members in a [`Group`](group::Group).
+    fn name(&self) -> &str;
+
+    /// How confidently this unit recognizes `module` as something it should act on.
+    /// A [`Group`](group::Group) runs a member's [`deobfuscate`](Self::deobfuscate)
+    /// only when this is not [`NotDetected`](Detection::NotDetected). The default is
+    /// [`Certain`](Detection::Certain) — a leaf transform that simply no-ops when its
+    /// target construct is absent is always "applicable".
+    fn detect(&self, _module: &Module) -> Detection {
+        Detection::Certain
+    }
+
+    /// Module-scoped undo work, in place; returns whether it changed anything (the
+    /// signal that drives the enclosing group's re-run loop). Takes `&mut self`, so
+    /// an analysis step can stash results (decrypt maps, recovered tables) in the
+    /// unit's own fields for its [`deobfuscate_block`](Self::deobfuscate_block) hook
+    /// to read. Reports through `progress`. Default: nothing — a purely
+    /// block-scoped unit implements `deobfuscate_block` instead.
+    fn deobfuscate(&mut self, _module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// Per-method, block-scoped undo work over the mutable block graph; returns
+    /// whether it changed anything. The engine owns the block graph and the
+    /// per-method fixpoint (see [`Group`](group::Group)), so a block-scoped unit
+    /// only implements this hook and never rebuilds [`Blocks`] itself. Runs after
+    /// the module phase, so it may read state the [`deobfuscate`](Self::deobfuscate)
+    /// hook stashed. Default: nothing.
+    fn deobfuscate_block(&self, _blocks: &mut Blocks) -> bool {
+        false
+    }
+
+    /// Whether a block-scoped unit iterates in the value/control-flow fixpoint
+    /// (`true`, the default) or runs once *after* it settles (`false` — e.g. local
+    /// pruning, which must see the final set of referenced locals).
+    fn in_fixpoint(&self) -> bool {
+        true
+    }
+
+    /// How many times a [`Pipeline`](crate::Pipeline) may re-run this unit (default
+    /// `1`). Raise it for a protector whose own output it can further reduce on a
+    /// second pass; the pipeline's [`max_rounds`](crate::Pipeline::max_rounds)
+    /// ceiling still bounds the total work on a hostile or oscillating input.
+    fn max_runs(&self) -> u32 {
+        1
+    }
+}

@@ -5,10 +5,10 @@
 //! from a static field the type's `.cctor` fills) or the single byte `0xFF` for
 //! the older form. Either way the decrypter is a pure function of its argument
 //! plus static state the cctor sets up, so hao reverses it by *executing* that
-//! decrypter through the shared [`passes`] — no cipher is reimplemented.
+//! decrypter through the shared [`generic_engine`] — no cipher is reimplemented.
 
+use crate::deobfuscators::group::generic_engine;
 use crate::detect;
-use crate::engine::passes;
 use crate::prelude::*;
 
 /// Deobfuscator for assemblies protected with Agile.NET / CliSecure.
@@ -29,10 +29,11 @@ impl Deobfuscator for AgileNet {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
-        // The constant fold runs the type initializers (populating any key array)
-        // then executes the string decrypter over its literal arguments.
-        passes::run(module, progress)
+    fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+        // The generic engine's constant fold runs the type initializers
+        // (populating any key array) then executes the string decrypter over its
+        // literal arguments.
+        generic_engine().deobfuscate(module, progress)
     }
 }
 

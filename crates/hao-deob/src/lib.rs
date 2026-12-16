@@ -4,34 +4,36 @@
 //! cleaned module that can be written back out. Everything is static (abstract
 //! interpretation + algorithm reimplementation); it never executes the target.
 //!
-//! The crate is split into three layers, mirroring de4dot's proven architecture:
+//! The crate is split into layers, mirroring de4dot's proven architecture:
 //!
 //! - [`engine`] — the protector-agnostic machinery: a mutable basic-block graph
-//!   ([`engine::blocks`]) that round-trips to IL, the emulator, the control-flow,
-//!   inlining and cleanup passes, and the shared module-wide [`engine::passes`]
-//!   (constant/string decryption + control-flow unflattening).
+//!   ([`engine::blocks`]) that round-trips to IL, the emulator, and the
+//!   mutually-recursive IL-rewriting algorithms the deobfuscators wrap
+//!   (control-flow, inlining, cleanup, decryption, unflattening, devirtualization).
+//! - [`deobfuscators`] — the unified [`Deobfuscator`] model: one leaf per engine
+//!   algorithm ([`deobfuscators::generic`]), the [`Group`](deobfuscators::group::Group)
+//!   combinator (which owns the shared per-method block fixpoint), and the
+//!   per-obfuscator composites ([`deobfuscators::protectors`]).
 //! - [`detect`] — pure-metadata fingerprint helpers shared by the protectors.
-//! - [`protectors`] — one [`Deobfuscator`] per obfuscator, each driving the
-//!   engine passes.
 //! - [`pipeline`] — the [`Pipeline`] that selects which deobfuscators run and
 //!   the [`deobfuscate`] convenience entry point.
 
 mod error;
 
+pub mod deobfuscators;
 pub mod detect;
 pub mod engine;
 pub mod pipeline;
 pub mod prelude;
-pub mod protectors;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 
-pub use engine::pass::{engine_passes, Pass};
-pub use engine::passes::deadcode::remove_unreachable_types;
-pub use engine::passes::rename::{rename_back, SymbolMap, SymbolRename};
-pub use error::{Error, Result};
-pub use pipeline::{
-    deobfuscate, simplify_methods, simplify_methods_with, Deobfuscator, Detection, NoProgress,
-    Pipeline, Progress, ProgressEvent,
+pub use deobfuscators::group::{
+    default_block_leaves, simplify_methods, simplify_methods_over, Group,
 };
-pub use protectors::{AgileNet, Babel, ConfuserEx, HaoObf};
+pub use deobfuscators::protectors::{AgileNet, Babel, ConfuserEx, HaoObf};
+pub use deobfuscators::Deobfuscator;
+pub use engine::deadcode::remove_unreachable_types;
+pub use engine::rename::{rename_back, SymbolMap, SymbolRename};
+pub use error::{Error, Result};
+pub use pipeline::{deobfuscate, Detection, NoProgress, Pipeline, Progress, ProgressEvent};

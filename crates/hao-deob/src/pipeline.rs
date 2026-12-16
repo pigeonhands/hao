@@ -20,8 +20,8 @@
 
 use hao::Module;
 
-use crate::engine::blocks::Blocks;
-use crate::engine::pass::{engine_passes, Pass};
+use crate::deobfuscators::group::simplify_methods;
+use crate::deobfuscators::Deobfuscator;
 use crate::Result;
 
 /// The outcome of a [`Deobfuscator::detect`] check: whether — and how
@@ -86,11 +86,6 @@ pub enum ProgressEvent {
         /// Number of calls inlined to constants.
         count: usize,
     },
-    /// Control-flow unflattening recovered this many methods.
-    MethodsUnflattened {
-        /// Number of methods whose dispatcher was removed.
-        count: usize,
-    },
     /// VM devirtualization restored the original CIL of this many methods.
     MethodsDevirtualized {
         /// Number of methods lifted out of the `HaoVm` interpreter.
@@ -127,81 +122,18 @@ impl<F: FnMut(&ProgressEvent)> Progress for F {
     }
 }
 
-/// A protector-specific deobfuscator (de4dot's `IDeobfuscator`).
-///
-/// Implement this to teach the pipeline a new protector, then register it with
-/// [`Pipeline::with`]:
-///
-/// ```no_run
-/// use hao::Module;
-/// use hao_deob::{Deobfuscator, Detection, Progress, Pipeline, Result};
-///
-/// struct MyProtector;
-///
-/// impl Deobfuscator for MyProtector {
-///     fn name(&self) -> &str {
-///         "MyProtector"
-///     }
-///     fn detect(&self, module: &Module) -> Detection {
-///         // recognize your protector's fingerprint
-///         if module.assembly.is_some() {
-///             Detection::Certain
-///         } else {
-///             Detection::NotDetected
-///         }
-///     }
-///     fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
-///         // undo the protection on `module` in place, reporting via `progress`;
-///         // return whether anything changed (drives the pipeline re-run).
-///         let _ = (module, progress);
-///         Ok(false)
-///     }
-/// }
-///
-/// let module = Module::from_path("Protected.dll")?;
-/// // Your deobfuscator alongside the built-ins:
-/// let clean = Pipeline::with_builtins().with(MyProtector).run(module)?;
-/// # let _ = clean;
-/// # Ok::<(), hao_deob::Error>(())
-/// ```
-pub trait Deobfuscator {
-    /// A short human-readable name, e.g. `"ConfuserEx"`.
-    fn name(&self) -> &str;
-
-    /// How confidently this deobfuscator recognizes `module` as its protector's
-    /// output. The pipeline runs [`deobfuscate`](Self::deobfuscate) only when
-    /// this is not [`Detection::NotDetected`].
-    fn detect(&self, module: &Module) -> Detection;
-
-    /// Applies protector-specific cleanup to `module` in place, reporting what it
-    /// did through `progress` (counts, messages). Pass [`NoProgress`] to ignore.
-    /// Returns whether it changed anything — the signal the pipeline uses to
-    /// decide whether another re-run round could make further progress.
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool>;
-
-    /// How many times the pipeline may re-run this deobfuscator (default `1`).
-    /// Raise it for a protector whose own output it can further reduce on a
-    /// second pass; the pipeline's [`max_rounds`](Pipeline::max_rounds) ceiling
-    /// still bounds the total work on a hostile or oscillating input.
-    fn max_runs(&self) -> u32 {
-        1
-    }
-}
-
-/// An ordered selection of [`Deobfuscator`]s to run against a module, the
-/// engine [`Pass`]es the generic cleanup applies, and the re-run ceiling.
+/// An ordered selection of [`Deobfuscator`]s to run against a module, plus the
+/// re-run ceiling.
 ///
 /// Build one with [`Pipeline::new`] (no deobfuscators) or
 /// [`Pipeline::with_builtins`] (all bundled protectors), chain
 /// [`with`](Pipeline::with) to include more — built-in or your own — then
-/// [`run`](Pipeline::run) it. The engine passes default to
-/// [`engine_passes`]; [`with_pass`](Pipeline::with_pass)/
-/// [`without_pass`](Pipeline::without_pass)/[`only_passes`](Pipeline::only_passes)
-/// customize them.
+/// [`run`](Pipeline::run) it. Each round runs every detected deobfuscator, then
+/// the protector-agnostic block cleanup
+/// ([`simplify_methods`](crate::simplify_methods)) over every method, so a clean
+/// or undetected module is still tidied.
 pub struct Pipeline {
     deobfuscators: Vec<Registered>,
-    /// The engine passes applied as the generic per-method cleanup, in order.
-    passes: Vec<Box<dyn Pass>>,
     /// The ceiling on pipeline re-runs (see [`max_rounds`](Pipeline::max_rounds)).
     max_rounds: u32,
 }
@@ -214,7 +146,6 @@ impl Default for Pipeline {
     fn default() -> Self {
         Self {
             deobfuscators: Vec::new(),
-            passes: engine_passes(),
             max_rounds: DEFAULT_MAX_ROUNDS,
         }
     }
@@ -282,32 +213,6 @@ impl Pipeline {
         self.deobfuscators.iter().map(|r| r.deobfuscator.name())
     }
 
-    /// Appends an engine [`Pass`] to the generic cleanup, after the current set.
-    pub fn with_pass(mut self, pass: impl Pass + 'static) -> Self {
-        self.passes.push(Box::new(pass));
-        self
-    }
-
-    /// Removes every engine pass whose [`name`](Pass::name) equals `name`.
-    /// Unknown names are a no-op. Chainable, e.g. to drop a pass you don't want.
-    pub fn without_pass(mut self, name: &str) -> Self {
-        self.passes.retain(|p| p.name() != name);
-        self
-    }
-
-    /// Replaces the engine passes with exactly `passes`, in the given order —
-    /// for running a specific subset (the fixpoint loop still applies to the
-    /// ones whose [`in_fixpoint`](Pass::in_fixpoint) is set).
-    pub fn only_passes(mut self, passes: Vec<Box<dyn Pass>>) -> Self {
-        self.passes = passes;
-        self
-    }
-
-    /// The names of the engine passes in this pipeline, in run order.
-    pub fn pass_names(&self) -> impl Iterator<Item = &str> {
-        self.passes.iter().map(|p| p.name())
-    }
-
     /// Sets the pipeline re-run ceiling (default [`DEFAULT_MAX_ROUNDS`]). The
     /// pipeline re-runs the whole detect→deobfuscate→cleanup sequence until a
     /// full round changes nothing, bounded by this many rounds so a hostile or
@@ -321,7 +226,7 @@ impl Pipeline {
     /// (or was added with [`force`](Self::force)) runs in order, then
     /// protector-agnostic cleanup is applied to every method, and the cleaned
     /// module is returned.
-    pub fn run(&self, module: Module) -> Result<Module> {
+    pub fn run(&mut self, module: Module) -> Result<Module> {
         self.run_with(module, &mut NoProgress)
     }
 
@@ -335,7 +240,7 @@ impl Pipeline {
     /// bounded by [`max_rounds`](Self::max_rounds) and by each deobfuscator's
     /// [`max_runs`](Deobfuscator::max_runs) so a hostile or oscillating input
     /// cannot loop forever.
-    pub fn run_with(&self, mut module: Module, progress: &mut dyn Progress) -> Result<Module> {
+    pub fn run_with(&mut self, mut module: Module, progress: &mut dyn Progress) -> Result<Module> {
         progress.event(&ProgressEvent::Begin {
             deobfuscators: self.deobfuscators.len(),
         });
@@ -343,7 +248,7 @@ impl Pipeline {
         let mut round = 0u32;
         loop {
             let mut changed = false;
-            for (r, count) in self.deobfuscators.iter().zip(runs.iter_mut()) {
+            for (r, count) in self.deobfuscators.iter_mut().zip(runs.iter_mut()) {
                 if *count >= r.deobfuscator.max_runs() {
                     continue;
                 }
@@ -355,19 +260,17 @@ impl Pipeline {
                     });
                 }
                 if r.forced || confidence.is_detected() {
-                    let name = r.deobfuscator.name();
-                    progress.event(&ProgressEvent::DeobfuscateBegin {
-                        name: name.to_owned(),
-                    });
+                    // Own the name before the `&mut` deobfuscate call releases the
+                    // immutable borrow of `r.deobfuscator`.
+                    let name = r.deobfuscator.name().to_owned();
+                    progress.event(&ProgressEvent::DeobfuscateBegin { name: name.clone() });
                     let did = r.deobfuscator.deobfuscate(&mut module, progress)?;
-                    progress.event(&ProgressEvent::DeobfuscateEnd {
-                        name: name.to_owned(),
-                    });
+                    progress.event(&ProgressEvent::DeobfuscateEnd { name });
                     *count += 1;
                     changed |= did;
                 }
             }
-            changed |= simplify_methods_with(&module, &self.passes);
+            changed |= simplify_methods(&module);
             round += 1;
             if !changed || round >= self.max_rounds {
                 break;
@@ -380,17 +283,23 @@ impl Pipeline {
 
 /// Every built-in protector deobfuscator, freshly boxed, in a stable order:
 /// the full strategies first, then the identification-only
-/// [recognizers](crate::protectors::recognisers). Used by [`Pipeline::with_builtins`]
-/// and by callers (e.g. the CLI) that select or force deobfuscators by
-/// [`name`](Deobfuscator::name).
+/// [recognizers](crate::deobfuscators::protectors::recognisers). Used by
+/// [`Pipeline::with_builtins`] and by callers (e.g. the CLI) that select or force
+/// deobfuscators by [`name`](Deobfuscator::name).
 pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
+    use crate::deobfuscators::{generic::VmDevirt, protectors};
     let mut all: Vec<Box<dyn Deobfuscator>> = vec![
-        Box::new(crate::protectors::confuserex::ConfuserEx),
-        Box::new(crate::protectors::haoobf::HaoObf),
-        Box::new(crate::protectors::agile_net::AgileNet),
-        Box::new(crate::protectors::babel::Babel),
+        Box::new(protectors::confuserex::ConfuserEx),
+        Box::new(protectors::haoobf::HaoObf),
+        Box::new(protectors::agile_net::AgileNet),
+        Box::new(protectors::babel::Babel),
+        // Producer-agnostic: structurally recognizes and removes any VM-shaped
+        // interpreter, so a virtualized module is devirtualized even with no
+        // protector marker. Ordered after the protectors so an earlier-round
+        // unpack can expose a packed VM first.
+        Box::new(VmDevirt),
     ];
-    all.extend(crate::protectors::recognisers::recognizers());
+    all.extend(protectors::recognisers::recognizers());
     all
 }
 
@@ -399,57 +308,6 @@ pub fn builtins() -> Vec<Box<dyn Deobfuscator>> {
 /// [`Pipeline`] directly to choose which deobfuscators run or to add your own.
 pub fn deobfuscate(module: Module) -> Result<Module> {
     Pipeline::with_builtins().run(module)
-}
-
-/// Runs the default engine passes ([`engine_passes`]) over every method body to
-/// a fixpoint; returns whether any method changed. A method is rewritten only
-/// when something actually changed, so methods we do not improve keep their
-/// exact original IL. This is the full default set — the protector strategies
-/// call it directly; [`Pipeline`] uses its own (possibly subset) passes via
-/// [`simplify_methods_with`].
-pub fn simplify_methods(module: &Module) -> bool {
-    simplify_methods_with(module, &engine_passes())
-}
-
-/// Like [`simplify_methods`], but with a caller-chosen, ordered set of
-/// [`Pass`]es. The passes whose [`in_fixpoint`](Pass::in_fixpoint) is set
-/// iterate together until none changes anything (inlining exposes new constants
-/// the MBA and control-flow passes fold, whose dead code the cleanup removes,
-/// which can expose more); the remaining finalizing passes then run once.
-/// Returns whether any method changed.
-pub fn simplify_methods_with(module: &Module, passes: &[Box<dyn Pass>]) -> bool {
-    let mut any = false;
-    for method in module.all_methods() {
-        let changed = method
-            .edit_body(|body| {
-                let mut blocks = Blocks::from_body(body);
-                let mut changed = false;
-                loop {
-                    let mut round = false;
-                    for pass in passes.iter().filter(|p| p.in_fixpoint()) {
-                        round |= pass.run(&mut blocks);
-                    }
-                    if round {
-                        changed = true;
-                    } else {
-                        break;
-                    }
-                }
-                // After the value/control-flow fixpoint, the finalizing passes
-                // (local pruning, residual-`nop` removal) run once — they must
-                // see the final set of referenced locals.
-                for pass in passes.iter().filter(|p| !p.in_fixpoint()) {
-                    changed |= pass.run(&mut blocks);
-                }
-                if changed {
-                    *body = blocks.to_body();
-                }
-                changed
-            })
-            .unwrap_or(false);
-        any |= changed;
-    }
-    any
 }
 
 #[cfg(test)]
@@ -464,47 +322,39 @@ mod tests {
     #[test]
     fn selection_is_explicit() {
         assert_eq!(Pipeline::new().names().count(), 0);
-        let picked = Pipeline::new().with(crate::protectors::confuserex::ConfuserEx);
+        let picked = Pipeline::new().with(crate::deobfuscators::protectors::confuserex::ConfuserEx);
         assert_eq!(picked.names().collect::<Vec<_>>(), ["ConfuserEx"]);
     }
 
     #[test]
-    fn default_engine_passes_in_order() {
+    fn default_block_cleanup_in_order() {
+        // The pipeline's per-round cleanup is the default block-leaf set; the
+        // leaves run in a fixed order.
+        use crate::deobfuscators::group::default_block_leaves;
         assert_eq!(
-            Pipeline::new().pass_names().collect::<Vec<_>>(),
-            ["inline", "mba", "cflow", "cleanup", "prune-locals"]
+            default_block_leaves()
+                .iter()
+                .map(|p| p.name())
+                .collect::<Vec<_>>(),
+            [
+                "inline",
+                "mba",
+                "unflatten",
+                "cflow",
+                "cleanup",
+                "prune-locals"
+            ]
         );
     }
 
     #[test]
-    fn passes_are_selectable() {
-        use crate::engine::pass::{Cflow, Cleanup};
-
-        // Drop one by name.
-        let dropped = Pipeline::new().without_pass("mba");
-        assert!(!dropped.pass_names().any(|n| n == "mba"));
-        assert!(dropped.pass_names().any(|n| n == "cflow"));
-
-        // Replace with an explicit subset, then append one.
-        let subset = Pipeline::new()
-            .only_passes(vec![Box::new(Cleanup)])
-            .with_pass(Cflow);
-        assert_eq!(
-            subset.pass_names().collect::<Vec<_>>(),
-            ["cleanup", "cflow"]
-        );
-
-        // `without_pass` on an unknown name is a no-op.
-        assert_eq!(Pipeline::new().without_pass("nope").pass_names().count(), 5);
-    }
-
-    #[test]
-    fn cleanup_pass_dispatches_to_the_engine() {
-        use crate::engine::pass::{Cflow, Cleanup, Pass};
+    fn block_leaves_dispatch_to_the_engine() {
+        use crate::deobfuscators::generic::{Cflow, Cleanup};
+        use crate::engine::blocks::Blocks;
         use hao::dotnet::il::{Emitter, OpCode, Operand};
 
-        // ldc 20; ldc 22; add; ret  — the Cleanup pass folds it; Cflow does not
-        // touch straight-line arithmetic, proving the wrappers dispatch distinctly.
+        // ldc 20; ldc 22; add; ret  — the Cleanup leaf folds it; Cflow does not
+        // touch straight-line arithmetic, proving the leaves dispatch distinctly.
         let body = Emitter::build(|e| {
             e.ldc_i4(20);
             e.ldc_i4(22);
@@ -513,7 +363,10 @@ mod tests {
         });
 
         let mut folded = Blocks::from_body(&body);
-        assert!(Cleanup.run(&mut folded), "cleanup folds the constant add");
+        assert!(
+            Cleanup.deobfuscate_block(&mut folded),
+            "cleanup folds the constant add"
+        );
         assert!(folded
             .to_body()
             .instructions
@@ -522,7 +375,7 @@ mod tests {
 
         let mut untouched = Blocks::from_body(&body);
         assert!(
-            !Cflow.run(&mut untouched),
+            !Cflow.deobfuscate_block(&mut untouched),
             "cflow leaves straight-line arithmetic alone"
         );
     }
@@ -544,7 +397,11 @@ mod tests {
         fn detect(&self, _module: &Module) -> Detection {
             Detection::NotDetected
         }
-        fn deobfuscate(&self, _module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
+        fn deobfuscate(
+            &mut self,
+            _module: &mut Module,
+            _progress: &mut dyn Progress,
+        ) -> Result<bool> {
             self.0.set(true);
             Ok(false)
         }
@@ -564,7 +421,11 @@ mod tests {
         fn detect(&self, _module: &Module) -> Detection {
             Detection::Certain
         }
-        fn deobfuscate(&self, _module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
+        fn deobfuscate(
+            &mut self,
+            _module: &mut Module,
+            _progress: &mut dyn Progress,
+        ) -> Result<bool> {
             let n = self.runs.get() + 1;
             self.runs.set(n);
             Ok(n <= self.changed_runs)

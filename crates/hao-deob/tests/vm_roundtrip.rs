@@ -5,18 +5,16 @@
 //! back (opcode sequence), the `HaoVm` interpreter is gone, and — when `dotnet`
 //! is present — the recovered image runs with identical output to the original.
 //!
-//! **Currently `#[ignore]`d (by design — see [[obf-deob-independence]]).** The
-//! obfuscator and deobfuscator are independent adversaries, and hao-obf's VM now
-//! randomizes its *operand* encoding per build (an `OperandCipher` XOR-keying
-//! every slot index, immediate, branch target and the `switch` count), on top of
-//! the already-per-build opcode-tag alphabet and blob encryption. hao-deob's
-//! static decoder reverse-engineers the tag map and the LCG key from the emitted
-//! interpreter, but does not yet recover the operand keys (they live as `ldc`
-//! literals inside the `ReadU16`/`ReadI4`/`ReadI8` helpers), so decoding now
-//! fails or mislifts — the deob is *allowed to lose*. These tests are kept as a
-//! living spec and will be un-ignored once the devirtualizer recovers the
-//! operand cipher by analysis. The obf is NOT weakened to make them pass; its
-//! correctness is proven by execution in `hao-obf/tests/vm.rs` instead.
+//! **Independent adversaries** (see [[obf-deob-independence]]). hao-obf's VM
+//! randomizes its encoding per build on three axes: the opcode-tag alphabet, the
+//! LCG-encrypted bytecode blob, and an `OperandCipher` that XOR-keys every slot
+//! index, immediate, branch target and the `switch` count. hao-deob's static
+//! decoder reverse-engineers all three from the *emitted interpreter* — the tag
+//! map from the `.cctor`'s `OpMap`, the LCG key from its decrypt loop, and the
+//! three operand keys from the `ldc` literals inside the interpreter's byte
+//! readers — with no hao-obf dependency (the ISA model is hao-deob's own). The
+//! obf is NOT weakened to make these pass; its correctness is independently
+//! proven by execution in `hao-obf/tests/vm.rs`.
 
 use std::process::Command;
 
@@ -177,7 +175,6 @@ fn virtualized() -> Module {
 }
 
 #[test]
-#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn devirtualizer_recovers_the_original_il() {
     // Original IL, captured before obfuscation.
     let original = build_module();
@@ -216,7 +213,7 @@ fn devirtualizer_recovers_the_original_il() {
 
     // Devirtualize directly (before any generic cleanup), so the recovered IL is
     // exactly the lifter's output.
-    let n = hao_deob::engine::passes::vm::devirtualize(&mut module).unwrap();
+    let n = hao_deob::engine::vm::devirtualize(&mut module).unwrap();
     assert_eq!(n, 4, "Add, Helper, Compute and Tick were all virtualized");
 
     assert_eq!(opcodes(&method_body(&module, "Add")), want_add);
@@ -226,7 +223,6 @@ fn devirtualizer_recovers_the_original_il() {
 }
 
 #[test]
-#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn full_deobfuscation_removes_the_vm() {
     let module = virtualized();
     assert!(module.find_type(("", "HaoVm")).is_some());
@@ -238,6 +234,46 @@ fn full_deobfuscation_removes_the_vm() {
     );
     // The real IL is back (a devirtualized `Compute` has its switch again).
     assert!(opcodes(&method_body(&recovered, "Compute")).contains(&OpCode::Switch));
+}
+
+/// Recognition is **structural**, not name-based: strip every descriptive name
+/// off the interpreter — the type, its `Run` method, its `Code`/`OpMap`/… fields —
+/// as a rename pass would, and (with no protector marker present) only the
+/// shape-based recognizer can still claim it. Proves the devirtualizer fires on a
+/// renamed build, the way it would on a different obfuscator's equivalent VM.
+#[test]
+fn structural_recognition_survives_a_full_rename() {
+    let module = virtualized();
+    let haovm = module
+        .find_type(("", "HaoVm"))
+        .expect("interpreter present");
+    {
+        let mut td = haovm.get_mut();
+        td.name = "ZZ".to_string();
+    }
+    for (i, meth) in haovm.get().methods.iter().enumerate() {
+        // Leave the special `.cctor`/`.ctor` names alone, as a rename pass does.
+        if meth.get().name.starts_with('.') {
+            continue;
+        }
+        meth.get_mut().name = format!("mm{i}");
+    }
+    for (i, fld) in haovm.get().fields.iter().enumerate() {
+        fld.get_mut().name = format!("ff{i}");
+    }
+    assert!(
+        module.find_type(("", "HaoVm")).is_none() && module.find_type(("", "ZZ")).is_some(),
+        "the interpreter is now renamed, with no HaoVm-shaped names left"
+    );
+
+    let recovered = hao_deob::deobfuscate(module).unwrap();
+    // Structural recognition devirtualized every method despite the rename…
+    assert!(opcodes(&method_body(&recovered, "Compute")).contains(&OpCode::Switch));
+    // …and dropped the (renamed) interpreter.
+    assert!(
+        recovered.find_type(("", "ZZ")).is_none(),
+        "the renamed interpreter must be gone after structural devirtualization"
+    );
 }
 
 /// Builds a console module whose `I64Calc(int) -> int` does 64-bit arithmetic
@@ -341,7 +377,6 @@ fn virtualized_i64() -> Module {
 }
 
 #[test]
-#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn devirtualizer_recovers_i64_il_and_local_widths() {
     let original = build_i64_module();
     let want = opcodes(&method_body(&original, "I64Calc"));
@@ -351,7 +386,7 @@ fn devirtualizer_recovers_i64_il_and_local_widths() {
 
     let mut module = virtualized_i64();
     assert!(module.find_type(("", "HaoVm")).is_some());
-    let n = hao_deob::engine::passes::vm::devirtualize(&mut module).unwrap();
+    let n = hao_deob::engine::vm::devirtualize(&mut module).unwrap();
     assert_eq!(n, 1, "I64Calc was virtualized");
 
     // The lifted IL matches the original opcode-for-opcode...
@@ -371,7 +406,6 @@ fn devirtualizer_recovers_i64_il_and_local_widths() {
 }
 
 #[test]
-#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn devirtualized_i64_assembly_runs_identically() {
     let Some(baseline) = run(&build_i64_module(), "vm_i64_original") else {
         eprintln!("skipping run: dotnet not installed");
@@ -415,7 +449,6 @@ fn run(module: &Module, sub: &str) -> Option<String> {
 }
 
 #[test]
-#[ignore = "independent adversaries: hao-obf's per-build VM operand cipher defeats the static decoder until the deob recovers the operand keys (see module docs)"]
 fn devirtualized_assembly_runs_identically() {
     let Some(baseline) = run(&build_module(), "vm_original") else {
         eprintln!("skipping run: dotnet not installed");

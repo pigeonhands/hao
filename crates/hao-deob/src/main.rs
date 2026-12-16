@@ -90,9 +90,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         pipeline::ProgressEvent::StringsDecrypted { count } => {
             eprintln!("hao-deob:   decrypted {count} string/constant call(s)");
         }
-        pipeline::ProgressEvent::MethodsUnflattened { count } => {
-            eprintln!("hao-deob:   unflattened {count} method(s)");
-        }
         _ => {}
     })?;
 

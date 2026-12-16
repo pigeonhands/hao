@@ -4,23 +4,23 @@
 //! Each entry is a [`MarkerProtector`] with a pure-metadata [`detect`](crate::detect)
 //! fingerprint ported from de4dot and a no-op `deobfuscate` (the protector-agnostic
 //! engine cleanup in the pipeline still runs). This gives `hao-deob` de4dot-style
-//! *identification* across many protectors cheaply; when one gains real passes it
-//! graduates to its own module like [`confuserex`](crate::protectors::confuserex).
+//! *identification* across many protectors cheaply; when one gains real undo work it
+//! graduates to its own module like [`confuserex`](super::confuserex).
 //!
 //! Only obfuscators with a clean, low-false-positive metadata tell live here.
 //! Ones that need deep IL/heuristic detection (CodeFort, CodeWall, DeepSea,
 //! dotNET Reactor, Eazfuscator, ILProtector, Mason, MaxtoCode, MPRESS, Obfuscar,
 //! RATMalware, Rummage, Skater, DoubleZero) are tracked in the README roadmap.
 
+use crate::deobfuscators::group::generic_engine;
 use crate::detect;
-use crate::engine::passes;
 use crate::prelude::*;
 
 /// A metadata-fingerprinted [`Deobfuscator`]: detection from a marker, plus an
 /// `action` run on a match. Obfuscators whose strings are a pure static decrypter
-/// (Xenocode, Phoenix, Dotfuscator) use [`passes::run`], which the VM-based
+/// (Xenocode, Phoenix, Dotfuscator) use [`run_generic`], which the VM-based
 /// constant fold reverses by executing the decrypter; the rest are identify-only
-/// ([`identify_only`]) until they gain real passes.
+/// ([`identify_only`]) until they gain real undo work.
 pub struct MarkerProtector {
     name: &'static str,
     detect: fn(&Module) -> Detection,
@@ -36,7 +36,7 @@ impl Deobfuscator for MarkerProtector {
         (self.detect)(module)
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+    fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         (self.action)(module, progress)
     }
 }
@@ -61,6 +61,13 @@ fn identify_only(_module: &mut Module, _progress: &mut dyn Progress) -> Result<b
     Ok(false)
 }
 
+/// Runs the shared [`generic_engine`] — for protectors whose strings are a pure
+/// static decrypter the engine reverses by executing it (Xenocode, Phoenix,
+/// Dotfuscator).
+fn run_generic(module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+    generic_engine().deobfuscate(module, progress)
+}
+
 type Recognizer = (
     &'static str,
     fn(&Module) -> Detection,
@@ -70,7 +77,7 @@ type Recognizer = (
 // Protectors with a self-contained (or field-RVA / embedded-resource keyed)
 // string decrypter the VM can execute have graduated to their own modules —
 // `confuserex`, `haoobf`, `agile_net`, `babel` — alongside the pure static
-// decrypters reversed directly by `passes::run` below. The remaining entries are
+// decrypters reversed directly by `run_generic` below. The remaining entries are
 // identify-only; each `// needs:` note says what capability a real deobfuscator
 // would require (not yet modelled by the VM).
 const RECOGNIZERS: &[Recognizer] = &[
@@ -79,17 +86,17 @@ const RECOGNIZERS: &[Recognizer] = &[
     // needs: DES/Deflate over an embedded resource + the assembly PublicKeyToken.
     ("CryptoObfuscator", crypto_obfuscator, identify_only),
     // Pure static string decrypters — the generic passes reverse them.
-    ("Dotfuscator", dotfuscator, passes::run),
+    ("Dotfuscator", dotfuscator, run_generic),
     // needs: a PKT-keyed RC4 resource reached through delegate `Invoke` dispatch.
     ("Goliath.NET", goliath_net, identify_only),
-    ("Phoenix Protector", phoenix, passes::run),
+    ("Phoenix Protector", phoenix, run_generic),
     // needs: the per-call delegate-field token + zip/DES/AES resource decryption.
     ("SmartAssembly", smart_assembly, identify_only),
     // needs: 3DES + QuickLZ over a field-RVA blob (XOR-only variants are closer).
     ("Spices.NET", spices_net, identify_only),
     // needs: VM-resource decryption of its packed VM payload.
     ("VirtualGuard", virtual_guard, identify_only),
-    ("Xenocode", xenocode, passes::run),
+    ("Xenocode", xenocode, run_generic),
 ];
 
 fn certain_if(hit: bool) -> Detection {

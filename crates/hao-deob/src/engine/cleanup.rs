@@ -22,7 +22,7 @@ pub fn cleanup(blocks: &mut Blocks) -> bool {
     loop {
         let folded = fold_constants(blocks);
         let stores = demote_dead_stores(blocks);
-        let pairs = remove_push_pop(blocks);
+        let pairs = remove_dead_pure_values(blocks);
         if folded || stores || pairs {
             changed = true;
         } else {
@@ -175,24 +175,79 @@ fn demote_dead_stores(blocks: &mut Blocks) -> bool {
     changed
 }
 
-/// Removes adjacent `<pure push>; pop` pairs within each block.
-fn remove_push_pop(blocks: &mut Blocks) -> bool {
+/// Removes a `pop` together with the maximal *pure* computation that produces the
+/// value it discards: walking back from the `pop`, the longest run of
+/// side-effect-free, non-throwing instructions that nets exactly one value and
+/// consumes nothing from below is dead, so the whole `<pure expr>; pop` is
+/// deleted. This erases the dead spill computations left when
+/// [`simplify_expr`](crate::engine::simplify_expr) forwards a single-def temp and
+/// [`demote_dead_stores`] turns its now-unread `stloc` into a `pop`; a bare
+/// `ldc; pop` is just the length-1 case.
+fn remove_dead_pure_values(blocks: &mut Blocks) -> bool {
     let mut changed = false;
     for block in &mut blocks.blocks {
+        let code = &mut block.instructions;
         let mut i = 0;
-        while i + 1 < block.instructions.len() {
-            if is_pure_push(block.instructions[i].opcode)
-                && block.instructions[i + 1].opcode == OpCode::Pop
-            {
-                block.instructions.drain(i..i + 2);
-                changed = true;
-                i = i.saturating_sub(1); // re-check the (now adjacent) predecessor
-            } else {
-                i += 1;
+        while i < code.len() {
+            if code[i].opcode == OpCode::Pop {
+                if let Some(start) = pure_producer_start(code, i) {
+                    code.drain(start..=i);
+                    changed = true;
+                    // Re-scan from just before the removed window in case it
+                    // exposed a newly-dead producer/pop.
+                    i = start.saturating_sub(1);
+                    continue;
+                }
             }
+            i += 1;
         }
     }
     changed
+}
+
+/// The start index of the maximal self-contained pure window ending at the value
+/// the `pop` at `pop_idx` discards, or `None` if that value is not produced by a
+/// pure window wholly inside the block (so removing it would be unsound).
+fn pure_producer_start(code: &[Instruction], pop_idx: usize) -> Option<usize> {
+    let mut need: usize = 1; // the pop consumes one value
+    let mut j = pop_idx;
+    while j > 0 {
+        j -= 1;
+        let (consumed, produced) = pure_delta(code[j].opcode)?;
+        if produced > need {
+            // This instruction leaves a value the window does not consume (it is
+            // used after the pop), so the producer is not self-contained.
+            return None;
+        }
+        need = need - produced + consumed;
+        if need == 0 {
+            return Some(j);
+        }
+    }
+    None
+}
+
+/// The `(consumed, produced)` stack effect of an opcode that is side-effect-free
+/// and cannot throw — so a dead one is safe to delete. `None` for everything else
+/// (calls, stores, loads through pointers, branches, `div`/`rem`, the `.ovf`
+/// forms, …), which bounds the pure window.
+fn pure_delta(op: OpCode) -> Option<(usize, usize)> {
+    use OpCode::*;
+    Some(match op {
+        // Loads and constants: push one, consume nothing.
+        Ldnull | Ldc_I4_M1 | Ldc_I4_0 | Ldc_I4_1 | Ldc_I4_2 | Ldc_I4_3 | Ldc_I4_4 | Ldc_I4_5
+        | Ldc_I4_6 | Ldc_I4_7 | Ldc_I4_8 | Ldc_I4_S | Ldc_I4 | Ldc_I8 | Ldc_R4 | Ldc_R8 | Ldstr
+        | Ldarg_0 | Ldarg_1 | Ldarg_2 | Ldarg_3 | Ldarg | Ldarg_S | Ldarga | Ldarga_S | Ldloc_0
+        | Ldloc_1 | Ldloc_2 | Ldloc_3 | Ldloc | Ldloc_S | Ldloca | Ldloca_S => (0, 1),
+        // `dup` reads the top value (so it needs one below) and leaves two.
+        Dup => (1, 2),
+        // Non-throwing unary operators.
+        Neg | Not | Conv_I1 | Conv_I2 | Conv_I4 | Conv_I8 | Conv_U1 | Conv_U2 | Conv_U4
+        | Conv_U8 | Conv_R4 | Conv_R8 | Conv_R_Un | Conv_I | Conv_U => (1, 1),
+        // Non-throwing binary operators (division/remainder can throw, so excluded).
+        Add | Sub | Mul | And | Or | Xor | Shl | Shr | Shr_Un => (2, 1),
+        _ => return None,
+    })
 }
 
 /// The set of locals loaded (or address-taken) anywhere in the method.
@@ -236,45 +291,6 @@ fn stored_local(insn: &Instruction) -> Option<u16> {
         },
         _ => None,
     }
-}
-
-/// Whether `op` pushes exactly one value with no side effect (so `op; pop` is a
-/// no-op).
-fn is_pure_push(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Ldnull
-            | Dup
-            | Ldc_I4_M1
-            | Ldc_I4_0
-            | Ldc_I4_1
-            | Ldc_I4_2
-            | Ldc_I4_3
-            | Ldc_I4_4
-            | Ldc_I4_5
-            | Ldc_I4_6
-            | Ldc_I4_7
-            | Ldc_I4_8
-            | Ldc_I4_S
-            | Ldc_I4
-            | Ldc_I8
-            | Ldc_R4
-            | Ldc_R8
-            | Ldstr
-            | Ldarg_0
-            | Ldarg_1
-            | Ldarg_2
-            | Ldarg_3
-            | Ldarg
-            | Ldarg_S
-            | Ldloc_0
-            | Ldloc_1
-            | Ldloc_2
-            | Ldloc_3
-            | Ldloc
-            | Ldloc_S
-    )
 }
 
 #[cfg(test)]

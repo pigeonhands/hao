@@ -1,22 +1,32 @@
 //! The protector-agnostic deobfuscation engine.
 //!
-//! A mutable basic-block graph ([`blocks`]) over a `hao` method body plus the
-//! passes that operate on it: control-flow simplification ([`cflow`]), pure-call
-//! inlining ([`inline`]) and peephole [`cleanup`]. The IL evaluator it builds on
-//! — the abstract [`emul`]ator and the concrete [`interp`]reter — lives in the
-//! [`hao_vm`] crate and is re-exported here. None of this knows about any
-//! specific obfuscator; the per-protector strategies in [`crate::protectors`]
-//! drive these passes.
+//! A mutable basic-block graph ([`blocks`]) over a `hao` method body plus a
+//! library of mutually-recursive algorithms that operate on it: control-flow
+//! simplification ([`cflow`]) and unflattening ([`control_flow`]), pure-call
+//! inlining ([`inline`]), peephole [`cleanup`], arithmetic/MBA normalization
+//! ([`simplify_expr`]), local pruning ([`locals`]), constant/string decryption
+//! ([`constants`]), reference-proxy inlining ([`proxies`]), whole-assembly
+//! unpacking ([`compressor`]), VM devirtualization ([`vm`]) and dead-type removal
+//! ([`deadcode`]). The IL evaluator it builds on — the abstract [`emul`]ator and
+//! the concrete [`interp`]reter — lives in the [`hao_vm`] crate and is re-exported
+//! here. None of this knows about any specific obfuscator; the
+//! [`Deobfuscator`](crate::deobfuscators::Deobfuscator) units in
+//! [`crate::deobfuscators`] wrap and drive these algorithms.
 
 pub mod blocks;
 pub mod cflow;
 pub mod cleanup;
+pub mod compressor;
+pub mod constants;
+pub mod control_flow;
 pub mod dataflow;
+pub mod deadcode;
 pub mod inline;
 pub mod locals;
-pub mod pass;
-pub mod passes;
+pub mod proxies;
+pub mod rename;
 pub mod simplify_expr;
+pub mod vm;
 
 // The IL evaluator now lives in its own crate; re-export so engine passes and
 // protectors keep using `crate::engine::{value, emul, interp}`.

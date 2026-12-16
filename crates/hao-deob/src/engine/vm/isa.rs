@@ -50,7 +50,7 @@ pub(crate) fn lcg_decrypt(blob: &[u8], key: i32) -> Vec<u8> {
 
 /// A single decoded VM instruction. Branch operands are absolute offsets into
 /// the bytecode stream. Mirrors the operations the interpreter implements; the
-/// lifter ([`super::vm`]) turns each back into CIL.
+/// lifter ([`super`]) turns each back into CIL.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum VmInstr {
     Nop,
@@ -59,6 +59,11 @@ pub(crate) enum VmInstr {
     LdNull,
     LdcI4(i32),
     LdcI8(i64),
+    /// 32-bit float immediate (the interpreter carries it as its IEEE-754 bit
+    /// pattern in the same operand slot as `LdcI4`, so it ciphers identically).
+    LdcR4(f32),
+    /// 64-bit float immediate (IEEE-754 bits, like `LdcI8`).
+    LdcR8(f64),
     Ldarg(u16),
     Starg(u16),
     Ldloc(u16),
@@ -84,6 +89,12 @@ pub(crate) enum VmInstr {
     ConvU8,
     ConvU1,
     ConvU2,
+    /// Convert to 32-bit float.
+    ConvR4,
+    /// Convert to 64-bit float.
+    ConvR8,
+    /// Convert an unsigned integer to a 64-bit float.
+    ConvRUn,
     Ceq,
     Cgt,
     CgtUn,
@@ -113,6 +124,8 @@ pub(crate) enum VmInstr {
     Ldfld(u16),
     Ldsfld(u16),
     Stsfld(u16),
+    /// Store to an instance field: pops the value then the receiver.
+    Stfld(u16),
     Ldstr(u16),
     Ret,
 }
@@ -186,11 +199,18 @@ mod op {
     pub(super) const CONV_U8: u8 = 53;
     pub(super) const CONV_U1: u8 = 54;
     pub(super) const CONV_U2: u8 = 55;
+    pub(super) const STFLD: u8 = 56;
+    pub(super) const LDC_R4: u8 = 57;
+    pub(super) const LDC_R8: u8 = 58;
+    pub(super) const CONV_R4: u8 = 59;
+    pub(super) const CONV_R8: u8 = 60;
+    pub(super) const CONV_R_UN: u8 = 61;
 }
 
 /// The number of distinct VM opcodes; the recovered `OpMap` has this many
-/// entries (canonical indices are `0..OPCODE_COUNT`).
-pub(crate) const OPCODE_COUNT: usize = (op::CONV_U2 as usize) + 1;
+/// entries (canonical indices are `0..OPCODE_COUNT`). Defined off the last
+/// canonical constant, so adding an opcode above moves it automatically.
+pub(crate) const OPCODE_COUNT: usize = (op::CONV_R_UN as usize) + 1;
 
 /// Why decoding a bytecode stream failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -228,11 +248,57 @@ impl TagPermutation {
     }
 }
 
-/// Decodes a whole bytecode stream whose tag bytes were written through `perm`,
-/// pairing each instruction with the offset it starts at.
+/// The per-build operand cipher: each build XORs its operands with three
+/// width-keyed constants before serializing them, so the bytecode is unreadable
+/// without the keys. XOR is self-inverse, so the decoder applies the same keys
+/// to recover the plaintext operands. The keys are recovered statically from
+/// the interpreter's `ReadU16`/`ReadI4`/`ReadI8` helper bodies (a trailing
+/// `xor` against a literal; a key of `0` means the obfuscator emitted no `xor`,
+/// i.e. the identity cipher — [`OperandCipher::IDENTITY`]).
+///
+/// Which key covers which operand mirrors the interpreter's own reader choice:
+/// `u16_key` for every table index (slots, `Call` method, field/string
+/// indices), `i32_key` for 32-bit immediates, branch targets and the `switch`
+/// count+table, `i64_key` for 64-bit immediates. The 1-byte `Call` argc/flags
+/// are read as raw bytes (covered already by the tag permutation), so they are
+/// not operand-ciphered.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OperandCipher {
+    pub(crate) u16_key: u16,
+    pub(crate) i32_key: i32,
+    pub(crate) i64_key: i64,
+}
+
+impl OperandCipher {
+    /// No cipher — reproduces a build that emitted no operand `xor`s.
+    pub(crate) const IDENTITY: Self = Self {
+        u16_key: 0,
+        i32_key: 0,
+        i64_key: 0,
+    };
+
+    fn u16(&self, v: u16) -> u16 {
+        v ^ self.u16_key
+    }
+    fn i32(&self, v: i32) -> i32 {
+        v ^ self.i32_key
+    }
+    fn i64(&self, v: i64) -> i64 {
+        v ^ self.i64_key
+    }
+    /// Branch targets and `switch` entries are `u32` but share the 32-bit key.
+    fn u32(&self, v: u32) -> u32 {
+        v ^ (self.i32_key as u32)
+    }
+}
+
+/// Decodes a whole bytecode stream whose tag bytes were written through `perm`
+/// and whose operands were XORed through `cipher`, pairing each instruction with
+/// the offset it starts at.
 pub(crate) fn decode_all_with(
     bytes: &[u8],
     perm: &TagPermutation,
+    cipher: &OperandCipher,
 ) -> Result<Vec<(u32, VmInstr)>, IsaError> {
     let mut out = Vec::new();
     let mut pos = 0usize;
@@ -243,26 +309,33 @@ pub(crate) fn decode_all_with(
             .inverse
             .get(raw as usize)
             .ok_or(IsaError::BadTag(raw))?;
-        let instr = decode_body(canonical, bytes, &mut pos)?;
+        let instr = decode_body(canonical, bytes, &mut pos, cipher)?;
         out.push((at, instr));
     }
     Ok(out)
 }
 
 /// Decodes the operands of a canonical-tagged instruction (`op` already mapped
-/// back through `OpMap`).
-fn decode_body(opcode: u8, bytes: &[u8], pos: &mut usize) -> Result<VmInstr, IsaError> {
+/// back through `OpMap`), un-XORing each through `cipher`.
+fn decode_body(
+    opcode: u8,
+    bytes: &[u8],
+    pos: &mut usize,
+    cipher: &OperandCipher,
+) -> Result<VmInstr, IsaError> {
     Ok(match opcode {
         op::NOP => VmInstr::Nop,
         op::POP => VmInstr::Pop,
         op::DUP => VmInstr::Dup,
         op::LDNULL => VmInstr::LdNull,
-        op::LDC_I4 => VmInstr::LdcI4(read_i32(bytes, pos)?),
-        op::LDC_I8 => VmInstr::LdcI8(read_i64(bytes, pos)?),
-        op::LDARG => VmInstr::Ldarg(read_u16(bytes, pos)?),
-        op::STARG => VmInstr::Starg(read_u16(bytes, pos)?),
-        op::LDLOC => VmInstr::Ldloc(read_u16(bytes, pos)?),
-        op::STLOC => VmInstr::Stloc(read_u16(bytes, pos)?),
+        op::LDC_I4 => VmInstr::LdcI4(cipher.i32(read_i32(bytes, pos)?)),
+        op::LDC_I8 => VmInstr::LdcI8(cipher.i64(read_i64(bytes, pos)?)),
+        op::LDC_R4 => VmInstr::LdcR4(f32::from_bits(cipher.i32(read_i32(bytes, pos)?) as u32)),
+        op::LDC_R8 => VmInstr::LdcR8(f64::from_bits(cipher.i64(read_i64(bytes, pos)?) as u64)),
+        op::LDARG => VmInstr::Ldarg(cipher.u16(read_u16(bytes, pos)?)),
+        op::STARG => VmInstr::Starg(cipher.u16(read_u16(bytes, pos)?)),
+        op::LDLOC => VmInstr::Ldloc(cipher.u16(read_u16(bytes, pos)?)),
+        op::STLOC => VmInstr::Stloc(cipher.u16(read_u16(bytes, pos)?)),
         op::ADD => VmInstr::Add,
         op::SUB => VmInstr::Sub,
         op::MUL => VmInstr::Mul,
@@ -284,34 +357,44 @@ fn decode_body(opcode: u8, bytes: &[u8], pos: &mut usize) -> Result<VmInstr, Isa
         op::CONV_U8 => VmInstr::ConvU8,
         op::CONV_U1 => VmInstr::ConvU1,
         op::CONV_U2 => VmInstr::ConvU2,
+        op::CONV_R4 => VmInstr::ConvR4,
+        op::CONV_R8 => VmInstr::ConvR8,
+        op::CONV_R_UN => VmInstr::ConvRUn,
         op::CEQ => VmInstr::Ceq,
         op::CGT => VmInstr::Cgt,
         op::CGT_UN => VmInstr::CgtUn,
         op::CLT => VmInstr::Clt,
         op::CLT_UN => VmInstr::CltUn,
-        op::BR => VmInstr::Br(read_u32(bytes, pos)?),
-        op::BRTRUE => VmInstr::Brtrue(read_u32(bytes, pos)?),
-        op::BRFALSE => VmInstr::Brfalse(read_u32(bytes, pos)?),
-        op::BEQ => VmInstr::Beq(read_u32(bytes, pos)?),
-        op::BNE_UN => VmInstr::BneUn(read_u32(bytes, pos)?),
-        op::BGE => VmInstr::Bge(read_u32(bytes, pos)?),
-        op::BGE_UN => VmInstr::BgeUn(read_u32(bytes, pos)?),
-        op::BGT => VmInstr::Bgt(read_u32(bytes, pos)?),
-        op::BGT_UN => VmInstr::BgtUn(read_u32(bytes, pos)?),
-        op::BLE => VmInstr::Ble(read_u32(bytes, pos)?),
-        op::BLE_UN => VmInstr::BleUn(read_u32(bytes, pos)?),
-        op::BLT => VmInstr::Blt(read_u32(bytes, pos)?),
-        op::BLT_UN => VmInstr::BltUn(read_u32(bytes, pos)?),
+        op::BR => VmInstr::Br(cipher.u32(read_u32(bytes, pos)?)),
+        op::BRTRUE => VmInstr::Brtrue(cipher.u32(read_u32(bytes, pos)?)),
+        op::BRFALSE => VmInstr::Brfalse(cipher.u32(read_u32(bytes, pos)?)),
+        op::BEQ => VmInstr::Beq(cipher.u32(read_u32(bytes, pos)?)),
+        op::BNE_UN => VmInstr::BneUn(cipher.u32(read_u32(bytes, pos)?)),
+        op::BGE => VmInstr::Bge(cipher.u32(read_u32(bytes, pos)?)),
+        op::BGE_UN => VmInstr::BgeUn(cipher.u32(read_u32(bytes, pos)?)),
+        op::BGT => VmInstr::Bgt(cipher.u32(read_u32(bytes, pos)?)),
+        op::BGT_UN => VmInstr::BgtUn(cipher.u32(read_u32(bytes, pos)?)),
+        op::BLE => VmInstr::Ble(cipher.u32(read_u32(bytes, pos)?)),
+        op::BLE_UN => VmInstr::BleUn(cipher.u32(read_u32(bytes, pos)?)),
+        op::BLT => VmInstr::Blt(cipher.u32(read_u32(bytes, pos)?)),
+        op::BLT_UN => VmInstr::BltUn(cipher.u32(read_u32(bytes, pos)?)),
         op::SWITCH => {
-            let count = read_u32(bytes, pos)? as usize;
+            let count = cipher.u32(read_u32(bytes, pos)?) as usize;
+            // Each target is a `u32`; a deciphered count that can't fit in the
+            // remaining bytes is a mis-recovered key, so fail closed before
+            // allocating (don't trust `count` for `with_capacity`).
+            if count > bytes.len().saturating_sub(*pos) / 4 {
+                return Err(IsaError::Truncated);
+            }
             let mut targets = Vec::with_capacity(count);
             for _ in 0..count {
-                targets.push(read_u32(bytes, pos)?);
+                targets.push(cipher.u32(read_u32(bytes, pos)?));
             }
             VmInstr::Switch(targets)
         }
         op::CALL => {
-            let method = read_u16(bytes, pos)?;
+            let method = cipher.u16(read_u16(bytes, pos)?);
+            // argc/flags are raw bytes (not operand-ciphered).
             let argc = read_u8(bytes, pos)?;
             let flags = read_u8(bytes, pos)?;
             VmInstr::Call {
@@ -320,10 +403,11 @@ fn decode_body(opcode: u8, bytes: &[u8], pos: &mut usize) -> Result<VmInstr, Isa
                 flags,
             }
         }
-        op::LDFLD => VmInstr::Ldfld(read_u16(bytes, pos)?),
-        op::LDSFLD => VmInstr::Ldsfld(read_u16(bytes, pos)?),
-        op::STSFLD => VmInstr::Stsfld(read_u16(bytes, pos)?),
-        op::LDSTR => VmInstr::Ldstr(read_u16(bytes, pos)?),
+        op::LDFLD => VmInstr::Ldfld(cipher.u16(read_u16(bytes, pos)?)),
+        op::LDSFLD => VmInstr::Ldsfld(cipher.u16(read_u16(bytes, pos)?)),
+        op::STSFLD => VmInstr::Stsfld(cipher.u16(read_u16(bytes, pos)?)),
+        op::STFLD => VmInstr::Stfld(cipher.u16(read_u16(bytes, pos)?)),
+        op::LDSTR => VmInstr::Ldstr(cipher.u16(read_u16(bytes, pos)?)),
         op::RET => VmInstr::Ret,
         other => return Err(IsaError::BadTag(other)),
     })

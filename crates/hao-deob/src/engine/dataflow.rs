@@ -4,7 +4,7 @@
 //! uses it builds a fresh [`Emulator`] per block and throws its state away at the
 //! block boundary, so no value is ever reasoned about *across* an edge. (The one
 //! exception, the bespoke dispatcher-index tracker in
-//! [`crate::engine::passes::control_flow`], hand-rolls a single-register forward
+//! [`crate::engine::control_flow`], hand-rolls a single-register forward
 //! walk.) This module generalizes that into a reusable dataflow analysis:
 //!
 //! - a **value lattice** ([`Lattice`]) over the existing [`Value`], with a sound

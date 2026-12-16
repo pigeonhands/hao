@@ -3,12 +3,12 @@
 //! Babel's V1 string decrypter is a self-contained `string Decrypt(string, int)`
 //! that XORs each char of its argument with the key (`c ^ k`) — a pure function of
 //! its two literal arguments — so hao reverses it by *executing* the decrypter
-//! through the shared [`passes`]. The later V2/V2_16 forms read a key from an
+//! through the shared [`generic_engine`]. The later V2/V2_16 forms read a key from an
 //! embedded resource; those fold once the VM can read manifest resources (the
 //! pass is a no-op on them until then, leaving their calls untouched).
 
+use crate::deobfuscators::group::generic_engine;
 use crate::detect;
-use crate::engine::passes;
 use crate::prelude::*;
 
 /// Deobfuscator for assemblies protected with Babel.NET.
@@ -30,10 +30,10 @@ impl Deobfuscator for Babel {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+    fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         // Executes the string decrypter over its literal arguments (and, once the
         // VM can read resources, the resource-keyed V2 forms too).
-        passes::run(module, progress)
+        generic_engine().deobfuscate(module, progress)
     }
 }
 

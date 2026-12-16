@@ -17,7 +17,7 @@
 //!    recover the keystream `key` from the loader's in-place decrypt loop, when
 //!    the seed is a readable `ldc.i4` literal.
 //! 2. [`unpack`] pulls those embedded bytes, **XOR-decrypts** them with the
-//!    recovered `key` via the [`lcg_decrypt`] keystream ([`super::vm_isa`]'s own
+//!    recovered `key` via the [`lcg_decrypt`] keystream ([`super::vm::isa`]'s own
 //!    model of the format, no hao-obf dependency), then raw-INFLATEs the result
 //!    (no zlib/gzip framing, matching .NET's `DeflateStream`), parses it as a
 //!    [`Module`] and *replaces the current module with it*.
@@ -31,7 +31,7 @@
 
 use std::io::Read;
 
-use super::vm_isa::lcg_decrypt;
+use super::vm::isa::lcg_decrypt;
 use flate2::read::DeflateDecoder;
 use hao::dotnet::il::Const;
 
@@ -134,7 +134,7 @@ fn recognize(module: &Module) -> Option<(String, i32)> {
 }
 
 /// Recovers the LCG `key` the loader seeds its in-place decrypt loop with — the
-/// exact IL shape the VM devirtualizer reads ([`passes::vm`](super::vm)). The
+/// exact IL shape the VM devirtualizer reads ([`vm`](super::vm)). The
 /// loop masks the state local with `& 0xff`, so the `ldloc state` feeding that
 /// `and` pins the state local; the key is the constant stored into it before the
 /// loop (`ldc.i4 key; stloc state`).

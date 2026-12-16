@@ -1,14 +1,18 @@
 //! The hao-obf deobfuscator.
 //!
 //! Reverses output from hao's own obfuscator (hao-obf): control-flow flattening
-//! and constant/string encryption, via the shared static [`passes`]. hao-obf is a
-//! fully static protector, so everything it applies can be undone without running
-//! the target.
+//! and constant/string encryption via the shared [`generic_engine`], plus its
+//! guard/scaffolding strips. VM virtualization is undone by the producer-agnostic
+//! [`VmDevirt`](crate::deobfuscators::generic::VmDevirt) built-in, which recognizes
+//! the interpreter structurally and so needs no hao-obf-specific wiring here.
+//! hao-obf is a fully static protector, so everything it applies can be undone
+//! without running the target.
 
 use std::collections::HashSet;
 
+use crate::deobfuscators::group::generic_engine;
 use crate::detect;
-use crate::engine::passes;
+use crate::engine::{compressor, deadcode};
 use crate::prelude::*;
 use hao::dotnet::entries::{CustomAttribute, Entry, TypeDef};
 use hao::dotnet::il::{Instruction, OpCode};
@@ -61,7 +65,7 @@ impl Deobfuscator for HaoObf {
         // image is the *packed* payload). Recognize it by its loader shape so
         // the unpacker runs; confidence is `Heuristic` since the stub is a
         // generic packer form rather than a hao-obf-specific stamp.
-        if passes::compressor::is_loader_stub(module) {
+        if compressor::is_loader_stub(module) {
             return Detection::Heuristic;
         }
         // The marker is off by default (a recognizable stamp is an
@@ -80,11 +84,12 @@ impl Deobfuscator for HaoObf {
         Detection::NotDetected
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
-        // The shared static passes handle hao-obf's masked switch dispatcher and
-        // its `HaoStrings`/constant decoders; the pipeline's generic cleanup runs
-        // afterwards.
-        let changed = passes::run(module, progress)?;
+    fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+        // The shared generic engine handles hao-obf's masked switch dispatcher and
+        // its `HaoStrings`/constant decoders. VM devirtualization is handled
+        // separately by the `vm-devirt` built-in (structural recognition), so it is
+        // not wired in here.
+        let changed = generic_engine().deobfuscate(module, progress)?;
         // Strip the runtime guards hao-obf injects into `<Module>::.cctor`
         // (anti-debug / integrity / anti-tamper): a fresh image has no tamper
         // trailer, so a surviving check would fail at runtime.
@@ -192,7 +197,7 @@ fn strip_module_cctor_checks(module: &mut Module) {
 /// partially-reversed module never loses a type something still uses.
 ///
 /// Liveness is seeded with every type we are *not* removing and propagated with
-/// [`collect_type_refs`](passes::deadcode::collect_type_refs), the same
+/// [`collect_type_refs`](deadcode::collect_type_refs), the same
 /// signature-and-IL-aware reference walk the generic dead-type pass uses: a
 /// removable type reached from a kept type is kept too. That matters for the
 /// reference-proxy delegates — a `HaoDelegate_N` type is named only by a
@@ -232,7 +237,7 @@ fn remove_dead_scaffolding(module: &mut Module) {
         .collect();
     while let Some(t) = work.pop() {
         let mut refs = Vec::new();
-        passes::deadcode::collect_type_refs(&t, &mut refs);
+        deadcode::collect_type_refs(&t, &mut refs);
         for r in refs {
             if removable.contains(&r) && live.insert(r.clone()) {
                 work.push(r);

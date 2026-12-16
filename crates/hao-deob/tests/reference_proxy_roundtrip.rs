@@ -3,7 +3,7 @@
 //! targets the original method again.
 
 use hao::prelude::*;
-use hao_obf::protections::reference_proxy::{Mode, ReferenceProxy};
+use hao_obf::protections::reference_proxy::{ProxyMode, ReferenceProxy};
 use hao_obf::Obfuscator;
 
 /// `static int Target(int a) => a;` and `static int Caller(int x) => Target(x);`
@@ -77,7 +77,7 @@ fn deobfuscates_reference_proxy() {
 
 #[test]
 fn deobfuscates_delegate_reference_proxy() {
-    // `Mode::Delegate` routes a static target through a generated delegate type:
+    // `ProxyMode::Delegate` routes a static target through a generated delegate type:
     // the forwarder's body is `ldsfld d_N; ldarg…; callvirt Invoke; ret`, with no
     // direct token reference to the target. The deobfuscator must still fold the
     // whole chain (call site -> forwarder -> delegate -> target) back to a direct
@@ -86,7 +86,7 @@ fn deobfuscates_delegate_reference_proxy() {
     Obfuscator::new()
         .with_seed(1)
         .add_protection(ReferenceProxy {
-            mode: Mode::Delegate,
+            mode: ProxyMode::Delegate,
         })
         .obfuscate(&mut module)
         .unwrap();

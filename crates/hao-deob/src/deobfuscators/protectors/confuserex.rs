@@ -6,8 +6,8 @@
 //! control-flow unflattening and constant/string decryption land here on top of
 //! the protector-agnostic engine ([`crate::engine::cflow`], [`crate::engine::emul`]).
 
+use crate::deobfuscators::group::generic_engine;
 use crate::detect;
-use crate::engine::passes;
 use crate::prelude::*;
 
 /// Deobfuscator for assemblies protected with ConfuserEx or a derivative.
@@ -30,10 +30,10 @@ impl Deobfuscator for ConfuserEx {
         }
     }
 
-    fn deobfuscate(&self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
-        // The shared static passes (constant/string decryption, then control-flow
-        // unflattening); the generic engine cleanup in the pipeline runs afterwards.
-        passes::run(module, progress)
+    fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+        // The shared generic engine (constant/string decryption, then control-flow
+        // unflattening, and the block cleanup), run to a fixpoint.
+        generic_engine().deobfuscate(module, progress)
     }
 }
 
