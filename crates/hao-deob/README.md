@@ -82,19 +82,23 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       shape and unstrippable BCL element names (`MethodBase`/`FieldInfo`) rather than the
       `HaoVm`/`Code`/… names, it fires on a fully-renamed build — or another obfuscator's
       stack VM with the same bytecode format. It then statically reads the `.cctor` to recover the
-      bytecode blob + LCG key, the opcode-tag permutation (`OpMap`), the per-method entry offsets,
-      and the method/field/string tables, recovers the **per-build operand cipher** — the three XOR
-      keys (`u16`/`i32`/`i64`) that mask every slot index, immediate, branch target and `switch`
-      count — from the `ldc` literals baked into the interpreter's own byte readers, then decrypt
-      and decode each method with hao-deob's **own** reverse-engineered decoder (`engine::vm::isa`,
-      no hao-obf dependency) and lift every `VmInstr` back to CIL onto its stub — then drop the
-      now-dead interpreter type (by identity, so even a `public` one goes). Covers the integer
-      core — 32- and 64-bit (`ldc.i8`, `conv.*`,
+      bytecode blob + LCG keystream (`engine::vm::model::recover_lcg` — seed *and* recurrence), the
+      opcode-tag permutation (`OpMap`), the per-method entry offsets, and the method/field/string
+      tables, recovers the **per-build operand cipher** — the three XOR keys (`u16`/`i32`/`i64`) that
+      mask every slot index, immediate, branch target and `switch` count — from the `ldc` literals
+      baked into the interpreter's own byte readers, and recovers **what each opcode means** by
+      analysing the dispatch `switch` and handler bodies (`engine::vm::model`): the decoder is driven
+      by the recovered semantics rather than a hardcoded opcode numbering, so a VM that orders or
+      writes its handlers differently is decoded correctly where a fixed table would mis-decode it.
+      It then decrypts and decodes each method with hao-deob's **own** reverse-engineered decoder
+      (`engine::vm`, no hao-obf dependency) and lifts every `VmInstr` back to CIL onto its stub —
+      then drops the now-dead interpreter type (by identity, so even a `public` one goes). Covers the
+      integer core — 32- and 64-bit (`ldc.i8`, `conv.*`,
       long arithmetic) — floating point (`ldc.r4`/`ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`), calls,
       `ldstr` and field access (`ldfld`/`stfld`/`ldsfld`/`stsfld`); each recovered local's width
       (`int32`/`int64`/`float32`/`float64`) is inferred by abstract interpretation of the lifted
-      stream. Recovery is all-or-nothing per method: an unmodeled opcode or an out-of-range operand
-      leaves that method virtualized rather than mis-lifting it
+      stream. Recovery is all-or-nothing: a handler whose semantics can't be recovered, an unmodeled
+      opcode, or an out-of-range operand leaves the VM virtualized rather than mis-lifting it
 - [x] symbol recovery (`engine::rename`): restore original names from an hao-obf `symbols.map`
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
 - [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, resource decryption,

@@ -17,14 +17,16 @@
 //!    `Stack`/`Sp` fields (an interpreter may keep those as per-invocation
 //!    locals rather than static fields).
 //! 2. [`recover_tables`] statically reads the `.cctor` to recover the encrypted
-//!    blob bytes, the LCG `key`, the `OpMap` tag-inverse table, the `Entries`
-//!    offsets, and the method/field/string operand tables (the `Methods`/
-//!    `Fields` tokens come straight off the `ldtoken` operands). The `OpMap`
-//!    recovered here *is* the per-build opcode permutation, read by analysis.
-//! 3. The blob is decrypted with [`lcg_decrypt`] and decoded per method with
-//!    [`decode_all_with`] (driven by the recovered [`TagPermutation`]); [`lift`]
-//!    turns each [`VmInstr`] back into CIL, and the recovered body is restored
-//!    onto its stub method.
+//!    blob bytes, the LCG keystream ([`recover_lcg`] — seed *and* recurrence), the
+//!    `OpMap` tag-inverse table, the `Entries` offsets, and the method/field/
+//!    string operand tables (the `Methods`/`Fields` tokens come straight off the
+//!    `ldtoken` operands). The `OpMap` recovered here *is* the per-build opcode
+//!    permutation, read by analysis.
+//! 3. [`model::recover_model`] recovers what each canonical opcode *means* from
+//!    the interpreter's dispatch `switch` (rather than assuming hao-obf's order).
+//!    The blob is decrypted, decoded per method with [`model::decode_all`]
+//!    (driven by the recovered [`TagPermutation`] and semantics), and [`lift`]
+//!    turns each [`VmInstr`] back into CIL, restored onto its stub method.
 //!
 //! The leftover `HaoVm` type is then unreferenced (every stub now runs real
 //! code) and removed by the dead-type cleanup.
@@ -43,7 +45,10 @@
 //! **Not yet handled:** arrays (`newarr`/`ldelem`/`stelem`/`ldlen`), `ldflda`,
 //! `box`/`unbox`, and exception regions. An emitted method that uses any of
 //! these decodes to an unknown tag (or a [`VmInstr`] with no `lift_one` arm) and
-//! is left virtualized rather than mis-lifted.
+//! is left virtualized rather than mis-lifted. Likewise, if any dispatch handler
+//! fails to classify ([`model::recover_model`] reports a
+//! [`Semantic::Unknown`](model::Semantic::Unknown)), the whole VM is left
+//! virtualized — the devirtualizer never acts on an ISA it cannot fully recover.
 
 use std::collections::HashMap;
 
@@ -51,9 +56,11 @@ use std::collections::HashMap;
 /// format and keystream — kept independent of `hao-obf` (no Cargo dep).
 pub(crate) mod isa;
 
-use self::isa::{
-    call_flags, decode_all_with, lcg_decrypt, OperandCipher, TagPermutation, VmInstr, OPCODE_COUNT,
-};
+/// C3: recovers the opcode-index→semantics map by analysing the interpreter's
+/// dispatch `switch` and handler bodies (rather than assuming hao-obf's order).
+pub(crate) mod model;
+
+use self::isa::{call_flags, Lcg, OperandCipher, TagPermutation, VmInstr, OPCODE_COUNT};
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
 use hao::dotnet::il::{Const, EmitLabel, Emitter};
@@ -64,8 +71,8 @@ use hao::dotnet::signature::TypeSig;
 struct VmTables {
     /// The bytecode blob as stored in `Code` — still LCG-encrypted.
     code: Vec<u8>,
-    /// The LCG keystream seed the `.cctor` decrypts `Code` with.
-    key: i32,
+    /// The LCG keystream (seed + recurrence) the `.cctor` decrypts `Code` with.
+    lcg: Lcg,
     /// `OpMap[tag] = canonical opcode` — the per-build tag permutation's inverse.
     opmap: [u8; OPCODE_COUNT],
     /// `Entries[methodId]` — the blob offset each virtualized method starts at.
@@ -94,9 +101,21 @@ pub fn devirtualize(module: &mut Module) -> Result<usize> {
     let Some(tables) = recover_tables(&haovm) else {
         return Ok(0);
     };
+    // Soundness gate: only devirtualize a VM whose per-handler semantics we can
+    // fully recover by analysing its dispatch (rather than assuming hao-obf's
+    // opcode order). A single unrecognized handler leaves the whole VM
+    // virtualized rather than risking a mis-lift. The recovered model mirrors the
+    // canonical indices the hardcoded decoder uses, so this is a confidence check
+    // today and the decode source after the C3b switch-over.
+    let Some(semantics) = model::recover_model(&haovm) else {
+        return Ok(0);
+    };
+    if !semantics.is_complete() {
+        return Ok(0);
+    }
 
     let perm = TagPermutation::from_inverse_table(tables.opmap);
-    let blob = lcg_decrypt(&tables.code, tables.key);
+    let blob = tables.lcg.decrypt(&tables.code);
 
     let mut count = 0;
     for (id, method) in find_stubs(module, &haovm) {
@@ -111,7 +130,7 @@ pub fn devirtualize(module: &mut Module) -> Result<usize> {
         let slice = blob
             .get(start as usize..end as usize)
             .ok_or_else(|| Error::Deob(format!("vm: method {id} blob range out of bounds")))?;
-        let decoded = decode_all_with(slice, &perm, &tables.cipher)
+        let decoded = model::decode_all(slice, &perm, &tables.cipher, &semantics)
             .map_err(|e| Error::Deob(format!("vm: decoding method {id} failed: {e}")))?;
         let body = lift(&decoded, start, &tables)?;
         method.get_mut().body = Some(body);
@@ -210,6 +229,7 @@ fn sig_is_int32(ty: &TypeSig) -> bool {
 /// What role an array-field's element type assigns the field. Classifies by the
 /// element type — primitive encoding *or* named `Class`/`ValueType` — so it holds
 /// across both signature encodings and a full rename (BCL names can't be stripped).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ElemKind {
     /// `byte[]` — `Code` or `OpMap`.
     Byte,
@@ -300,12 +320,12 @@ fn recover_tables(haovm: &Entry<TypeDef>) -> Option<VmTables> {
     let methods = token_array(instrs, &methods_name?)?;
     let fields = token_array(instrs, &fields_name?)?;
     let strings = string_array(instrs, &strings_name?)?;
-    let key = recover_key(instrs)?;
+    let lcg = recover_lcg(instrs)?;
     let cipher = recover_operand_cipher(haovm, &code_name);
 
     Some(VmTables {
         code,
-        key,
+        lcg,
         opmap,
         entries,
         methods,
@@ -463,20 +483,40 @@ fn group_i4(group: &[Instruction]) -> Option<i32> {
     })
 }
 
-/// Recovers the LCG `key` the `.cctor` seeds the `Code` decrypt loop with. The
-/// loop masks the state local with `& 0xff`, so the `ldloc state` feeding that
-/// `and` pins the state local; the key is the constant stored into it before the
-/// loop (`ldc.i4 key; stloc state`).
-fn recover_key(instrs: &[Instruction]) -> Option<i32> {
+/// Recovers the LCG the `.cctor` decrypts the `Code` blob with — seed *and*
+/// recurrence. The loop masks the state local with `& 0xff`, so the `ldloc state`
+/// feeding that `and` pins the state local; the seed is the constant stored into
+/// it before the loop (`ldc.i4 seed; stloc state`), and the multiplier/increment
+/// are read from the update `ldloc state; ldc a; mul; ldc c; add; stloc state`
+/// (falling back to the glibc defaults if the update isn't in that shape).
+pub(crate) fn recover_lcg(instrs: &[Instruction]) -> Option<Lcg> {
     let state = instrs.windows(3).find_map(|w| {
         (is_i4(&w[1], 0xff) && w[2].opcode == OpCode::And).then(|| loaded_local(&w[0]))?
     })?;
-    instrs.windows(2).find_map(|w| {
+    let seed = instrs.windows(2).find_map(|w| {
         let k = match w[0].const_value() {
             Some(Const::I4(v)) => v,
             _ => return None,
         };
         (stored_local(&w[1]) == Some(state)).then_some(k)
+    })?;
+    let (a, c) = recover_lcg_recurrence(instrs, state).unwrap_or((isa::DEFAULT_A, isa::DEFAULT_C));
+    Some(Lcg { seed, a, c })
+}
+
+/// The `(multiplier, increment)` of the LCG update `ldloc state; ldc a; mul; ldc
+/// c; add; stloc state`, when the loop has that exact shape.
+fn recover_lcg_recurrence(instrs: &[Instruction], state: u16) -> Option<(u32, u32)> {
+    instrs.windows(6).find_map(|w| {
+        let (Some(Const::I4(a)), Some(Const::I4(c))) = (w[1].const_value(), w[3].const_value())
+        else {
+            return None;
+        };
+        (loaded_local(&w[0]) == Some(state)
+            && w[2].opcode == OpCode::Mul
+            && w[4].opcode == OpCode::Add
+            && stored_local(&w[5]) == Some(state))
+        .then_some((a as u32, c as u32))
     })
 }
 
