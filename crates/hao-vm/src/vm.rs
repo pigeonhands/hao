@@ -66,6 +66,7 @@ use crate::interp::{Ctx, Step};
 /// "with some info" trail); the policy only changes how
 /// [`run_method_explained_with`](crate::run_method_explained_with) reports it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 pub enum OnMissing {
     /// Surface it loudly as [`VmError::MissingCapability`](crate::VmError::MissingCapability)
     /// — catches an embedder misconfiguration. The default.

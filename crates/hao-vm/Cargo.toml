@@ -28,9 +28,14 @@ hashing = ["dep:sha1", "dep:sha2", "dep:md-5"]
 # can load and call the real native library. Off by default; the marshalling itself
 # does not call anything and builds on any target. See `pinvoke_native`.
 native = ["dep:native"]
+# `reflect` derives `facet::Facet` on the plain configuration/report types
+# (`OnMissing`, ...), so an embedder can register them with a reflection-based
+# runtime. Off by default; pulls in `facet`.
+reflect = ["dep:facet"]
 
 [dependencies]
 hao = { version = "0.0.23", path = "../hao" }
+facet = { version = "0.50.0-rc.7", optional = true }
 flate2 = { version = "1", optional = true }
 sha1 = { version = "0.11", optional = true }
 sha2 = { version = "0.11", optional = true }
