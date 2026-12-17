@@ -58,6 +58,7 @@ pub(crate) use reader::{BodyReader, BodyResolver};
 pub use writer::compute_max_stack;
 pub(crate) use writer::{body_il_offsets, encode_body, stack_effect, BodyEncoder};
 
+use crate::dotnet::entries::well_known::TypeRegistry;
 use crate::dotnet::{
     entries::{
         well_known::{WellKnown, WellKnownMethod},
@@ -139,11 +140,18 @@ impl MemberToken {
     /// `Some(WellKnownMethod::Encoding(EncodingMethod::GetString))`. Returns
     /// `None` for an in-module method or any non-method token.
     pub fn well_known_method(&self) -> Option<WellKnownMethod> {
-        self.with_method_ref(|name, declaring, sig| match sig {
-            Some(sig) => {
-                WellKnownMethod::from_declaring_name_and_params(declaring, name, &sig.params)
-            }
-            None => WellKnownMethod::from_declaring_and_name(declaring, name),
+        self.registry_method::<WellKnownMethod>()
+    }
+
+    /// The method of registry `R` this token refers to, if any: its declaring
+    /// type is one of `R::Declaring`'s, and its name (and, among overloads, its
+    /// parameters) one of the type's methods in `R`.
+    pub fn registry_method<R: crate::dotnet::entries::well_known::MethodRegistry>(
+        &self,
+    ) -> Option<R> {
+        self.with_method_ref(|name, declaring: R::Declaring, sig| {
+            let params = sig.map_or(&[][..], |sig| &sig.params);
+            R::from_declaring_name_and_params(declaring, name, params)
         })?
     }
 
@@ -181,23 +189,23 @@ impl MemberToken {
         }
     }
 
-    /// Runs `f` on the referenced method's name, the [`WellKnown`] identity of
-    /// its declaring type and its signature, borrowed from the entries: `None`
-    /// when the token isn't a method or the type isn't well-known.
-    fn with_method_ref<R>(
+    /// Runs `f` on the referenced method's name, its declaring type as one of
+    /// registry `T`'s, and its signature, borrowed from the entries: `None` when
+    /// the token isn't a method or `T` doesn't have the type.
+    fn with_method_ref<T: TypeRegistry, R>(
         &self,
-        f: impl FnOnce(&str, WellKnown, Option<&MethodSig>) -> R,
+        f: impl FnOnce(&str, T, Option<&MethodSig>) -> R,
     ) -> Option<R> {
-        fn of_ref<R>(
+        fn of_ref<T: TypeRegistry, R>(
             m: &Entry<MemberRef>,
-            f: impl FnOnce(&str, WellKnown, Option<&MethodSig>) -> R,
+            f: impl FnOnce(&str, T, Option<&MethodSig>) -> R,
         ) -> Option<R> {
             let m = m.get();
             let declaring = match &m.parent {
-                MemberRefParent::TypeRef(t) => t.get().well_known()?,
+                MemberRefParent::TypeRef(t) => T::from_type(&TypeDefOrRef::TypeRef(t.clone()))?,
                 // A member of an instantiated generic (`IEnumerable<int>`): the
-                // parent is a TypeSpec; resolve it to its open generic type.
-                MemberRefParent::TypeSpec(t) => TypeDefOrRef::TypeSpec(t.clone()).well_known()?,
+                // parent is a TypeSpec, which names its open generic type.
+                MemberRefParent::TypeSpec(t) => T::from_type(&TypeDefOrRef::TypeSpec(t.clone()))?,
                 _ => return None,
             };
             let sig = match &m.signature {
@@ -206,16 +214,12 @@ impl MemberToken {
             };
             Some(f(&m.name, declaring, sig))
         }
-        fn of_def<R>(
+        fn of_def<T: TypeRegistry, R>(
             m: &Entry<Method>,
-            f: impl FnOnce(&str, WellKnown, Option<&MethodSig>) -> R,
+            f: impl FnOnce(&str, T, Option<&MethodSig>) -> R,
         ) -> Option<R> {
             let m = m.get();
-            let ty = m.declaring_type.upgrade()?;
-            let declaring = {
-                let t = ty.get();
-                WellKnown::from_full_name(&t.namespace, &t.name)?
-            };
+            let declaring = T::from_type(&TypeDefOrRef::TypeDef(m.declaring_type.upgrade()?))?;
             Some(f(&m.name, declaring, Some(&m.signature)))
         }
         match self {

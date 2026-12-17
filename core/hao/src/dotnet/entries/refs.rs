@@ -77,14 +77,13 @@ impl TypeDefOrRef {
     /// type (a `TypeSpec`, e.g. `IEnumerable<int>`) to its open generic type, so a
     /// member of an instantiated generic recognizes like one of the open type.
     pub fn well_known(&self) -> Option<WellKnown> {
-        match self {
-            Self::TypeRef(r) => r.get().well_known(),
-            Self::TypeDef(d) => {
-                let d = d.get();
-                WellKnown::from_full_name(&d.namespace, &d.name)
-            }
-            Self::TypeSpec(s) => s.get().signature.type_def_or_ref()?.well_known(),
-        }
+        self.registry_type::<WellKnown>()
+    }
+
+    /// The type of registry `T` this names, if it's one of `T`'s (see
+    /// [`TypeRegistry::from_type`](crate::dotnet::entries::well_known::TypeRegistry::from_type)).
+    pub fn registry_type<T: crate::dotnet::entries::well_known::TypeRegistry>(&self) -> Option<T> {
+        T::from_type(self)
     }
 }
 

@@ -206,3 +206,74 @@ fn method_registry_runtime_accessors() {
     let mut module = hao::Module::new("PrimTest", ModuleKind::Dll, TargetRuntime::NetCore(9));
     RegistryImport::import_into(NodeMethod::Mix, &mut module).expect("import Mix");
 }
+
+/// The registry traits: a token or a type is looked up in any registry, a
+/// user's as well as hao's catalog, and code can be generic over registries.
+#[test]
+fn registry_traits_look_tokens_and_types_up() {
+    use hao::dotnet::entries::well_known::{
+        MethodRegistry, NamespaceRegistry, RegistryImport, SystemTextType, WellKnown,
+        WellKnownMethod, WellKnownNamespace,
+    };
+    use hao::dotnet::module::{ModuleKind, TargetRuntime};
+
+    let mut module = hao::Module::new("Lookup", ModuleKind::Dll, TargetRuntime::NetCore(9));
+
+    // A call token resolves to the user's method; the overload is picked by its
+    // parameters, and hao's own catalog doesn't claim it.
+    let get_child = RegistryImport::import_into(NodeMethod::GetChild, &mut module).unwrap();
+    assert_eq!(
+        get_child
+            .token
+            .registry_method::<NodeMethod>()
+            .map(|m| m.method_name()),
+        Some("GetChild")
+    );
+    assert!(get_child
+        .token
+        .registry_method::<WellKnownMethod>()
+        .is_none());
+    assert!(get_child.token.well_known_method().is_none());
+
+    // Types, a nested one through its enclosing type.
+    let image = RegistryImport::import_into(NestedDllType::Image, &mut module).unwrap();
+    let format = RegistryImport::import_into(NestedDllType::ImageFormat, &mut module).unwrap();
+    let image = image.type_def_or_ref().unwrap();
+    let format = format.type_def_or_ref().unwrap();
+    assert_eq!(
+        image.registry_type::<NestedDllType>(),
+        Some(NestedDllType::Image)
+    );
+    assert_eq!(
+        format.registry_type::<NestedDllType>(),
+        Some(NestedDllType::ImageFormat)
+    );
+    assert_eq!(format.registry_type::<CustomDllType>(), None);
+
+    // hao's catalog through the same lookups.
+    let builder = RegistryImport::import_into(SystemTextType::StringBuilder, &mut module).unwrap();
+    let builder = builder.type_def_or_ref().unwrap();
+    assert_eq!(
+        builder.registry_type::<WellKnown>(),
+        Some(WellKnown::from(SystemTextType::StringBuilder))
+    );
+    assert_eq!(builder.registry_type::<WellKnown>(), builder.well_known());
+
+    // Generic code over registries.
+    fn names<N: NamespaceRegistry>() -> Vec<&'static str> {
+        N::ALL.iter().map(|n| n.name()).collect()
+    }
+    fn is_on<M: MethodRegistry>(m: &M, ty: M::Declaring) -> bool
+    where
+        M::Declaring: PartialEq,
+    {
+        m.declaring() == ty
+    }
+    assert!(names::<WellKnownNamespace>().contains(&"System.Text"));
+    assert_eq!(
+        WellKnownNamespace::of(WellKnown::from(SystemTextType::StringBuilder)),
+        WellKnownNamespace::SystemText
+    );
+    assert!(is_on(&NodeMethod::GetName, CustomDllType::Node));
+    assert!(!is_on(&NodeMethod::GetName, CustomDllType::Node2D));
+}
