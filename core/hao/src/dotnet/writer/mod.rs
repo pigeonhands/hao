@@ -11,6 +11,7 @@ mod hooks;
 mod image;
 mod options;
 mod pe_layout;
+mod preserve;
 #[cfg(feature = "signing")]
 mod signing;
 mod tables;
@@ -162,6 +163,11 @@ pub(super) struct ModuleWriter<'m> {
     /// The `SORTED` mask advertised in the tables-stream header. Initialized to
     /// the canonical set; the [`MetadataEdit`] seam can clear table bits.
     sorted_mask: u64,
+
+    /// Emit every table in original-RID order so tokens survive the round-trip
+    /// (see [`preserve`]). Only ever set when [`preserve::preservable`] held, so
+    /// the RID-ordered walk reproduces a dense `1..=N` per table.
+    preserve_rids: bool,
 }
 
 pub(super) fn err(msg: impl Into<String>) -> HaoError {
@@ -169,7 +175,7 @@ pub(super) fn err(msg: impl Into<String>) -> HaoError {
 }
 
 impl<'m> ModuleWriter<'m> {
-    pub(super) fn new(module: &'m Module, section_rva: u32) -> Self {
+    pub(super) fn new(module: &'m Module, section_rva: u32, preserve_rids: bool) -> Self {
         Self {
             module,
             strings: Default::default(),
@@ -201,6 +207,7 @@ impl<'m> ModuleWriter<'m> {
             row_count_overrides: HashMap::new(),
             extra_streams: Vec::new(),
             sorted_mask: SORTED_TABLES_MASK,
+            preserve_rids,
         }
     }
 
@@ -354,7 +361,14 @@ impl<'m> ModuleWriter<'m> {
 
     pub(super) fn build(&mut self) -> Result<Vec<(HasDeclSecurityToken, u32, DeclSecurity)>> {
         let module = self.module;
-        let types = module.all_types();
+        let preserve = self.preserve_rids;
+        // In preserve mode every table is walked in ascending original RID, so
+        // each entry is reassigned its original RID and tokens stay stable.
+        let types = if preserve {
+            preserve::ordered_types(module)
+        } else {
+            module.all_types()
+        };
 
         for ty in &types {
             self.type_defs.add(ty);
@@ -378,29 +392,29 @@ impl<'m> ModuleWriter<'m> {
                 self.events.add(e);
             }
         }
-        for e in &module.assembly_refs {
-            self.assembly_refs.add(e);
+        for e in preserve::order(&module.assembly_refs, preserve) {
+            self.assembly_refs.add(&e);
         }
-        for e in &module.module_refs {
-            self.module_refs.add(e);
+        for e in preserve::order(&module.module_refs, preserve) {
+            self.module_refs.add(&e);
         }
-        for e in &module.type_refs {
-            self.type_refs.add(e);
+        for e in preserve::order(&module.type_refs, preserve) {
+            self.type_refs.add(&e);
         }
-        for e in &module.type_specs {
-            self.type_specs.add(e);
+        for e in preserve::order(&module.type_specs, preserve) {
+            self.type_specs.add(&e);
         }
-        for e in &module.member_refs {
-            self.member_refs.add(e);
+        for e in preserve::order(&module.member_refs, preserve) {
+            self.member_refs.add(&e);
         }
-        for e in &module.method_specs {
-            self.method_specs.add(e);
+        for e in preserve::order(&module.method_specs, preserve) {
+            self.method_specs.add(&e);
         }
-        for e in &module.files {
-            self.files.add(e);
+        for e in preserve::order(&module.files, preserve) {
+            self.files.add(&e);
         }
-        for e in &module.exported_types {
-            self.exported_types.add(e);
+        for e in preserve::order(&module.exported_types, preserve) {
+            self.exported_types.add(&e);
         }
 
         {

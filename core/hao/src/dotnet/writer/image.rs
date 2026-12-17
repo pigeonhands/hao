@@ -62,7 +62,10 @@ pub(crate) fn write_module_with_image(
     let mut image = resolve_base_image(module, base)?;
     let loc = locate_content(&image)?;
 
-    let mut writer = ModuleWriter::new(module, loc.section_rva);
+    // Preserve RIDs only when asked and when the model still maps cleanly onto
+    // the original tables; otherwise fall back to the normal rebuild.
+    let preserve_rids = options.preserve_rids && super::preserve::preservable(module);
+    let mut writer = ModuleWriter::new(module, loc.section_rva, preserve_rids);
     let security = writer.build()?;
     writer.finish_tables(security)?;
     run_metadata_seam(&mut writer, &mut options)?;

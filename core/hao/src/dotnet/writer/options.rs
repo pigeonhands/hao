@@ -111,6 +111,12 @@ pub struct WriterOptions<'a> {
     /// default) means "validate when a hook is registered, skip the plain
     /// no-hook write"; `Some(_)` forces it on or off regardless.
     pub(super) validation: Option<bool>,
+
+    /// Keep each entry's original RID (and so its token) across the write, when
+    /// the model still maps cleanly onto the tables it was read from. Off by
+    /// default; set via [`preserve`](Self::preserve). The writer falls back to
+    /// its normal rebuild for any module an edit has made non-preservable.
+    pub(super) preserve_rids: bool,
     //
     // The heavier metadata tricks (oversized or mismatched table row counts,
     // duplicate rows in deduplicated tables, bypassing heap deduplication) reach
@@ -142,6 +148,22 @@ impl<'a> WriterOptions<'a> {
     #[cfg(feature = "signing")]
     pub fn with_signing_key(mut self, key: SnkKey) -> Self {
         self.signing_key = Some(key);
+        self
+    }
+
+    /// Keeps original RIDs/tokens across the write where possible (builder
+    /// style).
+    ///
+    /// By default [`Module::write`](crate::Module::write) rebuilds the metadata
+    /// and reassigns every RID, so tokens shift between input and output. In
+    /// preserve mode the writer emits each table in its original RID order, so a
+    /// module read and written back keeps every type/method/field token — useful
+    /// for patching tools, PDB-referenced tokens, and byte-diffing against the
+    /// input. If an edit has made the model non-preservable (a row added or
+    /// removed, members moved between types), the writer transparently falls back
+    /// to the normal rebuild.
+    pub fn preserve(mut self) -> Self {
+        self.preserve_rids = true;
         self
     }
 
