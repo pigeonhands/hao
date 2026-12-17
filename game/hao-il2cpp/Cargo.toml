@@ -12,7 +12,7 @@ keywords = ["unity", "il2cpp", "dotnet", "modding"]
 
 [dependencies]
 hao = { version = "0.0.24", path = "../../core/hao" }
-pewter = "0.0.13"
+pewter = "0.0.14"
 thiserror = "2"
 facet = { version = "0.50.0-rc.7", optional = true }
 

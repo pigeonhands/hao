@@ -36,7 +36,7 @@ signing = ["hao/signing"]
 
 [dev-dependencies]
 # For inspecting the written PE's COR20 header (strong-name flag) in tests.
-pewter = "0.0.13"
+pewter = "0.0.14"
 # For asserting the compressor's embedded payload is encrypted (no longer a
 # standalone raw-DEFLATE stream).
 flate2 = "1"
