@@ -1146,6 +1146,53 @@ pub enum ArrayMethod {
 pub enum ExceptionMethod {
     #[sig(instance "get_HResult" () -> i32)]
     GetHResult,
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance ".ctor" (string) -> void)]
+    NewMessage,
+    #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
+    NewInner,
+    #[sig(virtual "get_Message" () -> string)]
+    GetMessage,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::InvalidOperationException, member_of = WellKnownMethod::InvalidOperationException)]
+pub enum InvalidOperationExceptionMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance ".ctor" (string) -> void)]
+    NewMessage,
+    #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
+    NewInner,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::NotSupportedException, member_of = WellKnownMethod::NotSupportedException)]
+pub enum NotSupportedExceptionMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance ".ctor" (string) -> void)]
+    NewMessage,
+    #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
+    NewInner,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::ArgumentException, member_of = WellKnownMethod::ArgumentException)]
+pub enum ArgumentExceptionMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance ".ctor" (string) -> void)]
+    NewMessage,
+    #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
+    NewInner,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1531,6 +1578,9 @@ well_known_methods_aggregate! {
     OSPlatform(OSPlatformMethod) on SystemRuntimeInteropServicesType::OSPlatform,
     Array(ArrayMethod) on SystemType::Array,
     Exception(ExceptionMethod) on SystemType::Exception,
+    InvalidOperationException(InvalidOperationExceptionMethod) on SystemType::InvalidOperationException,
+    NotSupportedException(NotSupportedExceptionMethod) on SystemType::NotSupportedException,
+    ArgumentException(ArgumentExceptionMethod) on SystemType::ArgumentException,
     Assembly(AssemblyMethod) on SystemReflectionType::Assembly,
     TypeExt(TypeExtMethod) on SystemType::Type,
     MethodBase(MethodBaseMethod) on SystemReflectionType::MethodBase,
