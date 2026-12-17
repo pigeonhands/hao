@@ -2,7 +2,6 @@
 //! arguments write back to the caller, and `newarr` zero-fills by element type.
 
 use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode, Operand};
-use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_vm::interp::{eval_with_statics, StaticStore};
 use hao_vm::value::Value;
@@ -70,19 +69,15 @@ fn ref_argument_writes_back_to_the_callers_local() {
             e.ret();
         })),
     );
-    let caller = MethodBody {
-        instructions: vec![
-            Instruction::ldc_i4(10),
-            Instruction::new(OpCode::Stloc_0, Operand::None),
-            Instruction::new(OpCode::Ldloca_S, Operand::Local(0)),
-            Instruction::call(bump.clone()),
-            Instruction::new(OpCode::Ldloca_S, Operand::Local(0)),
-            Instruction::call(bump),
-            Instruction::new(OpCode::Ldloc_0, Operand::None),
-            Instruction::simple(OpCode::Ret),
-        ],
-        locals: vec![TypeSig::INT32],
-        ..Default::default()
+    let caller = hao::managed_body! {
+        methods { Bump: static bump },
+        result: i32,
+        body {
+            let n: i32 = 10;
+            Bump(ref n);
+            Bump(ref n);
+            return n;
+        },
     };
     assert_eq!(
         eval_with_statics(&caller, &[], &mut StaticStore::new()),
@@ -118,21 +113,26 @@ fn ldind_and_stind_through_a_local_pointer() {
 #[test]
 fn newarr_zero_fills_by_element_type() {
     let mut module = module();
-    let read_first = |elem: TypeDefOrRef| MethodBody {
-        instructions: vec![
-            Instruction::ldc_i4(3),
-            Instruction::new(OpCode::Newarr, Operand::Token(elem.into())),
-            Instruction::ldc_i4(0),
-            Instruction::simple(OpCode::Ldelem_Ref),
-            Instruction::simple(OpCode::Ret),
-        ],
-        ..Default::default()
-    };
     let run = |body: MethodBody| eval_with_statics(&body, &[], &mut StaticStore::new());
-    let long = module.corlib_type(SystemType::Int64).unwrap();
-    let double = module.corlib_type(SystemType::Double).unwrap();
-    let string = module.corlib_type(SystemType::String).unwrap();
-    assert_eq!(run(read_first(long)), Some(Value::I64(0)));
-    assert!(matches!(run(read_first(double)), Some(Value::F64(z, _)) if z == 0.0));
-    assert_eq!(run(read_first(string)), Some(Value::Null));
+    let long = hao::managed_body! {
+        module: &mut module,
+        result: i64,
+        body { let a: [i64] = array(3); let x: i64 = a[0]; return x; },
+    }
+    .unwrap();
+    let double = hao::managed_body! {
+        module: &mut module,
+        result: f64,
+        body { let a: [f64] = array(3); let x: f64 = a[0]; return x; },
+    }
+    .unwrap();
+    let string = hao::managed_body! {
+        module: &mut module,
+        result: string,
+        body { let a: [string] = array(3); let x: string = a[0]; return x; },
+    }
+    .unwrap();
+    assert_eq!(run(long), Some(Value::I64(0)));
+    assert!(matches!(run(double), Some(Value::F64(z, _)) if z == 0.0));
+    assert_eq!(run(string), Some(Value::Null));
 }
