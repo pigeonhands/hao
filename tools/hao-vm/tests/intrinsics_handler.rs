@@ -245,7 +245,7 @@ fn a_handler_that_miscounts_the_stack_is_reported_not_stopped() {
     assert_eq!(
         warned.warnings,
         [VmWarning::IntrinsicStackDepth {
-            method: "System.Math::Max".into(),
+            method: WellKnownMethod::Math(MathMethod::MaxI32),
             expected: 1,
             actual: 0,
         }]

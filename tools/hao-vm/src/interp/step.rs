@@ -256,7 +256,7 @@ pub(super) fn builtin_step_inner(
                 let base = emu.mark_args(insn.arg_count().unwrap_or(0));
                 let mut call = IntrinsicCall::new(emu, token, code, pc);
                 let answer = opts.host.intrinsics.construct(method, &mut call);
-                check_depth(emu, base, &answer, true, token, report);
+                check_depth(emu, base, &answer, true, method, report);
                 match answer {
                     Intrinsic::Value(value) => {
                         emu.push(value);
@@ -304,7 +304,7 @@ pub(super) fn builtin_step_inner(
                     statics.set(&field, value);
                 }
                 let returns = token.method_sig().is_some_and(|s| !s.ret.is_void());
-                check_depth(emu, base, &answer, returns, token, report);
+                check_depth(emu, base, &answer, returns, method, report);
                 match answer {
                     Intrinsic::Value(value) => {
                         emu.push(value);
@@ -535,7 +535,7 @@ fn check_depth(
     base: usize,
     answer: &Intrinsic,
     returns: bool,
-    token: &MemberToken,
+    method: WellKnownMethod,
     report: &mut VmReport,
 ) {
     let actual = emu.stack.len();
@@ -551,7 +551,7 @@ fn check_depth(
     };
     if actual != expected {
         report.warnings.push(VmWarning::IntrinsicStackDepth {
-            method: token.display_name(),
+            method,
             expected,
             actual,
         });

@@ -216,8 +216,8 @@ pub enum VmWarning {
     /// arguments, or pushed when it answered with a value. The run carried on
     /// with the stack as the handler left it.
     IntrinsicStackDepth {
-        /// The called method, as `Namespace.Type::Name`.
-        method: String,
+        /// The called method.
+        method: WellKnownMethod,
         /// The depth the answer should have left.
         expected: usize,
         /// The depth it left.
