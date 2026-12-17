@@ -10,6 +10,7 @@ use std::{
 use libloading::Library;
 
 use crate::error::{cstring, Error, Result};
+use crate::invoke::{pack_args, InvokeArg};
 
 type Ptr = *mut c_void;
 
@@ -41,10 +42,6 @@ struct Api {
     method_get_unmanaged_thunk: unsafe extern "C" fn(Ptr) -> Ptr,
     compile_method: unsafe extern "C" fn(Ptr) -> Ptr,
     get_root_domain: unsafe extern "C" fn() -> Ptr,
-    // Bound for completeness; the `enumerate` path resolves virtual methods on
-    // the object directly via `object_get_virtual_method`, which needs no
-    // separate class lookup.
-    #[allow(dead_code)]
     object_get_class: unsafe extern "C" fn(Ptr) -> Ptr,
     object_get_virtual_method: unsafe extern "C" fn(Ptr, Ptr) -> Ptr,
     runtime_invoke: unsafe extern "C" fn(Ptr, Ptr, *mut Ptr, *mut Ptr) -> Ptr,
@@ -67,6 +64,10 @@ struct Api {
     signature_get_params: unsafe extern "C" fn(Ptr, *mut Ptr) -> Ptr,
     type_get_name: unsafe extern "C" fn(Ptr) -> *mut c_char,
     free: unsafe extern "C" fn(Ptr),
+    // Allocation, base-class walk and exception text, for reflective invokes.
+    object_new: unsafe extern "C" fn(Ptr, Ptr) -> Ptr,
+    class_get_parent: unsafe extern "C" fn(Ptr) -> Ptr,
+    object_to_string: unsafe extern "C" fn(Ptr, *mut Ptr) -> Ptr,
 }
 
 /// The `MONO_TABLE_TYPEDEF` index for `mono_image_get_table_rows`.
@@ -84,7 +85,9 @@ struct EnumMethods {
 
 pub(crate) struct Mono {
     _library: Library,
-    api: Api,
+    // Boxed: the symbol table is large, and `Runtime`'s backend enum would
+    // otherwise carry it inline next to the small CoreCLR variant.
+    api: Box<Api>,
     domain: Ptr,
     images: Mutex<HashMap<String, usize>>,
     enum_methods: OnceLock<EnumMethods>,
@@ -176,6 +179,9 @@ impl Mono {
             signature_get_params: symbol!("mono_signature_get_params"),
             type_get_name: symbol!("mono_type_get_name"),
             free: symbol!("mono_free"),
+            object_new: symbol!("mono_object_new"),
+            class_get_parent: symbol!("mono_class_get_parent"),
+            object_to_string: symbol!("mono_object_to_string"),
         };
         Ok((library, api))
     }
@@ -195,7 +201,7 @@ impl Mono {
         unsafe { (api.thread_attach)(domain) };
         Ok(Self {
             _library: library,
-            api,
+            api: Box::new(api),
             domain,
             images: Mutex::new(HashMap::new()),
             enum_methods: OnceLock::new(),
@@ -234,7 +240,7 @@ impl Mono {
 
         Ok(Self {
             _library: library,
-            api,
+            api: Box::new(api),
             domain,
             images: Mutex::new(HashMap::new()),
             enum_methods: OnceLock::new(),
@@ -460,6 +466,109 @@ impl Mono {
             method,
             leading.join(", ")
         )))
+    }
+
+    /// The `MonoMethod*` of `type_name::method` with `param_count` parameters,
+    /// whose leading parameter types are `leading` (empty matches by count
+    /// alone). For [`invoke`](Self::invoke).
+    pub fn method_handle(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: c_int,
+        leading: &[&str],
+    ) -> Result<usize> {
+        let method_ptr = if leading.is_empty() {
+            self.resolve_method_arity(assembly, type_name, method, param_count)?
+        } else {
+            self.resolve_method_typed(assembly, type_name, method, param_count, leading)?
+        };
+        Ok(method_ptr as usize)
+    }
+
+    /// The `MonoMethod*` named `method` with `param_count` parameters on
+    /// `obj`'s runtime class, or the nearest base class that declares it. The
+    /// runtime class is fully instantiated, so this reaches methods of generic
+    /// types (`AssetOrDirectReference<Sprite>.WaitForCompletion`) that a lookup
+    /// by type name can't name.
+    pub fn object_method(&self, obj: usize, method: &str, param_count: c_int) -> Result<usize> {
+        self.attach_thread();
+        if obj == 0 {
+            return Err(Error::Memory("object_method on null".into()));
+        }
+        let method_name = cstring(method)?;
+        let mut class = unsafe { (self.api.object_get_class)(obj as Ptr) };
+        while !class.is_null() {
+            let found = unsafe {
+                (self.api.class_get_method_from_name)(class, method_name.as_ptr(), param_count)
+            };
+            if !found.is_null() {
+                return Ok(found as usize);
+            }
+            class = unsafe { (self.api.class_get_parent)(class) };
+        }
+        Err(Error::NotFound(format!(
+            "method {}({} params) on the object's class",
+            method, param_count
+        )))
+    }
+
+    /// Calls `method` (a `MonoMethod*`) on `this` (0 for a static method)
+    /// through `mono_runtime_invoke`. Returns the returned object's address:
+    /// a reference as is, a value type boxed (read it through
+    /// [`unbox`](Self::unbox)), 0 for `void` or `null`. A managed exception
+    /// becomes [`Error::Managed`] with the exception's `ToString()`.
+    pub fn invoke(&self, method: usize, this: usize, args: &[InvokeArg<'_>]) -> Result<usize> {
+        self.attach_thread();
+        if method == 0 {
+            return Err(Error::Memory("invoke of a null method".into()));
+        }
+        let mut slots = Vec::new();
+        let mut argv = pack_args(args, &mut slots);
+        let argv_ptr = if argv.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            argv.as_mut_ptr()
+        };
+        let mut exc: Ptr = std::ptr::null_mut();
+        let result =
+            unsafe { (self.api.runtime_invoke)(method as Ptr, this as Ptr, argv_ptr, &mut exc) };
+        if !exc.is_null() {
+            return Err(Error::Managed(self.exception_text(exc)));
+        }
+        Ok(result as usize)
+    }
+
+    /// The `ToString()` of a thrown exception, or a placeholder when even that
+    /// throws.
+    fn exception_text(&self, exc: Ptr) -> String {
+        let mut inner: Ptr = std::ptr::null_mut();
+        let text = unsafe { (self.api.object_to_string)(exc, &mut inner) };
+        if text.is_null() || !inner.is_null() {
+            return "<exception without a readable message>".into();
+        }
+        crate::memory::read_managed_string(text as usize, crate::Backend::Mono)
+            .unwrap_or_else(|_| "<exception without a readable message>".into())
+    }
+
+    /// The address of a boxed value's data (`mono_object_unbox`).
+    pub fn unbox(&self, boxed: usize) -> Result<usize> {
+        if boxed == 0 {
+            return Err(Error::Memory("unbox of null".into()));
+        }
+        Ok(unsafe { (self.api.object_unbox)(boxed as Ptr) } as usize)
+    }
+
+    /// Allocates a zeroed instance of `type_name` (`mono_object_new`) without
+    /// running a constructor; invoke a `.ctor` on it next.
+    pub fn new_object(&self, assembly: &str, type_name: &str) -> Result<usize> {
+        let class = self.class(assembly, type_name)?;
+        let obj = unsafe { (self.api.object_new)(self.domain, class) };
+        if obj.is_null() {
+            return Err(Error::Other(format!("could not allocate {}", type_name)));
+        }
+        Ok(obj as usize)
     }
 
     /// Like [`find_method`](Self::find_method), but picks the overload by

@@ -72,6 +72,13 @@ let runtime = Runtime::mono(&MonoOptions {
   `Runtime::mono()` return the existing instance when called again.
 - On Mono, threads have to be attached before running managed code. `attach_thread` does this,
   and generated bindings call it for you.
+- On Mono, overloads can be picked by parameter types, not only by count:
+  `find_method_from_loaded_sig` (or `Binding::with_params`) matches the full parameter list.
+- On Mono, `invoke_method` calls a method through `mono_runtime_invoke` rather than a native
+  pointer. Each argument is passed by address and value-type returns come back boxed, so structs
+  like `Rect` need no per-platform ABI handling, and a thrown exception becomes `Error::Managed`.
+  `object_method` resolves a method on an object's runtime class (this reaches instantiated
+  generic types), and `new_object` allocates an instance whose `.ctor` you then invoke.
 
 Calling methods by hand is fiddly; [`hao-runtime-macros`](../hao-runtime-macros) generates safe
 bindings instead. The `bindings` module holds the support code those bindings use.
