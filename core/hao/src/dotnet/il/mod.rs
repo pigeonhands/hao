@@ -139,13 +139,12 @@ impl MemberToken {
     /// `Some(WellKnownMethod::Encoding(EncodingMethod::GetString))`. Returns
     /// `None` for an in-module method or any non-method token.
     pub fn well_known_method(&self) -> Option<WellKnownMethod> {
-        let (name, declaring) = self.method_name_and_declaring()?;
-        match self.method_sig() {
+        self.with_method_ref(|name, declaring, sig| match sig {
             Some(sig) => {
-                WellKnownMethod::from_declaring_name_and_params(declaring, &name, &sig.params)
+                WellKnownMethod::from_declaring_name_and_params(declaring, name, &sig.params)
             }
-            None => WellKnownMethod::from_declaring_and_name(declaring, &name),
-        }
+            None => WellKnownMethod::from_declaring_and_name(declaring, name),
+        })?
     }
 
     /// The well-known BCL field this token refers to, if any, by the field's
@@ -155,7 +154,7 @@ impl MemberToken {
     pub fn well_known_field(&self) -> Option<crate::dotnet::entries::well_known::WellKnownField> {
         use crate::dotnet::entries::well_known::WellKnownField;
         use crate::dotnet::signature::MemberRefSig;
-        let (name, declaring) = match self {
+        match self {
             Self::MemberRef(m) => {
                 let m = m.get();
                 if !matches!(m.signature, MemberRefSig::Field(_)) {
@@ -165,60 +164,66 @@ impl MemberToken {
                     MemberRefParent::TypeRef(t) => t.get().well_known()?,
                     _ => return None,
                 };
-                (m.name.clone(), declaring)
+                WellKnownField::from_declaring_and_name(declaring, &m.name)
             }
             // A field defined here is well-known only when this module is the
             // library declaring it.
             Self::Field(f) => {
                 let f = f.get();
                 let ty = f.declaring_type.upgrade()?;
-                let ty = ty.get();
-                (
-                    f.name.clone(),
-                    WellKnown::from_full_name(&ty.namespace, &ty.name)?,
-                )
+                let declaring = {
+                    let ty = ty.get();
+                    WellKnown::from_full_name(&ty.namespace, &ty.name)?
+                };
+                WellKnownField::from_declaring_and_name(declaring, &f.name)
             }
-            _ => return None,
-        };
-        WellKnownField::from_declaring_and_name(declaring, &name)
+            _ => None,
+        }
     }
 
-    /// The referenced method's simple name and the [`WellKnown`] identity of its
-    /// declaring type, when both are available (the type is well-known).
-    fn method_name_and_declaring(&self) -> Option<(String, WellKnown)> {
-        let from_parent = |parent: &MemberRefParent| match parent {
-            MemberRefParent::TypeRef(t) => t.get().well_known(),
-            // A member of an instantiated generic (`IEnumerable<int>`): the parent
-            // is a TypeSpec; resolve it to its open generic type.
-            MemberRefParent::TypeSpec(t) => TypeDefOrRef::TypeSpec(t.clone()).well_known(),
-            _ => None,
-        };
-        let from_def = |decl: &crate::dotnet::entries::WeakEntry<TypeDef>| {
-            let ty = decl.upgrade()?;
-            let (namespace, name) = {
-                let t = ty.get();
-                (t.namespace.clone(), t.name.clone())
+    /// Runs `f` on the referenced method's name, the [`WellKnown`] identity of
+    /// its declaring type and its signature, borrowed from the entries: `None`
+    /// when the token isn't a method or the type isn't well-known.
+    fn with_method_ref<R>(
+        &self,
+        f: impl FnOnce(&str, WellKnown, Option<&MethodSig>) -> R,
+    ) -> Option<R> {
+        fn of_ref<R>(
+            m: &Entry<MemberRef>,
+            f: impl FnOnce(&str, WellKnown, Option<&MethodSig>) -> R,
+        ) -> Option<R> {
+            let m = m.get();
+            let declaring = match &m.parent {
+                MemberRefParent::TypeRef(t) => t.get().well_known()?,
+                // A member of an instantiated generic (`IEnumerable<int>`): the
+                // parent is a TypeSpec; resolve it to its open generic type.
+                MemberRefParent::TypeSpec(t) => TypeDefOrRef::TypeSpec(t.clone()).well_known()?,
+                _ => return None,
             };
-            WellKnown::from_full_name(&namespace, &name)
-        };
+            let sig = match &m.signature {
+                crate::dotnet::signature::MemberRefSig::Method(sig) => Some(sig),
+                _ => None,
+            };
+            Some(f(&m.name, declaring, sig))
+        }
+        fn of_def<R>(
+            m: &Entry<Method>,
+            f: impl FnOnce(&str, WellKnown, Option<&MethodSig>) -> R,
+        ) -> Option<R> {
+            let m = m.get();
+            let ty = m.declaring_type.upgrade()?;
+            let declaring = {
+                let t = ty.get();
+                WellKnown::from_full_name(&t.namespace, &t.name)?
+            };
+            Some(f(&m.name, declaring, Some(&m.signature)))
+        }
         match self {
-            Self::MemberRef(m) => {
-                let m = m.get();
-                Some((m.name.clone(), from_parent(&m.parent)?))
-            }
-            Self::Method(m) => {
-                let m = m.get();
-                Some((m.name.clone(), from_def(&m.declaring_type)?))
-            }
+            Self::MemberRef(m) => of_ref(m, f),
+            Self::Method(m) => of_def(m, f),
             Self::MethodSpec(ms) => match &ms.get().method {
-                MethodDefOrRef::Method(m) => {
-                    let m = m.get();
-                    Some((m.name.clone(), from_def(&m.declaring_type)?))
-                }
-                MethodDefOrRef::MemberRef(m) => {
-                    let m = m.get();
-                    Some((m.name.clone(), from_parent(&m.parent)?))
-                }
+                MethodDefOrRef::Method(m) => of_def(m, f),
+                MethodDefOrRef::MemberRef(m) => of_ref(m, f),
             },
             _ => None,
         }
