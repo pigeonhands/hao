@@ -11,7 +11,7 @@
 use std::path::PathBuf;
 
 use hao::dotnet::il::LocalVariable;
-use hao::dotnet::WriterOptions;
+use hao::dotnet::{MethodTableOffset, PortablePdb, WriterOptions};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_roundtrip::oracle;
@@ -89,6 +89,44 @@ fn pdb_is_emitted_for_debug_info() {
             .is_some(),
         "emit_pdb adds a CodeView debug link"
     );
+}
+
+/// hao reads back its own emitted PDB: the id, the documents, the method's
+/// sequence-point row, and the local scope with its named local. The scope's
+/// `Method` column resolves to MethodDef rid 1, which only works if the
+/// reference was sized from the referenced MethodDef count seeded out of the
+/// `#Pdb` stream — the standalone-container plumbing this stage adds.
+#[test]
+fn hao_reads_back_the_pdb_it_wrote() {
+    let module = module_with_debug_info();
+    let out = module
+        .write_with_debug(WriterOptions::default().emit_pdb("Demo.pdb"))
+        .expect("write with debug");
+    let pdb_bytes = out.pdb.expect("a PDB was emitted");
+
+    let pdb = PortablePdb::from_bytes(&pdb_bytes).expect("parse the emitted PDB");
+
+    assert_eq!(pdb.id(), read_pdb_id(&pdb_bytes), "same 20-byte id");
+    assert_eq!(pdb.entry_point(), 0, "a DLL has no entry point");
+    assert_eq!(pdb.documents().len(), 1, "one source document");
+
+    // One method (M), with a non-empty sequence-points blob in document #1.
+    let methods = pdb.method_debug_information();
+    assert_eq!(methods.len(), 1);
+    assert_ne!(methods[0].sequence_points.0, 0, "M has sequence points");
+    assert_eq!(methods[0].document.0, 1, "points are in document #1");
+
+    // One local scope over MethodDef rid 1 (the only method).
+    let scopes = pdb.local_scopes();
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].method, MethodTableOffset(1));
+    assert_eq!((scopes[0].start_offset, scopes[0].length), (0, 3));
+
+    // The local's slot and name read back through the #Strings heap.
+    let locals = pdb.local_variables();
+    assert_eq!(locals.len(), 1);
+    assert_eq!(locals[0].index, 0);
+    assert_eq!(pdb.strings().read_string(locals[0].name.0).unwrap(), "x");
 }
 
 /// The 20-byte Portable-PDB id stored in the `#Pdb` stream.

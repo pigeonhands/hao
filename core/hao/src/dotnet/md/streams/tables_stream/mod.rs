@@ -84,8 +84,12 @@ pub struct TablesStreamsHeader {
     pub coded_token_sizes: CodedTokenSizes,
 }
 
-impl Readable for TablesStreamsHeader {
-    fn from_reader(reader: &mut DataReader) -> Result<Self> {
+impl TablesStreamsHeader {
+    /// Reads the header. `external_rows`, when present, seeds the *width* counts
+    /// (not the physical layout) with row counts for tables not in this stream —
+    /// used for a standalone Portable PDB, whose debug tables reference
+    /// type-system tables declared only in its `#Pdb` stream.
+    fn read(reader: &mut DataReader, external_rows: Option<&TableRows>) -> Result<Self> {
         let _reserved1: u32 = reader.read()?;
         let major_version: u8 = reader.read()?;
         let minor_version: u8 = reader.read()?;
@@ -98,20 +102,42 @@ impl Readable for TablesStreamsHeader {
             let _extra: u32 = reader.read()?;
         }
         let version = Version(major_version, minor_version);
-        let table_rows = TableRows::from_reader(reader, valid_tables)?;
-        let coded_token_sizes = CodedTokenSizes::from_header(&table_rows);
 
-        let table_lcoations =
-            TableLocations::from_metadata(&table_rows, &coded_token_sizes, flags, version);
+        // Physical counts come from this stream; width counts additionally carry
+        // any referenced-but-absent tables. For ordinary metadata they coincide.
+        let physical_rows = TableRows::from_reader(reader, valid_tables)?;
+        let width_rows = match external_rows {
+            Some(external) => {
+                let mut rows = physical_rows.clone();
+                rows.overlay(external);
+                rows
+            }
+            None => physical_rows.clone(),
+        };
+        let coded_token_sizes = CodedTokenSizes::from_header(&width_rows);
+
+        let table_locations = TableLocations::from_metadata(
+            &physical_rows,
+            &width_rows,
+            &coded_token_sizes,
+            flags,
+            version,
+        );
 
         Ok(Self {
             valid_tables,
             coded_token_sizes,
-            table_locations: table_lcoations,
+            table_locations,
             flags,
             version,
             sorted_tables,
         })
+    }
+}
+
+impl Readable for TablesStreamsHeader {
+    fn from_reader(reader: &mut DataReader) -> Result<Self> {
+        Self::read(reader, None)
     }
 }
 
@@ -129,8 +155,24 @@ pub struct TablesStreams<'a> {
 
 impl<'a> TablesStreams<'a> {
     /// Parses the header; the rest of `reader` is the row data.
-    pub fn from_reader(mut reader: DataReader<'a>) -> Result<Self> {
-        let header: TablesStreamsHeader = reader.read()?;
+    pub fn from_reader(reader: DataReader<'a>) -> Result<Self> {
+        Self::from_reader_impl(reader, None)
+    }
+
+    /// Like [`from_reader`](Self::from_reader) but seeds the token-column widths
+    /// with `external_rows` — the type-system table row counts a standalone
+    /// Portable PDB declares in its `#Pdb` stream. Those tables are not
+    /// physically present here, so they add no layout space; they only widen
+    /// references to them (e.g. `LocalScope.Method`).
+    pub fn from_reader_seeded(reader: DataReader<'a>, external_rows: &TableRows) -> Result<Self> {
+        Self::from_reader_impl(reader, Some(external_rows))
+    }
+
+    fn from_reader_impl(
+        mut reader: DataReader<'a>,
+        external_rows: Option<&TableRows>,
+    ) -> Result<Self> {
+        let header = TablesStreamsHeader::read(&mut reader, external_rows)?;
 
         let heap_data = reader.remaining_slice();
         // Tables are laid out back to back, so the last one ends where they all do.

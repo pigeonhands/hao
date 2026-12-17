@@ -377,6 +377,73 @@ impl TableRows {
             )?,
         })
     }
+
+    /// Copies each of `other`'s nonzero row counts over this one's. Used to
+    /// seed a standalone Portable PDB's width counts with the referenced
+    /// type-system table row counts from its `#Pdb` stream, which the debug
+    /// `#~` header does not carry.
+    pub fn overlay(&mut self, other: &TableRows) {
+        macro_rules! overlay_fields {
+            ($($field:ident),* $(,)?) => {
+                $( if other.$field.0 != 0 { self.$field = other.$field; } )*
+            };
+        }
+        overlay_fields!(
+            module,
+            type_ref,
+            type_def,
+            field_ptr,
+            field,
+            method_ptr,
+            method,
+            param_ptr,
+            param,
+            interface_impl,
+            member_ref,
+            constant,
+            custom_attribute,
+            field_marshal,
+            decl_security,
+            class_layout,
+            field_layout,
+            stand_alone_sig,
+            event_map,
+            event_ptr,
+            event,
+            property_map,
+            property_ptr,
+            property,
+            method_semantics,
+            method_impl,
+            module_ref,
+            type_spec,
+            impl_map,
+            field_rva,
+            enc_log,
+            enc_map,
+            assembly,
+            assembly_processor,
+            assembly_os,
+            assembly_ref,
+            assembly_ref_processor,
+            assembly_ref_os,
+            file,
+            exported_type,
+            manifest_resource,
+            nested_class,
+            generic_param,
+            method_spec,
+            generic_param_constraint,
+            document,
+            method_debug_information,
+            local_scope,
+            local_variable,
+            local_constant,
+            import_scope,
+            state_machine_method,
+            custom_debug_information,
+        );
+    }
 }
 
 /// Where every table's rows are in the tables stream, computed from the row
@@ -494,8 +561,17 @@ pub struct TableLocations {
 impl TableLocations {
     /// Lays the tables out back to back in table order, sizing each row from the
     /// row counts, coded index widths, heap index flags and schema version.
+    /// `rows` gives each table's physical row count (how much space it occupies
+    /// in this stream); `width_rows` gives the counts that size references *to*
+    /// each table (how wide a token column is). They differ only for a
+    /// standalone Portable PDB, whose debug tables reference type-system tables
+    /// (e.g. `LocalScope.Method` → MethodDef) that aren't physically present:
+    /// those tables have 0 physical rows here but a nonzero width count seeded
+    /// from the `#Pdb` stream. For ordinary metadata the caller passes the same
+    /// `TableRows` for both.
     pub fn from_metadata(
         rows: &TableRows,
+        width_rows: &TableRows,
         coded_tokens_sizes: &CodedTokenSizes,
         flags: MDStreamFlags,
         version: Version,
@@ -503,7 +579,7 @@ impl TableLocations {
         let size_calculator = SizeCalculator {
             coded_tokens_sizes,
             flags,
-            rows,
+            rows: width_rows,
             version,
         };
         let mut calc = TablePositionCalculator::new(&size_calculator);

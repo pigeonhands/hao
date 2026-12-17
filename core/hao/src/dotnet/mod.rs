@@ -12,6 +12,7 @@ pub mod module;
 pub mod signature;
 mod writer;
 
+pub use md::pdb::{PdbStreamHeader, PortablePdb};
 pub use metadata::{Metadata, MetadataLoadOptions};
 pub use module::Module;
 #[cfg(feature = "signing")]

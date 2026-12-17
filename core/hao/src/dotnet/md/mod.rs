@@ -32,6 +32,7 @@
 mod calculator;
 pub mod image_headers;
 pub mod metadata_header;
+pub mod pdb;
 pub mod streams;
 use bitflags::bitflags;
 
