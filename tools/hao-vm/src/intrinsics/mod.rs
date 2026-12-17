@@ -14,6 +14,8 @@ mod collections;
 #[cfg(feature = "hashing")]
 mod crypto;
 mod env;
+mod fields;
+pub(crate) use fields::external_static;
 mod io;
 mod reflection;
 mod render;
@@ -121,7 +123,7 @@ pub(crate) fn apply(
 ) -> Option<()> {
     match intrinsic {
         Intrinsic::RuntimeHelpers(op) => runtime_helpers::apply(op, emu, code, pc),
-        Intrinsic::Text(op) => text::apply(op, emu, insn),
+        Intrinsic::Text(op) => text::apply(op, emu, insn, host.env),
         Intrinsic::Io(op) => io::apply(op, emu, host.io, host.resources),
         Intrinsic::System(op) => system::apply(op, emu, insn),
         Intrinsic::Collections(op) => collections::apply(op, emu, insn),

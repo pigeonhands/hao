@@ -104,7 +104,10 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Ldsfld => {
-            let field = field_operand(insn)?;
+            let Some(field) = field_operand(insn) else {
+                emu.push(intrinsics::external_static(insn)?);
+                return Some(Step::Advance);
+            };
             init_owner(&field, statics, opts, depth, report);
             let value = statics.get(&field);
             emu.push(value);

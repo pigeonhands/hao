@@ -148,7 +148,12 @@ fn value_text(params: &[TypeSig], args: &[Value]) -> Option<String> {
     }
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn apply(
+    op: Op,
+    emu: &mut Emulator,
+    insn: &Instruction,
+    env: &dyn crate::interp::EnvProvider,
+) -> Option<()> {
     let params = callee_sig(insn)?.params;
     // `Append(ref handler)`/`AppendLine(ref handler)` end an interpolated
     // string the handler already wrote into this builder.
@@ -169,8 +174,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
                 _ => value_text(&params, &args)?,
             };
             if op == Op::AppendLine {
-                // The newline of the Unix host these targets run on.
-                text.push('\n');
+                text.push_str(&env.new_line());
             }
             builder.with_mut::<StringBuilder, _>(|b| b.text.push_str(&text))?;
             Some(Value::Native(builder))

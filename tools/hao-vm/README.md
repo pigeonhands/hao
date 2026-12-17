@@ -36,8 +36,9 @@ so hostile input is reported, not silently mis-folded. Defaults are generous; a 
 pointing the VM at untrusted input tightens them.
 
 Environment-dependent BCL values come from the run's environment host, which is always
-present: by default `DefaultEnv` reports fixed values (`Environment.ProcessorCount` is 1), so
-code that branches on the environment runs. To choose other values, supply your own
+present: by default `DefaultEnv` reports fixed values (`Environment.ProcessorCount` is 1,
+`Environment.NewLine` and `StringBuilder.AppendLine` write `"\n"`), so code that branches on the
+environment runs. To choose other values, supply your own
 `EnvProvider` in `VmOptions`'s `host` (a `Host` bundling the file-IO/resource/environment/debug
 hooks), overriding only the methods you care about.
 
@@ -257,6 +258,13 @@ A run is single-threaded:
 - `Thread.Sleep`, `SpinWait` and the memory barriers do nothing.
 
 `lock (null)` stops the run, because .NET throws there.
+
+## Static fields of the BCL
+
+An `ldsfld` of a well-known BCL field reads its value: `String.Empty`, `Boolean.TrueString`/
+`FalseString`, `BitConverter.IsLittleEndian`, `IntPtr.Zero`/`UIntPtr.Zero` and `Type.EmptyTypes`.
+A static field of any other type outside the module reads as unknown, as an unmodeled call's
+result does. Neither needs a static store, so pure evaluation reads them too.
 
 ## Casts
 

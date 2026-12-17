@@ -58,6 +58,12 @@ pub trait EnvProvider {
     fn processor_count(&self) -> i32 {
         1
     }
+
+    /// The value of `System.Environment.NewLine`, which `StringBuilder.AppendLine`
+    /// also writes: `"\n"` by default, as on Linux and macOS; `"\r\n"` on Windows.
+    fn new_line(&self) -> String {
+        "\n".to_owned()
+    }
 }
 
 /// The environment [`Host::default`] uses: every [`EnvProvider`] default.

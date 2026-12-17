@@ -84,7 +84,12 @@ pub(super) fn recognize_sb(m: StringBuilderMethod) -> Option<Op> {
     Some(Op::Builder(builder::recognize(m)?))
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn apply(
+    op: Op,
+    emu: &mut Emulator,
+    insn: &Instruction,
+    env: &dyn crate::interp::EnvProvider,
+) -> Option<()> {
     match op {
         Op::Encoding(scheme) => emu.push(Value::Encoding(scheme)),
         Op::GetString => {
@@ -104,7 +109,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             let bytes = scheme.encode(&text);
             emu.push(Value::byte_array(&bytes));
         }
-        Op::Builder(op) => builder::apply(op, emu, insn)?,
+        Op::Builder(op) => builder::apply(op, emu, insn, env)?,
         Op::InterpNewBuilder => interp::new_builder(emu)?,
         Op::InterpNewOwned => interp::new_owned(emu, insn)?,
         Op::InterpAppendLiteral => interp::append_literal(emu)?,
