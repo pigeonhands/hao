@@ -33,6 +33,7 @@
 mod analysis;
 pub mod callchain;
 mod constant;
+pub mod debug;
 mod emit;
 mod emitter;
 pub mod managed_body;
@@ -45,13 +46,17 @@ pub use crate::managed_body;
 pub use analysis::CallArg;
 pub use callchain::ChainImports;
 pub use constant::Const;
+pub use debug::{
+    Document, DocumentHash, DocumentLanguage, HashAlgorithm, LocalScope, LocalVariable,
+    MethodDebug, SequencePoint, SourceSpan,
+};
 pub use emit::{EmitCall, EmitType};
 pub use emitter::{EmitLabel, Emitter};
 pub use managed_body::{CallKind, ElemKind, ManagedLocal, ManagedMethod};
 pub use opcodes::*;
 pub(crate) use reader::{BodyReader, BodyResolver};
 pub use writer::compute_max_stack;
-pub(crate) use writer::{encode_body, stack_effect, BodyEncoder};
+pub(crate) use writer::{body_il_offsets, encode_body, stack_effect, BodyEncoder};
 
 use crate::dotnet::{
     entries::{
@@ -802,11 +807,15 @@ pub struct MethodBody {
     pub instructions: Vec<Instruction>,
     /// `try` regions, innermost first.
     pub exception_handlers: Vec<ExceptionHandler>,
+    /// Debug information (source lines, local names) for a Portable PDB. `None`
+    /// by default; set it (or use [`Emitter`]'s sequence-point helpers) to make
+    /// the written module debuggable. It never affects the emitted IL.
+    pub debug: Option<MethodDebug>,
 }
 
 impl MethodBody {
-    fn remap_labels(&mut self, f: impl Fn(usize) -> usize) {
-        let f = |l: &mut Label| l.0 = f(l.0);
+    fn remap_labels(&mut self, remap: impl Fn(usize) -> usize) {
+        let f = |l: &mut Label| l.0 = remap(l.0);
         for instruction in &mut self.instructions {
             match &mut instruction.operand {
                 Operand::Target(t) => f(t),
@@ -821,6 +830,16 @@ impl MethodBody {
             f(&mut h.handler_end);
             if let HandlerKind::Filter(start) = &mut h.kind {
                 f(start);
+            }
+        }
+        // Keep debug info pinned to the same instructions across edits.
+        if let Some(debug) = &mut self.debug {
+            for sp in &mut debug.sequence_points {
+                sp.instruction = remap(sp.instruction);
+            }
+            for scope in &mut debug.scopes {
+                scope.start = remap(scope.start);
+                scope.end = remap(scope.end);
             }
         }
     }

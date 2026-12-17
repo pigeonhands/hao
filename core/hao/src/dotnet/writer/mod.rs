@@ -10,6 +10,7 @@ mod heaps;
 mod hooks;
 mod image;
 mod options;
+mod pdb;
 mod pe_layout;
 mod preserve;
 #[cfg(feature = "signing")]
@@ -25,7 +26,8 @@ pub use options::{NoHook, WriterHook, WriterOptions};
 #[cfg(feature = "signing")]
 pub use signing::SnkKey;
 
-pub(crate) use image::write_module_with_image;
+pub use image::WriteOutput;
+pub(crate) use image::{write_module_and_pdb, write_module_with_image};
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -1200,75 +1202,32 @@ impl<'m> ModuleWriter<'m> {
     }
 
     pub(super) fn metadata(&mut self) -> Vec<u8> {
-        fn padded(mut data: Vec<u8>) -> Vec<u8> {
-            data.resize(align_up(data.len(), 4), 0);
-            data
-        }
-
         let mut version = self.module.runtime_version.as_bytes().to_vec();
         version.push(0);
-        let version = padded(version);
-
-        // Serializes the metadata root for `streams`, visited twice (the stream
-        // directory, then the bodies). `version` is captured by reference.
-        let serialize = |streams: &[(Cow<'static, str>, Vec<u8>)]| -> Vec<u8> {
-            let header_size = 16
-                + version.len()
-                + 4
-                + streams
-                    .iter()
-                    .map(|(name, _)| 8 + align_up(name.len() + 1, 4))
-                    .sum::<usize>();
-
-            let mut out = Vec::new();
-            out.extend_from_slice(&0x424A_5342u32.to_le_bytes());
-            out.extend_from_slice(&1u16.to_le_bytes());
-            out.extend_from_slice(&1u16.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&(version.len() as u32).to_le_bytes());
-            out.extend_from_slice(&version);
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&(streams.len() as u16).to_le_bytes());
-
-            let mut offset = header_size;
-            for (name, data) in streams {
-                out.extend_from_slice(&(offset as u32).to_le_bytes());
-                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-                let mut name = name.as_bytes().to_vec();
-                name.push(0);
-                out.extend_from_slice(&padded(name));
-                offset += data.len();
-            }
-            debug_assert_eq!(out.len(), header_size);
-            for (_, data) in streams {
-                out.extend_from_slice(data);
-            }
-            out
-        };
 
         // The heaps aren't read after their stream is built, so move their
         // backing buffers out instead of cloning them.
         let standard: [(Cow<'static, str>, Vec<u8>); 5] = [
-            (Cow::Borrowed("#~"), padded(self.tables_stream())),
+            (Cow::Borrowed("#~"), pad4(self.tables_stream())),
             (
                 Cow::Borrowed("#Strings"),
-                padded(std::mem::take(&mut self.strings.data)),
+                pad4(std::mem::take(&mut self.strings.data)),
             ),
             (
                 Cow::Borrowed("#US"),
-                padded(std::mem::take(&mut self.user_strings.data)),
+                pad4(std::mem::take(&mut self.user_strings.data)),
             ),
             (Cow::Borrowed("#GUID"), std::mem::take(&mut self.guids.data)),
             (
                 Cow::Borrowed("#Blob"),
-                padded(std::mem::take(&mut self.blobs.data)),
+                pad4(std::mem::take(&mut self.blobs.data)),
             ),
         ];
 
         if self.extra_streams.is_empty() && self.leading_streams.is_empty() {
             // The common no-hook path: emit the fixed five streams directly,
             // with no owned stream list to allocate.
-            serialize(&standard)
+            serialize_metadata_root(&version, &standard)
         } else {
             // Streams requested through the mid-build seam. Only this path
             // builds an owned list. Order: `#~`, then any leading (decoy)
@@ -1280,15 +1239,63 @@ impl<'m> ModuleWriter<'m> {
             // `#~` stays first.
             streams.push(standard.next().expect("standard streams start with #~"));
             for (name, data) in std::mem::take(&mut self.leading_streams) {
-                streams.push((Cow::Owned(name), padded(data)));
+                streams.push((Cow::Owned(name), pad4(data)));
             }
             streams.extend(standard);
             for (name, data) in std::mem::take(&mut self.extra_streams) {
-                streams.push((Cow::Owned(name), padded(data)));
+                streams.push((Cow::Owned(name), pad4(data)));
             }
-            serialize(&streams)
+            serialize_metadata_root(&version, &streams)
         }
     }
+}
+
+/// Pads `data` up to a 4-byte boundary with zeros.
+pub(super) fn pad4(mut data: Vec<u8>) -> Vec<u8> {
+    data.resize(align_up(data.len(), 4), 0);
+    data
+}
+
+/// Serializes a BSJB metadata root: the signature, the (already NUL-terminated)
+/// `version` string, and a stream directory followed by each stream's bytes.
+/// Shared by the PE metadata root and the standalone Portable-PDB root.
+pub(super) fn serialize_metadata_root(
+    version: &[u8],
+    streams: &[(Cow<'_, str>, Vec<u8>)],
+) -> Vec<u8> {
+    let version = pad4(version.to_vec());
+    let header_size = 16
+        + version.len()
+        + 4
+        + streams
+            .iter()
+            .map(|(name, _)| 8 + align_up(name.len() + 1, 4))
+            .sum::<usize>();
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x424A_5342u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(version.len() as u32).to_le_bytes());
+    out.extend_from_slice(&version);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(streams.len() as u16).to_le_bytes());
+
+    let mut offset = header_size;
+    for (name, data) in streams {
+        out.extend_from_slice(&(offset as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        let mut name = name.as_bytes().to_vec();
+        name.push(0);
+        out.extend_from_slice(&pad4(name));
+        offset += data.len();
+    }
+    debug_assert_eq!(out.len(), header_size);
+    for (_, data) in streams {
+        out.extend_from_slice(data);
+    }
+    out
 }
 
 impl TokenEncoder for ModuleWriter<'_> {

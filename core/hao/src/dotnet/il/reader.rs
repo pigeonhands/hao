@@ -222,6 +222,8 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
             locals,
             instructions,
             exception_handlers,
+            // Debug info is written-only; reading a body never recovers it.
+            debug: None,
         })
     }
 

@@ -18,7 +18,7 @@ pub use module::Module;
 pub use writer::SnkKey;
 pub use writer::{
     DecoyStreamHook, MetadataEdit, MetadataTable, NoHook, ShadowHeapHook, ShadowHeapKind,
-    ShrinkDataDirectoriesHook, UnsortedTablesHook, WriterHook, WriterOptions,
+    ShrinkDataDirectoriesHook, UnsortedTablesHook, WriteOutput, WriterHook, WriterOptions,
     DROP_CLR_HEADER_DIRECTORIES,
 };
 

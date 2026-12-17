@@ -50,8 +50,19 @@ struct SectionData {
 pub(crate) fn write_module_with_image(
     module: &Module,
     base: Option<PEImageDef>,
-    mut options: WriterOptions,
+    options: WriterOptions,
 ) -> Result<Vec<u8>> {
+    Ok(write_module_and_pdb(module, base, options)?.0)
+}
+
+/// Like [`write_module_with_image`], but also returns a standalone Portable PDB
+/// when `options` requested one ([`WriterOptions::emit_pdb`]) and some method
+/// carries debug info. The PE bytes are identical either way.
+pub(crate) fn write_module_and_pdb(
+    module: &Module,
+    base: Option<PEImageDef>,
+    mut options: WriterOptions,
+) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
     let mut cor20 = module.cor20.clone();
     if !cor20.vtable_fixups.is_null() {
         return Err(err(
@@ -68,6 +79,14 @@ pub(crate) fn write_module_with_image(
     let mut writer = ModuleWriter::new(module, loc.section_rva, preserve_rids);
     let security = writer.build()?;
     writer.finish_tables(security)?;
+
+    // The Portable PDB depends only on the model's debug info and the method
+    // RIDs just assigned, so build it now (before the metadata seam mutates the
+    // PE-side tables). Stage 3 will wire the id into the PE's debug directory.
+    let pdb = match &options.pdb_path {
+        Some(_) => writer.write_portable_pdb(0)?.map(|(bytes, _id)| bytes),
+        None => None,
+    };
 
     // Carry through any stream hao doesn't model, copied verbatim from the
     // original metadata root. Done before the seam so a hook can still adjust
@@ -106,7 +125,7 @@ pub(crate) fn write_module_with_image(
     for slot in options.hooks.iter_mut() {
         slot.as_mut().on_image_bytes(&mut bytes)?;
     }
-    Ok(bytes)
+    Ok((bytes, pdb))
 }
 
 /// Picks the base PE image to write onto: a caller-supplied one, a fresh image
@@ -414,10 +433,30 @@ fn apply_strong_name(
     Ok(bytes)
 }
 
+/// The result of a [`write_with_debug`](Module::write_with_debug): the PE image
+/// and, when a Portable PDB was requested and some method carried debug info,
+/// its bytes.
+#[derive(Debug, Clone)]
+pub struct WriteOutput {
+    /// The written PE image bytes (identical to what [`write`](Module::write)
+    /// would produce).
+    pub pe: Vec<u8>,
+    /// The standalone Portable PDB bytes, if one was emitted.
+    pub pdb: Option<Vec<u8>>,
+}
+
 impl Module {
     /// Writes the module to a new PE image based on the one it was loaded from.
     pub fn write(&self) -> Result<Vec<u8>> {
         self.write_with_options(WriterOptions::default())
+    }
+
+    /// Writes the module and, when `options` requested one via
+    /// [`emit_pdb`](WriterOptions::emit_pdb), a standalone Portable PDB carrying
+    /// the methods' debug info. The PE bytes match [`write_with_options`](Self::write_with_options).
+    pub fn write_with_debug(&self, options: WriterOptions) -> Result<WriteOutput> {
+        let (pe, pdb) = write_module_and_pdb(self, None, options)?;
+        Ok(WriteOutput { pe, pdb })
     }
 
     /// Writes the module with the given [`WriterOptions`]. `Default` behaves
