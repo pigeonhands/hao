@@ -86,8 +86,9 @@ fn inline_thin_forwarders(module: &Module) -> usize {
 
 /// If `method` is a thin forwarder — body `ldarg.0 … ldarg.(total-1);
 /// <call|callvirt> target; ret` that forwards all of its arguments (the receiver
-/// included, for an instance method) to one call — returns the inner `(opcode,
-/// target)`. `None` otherwise.
+/// included, for an instance method) to one call, or a static `ldarg…; newobj
+/// ctor; ret` allocation forwarder — returns the inner `(opcode, target)`.
+/// `None` otherwise.
 ///
 /// Static or non-virtual-instance only: redirecting a caller of a *virtual*
 /// forwarder could change dispatch, so those are left alone. Constructors and
@@ -124,7 +125,7 @@ fn forwarder_target(method: &Entry<Method>) -> Option<(OpCode, MemberToken)> {
                 .fall_through
                 .or_else(|| block.targets.first().copied())?;
         } else {
-            return match_thin_forwarder(&block.instructions, total, method);
+            return match_thin_forwarder(&block.instructions, total, md.is_static(), method);
         }
     }
     None // cyclic forwarder chain — not a forwarder
@@ -145,10 +146,13 @@ fn is_empty_forwarder(block: &crate::engine::blocks::Block) -> bool {
 }
 
 /// Matches `ldarg.0 … ldarg.(total-1); <call|callvirt> target; ret`, returning
-/// the inner `(opcode, target)` (not a self-forward).
+/// the inner `(opcode, target)` (not a self-forward). A static forwarder may also
+/// end in `newobj ctor`: it pops the same `total` arguments and pushes the one
+/// object it returns, so the call site can become that `newobj` directly.
 fn match_thin_forwarder(
     code: &[Instruction],
     total: usize,
+    is_static: bool,
     method: &Entry<Method>,
 ) -> Option<(OpCode, MemberToken)> {
     if code.len() != total + 2 || code[total + 1].opcode != OpCode::Ret {
@@ -160,7 +164,12 @@ fn match_thin_forwarder(
         }
     }
     let call = &code[total];
-    if !matches!(call.opcode, OpCode::Call | OpCode::Callvirt) {
+    let allowed = match call.opcode {
+        OpCode::Call | OpCode::Callvirt => true,
+        OpCode::Newobj => is_static,
+        _ => false,
+    };
+    if !allowed {
         return None;
     }
     let Operand::Token(target) = &call.operand else {
