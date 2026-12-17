@@ -1485,3 +1485,29 @@ fn value_type_group_receiver_is_passed_by_address() {
         "{ops:?}"
     );
 }
+
+/// `char`/`u32` locals declare `char`/`uint`, and a `[char]` element is read
+/// and written as a 16-bit code unit (`ldelem.u2` / `stelem.i2`).
+#[test]
+fn char_and_u32_locals_and_char_arrays() {
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        result: i32,
+        body {
+            let a: [char] = array(2);
+            let c: char = 65;
+            a[0] = c;
+            let first: char = a[0];
+            let n: u32 = 7;
+            let total: i32 = first + n;
+            return total;
+        },
+    }
+    .unwrap();
+    assert!(body.locals.contains(&TypeSig::CHAR));
+    assert!(body.locals.contains(&TypeSig::Primitive(PrimitiveType::U4)));
+    let ops: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+    assert!(ops.contains(&OpCode::Stelem_I2), "{ops:?}");
+    assert!(ops.contains(&OpCode::Ldelem_U2), "{ops:?}");
+}

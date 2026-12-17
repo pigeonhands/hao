@@ -74,6 +74,8 @@ pub enum ElemKind {
     None,
     /// `byte`/`sbyte`/`bool` elements: `ldelem.u1` / `stelem.i1`.
     U1,
+    /// `char`/`short`/`ushort` elements: `ldelem.u2` / `stelem.i2`.
+    U2,
     /// `int`/`uint` elements: `ldelem.i4` / `stelem.i4`.
     I4,
     /// `long`/`ulong` elements: `ldelem.i8` / `stelem.i8`.
@@ -90,6 +92,9 @@ fn elem_kind(sig: &TypeSig) -> ElemKind {
     match inner.as_ref() {
         TypeSig::Primitive(PrimitiveType::U1 | PrimitiveType::I1 | PrimitiveType::Boolean) => {
             ElemKind::U1
+        }
+        TypeSig::Primitive(PrimitiveType::Char | PrimitiveType::I2 | PrimitiveType::U2) => {
+            ElemKind::U2
         }
         TypeSig::Primitive(PrimitiveType::I4 | PrimitiveType::U4) => ElemKind::I4,
         TypeSig::Primitive(PrimitiveType::I8 | PrimitiveType::U8) => ElemKind::I8,
@@ -134,6 +139,7 @@ impl ManagedLocal {
     pub fn load_elem(&self, e: &mut Emitter) {
         e.op(match self.elem {
             ElemKind::U1 => OpCode::Ldelem_U1,
+            ElemKind::U2 => OpCode::Ldelem_U2,
             ElemKind::I4 => OpCode::Ldelem_I4,
             ElemKind::I8 => OpCode::Ldelem_I8,
             ElemKind::Ref => OpCode::Ldelem_Ref,
@@ -147,6 +153,7 @@ impl ManagedLocal {
     pub fn store_elem(&self, e: &mut Emitter) {
         e.op(match self.elem {
             ElemKind::U1 => OpCode::Stelem_I1,
+            ElemKind::U2 => OpCode::Stelem_I2,
             ElemKind::I4 => OpCode::Stelem_I4,
             ElemKind::I8 => OpCode::Stelem_I8,
             ElemKind::Ref => OpCode::Stelem_Ref,

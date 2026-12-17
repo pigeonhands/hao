@@ -35,6 +35,8 @@ fn type_token_key(ty: &LocalType) -> Option<String> {
         LocalType::I64 => "i64".into(),
         LocalType::Nint => "nint".into(),
         LocalType::U8 => "u8".into(),
+        LocalType::U32 => "u32".into(),
+        LocalType::Char => "char".into(),
         LocalType::F32 => "f32".into(),
         LocalType::F64 => "f64".into(),
         LocalType::Bool => "bool".into(),
@@ -72,6 +74,8 @@ fn type_token_resolve(ty: &LocalType) -> Option<TokenStream> {
         LocalType::I64 => sys("Int64"),
         LocalType::Nint => sys("IntPtr"),
         LocalType::U8 => sys("Byte"),
+        LocalType::U32 => sys("UInt32"),
+        LocalType::Char => sys("Char"),
         LocalType::F32 => sys("Single"),
         LocalType::F64 => sys("Double"),
         LocalType::Bool => sys("Boolean"),
@@ -98,6 +102,8 @@ fn boxes_as_value(ty: &LocalType) -> bool {
             | LocalType::I64
             | LocalType::Nint
             | LocalType::U8
+            | LocalType::U32
+            | LocalType::Char
             | LocalType::F32
             | LocalType::F64
             | LocalType::Bool

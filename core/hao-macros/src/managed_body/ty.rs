@@ -13,6 +13,10 @@ pub(crate) enum LocalType {
     I64,
     Nint,
     U8,
+    /// `uint`.
+    U32,
+    /// `char`, a UTF-16 code unit.
+    Char,
     F32,
     F64,
     Bool,
@@ -97,6 +101,8 @@ impl Parse for LocalType {
             "i64" => LocalType::I64,
             "nint" => LocalType::Nint,
             "u8" => LocalType::U8,
+            "u32" => LocalType::U32,
+            "char" => LocalType::Char,
             "f32" => LocalType::F32,
             "f64" => LocalType::F64,
             "bool" => LocalType::Bool,
@@ -144,6 +150,10 @@ impl LocalType {
             LocalType::U8 => quote!(::hao::dotnet::signature::TypeSig::Primitive(
                 ::hao::dotnet::signature::PrimitiveType::U1
             )),
+            LocalType::U32 => quote!(::hao::dotnet::signature::TypeSig::Primitive(
+                ::hao::dotnet::signature::PrimitiveType::U4
+            )),
+            LocalType::Char => quote!(::hao::dotnet::signature::TypeSig::CHAR),
             LocalType::F32 => quote!(::hao::dotnet::signature::TypeSig::Primitive(
                 ::hao::dotnet::signature::PrimitiveType::R4
             )),
