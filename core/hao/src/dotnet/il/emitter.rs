@@ -60,8 +60,17 @@ enum PendingTarget {
 }
 
 #[derive(Debug)]
+/// What a recorded region's handler is.
+enum PendingKind {
+    Catch(TypeDefOrRef),
+    Finally,
+    /// A filter block starting at this label, running up to the handler.
+    Filter(EmitLabel),
+}
+
+#[derive(Debug)]
 struct PendingHandler {
-    kind: Option<TypeDefOrRef>,
+    kind: PendingKind,
     try_start: EmitLabel,
     try_end: EmitLabel,
     handler_start: EmitLabel,
@@ -487,7 +496,31 @@ impl Emitter {
         handler_end: EmitLabel,
     ) {
         self.handlers.push(PendingHandler {
-            kind: catch_type,
+            kind: match catch_type {
+                Some(ty) => PendingKind::Catch(ty),
+                None => PendingKind::Finally,
+            },
+            try_start,
+            try_end,
+            handler_start,
+            handler_end,
+        });
+    }
+
+    /// Records a `try` region with a filtered handler: the filter block runs
+    /// from `filter_start` up to `handler_start` with the exception on the
+    /// stack, and ends with `endfilter`; when it accepts, the handler runs
+    /// from `handler_start` to `handler_end`.
+    pub fn exception_filter(
+        &mut self,
+        try_start: EmitLabel,
+        try_end: EmitLabel,
+        filter_start: EmitLabel,
+        handler_start: EmitLabel,
+        handler_end: EmitLabel,
+    ) {
+        self.handlers.push(PendingHandler {
+            kind: PendingKind::Filter(filter_start),
             try_start,
             try_end,
             handler_start,
@@ -543,8 +576,9 @@ impl Emitter {
         for h in self.handlers {
             self.body.exception_handlers.push(ExceptionHandler {
                 kind: match h.kind {
-                    Some(ty) => HandlerKind::Catch(ty),
-                    None => HandlerKind::Finally,
+                    PendingKind::Catch(ty) => HandlerKind::Catch(ty),
+                    PendingKind::Finally => HandlerKind::Finally,
+                    PendingKind::Filter(start) => HandlerKind::Filter(resolve(start)),
                 },
                 try_start: resolve(h.try_start),
                 try_end: resolve(h.try_end),
@@ -591,6 +625,29 @@ mod tests {
             name: "Int32".into(),
             ..Default::default()
         }))
+    }
+
+    #[test]
+    fn exception_filter_records_a_filtered_region() {
+        // try { throw null; } catch when (true) { }
+        let body = Emitter::build(|e| {
+            let (start, filter, handler, end) = (e.label(), e.label(), e.label(), e.label());
+            e.mark(start);
+            e.op(OpCode::Ldnull).op(OpCode::Throw);
+            e.mark(filter);
+            e.pop().ldc_i4(1).op(OpCode::Endfilter);
+            e.mark(handler);
+            e.pop().branch(OpCode::Leave, end);
+            e.mark(end);
+            e.op(OpCode::Ret);
+            e.exception_filter(start, filter, filter, handler, end);
+        });
+        let [h] = body.exception_handlers.as_slice() else {
+            panic!("one region");
+        };
+        assert_eq!(h.kind, HandlerKind::Filter(Label(2)));
+        assert_eq!((h.try_start, h.try_end), (Label(0), Label(2)));
+        assert_eq!((h.handler_start, h.handler_end), (Label(5), Label(7)));
     }
 
     #[test]
