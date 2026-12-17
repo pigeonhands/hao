@@ -104,8 +104,8 @@ pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
     match op {
         // `Algo.HashData(bytes)`: static, one argument.
         Op::HashData(algo) => {
-            let bytes = array_bytes(&emu.pop())?;
-            emu.push(bytes_to_array(&algo.digest(&bytes)));
+            let bytes = emu.pop().as_bytes()?;
+            emu.push(Value::byte_array(&algo.digest(&bytes)));
         }
         // `Algo.Create()`: static, no arguments; push the modeled instance.
         Op::Create(algo) => {
@@ -114,28 +114,10 @@ pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
         // `hash.ComputeHash(bytes)`: pop the buffer and the receiver; the
         // receiver carries which algorithm (set at `Create`).
         Op::ComputeHash => {
-            let bytes = array_bytes(&emu.pop())?;
+            let bytes = emu.pop().as_bytes()?;
             let algo = emu.pop().as_native()?.with::<HashObject, _>(|h| h.algo)?;
-            emu.push(bytes_to_array(&algo.digest(&bytes)));
+            emu.push(Value::byte_array(&algo.digest(&bytes)));
         }
     }
     Some(())
-}
-
-/// The low byte of each element of a byte-array value.
-fn array_bytes(value: &Value) -> Option<Vec<u8>> {
-    match value {
-        Value::Array(a) => Some(
-            a.borrow()
-                .iter()
-                .map(|v| v.as_i32().unwrap_or(0) as u8)
-                .collect(),
-        ),
-        _ => None,
-    }
-}
-
-/// A `byte[]` [`Value`] from raw bytes (one `I32` element per byte).
-fn bytes_to_array(bytes: &[u8]) -> Value {
-    Value::byte_array(bytes)
 }

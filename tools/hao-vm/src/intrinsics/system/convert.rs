@@ -41,10 +41,10 @@ pub(super) fn base64_apply(op: Op, emu: &mut Emulator) -> Option<()> {
     match op {
         Op::FromBase64 => {
             let bytes = base64_decode(&pop_str(emu)?)?;
-            emu.push(bytes_to_array(&bytes));
+            emu.push(Value::byte_array(&bytes));
         }
         Op::ToBase64 => {
-            let bytes = array_bytes(&emu.pop())?;
+            let bytes = emu.pop().as_bytes()?;
             emu.push(Value::Str(base64_encode(&bytes)));
         }
         _ => unreachable!(),

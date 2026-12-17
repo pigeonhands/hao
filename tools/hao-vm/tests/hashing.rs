@@ -4,6 +4,7 @@
 #![cfg(feature = "hashing")]
 
 use hao::dotnet::il::Emitter;
+use hao::dotnet::signature::{PrimitiveType, TypeSig};
 use hao::prelude::well_known::{HashAlgorithmMethod, Sha1Method, Sha256Method, WellKnownMethod};
 use hao::prelude::*;
 use hao_vm::{eval, Value};
@@ -82,4 +83,23 @@ fn create_then_computehash_folds_to_the_known_digest() {
         e.ret();
     });
     assert_eq!(result_bytes(eval(&body, &[byte_array(INPUT)])), SHA256);
+}
+
+#[test]
+fn a_buffer_with_an_unknown_byte_has_no_digest() {
+    let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let hash_data = module
+        .import_well_known_method(WellKnownMethod::Sha256(Sha256Method::HashData))
+        .unwrap();
+    let body = Emitter::build(move |e| {
+        e.ldarg(0);
+        e.call(hash_data.clone());
+        e.ret();
+    });
+    let input = Value::array(
+        Some(TypeSig::Primitive(PrimitiveType::U1)),
+        vec![Value::I32(1), Value::Unknown],
+    );
+    let result = eval(&body, &[input]);
+    assert!(!matches!(result, Some(Value::Array(_))), "{result:?}");
 }

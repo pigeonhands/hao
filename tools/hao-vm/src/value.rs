@@ -83,6 +83,15 @@ impl Value {
         ))))
     }
 
+    /// The bytes of a byte array whose elements are all known; `None` for any
+    /// other value.
+    pub fn as_bytes(&self) -> Option<Vec<u8>> {
+        match self {
+            Value::Array(a) => a.borrow().iter().map(|v| Some(v.as_i32()? as u8)).collect(),
+            _ => None,
+        }
+    }
+
     /// A fresh `byte[]` holding `bytes`.
     pub fn byte_array(bytes: &[u8]) -> Value {
         Value::Array(std::rc::Rc::new(std::cell::RefCell::new(ArrayData::bytes(

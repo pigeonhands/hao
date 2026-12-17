@@ -130,24 +130,11 @@ fn get_string(emu: &mut Emulator, insn: &Instruction) -> Option<String> {
         Value::Encoding(e) => e,
         _ => return None,
     };
-    let bytes = array_bytes(&array)?;
+    let bytes = array.as_bytes()?;
     let start = usize::try_from(start).ok()?;
     let slice = match count {
         Some(c) => bytes.get(start..start + usize::try_from(c).ok()?)?,
         None => bytes.get(start..)?,
     };
     Some(scheme.decode(slice))
-}
-
-/// The low byte of each element of a byte array value.
-fn array_bytes(value: &Value) -> Option<Vec<u8>> {
-    match value {
-        Value::Array(a) => Some(
-            a.borrow()
-                .iter()
-                .map(|v| v.as_i32().unwrap_or(0) as u8)
-                .collect(),
-        ),
-        _ => None,
-    }
 }
