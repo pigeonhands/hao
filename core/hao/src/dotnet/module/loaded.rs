@@ -184,6 +184,12 @@ impl ModuleLoadOptions {
         self
     }
 
+    /// Sets [`MetadataLoadOptions::strict_stream_bounds`], returning `self`.
+    pub fn with_strict_stream_bounds(mut self, strict_stream_bounds: bool) -> Self {
+        self.metadata.strict_stream_bounds = strict_stream_bounds;
+        self
+    }
+
     /// Sets [`strict_field_rva`](Self::strict_field_rva), returning `self`.
     pub fn with_strict_field_rva(mut self, strict_field_rva: bool) -> Self {
         self.strict_field_rva = strict_field_rva;

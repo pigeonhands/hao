@@ -74,6 +74,27 @@ impl<'a> PEImage<'a> {
         Ok(DataReader::new(data))
     }
 
+    /// A reader over the section data at `rva`, cut to `size` bytes but clamped
+    /// to the bytes physically present instead of failing when `size` overruns
+    /// the section's raw data.
+    ///
+    /// A metadata stream whose declared size runs past its section's raw data
+    /// into the zero-filled virtual tail — the oversized-stream / "virtual
+    /// segment" obfuscator trick — would make [`create_reader`](Self::create_reader)
+    /// fail with [`BadRva`](HaoError::BadRva). The runtime maps that tail as
+    /// zeroes and still runs, so clamping to the present bytes keeps the image
+    /// loadable; an index into the clamped-off tail is a later per-access bounds
+    /// error, never a load failure. Still fails if no section contains `rva`.
+    pub fn create_reader_clamped(&self, rva: u32, size: usize) -> Result<DataReader<'a>> {
+        let data = self
+            .pe
+            .sections
+            .find_rva_data(rva as usize)
+            .ok_or(HaoError::BadRva(rva))?;
+        let size = size.min(data.len());
+        Ok(DataReader::new(&data[..size]))
+    }
+
     /// Reads `size` bytes at `rva`, zero-filling any part that falls past a
     /// section's raw data but still within its `virtual_size`.
     ///

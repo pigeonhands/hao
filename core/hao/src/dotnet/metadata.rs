@@ -37,6 +37,17 @@ pub struct MetadataLoadOptions {
     /// Default `false`: such an image is rejected. Set `true` to recover it —
     /// an opt-in heuristic, since it trusts a located `BSJB` signature.
     pub recover_clr_header: bool,
+    /// Error when a metadata stream's declared size overruns the section's
+    /// physical data, instead of clamping it to the bytes present.
+    ///
+    /// An obfuscator can inflate a stream's size in the directory so it runs
+    /// past the section's raw data into its zero-filled virtual tail (the
+    /// oversized-stream / "virtual segment" trick); the runtime maps that tail
+    /// as zeroes, so the image still runs. Default `false`: clamp the stream to
+    /// the bytes actually present so it loads (an index into the missing tail is
+    /// then a per-access bounds error). Set `true` to require every stream to
+    /// fit within its section's raw data.
+    pub strict_stream_bounds: bool,
 }
 
 impl MetadataLoadOptions {
@@ -49,6 +60,12 @@ impl MetadataLoadOptions {
     /// Sets [`recover_clr_header`](Self::recover_clr_header), returning `self`.
     pub fn with_recover_clr_header(mut self, recover_clr_header: bool) -> Self {
         self.recover_clr_header = recover_clr_header;
+        self
+    }
+
+    /// Sets [`strict_stream_bounds`](Self::strict_stream_bounds), returning `self`.
+    pub fn with_strict_stream_bounds(mut self, strict_stream_bounds: bool) -> Self {
+        self.strict_stream_bounds = strict_stream_bounds;
         self
     }
 }

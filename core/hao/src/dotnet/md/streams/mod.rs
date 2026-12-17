@@ -78,8 +78,15 @@ impl<'a> MetadataStreams<'a> {
                 .ok_or(HaoError::BadImageFormat(
                     "stream offset overflows the metadata RVA",
                 ))?;
-            let stream_reader =
-                pe_image.create_reader(stream_rva, Some(stream_header.stream_size as usize))?;
+            // A stream whose declared size overruns the section's raw data (the
+            // oversized-stream / virtual-segment trick) is clamped to the bytes
+            // present unless the caller asked to be strict, so the image loads.
+            let declared = stream_header.stream_size as usize;
+            let stream_reader = if options.strict_stream_bounds {
+                pe_image.create_reader(stream_rva, Some(declared))?
+            } else {
+                pe_image.create_reader_clamped(stream_rva, declared)?
+            };
 
             // Last occurrence of a stream name wins: a malformed or obfuscated
             // image can carry a second `#US`/`#Blob`/… stream to shadow the real

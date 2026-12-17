@@ -264,6 +264,44 @@ pub fn hide_stream(image: &[u8], name: &str) -> Vec<u8> {
     panic!("stream {name} not found in image");
 }
 
+/// Returns a copy of `image` with the named metadata stream's declared size in
+/// the stream directory inflated to `size`, overrunning the section's physical
+/// data into its zero-filled virtual tail — the oversized-stream / "virtual
+/// segment" obfuscator trick. The stream's data bytes are untouched; only the
+/// directory's size field is enlarged. Panics if the stream is absent.
+pub fn inflate_stream_size(image: &[u8], name: &str, size: u32) -> Vec<u8> {
+    let mut out = image.to_vec();
+    let root = out
+        .windows(4)
+        .position(|w| w == b"BSJB")
+        .expect("metadata root signature");
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let u16_at = |b: &[u8], o: usize| u16::from_le_bytes(b[o..o + 2].try_into().unwrap());
+
+    let version_len = u32_at(&out, root + 12) as usize;
+    let mut o = root + 16 + version_len + 2;
+    let count = u16_at(&out, o);
+    o += 2;
+
+    for _ in 0..count {
+        let size_field = o + 4; // after the 4-byte offset
+        o += 8; // offset + size
+        let name_start = o;
+        while out[o] != 0 {
+            o += 1;
+        }
+        if &out[name_start..o] == name.as_bytes() {
+            out[size_field..size_field + 4].copy_from_slice(&size.to_le_bytes());
+            return out;
+        }
+        o += 1;
+        while !(o - name_start).is_multiple_of(4) {
+            o += 1;
+        }
+    }
+    panic!("stream {name} not found in image");
+}
+
 /// Returns a copy of `image` with the CLI header's data directory (#14) zeroed,
 /// so the normal lookup finds no .NET header — the effect of the header-
 /// shrinking trick that lowers `NumberOfRvaAndSizes` below 15, but done without

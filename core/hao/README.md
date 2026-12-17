@@ -51,6 +51,7 @@ malformed or deliberately obfuscated assembly may need. `ModuleLoadOptions` embe
 | `strict_field_rva` | `ModuleLoadOptions` | `false` | Error when a field initializer's size can't be determined (an external value type), instead of skipping that initializer and loading the rest. |
 | `strict_missing_heaps` | `MetadataLoadOptions` | `false` | Require every `#Strings`/`#Blob`/`#GUID` heap to be physically present. By default an absent heap becomes an empty one (as the runtime does), so an assembly that uses none of a heap still loads. |
 | `recover_clr_header` | `MetadataLoadOptions` | `false` | When the PE's data-directory array is too short to include the CLI header (directory #14 shrunk away — a header-hiding trick), scan the image for the metadata root instead of rejecting it as non-.NET. Opt-in, since it trusts a located signature. |
+| `strict_stream_bounds` | `MetadataLoadOptions` | `false` | Require every metadata stream to fit within its section's raw data. By default a stream whose declared size overruns into the section's zero-filled virtual tail (the oversized-stream / virtual-segment trick) is clamped to the bytes present (as the runtime maps it), so the image still loads. |
 
 ```rust
 use hao::prelude::*;

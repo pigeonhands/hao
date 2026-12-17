@@ -102,6 +102,37 @@ fn missing_heap_hard_stop_is_toggled_by_strict_option() {
     }
 }
 
+/// [`ModuleLoadOptions::with_strict_stream_bounds`] toggles the hard stop on a
+/// stream whose declared size overruns the section's physical data into its
+/// zero-filled virtual tail (the oversized-stream / "virtual segment" trick).
+/// Strict rejects the image; the default clamps the stream to the bytes present
+/// and loads to a module equal to the original.
+#[test]
+fn oversized_stream_is_toggled_by_strict_option() {
+    let module = Module::new("Forwarder", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let bytes = module.write().expect("write minimal module");
+    // Inflate #Strings far past the section's physical data, leaving its bytes
+    // untouched — only the directory's size field grows.
+    let oversized = difficult::inflate_stream_size(&bytes, "#Strings", 0x00FF_FFFF);
+
+    // Strict: the overrun is a hard error.
+    let strict = ModuleLoadOptions::default().with_strict_stream_bounds(true);
+    assert!(
+        Module::from_bytes_with_options(&oversized, strict).is_err(),
+        "strict load rejects the oversized stream"
+    );
+
+    // Default: the stream is clamped to the bytes present, so the module loads
+    // and reads back equal to the original.
+    let recovered =
+        Module::from_bytes(&oversized).expect("default load clamps the oversized stream");
+    assert_eq!(
+        sorted_signature(&recovered),
+        sorted_signature(&Module::from_bytes(&bytes).unwrap()),
+        "clamped load matches the original module"
+    );
+}
+
 /// With the CLI header's data directory zeroed (the header-shrinking trick),
 /// hao rejects the image as non-.NET by default, but
 /// [`ModuleLoadOptions::with_recover_clr_header`] recovers it by scanning for
