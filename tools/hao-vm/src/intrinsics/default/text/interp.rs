@@ -2,7 +2,7 @@
 //! (forwarding into a builder) and `DefaultInterpolatedStringHandler` (owning its
 //! text).
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 
 use crate::emul::Emulator;
 use crate::value::{Native, NativeObject, Value};
@@ -10,7 +10,7 @@ use crate::value::{Native, NativeObject, Value};
 use hao::dotnet::signature::TypeSig;
 
 use super::super::render::render;
-use super::super::{callee_sig, member_param_count, method_type_arg};
+use super::super::{member_param_count, method_type_arg};
 use super::builder::StringBuilder;
 
 /// `AppendInterpolatedStringHandler..ctor(int, int, StringBuilder)`.
@@ -29,11 +29,11 @@ pub(super) fn new_builder(emu: &mut Emulator) -> Option<()> {
 }
 
 /// `DefaultInterpolatedStringHandler..ctor(int, int, ..)`.
-pub(super) fn new_owned(emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn new_owned(emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     // .ctor(int literalLength, int formattedCount, [IFormatProvider, Span])
     // on a `&handler` local. We grow dynamically, so the sizes and any
     // culture/span args are consumed and ignored.
-    for _ in 0..member_param_count(insn) {
+    for _ in 0..member_param_count(callee) {
         emu.pop();
     }
     let slot = pop_local_ref(emu)?;
@@ -55,17 +55,17 @@ pub(super) fn append_literal(emu: &mut Emulator) -> Option<()> {
 }
 
 /// Either handler's `AppendFormatted(..)`.
-pub(super) fn append_formatted(emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn append_formatted(emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     // Only the plain `AppendFormatted<T>(T)`/`(object)`/`(string)` fold; the
     // alignment and format overloads (`$"{x,5}"`, `$"{x:N0}"`) bail.
-    let params = callee_sig(insn)?.params;
+    let params = callee.method_sig()?.params;
     let [param] = params.as_slice() else {
         return None;
     };
     // `T` is the call's generic argument: whether a stacked `I32` was a `char`,
     // `bool`, `int` or `uint` decides its text.
     let ty = match param {
-        TypeSig::MVar(_) => method_type_arg(insn, 0)?,
+        TypeSig::MVar(_) => method_type_arg(callee, 0)?,
         other => other.clone(),
     };
     let text = render(&emu.pop(), &ty)?;

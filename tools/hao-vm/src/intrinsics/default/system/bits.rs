@@ -1,12 +1,11 @@
 //! `System.Numerics.BitOperations`.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::BitOperationsMethod;
 
 use crate::emul::Emulator;
 use crate::value::Value;
 
-use super::super::callee_sig;
 use super::integer::Kind;
 use super::number::{pop_args, Scalar};
 
@@ -34,8 +33,8 @@ pub(super) fn recognize(m: BitOperationsMethod) -> Op {
     }
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    let params = callee_sig(insn)?.params;
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+    let params = callee.method_sig()?.params;
     // The `nuint` overloads aren't scalars here and bail.
     let Some(Scalar::Int(kind)) = Scalar::of(params.first()?) else {
         return None;

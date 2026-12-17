@@ -5,15 +5,15 @@
 //! one. Overloads share a catalog variant, so each call's own parameter types
 //! pick its shape; a shape not handled (a span, a culture argument) bails.
 
-use hao::dotnet::il::{Instruction, Operand};
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{StringMethod, WellKnownMethod};
 
 use crate::emul::Emulator;
 use crate::value::Value;
 
+use super::super::member_param_count;
 use super::super::render::render;
-use super::super::{callee_sig, member_param_count};
 
 mod edit;
 mod format;
@@ -140,12 +140,12 @@ pub(super) fn code_unit(value: &Value) -> Option<u16> {
     u16::try_from(value.as_i32()?).ok()
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    let params = callee_sig(insn)?.params;
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+    let params = callee.method_sig()?.params;
     let result = match op {
-        Op::Search(search) => return search::apply(search, emu, insn),
+        Op::Search(search) => return search::apply(search, emu, callee),
         Op::Format => {
-            let text = pop_format_call(emu, insn)?;
+            let text = pop_format_call(emu, callee)?;
             emu.push(Value::Str(text));
             return Some(());
         }
@@ -156,7 +156,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
         Op::Replace => edit::replace(emu, &params)?,
         Op::Split => edit::split(emu, &params)?,
         Op::Join => edit::join(emu, &params)?,
-        Op::Equals | Op::NotEquals => equals(op, emu, insn)?,
+        Op::Equals | Op::NotEquals => equals(op, emu, callee)?,
         Op::Concat => {
             let args = pop_args(emu, params.len());
             let mut text = String::new();
@@ -232,7 +232,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
         // `string.Intern(s)` returns the same string: leave it on the stack.
         Op::Intern => return Some(()),
         Op::ToCharArray => {
-            let range = if member_param_count(insn) >= 2 {
+            let range = if member_param_count(callee) >= 2 {
                 let len = index(&emu.pop())?;
                 let start = index(&emu.pop())?;
                 Some((start, len))
@@ -254,8 +254,8 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
 
 /// `string.Equals` (instance or static, with an optional `StringComparison`),
 /// `op_Equality` and `op_Inequality`. A null instance receiver throws.
-fn equals(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<Value> {
-    let sig = callee_sig(insn)?;
+fn equals(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
+    let sig = callee.method_sig()?;
     let mut params = sig.params.as_slice();
     let cmp = match params {
         [rest @ .., TypeSig::ValueType(_)] => {
@@ -300,24 +300,21 @@ fn compare_ordinal(a: &Value, b: &Value) -> Option<i32> {
     })
 }
 
-/// Whether `insn` constructs a `String` from a `char[]` (`new String(char[])` or
+/// Whether `callee` constructs a `String` from a `char[]` (`new String(char[])` or
 /// `new String(char[], int, int)`). The overloads collapse by name, so both are
 /// matched and the argument count decides.
-pub(crate) fn is_string_ctor(insn: &Instruction) -> bool {
+pub(crate) fn is_string_ctor(callee: &MemberToken) -> bool {
     use StringMethod as S;
     matches!(
-        &insn.operand,
-        Operand::Token(t) if matches!(
-            t.well_known_method(),
-            Some(WellKnownMethod::String(S::NewChars | S::NewCharsRange))
-        )
+        callee.well_known_method(),
+        Some(WellKnownMethod::String(S::NewChars | S::NewCharsRange))
     )
 }
 
 /// Handles `newobj String(char[])` / `(char[], int, int)`: builds the string from
 /// the array's UTF-16 code units (slicing for the range form). Pushes the string.
-pub(crate) fn newobj_string(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
-    let (start, len) = if member_param_count(insn) >= 3 {
+pub(crate) fn newobj_string(callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
+    let (start, len) = if member_param_count(callee) >= 3 {
         let len = emu.pop().as_i32()?;
         let start = emu.pop().as_i32()?;
         (Some(start), Some(len))

@@ -4,14 +4,14 @@
 //! writes through their `ref` argument, locks are always free, and barriers,
 //! sleeps and spins do nothing.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{InterlockedMethod, MonitorMethod, ThreadMethod, VolatileMethod};
 
 use crate::emul::Emulator;
 use crate::value::Value;
 
-use super::{callee_sig, deref, write_ref};
+use super::{deref, write_ref};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Op {
@@ -81,8 +81,8 @@ pub(super) fn thread(m: ThreadMethod) -> Option<Op> {
     })
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    let sig = callee_sig(insn)?;
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+    let sig = callee.method_sig()?;
     let params = sig.params;
     let mut args: Vec<Value> = (0..params.len()).map(|_| emu.pop()).collect();
     args.reverse();

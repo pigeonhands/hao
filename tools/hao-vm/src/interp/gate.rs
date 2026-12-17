@@ -49,7 +49,7 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 // A static of another assembly only reads, so it needs no store.
                 || (i.opcode == OpCode::Ldsfld
                     && field_operand(i).is_none()
-                    && intrinsics::external_static(i).is_some())
+                    && matches!(&i.operand, Operand::Token(t) if intrinsics::external_static(t).is_some()))
                 || opcodes::is_pointer_read(i.opcode)
                 || (allow_statics
                     && ((matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld | OpCode::Ldsflda)
@@ -62,11 +62,14 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
 /// modeled `MemoryStream` ctor, or — via [`call_target_ok`] — an in-module
 /// callee or an unmodeled BCL call handled by the generic fallback.
 pub(super) fn call_ok(insn: &Instruction) -> bool {
+    let Operand::Token(token) = &insn.operand else {
+        return false;
+    };
     match insn.opcode {
         OpCode::Call | OpCode::Callvirt => {
-            intrinsics::recognize(insn).is_some() || call_target_ok(insn)
+            intrinsics::recognize(token).is_some() || call_target_ok(insn)
         }
-        OpCode::Newobj => intrinsics::recognize_ctor(insn).is_some() || call_target_ok(insn),
+        OpCode::Newobj => intrinsics::recognize_ctor(token).is_some() || call_target_ok(insn),
         _ => false,
     }
 }

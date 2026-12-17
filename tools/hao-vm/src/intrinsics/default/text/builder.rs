@@ -5,14 +5,13 @@
 //! each call's parameter types pick the shape, and a shape not handled (a
 //! span, a pointer, a `decimal`) bails.
 
-use hao::dotnet::il::{Instruction, Operand};
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{StringBuilderMethod, WellKnownMethod};
 
 use crate::emul::Emulator;
 use crate::value::{Native, NativeObject, ObjectVirtual, Value, VirtualDispatch};
 
-use super::super::callee_sig;
 use super::super::render::render;
 use super::super::system::pop_format_call;
 
@@ -151,15 +150,15 @@ fn value_text(params: &[TypeSig], args: &[Value]) -> Option<String> {
 pub(super) fn apply(
     op: Op,
     emu: &mut Emulator,
-    insn: &Instruction,
+    callee: &MemberToken,
     env: &dyn crate::interp::EnvProvider,
 ) -> Option<()> {
-    let params = callee_sig(insn)?.params;
+    let params = callee.method_sig()?.params;
     // `Append(ref handler)`/`AppendLine(ref handler)` end an interpolated
     // string the handler already wrote into this builder.
     let interpolated = matches!(params.as_slice(), [TypeSig::ByRef(_)]);
     let (args, builder) = if op == Op::AppendFormat {
-        let text = pop_format_call(emu, insn)?;
+        let text = pop_format_call(emu, callee)?;
         (vec![Value::Str(text)], emu.pop().as_native()?)
     } else {
         let args = pop_args(emu, params.len());
@@ -286,24 +285,21 @@ pub(super) fn apply(
     Some(())
 }
 
-/// Whether `insn` constructs a `StringBuilder`. The overloads collapse by
+/// Whether `callee` constructs a `StringBuilder`. The overloads collapse by
 /// name, so every one matches and its parameters decide.
-pub(crate) fn is_stringbuilder_ctor(insn: &Instruction) -> bool {
+pub(crate) fn is_stringbuilder_ctor(callee: &MemberToken) -> bool {
     use StringBuilderMethod as S;
     matches!(
-        &insn.operand,
-        Operand::Token(t) if matches!(
-            t.well_known_method(),
-            Some(WellKnownMethod::StringBuilder(S::New | S::NewStr))
-        )
+        callee.well_known_method(),
+        Some(WellKnownMethod::StringBuilder(S::New | S::NewStr))
     )
 }
 
 /// Handles `newobj StringBuilder(..)`: no arguments or capacities give an empty
 /// builder; `(string[, capacity])` seeds the text; `(string, start, length,
 /// capacity)` seeds a substring. Pushes the new builder.
-pub(crate) fn newobj_stringbuilder(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
-    let params = callee_sig(insn)?.params;
+pub(crate) fn newobj_stringbuilder(callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
+    let params = callee.method_sig()?.params;
     let args = pop_args(emu, params.len());
     let int = TypeSig::INT32;
     let seed = |value: &Value| match value {

@@ -5,21 +5,20 @@
 //! None of those types take a format string (`{0:X}`), so a spec is ignored,
 //! as .NET does for a non-formattable argument.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
 use crate::value::Value;
 
-use super::super::super::callee_sig;
 use super::super::super::render::render_object;
 use super::{pop_args, string_of, units};
 
 /// Pops a `Format`-shaped call's arguments: an optional `IFormatProvider`, the
 /// format string, then one to three `object`s or an `object[]`. Returns the
 /// composed text, leaving any receiver on the stack.
-pub(crate) fn pop_format_call(emu: &mut Emulator, insn: &Instruction) -> Option<String> {
-    let params = callee_sig(insn)?.params;
+pub(crate) fn pop_format_call(emu: &mut Emulator, callee: &MemberToken) -> Option<String> {
+    let params = callee.method_sig()?.params;
     let args = pop_args(emu, params.len());
     // An `IFormatProvider` first, then the format string. A `CompositeFormat`
     // (also a class) in the second position doesn't match.

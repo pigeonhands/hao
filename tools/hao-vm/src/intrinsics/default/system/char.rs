@@ -5,7 +5,7 @@
 //! general category (`IsDigit` is `Nd` only), which Rust's `char` predicates
 //! don't match. White space is the exception, as both use the same set.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::CharMethod;
 
 use crate::emul::Emulator;
@@ -46,11 +46,11 @@ pub(super) fn recognize(m: CharMethod) -> Op {
     }
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     match op {
         Op::Is(class) => {
             // `(string s, int index)` tests `s[index]`; `(char c)` tests `c`.
-            let unit = if member_param_count(insn) == 2 {
+            let unit = if member_param_count(callee) == 2 {
                 let index = usize::try_from(emu.pop().as_i32()?).ok()?;
                 let text = emu.pop();
                 text.as_str()?.encode_utf16().nth(index)?

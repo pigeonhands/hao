@@ -4,14 +4,13 @@
 //! its source type from the call's parameter. A NaN bails wherever its bits
 //! would be observed: the VM doesn't track NaN payloads.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::BitConverterMethod;
 
 use crate::emul::Emulator;
 use crate::value::Value;
 
-use super::super::callee_sig;
 use super::integer::Kind;
 use super::number::{pop_args, Number, Scalar};
 
@@ -54,8 +53,8 @@ pub(super) fn recognize(m: BitConverterMethod) -> Op {
     }
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    let params = callee_sig(insn)?.params;
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+    let params = callee.method_sig()?.params;
     let out = match (op, params.as_slice()) {
         (Op::GetBytes, [ty]) => {
             let ty = Scalar::of(ty)?;

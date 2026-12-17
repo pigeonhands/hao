@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use hao::dotnet::il::{Instruction, Operand};
+use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
     AssemblyMethod, FileMethod, MemoryStreamMethod, StreamMethod, WellKnownMethod,
 };
@@ -212,7 +212,7 @@ fn stream(value: Value) -> Option<Native> {
     }
 }
 
-/// Whether `insn` is a modeled `MemoryStream` constructor (`MemoryStream()`,
+/// Whether `callee` is a modeled `MemoryStream` constructor (`MemoryStream()`,
 /// `MemoryStream(byte[])`, or the writable `MemoryStream(byte[], bool)`).
 ///
 /// [`MemberToken::well_known_method`](hao::dotnet::il::MemberToken::well_known_method)
@@ -220,16 +220,13 @@ fn stream(value: Value) -> Option<Native> {
 /// the first-declared one; matching all three ctor variants recognizes any of
 /// them regardless of declaration order. The read/write split is decided later
 /// from the actual argument count, which is signature-accurate.
-pub(crate) fn is_memorystream_ctor(insn: &Instruction) -> bool {
+pub(crate) fn is_memorystream_ctor(callee: &MemberToken) -> bool {
     use MemoryStreamMethod as M;
     matches!(
-        &insn.operand,
-        Operand::Token(t) if matches!(
-            t.well_known_method(),
-            Some(WellKnownMethod::MemoryStream(
-                M::New | M::NewBytes | M::NewFromArrayWritable
-            ))
-        )
+        callee.well_known_method(),
+        Some(WellKnownMethod::MemoryStream(
+            M::New | M::NewBytes | M::NewFromArrayWritable
+        ))
     )
 }
 
@@ -239,8 +236,8 @@ pub(crate) fn is_memorystream_ctor(insn: &Instruction) -> bool {
 /// `MemoryStream(byte[])` is read-only over the array; `MemoryStream(byte[], bool)`
 /// takes its writable flag. The backing storage is shared, so writes land in the
 /// `byte[]` the caller keeps.
-pub(crate) fn newobj_stream(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
-    let (buf, writable) = match member_param_count(insn) {
+pub(crate) fn newobj_stream(callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
+    let (buf, writable) = match member_param_count(callee) {
         // `MemoryStream()` — empty, growable, writable.
         0 => (Rc::new(RefCell::new(ArrayData::bytes(&[]))), true),
         // `MemoryStream(byte[])` / `MemoryStream(byte[], bool)` — the optional
@@ -278,7 +275,7 @@ mod compression {
     use std::io::Read;
     use std::rc::Rc;
 
-    use hao::dotnet::il::{Instruction, Operand};
+    use hao::dotnet::il::MemberToken;
     use hao::prelude::well_known::{DeflateStreamMethod, GZipStreamMethod, WellKnownMethod};
 
     use crate::emul::Emulator;
@@ -297,11 +294,9 @@ mod compression {
     /// `CompressionMode.Decompress` — the only mode we fold (`Compress` is write-side).
     const DECOMPRESS: i32 = 0;
 
-    /// The decompressing-stream ctor `insn` constructs, if it is one.
-    pub(crate) fn is_decompress_stream_ctor(insn: &Instruction) -> Option<Codec> {
-        let Operand::Token(t) = &insn.operand else {
-            return None;
-        };
+    /// The decompressing-stream ctor `callee` constructs, if it is one.
+    pub(crate) fn is_decompress_stream_ctor(callee: &MemberToken) -> Option<Codec> {
+        let t = callee;
         // `DeflateStream`/`GZipStream` live in a satellite assembly, which hao's
         // well-known resolver now handles (any WellKnownModule, not just corlib).
         match t.well_known_method()? {
@@ -321,12 +316,12 @@ mod compression {
     /// read-only [`ByteStream`] over the result. Declines (aborting the eval) for
     /// `Compress`/unknown mode or a non-stream inner.
     pub(crate) fn newobj_decompress_stream(
-        insn: &Instruction,
+        callee: &MemberToken,
         emu: &mut Emulator,
         codec: Codec,
     ) -> Option<()> {
         // 3-arg overload carries a trailing `leaveOpen` bool on top of the mode.
-        if member_param_count(insn) >= 3 {
+        if member_param_count(callee) >= 3 {
             emu.pop();
         }
         let mode = emu.pop().as_i32()?;

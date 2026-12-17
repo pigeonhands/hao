@@ -7,7 +7,7 @@ use hao::prelude::well_known::{QueueTMethod, StackTMethod};
 use crate::emul::Emulator;
 use crate::value::{Collection, NativeObject, Value};
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 
 use super::super::{pop_deref, type_arg};
 use super::clr_equals;
@@ -123,8 +123,8 @@ fn contains<'a>(mut items: impl Iterator<Item = &'a Value>, value: &Value) -> Op
 
 // Taking from an empty queue or stack throws `InvalidOperationException`, so
 // `Dequeue`/`Pop`/`Peek` abandon the run then.
-pub(super) fn apply_queue(op: QueueOp, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    let elem = type_arg(insn, 0);
+pub(super) fn apply_queue(op: QueueOp, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+    let elem = type_arg(callee, 0);
     let arg = match op {
         QueueOp::Enqueue | QueueOp::Contains => Some(emu.pop()),
         _ => None,
@@ -158,8 +158,8 @@ pub(super) fn apply_queue(op: QueueOp, emu: &mut Emulator, insn: &Instruction) -
     Some(())
 }
 
-pub(super) fn apply_stack(op: StackOp, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    let elem = type_arg(insn, 0);
+pub(super) fn apply_stack(op: StackOp, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+    let elem = type_arg(callee, 0);
     let arg = match op {
         StackOp::Push | StackOp::Contains => Some(emu.pop()),
         _ => None,

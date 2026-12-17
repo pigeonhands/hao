@@ -1,6 +1,6 @@
 //! `System.Text` intrinsics (`Encoding` and `StringBuilder`).
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
     AppendInterpolatedStringHandlerMethod, DefaultInterpolatedStringHandlerMethod, EncodingMethod,
     StringBuilderMethod,
@@ -87,13 +87,13 @@ pub(super) fn recognize_sb(m: StringBuilderMethod) -> Option<Op> {
 pub(super) fn apply(
     op: Op,
     emu: &mut Emulator,
-    insn: &Instruction,
+    callee: &MemberToken,
     env: &dyn crate::interp::EnvProvider,
 ) -> Option<()> {
     match op {
         Op::Encoding(scheme) => emu.push(Value::Encoding(scheme)),
         Op::GetString => {
-            let s = get_string(emu, insn)?;
+            let s = get_string(emu, callee)?;
             emu.push(Value::Str(s));
         }
         Op::GetBytes => {
@@ -109,11 +109,11 @@ pub(super) fn apply(
             let bytes = scheme.encode(&text);
             emu.push(Value::byte_array(&bytes));
         }
-        Op::Builder(op) => builder::apply(op, emu, insn, env)?,
+        Op::Builder(op) => builder::apply(op, emu, callee, env)?,
         Op::InterpNewBuilder => interp::new_builder(emu)?,
-        Op::InterpNewOwned => interp::new_owned(emu, insn)?,
+        Op::InterpNewOwned => interp::new_owned(emu, callee)?,
         Op::InterpAppendLiteral => interp::append_literal(emu)?,
-        Op::InterpAppendFormatted => interp::append_formatted(emu, insn)?,
+        Op::InterpAppendFormatted => interp::append_formatted(emu, callee)?,
         Op::InterpToString => interp::to_string(emu)?,
     }
     Some(())
@@ -121,8 +121,8 @@ pub(super) fn apply(
 
 /// Evaluates an `Encoding.GetString` call: pops the (optional) `count`/`start`,
 /// the byte array, and the `Encoding` receiver, and decodes the slice.
-fn get_string(emu: &mut Emulator, insn: &Instruction) -> Option<String> {
-    let has_range = member_param_count(insn) >= 3;
+fn get_string(emu: &mut Emulator, callee: &MemberToken) -> Option<String> {
+    let has_range = member_param_count(callee) >= 3;
     let (start, count) = if has_range {
         let count = emu.pop().as_i32()?;
         let start = emu.pop().as_i32()?;

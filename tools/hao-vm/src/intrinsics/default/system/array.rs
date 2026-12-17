@@ -2,6 +2,7 @@
 //! `Length`/`Clone`. Anything the CLR would throw on (a null or out-of-range
 //! argument) abandons the run.
 
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::ArrayMethod;
 
@@ -38,8 +39,8 @@ pub(super) fn recognize(m: ArrayMethod) -> Op {
     }
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    let params = member_param_count(insn);
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+    let params = member_param_count(callee);
     match op {
         Op::Length => {
             let a = array(pop_deref(emu))?;
@@ -119,7 +120,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             let size = index(emu.pop())?;
             let target = emu.pop();
             let (elem, mut items) = match deref(emu, target.clone()) {
-                Value::Null => (method_type_arg(insn, 0), Vec::new()),
+                Value::Null => (method_type_arg(callee, 0), Vec::new()),
                 Value::Array(a) => {
                     let a = a.borrow();
                     (a.elem.clone(), a.items.clone())
@@ -130,7 +131,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             items.resize(size, zero);
             write_ref(emu, &target, Value::array(elem, items))?;
         }
-        Op::Empty => emu.push(Value::array(method_type_arg(insn, 0), Vec::new())),
+        Op::Empty => emu.push(Value::array(method_type_arg(callee, 0), Vec::new())),
         Op::Fill => {
             if params != 2 {
                 return None;

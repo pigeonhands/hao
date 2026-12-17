@@ -5,14 +5,13 @@
 //! `ToInt32(string, 16)` reads hex bits. Out-of-range values, bad text and
 //! the conversions .NET rejects (`ToChar(double)`) bail where .NET throws.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::ConvertMethod;
 
 use crate::emul::Emulator;
 use crate::value::{BoxedType, Value};
 
-use super::super::callee_sig;
 use super::super::render::render;
 use super::integer::{parse_integer, Kind, NumberStyles};
 use super::number::{pop_args, Number, Scalar};
@@ -48,10 +47,10 @@ pub(super) fn recognize(m: ConvertMethod) -> Op {
     }
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     let out = match op {
-        Op::ToString => to_string(emu, insn)?,
-        Op::To(target) => convert(target, emu, insn)?,
+        Op::ToString => to_string(emu, callee)?,
+        Op::To(target) => convert(target, emu, callee)?,
         Op::FromBase64 => {
             let text = emu.pop();
             Value::byte_array(&base64_decode(text.as_str()?)?)
@@ -64,20 +63,20 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
 
 /// The parameter types with a trailing `IFormatProvider` dropped: conversions
 /// follow the invariant culture.
-fn source_params(insn: &Instruction) -> Option<Vec<TypeSig>> {
-    let mut params = callee_sig(insn)?.params;
+fn source_params(callee: &MemberToken) -> Option<Vec<TypeSig>> {
+    let mut params = callee.method_sig()?.params;
     if params.len() == 2 && matches!(params[1], TypeSig::Class(_)) {
         params.pop();
     }
     Some(params)
 }
 
-fn to_string(emu: &mut Emulator, insn: &Instruction) -> Option<Value> {
-    let provider = callee_sig(insn)?.params.len() == 2 && source_params(insn)?.len() == 1;
+fn to_string(emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
+    let provider = callee.method_sig()?.params.len() == 2 && source_params(callee)?.len() == 1;
     if provider {
         emu.pop();
     }
-    let params = source_params(insn)?;
+    let params = source_params(callee)?;
     match params.as_slice() {
         // `ToString((string)null)` is null; `ToString((object)null)` is "".
         [ty] if *ty == TypeSig::STRING => match emu.pop() {
@@ -132,12 +131,12 @@ fn from_scalar(target: Scalar, source: Scalar, value: &Value) -> Option<Value> {
     from_number(target, number)
 }
 
-fn convert(target: Scalar, emu: &mut Emulator, insn: &Instruction) -> Option<Value> {
-    let provider = callee_sig(insn)?.params.len() == 2 && source_params(insn)?.len() == 1;
+fn convert(target: Scalar, emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
+    let provider = callee.method_sig()?.params.len() == 2 && source_params(callee)?.len() == 1;
     if provider {
         emu.pop();
     }
-    let params = source_params(insn)?;
+    let params = source_params(callee)?;
     match params.as_slice() {
         [ty] if *ty == TypeSig::STRING || *ty == TypeSig::OBJECT => match emu.pop() {
             Value::Str(text) => from_text(target, &text),

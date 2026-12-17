@@ -5,7 +5,7 @@
 //! them to one variant, so the operation is chosen here from the actual operand
 //! types or argument count (see [`member_param_count`]).
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
     ArrayMethod, BitConverterMethod, BitOperationsMethod, BufferMethod, ByteMethod, CharMethod,
     ConvertMethod, EnumMethod, Int32Method, Int64Method, MathMethod, ObjectMethod, StringMethod,
@@ -118,14 +118,14 @@ pub(super) fn bitconverter(m: BitConverterMethod) -> Option<Op> {
     Some(Op::BitConverter(bitconverter::recognize(m)))
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     match op {
-        Op::Math(op) => math::apply(op, emu, insn),
-        Op::Convert(op) => convert::apply(op, emu, insn),
-        Op::BitConverter(op) => bitconverter::apply(op, emu, insn),
-        Op::Bits(op) => bits::apply(op, emu, insn),
+        Op::Math(op) => math::apply(op, emu, callee),
+        Op::Convert(op) => convert::apply(op, emu, callee),
+        Op::BitConverter(op) => bitconverter::apply(op, emu, callee),
+        Op::Bits(op) => bits::apply(op, emu, callee),
         Op::Buffer(op) => buffer::apply(op, emu),
-        Op::Array(op) => array::apply(op, emu, insn),
+        Op::Array(op) => array::apply(op, emu, callee),
         Op::BaseCtor => {
             emu.pop(); // the receiver; base ctor has no modeled effect
             Some(())
@@ -150,8 +150,8 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             emu.push(text);
             Some(())
         }
-        Op::Integer(op) => integer::apply(op, emu, insn),
-        Op::Char(op) => char::apply(op, emu, insn),
+        Op::Integer(op) => integer::apply(op, emu, callee),
+        Op::Char(op) => char::apply(op, emu, callee),
         Op::EnumHasFlag => {
             // HasFlag(flag): (this & flag) == flag. Enum values model as integers.
             let flag = emu.pop().as_i64()?;
@@ -159,6 +159,6 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             emu.push(Value::I32(((this & flag) == flag) as i32));
             Some(())
         }
-        Op::String(op) => string::apply(op, emu, insn),
+        Op::String(op) => string::apply(op, emu, callee),
     }
 }

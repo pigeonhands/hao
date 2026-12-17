@@ -13,7 +13,7 @@ mod list;
 mod queue_stack;
 mod set;
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
     DictionaryTMethod, HashSetTMethod, IDisposableMethod, IEnumerableTMethod, IEnumeratorTMethod,
     ListEnumeratorMethod, ListTMethod, QueueTMethod, StackTMethod,
@@ -103,39 +103,39 @@ pub(super) fn recognize_stack(m: StackTMethod) -> Option<Op> {
     queue_stack::recognize_stack(m).map(Op::Stack)
 }
 
-/// The modeled collection constructor `insn` calls, if its overload is one we
+/// The modeled collection constructor `callee` calls, if its overload is one we
 /// model (an overload taking a comparer, say, is left to the generic fallback).
-pub(super) fn recognize_ctor(insn: &Instruction) -> Option<Ctor> {
+pub(super) fn recognize_ctor(callee: &MemberToken) -> Option<Ctor> {
     use hao::prelude::well_known::WellKnownMethod as W;
-    let token = insn.callee()?;
+    let token = Some(callee)?;
     Some(match token.well_known_method()? {
         W::ListT(ListTMethod::New | ListTMethod::NewCapacity | ListTMethod::NewFrom) => Ctor::List,
         W::DictionaryT(DictionaryTMethod::New | DictionaryTMethod::NewCapacity)
-            if list::empty_or_capacity(insn) =>
+            if list::empty_or_capacity(callee) =>
         {
             Ctor::Dictionary
         }
-        W::HashSetT(HashSetTMethod::New) if super::member_param_count(insn) == 0 => Ctor::HashSet,
-        W::QueueT(QueueTMethod::New) if list::empty_or_capacity(insn) => Ctor::Queue,
-        W::StackT(StackTMethod::New) if list::empty_or_capacity(insn) => Ctor::Stack,
+        W::HashSetT(HashSetTMethod::New) if super::member_param_count(callee) == 0 => Ctor::HashSet,
+        W::QueueT(QueueTMethod::New) if list::empty_or_capacity(callee) => Ctor::Queue,
+        W::StackT(StackTMethod::New) if list::empty_or_capacity(callee) => Ctor::Stack,
         _ => return None,
     })
 }
 
-pub(super) fn construct(ctor: Ctor, insn: &Instruction, emu: &mut Emulator) -> Option<()> {
+pub(super) fn construct(ctor: Ctor, callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
     let object = match ctor {
-        Ctor::List => return list::construct(insn, emu),
+        Ctor::List => return list::construct(callee, emu),
         Ctor::Dictionary => {
-            list::pop_capacity(insn, emu)?;
+            list::pop_capacity(callee, emu)?;
             Native::new(Dictionary::default())
         }
         Ctor::HashSet => Native::new(HashSet::default()),
         Ctor::Queue => {
-            list::pop_capacity(insn, emu)?;
+            list::pop_capacity(callee, emu)?;
             Native::new(Queue::default())
         }
         Ctor::Stack => {
-            list::pop_capacity(insn, emu)?;
+            list::pop_capacity(callee, emu)?;
             Native::new(Stack::default())
         }
     };
@@ -143,7 +143,7 @@ pub(super) fn construct(ctor: Ctor, insn: &Instruction, emu: &mut Emulator) -> O
     Some(())
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     match op {
         Op::GetEnumerator => {
             let enumerator = match pop_deref(emu) {
@@ -178,11 +178,11 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
                 return None;
             }
         }
-        Op::List(op) => list::apply(op, emu, insn)?,
-        Op::Dictionary(op) => dictionary::apply(op, emu, insn)?,
+        Op::List(op) => list::apply(op, emu, callee)?,
+        Op::Dictionary(op) => dictionary::apply(op, emu, callee)?,
         Op::HashSet(op) => set::apply(op, emu)?,
-        Op::Queue(op) => queue_stack::apply_queue(op, emu, insn)?,
-        Op::Stack(op) => queue_stack::apply_stack(op, emu, insn)?,
+        Op::Queue(op) => queue_stack::apply_queue(op, emu, callee)?,
+        Op::Stack(op) => queue_stack::apply_stack(op, emu, callee)?,
     }
     Some(())
 }

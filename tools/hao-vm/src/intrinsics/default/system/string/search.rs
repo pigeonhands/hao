@@ -7,13 +7,12 @@
 //! treats `"\r\n"` as one unit, and .NET Framework weights `-` and `'` specially,
 //! so the run bails rather than guess.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
 use crate::value::Value;
 
-use super::super::super::callee_sig;
 use super::{code_unit, index, pop_str, units};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,8 +95,8 @@ pub(super) fn equal(a: &str, b: &str, cmp: Cmp) -> Option<bool> {
     Some(same(&a, &b, ignore_case))
 }
 
-pub(super) fn apply(search: Search, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    let sig = callee_sig(insn)?;
+pub(super) fn apply(search: Search, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+    let sig = callee.method_sig()?;
     let mut params = sig.params.as_slice();
     let explicit = match params {
         [rest @ .., TypeSig::ValueType(_)] => {

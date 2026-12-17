@@ -3,14 +3,12 @@
 //! exception hierarchy `catch` clauses match against.
 
 use hao::dotnet::entries::{MemberRefParent, TypeDefOrRef};
-use hao::dotnet::il::{Instruction, MemberToken, Operand};
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{SystemType, WellKnown};
 
 use crate::emul::Emulator;
 use crate::value::{Native, NativeObject, Value};
-
-use super::callee_sig;
 
 /// An instance of a BCL exception type.
 #[derive(Debug, Clone)]
@@ -107,22 +105,19 @@ fn exception_ctor_type(token: &MemberToken) -> Option<SystemType> {
     }
 }
 
-/// The BCL exception type `insn` (a `newobj` or base-constructor `call`)
+/// The BCL exception type `callee` (a `newobj` or base-constructor `call`)
 /// constructs.
-pub(crate) fn exception_ctor(insn: &Instruction) -> Option<SystemType> {
-    match &insn.operand {
-        Operand::Token(token) => exception_ctor_type(token),
-        _ => None,
-    }
+pub(crate) fn exception_ctor(callee: &MemberToken) -> Option<SystemType> {
+    exception_ctor_type(callee)
 }
 
 /// Pops a BCL exception constructor's arguments and builds the exception.
 fn pop_exception(
     ty: SystemType,
     emu: &mut Emulator,
-    insn: &Instruction,
+    callee: &MemberToken,
 ) -> Option<ExceptionObject> {
-    let params = callee_sig(insn)?.params;
+    let params = callee.method_sig()?.params;
     let mut args: Vec<Value> = (0..params.len()).map(|_| emu.pop()).collect();
     args.reverse();
     // These take a parameter or object name first, not a message.
@@ -154,16 +149,16 @@ pub(crate) fn runtime(ty: SystemType) -> Value {
 }
 
 /// `newobj` of a BCL exception type.
-pub(crate) fn construct(ty: SystemType, insn: &Instruction, emu: &mut Emulator) -> Option<()> {
-    let exception = pop_exception(ty, emu, insn)?;
+pub(crate) fn construct(ty: SystemType, callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
+    let exception = pop_exception(ty, emu, callee)?;
     emu.push(Value::Native(Native::new(exception)));
     Some(())
 }
 
 /// The base constructor call (`call Exception::.ctor`) of an in-module type
 /// deriving from a BCL exception: the instance keeps the BCL part.
-pub(crate) fn base_ctor(ty: SystemType, insn: &Instruction, emu: &mut Emulator) -> Option<()> {
-    let exception = pop_exception(ty, emu, insn)?;
+pub(crate) fn base_ctor(ty: SystemType, callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
+    let exception = pop_exception(ty, emu, callee)?;
     let Value::Object(object) = emu.pop() else {
         return None;
     };

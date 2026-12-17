@@ -116,7 +116,10 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Ldsfld => {
             let Some(field) = field_operand(insn) else {
-                emu.push(intrinsics::external_static(insn)?);
+                let Operand::Token(token) = &insn.operand else {
+                    return None;
+                };
+                emu.push(intrinsics::external_static(token)?);
                 return Some(Step::Advance);
             };
             init_owner(&field, statics, opts, depth, report);
@@ -231,21 +234,23 @@ pub(super) fn builtin_step_inner(
             if delegates::construct(insn, emu).is_some() {
                 return Some(Step::Advance);
             }
+            let Operand::Token(token) = &insn.operand else {
+                return None;
+            };
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
-            if let Some(ctor) = intrinsics::recognize_ctor(insn) {
-                intrinsics::construct(ctor, insn, emu)?;
+            if let Some(ctor) = intrinsics::recognize_ctor(token) {
+                intrinsics::construct(ctor, token, emu)?;
                 return Some(Step::Advance);
             }
-            match &insn.operand {
-                Operand::Token(token) if callee_method(token).is_some() => {
-                    match construct(insn, emu, opts, statics, depth, report) {
-                        CallEval::Threw(exception) => return Some(Step::Throw(exception)),
-                        CallEval::Unevaluable => return None,
-                        CallEval::Value(_) | CallEval::Void => {}
-                    }
+            if callee_method(token).is_some() {
+                match construct(insn, emu, opts, statics, depth, report) {
+                    CallEval::Threw(exception) => return Some(Step::Throw(exception)),
+                    CallEval::Unevaluable => return None,
+                    CallEval::Value(_) | CallEval::Void => {}
                 }
-                _ => intrinsics::unmodeled_call(insn, emu, true, report)?,
+            } else {
+                intrinsics::unmodeled_call(insn, emu, true, report)?;
             }
             pc + 1
         }
@@ -261,14 +266,17 @@ pub(super) fn builtin_step_inner(
                 let result = invoke(&method, emu, opts, statics, depth, report);
                 return called(result, emu);
             }
-            if let Some(intr) = intrinsics::recognize(insn) {
+            let Operand::Token(token) = &insn.operand else {
+                return None;
+            };
+            if let Some(intr) = intrinsics::recognize(token) {
                 let cells = static_cells(emu, insn, statics);
-                intrinsics::apply(intr, emu, insn, code, pc, &opts.host)?;
+                intrinsics::apply(intr, emu, token, code, pc, &opts.host)?;
                 for (field, cell) in cells {
                     let value = cell.borrow().first().cloned()?;
                     statics.set(&field, value);
                 }
-            } else if let Operand::Token(token) = &insn.operand {
+            } else {
                 match callee_method(token) {
                     // An in-module method: interpret its body recursively,
                     // sharing the static store (so a cctor can run a decoder).
@@ -280,8 +288,6 @@ pub(super) fn builtin_step_inner(
                     // arguments per the signature and yield Unknown.
                     None => intrinsics::unmodeled_call(insn, emu, false, report)?,
                 }
-            } else {
-                return None;
             }
             pc + 1
         }

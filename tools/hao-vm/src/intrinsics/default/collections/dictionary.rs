@@ -1,6 +1,6 @@
 //! `Dictionary<TKey, TValue>`.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::DictionaryTMethod;
 
 use crate::emul::Emulator;
@@ -78,7 +78,7 @@ pub(super) fn recognize(m: DictionaryTMethod) -> Option<Op> {
     })
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     match op {
         // A null key throws; so does `Add` of a key already present.
         Op::Add | Op::SetItem => {
@@ -120,7 +120,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             })?;
             let hit = found.is_some();
             let value = found.unwrap_or_else(|| {
-                type_arg(insn, 1).map_or(Value::Unknown, |ty| zero_default(&ty))
+                type_arg(callee, 1).map_or(Value::Unknown, |ty| zero_default(&ty))
             });
             write_ref(emu, &out, value)?;
             emu.push(Value::I32(hit as i32));
@@ -128,7 +128,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
         // Only `Remove(key)`; the `Remove(key, out value)` overload is left
         // unmodeled.
         Op::Remove => {
-            if member_param_count(insn) != 1 {
+            if member_param_count(callee) != 1 {
                 return None;
             }
             let key = non_null(emu.pop())?;

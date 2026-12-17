@@ -5,7 +5,7 @@
 //! `out`). A shape outside those (a `ReadOnlySpan<char>` overload) bails.
 //! Formatting and parsing follow the invariant culture.
 
-use hao::dotnet::il::{Instruction, Operand};
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
@@ -135,10 +135,8 @@ enum Param {
     Out,
 }
 
-fn params(insn: &Instruction) -> Option<Vec<Param>> {
-    let Operand::Token(token) = &insn.operand else {
-        return None;
-    };
+fn params(callee: &MemberToken) -> Option<Vec<Param>> {
+    let token = callee;
     token
         .method_sig()?
         .params
@@ -153,17 +151,17 @@ fn params(insn: &Instruction) -> Option<Vec<Param>> {
         .collect()
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     match op.member {
-        Member::ToString => to_string(op.kind, emu, insn),
-        Member::Parse => parse(op.kind, emu, insn, false),
-        Member::TryParse => parse(op.kind, emu, insn, true),
+        Member::ToString => to_string(op.kind, emu, callee),
+        Member::Parse => parse(op.kind, emu, callee, false),
+        Member::TryParse => parse(op.kind, emu, callee, true),
     }
 }
 
-fn to_string(kind: Kind, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+fn to_string(kind: Kind, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     let mut format = Value::Null;
-    for param in params(insn)?.iter().rev() {
+    for param in params(callee)?.iter().rev() {
         let arg = emu.pop();
         match param {
             Param::Provider => {}
@@ -215,8 +213,8 @@ pub(crate) fn format_integer(kind: Kind, raw: i64, format: &str) -> Option<Strin
     })
 }
 
-fn parse(kind: Kind, emu: &mut Emulator, insn: &Instruction, try_parse: bool) -> Option<()> {
-    let mut shape = params(insn)?;
+fn parse(kind: Kind, emu: &mut Emulator, callee: &MemberToken, try_parse: bool) -> Option<()> {
+    let mut shape = params(callee)?;
     let out = if try_parse {
         if shape.pop()? != Param::Out {
             return None;

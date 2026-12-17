@@ -8,17 +8,15 @@ use hao::dotnet::entries::well_known::{
     BitConverterField, BooleanField, IntPtrField, StringField, TypeField, UIntPtrField,
     WellKnownField,
 };
-use hao::dotnet::il::{Instruction, MemberToken, Operand};
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::MemberRefSig;
 
 use crate::value::Value;
 
-/// The value of the external static field `insn` (an `ldsfld`) loads; `None`
+/// The value of the external static field `callee` (an `ldsfld`) loads; `None`
 /// if its operand isn't a field reference.
-pub(crate) fn external_static(insn: &Instruction) -> Option<Value> {
-    let Operand::Token(token) = &insn.operand else {
-        return None;
-    };
+pub(crate) fn external_static(callee: &MemberToken) -> Option<Value> {
+    let token = callee;
     if let Some(field) = token.well_known_field() {
         return Some(value_of(field));
     }

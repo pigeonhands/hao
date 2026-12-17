@@ -1,6 +1,6 @@
 //! `List<T>`.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::ListTMethod;
 
@@ -96,27 +96,27 @@ pub(super) fn recognize(m: ListTMethod) -> Option<Op> {
 
 /// Whether a collection constructor is the parameterless or the `(int
 /// capacity)` overload.
-pub(super) fn empty_or_capacity(insn: &Instruction) -> bool {
-    match member_param_count(insn) {
+pub(super) fn empty_or_capacity(callee: &MemberToken) -> bool {
+    match member_param_count(callee) {
         0 => true,
-        1 => first_param_is(insn, &TypeSig::INT32),
+        1 => first_param_is(callee, &TypeSig::INT32),
         _ => false,
     }
 }
 
 /// Pops a constructor's capacity argument, if the overload has one. A capacity
 /// only sizes the backing store; a negative one throws in the CLR.
-pub(super) fn pop_capacity(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
-    if member_param_count(insn) == 1 && emu.pop().as_i32()? < 0 {
+pub(super) fn pop_capacity(callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
+    if member_param_count(callee) == 1 && emu.pop().as_i32()? < 0 {
         return None;
     }
     Some(())
 }
 
 /// `new List<T>()`, `new List<T>(capacity)` or `new List<T>(IEnumerable<T>)`.
-pub(super) fn construct(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
-    let items = if empty_or_capacity(insn) {
-        pop_capacity(insn, emu)?;
+pub(super) fn construct(callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
+    let items = if empty_or_capacity(callee) {
+        pop_capacity(callee, emu)?;
         Vec::new()
     } else {
         items_of(&emu.pop())?
@@ -125,7 +125,7 @@ pub(super) fn construct(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     Some(())
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     match op {
         Op::Add => {
             let value = emu.pop();
@@ -216,7 +216,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
         })?,
         Op::ToArray => {
             let items = with_list(emu, |l| Some(l.items.clone()))?;
-            emu.push(Value::array(type_arg(insn, 0), items));
+            emu.push(Value::array(type_arg(callee, 0), items));
         }
         Op::GetEnumerator => {
             let list = list_receiver(emu)?;

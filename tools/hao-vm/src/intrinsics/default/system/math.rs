@@ -4,14 +4,14 @@
 //! of the call pick the operand type: `Max(uint, uint)` compares unsigned even
 //! though both operands are an `I32` on the stack.
 
-use hao::dotnet::il::Instruction;
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::MathMethod;
 
 use crate::emul::Emulator;
 use crate::value::Value;
 
-use super::super::{callee_sig, write_ref};
+use super::super::write_ref;
 use super::integer::Kind;
 use super::number::{pop_args, Number, Scalar};
 
@@ -51,8 +51,8 @@ pub(super) fn recognize(m: MathMethod) -> Op {
     }
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    let params = callee_sig(insn)?.params;
+pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+    let params = callee.method_sig()?.params;
     // Every overload's first parameter has the operand type; `decimal` and
     // `nint` ones aren't scalars here and bail.
     let ty = Scalar::of(params.first()?)?;

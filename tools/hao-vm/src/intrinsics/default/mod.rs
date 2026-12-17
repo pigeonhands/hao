@@ -27,7 +27,7 @@ mod threading;
 
 pub use collections::{Dictionary, HashSet, List, Queue, Stack};
 
-use hao::dotnet::il::{Instruction, Operand};
+use hao::dotnet::il::{Instruction, MemberToken, Operand};
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
@@ -56,12 +56,9 @@ pub(crate) enum Intrinsic {
 /// The intrinsic a call targets, by the [`WellKnownMethod`] it resolves to, or
 /// `None` for an in-module method or an unmodeled BCL call. The top-level
 /// variant selects the namespace module, which maps its own inner method enum.
-pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
-    let Operand::Token(token) = &insn.operand else {
-        return None;
-    };
+pub(crate) fn recognize(token: &MemberToken) -> Option<Intrinsic> {
     use hao::prelude::well_known::WellKnownMethod as W;
-    if let Some(ty) = exceptions::exception_ctor(insn) {
+    if let Some(ty) = exceptions::exception_ctor(token) {
         return Some(Intrinsic::ExceptionBaseCtor(ty));
     }
     let wk = token.well_known_method()?;
@@ -127,22 +124,22 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
 pub(crate) fn apply(
     intrinsic: Intrinsic,
     emu: &mut Emulator,
-    insn: &Instruction,
+    callee: &MemberToken,
     code: &[Instruction],
     pc: usize,
     host: &Host,
 ) -> Option<()> {
     match intrinsic {
         Intrinsic::RuntimeHelpers(op) => runtime_helpers::apply(op, emu, code, pc),
-        Intrinsic::Text(op) => text::apply(op, emu, insn, host.env),
+        Intrinsic::Text(op) => text::apply(op, emu, callee, host.env),
         Intrinsic::Io(op) => io::apply(op, emu, host.io, host.resources),
-        Intrinsic::System(op) => system::apply(op, emu, insn),
-        Intrinsic::Collections(op) => collections::apply(op, emu, insn),
+        Intrinsic::System(op) => system::apply(op, emu, callee),
+        Intrinsic::Collections(op) => collections::apply(op, emu, callee),
         Intrinsic::Reflection(op) => reflection::apply(op, emu, code, pc),
         Intrinsic::Env(op) => env::apply(op, emu, host.env),
-        Intrinsic::ExceptionBaseCtor(ty) => exceptions::base_ctor(ty, insn, emu),
+        Intrinsic::ExceptionBaseCtor(ty) => exceptions::base_ctor(ty, callee, emu),
         Intrinsic::ExceptionMessage => exceptions::get_message(emu),
-        Intrinsic::Threading(op) => threading::apply(op, emu, insn),
+        Intrinsic::Threading(op) => threading::apply(op, emu, callee),
         #[cfg(feature = "hashing")]
         Intrinsic::Crypto(op) => crypto::apply(op, emu),
     }
@@ -162,37 +159,37 @@ pub(crate) enum Ctor {
 }
 
 /// The modeled constructor a `newobj` calls, if any.
-pub(crate) fn recognize_ctor(insn: &Instruction) -> Option<Ctor> {
-    if io::is_memorystream_ctor(insn) {
+pub(crate) fn recognize_ctor(callee: &MemberToken) -> Option<Ctor> {
+    if io::is_memorystream_ctor(callee) {
         return Some(Ctor::MemoryStream);
     }
     #[cfg(feature = "compression")]
-    if let Some(codec) = io::is_decompress_stream_ctor(insn) {
+    if let Some(codec) = io::is_decompress_stream_ctor(callee) {
         return Some(Ctor::Decompress(codec));
     }
-    if text::is_stringbuilder_ctor(insn) {
+    if text::is_stringbuilder_ctor(callee) {
         return Some(Ctor::StringBuilder);
     }
-    if system::is_string_ctor(insn) {
+    if system::is_string_ctor(callee) {
         return Some(Ctor::String);
     }
-    if let Some(ty) = exceptions::exception_ctor(insn) {
+    if let Some(ty) = exceptions::exception_ctor(callee) {
         return Some(Ctor::Exception(ty));
     }
-    collections::recognize_ctor(insn).map(Ctor::Collection)
+    collections::recognize_ctor(callee).map(Ctor::Collection)
 }
 
 /// Performs a recognized constructor: pops its arguments and pushes the new
 /// object. `None` abandons the run (an argument it needed wasn't known).
-pub(crate) fn construct(ctor: Ctor, insn: &Instruction, emu: &mut Emulator) -> Option<()> {
+pub(crate) fn construct(ctor: Ctor, callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
     match ctor {
-        Ctor::MemoryStream => io::newobj_stream(insn, emu),
+        Ctor::MemoryStream => io::newobj_stream(callee, emu),
         #[cfg(feature = "compression")]
-        Ctor::Decompress(codec) => io::newobj_decompress_stream(insn, emu, codec),
-        Ctor::StringBuilder => text::newobj_stringbuilder(insn, emu),
-        Ctor::String => system::newobj_string(insn, emu),
-        Ctor::Collection(c) => collections::construct(c, insn, emu),
-        Ctor::Exception(ty) => exceptions::construct(ty, insn, emu),
+        Ctor::Decompress(codec) => io::newobj_decompress_stream(callee, emu, codec),
+        Ctor::StringBuilder => text::newobj_stringbuilder(callee, emu),
+        Ctor::String => system::newobj_string(callee, emu),
+        Ctor::Collection(c) => collections::construct(c, callee, emu),
+        Ctor::Exception(ty) => exceptions::construct(ty, callee, emu),
     }
 }
 
@@ -230,10 +227,9 @@ pub(super) fn write_ref(emu: &mut Emulator, pointer: &Value, value: Value) -> Op
 /// The `index`th type argument of the generic instantiation a call's declaring
 /// type is (`TValue` of `Dictionary<string, int>` is index 1), if the call
 /// names one through a `TypeSpec`.
-pub(super) fn type_arg(insn: &Instruction, index: usize) -> Option<TypeSig> {
+pub(super) fn type_arg(callee: &MemberToken, index: usize) -> Option<TypeSig> {
     use hao::dotnet::entries::MemberRefParent;
-    use hao::dotnet::il::MemberToken;
-    let MemberToken::MemberRef(r) = insn.callee()? else {
+    let MemberToken::MemberRef(r) = callee else {
         return None;
     };
     let r = r.get();
@@ -249,9 +245,8 @@ pub(super) fn type_arg(insn: &Instruction, index: usize) -> Option<TypeSig> {
 
 /// The `index`th type argument a generic method call is instantiated with
 /// (`T` of `Array.Empty<int>` is index 0), if the call is a `MethodSpec`.
-pub(super) fn method_type_arg(insn: &Instruction, index: usize) -> Option<TypeSig> {
-    use hao::dotnet::il::MemberToken;
-    let MemberToken::MethodSpec(spec) = insn.callee()? else {
+pub(super) fn method_type_arg(callee: &MemberToken, index: usize) -> Option<TypeSig> {
+    let MemberToken::MethodSpec(spec) = callee else {
         return None;
     };
     let arg = spec.get().instantiation.get(index).cloned();
@@ -317,30 +312,17 @@ fn is_mutable_ref(value: &Value) -> bool {
 
 /// The declared parameter count (excluding `this`) of a call's target. Shared by
 /// the namespace modules that decode overloads by arity.
-/// The called method's signature as the call site references it.
-pub(super) fn callee_sig(insn: &Instruction) -> Option<hao::dotnet::signature::MethodSig> {
-    match &insn.operand {
-        Operand::Token(token) => token.method_sig(),
-        _ => None,
-    }
-}
-
-pub(super) fn member_param_count(insn: &Instruction) -> usize {
-    insn.callee()
-        .and_then(|token| token.param_count())
-        .unwrap_or(0)
+pub(super) fn member_param_count(callee: &MemberToken) -> usize {
+    callee.param_count().unwrap_or(0)
 }
 
 /// Whether the call target's first declared parameter is exactly `ty`. Tells
 /// same-arity, same-name overloads apart where the operand value can't — e.g.
 /// `StringBuilder.Append(char)` vs `Append(int)` are both one `I32` on the
 /// stack, but append a code unit vs a decimal rendering
-/// (`first_param_is(insn, &TypeSig::CHAR)`).
-pub(super) fn first_param_is(insn: &Instruction, ty: &TypeSig) -> bool {
-    match &insn.operand {
-        Operand::Token(token) => token
-            .method_sig()
-            .is_some_and(|s| s.params.first() == Some(ty)),
-        _ => false,
-    }
+/// (`first_param_is(callee, &TypeSig::CHAR)`).
+pub(super) fn first_param_is(callee: &MemberToken, ty: &TypeSig) -> bool {
+    callee
+        .method_sig()
+        .is_some_and(|s| s.params.first() == Some(ty))
 }
