@@ -247,6 +247,23 @@ if let Some(Value::Native(list)) = result {
 }
 ```
 
+## Math and conversions
+
+`Math` covers `Max`, `Min`, `Abs`, `Sign`, `Clamp`, `DivRem`, `BigMul`, `Floor`, `Ceiling`,
+`Truncate`, `Sqrt` and `Round` (with digits and `MidpointRounding`). `Convert` covers the
+checked integer, `char`, `bool` and `double` conversions, plus base 2/8/16 text and base64.
+`BitConverter` covers `GetBytes`, the `To*` readers, `ToString(byte[])` and the
+`DoubleToInt64Bits` family. `System.Numerics.BitOperations` covers counts, `Log2` and
+rotations.
+
+Operands are read by the overload's parameter types, so `Math.Max(uint, uint)` compares
+unsigned and `BitConverter.ToUInt16` gives 65534 where `ToInt16` gives -2. A run stops where
+.NET would throw (`Abs(int.MinValue)`, an out-of-range `Convert`, `ToChar(double)`), and
+where runtimes disagree:
+- `Max`/`Min` of `0.0` and `-0.0`;
+- `Pow`, unless the result is an exact integer within 2^53;
+- any operation that would expose a NaN's bits.
+
 ## Strings
 
 `String` covers:

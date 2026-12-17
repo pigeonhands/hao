@@ -13,13 +13,17 @@ use crate::value::Value;
 
 use super::super::{pop_deref, write_ref};
 
-/// The integer type a call is declared on.
+/// An integer type, by its width and signedness.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Kind {
-    I32,
-    I64,
-    U32,
+    I8,
     U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    I64,
+    U64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -59,40 +63,42 @@ macro_rules! member_of {
 pub(super) use member_of;
 
 impl Kind {
-    fn bits(self) -> u32 {
+    pub(super) fn bits(self) -> u32 {
         match self {
+            Kind::I8 | Kind::U8 => 8,
+            Kind::I16 | Kind::U16 => 16,
             Kind::I32 | Kind::U32 => 32,
-            Kind::I64 => 64,
-            Kind::U8 => 8,
+            Kind::I64 | Kind::U64 => 64,
         }
     }
 
-    fn signed(self) -> bool {
-        matches!(self, Kind::I32 | Kind::I64)
+    pub(super) fn signed(self) -> bool {
+        matches!(self, Kind::I8 | Kind::I16 | Kind::I32 | Kind::I64)
     }
 
-    fn range(self) -> (i128, i128) {
-        match self {
-            Kind::I32 => (i32::MIN.into(), i32::MAX.into()),
-            Kind::I64 => (i64::MIN.into(), i64::MAX.into()),
-            Kind::U32 => (0, u32::MAX.into()),
-            Kind::U8 => (0, u8::MAX.into()),
+    pub(super) fn range(self) -> (i128, i128) {
+        let bits = self.bits();
+        if self.signed() {
+            (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+        } else {
+            (0, (1i128 << bits) - 1)
         }
     }
 
-    /// The number a stack value holds, read as this type (a `uint` lives on the
-    /// stack as its 32 bits).
-    fn number(self, raw: i64) -> i128 {
-        match self {
-            Kind::I32 => (raw as i32).into(),
-            Kind::I64 => raw.into(),
-            Kind::U32 => (raw as u32).into(),
-            Kind::U8 => (raw as u8).into(),
+    /// The number a stack value holds, read as this type: a `uint` lives on
+    /// the stack as its 32 bits, a `byte` argument is the low 8 bits of an
+    /// `int32`.
+    pub(super) fn number(self, raw: i64) -> i128 {
+        let bits = self.bits_of(raw);
+        if self.signed() && bits >> (self.bits() - 1) != 0 {
+            i128::from(bits) - (1i128 << self.bits())
+        } else {
+            i128::from(bits)
         }
     }
 
     /// The two's complement bits of `raw` at this type's width.
-    fn bits_of(self, raw: i64) -> u64 {
+    pub(super) fn bits_of(self, raw: i64) -> u64 {
         let width = self.bits();
         if width == 64 {
             raw as u64
@@ -102,11 +108,17 @@ impl Kind {
     }
 
     /// The stack value for an in-range `number`.
-    fn value(self, number: i128) -> Value {
+    pub(super) fn value(self, number: i128) -> Value {
         match self {
-            Kind::I64 => Value::I64(number as i64),
+            Kind::I64 | Kind::U64 => Value::I64(number as i64),
             _ => Value::I32(number as i32),
         }
+    }
+
+    /// `number` if this type can hold it.
+    pub(super) fn checked(self, number: i128) -> Option<Value> {
+        let (min, max) = self.range();
+        (min..=max).contains(&number).then(|| self.value(number))
     }
 }
 

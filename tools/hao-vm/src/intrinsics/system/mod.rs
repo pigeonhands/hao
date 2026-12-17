@@ -1,5 +1,5 @@
 //! Core `System` intrinsics: `Math`, `Buffer`, `Array`, `String`, `Convert`,
-//! `BitConverter`, `Object`, `Char` and the integer types.
+//! `BitConverter`, `BitOperations`, `Object`, `Char` and the integer types.
 //!
 //! Where .NET overloads share a name, [`MemberToken::well_known_method`] collapses
 //! them to one variant, so the operation is chosen here from the actual operand
@@ -7,59 +7,38 @@
 
 use hao::dotnet::il::Instruction;
 use hao::prelude::well_known::{
-    ArrayMethod, BitConverterMethod, BufferMethod, ByteMethod, CharMethod, ConvertMethod,
-    EnumMethod, Int32Method, Int64Method, MathMethod, ObjectMethod, StringMethod, UInt32Method,
+    ArrayMethod, BitConverterMethod, BitOperationsMethod, BufferMethod, ByteMethod, CharMethod,
+    ConvertMethod, EnumMethod, Int32Method, Int64Method, MathMethod, ObjectMethod, StringMethod,
+    UInt32Method,
 };
 
 use crate::emul::Emulator;
-use crate::value::{FloatWidth, ObjectVirtual, Value};
+use crate::value::{ObjectVirtual, Value};
 
 use super::member_param_count;
 
 mod array;
 mod bitconverter;
+mod bits;
 mod buffer;
 mod char;
 mod convert;
 mod integer;
 mod math;
+mod number;
 mod string;
 
-use bitconverter::*;
-use convert::*;
-use math::*;
-use string::pop_str;
 pub(crate) use string::{is_string_ctor, newobj_string, pop_format_call};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
-    // --- Math (overloads resolved by operand type) ---
-    MathMax,
-    MathMin,
-    MathAbs,
-    MathSign,
-    MathFloor,
-    MathCeiling,
-    MathRound,
-    MathTruncate,
-    MathSqrt,
-    MathPow,
+    Math(math::Op),
+    Convert(convert::Op),
+    BitConverter(bitconverter::Op),
+    Bits(bits::Op),
     Buffer(buffer::Op),
     Array(array::Op),
     String(string::Op),
-    // --- Convert ---
-    ToStringConv,
-    ToInt32Conv,
-    ToInt64Conv,
-    ToBooleanConv,
-    FromBase64,
-    ToBase64,
-    // --- BitConverter ---
-    BcTo4Int,
-    BcTo8Int,
-    BcToSingle,
-    BcToDouble,
-    BcGetBytes,
     // --- Object ---
     BaseCtor,
     /// `Object.ToString()` (virtual) — dispatched to the receiver's modeled
@@ -74,18 +53,11 @@ pub(crate) enum Op {
 }
 
 pub(super) fn math(m: MathMethod) -> Option<Op> {
-    Some(match m {
-        MathMethod::MaxI32 => Op::MathMax,
-        MathMethod::MinI32 => Op::MathMin,
-        MathMethod::AbsI32 => Op::MathAbs,
-        MathMethod::SignI32 => Op::MathSign,
-        MathMethod::Floor => Op::MathFloor,
-        MathMethod::Ceiling => Op::MathCeiling,
-        MathMethod::Round => Op::MathRound,
-        MathMethod::Truncate => Op::MathTruncate,
-        MathMethod::Sqrt => Op::MathSqrt,
-        MathMethod::Pow => Op::MathPow,
-    })
+    Some(Op::Math(math::recognize(m)))
+}
+
+pub(super) fn bit_operations(m: BitOperationsMethod) -> Option<Op> {
+    Some(Op::Bits(bits::recognize(m)))
 }
 
 pub(super) fn buffer(m: BufferMethod) -> Option<Op> {
@@ -139,39 +111,19 @@ pub(super) fn enum_method(m: EnumMethod) -> Option<Op> {
 }
 
 pub(super) fn convert(m: ConvertMethod) -> Option<Op> {
-    Some(match m {
-        ConvertMethod::ToStringObj => Op::ToStringConv,
-        ConvertMethod::ToInt32Str => Op::ToInt32Conv,
-        ConvertMethod::ToInt64Str => Op::ToInt64Conv,
-        ConvertMethod::ToBooleanStr => Op::ToBooleanConv,
-        ConvertMethod::FromBase64String => Op::FromBase64,
-        ConvertMethod::ToBase64String => Op::ToBase64,
-    })
+    Some(Op::Convert(convert::recognize(m)))
 }
 
 pub(super) fn bitconverter(m: BitConverterMethod) -> Option<Op> {
-    use BitConverterMethod as B;
-    Some(match m {
-        B::ToInt32 | B::ToUInt32 => Op::BcTo4Int,
-        B::ToInt64 | B::ToUInt64 => Op::BcTo8Int,
-        B::ToSingle => Op::BcToSingle,
-        B::ToDouble => Op::BcToDouble,
-        B::GetBytesI32 | B::GetBytesI64 => Op::BcGetBytes,
-    })
+    Some(Op::BitConverter(bitconverter::recognize(m)))
 }
 
 pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
     match op {
-        Op::MathMax
-        | Op::MathMin
-        | Op::MathAbs
-        | Op::MathSign
-        | Op::MathFloor
-        | Op::MathCeiling
-        | Op::MathRound
-        | Op::MathTruncate
-        | Op::MathSqrt
-        | Op::MathPow => math_apply(op, emu),
+        Op::Math(op) => math::apply(op, emu, insn),
+        Op::Convert(op) => convert::apply(op, emu, insn),
+        Op::BitConverter(op) => bitconverter::apply(op, emu, insn),
+        Op::Bits(op) => bits::apply(op, emu, insn),
         Op::Buffer(op) => buffer::apply(op, emu),
         Op::Array(op) => array::apply(op, emu, insn),
         Op::BaseCtor => {
@@ -194,13 +146,6 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             };
             emu.push(text);
             Some(())
-        }
-        Op::FromBase64 | Op::ToBase64 => base64_apply(op, emu),
-        Op::BcTo4Int | Op::BcTo8Int | Op::BcToSingle | Op::BcToDouble | Op::BcGetBytes => {
-            bitconverter_apply(op, emu)
-        }
-        Op::ToStringConv | Op::ToInt32Conv | Op::ToInt64Conv | Op::ToBooleanConv => {
-            convert_apply(op, emu)
         }
         Op::Integer(op) => integer::apply(op, emu, insn),
         Op::Char(op) => char::apply(op, emu, insn),

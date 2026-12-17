@@ -37,6 +37,7 @@ well_known_namespaces! {
     "System.Security.Permissions" => SystemSecurityPermissions(SystemSecurityPermissionsType),
     "System.Windows.Forms" => SystemWindowsForms(SystemWindowsFormsType),
     "System.Runtime" => SystemRuntime(SystemRuntimeType),
+    "System.Numerics" => SystemNumerics(SystemNumericsType),
     "System.Text" => SystemText(SystemTextType) nested {
         // <enclosing type variant> => <new WellKnown variant>(<nested sub-enum>)
         StringBuilder => StringBuilderNested(StringBuilderNestedType),

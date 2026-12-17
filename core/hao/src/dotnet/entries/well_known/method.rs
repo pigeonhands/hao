@@ -19,9 +19,9 @@
 use super::{
     ListNestedType, StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
     SystemDiagnosticsType, SystemGlobalizationType, SystemIoCompressionType, SystemIoType,
-    SystemReflectionType, SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
-    SystemSecurityCryptographyType, SystemTextType, SystemThreadingTasksType, SystemThreadingType,
-    SystemType, WellKnown,
+    SystemNumericsType, SystemReflectionType, SystemRuntimeCompilerServicesType,
+    SystemRuntimeInteropServicesType, SystemSecurityCryptographyType, SystemTextType,
+    SystemThreadingTasksType, SystemThreadingType, SystemType, WellKnown,
 };
 use crate::MethodRegistry;
 
@@ -477,6 +477,68 @@ pub enum BitConverterMethod {
     GetBytesI32,
     #[sig(static "GetBytes" (i64) -> [u8])]
     GetBytesI64,
+    #[sig(static "GetBytes" (bool) -> [u8])]
+    GetBytesBool,
+    #[sig(static "GetBytes" (char) -> [u8])]
+    GetBytesChar,
+    #[sig(static "GetBytes" (i16) -> [u8])]
+    GetBytesI16,
+    #[sig(static "GetBytes" (f64) -> [u8])]
+    GetBytesF64,
+    #[sig(static "ToInt16" ([u8], i32) -> i16)]
+    ToInt16,
+    #[sig(static "ToUInt16" ([u8], i32) -> u16)]
+    ToUInt16,
+    #[sig(static "ToChar" ([u8], i32) -> char)]
+    ToChar,
+    #[sig(static "ToBoolean" ([u8], i32) -> bool)]
+    ToBoolean,
+    #[sig(static "ToString" ([u8]) -> string)]
+    ToStringBytes,
+    #[sig(static "ToString" ([u8], i32, i32) -> string)]
+    ToStringRange,
+    #[sig(static "DoubleToInt64Bits" (f64) -> i64)]
+    DoubleToInt64Bits,
+    #[sig(static "Int64BitsToDouble" (i64) -> f64)]
+    Int64BitsToDouble,
+    #[sig(static "SingleToInt32Bits" (f32) -> i32)]
+    SingleToInt32Bits,
+    #[sig(static "Int32BitsToSingle" (i32) -> f32)]
+    Int32BitsToSingle,
+}
+
+/// `System.Numerics.BitOperations`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemNumericsType::BitOperations, member_of = WellKnownMethod::BitOperations)]
+pub enum BitOperationsMethod {
+    #[sig(static "PopCount" (u32) -> i32)]
+    PopCount,
+    #[sig(static "PopCount" (u64) -> i32)]
+    PopCountU64,
+    #[sig(static "LeadingZeroCount" (u32) -> i32)]
+    LeadingZeroCount,
+    #[sig(static "LeadingZeroCount" (u64) -> i32)]
+    LeadingZeroCountU64,
+    #[sig(static "TrailingZeroCount" (u32) -> i32)]
+    TrailingZeroCount,
+    #[sig(static "TrailingZeroCount" (u64) -> i32)]
+    TrailingZeroCountU64,
+    #[sig(static "Log2" (u32) -> i32)]
+    Log2,
+    #[sig(static "Log2" (u64) -> i32)]
+    Log2U64,
+    #[sig(static "RotateLeft" (u32, i32) -> u32)]
+    RotateLeft,
+    #[sig(static "RotateLeft" (u64, i32) -> u64)]
+    RotateLeftU64,
+    #[sig(static "RotateRight" (u32, i32) -> u32)]
+    RotateRight,
+    #[sig(static "RotateRight" (u64, i32) -> u64)]
+    RotateRightU64,
+    #[sig(static "IsPow2" (i32) -> bool)]
+    IsPow2,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -813,6 +875,40 @@ pub enum MathMethod {
     Sqrt,
     #[sig(static "Pow" (f64, f64) -> f64)]
     Pow,
+    #[sig(static "Max" (i64, i64) -> i64)]
+    MaxI64,
+    #[sig(static "Max" (f64, f64) -> f64)]
+    MaxF64,
+    #[sig(static "Max" (u32, u32) -> u32)]
+    MaxU32,
+    #[sig(static "Min" (i64, i64) -> i64)]
+    MinI64,
+    #[sig(static "Min" (f64, f64) -> f64)]
+    MinF64,
+    #[sig(static "Min" (u32, u32) -> u32)]
+    MinU32,
+    #[sig(static "Abs" (i64) -> i64)]
+    AbsI64,
+    #[sig(static "Abs" (f64) -> f64)]
+    AbsF64,
+    #[sig(static "Sign" (f64) -> i32)]
+    SignF64,
+    #[sig(static "Clamp" (i32, i32, i32) -> i32)]
+    ClampI32,
+    #[sig(static "Clamp" (f64, f64, f64) -> f64)]
+    ClampF64,
+    #[sig(static "DivRem" (i32, i32, (byref i32)) -> i32)]
+    DivRemI32,
+    #[sig(static "DivRem" (i64, i64, (byref i64)) -> i64)]
+    DivRemI64,
+    #[sig(static "BigMul" (i32, i32) -> i64)]
+    BigMul,
+    #[sig(static "Round" (f64, i32) -> f64)]
+    RoundDigits,
+    #[sig(static "Round" (f64, { SystemType::MidpointRounding }) -> f64)]
+    RoundMode,
+    #[sig(static "Round" (f64, i32, { SystemType::MidpointRounding }) -> f64)]
+    RoundDigitsMode,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -832,6 +928,36 @@ pub enum ConvertMethod {
     FromBase64String,
     #[sig(static "ToBase64String" ([u8]) -> string)]
     ToBase64String,
+    #[sig(static "ToString" (i32) -> string)]
+    ToStringI32,
+    #[sig(static "ToString" (i32, i32) -> string)]
+    ToStringBase,
+    #[sig(static "ToInt32" (f64) -> i32)]
+    ToInt32F64,
+    #[sig(static "ToInt32" (i64) -> i32)]
+    ToInt32I64,
+    #[sig(static "ToInt32" (string, i32) -> i32)]
+    ToInt32Base,
+    #[sig(static "ToInt64" (string, i32) -> i64)]
+    ToInt64Base,
+    #[sig(static "ToByte" (string) -> u8)]
+    ToByteStr,
+    #[sig(static "ToByte" (i32) -> u8)]
+    ToByteI32,
+    #[sig(static "ToSByte" (string) -> i8)]
+    ToSByteStr,
+    #[sig(static "ToInt16" (string) -> i16)]
+    ToInt16Str,
+    #[sig(static "ToUInt16" (string) -> u16)]
+    ToUInt16Str,
+    #[sig(static "ToUInt32" (string) -> u32)]
+    ToUInt32Str,
+    #[sig(static "ToUInt64" (string) -> u64)]
+    ToUInt64Str,
+    #[sig(static "ToChar" (i32) -> char)]
+    ToCharI32,
+    #[sig(static "ToDouble" (i32) -> f64)]
+    ToDoubleI32,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1332,6 +1458,7 @@ well_known_methods_aggregate! {
     RuntimeMethodHandle(RuntimeMethodHandleMethod) on SystemType::RuntimeMethodHandle,
     RuntimeHelpers(RuntimeHelpersMethod) on SystemRuntimeCompilerServicesType::RuntimeHelpers,
     Buffer(BufferMethod) on SystemType::Buffer,
+    BitOperations(BitOperationsMethod) on SystemNumericsType::BitOperations,
     Sha256(Sha256Method) on SystemSecurityCryptographyType::SHA256,
     Sha1(Sha1Method) on SystemSecurityCryptographyType::SHA1,
     Md5(Md5Method) on SystemSecurityCryptographyType::MD5,

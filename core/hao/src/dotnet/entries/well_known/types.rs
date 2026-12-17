@@ -884,6 +884,16 @@ pub enum SystemRuntimeType {
     GCLatencyMode,
 }
 
+/// Well-known types in the `System.Numerics` namespace. Each variant is the .NET
+/// type name.
+#[allow(non_camel_case_types, missing_docs)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[registry(namespace = "System.Numerics", module = SystemRuntime)]
+pub enum SystemNumericsType {
+    BitOperations,
+}
+
 /// Well-known types in the `System.Text` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]
