@@ -15,3 +15,6 @@ crates/hao-runtime-tests/dotnet/TestLib/bin/
 crates/hao-runtime-tests/dotnet/TestLib/obj/
 tests/hao-roundtrip/srmdump/bin/
 tests/hao-roundtrip/srmdump/obj/
+
+# Mono crash reports, written to the working directory of a crashed run
+mono_crash.*.json
