@@ -243,8 +243,7 @@ impl Cfg {
             locals: self.locals.clone(),
             init_locals: self.init_locals,
             max_stack: self.max_stack,
-            // The body is rebuilt from blocks, so any original sequence points
-            // and scopes no longer map; drop the debug info.
+            // Block-level reconstruction doesn't carry source debug info.
             debug: None,
         }
     }
@@ -326,8 +325,7 @@ impl Cfg {
             locals,
             init_locals: self.init_locals || !extra_locals.is_empty(),
             max_stack: self.max_stack,
-            // The body is rebuilt from blocks, so any original sequence points
-            // and scopes no longer map; drop the debug info.
+            // Block-level reconstruction doesn't carry source debug info.
             debug: None,
         }
     }

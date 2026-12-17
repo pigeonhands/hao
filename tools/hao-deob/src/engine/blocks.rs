@@ -304,8 +304,7 @@ impl Blocks {
             locals: self.locals.clone(),
             instructions: out,
             exception_handlers,
-            // The body is rebuilt from blocks, so any original sequence points
-            // and scopes no longer map; drop the debug info.
+            // Block-level reconstruction doesn't carry source debug info.
             debug: None,
         }
     }
