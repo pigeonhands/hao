@@ -214,4 +214,56 @@ mod tests {
         assert_eq!(read[1].constant_list, LocalConstantTableOffset(1));
         assert_eq!((read[1].start_offset, read[1].length), (4, 6));
     }
+
+    /// LocalVariable rows carry real columns (attributes u16, index u16, name
+    /// in #Strings), so the row is 6 bytes with small heaps — not the old
+    /// zero-byte stub. A following table (LocalConstant, the next table number)
+    /// must therefore read at the correct offset: the stub's 0-byte size would
+    /// have desynced it. Reading LocalConstant back correctly proves the sizing.
+    #[test]
+    fn local_variable_row_is_sized_and_does_not_desync_the_next_table() {
+        // LocalVariable (0x33) rows, then LocalConstant (0x34) rows, in table order.
+        let mut rows = Vec::new();
+        for (attributes, index, name) in [(1u16, 0u16, 10u16), (0, 1, 20)] {
+            rows.extend_from_slice(&attributes.to_le_bytes());
+            rows.extend_from_slice(&index.to_le_bytes());
+            rows.extend_from_slice(&name.to_le_bytes());
+        }
+        // One LocalConstant row: name #Strings=30, signature #Blob=40.
+        rows.extend_from_slice(&30u16.to_le_bytes());
+        rows.extend_from_slice(&40u16.to_le_bytes());
+        let data = stream(
+            TableExistsFlags::LocalVariable | TableExistsFlags::LocalConstant,
+            &[2, 1],
+            &rows,
+        );
+        let tables = TablesStreams::from_reader(DataReader::new(&data)).unwrap();
+        assert_eq!(tables.header.table_locations.local_variable.row_size, 6);
+        assert_eq!(tables.header.table_locations.local_constant.row_size, 4);
+
+        let locals: Vec<LocalVariableTableRow> = tables
+            .row_iter(tables.header.table_locations.local_variable)
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(locals.len(), 2);
+        assert_eq!(
+            (locals[0].attributes, locals[0].index, locals[0].name),
+            (1, 0, StringsStreamOffset(10))
+        );
+        assert_eq!(
+            (locals[1].attributes, locals[1].index, locals[1].name),
+            (0, 1, StringsStreamOffset(20))
+        );
+
+        // Reads at the right offset only if LocalVariable consumed its 6 bytes/row.
+        let constants: Vec<LocalConstantTableRow> = tables
+            .row_iter(tables.header.table_locations.local_constant)
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(constants.len(), 1);
+        assert_eq!(constants[0].name, StringsStreamOffset(30));
+        assert_eq!(constants[0].signature, BlobStreamOffset(40));
+    }
 }
