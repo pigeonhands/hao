@@ -5,17 +5,16 @@
 //! A throw is matched in two passes, as the runtime does: the first finds the
 //! catching handler (running `filter` blocks to decide), the second runs the
 //! `finally`/`fault` blocks of the regions it exits, innermost first, and then
-//! enters the catch. An exception no handler of the frame catches runs those
-//! blocks and leaves the frame, for the caller's handlers to match. (The
-//! runtime would run a caller's filters before this frame's `finally` blocks;
-//! here they run after, which only differs when a filter observes state a
-//! `finally` changes.)
+//! enters the catch. An exception no handler of the frame catches leaves it
+//! *before* its blocks run: the frame is suspended, and its callers' handlers
+//! (filters included) are searched first. Once one catches, the suspended
+//! frames' blocks run, innermost frame first, then the catching frame's own.
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::{ExceptionHandler, HandlerKind};
 use hao::prelude::well_known::SystemType;
 
-use super::casts;
+use super::{casts, Suspended};
 use crate::emul::Emulator;
 use crate::intrinsics::exceptions;
 use crate::opcodes;
@@ -27,8 +26,16 @@ use hao::dotnet::il::{Instruction, OpCode};
 pub(super) enum Resume {
     /// Continue at this instruction.
     At(usize),
-    /// The exception leaves the frame.
-    Throw(Value),
+    /// No handler of the frame takes `exception`, thrown at `pc`: it leaves
+    /// the frame before the frame's `finally`/`fault` blocks run. `pending`
+    /// holds the frames it already left, innermost first.
+    Escape {
+        exception: Value,
+        pc: usize,
+        pending: Vec<Suspended>,
+    },
+    /// A suspended frame's `finally`/`fault` blocks are done.
+    Unwound,
     /// The outcome can't be decided (a `catch` type the value may or may not
     /// match, a malformed handler sequence): abandon the run.
     Bail,
@@ -40,8 +47,8 @@ enum After {
     Jump(usize),
     /// Enter the catch handler at this index with the exception.
     Catch(usize, Value),
-    /// The exception leaves the frame.
-    Throw(Value),
+    /// The frame's blocks for an escaped exception are done.
+    Unwound,
 }
 
 /// An exit in progress: the `finally`/`fault` blocks still to run, in order,
@@ -59,11 +66,12 @@ enum Active {
     /// A `finally` or `fault` block, with the rest of the exit it is part of.
     Finally { handler: usize, rest: Exit },
     /// A `filter` block deciding whether its handler takes the exception
-    /// thrown at `throw_pc`.
+    /// thrown at `throw_pc`, which already left the `pending` frames.
     Filter {
         handler: usize,
         exception: Value,
         throw_pc: usize,
+        pending: Vec<Suspended>,
     },
 }
 
@@ -72,10 +80,21 @@ enum Active {
 #[derive(Default)]
 pub(super) struct FrameEh {
     active: Vec<Active>,
+    /// Suspended frames whose exception is now caught (or swallowed by a
+    /// filter): their blocks run before this frame goes on.
+    finish: Vec<Suspended>,
 }
 
 fn in_try(handler: &ExceptionHandler, pc: usize) -> bool {
     (handler.try_start.0..handler.try_end.0).contains(&pc)
+}
+
+/// Whether an exception escaping the frame from `pc` has `finally` or
+/// `fault` blocks to run on its way out.
+pub(super) fn has_blocks_to_run(handlers: &[ExceptionHandler], pc: usize) -> bool {
+    handlers
+        .iter()
+        .any(|h| matches!(h.kind, HandlerKind::Finally | HandlerKind::Fault) && in_try(h, pc))
 }
 
 impl Active {
@@ -107,21 +126,39 @@ fn catches(exception: &Value, target: &TypeDefOrRef) -> Option<bool> {
 }
 
 impl FrameEh {
-    /// `exception` thrown at `pc`.
+    /// `exception` thrown at `pc`, after leaving the `pending` frames.
     pub(super) fn throw(
         &mut self,
         handlers: &[ExceptionHandler],
         pc: usize,
         exception: Value,
+        pending: Vec<Suspended>,
         emu: &mut Emulator,
     ) -> Resume {
         // An exception escaping a filter is swallowed: the filter declines.
         if let Some(top @ Active::Filter { .. }) = self.active.last() {
             if top.contains(handlers, pc) {
+                self.finish.extend(pending);
                 return self.end_filter(handlers, false, emu);
             }
         }
-        self.search(handlers, pc, exception, 0, emu)
+        self.search(handlers, pc, exception, 0, pending, emu)
+    }
+
+    /// The suspended frames to finish before this frame goes on.
+    pub(super) fn take_finish(&mut self) -> Vec<Suspended> {
+        std::mem::take(&mut self.finish)
+    }
+
+    /// The second pass for an exception that escaped this frame at `pc`: its
+    /// `finally`/`fault` blocks, innermost first.
+    pub(super) fn unwind_escaped(
+        &mut self,
+        handlers: &[ExceptionHandler],
+        pc: usize,
+        emu: &mut Emulator,
+    ) -> Resume {
+        self.unwind(handlers, pc, After::Unwound, emu)
     }
 
     /// `rethrow` in a catch handler: the exception it caught, thrown again.
@@ -136,7 +173,7 @@ impl FrameEh {
             _ => None,
         });
         match caught {
-            Some(exception) => self.throw(handlers, pc, exception, emu),
+            Some(exception) => self.throw(handlers, pc, exception, Vec::new(), emu),
             None => Resume::Bail,
         }
     }
@@ -192,25 +229,29 @@ impl FrameEh {
             handler,
             exception,
             throw_pc,
+            pending,
         }) = self.active.pop()
         else {
             return Resume::Bail;
         };
         if accepted {
+            self.finish.extend(pending);
             self.unwind(handlers, throw_pc, After::Catch(handler, exception), emu)
         } else {
-            self.search(handlers, throw_pc, exception, handler + 1, emu)
+            self.search(handlers, throw_pc, exception, handler + 1, pending, emu)
         }
     }
 
     /// The first pass: the handlers from index `from` (innermost first) whose
-    /// region holds `pc`, until one takes the exception.
+    /// region holds `pc`, until one takes the exception. Taken, the `pending`
+    /// frames it left are finished first; not taken, it escapes the frame.
     fn search(
         &mut self,
         handlers: &[ExceptionHandler],
         pc: usize,
         exception: Value,
         from: usize,
+        pending: Vec<Suspended>,
         emu: &mut Emulator,
     ) -> Resume {
         for (index, handler) in handlers.iter().enumerate().skip(from) {
@@ -220,7 +261,8 @@ impl FrameEh {
             match &handler.kind {
                 HandlerKind::Catch(target) => match catches(&exception, target) {
                     Some(true) => {
-                        return self.unwind(handlers, pc, After::Catch(index, exception), emu)
+                        self.finish.extend(pending);
+                        return self.unwind(handlers, pc, After::Catch(index, exception), emu);
                     }
                     Some(false) => {}
                     None => return Resume::Bail,
@@ -232,13 +274,18 @@ impl FrameEh {
                         handler: index,
                         exception,
                         throw_pc: pc,
+                        pending,
                     });
                     return Resume::At(start.0);
                 }
                 HandlerKind::Finally | HandlerKind::Fault => {}
             }
         }
-        self.unwind(handlers, pc, After::Throw(exception), emu)
+        Resume::Escape {
+            exception,
+            pc,
+            pending,
+        }
     }
 
     /// The second pass: the `finally` and `fault` blocks of the regions the
@@ -295,9 +342,9 @@ impl FrameEh {
                 self.active.push(Active::Caught { handler, exception });
                 Resume::At(start)
             }
-            After::Throw(exception) => {
+            After::Unwound => {
                 self.active.clear();
-                Resume::Throw(exception)
+                Resume::Unwound
             }
         }
     }

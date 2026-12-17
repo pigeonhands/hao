@@ -394,8 +394,11 @@ pub enum Step {
 pub(crate) enum Exit {
     /// It returned this value.
     Return(Value),
-    /// An exception left it.
-    Throw(Value),
+    /// An exception left it, and the frames in `pending` (innermost first,
+    /// this one last), whose `finally`/`fault` blocks haven't run yet.
+    Throw(Value, Vec<Suspended>),
+    /// A suspended frame's `finally`/`fault` blocks are done.
+    Unwound,
     /// It couldn't be evaluated.
     Bail,
 }
@@ -412,6 +415,65 @@ pub struct Ctx<'c, 'm> {
     pub report: &'c mut VmReport,
     pub code: &'c [Instruction],
     pub pc: usize,
+    /// The frames an exception thrown by this step's call already left, for
+    /// the frame's handlers to finish once one takes it.
+    pub(crate) pending: &'c mut Vec<Suspended>,
+}
+
+/// A frame being run: its method and body, machine state, exception-handling
+/// state and current instruction.
+pub(crate) struct FrameState<'b> {
+    method: Option<Entry<Method>>,
+    body: std::borrow::Cow<'b, MethodBody>,
+    emu: Emulator,
+    eh: eh::FrameEh,
+    pc: usize,
+    depth: usize,
+}
+
+/// A frame an exception left, thrown at `throw_pc`, before its `finally` and
+/// `fault` blocks ran: they run once a handler further out takes the
+/// exception (the runtime's second pass), or once nothing does.
+pub(crate) struct Suspended {
+    frame: FrameState<'static>,
+    throw_pc: usize,
+}
+
+/// Runs `pending`'s `finally`/`fault` blocks, innermost frame first. `false`
+/// if one couldn't be run, or threw an exception of its own out of its frame
+/// (the runtime would start a new search there; this stops the run).
+fn finish_all(
+    pending: Vec<Suspended>,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    report: &mut VmReport,
+) -> bool {
+    pending
+        .into_iter()
+        .all(|frame| finish(frame, opts, statics, report))
+}
+
+fn finish(
+    suspended: Suspended,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    report: &mut VmReport,
+) -> bool {
+    let Suspended {
+        mut frame,
+        throw_pc,
+    } = suspended;
+    let resume = frame
+        .eh
+        .unwind_escaped(&frame.body.exception_handlers, throw_pc, &mut frame.emu);
+    match resume {
+        eh::Resume::Unwound => true,
+        eh::Resume::At(to) => {
+            frame.pc = to;
+            matches!(drive(frame, opts, statics, report), Exit::Unwound)
+        }
+        _ => false,
+    }
 }
 
 /// Runs a frame to its return value; an exception that leaves it is a bail.
@@ -426,7 +488,12 @@ pub(crate) fn run(
 ) -> Option<Value> {
     match run_frame(method, body, args, opts, statics, depth, report) {
         Exit::Return(value) => Some(value),
-        Exit::Throw(_) | Exit::Bail => None,
+        // Nothing caught it: the frames it left still run their blocks.
+        Exit::Throw(_, pending) => {
+            finish_all(pending, opts, statics, report);
+            None
+        }
+        Exit::Unwound | Exit::Bail => None,
     }
 }
 
@@ -442,11 +509,14 @@ fn run_top(
 ) -> Option<Value> {
     match run_frame(Some(method), body, args, opts, statics, 0, report) {
         Exit::Return(value) => Some(value),
-        Exit::Throw(exception) => {
-            report.thrown = Some(crate::intrinsics::exceptions::describe(&exception));
+        // Nothing caught it: the frames it left still run their blocks.
+        Exit::Throw(exception, pending) => {
+            if finish_all(pending, opts, statics, report) {
+                report.thrown = Some(crate::intrinsics::exceptions::describe(&exception));
+            }
             None
         }
-        Exit::Bail => None,
+        Exit::Unwound | Exit::Bail => None,
     }
 }
 
@@ -459,8 +529,6 @@ pub(crate) fn run_frame(
     depth: usize,
     report: &mut VmReport,
 ) -> Exit {
-    // With a debugger the frame gets its own copy of the body (made when it's
-    // first changed), so an edit affects this run of this frame only.
     // Running a method of a type initializes the type first (its own static
     // constructor excepted).
     if let Some(method) = method {
@@ -472,16 +540,35 @@ pub(crate) fn run_frame(
             }
         }
     }
-    let mut body = std::borrow::Cow::Borrowed(body);
     let mut emu = Emulator::with_max_stack(args.len(), body.locals.len(), body.max_stack as usize);
     emu.max_array_len = Some(opts.limits.array_len);
     for (i, a) in args.iter().enumerate() {
         emu.set_arg(i, a.clone());
     }
+    let frame = FrameState {
+        method: method.cloned(),
+        body: std::borrow::Cow::Borrowed(body),
+        emu,
+        eh: eh::FrameEh::default(),
+        pc: 0,
+        depth,
+    };
+    drive(frame, opts, statics, report)
+}
 
-    let mut eh = eh::FrameEh::default();
-    let mut pc = 0usize;
-    while pc < body.instructions.len() {
+/// Runs `frame` from its current instruction until it returns, an exception
+/// leaves it (suspending it), or, for a suspended frame being finished, its
+/// `finally`/`fault` blocks are done.
+fn drive(
+    mut frame: FrameState<'_>,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    report: &mut VmReport,
+) -> Exit {
+    let depth = frame.depth;
+    let mut pending = Vec::new();
+    while frame.pc < frame.body.instructions.len() {
+        let pc = frame.pc;
         // The step budget is cumulative across nested calls (`report.steps` is
         // shared), so a deep call chain can't multiply the allowance.
         report.steps += 1;
@@ -489,19 +576,21 @@ pub(crate) fn run_frame(
             report.limit_hit = Some(Limit::Steps);
             return Exit::Bail;
         }
+        // With a debugger the frame gets its own copy of the body (made when
+        // it's first changed), so an edit affects this run of this frame only.
         if let Some(hook) = opts.host.debug {
-            let mut frame = Frame {
-                method,
+            let mut debug_frame = Frame {
+                method: frame.method.as_ref(),
                 depth,
                 pc,
-                emu: &mut emu,
-                body: body.to_mut(),
+                emu: &mut frame.emu,
+                body: frame.body.to_mut(),
                 statics,
             };
-            match hook.step(&mut frame) {
+            match hook.step(&mut debug_frame) {
                 DebugAction::Continue => {}
                 DebugAction::Jump(to) => {
-                    pc = to;
+                    frame.pc = to;
                     continue;
                 }
                 DebugAction::Stop => {
@@ -510,7 +599,7 @@ pub(crate) fn run_frame(
                 }
             }
         }
-        let code: &[Instruction] = &body.instructions;
+        let code: &[Instruction] = &frame.body.instructions;
         let insn = &code[pc];
         let mut ctx = Ctx {
             opts,
@@ -519,16 +608,18 @@ pub(crate) fn run_frame(
             report,
             code,
             pc,
+            pending: &mut pending,
         };
+        let emu = &mut frame.emu;
         // Dispatch through the VM's per-opcode handle when one is installed;
         // with none, every opcode uses its built-in semantics.
         let step = match opts.vm {
-            None => builtin_step(insn, &mut emu, &mut ctx),
+            None => builtin_step(insn, emu, &mut ctx),
             Some(vm) => {
                 vm.observe(insn);
                 match vm.handle(insn.opcode) {
-                    OpCodeHandle::Default => builtin_step(insn, &mut emu, &mut ctx),
-                    OpCodeHandle::Handler(f) => f(insn, &mut emu, &mut ctx),
+                    OpCodeHandle::Default => builtin_step(insn, emu, &mut ctx),
+                    OpCodeHandle::Handler(f) => f(insn, emu, &mut ctx),
                     // A disabled opcode is unavailable in this VM: record which
                     // one and stop. The on-missing policy decides only how the
                     // explained entry surfaces it.
@@ -539,23 +630,61 @@ pub(crate) fn run_frame(
                 }
             }
         };
-        let handlers = &body.exception_handlers;
+        let handlers = &frame.body.exception_handlers;
+        let eh = &mut frame.eh;
         let resume = match step {
             Step::Advance => eh::Resume::At(pc + 1),
             Step::Jump(to) => eh::Resume::At(to),
             Step::Return(v) => return Exit::Return(v),
             Step::Bail => return Exit::Bail,
-            Step::Throw(exception) => eh.throw(handlers, pc, exception, &mut emu),
-            Step::Rethrow => eh.rethrow(handlers, pc, &mut emu),
-            Step::Leave(target) => eh.leave(handlers, pc, target, &mut emu),
-            Step::EndFinally => eh.end_finally(handlers, &mut emu),
-            Step::EndFilter(accepted) => eh.end_filter(handlers, accepted, &mut emu),
+            Step::Throw(exception) => {
+                eh.throw(handlers, pc, exception, std::mem::take(&mut pending), emu)
+            }
+            Step::Rethrow => eh.rethrow(handlers, pc, emu),
+            Step::Leave(target) => eh.leave(handlers, pc, target, emu),
+            Step::EndFinally => eh.end_finally(handlers, emu),
+            Step::EndFilter(accepted) => eh.end_filter(handlers, accepted, emu),
         };
+        // A handler took an exception that left callees: their blocks run
+        // first, before any of this frame's.
+        let caught = eh.take_finish();
+        if !finish_all(caught, opts, statics, report) {
+            return Exit::Bail;
+        }
         match resume {
-            eh::Resume::At(to) => pc = to,
-            eh::Resume::Throw(exception) => return Exit::Throw(exception),
+            eh::Resume::At(to) => frame.pc = to,
+            eh::Resume::Unwound => return Exit::Unwound,
+            eh::Resume::Escape {
+                exception,
+                pc,
+                mut pending,
+            } => {
+                // Kept only with blocks still to run, so a frame with none
+                // doesn't copy its body.
+                if eh::has_blocks_to_run(&frame.body.exception_handlers, pc) {
+                    pending.push(Suspended {
+                        frame: frame.into_owned(),
+                        throw_pc: pc,
+                    });
+                }
+                return Exit::Throw(exception, pending);
+            }
             eh::Resume::Bail => return Exit::Bail,
         }
     }
     Exit::Bail
+}
+
+impl FrameState<'_> {
+    /// The frame with its own copy of the body, to outlive the call that ran it.
+    fn into_owned(self) -> FrameState<'static> {
+        FrameState {
+            method: self.method,
+            body: std::borrow::Cow::Owned(self.body.into_owned()),
+            emu: self.emu,
+            eh: self.eh,
+            pc: self.pc,
+            depth: self.depth,
+        }
+    }
 }

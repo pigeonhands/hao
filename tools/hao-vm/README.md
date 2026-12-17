@@ -384,6 +384,14 @@ leaves run first, innermost first. `leave` runs the `finally` blocks it exits, a
 throws the caught exception again. An exception no handler of a method catches leaves it for the
 caller's handlers.
 
+As in the runtime, this happens in two passes across calls: the callers' handlers, filters
+included, are searched before any `finally` block of the methods the exception left runs. So a
+caller's filter sees the state from before a callee's `finally` changed it. Two cases differ
+from the runtime and stop the run instead:
+- a `finally` block run in the second pass throws an exception out of its own method;
+- an exception leaves a method that was passed a `ref` to a caller's local, while that method
+  still has `finally` blocks to run.
+
 BCL exceptions are modeled: `new InvalidOperationException("…")`, `Exception.Message`, and the
 hierarchy a `catch (ArgumentException)` matches against. An in-module exception type keeps the
 message its base constructor got. The runtime's own faults throw too: a failed cast, `throw

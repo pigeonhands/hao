@@ -25,6 +25,7 @@ pub(super) fn builtin_step_inner(
     let code = ctx.code;
     let statics = &mut *ctx.statics;
     let report = &mut *ctx.report;
+    let pending = &mut *ctx.pending;
     let next = match insn.opcode {
         // Reaching `ret` is a successful completion: return the value on the
         // stack (possibly `Unknown`, e.g. for a `void` method). A `Bail` is
@@ -270,7 +271,10 @@ pub(super) fn builtin_step_inner(
             }
             if callee_method(token).is_some() {
                 match construct(insn, emu, opts, statics, depth, report) {
-                    CallEval::Threw(exception) => return Some(Step::Throw(exception)),
+                    CallEval::Threw(exception, left) => {
+                        *pending = left;
+                        return Some(Step::Throw(exception));
+                    }
                     CallEval::Unevaluable => return None,
                     CallEval::Value(_) | CallEval::Void => {}
                 }
@@ -289,7 +293,7 @@ pub(super) fn builtin_step_inner(
             let insn = redirected.as_ref().unwrap_or(insn);
             if let Some(method) = dispatch::override_for(insn, emu) {
                 let result = invoke(&method, emu, opts, statics, depth, report);
-                return called(result, emu);
+                return called(result, emu, pending);
             }
             let Operand::Token(token) = &insn.operand else {
                 return None;
@@ -321,7 +325,7 @@ pub(super) fn builtin_step_inner(
                 // sharing the static store (so a cctor can run a decoder).
                 Some(method) => {
                     let result = invoke(&method, emu, opts, statics, depth, report);
-                    return called(result, emu);
+                    return called(result, emu, pending);
                 }
                 // A BCL method with no IL to interpret: consume its
                 // arguments per the signature and yield Unknown.
@@ -385,13 +389,16 @@ pub(super) fn builtin_step_inner(
 }
 
 /// The step after an in-module call: its result pushed, or its exception
-/// thrown.
-fn called(result: CallEval, emu: &mut Emulator) -> Option<Step> {
+/// thrown, with the frames it left in `pending`.
+fn called(result: CallEval, emu: &mut Emulator, pending: &mut Vec<Suspended>) -> Option<Step> {
     match result {
         CallEval::Value(v) => emu.push(v),
         CallEval::Void => {}
         CallEval::Unevaluable => return None,
-        CallEval::Threw(exception) => return Some(Step::Throw(exception)),
+        CallEval::Threw(exception, left) => {
+            *pending = left;
+            return Some(Step::Throw(exception));
+        }
     }
     Some(Step::Advance)
 }

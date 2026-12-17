@@ -341,3 +341,180 @@ fn an_uncaught_exception_is_reported() {
         other => panic!("expected an uncaught exception, got {other:?}"),
     }
 }
+
+#[test]
+fn a_callers_filter_runs_before_a_callees_finally_blocks() {
+    // static int state, log;   (each step appends a digit to log)
+    // Inner()  { try { state = 1; throw new InvalidOperationException("x"); }
+    //            finally { state = 2; log = log * 10 + 1; } }
+    // Middle() { try { Inner(); } finally { log = log * 10 + 2; } }
+    // Outer(bool accept) {
+    //     try { Middle(); }
+    //     catch when (Note(3 + state) && accept) { Note(5 + state); }
+    //     catch (Exception) { Note(6 + state); }
+    //     return log;
+    // }
+    // As .NET runs it: the filter sees state 1 (4), then the inner and middle
+    // finally blocks run (1, 2), then the handler sees state 2.
+    let mut module = module();
+    let b = bcl(&mut module);
+    let holder = module.add_static_class("Eh", "TwoPass").unwrap();
+    let static_int = |name: &str| {
+        MemberToken::Field(holder.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            name,
+            FieldSig { ty: TypeSig::INT32 },
+        )))
+    };
+    let (state, log) = (static_int("state"), static_int("log"));
+    // log = log * 10 + <the int on the stack>
+    let note = {
+        let log = log.clone();
+        move |e: &mut Emitter| {
+            e.ldsfld(log.clone())
+                .ldc_i4(10)
+                .op(OpCode::Mul)
+                .op(OpCode::Add);
+            e.stsfld(log.clone());
+        }
+    };
+    let add = |name: &str, params: Vec<TypeSig>, body: MethodBody| {
+        holder.add_method(
+            Method::public_static(name, MethodSig::new_static(TypeSig::INT32, params))
+                .with_body(body),
+        )
+    };
+    let inner = add(
+        "Inner",
+        vec![],
+        Emitter::build({
+            let (state, note) = (state.clone(), note.clone());
+            move |e| {
+                try_finally(
+                    e,
+                    |e| {
+                        e.ldc_i4(1).stsfld(state.clone());
+                        e.ldstr("x").newobj(b.new_invalid_operation.clone());
+                        e.op(OpCode::Throw);
+                    },
+                    |e| {
+                        e.ldc_i4(2).stsfld(state.clone());
+                        e.ldc_i4(1);
+                        note(e);
+                    },
+                );
+                e.ldc_i4(0).ret();
+            }
+        }),
+    );
+    let middle = add(
+        "Middle",
+        vec![],
+        Emitter::build({
+            let note = note.clone();
+            move |e| {
+                try_finally(
+                    e,
+                    |e| {
+                        e.call(inner).op(OpCode::Pop);
+                    },
+                    |e| {
+                        e.ldc_i4(2);
+                        note(e);
+                    },
+                );
+                e.ldc_i4(0).ret();
+            }
+        }),
+    );
+    let exception = b.exception.clone();
+    let outer = add(
+        "Outer",
+        vec![TypeSig::INT32],
+        Emitter::build(move |e| {
+            let [start, filter, filtered, catch, end] = [(); 5].map(|_| e.label());
+            // The run doesn't initialize types, so the statics start unknown.
+            e.ldc_i4(0).stsfld(state.clone());
+            e.ldc_i4(0).stsfld(log.clone());
+            e.mark(start);
+            e.call(middle).op(OpCode::Pop).branch(OpCode::Leave, end);
+            e.mark(filter);
+            e.pop().ldc_i4(3).ldsfld(state.clone()).op(OpCode::Add);
+            note(e);
+            e.ldarg(0).op(OpCode::Endfilter);
+            e.mark(filtered);
+            e.pop().ldc_i4(5).ldsfld(state.clone()).op(OpCode::Add);
+            note(e);
+            e.branch(OpCode::Leave, end);
+            e.mark(catch);
+            e.pop().ldc_i4(6).ldsfld(state.clone()).op(OpCode::Add);
+            note(e);
+            e.branch(OpCode::Leave, end);
+            e.mark(end);
+            e.ldsfld(log).ret();
+            e.exception_filter(start, filter, filter, filtered, catch);
+            e.exception_handler(Some(exception), start, filter, catch, end);
+        }),
+    );
+    // The filter accepts: its handler runs.
+    assert_eq!(run_method(&outer, &[Value::I32(1)]), Some(Value::I32(4127)));
+    // The filter declines: the catch after it takes the exception.
+    assert_eq!(run_method(&outer, &[Value::I32(0)]), Some(Value::I32(4128)));
+}
+
+#[test]
+fn a_ref_argument_survives_a_throw_unless_a_finally_is_pending() {
+    // Set(ref int x) { [try {] x = 5; throw new InvalidOperationException("x"); [} finally {}] }
+    // Caller() { int x = 0; try { Set(ref x); } catch (Exception) {} return x; }
+    let mut module = module();
+    let b = bcl(&mut module);
+    let holder = module.add_static_class("Eh", "Ref").unwrap();
+    let sig = MethodSig::new_static(
+        TypeSig::INT32,
+        vec![TypeSig::ByRef(Box::new(TypeSig::INT32))],
+    );
+    let caller = |name: &str, with_finally: bool| {
+        let throw_ctor = b.new_invalid_operation.clone();
+        let set = holder.add_method(
+            Method::public_static(format!("Set{name}"), sig.clone()).with_body(Emitter::build(
+                move |e| {
+                    let body = |e: &mut Emitter| {
+                        e.ldarg(0).ldc_i4(5).op(OpCode::Stind_I4);
+                        e.ldstr("x").newobj(throw_ctor).op(OpCode::Throw);
+                    };
+                    if with_finally {
+                        try_finally(e, body, |_| {});
+                    } else {
+                        body(e);
+                    }
+                    e.ldc_i4(0).ret();
+                },
+            )),
+        );
+        let exception = b.exception.clone();
+        holder.add_method(
+            Method::public_static(name, MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+                Emitter::build(move |e| {
+                    let x = e.declare_local(TypeSig::INT32);
+                    let [start, catch, end] = [(); 3].map(|_| e.label());
+                    e.ldc_i4(0).stloc(x);
+                    e.mark(start);
+                    e.ldloca(x)
+                        .call(set)
+                        .op(OpCode::Pop)
+                        .branch(OpCode::Leave, end);
+                    e.mark(catch);
+                    e.pop().branch(OpCode::Leave, end);
+                    e.mark(end);
+                    e.ldloc(x).ret();
+                    e.exception_handler(Some(exception), start, catch, catch, end);
+                }),
+            ),
+        )
+    };
+    let plain = caller("Plain", false);
+    let pending = caller("Pending", true);
+    assert_eq!(run_method(&plain, &[]), Some(Value::I32(5)));
+    // The callee's finally would run after the copy back to `x`.
+    assert_eq!(run_method(&pending, &[]), None);
+}

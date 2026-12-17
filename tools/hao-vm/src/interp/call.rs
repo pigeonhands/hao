@@ -142,8 +142,9 @@ pub(super) enum CallEval {
     Void,
     /// The callee can't be interpreted — abandon the whole evaluation.
     Unevaluable,
-    /// An exception left the callee.
-    Threw(Value),
+    /// An exception left the callee, and the frames in the list, whose
+    /// `finally`/`fault` blocks haven't run yet.
+    Threw(Value, Vec<Suspended>),
 }
 
 /// Runs an in-module `method` recursively: pops its arguments (and receiver, for
@@ -240,6 +241,7 @@ pub(super) fn invoke(
         depth + 1,
         report,
     );
+    let has_write_back = !write_back.is_empty();
     for (n, cell) in write_back {
         let value = cell.borrow()[0].clone();
         emu.set_local(n, value);
@@ -248,8 +250,12 @@ pub(super) fn invoke(
         // A real bail: the method couldn't be fully interpreted, so its side
         // effects are incomplete and any result untrustworthy — abandon the whole
         // evaluation rather than silently proceed with half-applied state.
-        Exit::Bail => CallEval::Unevaluable,
-        Exit::Throw(exception) => CallEval::Threw(exception),
+        Exit::Bail | Exit::Unwound => CallEval::Unevaluable,
+        // The callee's `finally` blocks run later, once a handler further out
+        // is found, and a write they make through a `ref` to one of this
+        // frame's locals would miss the copy back above.
+        Exit::Throw(_, pending) if !pending.is_empty() && has_write_back => CallEval::Unevaluable,
+        Exit::Throw(exception, pending) => CallEval::Threw(exception, pending),
         // Reached `ret`: fold a known return value; an unknown return can't be
         // folded. A void method that completed ran purely for its side effects.
         Exit::Return(v) if returns_value => {
@@ -326,7 +332,7 @@ fn construct_object(
             emu.push(Value::Object(obj));
             Some(CallEval::Void)
         }
-        Exit::Throw(exception) => Some(CallEval::Threw(exception)),
-        Exit::Bail => None,
+        Exit::Throw(exception, pending) => Some(CallEval::Threw(exception, pending)),
+        Exit::Bail | Exit::Unwound => None,
     }
 }
