@@ -36,13 +36,16 @@ pub(crate) enum Import {
         value_type: bool,
         ty: Expr,
     },
-    /// `[kind] name = <impl Into<WellKnownMethod>>` — a callable method. `kind`
-    /// (`static`/`instance`/`virtual`) is optional; when `None` it is derived from
-    /// the catalog (static → `Static`, instance → `Virtual`).
+    /// `[kind] name[<Args>] = <impl Into<WellKnownMethod>>` — a callable method.
+    /// `kind` (`static`/`instance`/`virtual`) is optional; when `None` it is
+    /// derived from the catalog (static → `Static`, instance → `Virtual`).
+    /// `<Args>` instantiates a generic method (`IndexOf<i32> = ArrayMethod::IndexOf`
+    /// imports `Array.IndexOf<int>`, a `MethodSpec`).
     Method {
         name: Ident,
         kind: Option<Ident>,
         wk: Expr,
+        method_args: Vec<LocalType>,
     },
     /// `class <TypePath> { [kind] <WellKnownMethod>, .. }` — imports the type and
     /// its methods. A `static` method (the default) is callable type-qualified as

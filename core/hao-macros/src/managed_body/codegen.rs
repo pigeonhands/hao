@@ -270,6 +270,9 @@ fn emit_args(args: &[Arg], ctx: &GroupCtx) -> TokenStream {
     out
 }
 
+/// Declares the local a `let` binds. Emitted right before the store of its
+/// value, after the right-hand side, so `let x = x + 1;` reads the shadowed `x`
+/// (declaring only reserves a slot; it emits no IL).
 fn declare_local(dst: &Ident, ty: &LocalType) -> TokenStream {
     let sig = ty.type_sig();
     quote! {
@@ -329,7 +332,7 @@ fn emit_stmt(
     match s {
         Stmt::LetStr { dst, ty, s } => {
             let decl = declare_local(dst, ty);
-            quote! { #decl __e.ldstr(#s); #dst.store(__e); }
+            quote! { __e.ldstr(#s); #decl #dst.store(__e); }
         }
         Stmt::LetLen { dst, arr } => quote! {
             let #dst: ::hao::dotnet::il::ManagedLocal =
@@ -347,13 +350,13 @@ fn emit_stmt(
         } => {
             let decl = declare_local(dst, ty);
             let call = emit_recv_call(recv, m, args, ctx);
-            quote! { #decl #call #dst.store(__e); }
+            quote! { #call #decl #dst.store(__e); }
         }
         Stmt::LetCall { dst, ty, m, args } => {
             let decl = declare_local(dst, ty);
             let a = emit_args(args, ctx);
             let call = emit_call(m);
-            quote! { #decl #a #call #dst.store(__e); }
+            quote! { #a #call #decl #dst.store(__e); }
         }
         Stmt::LetNewObj {
             dst,
@@ -367,7 +370,7 @@ fn emit_stmt(
                 let decl = declare_local(dst, ty);
                 let a = emit_args(args, ctx);
                 let call = emit_call(&group_method_ident(&type_name.to_string(), ctor));
-                quote! { #decl #a #call #dst.store(__e); }
+                quote! { #a #call #decl #dst.store(__e); }
             }
             None => {
                 let msg = format!(
@@ -385,15 +388,14 @@ fn emit_stmt(
         } => {
             let decl = declare_local(dst, ty);
             quote! {
-                #decl
                 { let #binding: &mut ::hao::dotnet::il::Emitter = &mut *__e; #body }
-                #dst.store(__e);
+                #decl #dst.store(__e);
             }
         }
         Stmt::LetArrayIndex { dst, ty, arr, idx } => {
             let decl = declare_local(dst, ty);
             let push = idx.emit_push();
-            quote! { #decl #arr.load(__e); #push #arr.load_elem(__e); #dst.store(__e); }
+            quote! { #arr.load(__e); #push #arr.load_elem(__e); #decl #dst.store(__e); }
         }
         Stmt::LetArrayAlloc { dst, ty, n } => {
             let LocalType::Array(elem) = ty else {
@@ -404,7 +406,7 @@ fn emit_stmt(
             let decl = declare_local(dst, ty);
             let push = n.emit_push();
             let tok = type_token_ref(elem);
-            quote! { #decl #push __e.newarr(#tok); #dst.store(__e); }
+            quote! { #push __e.newarr(#tok); #decl #dst.store(__e); }
         }
         Stmt::LetBox { dst, ty, src } => {
             let decl = declare_local(dst, ty);
@@ -415,7 +417,7 @@ fn emit_stmt(
                 }
                 None => quote!(#src.load(__e);),
             };
-            quote! { #decl #push #dst.store(__e); }
+            quote! { #push #decl #dst.store(__e); }
         }
         Stmt::LetCast {
             dst,
@@ -431,22 +433,21 @@ fn emit_stmt(
             } else {
                 quote!(__e.castclass(#tok);)
             };
-            quote! { #decl #src.load(__e); #cast #dst.store(__e); }
+            quote! { #src.load(__e); #cast #decl #dst.store(__e); }
         }
         Stmt::LetTypeof { dst, ty, target } => {
             let decl = declare_local(dst, ty);
             let tok = type_token_ref(target);
             quote! {
-                #decl
                 __e.ldtoken(#tok);
                 __e.call(__gettypefromhandle.clone());
-                #dst.store(__e);
+                #decl #dst.store(__e);
             }
         }
         Stmt::LetBoxedParams { dst, ty } => {
             let decl = declare_local(dst, ty);
             let seq = emit_boxed_params(ctx);
-            quote! { #decl #seq #dst.store(__e); }
+            quote! { #seq #decl #dst.store(__e); }
         }
         Stmt::InitArray {
             arr,
@@ -464,12 +465,12 @@ fn emit_stmt(
         Stmt::LetConst { dst, ty, v } => {
             let decl = declare_local(dst, ty);
             let push = emit_const(ty, v);
-            quote! { #decl #push #dst.store(__e); }
+            quote! { #push #decl #dst.store(__e); }
         }
         Stmt::LetBinop { dst, ty, a, op, b } => {
             let decl = declare_local(dst, ty);
             let (pa, pb) = (a.emit_push(), b.emit_push());
-            quote! { #decl #pa #pb __e.op(::hao::dotnet::il::OpCode::#op); #dst.store(__e); }
+            quote! { #pa #pb __e.op(::hao::dotnet::il::OpCode::#op); #decl #dst.store(__e); }
         }
         Stmt::LetField {
             dst,
@@ -479,7 +480,7 @@ fn emit_stmt(
         } => {
             let decl = declare_local(dst, ty);
             let token = field_token_ident(obj, field);
-            quote! { #decl #obj.load(__e); __e.ldfld(#token.clone()); #dst.store(__e); }
+            quote! { #obj.load(__e); __e.ldfld(#token.clone()); #decl #dst.store(__e); }
         }
         Stmt::LetFieldAddr {
             dst,
@@ -489,7 +490,7 @@ fn emit_stmt(
         } => {
             let decl = declare_local(dst, ty);
             let token = field_token_ident(obj, field);
-            quote! { #decl #obj.load(__e); __e.ldflda(#token.clone()); #dst.store(__e); }
+            quote! { #obj.load(__e); __e.ldflda(#token.clone()); #decl #dst.store(__e); }
         }
         Stmt::LetStaticField {
             dst,
@@ -499,7 +500,7 @@ fn emit_stmt(
         } => {
             let decl = declare_local(dst, ty);
             let token = static_field_token_ident(type_name, field);
-            quote! { #decl __e.ldsfld(#token.clone()); #dst.store(__e); }
+            quote! { __e.ldsfld(#token.clone()); #decl #dst.store(__e); }
         }
         Stmt::StaticFieldStore {
             type_name,
@@ -1008,8 +1009,14 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                     let #name: ::hao::dotnet::signature::TypeSig = #sig;
                 });
             }
-            Import::Method { name, kind, wk } => {
-                out.extend(emit_wk_method(name, kind, &quote!(#wk))?);
+            Import::Method {
+                name,
+                kind,
+                wk,
+                method_args,
+            } => {
+                let arg_sigs: Vec<TokenStream> = method_args.iter().map(|a| a.type_sig()).collect();
+                out.extend(emit_wk_method(name, kind, &quote!(#wk), &arg_sigs)?);
             }
             // `class Type { [kind] M, .. }`: the type (usable in sigs) + its
             // methods, each bound as `__g_Type_M` (mangled by type so same-named
@@ -1034,7 +1041,7 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                 for (m, kind, wk) in methods {
                     let gid = group_method_ident(&type_name.to_string(), &m.to_string());
                     if arg_sigs.is_empty() {
-                        out.extend(emit_wk_method(&gid, kind, &quote!(#wk))?);
+                        out.extend(emit_wk_method(&gid, kind, &quote!(#wk), &[])?);
                     } else {
                         // A generic-instance group: each method is imported
                         // instantiated for the group's type arguments.
@@ -1067,6 +1074,7 @@ fn emit_wk_method(
     name: &Ident,
     kind: &Option<Ident>,
     wk: &TokenStream,
+    method_arg_sigs: &[TokenStream],
 ) -> syn::Result<TokenStream> {
     let kind_toks = match kind {
         Some(k) => {
@@ -1077,12 +1085,18 @@ fn emit_wk_method(
             ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).default_call_kind()
         ),
     };
+    // A generic method is imported instantiated (a `MethodSpec`).
+    let import = if method_arg_sigs.is_empty() {
+        quote!(__module.import_well_known_method(__wk)?)
+    } else {
+        quote!(__module.import_well_known_method_generic(__wk, &[], &[ #(#method_arg_sigs),* ])?)
+    };
     Ok(quote! {
         #[allow(non_snake_case, unused_variables)]
         let #name: ::hao::dotnet::il::ManagedMethod = {
             let __wk = #wk;
             ::hao::dotnet::il::ManagedMethod::new(
-                __module.import_well_known_method(__wk)?,
+                #import,
                 #kind_toks,
             )
         };

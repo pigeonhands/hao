@@ -60,14 +60,16 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
         Ok((res, quote!(#name = &#local)))
     }
 
-    // Like `method`, but for a method of a generic instance: imported instantiated
-    // for `type_arg_sigs` via `import_well_known_method_generic`.
+    // Like `method`, but instantiated via `import_well_known_method_generic`: a
+    // method of a generic instance (`type_arg_sigs`) and/or a generic method
+    // (`method_arg_sigs`).
     fn method_generic(
         name: &syn::Ident,
         local: &syn::Ident,
         kind: &Option<syn::Ident>,
         wk: TokenStream,
         type_arg_sigs: &[TokenStream],
+        method_arg_sigs: &[TokenStream],
     ) -> syn::Result<(TokenStream, TokenStream)> {
         let k = kind_expr(kind)?;
         let res = quote! {
@@ -78,7 +80,7 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                     __module.import_well_known_method_generic(
                         __wk,
                         &[ #(#type_arg_sigs),* ],
-                        &[],
+                        &[ #(#method_arg_sigs),* ],
                     )?,
                     #k,
                 )
@@ -110,9 +112,19 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 };
                 type_entries.push(quote!(#name: #kind(#local.clone())));
             }
-            Import::Method { name, kind, wk } => {
-                let (res, entry) =
-                    method(name, &format_ident!("__wkm_{}", name), kind, quote!(#wk))?;
+            Import::Method {
+                name,
+                kind,
+                wk,
+                method_args,
+            } => {
+                let local = format_ident!("__wkm_{}", name);
+                let (res, entry) = if method_args.is_empty() {
+                    method(name, &local, kind, quote!(#wk))?
+                } else {
+                    let sigs: Vec<TokenStream> = method_args.iter().map(|a| a.type_sig()).collect();
+                    method_generic(name, &local, kind, quote!(#wk), &[], &sigs)?
+                };
                 resolution.extend(res);
                 imported_entries.push(entry);
             }
@@ -142,7 +154,7 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                     let (res, entry) = if arg_sigs.is_empty() {
                         method(&gname, &local, kind, quote!(#wk))?
                     } else {
-                        method_generic(&gname, &local, kind, quote!(#wk), &arg_sigs)?
+                        method_generic(&gname, &local, kind, quote!(#wk), &arg_sigs, &[])?
                     };
                     resolution.extend(res);
                     imported_entries.push(entry);

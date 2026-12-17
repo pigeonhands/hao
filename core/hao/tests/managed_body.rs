@@ -1396,3 +1396,57 @@ fn field_addr_matches_hand_built() {
     assert_eq!(generated.locals, expected.locals);
     assert_eq!(generated.instructions, expected.instructions);
 }
+
+/// A shadowing `let` reads the previous binding on its right-hand side, as in
+/// Rust: `let y = y + x;` loads the first `y`, then stores into a new local.
+#[test]
+fn shadowing_let_reads_the_previous_binding() {
+    let body = hao::managed_body! {
+        params(x: i32),
+        result: i32,
+        body {
+            let y: i32 = x + x;
+            let y: i32 = y + x;
+            return y;
+        },
+    };
+    let ops: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+    // x (local 0) + x -> first y (local 2); first y + x -> second y (local 3).
+    let second = [
+        OpCode::Stloc_2,
+        OpCode::Ldloc_2,
+        OpCode::Ldloc_0,
+        OpCode::Add,
+        OpCode::Stloc_3,
+    ];
+    assert!(
+        ops.windows(second.len()).any(|w| w == second),
+        "the shadowing let must read the first y: {ops:?}"
+    );
+}
+
+/// `Name<Args> = <generic method>` imports the method instantiated (a
+/// `MethodSpec`), so `IndexOf(..)` calls `Array.IndexOf<int>`.
+#[test]
+fn generic_method_import_instantiates_a_method_spec() {
+    use hao::dotnet::il::{MemberToken, Operand};
+    use hao::prelude::well_known::ArrayMethod;
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import { IndexOf<i32> = ArrayMethod::IndexOf; }
+        params(xs: [i32], x: i32),
+        result: i32,
+        body { result = IndexOf(xs, x); },
+    }
+    .unwrap();
+    let spec = body
+        .instructions
+        .iter()
+        .find_map(|i| match &i.operand {
+            Operand::Token(MemberToken::MethodSpec(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("a MethodSpec call");
+    assert_eq!(spec.get().instantiation, vec![TypeSig::INT32]);
+}

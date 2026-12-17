@@ -1101,14 +1101,20 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
                     _ => None,
                 }
             };
-            if let Some(kind) = kind {
+            let generic_method = {
+                let fork = content.fork();
+                fork.parse::<Ident>().is_ok() && fork.peek(Token![<])
+            };
+            if kind.is_some() || generic_method {
                 let name: Ident = content.parse()?;
+                let method_args = parse_method_args(&content)?;
                 content.parse::<Token![=]>()?;
                 let wk: Expr = content.parse()?;
                 out.push(Import::Method {
                     name,
-                    kind: Some(kind),
+                    kind,
                     wk,
+                    method_args,
                 });
             } else {
                 // `name = <wk>` (flat method, derived kind) or `<Path>;` (bare
@@ -1121,6 +1127,7 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
                         name: last_segment(&path)?,
                         kind: None,
                         wk,
+                        method_args: Vec::new(),
                     });
                 } else {
                     out.push(Import::Bare {
@@ -1135,6 +1142,22 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
         }
     }
     Ok(out)
+}
+
+/// A generic method import's `<A, B>` type arguments, if present.
+fn parse_method_args(input: ParseStream) -> syn::Result<Vec<LocalType>> {
+    let mut args = Vec::new();
+    if input.peek(Token![<]) {
+        input.parse::<Token![<]>()?;
+        while !input.peek(Token![>]) {
+            args.push(input.parse()?);
+            if input.peek(Token![,]) {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        input.parse::<Token![>]>()?;
+    }
+    Ok(args)
 }
 
 /// A path as an expression (for `corlib_type(<path>)`), so a bare `class
