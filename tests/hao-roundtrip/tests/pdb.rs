@@ -309,3 +309,104 @@ fn pe_and_pdb_pair_in_srm() {
     );
     assert!(link.matches, "SRM pairs the PE with its PDB");
 }
+
+/// A C# program with an `async` method and an iterator — the compiler emits a
+/// StateMachineMethod row and several CustomDebugInformation rows for each. hao
+/// reading that real `.pdb` must see exactly what SRM sees: the same documents,
+/// the same (MoveNext → Kickoff) pairs, and the same CustomDebugInformation kind
+/// GUIDs and payload lengths. This exercises the two debug tables on genuine
+/// compiler output, not hao's own writer.
+const ASYNC_SAMPLE: &str = r#"
+using System.Threading.Tasks;
+using System.Collections.Generic;
+
+namespace Sample
+{
+    public class Widget
+    {
+        public async Task<int> AddAsync(int a, int b)
+        {
+            await Task.Yield();
+            return a + b;
+        }
+
+        public IEnumerable<int> Count(int n)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                yield return i;
+            }
+        }
+    }
+}
+"#;
+
+#[test]
+#[ignore = "needs the dotnet SDK; run explicitly with --ignored"]
+fn hao_reads_a_real_compiler_pdb_like_srm() {
+    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("realpdb");
+    let Some((_pe, pdb)) = oracle::compile_csharp(ASYNC_SAMPLE, &scratch) else {
+        eprintln!("dotnet SDK unavailable; skipping");
+        return;
+    };
+    let Some(srm) = oracle::pdbdump(&pdb, &scratch) else {
+        eprintln!("srmdump unavailable; skipping");
+        return;
+    };
+
+    let pdb = PortablePdb::from_bytes(&pdb).expect("hao reads the compiler PDB");
+
+    // Documents: hao resolves the same source paths SRM does.
+    let mut hao_docs: Vec<String> = pdb
+        .documents()
+        .iter()
+        .map(|d| pdb.document(d).expect("decode document").name)
+        .collect();
+    hao_docs.sort();
+    assert_eq!(hao_docs, srm.documents, "documents match SRM");
+
+    // StateMachineMethod: the async method and the iterator each produce a
+    // (MoveNext, Kickoff) pair; hao reads the same RIDs SRM does.
+    let mut hao_machines: Vec<(u32, u32)> = pdb
+        .state_machine_methods()
+        .iter()
+        .map(|r| (r.move_next_method.0, r.kickoff_method.0))
+        .collect();
+    hao_machines.sort();
+    let srm_machines: Vec<(u32, u32)> = srm
+        .state_machine_methods
+        .iter()
+        .map(|m| (m.move_next, m.kickoff))
+        .collect();
+    assert!(
+        !srm_machines.is_empty(),
+        "the sample has async/iterator state machines"
+    );
+    assert_eq!(hao_machines, srm_machines, "state machines match SRM");
+
+    // CustomDebugInformation: the kind GUID (on-disk bytes, hex) and payload
+    // length of every row. Matching these proves hao sized the row and read its
+    // #GUID/#Blob offsets correctly — a wrong coded-index width would shift them.
+    let hex = |guid: [u8; 16]| guid.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut hao_cdi: Vec<(String, u32)> = pdb
+        .custom_debug_information()
+        .iter()
+        .map(|row| {
+            let info = pdb
+                .custom_debug_info(row)
+                .expect("decode custom debug info");
+            (hex(info.kind.guid()), info.value.len() as u32)
+        })
+        .collect();
+    hao_cdi.sort();
+    let srm_cdi: Vec<(String, u32)> = srm
+        .custom_debug_info
+        .iter()
+        .map(|c| (c.kind.clone(), c.value_length))
+        .collect();
+    assert!(
+        !srm_cdi.is_empty(),
+        "a real compiler PDB carries custom debug information"
+    );
+    assert_eq!(hao_cdi, srm_cdi, "custom debug info matches SRM");
+}

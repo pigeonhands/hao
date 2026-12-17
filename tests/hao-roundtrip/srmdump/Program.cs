@@ -195,7 +195,54 @@ internal static class Program
         }
         methods.Sort(static (a, b) => a.Rid.CompareTo(b.Rid));
 
-        var dump = new PdbDump { Documents = documents, Methods = methods };
+        // StateMachineMethod rows: a MoveNext method tied to its kickoff. SRM
+        // exposes these through the MoveNext method's debug info.
+        var stateMachines = new List<PdbStateMachineMethod>();
+        foreach (var mh in reader.MethodDebugInformation)
+        {
+            var mdi = reader.GetMethodDebugInformation(mh);
+            var kickoff = mdi.GetStateMachineKickoffMethod();
+            if (!kickoff.IsNil)
+            {
+                stateMachines.Add(new PdbStateMachineMethod
+                {
+                    MoveNext = (uint)System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber(mh),
+                    Kickoff = (uint)System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber(kickoff),
+                });
+            }
+        }
+        stateMachines.Sort(static (a, b) =>
+        {
+            int c = a.MoveNext.CompareTo(b.MoveNext);
+            return c != 0 ? c : a.Kickoff.CompareTo(b.Kickoff);
+        });
+
+        // CustomDebugInformation rows: the kind GUID (as on-disk bytes) and the
+        // payload length — enough to prove the row was sized and its #GUID/#Blob
+        // offsets read without decoding each kind's format.
+        var customDebug = new List<PdbCustomDebugInfo>();
+        foreach (var ch in reader.CustomDebugInformation)
+        {
+            var cdi = reader.GetCustomDebugInformation(ch);
+            customDebug.Add(new PdbCustomDebugInfo
+            {
+                Kind = ToHex(reader.GetGuid(cdi.Kind).ToByteArray()),
+                ValueLength = (uint)(cdi.Value.IsNil ? 0 : reader.GetBlobReader(cdi.Value).Length),
+            });
+        }
+        customDebug.Sort(static (a, b) =>
+        {
+            int c = string.CompareOrdinal(a.Kind, b.Kind);
+            return c != 0 ? c : a.ValueLength.CompareTo(b.ValueLength);
+        });
+
+        var dump = new PdbDump
+        {
+            Documents = documents,
+            Methods = methods,
+            StateMachineMethods = stateMachines,
+            CustomDebugInfo = customDebug,
+        };
         var options = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
@@ -345,6 +392,20 @@ internal sealed class PdbDump
 {
     public List<string> Documents { get; set; } = new();
     public List<PdbMethod> Methods { get; set; } = new();
+    public List<PdbStateMachineMethod> StateMachineMethods { get; set; } = new();
+    public List<PdbCustomDebugInfo> CustomDebugInfo { get; set; } = new();
+}
+
+internal sealed class PdbStateMachineMethod
+{
+    public uint MoveNext { get; set; }
+    public uint Kickoff { get; set; }
+}
+
+internal sealed class PdbCustomDebugInfo
+{
+    public string Kind { get; set; } = "";
+    public uint ValueLength { get; set; }
 }
 
 internal sealed class PdbMethod
