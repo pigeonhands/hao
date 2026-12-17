@@ -1,0 +1,148 @@
+//! The intrinsics handler: re-registering the default with another
+//! environment, and a custom handler that answers some members itself and
+//! passes the rest to the default.
+
+use hao::dotnet::entries::well_known::{StringField, WellKnownField};
+use hao::dotnet::il::{Emitter, MethodBody};
+use hao::prelude::well_known::{
+    EnvironmentMethod, MathMethod, StringBuilderMethod, StringMethod, WellKnownMethod,
+};
+use hao::prelude::*;
+use hao_vm::{
+    eval_with_statics_options, DefaultIntrinsics, EnvProvider, Host, Intrinsic, IntrinsicCall,
+    Intrinsics, StaticStore, Value, VmOptions,
+};
+
+fn module() -> Module {
+    Module::new("I", ModuleKind::Dll, TargetRuntime::NetCore(9))
+}
+
+fn run(body: &MethodBody, intrinsics: &dyn Intrinsics) -> Option<Value> {
+    let opts = VmOptions {
+        host: Host {
+            intrinsics,
+            ..Host::default()
+        },
+        ..VmOptions::default()
+    };
+    eval_with_statics_options(body, &[], &mut StaticStore::new(), opts)
+}
+
+/// Answers `Environment.MachineName`, `Math.Max` (as unmodeled), `new
+/// StringBuilder()` and `String.Empty` itself; everything else goes to the
+/// default.
+struct Custom {
+    default: DefaultIntrinsics<'static>,
+}
+
+impl Intrinsics for Custom {
+    fn call(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        match method {
+            WellKnownMethod::Environment(EnvironmentMethod::GetMachineName) => {
+                Intrinsic::Value(Value::Str("build-box".into()))
+            }
+            WellKnownMethod::Math(MathMethod::MaxI32) => Intrinsic::Unhandled,
+            _ => self.default.call(method, call),
+        }
+    }
+
+    fn construct(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        match method {
+            WellKnownMethod::StringBuilder(StringBuilderMethod::NewStr) => {
+                let [text] = <[Value; 1]>::try_from(call.pop_args()).unwrap();
+                Intrinsic::Value(Value::Str(format!("built from {}", text.as_str().unwrap())))
+            }
+            _ => self.default.construct(method, call),
+        }
+    }
+
+    fn static_field(&self, field: WellKnownField) -> Intrinsic {
+        match field {
+            WellKnownField::String(StringField::Empty) => Intrinsic::Value(Value::Str("E".into())),
+            _ => self.default.static_field(field),
+        }
+    }
+}
+
+const CUSTOM: Custom = Custom {
+    default: DefaultIntrinsics::SANDBOXED,
+};
+
+#[test]
+fn the_default_takes_another_environment() {
+    struct Eight;
+    impl EnvProvider for Eight {
+        fn processor_count(&self) -> i32 {
+            8
+        }
+    }
+    let mut module = module();
+    let count = module
+        .import_well_known_method(EnvironmentMethod::GetProcessorCount)
+        .unwrap();
+    let body = Emitter::build(move |e| {
+        e.call(count).ret();
+    });
+    assert_eq!(
+        run(&body, &DefaultIntrinsics::SANDBOXED),
+        Some(Value::I32(1))
+    );
+    let intrinsics = DefaultIntrinsics::default().with_env(&Eight);
+    assert_eq!(run(&body, &intrinsics), Some(Value::I32(8)));
+}
+
+#[test]
+fn a_custom_handler_answers_a_method_and_passes_the_rest_on() {
+    let mut module = module();
+    let machine = module
+        .import_well_known_method(EnvironmentMethod::GetMachineName)
+        .unwrap();
+    let concat = module
+        .import_well_known_method(StringMethod::Concat2)
+        .unwrap();
+    // return Environment.MachineName + "!";
+    let body = Emitter::build(move |e| {
+        e.call(machine).ldstr("!").call(concat).ret();
+    });
+    // The default doesn't model the machine name, so nothing folds.
+    assert_ne!(
+        run(&body, &DefaultIntrinsics::SANDBOXED),
+        Some(Value::Str("build-box!".into()))
+    );
+    // The custom handler answers it, and the default still folds the Concat.
+    assert_eq!(run(&body, &CUSTOM), Some(Value::Str("build-box!".into())));
+}
+
+#[test]
+fn an_unhandled_method_degrades_to_unknown() {
+    let mut module = module();
+    let max = module.import_well_known_method(MathMethod::MaxI32).unwrap();
+    let body = Emitter::build(move |e| {
+        e.ldc_i4(3).ldc_i4(4).call(max).ret();
+    });
+    assert_eq!(
+        run(&body, &DefaultIntrinsics::SANDBOXED),
+        Some(Value::I32(4))
+    );
+    assert_ne!(run(&body, &CUSTOM), Some(Value::I32(4)));
+}
+
+#[test]
+fn a_custom_handler_replaces_a_constructor_and_a_field() {
+    let mut module = module();
+    let new = module
+        .import_well_known_method(StringBuilderMethod::NewStr)
+        .unwrap();
+    let empty = module.import_well_known_field(StringField::Empty).unwrap();
+    let concat = module
+        .import_well_known_method(StringMethod::Concat2)
+        .unwrap();
+    // return (object)new StringBuilder("x") + string.Empty, via Concat(string, string)
+    let body = Emitter::build(move |e| {
+        e.ldstr("x").newobj(new).ldsfld(empty).call(concat).ret();
+    });
+    assert_eq!(
+        run(&body, &CUSTOM),
+        Some(Value::Str("built from xE".into()))
+    );
+}

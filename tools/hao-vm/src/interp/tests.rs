@@ -311,7 +311,7 @@ fn reads_manifest_resource_through_provider() {
         &mut statics,
         VmOptions {
             host: Host {
-                resources: Some(&Res),
+                intrinsics: &DefaultIntrinsics::default().with_resources(&Res),
                 ..Host::default()
             },
             ..VmOptions::default()
@@ -1429,7 +1429,7 @@ fn file_read_is_gated_by_the_io_handler() {
             &mut StaticStore::new(),
             VmOptions {
                 host: Host {
-                    io: Some(&io),
+                    intrinsics: &DefaultIntrinsics::default().with_io(&io),
                     ..Host::default()
                 },
                 ..VmOptions::default()
@@ -1475,7 +1475,7 @@ fn file_read_all_text_decodes() {
             &mut StaticStore::new(),
             VmOptions {
                 host: Host {
-                    io: Some(&io),
+                    intrinsics: &DefaultIntrinsics::default().with_io(&io),
                     ..Host::default()
                 },
                 ..VmOptions::default()

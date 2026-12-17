@@ -7,7 +7,9 @@ use hao::dotnet::il::{Emitter, MethodBody, OpCode};
 use hao::prelude::well_known::{EnvironmentMethod, StringBuilderMethod, StringMethod, SystemType};
 use hao::prelude::*;
 use hao_vm::interp::eval;
-use hao_vm::{run_method_explained_with, EnvProvider, Host, StaticStore, Value, VmOptions};
+use hao_vm::{
+    run_method_explained_with, DefaultIntrinsics, EnvProvider, Host, StaticStore, Value, VmOptions,
+};
 
 fn module() -> Module {
     Module::new("F", ModuleKind::Dll, TargetRuntime::NetCore(9))
@@ -101,7 +103,7 @@ fn new_line_comes_from_the_environment() {
     let windows = Windows;
     let opts = VmOptions {
         host: Host {
-            env: &windows,
+            intrinsics: &DefaultIntrinsics::default().with_env(&windows),
             ..Host::default()
         },
         ..VmOptions::default()

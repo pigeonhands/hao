@@ -1,18 +1,20 @@
-//! `System.Environment` intrinsics, read from the run's [`EnvProvider`]: the
-//! environment-dependent values (how many CPUs the target sees, …) come from
-//! the host, which reports fixed defaults unless the embedder supplies its own.
+//! `System.Environment` intrinsics, read from the handler's
+//! [`EnvProvider`](crate::EnvProvider): the environment-dependent values (how
+//! many CPUs the target sees, …) are fixed defaults unless the embedder
+//! supplies its own.
 
 use hao::prelude::well_known::EnvironmentMethod;
 
-use crate::interp::EnvProvider;
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
 use crate::value::Value;
 
 /// `ProcessorCount` and `NewLine` are no-argument static getters.
-pub(super) fn call(m: EnvironmentMethod, env: &dyn EnvProvider) -> Intrinsic {
+pub(super) fn call(m: EnvironmentMethod, intrinsics: &DefaultIntrinsics) -> Intrinsic {
     match m {
-        EnvironmentMethod::GetProcessorCount => Intrinsic::Value(Value::I32(env.processor_count())),
-        EnvironmentMethod::GetNewLine => Intrinsic::Value(Value::Str(env.new_line())),
+        EnvironmentMethod::GetProcessorCount => {
+            Intrinsic::Value(Value::I32(intrinsics.env.processor_count()))
+        }
+        EnvironmentMethod::GetNewLine => Intrinsic::Value(Value::Str(intrinsics.env.new_line())),
         _ => Intrinsic::Unhandled,
     }
 }

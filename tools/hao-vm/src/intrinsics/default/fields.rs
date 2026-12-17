@@ -1,35 +1,17 @@
-//! Static fields of other assemblies: the value an `ldsfld` of one reads.
-//!
-//! A well-known BCL field (`String.Empty`, `IntPtr.Zero`, …) has its value; any
-//! other field of a type outside the module reads as unknown, as an unmodeled
-//! call's result does.
+//! Well-known BCL static fields (`String.Empty`, `IntPtr.Zero`, …): the value
+//! an `ldsfld` of one reads.
 
 use hao::dotnet::entries::well_known::{
     BitConverterField, BooleanField, IntPtrField, StringField, TypeField, UIntPtrField,
     WellKnownField,
 };
-use hao::dotnet::il::MemberToken;
-use hao::dotnet::signature::MemberRefSig;
 
+use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
-/// The value of the external static field `callee` (an `ldsfld`) loads; `None`
-/// if its operand isn't a field reference.
-pub(crate) fn external_static(callee: &MemberToken) -> Option<Value> {
-    let token = callee;
-    if let Some(field) = token.well_known_field() {
-        return Some(value_of(field));
-    }
-    match token {
-        MemberToken::MemberRef(r) if matches!(r.get().signature, MemberRefSig::Field(_)) => {
-            Some(Value::Unknown)
-        }
-        _ => None,
-    }
-}
-
-fn value_of(field: WellKnownField) -> Value {
-    match field {
+/// The value of a catalog static field.
+pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
+    Intrinsic::Value(match field {
         WellKnownField::String(StringField::Empty) => Value::Str(String::new()),
         WellKnownField::Boolean(BooleanField::TrueString) => Value::Str("True".into()),
         WellKnownField::Boolean(BooleanField::FalseString) => Value::Str("False".into()),
@@ -40,5 +22,5 @@ fn value_of(field: WellKnownField) -> Value {
             Value::I32(0)
         }
         WellKnownField::Type(TypeField::EmptyTypes) => Value::array(None, Vec::new()),
-    }
+    })
 }

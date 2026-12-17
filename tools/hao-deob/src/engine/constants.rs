@@ -26,6 +26,7 @@ use crate::engine::interp::{self, Host, ResourceProvider, StaticStore, VmOptions
 use crate::engine::{blocks::Blocks, inline};
 use crate::prelude::*;
 use hao_vm::debug::{DebugAction, DebugHook, Frame};
+use hao_vm::DefaultIntrinsics;
 
 /// Decrypts ConfuserEx constants in `module`: populate the static buffer by
 /// running the initializers, then inline every resolvable decrypter call.
@@ -292,7 +293,7 @@ fn fold_readonly_static_scalars(
                     };
                     let opts = VmOptions {
                         host: Host {
-                            resources: Some(resources),
+                            intrinsics: &DefaultIntrinsics::default().with_resources(resources),
                             ..Host::default()
                         },
                         ..VmOptions::default()
@@ -357,7 +358,7 @@ fn fold_static_array_reads(
                         };
                         let opts = VmOptions {
                             host: Host {
-                                resources: Some(resources),
+                                intrinsics: &DefaultIntrinsics::default().with_resources(resources),
                                 ..Host::default()
                             },
                             ..VmOptions::default()
@@ -432,7 +433,7 @@ fn run_initializers(
             if let Some(body) = method.body.as_ref() {
                 let opts = VmOptions {
                     host: Host {
-                        resources: Some(resources),
+                        intrinsics: &DefaultIntrinsics::default().with_resources(resources),
                         ..Host::default()
                     },
                     ..VmOptions::default()
@@ -457,7 +458,7 @@ fn run_initializers(
         let completion = CctorCompletion::default();
         let opts = VmOptions {
             host: Host {
-                resources: Some(resources),
+                intrinsics: &DefaultIntrinsics::default().with_resources(resources),
                 debug: Some(&completion),
                 ..Host::default()
             },
@@ -521,7 +522,7 @@ impl inline::CallResolver for DecrypterResolver<'_> {
         }
         let opts = VmOptions {
             host: Host {
-                resources: Some(&self.resources),
+                intrinsics: &DefaultIntrinsics::default().with_resources(&self.resources),
                 ..Host::default()
             },
             ..VmOptions::default()

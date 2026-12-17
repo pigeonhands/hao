@@ -10,8 +10,8 @@ use hao::dotnet::il::{Emitter, Instruction, OpCode};
 use hao::prelude::well_known::{EnvironmentMethod, SystemType, WellKnownMethod};
 use hao::prelude::*;
 use hao_vm::{
-    run_method_explained_with, EnvProvider, Host, Limit, StaticStore, Value, VmError, VmLimits,
-    VmOptions,
+    run_method_explained_with, DefaultIntrinsics, EnvProvider, Host, Limit, StaticStore, Value,
+    VmError, VmLimits, VmOptions,
 };
 
 fn tight(limits: VmLimits) -> VmOptions<'static> {
@@ -174,7 +174,7 @@ fn processor_count_reads_the_environment_host() {
     let provider = Cpus(8);
     let opts = VmOptions {
         host: Host {
-            env: &provider,
+            intrinsics: &DefaultIntrinsics::default().with_env(&provider),
             ..Host::default()
         },
         ..VmOptions::default()

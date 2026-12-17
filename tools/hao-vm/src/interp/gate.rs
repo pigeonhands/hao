@@ -49,7 +49,7 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 // A static of another assembly only reads, so it needs no store.
                 || (i.opcode == OpCode::Ldsfld
                     && field_operand(i).is_none()
-                    && matches!(&i.operand, Operand::Token(t) if intrinsics::external_static(t).is_some()))
+                    && matches!(&i.operand, Operand::Token(t) if intrinsics::is_external_field(t)))
                 || opcodes::is_pointer_read(i.opcode)
                 || (allow_statics
                     && ((matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld | OpCode::Ldsflda)

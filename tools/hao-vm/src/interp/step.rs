@@ -116,10 +116,23 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Ldsfld => {
             let Some(field) = field_operand(insn) else {
+                // A static of another assembly: the intrinsics answer for a
+                // catalog field; any other reads as unknown.
                 let Operand::Token(token) = &insn.operand else {
                     return None;
                 };
-                emu.push(intrinsics::external_static(token)?);
+                if !intrinsics::is_external_field(token) {
+                    return None;
+                }
+                let value = match token.well_known_field() {
+                    Some(field) => match opts.host.intrinsics.static_field(field) {
+                        Intrinsic::Value(value) => value,
+                        Intrinsic::Unevaluable => return None,
+                        Intrinsic::Applied | Intrinsic::Unhandled => Value::Unknown,
+                    },
+                    None => Value::Unknown,
+                };
+                emu.push(value);
                 return Some(Step::Advance);
             };
             init_owner(&field, statics, opts, depth, report);
@@ -240,7 +253,8 @@ pub(super) fn builtin_step_inner(
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
             if let Some(method) = token.well_known_method() {
-                match intrinsics::construct(method, emu, token) {
+                let mut call = IntrinsicCall::new(emu, token, code, pc);
+                match opts.host.intrinsics.construct(method, &mut call) {
                     Intrinsic::Value(value) => {
                         emu.push(value);
                         return Some(Step::Advance);
@@ -278,7 +292,8 @@ pub(super) fn builtin_step_inner(
             };
             if let Some(method) = token.well_known_method() {
                 let cells = static_cells(emu, insn, statics);
-                let answer = intrinsics::call(method, emu, token, code, pc, &opts.host);
+                let mut call = IntrinsicCall::new(emu, token, code, pc);
+                let answer = opts.host.intrinsics.call(method, &mut call);
                 for (field, cell) in cells {
                     let value = cell.borrow().first().cloned()?;
                     statics.set(&field, value);

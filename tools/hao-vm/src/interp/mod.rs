@@ -21,7 +21,7 @@ use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{DefaultIntrinsics, Intrinsic, IntrinsicCall, Intrinsics};
 use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 pub use crate::statics::StaticStore;
 use crate::value::{Object, ObjectState, Value};
@@ -92,7 +92,7 @@ pub fn eval_with_statics(
 }
 
 /// [`eval_with_statics`] with explicit [`VmOptions`] — e.g. a
-/// [`resource provider`](VmOptions::resources) so a decrypter (or the `.cctor`
+/// [`resource provider`](crate::DefaultIntrinsics::resources) so a decrypter (or the `.cctor`
 /// that primes it) can read an embedded manifest resource.
 pub fn eval_with_statics_options(
     body: &MethodBody,
@@ -130,7 +130,7 @@ pub fn run_method_with(
 }
 
 /// [`run_method_with`] under explicit [`VmOptions`] — e.g. to raise the step
-/// budget or set [`io`](VmOptions::io) so the method may read files.
+/// budget or set [`io`](crate::DefaultIntrinsics::io) so the method may read files.
 pub fn run_method_with_options(
     method: &Entry<Method>,
     args: &[Value],
@@ -188,7 +188,7 @@ pub enum VmError {
     /// Interpretation bailed or left only an `Unknown` value; `report` lists the
     /// unmodeled calls encountered along the way.
     Unresolved(VmReport),
-    /// A debugger ([`VmOptions::debug`]) stopped the run.
+    /// A debugger ([`Host::debug`]) stopped the run.
     Stopped,
     /// The run exceeded a resource limit (non-terminating loop, runaway
     /// recursion, or an oversized allocation) — bounded work on hostile input.

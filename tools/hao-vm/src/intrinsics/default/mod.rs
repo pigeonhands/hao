@@ -14,7 +14,6 @@ mod crypto;
 mod env;
 pub(crate) mod exceptions;
 mod fields;
-pub(crate) use fields::external_static;
 mod io;
 mod reflection;
 mod render;
@@ -25,17 +24,90 @@ mod threading;
 
 pub use collections::{Dictionary, HashSet, List, Queue, Stack};
 
-use hao::dotnet::il::{Instruction, MemberToken, Operand};
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{
     ExceptionConstructor, ExceptionMethod, MemoryStreamMethod, StringBuilderMethod, StringMethod,
-    WellKnownMethod,
+    WellKnownField, WellKnownMethod,
 };
 
 use crate::emul::Emulator;
-use crate::interp::Host;
-use crate::intrinsics::Intrinsic;
+use crate::interp::{DefaultEnv, EnvProvider, FileIo, ResourceProvider};
+use crate::intrinsics::{Intrinsic, IntrinsicCall, Intrinsics};
 use crate::value::Value;
+
+pub(super) use crate::intrinsics::handler::{method_type_arg, type_arg};
+
+/// The built-in intrinsics: the BCL methods the interpreter models, with the
+/// hosts that decide their environment-dependent values and their effects.
+/// Each host is replaceable, so an embedder changes the environment, say, by
+/// setting [`env`](Self::env) and keeping everything else.
+#[derive(Clone, Copy)]
+pub struct DefaultIntrinsics<'a> {
+    /// The environment the run sees. The default, [`DefaultEnv`], reports fixed
+    /// values (one processor); supply another to control them.
+    pub env: &'a dyn EnvProvider,
+    /// The file-read host, or `None` (the default) to keep the run fully
+    /// sandboxed. When `None`, `File.ReadAllBytes`/`ReadAllText` degrade to
+    /// `Unknown` instead of touching any filesystem. Set it only to interpret
+    /// code whose result genuinely depends on reading a file, and only with a
+    /// handler you trust (see [`StdFileIo`](crate::StdFileIo) for the native
+    /// filesystem).
+    pub io: Option<&'a dyn FileIo>,
+    /// The embedded-resource host, or `None` (the default). When `None`,
+    /// `Assembly.GetManifestResourceStream` degrades to `Unknown`; set it to
+    /// interpret a decrypter that reads a key/blob from a manifest resource (a
+    /// deobfuscator backs it with the module's own resources).
+    pub resources: Option<&'a dyn ResourceProvider>,
+}
+
+impl DefaultIntrinsics<'static> {
+    /// The default environment and no file or resource host: a fully
+    /// sandboxed run.
+    pub const SANDBOXED: Self = Self {
+        env: &DefaultEnv,
+        io: None,
+        resources: None,
+    };
+}
+
+impl<'a> DefaultIntrinsics<'a> {
+    /// These intrinsics with the environment `env`.
+    pub const fn with_env(self, env: &'a dyn EnvProvider) -> Self {
+        Self { env, ..self }
+    }
+
+    /// These intrinsics with the file-read host `io`.
+    pub const fn with_io(self, io: &'a dyn FileIo) -> Self {
+        Self {
+            io: Some(io),
+            ..self
+        }
+    }
+
+    /// These intrinsics with the embedded-resource host `resources`.
+    pub const fn with_resources(self, resources: &'a dyn ResourceProvider) -> Self {
+        Self {
+            resources: Some(resources),
+            ..self
+        }
+    }
+}
+
+impl Default for DefaultIntrinsics<'_> {
+    fn default() -> Self {
+        DefaultIntrinsics::SANDBOXED
+    }
+}
+
+impl std::fmt::Debug for DefaultIntrinsics<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DefaultIntrinsics")
+            .field("io", &self.io.is_some())
+            .field("resources", &self.resources.is_some())
+            .finish_non_exhaustive()
+    }
+}
 
 /// A modeled method's answer: `None` from a module (an argument it needed
 /// wasn't known) is [`Intrinsic::Unevaluable`].
@@ -43,107 +115,110 @@ fn answer(outcome: Option<Intrinsic>) -> Intrinsic {
     outcome.unwrap_or(Intrinsic::Unevaluable)
 }
 
-/// A `call`/`callvirt` of a catalog method. `code`/`pc` locate the call
-/// (`InitializeArray` reads the field in the preceding `ldtoken`).
-pub(crate) fn call(
-    method: WellKnownMethod,
-    emu: &mut Emulator,
-    callee: &MemberToken,
-    code: &[Instruction],
-    pc: usize,
-    host: &Host,
-) -> Intrinsic {
-    use WellKnownMethod as W;
-    // An in-module exception's call to its BCL base constructor.
-    if let Ok(ctor) = ExceptionConstructor::try_from(method) {
-        return answer(
-            exceptions::base_ctor(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
-        );
+impl Intrinsics for DefaultIntrinsics<'_> {
+    fn call(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        use WellKnownMethod as W;
+        let IntrinsicCall {
+            emu,
+            token: callee,
+            code,
+            pc,
+        } = call;
+        let (emu, callee, code, pc) = (&mut **emu, *callee, *code, *pc);
+        // An in-module exception's call to its BCL base constructor.
+        if let Ok(ctor) = ExceptionConstructor::try_from(method) {
+            return answer(
+                exceptions::base_ctor(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
+            );
+        }
+        answer(match method {
+            W::RuntimeHelpers(m) => runtime_helpers::call(m, emu, code, pc),
+            W::Encoding(_)
+            | W::StringBuilder(_)
+            | W::AppendInterpolatedStringHandler(_)
+            | W::DefaultInterpolatedStringHandler(_) => text::call(method, emu, callee, self),
+            W::Stream(_) | W::MemoryStream(_) | W::File(_) | W::Assembly(_) => {
+                io::call(method, emu, self)
+            }
+            W::Math(_)
+            | W::Buffer(_)
+            | W::Array(_)
+            | W::String(_)
+            | W::Object(_)
+            | W::Int32(_)
+            | W::Int64(_)
+            | W::UInt32(_)
+            | W::Byte(_)
+            | W::Char(_)
+            | W::Enum(_)
+            | W::Convert(_)
+            | W::BitConverter(_)
+            | W::BitOperations(_) => system::call(method, emu, callee),
+            W::IEnumerableT(_)
+            | W::IEnumeratorT(_)
+            | W::ListEnumerator(_)
+            | W::IDisposable(_)
+            | W::ListT(_)
+            | W::DictionaryT(_)
+            | W::HashSetT(_)
+            | W::QueueT(_)
+            | W::StackT(_) => collections::call(method, emu, callee),
+            W::MethodBase(_) | W::FieldInfo(_) => reflection::call(method, emu, code, pc),
+            W::Environment(m) => return env::call(m, self),
+            W::Exception(ExceptionMethod::GetMessage) => {
+                exceptions::get_message(emu).map(|()| Intrinsic::Applied)
+            }
+            W::Interlocked(_) | W::Volatile(_) | W::Monitor(_) | W::Thread(_) => {
+                threading::call(method, emu, callee)
+            }
+            #[cfg(feature = "hashing")]
+            W::Sha256(_) | W::Sha1(_) | W::Md5(_) | W::HashAlgorithm(_) => {
+                crypto::call(method, emu)
+            }
+            _ => Some(Intrinsic::Unhandled),
+        })
     }
-    answer(match method {
-        W::RuntimeHelpers(m) => runtime_helpers::call(m, emu, code, pc),
-        W::Encoding(_)
-        | W::StringBuilder(_)
-        | W::AppendInterpolatedStringHandler(_)
-        | W::DefaultInterpolatedStringHandler(_) => text::call(method, emu, callee, host.env),
-        W::Stream(_) | W::MemoryStream(_) | W::File(_) | W::Assembly(_) => {
-            io::call(method, emu, host.io, host.resources)
-        }
-        W::Math(_)
-        | W::Buffer(_)
-        | W::Array(_)
-        | W::String(_)
-        | W::Object(_)
-        | W::Int32(_)
-        | W::Int64(_)
-        | W::UInt32(_)
-        | W::Byte(_)
-        | W::Char(_)
-        | W::Enum(_)
-        | W::Convert(_)
-        | W::BitConverter(_)
-        | W::BitOperations(_) => system::call(method, emu, callee),
-        W::IEnumerableT(_)
-        | W::IEnumeratorT(_)
-        | W::ListEnumerator(_)
-        | W::IDisposable(_)
-        | W::ListT(_)
-        | W::DictionaryT(_)
-        | W::HashSetT(_)
-        | W::QueueT(_)
-        | W::StackT(_) => collections::call(method, emu, callee),
-        W::MethodBase(_) | W::FieldInfo(_) => reflection::call(method, emu, code, pc),
-        W::Environment(m) => return env::call(m, host.env),
-        W::Exception(ExceptionMethod::GetMessage) => {
-            exceptions::get_message(emu).map(|()| Intrinsic::Applied)
-        }
-        W::Interlocked(_) | W::Volatile(_) | W::Monitor(_) | W::Thread(_) => {
-            threading::call(method, emu, callee)
-        }
-        #[cfg(feature = "hashing")]
-        W::Sha256(_) | W::Sha1(_) | W::Md5(_) | W::HashAlgorithm(_) => crypto::call(method, emu),
-        _ => Some(Intrinsic::Unhandled),
-    })
-}
 
-/// A `newobj` of a catalog constructor: a modeled object (a stream, a
-/// builder, a collection, an exception, …) instead of an `Unknown`.
-pub(crate) fn construct(
-    method: WellKnownMethod,
-    emu: &mut Emulator,
-    callee: &MemberToken,
-) -> Intrinsic {
-    use WellKnownMethod as W;
-    if let Ok(ctor) = ExceptionConstructor::try_from(method) {
-        return answer(
-            exceptions::construct(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
-        );
+    /// A modeled object (a stream, a builder, a collection, an exception, …)
+    /// instead of an `Unknown`.
+    fn construct(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        use WellKnownMethod as W;
+        let (emu, callee) = (&mut *call.emu, call.token);
+        if let Ok(ctor) = ExceptionConstructor::try_from(method) {
+            return answer(
+                exceptions::construct(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
+            );
+        }
+        let effect = match method {
+            W::MemoryStream(
+                MemoryStreamMethod::New
+                | MemoryStreamMethod::NewBytes
+                | MemoryStreamMethod::NewFromArrayWritable,
+            ) => io::newobj_stream(callee, emu),
+            #[cfg(feature = "compression")]
+            W::DeflateStream(
+                hao::prelude::well_known::DeflateStreamMethod::New
+                | hao::prelude::well_known::DeflateStreamMethod::NewLeaveOpen,
+            ) => io::newobj_decompress_stream(callee, emu, io::Codec::Deflate),
+            #[cfg(feature = "compression")]
+            W::GZipStream(
+                hao::prelude::well_known::GZipStreamMethod::New
+                | hao::prelude::well_known::GZipStreamMethod::NewLeaveOpen,
+            ) => io::newobj_decompress_stream(callee, emu, io::Codec::Gzip),
+            W::StringBuilder(StringBuilderMethod::New | StringBuilderMethod::NewStr) => {
+                text::newobj_stringbuilder(callee, emu)
+            }
+            W::String(StringMethod::NewChars | StringMethod::NewCharsRange) => {
+                system::newobj_string(callee, emu)
+            }
+            _ => return answer(collections::construct(method, emu, callee)),
+        };
+        answer(effect.map(|()| Intrinsic::Applied))
     }
-    let effect = match method {
-        W::MemoryStream(
-            MemoryStreamMethod::New
-            | MemoryStreamMethod::NewBytes
-            | MemoryStreamMethod::NewFromArrayWritable,
-        ) => io::newobj_stream(callee, emu),
-        #[cfg(feature = "compression")]
-        W::DeflateStream(
-            hao::prelude::well_known::DeflateStreamMethod::New
-            | hao::prelude::well_known::DeflateStreamMethod::NewLeaveOpen,
-        ) => io::newobj_decompress_stream(callee, emu, io::Codec::Deflate),
-        #[cfg(feature = "compression")]
-        W::GZipStream(
-            hao::prelude::well_known::GZipStreamMethod::New
-            | hao::prelude::well_known::GZipStreamMethod::NewLeaveOpen,
-        ) => io::newobj_decompress_stream(callee, emu, io::Codec::Gzip),
-        W::StringBuilder(StringBuilderMethod::New | StringBuilderMethod::NewStr) => {
-            text::newobj_stringbuilder(callee, emu)
-        }
-        W::String(StringMethod::NewChars | StringMethod::NewCharsRange) => {
-            system::newobj_string(callee, emu)
-        }
-        _ => return answer(collections::construct(method, emu, callee)),
-    };
-    answer(effect.map(|()| Intrinsic::Applied))
+
+    fn static_field(&self, field: WellKnownField) -> Intrinsic {
+        fields::static_field(field)
+    }
 }
 
 /// The value a managed pointer refers to, or `value` itself if it isn't one. A
@@ -175,92 +250,6 @@ pub(super) fn write_ref(emu: &mut Emulator, pointer: &Value, value: Value) -> Op
         _ => return None,
     }
     Some(())
-}
-
-/// The `index`th type argument of the generic instantiation a call's declaring
-/// type is (`TValue` of `Dictionary<string, int>` is index 1), if the call
-/// names one through a `TypeSpec`.
-pub(super) fn type_arg(callee: &MemberToken, index: usize) -> Option<TypeSig> {
-    use hao::dotnet::entries::MemberRefParent;
-    let MemberToken::MemberRef(r) = callee else {
-        return None;
-    };
-    let r = r.get();
-    let MemberRefParent::TypeSpec(spec) = &r.parent else {
-        return None;
-    };
-    let arg = match &spec.get().signature {
-        TypeSig::GenericInst { args, .. } => args.get(index).cloned(),
-        _ => None,
-    };
-    arg
-}
-
-/// The `index`th type argument a generic method call is instantiated with
-/// (`T` of `Array.Empty<int>` is index 0), if the call is a `MethodSpec`.
-pub(super) fn method_type_arg(callee: &MemberToken, index: usize) -> Option<TypeSig> {
-    let MemberToken::MethodSpec(spec) = callee else {
-        return None;
-    };
-    let arg = spec.get().instantiation.get(index).cloned();
-    arg
-}
-
-/// The generic fallback for a `call`/`callvirt`/`newobj` the interpreter doesn't
-/// model and whose body it can't execute (a BCL method — no IL in the module).
-/// It consumes the arguments per the call's signature and yields the result as
-/// [`Value::Unknown`], so an unmodeled call degrades gracefully instead of
-/// rejecting the whole method — the "emulate arbitrary IL" path for calls.
-///
-/// It returns `None` (abandoning the evaluation) only when an argument is a
-/// mutable reference we track (array, object, stream, managed pointer): such a
-/// call could mutate that state, and proceeding on the stale value would be
-/// unsound. Scalars, strings, null and already-unknown values are safe to drop.
-///
-/// For `newobj` (`is_newobj`), there is no receiver and the freshly-made object
-/// is pushed as `Unknown`; otherwise an instance call's receiver is popped too
-/// and a non-void result is pushed as `Unknown`.
-pub(crate) fn unmodeled_call(
-    insn: &Instruction,
-    emu: &mut Emulator,
-    is_newobj: bool,
-    report: &mut crate::interp::VmReport,
-) -> Option<()> {
-    let Operand::Token(token) = &insn.operand else {
-        return None;
-    };
-    // Record the callee so a failed run can report what to implement next.
-    report.unmodeled_calls.push(token.display_name());
-    let sig = token.method_sig()?;
-    let pops = insn.arg_count().unwrap_or(0);
-    let mut touches_tracked_ref = false;
-    for _ in 0..pops {
-        if is_mutable_ref(&emu.pop()) {
-            touches_tracked_ref = true;
-        }
-    }
-    if touches_tracked_ref {
-        return None;
-    }
-    if is_newobj || !sig.ret.is_void() {
-        emu.push(Value::Unknown);
-    }
-    Some(())
-}
-
-/// Whether `value` is a reference to state the interpreter tracks and an
-/// unmodeled call could mutate behind our back.
-fn is_mutable_ref(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::Array(_)
-            | Value::Object(_)
-            | Value::Native(_)
-            | Value::ElemRef(..)
-            | Value::FieldRef(..)
-            | Value::LocalRef(_)
-            | Value::StaticRef(_)
-    )
 }
 
 /// The declared parameter count (excluding `this`) of a call's target. Shared by

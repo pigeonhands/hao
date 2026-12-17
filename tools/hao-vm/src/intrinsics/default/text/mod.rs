@@ -7,7 +7,7 @@ use hao::prelude::well_known::{
 };
 
 use crate::emul::Emulator;
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
 use crate::value::{TextEncoding, Value};
 
 use super::member_param_count;
@@ -23,14 +23,14 @@ pub(super) fn call(
     method: WellKnownMethod,
     emu: &mut Emulator,
     callee: &MemberToken,
-    env: &dyn crate::interp::EnvProvider,
+    intrinsics: &DefaultIntrinsics,
 ) -> Option<Intrinsic> {
     use AppendInterpolatedStringHandlerMethod as Nested;
     use DefaultInterpolatedStringHandlerMethod as Flat;
     use EncodingMethod as E;
     use WellKnownMethod as W;
     match method {
-        W::StringBuilder(m) => return builder::call(m, emu, callee, env),
+        W::StringBuilder(m) => return builder::call(m, emu, callee, intrinsics),
         // The property getters `get_UTF8`/`get_Unicode`/`get_ASCII`.
         W::Encoding(E::GetUtf8) => emu.push(Value::Encoding(TextEncoding::Utf8)),
         W::Encoding(E::GetUnicode) => emu.push(Value::Encoding(TextEncoding::Utf16Le)),

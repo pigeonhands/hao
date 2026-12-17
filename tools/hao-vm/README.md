@@ -35,12 +35,9 @@ limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` nam
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
 
-Environment-dependent BCL values come from the run's environment host, which is always
-present: by default `DefaultEnv` reports fixed values (`Environment.ProcessorCount` is 1,
-`Environment.NewLine` and `StringBuilder.AppendLine` write `"\n"`), so code that branches on the
-environment runs. To choose other values, supply your own
-`EnvProvider` in `VmOptions`'s `host` (a `Host` bundling the file-IO/resource/environment/debug
-hooks), overriding only the methods you care about.
+BCL methods have no IL to run, so the run's intrinsics handler answers for them (see
+[Intrinsics](#intrinsics--change-how-bcl-members-behave)); by default the environment is fixed
+(`Environment.ProcessorCount` is 1, `Environment.NewLine` is `"\n"`) and nothing reads files.
 
 ## Abstract emulation — fold a straight-line run
 
@@ -166,6 +163,69 @@ pattern) rather than reimplement them — `Vm::override_op(op, |insn, emu, ctx| 
 builtin_step(insn, emu, ctx) })` — and `Vm::inspect(f)` observes every instruction before it
 runs, for tracing. `Vm::can_run(body)` is a pre-flight that refuses a body using a disabled
 opcode up front.
+
+## Intrinsics — change how BCL members behave
+
+Every call, `newobj` and static-field read of a catalog BCL member goes through
+`Host::intrinsics`, a `&dyn Intrinsics`. The default, `DefaultIntrinsics`, is what the
+sections below describe; it reads environment values from an `EnvProvider`, files from a
+`FileIo` and manifest resources from a `ResourceProvider`, each replaceable:
+
+```rust
+use hao_vm::{DefaultIntrinsics, EnvProvider, Host, VmOptions};
+
+struct Windows;
+impl EnvProvider for Windows {
+    fn new_line(&self) -> String {
+        "\r\n".into()
+    }
+}
+
+let opts = VmOptions {
+    host: Host {
+        intrinsics: &DefaultIntrinsics::default().with_env(&Windows),
+        ..Host::default()
+    },
+    ..VmOptions::default()
+};
+```
+
+To model a member differently, or one the default doesn't, implement `Intrinsics`: answer
+what you handle, pass the rest to a `DefaultIntrinsics`. An answer is an `Intrinsic`: a
+`Value` to push, `Applied` (the handler did its own stack effect), `Unhandled` (the call
+takes the unmodeled path and yields `Unknown`), or `Unevaluable` (the run stops).
+
+```rust
+use hao::dotnet::entries::well_known::WellKnownField;
+use hao::prelude::well_known::{EnvironmentMethod, WellKnownMethod};
+use hao_vm::{DefaultIntrinsics, Intrinsic, IntrinsicCall, Intrinsics, Value};
+
+struct BuildBox {
+    default: DefaultIntrinsics<'static>,
+}
+
+impl Intrinsics for BuildBox {
+    fn call(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        match method {
+            WellKnownMethod::Environment(EnvironmentMethod::GetMachineName) => {
+                Intrinsic::Value(Value::Str("build-box".into()))
+            }
+            _ => self.default.call(method, call),
+        }
+    }
+    fn construct(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        self.default.construct(method, call)
+    }
+    fn static_field(&self, field: WellKnownField) -> Intrinsic {
+        self.default.static_field(field)
+    }
+}
+```
+
+`IntrinsicCall` gives a handler the stack (`emu`), the callee `token`, its `signature()`,
+its type arguments, and `pop_args()`. All of a BCL exception type's constructors read as one
+`ExceptionConstructor { exception, kind }` (`ExceptionConstructor::try_from(method)`), so a
+handler can treat every exception type alike.
 
 ## Extern / P-Invoke hook
 

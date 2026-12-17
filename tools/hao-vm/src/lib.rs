@@ -159,7 +159,10 @@ pub use interp::{
     Ctx, DefaultEnv, EnvProvider, FileIo, Host, Limit, ResourceProvider, StaticStore, Step,
     VmError, VmLimits, VmOptions, VmReport,
 };
-pub use intrinsics::{Dictionary, HashSet, List, Queue, Stack};
+pub use intrinsics::{
+    DefaultIntrinsics, Dictionary, HashSet, Intrinsic, IntrinsicCall, Intrinsics, List, Queue,
+    Stack,
+};
 pub use pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 #[cfg(feature = "native")]
 pub use pinvoke_native::{native_type_of, value_from_native, MarshalError};

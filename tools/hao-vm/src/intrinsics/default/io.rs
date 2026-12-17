@@ -9,8 +9,7 @@ use hao::prelude::well_known::{
 };
 
 use crate::emul::Emulator;
-use crate::interp::{FileIo, ResourceProvider};
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
 use crate::value::{ArrayData, ByteStream, Native, Value};
 
 use super::member_param_count;
@@ -18,8 +17,7 @@ use super::member_param_count;
 pub(super) fn call(
     m: WellKnownMethod,
     emu: &mut Emulator,
-    io: Option<&dyn FileIo>,
-    resources: Option<&dyn ResourceProvider>,
+    intrinsics: &DefaultIntrinsics,
 ) -> Option<Intrinsic> {
     use StreamMethod as S;
     use WellKnownMethod as W;
@@ -32,7 +30,7 @@ pub(super) fn call(
                 Value::Str(p) => p,
                 _ => return None,
             };
-            let bytes = io.and_then(|io| io.read(&path));
+            let bytes = intrinsics.io.and_then(|io| io.read(&path));
             emu.push(match (m, bytes) {
                 (W::File(FileMethod::ReadAllBytes), Some(b)) => Value::byte_array(&b),
                 (W::File(FileMethod::ReadAllText), Some(b)) => {
@@ -49,7 +47,7 @@ pub(super) fn call(
             let name = emu.pop();
             let _receiver = emu.pop();
             let bytes = match name {
-                Value::Str(n) => resources.and_then(|r| r.resource(&n)),
+                Value::Str(n) => intrinsics.resources.and_then(|r| r.resource(&n)),
                 _ => None,
             };
             match bytes {

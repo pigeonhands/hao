@@ -7,7 +7,7 @@ pub const DEFAULT_BUDGET: usize = 1 << 20;
 
 /// A host for the VM's file reads (`File.ReadAllBytes`/`File.ReadAllText`). The
 /// interpreter never touches the filesystem itself — it calls through this trait
-/// only when one is supplied in [`VmOptions::io`], so the embedder decides what,
+/// only when one is supplied in [`DefaultIntrinsics::io`], so the embedder decides what,
 /// if anything, a file read means. That keeps the core sandboxed and portable:
 /// native code can plug in [`StdFileIo`] (real `std::fs`), while a `wasm32` build
 /// — where `std::fs` isn't available — can back it with a virtual filesystem, a
@@ -38,7 +38,7 @@ impl FileIo for StdFileIo {
 
 /// A host for the VM's embedded-resource reads
 /// (`Assembly.GetManifestResourceStream`). Like [`FileIo`], the interpreter calls
-/// through this only when one is supplied in [`VmOptions::resources`], so the
+/// through this only when one is supplied in [`DefaultIntrinsics::resources`], so the
 /// embedder decides what a resource name resolves to — typically a module's
 /// [`ManifestResource`](hao::dotnet::entries::ManifestResource) bytes. With none,
 /// `GetManifestResourceStream` degrades to `Unknown`, like any unmodeled call.
@@ -50,7 +50,8 @@ pub trait ResourceProvider {
 }
 
 /// The environment a run sees: the values of environment-dependent BCL members
-/// such as `Environment.ProcessorCount`. A run always has one ([`Host::env`]);
+/// such as `Environment.ProcessorCount`. A [`DefaultIntrinsics`] always has one
+/// ([`DefaultIntrinsics::env`]);
 /// every method has a fixed default, so an embedder overrides only the values
 /// it wants to control.
 pub trait EnvProvider {
@@ -66,13 +67,12 @@ pub trait EnvProvider {
     }
 }
 
-/// The environment [`Host::default`] uses: every [`EnvProvider`] default.
+/// The environment [`DefaultIntrinsics::default`] uses: every [`EnvProvider`]
+/// default.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DefaultEnv;
 
 impl EnvProvider for DefaultEnv {}
-
-static DEFAULT_ENV: DefaultEnv = DefaultEnv;
 
 /// A resource limit the interpreter stopped on (see [`VmError::LimitExceeded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,29 +115,19 @@ impl Default for VmLimits {
     }
 }
 
-/// The embedder-supplied capabilities a run may reach out through — file reads,
-/// embedded resources, environment values, and a debugger. Each is `None` by
-/// default, which keeps a run fully sandboxed: the corresponding BCL calls
-/// degrade to `Unknown` (or, for `debug`, nothing observes the run) rather than
-/// touching the outside world. Bundle them here and hand the whole `Host` to the
-/// parts of the VM that model effectful calls, instead of threading four
-/// separate options.
+/// The embedder-supplied capabilities a run reaches out through: the BCL
+/// intrinsics (and through [`DefaultIntrinsics`], the environment, file reads
+/// and embedded resources), a debugger, and native calls. The default keeps a
+/// run fully sandboxed: effectful BCL calls degrade to `Unknown`, nothing
+/// observes the run, and a P/Invoke is unevaluable.
 #[derive(Clone, Copy)]
 pub struct Host<'a> {
-    /// The file-read host, or `None` (the default) to keep the run fully
-    /// sandboxed. When `None`, `File.ReadAllBytes`/`ReadAllText` degrade to
-    /// `Unknown` instead of touching any filesystem. Set it only to interpret
-    /// code whose result genuinely depends on reading a file, and only with a
-    /// handler you trust (see [`StdFileIo`] for the native filesystem).
-    pub io: Option<&'a dyn FileIo>,
-    /// The embedded-resource host, or `None` (the default). When `None`,
-    /// `Assembly.GetManifestResourceStream` degrades to `Unknown`; set it to
-    /// interpret a decrypter that reads a key/blob from a manifest resource (a
-    /// deobfuscator backs it with the module's own resources).
-    pub resources: Option<&'a dyn ResourceProvider>,
-    /// The environment the run sees. The default, [`DefaultEnv`], reports fixed
-    /// values (one processor); supply another to control them.
-    pub env: &'a dyn EnvProvider,
+    /// The handler for BCL members, which have no IL to run: every call,
+    /// `newobj` and static-field read of a catalog member goes through it. The
+    /// default is [`DefaultIntrinsics::SANDBOXED`]; set a [`DefaultIntrinsics`]
+    /// with other hosts to change the environment or allow file and resource
+    /// reads, or a custom [`Intrinsics`] to model members differently.
+    pub intrinsics: &'a dyn Intrinsics,
     /// A debugger, or `None` (the default): sees every instruction before it
     /// executes and can change the frame, jump, or stop (see [`DebugHook`]).
     pub debug: Option<&'a dyn DebugHook>,
@@ -151,9 +141,7 @@ pub struct Host<'a> {
 impl Default for Host<'_> {
     fn default() -> Self {
         Self {
-            io: None,
-            resources: None,
-            env: &DEFAULT_ENV,
+            intrinsics: &DefaultIntrinsics::SANDBOXED,
             debug: None,
             pinvoke: None,
         }
@@ -163,11 +151,9 @@ impl Default for Host<'_> {
 impl std::fmt::Debug for Host<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Host")
-            .field("io", &self.io.is_some())
-            .field("resources", &self.resources.is_some())
             .field("debug", &self.debug.is_some())
             .field("pinvoke", &self.pinvoke.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

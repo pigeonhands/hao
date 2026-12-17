@@ -10,7 +10,7 @@ use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::StringBuilderMethod;
 
 use crate::emul::Emulator;
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
 use crate::value::{Native, NativeObject, ObjectVirtual, Value, VirtualDispatch};
 
 use super::super::render::render;
@@ -110,7 +110,7 @@ pub(super) fn call(
     m: StringBuilderMethod,
     emu: &mut Emulator,
     callee: &MemberToken,
-    env: &dyn crate::interp::EnvProvider,
+    intrinsics: &DefaultIntrinsics,
 ) -> Option<Intrinsic> {
     use StringBuilderMethod as S;
     // The constructors run through `newobj`.
@@ -156,7 +156,7 @@ pub(super) fn call(
                 _ => value_text(&params, &args)?,
             };
             if matches!(m, S::AppendLineStr | S::AppendLine) {
-                text.push_str(&env.new_line());
+                text.push_str(&intrinsics.env.new_line());
             }
             builder.with_mut::<StringBuilder, _>(|b| b.text.push_str(&text))?;
             Some(Value::Native(builder))
