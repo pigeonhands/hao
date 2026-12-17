@@ -1,11 +1,15 @@
-//! Godot's vector value types, laid out like GodotSharp's structs so they can
-//! be passed to and returned from managed methods by value.
+//! Small vector value types laid out like their managed counterparts, so they
+//! can be passed to and returned from managed methods by value.
 //!
-//! GodotSharp is built with `real_t = float` by default, so `Godot.Vector2` and
-//! `Godot.Vector3` hold `f32` components. A double-precision Godot build
-//! (`real_t = double`) is not supported.
+//! Both .NET engines that ride on [`Runtime`](crate::Runtime) use these exact
+//! `#[repr(C)]` layouts: `Godot.Vector2`/`Godot.Vector3` (GodotSharp is built
+//! with `real_t = float`) and `UnityEngine.Vector2`/`UnityEngine.Vector3` are
+//! all packed `f32` structs, and `Vector2I` matches an `{ int X, Y }` pair.
+//! Keeping them here lets [`binding`](crate::binding)'s typed calls return a
+//! struct-by-value result without a per-engine copy.
 
-/// `Godot.Vector2`: a 2D vector of `f32`, e.g. a 2D position or scale.
+/// A 2D vector of `f32`, matching a managed `{ float X, Y }` struct
+/// (`Godot.Vector2`, `UnityEngine.Vector2`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Vector2 {
@@ -22,7 +26,8 @@ impl Vector2 {
     }
 }
 
-/// `Godot.Vector2I`: a 2D vector of `i32`, e.g. a screen-pixel position or size.
+/// A 2D vector of `i32`, matching a managed `{ int X, Y }` struct
+/// (`Godot.Vector2I`), e.g. a screen-pixel position or size.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Vector2I {
@@ -39,7 +44,8 @@ impl Vector2I {
     }
 }
 
-/// `Godot.Vector3`: a 3D vector of `f32`, e.g. a 3D position or rotation.
+/// A 3D vector of `f32`, matching a managed `{ float X, Y, Z }` struct
+/// (`Godot.Vector3`, `UnityEngine.Vector3`), e.g. a 3D position or rotation.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Vector3 {
@@ -63,11 +69,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layouts_match_godotsharp() {
-        // Godot.Vector2 { float X, Y } and Godot.Vector3 { float X, Y, Z }.
+    fn layouts_match_managed_structs() {
+        // { float X, Y } and { float X, Y, Z }, packed.
         assert_eq!(std::mem::size_of::<Vector2>(), 8);
         assert_eq!(std::mem::align_of::<Vector2>(), 4);
         assert_eq!(std::mem::size_of::<Vector3>(), 12);
         assert_eq!(std::mem::align_of::<Vector3>(), 4);
+        assert_eq!(std::mem::size_of::<Vector2I>(), 8);
     }
 }

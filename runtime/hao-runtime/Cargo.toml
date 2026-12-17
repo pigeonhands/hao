@@ -27,6 +27,9 @@ iced-x86 = "1.21"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
 
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"
+
 [dev-dependencies]
 libloading = "0.9"
 hao = { path = "../../core/hao" }

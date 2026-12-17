@@ -35,6 +35,10 @@ pub enum Error {
     /// Managed code threw; holds the exception's `ToString()` where it could be read.
     #[error("managed exception: {0}")]
     Managed(String),
+    /// An address-based memory access failed: a null pointer, or a stale/unmapped
+    /// address caught by the readability probe (see [`crate::memory`]).
+    #[error("{0}")]
+    Memory(String),
     /// An operation that one backend supports but the active one does not, e.g.
     /// a CoreCLR-only call made on Mono. Callers can detect a capability gap by
     /// matching this variant and its `backend` field instead of substring-matching

@@ -34,6 +34,7 @@
 
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod attach;
+pub mod binding;
 pub mod bindings;
 pub mod call;
 pub mod console;
@@ -43,6 +44,8 @@ mod error;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;
 pub mod jit;
+pub mod math;
+pub mod memory;
 // Only CoreCLR consumes the `Hao.Loader` helper assembly; the `coreclr`
 // feature always enables `hao`, so this is where it belongs.
 #[cfg(feature = "coreclr")]
@@ -58,11 +61,14 @@ pub mod rewrite;
 
 use std::{ffi::c_void, path::Path, sync::Arc};
 
+pub use binding::{Binding, FromReturnRegister};
 pub use bindings::{BoundAssembly, Object};
 pub use call::{CallArgs, ClrAbi, ClrObject};
 pub use error::{Error, Result};
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub use hook::{HookCallback, MethodHook, Original};
+pub use math::{Vector2, Vector2I, Vector3};
+pub use memory::Field;
 
 /// The `hao` assembly-editing crate, re-exported so downstream crates can
 /// build modules to load with [`Runtime::load_module`] without pinning
@@ -390,10 +396,13 @@ impl Runtime {
                 Some(first_param),
             ),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
-                backend: Backend::Mono,
-                op: "matching methods by parameter type",
-            }),
+            Inner::Mono(_) => {
+                let _ = (assembly, type_name, method, param_count, first_param);
+                Err(Error::UnsupportedOnBackend {
+                    backend: Backend::Mono,
+                    op: "matching methods by parameter type",
+                })
+            }
         }
     }
 
@@ -464,10 +473,13 @@ impl Runtime {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => clr.alloc_string(value).map(ClrObject),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
-                backend: Backend::Mono,
-                op: "new_managed_string",
-            }),
+            Inner::Mono(_) => {
+                let _ = value;
+                Err(Error::UnsupportedOnBackend {
+                    backend: Backend::Mono,
+                    op: "new_managed_string",
+                })
+            }
         }
     }
 
@@ -482,10 +494,13 @@ impl Runtime {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => Ok(clr.read_string(object.0)),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
-                backend: Backend::Mono,
-                op: "read_managed_string",
-            }),
+            Inner::Mono(_) => {
+                let _ = object;
+                Err(Error::UnsupportedOnBackend {
+                    backend: Backend::Mono,
+                    op: "read_managed_string",
+                })
+            }
         }
     }
 

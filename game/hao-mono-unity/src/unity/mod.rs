@@ -1,0 +1,69 @@
+//! Typed wrappers for common `UnityEngine` types, resolved lazily against the
+//! running Mono runtime.
+//!
+//! Each wrapper is a `#[repr(transparent)]` newtype over a managed object
+//! address. Its methods call `UnityEngine` methods bound through the
+//! [`bindings!`](crate::bindings) macro (grouped per type, as in `hao-godot`'s
+//! `engine` module) and resolved on first use via the shared
+//! [`Binding`](hao_runtime::binding::Binding). The declaring types come from
+//! the [`UnityType`] registry rather than raw strings.
+//!
+//! There is no build-time dependency on any Unity assembly: resolution happens
+//! at runtime once the game is running and [`set_runtime`](crate::set_runtime)
+//! has been called.
+
+mod component;
+mod game_object;
+mod object;
+mod transform;
+mod unity_type;
+
+pub use component::Component;
+pub use game_object::GameObject;
+pub use object::UnityObject;
+pub use transform::Transform;
+pub use unity_type::UnityType;
+
+#[cfg(test)]
+mod tests {
+    //! Smoke tests: the registry and `bindings!` macro resolve to the right
+    //! assembly / type / method / arity at compile time, without a live game.
+
+    use super::*;
+
+    #[test]
+    fn registry_reports_unity_full_names() {
+        assert_eq!(UnityType::Transform.full_name(), "UnityEngine.Transform");
+        assert_eq!(UnityType::GameObject.full_name(), "UnityEngine.GameObject");
+        assert_eq!(UnityType::Component.full_name(), "UnityEngine.Component");
+        assert_eq!(UnityType::Object.full_name(), "UnityEngine.Object");
+        assert_eq!(UnityType::Vector3.full_name(), "UnityEngine.Vector3");
+        assert_eq!(UnityType::Transform.module(), "UnityEngine.CoreModule");
+    }
+
+    #[test]
+    fn bindings_name_the_right_methods_and_arity() {
+        // Instance property accessors: `this` is not counted in param_count.
+        assert_eq!(transform::GET_POSITION.type_name, "UnityEngine.Transform");
+        assert_eq!(transform::GET_POSITION.assembly, "UnityEngine.CoreModule");
+        assert_eq!(transform::GET_POSITION.method, "get_position");
+        assert_eq!(transform::GET_POSITION.param_count, 0);
+        assert_eq!(transform::SET_POSITION.method, "set_position");
+        assert_eq!(transform::SET_POSITION.param_count, 1);
+
+        assert_eq!(game_object::SET_ACTIVE.method, "SetActive");
+        assert_eq!(game_object::SET_ACTIVE.param_count, 1);
+        assert_eq!(component::GET_TRANSFORM.type_name, "UnityEngine.Component");
+        assert_eq!(object::GET_NAME.method, "get_name");
+    }
+
+    #[test]
+    fn wrappers_are_transparent_over_an_address() {
+        assert_eq!(Transform::from_addr(0x1234).0, 0x1234);
+        assert_eq!(GameObject::from_addr(0).0, 0);
+        assert_eq!(
+            std::mem::size_of::<Transform>(),
+            std::mem::size_of::<usize>()
+        );
+    }
+}
