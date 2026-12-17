@@ -243,6 +243,8 @@ impl Cfg {
             locals: self.locals.clone(),
             init_locals: self.init_locals,
             max_stack: self.max_stack,
+            // Block-level reconstruction doesn't carry source debug info.
+            debug: None,
         }
     }
 
@@ -323,6 +325,8 @@ impl Cfg {
             locals,
             init_locals: self.init_locals || !extra_locals.is_empty(),
             max_stack: self.max_stack,
+            // Block-level reconstruction doesn't carry source debug info.
+            debug: None,
         }
     }
 

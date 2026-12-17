@@ -304,6 +304,8 @@ impl Blocks {
             locals: self.locals.clone(),
             instructions: out,
             exception_handlers,
+            // Block-level reconstruction doesn't carry source debug info.
+            debug: None,
         }
     }
 
