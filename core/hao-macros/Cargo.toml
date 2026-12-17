@@ -1,7 +1,7 @@
 [package]
 name = "hao-macros"
 authors = ["Sam M."]
-version = "0.0.2"
+version = "0.0.3"
 edition = "2021"
 description = "Procedural macros for authoring .NET IL with hao (managed_body!, dotnet_class!, callchain!)"
 license = "MIT"

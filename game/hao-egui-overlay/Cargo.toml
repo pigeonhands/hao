@@ -1,7 +1,7 @@
 [package]
 name = "hao-egui-overlay"
 authors = ["Sam M."]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "Engine-agnostic egui overlay via OpenGL/Vulkan (Unix) and Direct3D11/DXGI (Windows) swapchain hooks"
 license = "MIT"
