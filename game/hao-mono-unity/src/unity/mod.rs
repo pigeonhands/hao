@@ -15,12 +15,17 @@
 mod component;
 mod game_object;
 mod object;
+mod texture;
 mod transform;
 mod unity_type;
 
 pub use component::Component;
 pub use game_object::GameObject;
 pub use object::UnityObject;
+pub use texture::{
+    crop_top_down, flip_rows, Graphics, Image, Rect, RenderTexture, Sprite, Texture, Texture2D,
+    MAX_READBACK_SIDE,
+};
 pub use transform::Transform;
 pub use unity_type::UnityType;
 
@@ -55,6 +60,26 @@ mod tests {
         assert_eq!(game_object::SET_ACTIVE.param_count, 1);
         assert_eq!(component::GET_TRANSFORM.type_name, "UnityEngine.Component");
         assert_eq!(object::GET_NAME.method, "get_name");
+        assert_eq!(object::DESTROY.param_count, 1);
+    }
+
+    #[test]
+    fn texture_bindings_pick_the_right_overloads() {
+        // Arity-unique overloads, checked against UnityEngine.CoreModule.
+        assert_eq!(texture::RT_GET_TEMPORARY.param_count, 3);
+        assert_eq!(texture::TEXTURE2D_CTOR.method, ".ctor");
+        assert_eq!(texture::TEXTURE2D_CTOR.param_count, 2);
+        assert_eq!(texture::TEXTURE2D_READ_PIXELS.param_count, 3);
+        assert_eq!(texture::SPRITE_GET_RECT.type_name, "UnityEngine.Sprite");
+        // Blit shares its count with Blit(Texture, Material): picked by type.
+        assert_eq!(texture::BLIT.type_name, "UnityEngine.Graphics");
+        assert_eq!(texture::BLIT.param_count, 2);
+        assert_eq!(
+            texture::BLIT.params,
+            Some(&["UnityEngine.Texture", "UnityEngine.RenderTexture"][..])
+        );
+        assert_eq!(UnityType::Texture2D.module(), "UnityEngine.CoreModule");
+        assert_eq!(UnityType::Rect.full_name(), "UnityEngine.Rect");
     }
 
     #[test]

@@ -43,6 +43,7 @@ mod coreclr;
 mod error;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;
+pub mod invoke;
 pub mod jit;
 pub mod math;
 pub mod memory;
@@ -67,6 +68,7 @@ pub use call::{CallArgs, ClrAbi, ClrObject};
 pub use error::{Error, Result};
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub use hook::{HookCallback, MethodHook, Original};
+pub use invoke::{InvokeArg, MethodHandle};
 pub use math::{Vector2, Vector2I, Vector3};
 pub use memory::Field;
 
@@ -377,7 +379,8 @@ impl Runtime {
     /// `"System.String"`), to tell apart overloads with the same parameter
     /// count, like `GD.Print(string)` and `GD.Print(params object[])`.
     ///
-    /// CoreCLR only: on Mono it returns [`Error::UnsupportedOnBackend`].
+    /// On Mono the match goes through each overload's signature
+    /// (`mono_method_signature`); C# aliases such as `int` are accepted.
     pub fn find_method_from_loaded_typed(
         &self,
         assembly: &str,
@@ -396,13 +399,153 @@ impl Runtime {
                 Some(first_param),
             ),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => {
-                let _ = (assembly, type_name, method, param_count, first_param);
-                Err(Error::UnsupportedOnBackend {
-                    backend: Backend::Mono,
-                    op: "matching methods by parameter type",
-                })
+            Inner::Mono(mono) => {
+                mono.find_method_typed(assembly, type_name, method, param_count, &[first_param])
             }
+        }
+    }
+
+    /// Like [`find_method_from_loaded`](Self::find_method_from_loaded), but
+    /// picks the overload by its full parameter list: each entry of `params`
+    /// is a parameter type's full name (e.g. `"UnityEngine.Texture"`), so
+    /// overloads that differ in any parameter — not only the first — are told
+    /// apart, like `Graphics.Blit(Texture, RenderTexture)` and
+    /// `Blit(Texture, Material)`.
+    ///
+    /// On CoreCLR only the first parameter's type can be checked, so a list
+    /// longer than one returns [`Error::UnsupportedOnBackend`] there.
+    pub fn find_method_from_loaded_sig(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        params: &[&str],
+    ) -> Result<*const c_void> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(clr) => match params {
+                [] => clr.find_method_from_loaded(assembly, type_name, method, 0, None),
+                [first] => clr.find_method_from_loaded(assembly, type_name, method, 1, Some(first)),
+                _ => Err(Error::UnsupportedOnBackend {
+                    backend: Backend::CoreClr,
+                    op: "matching methods by more than the first parameter type",
+                }),
+            },
+            #[cfg(feature = "mono")]
+            Inner::Mono(mono) => {
+                mono.find_method_typed(assembly, type_name, method, params.len() as i32, params)
+            }
+        }
+    }
+
+    /// Resolves `type_name::method` (in a loaded `assembly`) to a
+    /// [`MethodHandle`] for [`invoke_method`](Self::invoke_method): the
+    /// overload with `param_count` parameters whose leading parameter types are
+    /// `leading` (full names; empty matches by count alone).
+    ///
+    /// Mono only: on CoreCLR it returns [`Error::UnsupportedOnBackend`].
+    pub fn method_handle(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: i32,
+        leading: &[&str],
+    ) -> Result<MethodHandle> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(_) => {
+                let _ = (assembly, type_name, method, param_count, leading);
+                Err(unsupported_on_coreclr("method_handle"))
+            }
+            #[cfg(feature = "mono")]
+            Inner::Mono(mono) => mono
+                .method_handle(assembly, type_name, method, param_count, leading)
+                .map(MethodHandle),
+        }
+    }
+
+    /// Resolves `method` (with `param_count` parameters) on `object`'s runtime
+    /// class, or the nearest base class declaring it. Reaches methods of an
+    /// instantiated generic type, which [`method_handle`](Self::method_handle)
+    /// can't name.
+    ///
+    /// Mono only: on CoreCLR it returns [`Error::UnsupportedOnBackend`].
+    pub fn object_method(
+        &self,
+        object: usize,
+        method: &str,
+        param_count: i32,
+    ) -> Result<MethodHandle> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(_) => {
+                let _ = (object, method, param_count);
+                Err(unsupported_on_coreclr("object_method"))
+            }
+            #[cfg(feature = "mono")]
+            Inner::Mono(mono) => mono
+                .object_method(object, method, param_count)
+                .map(MethodHandle),
+        }
+    }
+
+    /// Calls `method` on `this` (0 for a static method) through the runtime's
+    /// reflective invoke (see the [`invoke`] module). Returns the result's
+    /// address: a reference as is, a value type boxed (read it with
+    /// [`unbox`](Self::unbox)), 0 for `void` or `null`. A thrown exception is
+    /// [`Error::Managed`].
+    ///
+    /// Must run on a thread where the call is legal for the engine (Unity
+    /// rendering and asset calls want the main thread). Mono only: on CoreCLR
+    /// it returns [`Error::UnsupportedOnBackend`].
+    pub fn invoke_method(
+        &self,
+        method: MethodHandle,
+        this: usize,
+        args: &[InvokeArg<'_>],
+    ) -> Result<usize> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(_) => {
+                let _ = (method, this, args);
+                Err(unsupported_on_coreclr("invoke_method"))
+            }
+            #[cfg(feature = "mono")]
+            Inner::Mono(mono) => mono.invoke(method.0, this, args),
+        }
+    }
+
+    /// The address of a boxed value's data, e.g. the `Rect` inside the boxed
+    /// return of [`invoke_method`](Self::invoke_method).
+    ///
+    /// Mono only: on CoreCLR it returns [`Error::UnsupportedOnBackend`].
+    pub fn unbox(&self, boxed: usize) -> Result<usize> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(_) => {
+                let _ = boxed;
+                Err(unsupported_on_coreclr("unbox"))
+            }
+            #[cfg(feature = "mono")]
+            Inner::Mono(mono) => mono.unbox(boxed),
+        }
+    }
+
+    /// Allocates a zeroed `type_name` object without running a constructor;
+    /// invoke one of its `.ctor`s on the result next. The address is a bare GC
+    /// pointer: use it right away (see [`enumerate`](Self::enumerate)).
+    ///
+    /// Mono only: on CoreCLR it returns [`Error::UnsupportedOnBackend`].
+    pub fn new_object(&self, assembly: &str, type_name: &str) -> Result<usize> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(_) => {
+                let _ = (assembly, type_name);
+                Err(unsupported_on_coreclr("new_object"))
+            }
+            #[cfg(feature = "mono")]
+            Inner::Mono(mono) => mono.new_object(assembly, type_name),
         }
     }
 
@@ -617,5 +760,14 @@ impl Runtime {
             #[cfg(feature = "mono")]
             Inner::Mono(mono) => mono.field_offset(assembly, type_name, field),
         }
+    }
+}
+
+/// The error for a Mono-only operation called on CoreCLR.
+#[cfg(feature = "coreclr")]
+fn unsupported_on_coreclr(op: &'static str) -> Error {
+    Error::UnsupportedOnBackend {
+        backend: Backend::CoreClr,
+        op,
     }
 }
