@@ -24,16 +24,7 @@ pub(crate) enum Op {
     GetString,
     /// `Encoding.GetBytes(string)`.
     GetBytes,
-    /// `StringBuilder.Append(...)` — overload chosen at apply time.
-    SbAppend,
-    /// `StringBuilder.AppendLine(string)`.
-    SbAppendLine,
-    /// `StringBuilder.Insert(int, string)`.
-    SbInsert,
-    /// `StringBuilder.Clear()`.
-    SbClear,
-    /// `StringBuilder.ToString()`.
-    SbToString,
+    Builder(builder::Op),
     /// `StringBuilder.AppendInterpolatedStringHandler..ctor(int, int, StringBuilder)`:
     /// a handler that forwards into the given builder.
     InterpNewBuilder,
@@ -90,17 +81,7 @@ pub(super) fn recognize(m: EncodingMethod) -> Option<Op> {
 }
 
 pub(super) fn recognize_sb(m: StringBuilderMethod) -> Option<Op> {
-    use StringBuilderMethod as S;
-    match m {
-        // The Append overloads collapse by name; apply disambiguates by operand.
-        S::AppendStr | S::AppendChar | S::AppendI32 | S::AppendObj => Some(Op::SbAppend),
-        S::AppendLineStr => Some(Op::SbAppendLine),
-        S::InsertStr => Some(Op::SbInsert),
-        S::Clear => Some(Op::SbClear),
-        S::ToString => Some(Op::SbToString),
-        // The `.ctor`s are handled on the `newobj` path, not here.
-        S::New | S::NewStr => None,
-    }
+    Some(Op::Builder(builder::recognize(m)?))
 }
 
 pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
@@ -123,11 +104,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             let bytes = scheme.encode(&text);
             emu.push(Value::byte_array(&bytes));
         }
-        Op::SbAppend => builder::append(emu, insn)?,
-        Op::SbAppendLine => builder::append_line(emu, insn)?,
-        Op::SbInsert => builder::insert(emu)?,
-        Op::SbClear => builder::clear(emu)?,
-        Op::SbToString => builder::to_string(emu)?,
+        Op::Builder(op) => builder::apply(op, emu, insn)?,
         Op::InterpNewBuilder => interp::new_builder(emu)?,
         Op::InterpNewOwned => interp::new_owned(emu, insn)?,
         Op::InterpAppendLiteral => interp::append_literal(emu)?,

@@ -5,11 +5,10 @@
 //! them to one variant, so the operation is chosen here from the actual operand
 //! types or argument count (see [`member_param_count`]).
 
-use hao::dotnet::il::{Instruction, Operand};
+use hao::dotnet::il::Instruction;
 use hao::prelude::well_known::{
     ArrayMethod, BitConverterMethod, BufferMethod, ByteMethod, CharMethod, ConvertMethod,
     EnumMethod, Int32Method, Int64Method, MathMethod, ObjectMethod, StringMethod, UInt32Method,
-    WellKnownMethod,
 };
 
 use crate::emul::Emulator;
@@ -29,8 +28,8 @@ mod string;
 use bitconverter::*;
 use convert::*;
 use math::*;
-use string::*;
-pub(crate) use string::{is_string_ctor, newobj_string};
+use string::pop_str;
+pub(crate) use string::{is_string_ctor, newobj_string, pop_format_call};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
@@ -47,24 +46,7 @@ pub(crate) enum Op {
     MathPow,
     Buffer(buffer::Op),
     Array(array::Op),
-    // --- String ---
-    Concat,
-    IsNullOrEmpty,
-    StrEquals,
-    StrNotEquals,
-    StrLength,
-    StrChars,
-    Substring,
-    IndexOf,
-    StartsWith,
-    EndsWith,
-    Trim,
-    ToUpper,
-    ToLower,
-    Contains,
-    Replace,
-    Intern,
-    ToCharArray,
+    String(string::Op),
     // --- Convert ---
     ToStringConv,
     ToInt32Conv,
@@ -115,33 +97,7 @@ pub(super) fn array(m: ArrayMethod) -> Option<Op> {
 }
 
 pub(super) fn string(m: StringMethod) -> Option<Op> {
-    use StringMethod as S;
-    Some(match m {
-        // `Concat`/`Substring` overloads collapse by name; arg count decides.
-        S::Concat2 | S::Concat3 => Op::Concat,
-        S::SubstringI32 | S::SubstringLen => Op::Substring,
-        S::IsNullOrEmpty => Op::IsNullOrEmpty,
-        S::EqualsStr | S::OpEquality => Op::StrEquals,
-        S::OpInequality => Op::StrNotEquals,
-        S::ToUpperInv => Op::ToUpper,
-        S::ToLowerInv => Op::ToLower,
-        S::GetLength => Op::StrLength,
-        S::GetChars => Op::StrChars,
-        S::IndexOfStr => Op::IndexOf,
-        S::StartsWith => Op::StartsWith,
-        S::EndsWith => Op::EndsWith,
-        S::Trim => Op::Trim,
-        S::ToUpper => Op::ToUpper,
-        S::ToLower => Op::ToLower,
-        S::ContainsStr => Op::Contains,
-        S::ReplaceStr => Op::Replace,
-        S::Intern => Op::Intern,
-        S::ToCharArray | S::ToCharArrayRange => Op::ToCharArray,
-        // The char[] ctors are handled on the `newobj` path (is_string_ctor).
-        S::NewChars | S::NewCharsRange => return None,
-        // String.Format needs format parsing we don't model.
-        S::FormatObj => return None,
-    })
+    Some(Op::String(string::recognize(m)?))
 }
 
 pub(super) fn object(m: ObjectMethod) -> Option<Op> {
@@ -255,6 +211,6 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
             emu.push(Value::I32(((this & flag) == flag) as i32));
             Some(())
         }
-        _ => string_apply(op, emu, insn),
+        Op::String(op) => string::apply(op, emu, insn),
     }
 }

@@ -16,6 +16,7 @@ mod crypto;
 mod env;
 mod io;
 mod reflection;
+mod render;
 mod runtime_helpers;
 mod system;
 mod text;
@@ -287,6 +288,14 @@ fn is_mutable_ref(value: &Value) -> bool {
 
 /// The declared parameter count (excluding `this`) of a call's target. Shared by
 /// the namespace modules that decode overloads by arity.
+/// The called method's signature as the call site references it.
+pub(super) fn callee_sig(insn: &Instruction) -> Option<hao::dotnet::signature::MethodSig> {
+    match &insn.operand {
+        Operand::Token(token) => token.method_sig(),
+        _ => None,
+    }
+}
+
 pub(super) fn member_param_count(insn: &Instruction) -> usize {
     insn.callee()
         .and_then(|token| token.param_count())

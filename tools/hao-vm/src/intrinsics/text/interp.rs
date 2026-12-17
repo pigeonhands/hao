@@ -7,7 +7,10 @@ use hao::dotnet::il::Instruction;
 use crate::emul::Emulator;
 use crate::value::{Native, NativeObject, Value};
 
-use super::super::member_param_count;
+use hao::dotnet::signature::TypeSig;
+
+use super::super::render::render;
+use super::super::{callee_sig, member_param_count, method_type_arg};
 use super::builder::StringBuilder;
 
 /// `AppendInterpolatedStringHandler..ctor(int, int, StringBuilder)`.
@@ -53,19 +56,19 @@ pub(super) fn append_literal(emu: &mut Emulator) -> Option<()> {
 
 /// Either handler's `AppendFormatted(..)`.
 pub(super) fn append_formatted(emu: &mut Emulator, insn: &Instruction) -> Option<()> {
-    // Only the plain AppendFormatted<T>(T) is foldable; the alignment/
-    // format overloads (`$"{x:N0}"`, `$"{x,5}"`) need format handling we
-    // don't model, so bail rather than emit a wrongly-formatted value.
-    if member_param_count(insn) != 1 {
+    // Only the plain `AppendFormatted<T>(T)`/`(object)`/`(string)` fold; the
+    // alignment and format overloads (`$"{x,5}"`, `$"{x:N0}"`) bail.
+    let params = callee_sig(insn)?.params;
+    let [param] = params.as_slice() else {
         return None;
-    }
-    let text = match emu.pop() {
-        Value::Str(s) => s,
-        Value::I32(n) => n.to_string(),
-        Value::I64(n) => n.to_string(),
-        Value::F64(n, _) => n.to_string(),
-        _ => return None,
     };
+    // `T` is the call's generic argument: whether a stacked `I32` was a `char`,
+    // `bool`, `int` or `uint` decides its text.
+    let ty = match param {
+        TypeSig::MVar(_) => method_type_arg(insn, 0)?,
+        other => other.clone(),
+    };
+    let text = render(&emu.pop(), &ty)?;
     interp_append(emu, &text)?;
     Some(())
 }

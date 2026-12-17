@@ -247,6 +247,33 @@ if let Some(Value::Native(list)) = result {
 }
 ```
 
+## Strings
+
+`String` covers:
+- searching: `IndexOf`, `LastIndexOf`, `StartsWith`, `EndsWith`, `Contains`;
+- editing: `Substring`, `Insert`, `Remove`, `Replace`, `PadLeft`/`PadRight`,
+  `Trim`/`TrimStart`/`TrimEnd`, `ToUpper`/`ToLower`;
+- building: `Split` (with `StringSplitOptions`), `Join`, `Concat`, and composite `Format`
+  (`{0,-8}`).
+
+`StringBuilder` covers its `Append` overloads, `AppendFormat`, `AppendLine`, `Insert`, `Remove`,
+`Replace`, `Length`, its indexer and `ToString`. Interpolated strings (`$"..."`) are supported
+too.
+
+Indices and lengths count UTF-16 code units, as in .NET. Each call's declared parameter types
+pick its overload, and they also decide how a value prints: an `I32` on the stack might be an
+`int`, a `char`, a `bool` or a `uint`.
+
+A run stops instead of guessing when it reaches any of these:
+- A value boxed to `object`. `box` keeps the bare value, so `String.Format("{0}", (object)x)`
+  formats only strings, `null` and modeled objects.
+- A culture-sensitive comparison (the default for `IndexOf(string)`, `StartsWith` and `EndsWith`)
+  on text that culture rules treat differently from ordinal. That means control characters,
+  which ICU ignores, and `-` or `'`, which .NET Framework weights specially. Printable ASCII
+  otherwise compares exactly.
+- Case mapping of non-ASCII text.
+- An edit that would split a surrogate pair.
+
 ## Numbers and characters
 
 `Int32`, `Int64`, `UInt32` and `Byte` support `Parse` and `TryParse`, including the

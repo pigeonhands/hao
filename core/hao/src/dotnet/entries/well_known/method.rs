@@ -145,6 +145,104 @@ pub enum StringMethod {
     ToUpperInv,
     #[sig(instance "ToLowerInvariant" () -> string)]
     ToLowerInv,
+    #[sig(static "IsNullOrWhiteSpace" (string) -> bool)]
+    IsNullOrWhiteSpace,
+    #[sig(static "Equals" (string, string) -> bool)]
+    EqualsStatic,
+    #[sig(instance "Equals" (string, { SystemType::StringComparison }) -> bool)]
+    EqualsComparison,
+    #[sig(static "CompareOrdinal" (string, string) -> i32)]
+    CompareOrdinal,
+    #[sig(static "Concat" (object) -> string)]
+    ConcatObj,
+    #[sig(static "Concat" (object, object) -> string)]
+    ConcatObj2,
+    #[sig(static "Concat" (string, string, string, string) -> string)]
+    Concat4,
+    #[sig(static "Concat" ([string]) -> string)]
+    ConcatStrings,
+    #[sig(static "Concat" ([object]) -> string)]
+    ConcatObjects,
+    #[sig(static "Format" (string, object, object) -> string)]
+    FormatObj2,
+    #[sig(static "Format" (string, object, object, object) -> string)]
+    FormatObj3,
+    #[sig(static "Format" (string, [object]) -> string)]
+    FormatObjects,
+    #[sig(static "Format" ({ SystemType::IFormatProvider }, string, [object]) -> string)]
+    FormatProviderObjects,
+    #[sig(static "Join" (string, [string]) -> string)]
+    JoinStrings,
+    #[sig(static "Join" (string, [object]) -> string)]
+    JoinObjects,
+    #[sig(static "Join" (char, [string]) -> string)]
+    JoinCharStrings,
+    #[sig(instance "Split" ([char]) -> [string])]
+    SplitChars,
+    #[sig(instance "Split" (char, { SystemType::StringSplitOptions }) -> [string])]
+    SplitChar,
+    #[sig(instance "Split" ([char], { SystemType::StringSplitOptions }) -> [string])]
+    SplitCharsOptions,
+    #[sig(instance "Split" (string, { SystemType::StringSplitOptions }) -> [string])]
+    SplitString,
+    #[sig(instance "Split" ([string], { SystemType::StringSplitOptions }) -> [string])]
+    SplitStrings,
+    #[sig(instance "IndexOf" (char) -> i32)]
+    IndexOfChar,
+    #[sig(instance "IndexOf" (char, i32) -> i32)]
+    IndexOfCharFrom,
+    #[sig(instance "IndexOf" (string, i32) -> i32)]
+    IndexOfStrFrom,
+    #[sig(instance "IndexOf" (string, { SystemType::StringComparison }) -> i32)]
+    IndexOfStrComparison,
+    #[sig(instance "LastIndexOf" (string) -> i32)]
+    LastIndexOfStr,
+    #[sig(instance "LastIndexOf" (char) -> i32)]
+    LastIndexOfChar,
+    #[sig(instance "StartsWith" (char) -> bool)]
+    StartsWithChar,
+    #[sig(instance "StartsWith" (string, { SystemType::StringComparison }) -> bool)]
+    StartsWithComparison,
+    #[sig(instance "EndsWith" (char) -> bool)]
+    EndsWithChar,
+    #[sig(instance "EndsWith" (string, { SystemType::StringComparison }) -> bool)]
+    EndsWithComparison,
+    #[sig(instance "Contains" (char) -> bool)]
+    ContainsChar,
+    #[sig(instance "Contains" (string, { SystemType::StringComparison }) -> bool)]
+    ContainsComparison,
+    #[sig(instance "Replace" (char, char) -> string)]
+    ReplaceChar,
+    #[sig(instance "Trim" (char) -> string)]
+    TrimChar,
+    #[sig(instance "Trim" ([char]) -> string)]
+    TrimChars,
+    #[sig(instance "TrimStart" () -> string)]
+    TrimStart,
+    #[sig(instance "TrimStart" (char) -> string)]
+    TrimStartChar,
+    #[sig(instance "TrimStart" ([char]) -> string)]
+    TrimStartChars,
+    #[sig(instance "TrimEnd" () -> string)]
+    TrimEnd,
+    #[sig(instance "TrimEnd" (char) -> string)]
+    TrimEndChar,
+    #[sig(instance "TrimEnd" ([char]) -> string)]
+    TrimEndChars,
+    #[sig(instance "PadLeft" (i32) -> string)]
+    PadLeft,
+    #[sig(instance "PadLeft" (i32, char) -> string)]
+    PadLeftChar,
+    #[sig(instance "PadRight" (i32) -> string)]
+    PadRight,
+    #[sig(instance "PadRight" (i32, char) -> string)]
+    PadRightChar,
+    #[sig(instance "Remove" (i32) -> string)]
+    RemoveFrom,
+    #[sig(instance "Remove" (i32, i32) -> string)]
+    RemoveRange,
+    #[sig(instance "Insert" (i32, string) -> string)]
+    Insert,
 }
 
 /// `Int32` formatting and parsing. Overloads share a name, so a caller reading a
@@ -402,6 +500,42 @@ pub enum StringBuilderMethod {
     AppendLineStr,
     #[sig(instance "Insert" (i32, string) -> { SystemTextType::StringBuilder })]
     InsertStr,
+    #[sig(instance "Append" (bool) -> { SystemTextType::StringBuilder })]
+    AppendBool,
+    #[sig(instance "Append" (i64) -> { SystemTextType::StringBuilder })]
+    AppendI64,
+    #[sig(instance "Append" ([char]) -> { SystemTextType::StringBuilder })]
+    AppendChars,
+    #[sig(instance "Append" (char, i32) -> { SystemTextType::StringBuilder })]
+    AppendCharRepeat,
+    #[sig(instance "Append" (string, i32, i32) -> { SystemTextType::StringBuilder })]
+    AppendSubstring,
+    #[sig(instance "AppendLine" () -> { SystemTextType::StringBuilder })]
+    AppendLine,
+    #[sig(instance "AppendFormat" (string, object) -> { SystemTextType::StringBuilder })]
+    AppendFormat,
+    #[sig(instance "AppendFormat" (string, object, object) -> { SystemTextType::StringBuilder })]
+    AppendFormat2,
+    #[sig(instance "AppendFormat" (string, [object]) -> { SystemTextType::StringBuilder })]
+    AppendFormatObjects,
+    #[sig(instance "Insert" (i32, char) -> { SystemTextType::StringBuilder })]
+    InsertChar,
+    #[sig(instance "Remove" (i32, i32) -> { SystemTextType::StringBuilder })]
+    Remove,
+    #[sig(instance "Replace" (string, string) -> { SystemTextType::StringBuilder })]
+    Replace,
+    #[sig(instance "Replace" (char, char) -> { SystemTextType::StringBuilder })]
+    ReplaceChar,
+    #[sig(instance "get_Length" () -> i32)]
+    GetLength,
+    #[sig(instance "set_Length" (i32) -> void)]
+    SetLength,
+    #[sig(instance "get_Chars" (i32) -> char)]
+    GetChars,
+    #[sig(instance "set_Chars" (i32, char) -> void)]
+    SetChars,
+    #[sig(instance "ToString" (i32, i32) -> string)]
+    ToStringRange,
     #[sig(instance "Clear" () -> { SystemTextType::StringBuilder })]
     Clear,
     #[sig(instance "ToString" () -> string)]
