@@ -79,6 +79,31 @@ pub fn callchain(input: TokenStream) -> TokenStream {
 ///     },
 /// }?;
 /// ```
+///
+/// An `import { class .. }` group imports catalog methods of one type; a body
+/// calls them as `recv.Method(..)` and constructs the type with `new
+/// Type(..)`, which emits a `newobj` of the group's constructor taking that
+/// many arguments. Which members are constructors comes from the catalog
+/// (`ListTMethod::New` is declared `ctor`), so they need no marking here.
+/// Among constructors with the same number of parameters, the first imported
+/// wins; import only the one you mean:
+///
+/// ```ignore
+/// let body = hao::managed_body! {
+///     module: &mut module,
+///     import {
+///         class List<i32> = SystemCollectionsGenericType::List_1 {
+///             ListTMethod::New, ListTMethod::NewCapacity, ListTMethod::Add,
+///         }
+///     }
+///     result: i32,
+///     body {
+///         let l: List<i32> = new List<i32>(const 4);   // List(int capacity)
+///         l.Add(const 1);
+///         return const 1;
+///     },
+/// }?;
+/// ```
 #[proc_macro]
 pub fn managed_body(input: TokenStream) -> TokenStream {
     let body = syn::parse_macro_input!(input as managed_body::ManagedBody);

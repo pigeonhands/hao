@@ -161,12 +161,7 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                     };
                     resolution.extend(res);
                     imported_entries.push(entry);
-                    // Mark the ctor member so the body's `new Type(..)` finds it.
-                    if kind.as_ref().is_some_and(|k| k == "ctor") {
-                        names.push(quote!(ctor #m));
-                    } else {
-                        names.push(quote!(#m));
-                    }
+                    names.push(quote!(#m));
                 }
                 group_entries.push(quote!(#type_name: #(#names)*));
             }

@@ -1220,7 +1220,6 @@ impl Parse for ManagedBody {
         // method body can reference the once-imported deps.
         let mut injected_types = Vec::new();
         let mut bridged_groups = Vec::new();
-        let mut bridged_ctors = Vec::new();
         let mut imported = Vec::new();
         if input.peek(Token![@]) {
             input.parse::<Token![@]>()?;
@@ -1265,10 +1264,10 @@ impl Parse for ManagedBody {
                         }
                     }
                 }
-                // `groups( Type: [ctor] Method Method, Type2: Method )` —
-                // type-qualified call names of class-level group imports (the
-                // methods arrive pre-built via `imported(..)`). A `ctor <Method>`
-                // marks the group's constructor, so `new Type(..)` resolves it.
+                // `groups( Type: Method Method, Type2: Method )` — type-qualified
+                // call names of class-level group imports (the methods arrive
+                // pre-built via `imported(..)`; `new Type(..)` finds the
+                // constructor among them by its call kind).
                 if sh.peek(kw::groups) {
                     sh.parse::<kw::groups>()?;
                     let inner;
@@ -1277,21 +1276,8 @@ impl Parse for ManagedBody {
                         let ty: Ident = inner.parse()?;
                         inner.parse::<Token![:]>()?;
                         while inner.peek(Ident) {
-                            // optional `ctor` marker before the ctor member
-                            let is_ctor = {
-                                let fork = inner.fork();
-                                matches!(fork.call(Ident::parse_any), Ok(k) if k == "ctor")
-                                    && fork.peek(Ident)
-                            };
-                            if is_ctor {
-                                inner.call(Ident::parse_any)?; // consume `ctor`
-                                let m: Ident = inner.parse()?;
-                                bridged_ctors.push((ty.clone(), m.clone()));
-                                bridged_groups.push((ty.clone(), m));
-                            } else {
-                                let m: Ident = inner.parse()?;
-                                bridged_groups.push((ty.clone(), m));
-                            }
+                            let m: Ident = inner.parse()?;
+                            bridged_groups.push((ty.clone(), m));
                         }
                         if inner.peek(Token![,]) {
                             inner.parse::<Token![,]>()?;
@@ -1406,7 +1392,6 @@ impl Parse for ManagedBody {
             module,
             imports,
             bridged_groups,
-            bridged_ctors,
             imported,
             exception,
             types,

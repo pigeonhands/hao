@@ -178,7 +178,7 @@ fn value_type_group_receiver_is_passed_by_address() {
         static class "Group.Test".Walker {
             import {
                 class List<i32> = SystemCollectionsGenericType::List_1 {
-                    ctor ListTMethod::New, ListTMethod::GetEnumerator,
+                    ListTMethod::New, ListTMethod::GetEnumerator,
                 }
                 class Enumerator<i32> = ListNestedType::Enumerator {
                     ListEnumeratorMethod::MoveNext,

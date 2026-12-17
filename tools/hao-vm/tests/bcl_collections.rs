@@ -26,7 +26,7 @@ fn list_add_insert_remove_and_query() {
         module: &mut module,
         import {
             class List<i32> = SystemCollectionsGenericType::List_1 {
-                ctor ListTMethod::New, ListTMethod::Add, ListTMethod::Insert, ListTMethod::Remove,
+                ListTMethod::New, ListTMethod::Add, ListTMethod::Insert, ListTMethod::Remove,
                 ListTMethod::GetItem, ListTMethod::GetCount, ListTMethod::IndexOf,
             }
         }
@@ -53,6 +53,58 @@ fn list_add_insert_remove_and_query() {
 }
 
 #[test]
+fn new_picks_the_constructor_by_its_argument_count() {
+    // Both constructors are imported unmarked: `new` finds them by the
+    // catalog's call kind and takes the one with as many parameters as args.
+    let mut module = module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import {
+            class List<i32> = SystemCollectionsGenericType::List_1 {
+                ListTMethod::Add, ListTMethod::New, ListTMethod::NewCapacity,
+                ListTMethod::GetCount,
+            }
+        }
+        result: i32,
+        body {
+            let a: List<i32> = new List<i32>();           // List()
+            let b: List<i32> = new List<i32>(const 8);    // List(int capacity)
+            a.Add(const 1);
+            b.Add(const 2);
+            b.Add(const 3);
+            let ac: i32 = a.GetCount();
+            let bc: i32 = b.GetCount();
+            let tens: i32 = ac * 10;
+            let total: i32 = tens + bc;
+            return total;                                 // 1 * 10 + 2
+        },
+    }
+    .unwrap();
+    assert_eq!(run(body), Some(Value::I32(12)));
+}
+
+#[test]
+fn new_without_a_matching_constructor_is_an_error() {
+    let mut module = module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import {
+            class List<i32> = SystemCollectionsGenericType::List_1 {
+                ListTMethod::New, ListTMethod::GetCount,
+            }
+        }
+        result: i32,
+        body {
+            let l: List<i32> = new List<i32>(const 8);    // no List(int) imported
+            let n: i32 = l.GetCount();
+            return n;
+        },
+    };
+    let err = body.unwrap_err().to_string();
+    assert!(err.contains("no constructor taking 1 argument"), "{err}");
+}
+
+#[test]
 fn list_foreach_through_its_struct_enumerator() {
     // The enumerator is a struct in a local, so MoveNext/Current are called
     // through its address.
@@ -61,7 +113,7 @@ fn list_foreach_through_its_struct_enumerator() {
         module: &mut module,
         import {
             class List<i32> = SystemCollectionsGenericType::List_1 {
-                ctor ListTMethod::New, ListTMethod::Add, ListTMethod::GetEnumerator,
+                ListTMethod::New, ListTMethod::Add, ListTMethod::GetEnumerator,
             }
             class Enumerator<i32> = ListNestedType::Enumerator {
                 ListEnumeratorMethod::MoveNext, ListEnumeratorMethod::GetCurrent,
@@ -94,7 +146,7 @@ fn modifying_a_list_while_enumerating_it_abandons_the_run() {
         module: &mut module,
         import {
             class List<i32> = SystemCollectionsGenericType::List_1 {
-                ctor ListTMethod::New, ListTMethod::Add, ListTMethod::GetEnumerator,
+                ListTMethod::New, ListTMethod::Add, ListTMethod::GetEnumerator,
             }
             class Enumerator<i32> = ListNestedType::Enumerator { ListEnumeratorMethod::MoveNext }
         }
@@ -119,10 +171,10 @@ fn list_from_a_stack_takes_its_enumeration_order() {
         module: &mut module,
         import {
             class Stack<i32> = SystemCollectionsGenericType::Stack_1 {
-                ctor StackTMethod::New, StackTMethod::Push,
+                StackTMethod::New, StackTMethod::Push,
             }
             class List<i32> = SystemCollectionsGenericType::List_1 {
-                ctor ListTMethod::NewFrom, ListTMethod::AddRange, ListTMethod::ToArray,
+                ListTMethod::NewFrom, ListTMethod::AddRange, ListTMethod::ToArray,
                 ListTMethod::GetItem,
             }
         }
@@ -153,7 +205,7 @@ fn dictionary_indexer_add_remove_and_count() {
         module: &mut module,
         import {
             class Dict<string, i32> = SystemCollectionsGenericType::Dictionary_2 {
-                ctor DictionaryTMethod::New, DictionaryTMethod::Add, DictionaryTMethod::SetItem,
+                DictionaryTMethod::New, DictionaryTMethod::Add, DictionaryTMethod::SetItem,
                 DictionaryTMethod::GetItem, DictionaryTMethod::Remove, DictionaryTMethod::GetCount,
                 DictionaryTMethod::ContainsKey,
             }
@@ -189,7 +241,7 @@ fn try_get_value_writes_the_out_local() {
         module: &mut module,
         import {
             class Dict<string, i32> = SystemCollectionsGenericType::Dictionary_2 {
-                ctor DictionaryTMethod::New, DictionaryTMethod::Add, DictionaryTMethod::TryGetValue,
+                DictionaryTMethod::New, DictionaryTMethod::Add, DictionaryTMethod::TryGetValue,
             }
         }
         result: i32,
@@ -220,7 +272,7 @@ fn dictionary_failures_abandon_the_run() {
         module: &mut module,
         import {
             class Dict<string, i32> = SystemCollectionsGenericType::Dictionary_2 {
-                ctor DictionaryTMethod::New, DictionaryTMethod::GetItem,
+                DictionaryTMethod::New, DictionaryTMethod::GetItem,
             }
         }
         result: i32,
@@ -236,7 +288,7 @@ fn dictionary_failures_abandon_the_run() {
         module: &mut module,
         import {
             class Dict<string, i32> = SystemCollectionsGenericType::Dictionary_2 {
-                ctor DictionaryTMethod::New, DictionaryTMethod::Add,
+                DictionaryTMethod::New, DictionaryTMethod::Add,
             }
         }
         result: i32,
@@ -258,14 +310,14 @@ fn queue_stack_and_set() {
         module: &mut module,
         import {
             class Queue<i32> = SystemCollectionsGenericType::Queue_1 {
-                ctor QueueTMethod::New, QueueTMethod::Enqueue, QueueTMethod::Dequeue,
+                QueueTMethod::New, QueueTMethod::Enqueue, QueueTMethod::Dequeue,
                 QueueTMethod::GetCount,
             }
             class Stack<i32> = SystemCollectionsGenericType::Stack_1 {
-                ctor StackTMethod::New, StackTMethod::Push, StackTMethod::Pop, StackTMethod::Peek,
+                StackTMethod::New, StackTMethod::Push, StackTMethod::Pop, StackTMethod::Peek,
             }
             class Set<i32> = SystemCollectionsGenericType::HashSet_1 {
-                ctor HashSetTMethod::New, HashSetTMethod::Add, HashSetTMethod::GetCount,
+                HashSetTMethod::New, HashSetTMethod::Add, HashSetTMethod::GetCount,
             }
         }
         result: i32,
@@ -304,7 +356,7 @@ fn a_returned_list_is_readable_from_rust() {
         module: &mut module,
         import {
             class List<string> = SystemCollectionsGenericType::List_1 {
-                ctor ListTMethod::New, ListTMethod::Add,
+                ListTMethod::New, ListTMethod::Add,
             }
         }
         result: object,

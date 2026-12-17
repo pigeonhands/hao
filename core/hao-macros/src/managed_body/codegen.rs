@@ -122,27 +122,99 @@ fn construct_fields_ident(dst: &Ident) -> Ident {
 
 /// Every `new(..)` statement (walked into nested bodies).
 fn collect_constructs<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
+    collect_matching(stmts, |s| matches!(s, Stmt::Construct { .. }), out);
+}
+
+/// Every `let dst: ty = new <Type>(args);`, at any depth.
+fn collect_new_objs<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
+    collect_matching(stmts, |s| matches!(s, Stmt::LetNewObj { .. }), out);
+}
+
+/// Every statement `keep` accepts, walking into loop, `switch` and `if` bodies.
+fn collect_matching<'a>(stmts: &'a [Stmt], keep: fn(&Stmt) -> bool, out: &mut Vec<&'a Stmt>) {
     for s in stmts {
+        if keep(s) {
+            out.push(s);
+            continue;
+        }
         match s {
-            Stmt::Construct { .. } => out.push(s),
             Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {
-                collect_constructs(body, out)
+                collect_matching(body, keep, out)
             }
             Stmt::Switch { cases, default, .. } => {
                 for c in cases {
-                    collect_constructs(c, out);
+                    collect_matching(c, keep, out);
                 }
-                collect_constructs(default, out);
+                collect_matching(default, keep, out);
             }
             Stmt::If { then, els, .. } => {
-                collect_constructs(then, out);
+                collect_matching(then, keep, out);
                 if let Some(els) = els {
-                    collect_constructs(els, out);
+                    collect_matching(els, keep, out);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// The preamble binding for `new <Type>(..)` with `arity` arguments: the
+/// group's constructor taking that many, picked by its catalog call kind.
+fn new_obj_ident(type_name: &str, arity: usize) -> Ident {
+    format_ident!("__new_{}_{}", type_name, arity)
+}
+
+/// For each `new <Type>(..)` arity used, the group's constructor to `newobj`:
+/// the member whose call kind (from the catalog, or a `ctor` keyword) is
+/// [`Ctor`](hao::dotnet::il::CallKind::Ctor) and whose signature takes that
+/// many parameters (the first imported, among several). The kind is the
+/// catalog's, known only once the members are imported, so the choice is made
+/// here rather than at expansion.
+fn emit_new_objs(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
+    let mut news = Vec::new();
+    collect_new_objs(&mb.body, &mut news);
+    let mut seen = std::collections::HashSet::new();
+    let mut out = TokenStream::new();
+    for s in news {
+        let Stmt::LetNewObj {
+            type_name, args, ..
+        } = s
+        else {
+            continue;
+        };
+        let (t, arity) = (type_name.to_string(), args.len());
+        if !seen.insert((t.clone(), arity)) {
+            continue;
+        }
+        let Some(members) = ctx.members.get(&t) else {
+            return Err(syn::Error::new(
+                type_name.span(),
+                format!("`new {t}(..)` needs a `{t}` group in `import {{ .. }}`"),
+            ));
+        };
+        let candidates = members.iter().map(|m| group_method_ident(&t, m));
+        let name = new_obj_ident(&t, arity);
+        let missing = format!(
+            "`new {t}(..)`: the `{t}` group imports no constructor taking {arity} argument(s)"
+        );
+        out.extend(quote! {
+            #[allow(non_snake_case)]
+            // A member is a `ManagedMethod`, or a reference to one when
+            // `dotnet_class!` forwards it; the typed `let` derefs either.
+            let #name: ::hao::dotnet::il::ManagedMethod = [#({
+                let __c: &::hao::dotnet::il::ManagedMethod = &#candidates;
+                __c
+            }),*]
+                .into_iter()
+                .find(|__m| {
+                    __m.kind == ::hao::dotnet::il::CallKind::Ctor
+                        && __m.token.method_sig().is_some_and(|__s| __s.params.len() == #arity)
+                })
+                .cloned()
+                .ok_or_else(|| ::hao::error::HaoError::NotFound(#missing.to_owned()))?;
+        });
+    }
+    Ok(out)
 }
 
 /// Every bound local (`bind(T)`): the `params` plus `construct(..)` targets,
@@ -369,23 +441,14 @@ fn emit_stmt(
             ty,
             type_name,
             args,
-        } => match ctx.ctors.get(&type_name.to_string()) {
-            // `new <Type>(args)` → `newobj` the group's `ctor` member (bound as a
-            // `Ctor`-kind `ManagedMethod`, so `emit_call` lowers it to `newobj`).
-            Some(ctor) => {
-                let decl = declare_local(dst, ty);
-                let a = emit_args(args, ctx);
-                let call = emit_call(&group_method_ident(&type_name.to_string(), ctor));
-                quote! { #a #call #decl #dst.store(__e); }
-            }
-            None => {
-                let msg = format!(
-                    "`new {0}(..)` needs a `ctor` member in the `{0}` group import",
-                    type_name
-                );
-                quote! { ::core::compile_error!(#msg); }
-            }
-        },
+        } => {
+            // `new <Type>(args)` → `newobj` the group's constructor taking that
+            // many arguments, resolved in the preamble (see `emit_new_objs`).
+            let decl = declare_local(dst, ty);
+            let a = emit_args(args, ctx);
+            let call = emit_call(&new_obj_ident(&type_name.to_string(), args.len()));
+            quote! { #a #call #decl #dst.store(__e); }
+        }
         Stmt::LetRaw {
             dst,
             ty,
@@ -1167,8 +1230,9 @@ fn emit_imported(imported: &[(Ident, syn::Expr)]) -> TokenStream {
 pub(crate) struct GroupCtx {
     groups: std::collections::HashSet<(String, String)>,
     local_types: std::collections::HashMap<String, String>,
-    /// type name → its ctor member name, so `new <Type>(..)` finds the ctor.
-    ctors: std::collections::HashMap<String, String>,
+    /// type name → every member its group imports, in order: `new <Type>(..)`
+    /// picks the constructor among them by catalog call kind and arity.
+    members: std::collections::HashMap<String, Vec<String>>,
     /// Every local/param → its declared [`LocalType`], so `box x` and the
     /// object-array auto-box can tell a value type from a reference. `None` marks
     /// a name declared with *different* types across disjoint scopes (e.g. a `v`
@@ -1193,25 +1257,25 @@ impl GroupCtx {
 impl GroupCtx {
     fn new(mb: &ManagedBody) -> Self {
         let mut groups = std::collections::HashSet::new();
-        let mut ctors = std::collections::HashMap::new();
+        let mut members: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        let mut add = |t: String, m: String| {
+            if groups.insert((t.clone(), m.clone())) {
+                members.entry(t).or_default().push(m);
+            }
+        };
         for im in &mb.imports {
             if let Import::Group {
                 type_name, methods, ..
             } = im
             {
-                for (m, kind, _) in methods {
-                    groups.insert((type_name.to_string(), m.to_string()));
-                    if kind.as_ref().is_some_and(|k| k == "ctor") {
-                        ctors.insert(type_name.to_string(), m.to_string());
-                    }
+                for (m, _, _) in methods {
+                    add(type_name.to_string(), m.to_string());
                 }
             }
         }
         for (t, m) in &mb.bridged_groups {
-            groups.insert((t.to_string(), m.to_string()));
-        }
-        for (t, m) in &mb.bridged_ctors {
-            ctors.insert(t.to_string(), m.to_string());
+            add(t.to_string(), m.to_string());
         }
         let mut local_types = std::collections::HashMap::new();
         for (name, ty) in &mb.params {
@@ -1226,7 +1290,7 @@ impl GroupCtx {
         Self {
             groups,
             local_types,
-            ctors,
+            members,
             full_types,
             params: mb.params.clone(),
         }
@@ -1779,7 +1843,7 @@ fn uses_init_array(stmts: &[Stmt]) -> bool {
 /// ctors/fields, `obj.Field`/`Type::Field` and cast/box/`newarr` type tokens
 /// against `__module` (fallible — `?`).
 fn emit_preamble(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
-    let mut out = TokenStream::new();
+    let mut out = emit_new_objs(mb, ctx)?;
     let bound = bound_locals(mb);
 
     // Every bound local (param or `construct` target) → a resolved `TypeSig`,

@@ -191,7 +191,7 @@ fn new_object_via_group_ctor() {
         module: &mut module,
         import {
             class SystemCollectionsType::ArrayList {
-                ctor ArrayListMethod::New,
+                ArrayListMethod::New,
                 ArrayListMethod::ToArray,
             }
         }
@@ -447,7 +447,7 @@ fn generic_list_new_add_toarray() {
         module: &mut module,
         import {
             class List<object> = SystemCollectionsGenericType::List_1 {
-                ctor ListTMethod::New, ListTMethod::Add, ListTMethod::ToArray,
+                ListTMethod::New, ListTMethod::Add, ListTMethod::ToArray,
             }
         }
         params(item: object),
@@ -1463,7 +1463,7 @@ fn value_type_group_receiver_is_passed_by_address() {
         module: &mut module,
         import {
             class List<i32> = SystemCollectionsGenericType::List_1 {
-                ctor ListTMethod::New, ListTMethod::GetEnumerator,
+                ListTMethod::New, ListTMethod::GetEnumerator,
             }
             class Enumerator<i32> = ListNestedType::Enumerator { ListEnumeratorMethod::MoveNext }
         }

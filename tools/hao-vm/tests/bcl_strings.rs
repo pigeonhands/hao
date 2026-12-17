@@ -245,7 +245,7 @@ fn string_builder_overloads_and_edits() {
         module: &mut module,
         import {
             class SystemTextType::StringBuilder {
-                ctor StringBuilderMethod::New, StringBuilderMethod::AppendBool,
+                StringBuilderMethod::New, StringBuilderMethod::AppendBool,
                 StringBuilderMethod::AppendCharRepeat, StringBuilderMethod::AppendFormat,
                 StringBuilderMethod::Replace, StringBuilderMethod::InsertStr,
                 StringBuilderMethod::Remove, StringBuilderMethod::SetChars,

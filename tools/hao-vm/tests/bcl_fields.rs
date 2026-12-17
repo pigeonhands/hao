@@ -78,7 +78,7 @@ fn new_line_comes_from_the_environment() {
         import {
             NewLine = EnvironmentMethod::GetNewLine;
             class hao::prelude::well_known::SystemTextType::StringBuilder {
-                ctor StringBuilderMethod::New, StringBuilderMethod::AppendLineStr,
+                StringBuilderMethod::New, StringBuilderMethod::AppendLineStr,
                 StringBuilderMethod::ToString,
             }
             Concat = StringMethod::Concat2;

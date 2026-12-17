@@ -150,7 +150,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         GcMethod::EndNoGCRegion,
                     }
                     class List<object> = SystemCollectionsGenericType::List_1 {
-                        ctor ListTMethod::New,
+                        ListTMethod::New,
                         ListTMethod::Add,
                         ListTMethod::ToArray,
                     }
