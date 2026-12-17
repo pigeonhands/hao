@@ -516,8 +516,15 @@ impl Emulator {
                     // Model an over-cap array as `Unknown` instead of allocating;
                     // folding stops there rather than crashing the host.
                     Some(n) if (0..=cap).contains(&n) => {
+                        let zero = match &insn.operand {
+                            Operand::Token(t) => t
+                                .as_type()
+                                .map(|ty| crate::value::element_default(&ty))
+                                .unwrap_or(Value::Unknown),
+                            _ => Value::Unknown,
+                        };
                         Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![
-                            Value::I32(0);
+                            zero;
                             n as usize
                         ])))
                     }
@@ -608,6 +615,8 @@ impl Emulator {
                 let pointer = self.pop();
                 self.push(match pointer {
                     Value::ElemRef(a, i) => a.borrow().get(i).cloned().unwrap_or(Value::Unknown),
+                    Value::LocalRef(n) => self.local(n),
+                    Value::FieldRef(o, f) => o.borrow().load(&f),
                     _ => Value::Unknown,
                 });
             }
@@ -621,10 +630,15 @@ impl Emulator {
             | O::Stind_R8
             | O::Stind_Ref => {
                 let value = self.pop();
-                if let Value::ElemRef(a, i) = self.pop() {
-                    if let Some(slot) = a.borrow_mut().get_mut(i) {
-                        *slot = value;
+                match self.pop() {
+                    Value::ElemRef(a, i) => {
+                        if let Some(slot) = a.borrow_mut().get_mut(i) {
+                            *slot = value;
+                        }
                     }
+                    Value::LocalRef(n) => self.set_local(n, value),
+                    Value::FieldRef(o, f) => o.borrow_mut().store(&f, value),
+                    _ => {}
                 }
             }
             // Calls consume their arguments (by signature) and yield an unknown

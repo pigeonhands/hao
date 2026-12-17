@@ -807,6 +807,23 @@ fn builtin_step_inner(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> 
             pc + 1
         }
         _ => {
+            // Everything left goes to the emulator, which models only value,
+            // array and pointer ops faithfully; for any other opcode it applies
+            // just the stack effect. Reaching one here (`throw`, `leave`,
+            // `castclass`, … in a body the entry gate never saw, such as a
+            // callee's) must stop the run rather than continue on wrong state.
+            if !opcodes::is_emulated(insn.opcode) {
+                return None;
+            }
+            // A write through a pointer we can't resolve would be dropped.
+            if opcodes::is_pointer_write(insn.opcode)
+                && !matches!(
+                    emu.stack.iter().rev().nth(1),
+                    Some(Value::ElemRef(..) | Value::LocalRef(_) | Value::FieldRef(..))
+                )
+            {
+                return None;
+            }
             emu.emulate(insn);
             // A `newarr` past the array-length limit degrades to `Unknown` in
             // the emulator; surface it as a hard limit here so a huge-alloc
@@ -1236,15 +1253,31 @@ fn invoke(
     for slot in call_args.iter_mut().rev() {
         *slot = emu.pop();
     }
-    // A `&local` pointer passed by reference (a value-type `this`, or a `ref`
-    // argument) resolves to the struct object in the caller's local, so the
-    // callee shares and mutates it in place.
+    // A `&local` pointer is relative to the caller's frame, so it can't cross
+    // into the callee as-is. A struct object in the local is shared directly
+    // (the callee mutates it in place); any other local is passed through a
+    // one-slot cell the callee reads and writes via `ldind`/`stind`, then
+    // copied back into the local once the call returns (`ref`/`out` params).
+    let mut write_back: Vec<(usize, crate::value::Array)> = Vec::new();
     for arg in &mut call_args {
         if let Value::LocalRef(n) = *arg {
-            *arg = emu.local(n);
+            *arg = match emu.local(n) {
+                obj @ Value::Object(_) => obj,
+                value => {
+                    let cell = match write_back.iter().find(|(local, _)| *local == n) {
+                        Some((_, cell)) => cell.clone(),
+                        None => {
+                            let cell = Rc::new(RefCell::new(vec![value]));
+                            write_back.push((n, cell.clone()));
+                            cell
+                        }
+                    };
+                    Value::ElemRef(cell, 0)
+                }
+            };
         }
     }
-    match run(
+    let result = run(
         Some(method),
         body,
         &call_args,
@@ -1252,7 +1285,12 @@ fn invoke(
         statics,
         depth + 1,
         report,
-    ) {
+    );
+    for (n, cell) in write_back {
+        let value = cell.borrow()[0].clone();
+        emu.set_local(n, value);
+    }
+    match result {
         // A real bail: the method couldn't be fully interpreted, so its side
         // effects are incomplete and any result untrustworthy — abandon the whole
         // evaluation rather than silently proceed with half-applied state.

@@ -190,3 +190,37 @@ pub(crate) fn is_pointer_write(op: OpCode) -> bool {
         Stind_I1 | Stind_I2 | Stind_I4 | Stind_I8 | Stind_I | Stind_R4 | Stind_R8 | Stind_Ref
     )
 }
+
+/// Whether the emulator models `op`'s semantics faithfully (not just its stack
+/// effect): the value, array and pointer classes above, plus the checked
+/// conversions (an out-of-range source yields `Unknown` rather than a value).
+pub(crate) fn is_emulated(op: OpCode) -> bool {
+    use OpCode::*;
+    is_value(op)
+        || is_array(op)
+        || is_pointer_read(op)
+        || is_pointer_write(op)
+        || matches!(
+            op,
+            Conv_Ovf_I1
+                | Conv_Ovf_I1_Un
+                | Conv_Ovf_U1
+                | Conv_Ovf_U1_Un
+                | Conv_Ovf_I2
+                | Conv_Ovf_I2_Un
+                | Conv_Ovf_U2
+                | Conv_Ovf_U2_Un
+                | Conv_Ovf_I4
+                | Conv_Ovf_I4_Un
+                | Conv_Ovf_U4
+                | Conv_Ovf_U4_Un
+                | Conv_Ovf_I8
+                | Conv_Ovf_I8_Un
+                | Conv_Ovf_U8
+                | Conv_Ovf_U8_Un
+                | Conv_Ovf_I
+                | Conv_Ovf_I_Un
+                | Conv_Ovf_U
+                | Conv_Ovf_U_Un
+        )
+}

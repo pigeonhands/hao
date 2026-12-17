@@ -530,6 +530,47 @@ impl Value {
     }
 }
 
+/// The zero-initialized element of a `newarr <ty>` array: integer zero of the
+/// right width for a primitive, `0.0` for a float, `null` for a reference type.
+/// A value-type element of an in-module struct starts as `I32(0)`, a placeholder
+/// that the first `ldelema` access promotes to a struct object in place; an
+/// external value type we can't model starts as [`Value::Unknown`].
+pub(crate) fn element_default(ty: &TypeDefOrRef) -> Value {
+    use hao::prelude::well_known::{SystemType as S, TypeName, WellKnown};
+    match ty {
+        TypeDefOrRef::TypeDef(td) => {
+            if td.get().is_value_type() {
+                Value::I32(0)
+            } else {
+                Value::Null
+            }
+        }
+        TypeDefOrRef::TypeRef(r) => match r.get().well_known() {
+            Some(WellKnown::System(st)) => match st {
+                S::Boolean
+                | S::Char
+                | S::SByte
+                | S::Byte
+                | S::Int16
+                | S::UInt16
+                | S::Int32
+                | S::UInt32 => Value::I32(0),
+                S::Int64 | S::UInt64 | S::IntPtr | S::UIntPtr => Value::I64(0),
+                S::Single => Value::F64(0.0, FloatWidth::R4),
+                S::Double => Value::F64(0.0, FloatWidth::R8),
+                other if other.is_value_type() => Value::Unknown,
+                _ => Value::Null,
+            },
+            Some(wk) if !wk.is_value_type() => Value::Null,
+            _ => Value::Unknown,
+        },
+        TypeDefOrRef::TypeSpec(spec) => match &spec.get().signature {
+            TypeSig::Var(_) | TypeSig::MVar(_) => Value::Unknown,
+            sig => zero_default(sig),
+        },
+    }
+}
+
 /// The CLR zero-initialized default for a field of type `ty`: `0` for integers
 /// (and `bool`/`char`), `0.0` for floating point, `null` for reference types,
 /// and [`Value::Unknown`] for anything not modeled (structs, pointers, generics).
