@@ -188,13 +188,33 @@ pub fn derive_dotnet_object(input: TokenStream) -> TokenStream {
 /// a `TypeName` impl (with `is_value_type` from `#[registry(value_type)]`), and a
 /// `RegistryImport` impl. Self-contained (no `strum` needed). On the enum,
 /// `#[registry(namespace = "..", module = <WellKnownModule>)]` for a built-in BCL
-/// assembly or `#[registry(namespace = "..", assembly = "Name")]` for a custom DLL;
+/// assembly or `#[registry(namespace = "..", assembly = "Name")]` for a custom DLL
+/// (`namespace` may instead name a [`NamespaceRegistry`] variant, and
+/// `member_of = <Aggregate>` gives the aggregate `enclosing`/`from_nested` return);
 /// on a variant, `#[registry(value_type)]`, `#[registry(module = <WellKnownModule>)]`
 /// (assembly override), or `#[registry(name = "List`1")]`. The enum should be `Copy`.
 #[proc_macro_derive(TypeRegistry, attributes(registry))]
 pub fn derive_type_registry(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     registry::expand_type_registry(&input).into()
+}
+
+/// Derives a *namespace registry* for an enum whose variants name .NET namespaces
+/// (see [`registry`]). Each variant carries `#[registry(name = "System.Text", types =
+/// <TypeRegistry>, nested(<Variant>(<TypeRegistry>), ..))]`; the enum's
+/// `#[registry(types = <Aggregate>)]` names the aggregate enum the derive generates,
+/// one variant per listed type registry, and `#[aggregate(..)]` attributes go on it.
+/// Generates `ALL`/`name` (a `const fn`)/`from_name`/`Display` on the namespace enum,
+/// and on the aggregate `namespace`/`from_full_name`/`enclosing`/`from_nested`/
+/// `full_name`/`metadata_full_name`/`module`, a `TypeName` impl, and `From` both ways.
+/// Each listed type registry names its variant as its namespace
+/// (`#[registry(namespace = <Enum>::<Variant>)]`), checked at compile time.
+#[proc_macro_derive(NamespaceRegistry, attributes(registry, aggregate))]
+pub fn derive_namespace_registry(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    registry::expand_namespace_registry(&input)
+        .unwrap_or_else(|e| e.to_compile_error())
+        .into()
 }
 
 /// Derives a *method registry* for an enum whose variants name a declaring type's

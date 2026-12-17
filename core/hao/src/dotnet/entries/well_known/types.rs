@@ -1,8 +1,10 @@
-//! The well-known type sub-enums: one fieldless enum per .NET namespace listing
-//! its well-known type names. The namespace table in `namespaces.rs` maps each
-//! to its [`WellKnown`](super::WellKnown) variant and generates their
-//! `from_type_name`/`name`/[`TypeName`](super::TypeName) impls.
+//! The well-known type registries: one fieldless enum per .NET namespace listing
+//! its well-known type names (plus one per type with nested types), each naming
+//! its [`WellKnownNamespace`](super::WellKnownNamespace) variant. That enum, in
+//! `namespaces.rs`, lists them and generates the [`WellKnown`](super::WellKnown)
+//! aggregate that wraps them.
 
+use super::{WellKnown, WellKnownNamespace};
 use crate::TypeRegistry;
 
 /// Well-known types in the `System` namespace. Each variant is the .NET
@@ -10,7 +12,7 @@ use crate::TypeRegistry;
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::System, module = SystemRuntime)]
 pub enum SystemType {
     Object,
     Enum,
@@ -280,7 +282,7 @@ pub enum SystemType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Runtime.CompilerServices", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemRuntimeCompilerServices, module = SystemRuntime)]
 pub enum SystemRuntimeCompilerServicesType {
     MethodImplAttribute,
     #[registry(value_type)]
@@ -354,7 +356,7 @@ pub enum SystemRuntimeCompilerServicesType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Collections.Generic", module = SystemCollections)]
+#[registry(namespace = WellKnownNamespace::SystemCollectionsGeneric, module = SystemCollections)]
 pub enum SystemCollectionsGenericType {
     #[registry(name = "HashSet`1")]
     HashSet_1,
@@ -418,7 +420,7 @@ pub enum SystemCollectionsGenericType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Collections", module = SystemCollections)]
+#[registry(namespace = WellKnownNamespace::SystemCollections, module = SystemCollections)]
 pub enum SystemCollectionsType {
     Hashtable,
     #[registry(module = SystemRuntime)]
@@ -444,7 +446,7 @@ pub enum SystemCollectionsType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Collections.ObjectModel", module = SystemObjectModel)]
+#[registry(namespace = WellKnownNamespace::SystemCollectionsObjectModel, module = SystemObjectModel)]
 pub enum SystemCollectionsObjectModelType {
     #[registry(name = "Collection`1")]
     Collection_1,
@@ -457,7 +459,7 @@ pub enum SystemCollectionsObjectModelType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Collections.Specialized", module = SystemCollections)]
+#[registry(namespace = WellKnownNamespace::SystemCollectionsSpecialized, module = SystemCollections)]
 pub enum SystemCollectionsSpecializedType {
     INotifyCollectionChanged,
 }
@@ -467,7 +469,7 @@ pub enum SystemCollectionsSpecializedType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Reflection", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemReflection, module = SystemRuntime)]
 pub enum SystemReflectionType {
     PropertyInfo,
     EventInfo,
@@ -510,7 +512,7 @@ pub enum SystemReflectionType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Diagnostics", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemDiagnostics, module = SystemRuntime)]
 pub enum SystemDiagnosticsType {
     Stopwatch,
     Debug,
@@ -537,7 +539,7 @@ pub enum SystemDiagnosticsType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Runtime.ExceptionServices", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemRuntimeExceptionServices, module = SystemRuntime)]
 pub enum SystemRuntimeExceptionServicesType {
     ExceptionDispatchInfo,
 }
@@ -547,7 +549,7 @@ pub enum SystemRuntimeExceptionServicesType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Runtime.InteropServices", module = SystemRuntimeInteropServices)]
+#[registry(namespace = WellKnownNamespace::SystemRuntimeInteropServices, module = SystemRuntimeInteropServices)]
 pub enum SystemRuntimeInteropServicesType {
     StructLayoutAttribute,
     UnknownWrapper,
@@ -619,7 +621,7 @@ pub enum SystemRuntimeInteropServicesType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Threading.Tasks", module = SystemThreadingTasks)]
+#[registry(namespace = WellKnownNamespace::SystemThreadingTasks, module = SystemThreadingTasks)]
 pub enum SystemThreadingTasksType {
     TaskCompletionSource,
     #[registry(name = "TaskCompletionSource`1")]
@@ -648,7 +650,7 @@ pub enum SystemThreadingTasksType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Threading", module = SystemThreading)]
+#[registry(namespace = WellKnownNamespace::SystemThreading, module = SystemThreading)]
 pub enum SystemThreadingType {
     Interlocked,
     Monitor,
@@ -676,7 +678,7 @@ pub enum SystemThreadingType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "Microsoft.CSharp.RuntimeBinder", module = MicrosoftCSharp)]
+#[registry(namespace = WellKnownNamespace::MicrosoftCSharpRuntimeBinder, module = MicrosoftCSharp)]
 pub enum MicrosoftCSharpRuntimeBinderType {
     Binder,
     CSharpArgumentInfo,
@@ -691,7 +693,7 @@ pub enum MicrosoftCSharpRuntimeBinderType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "Microsoft.VisualBasic", module = MicrosoftVisualBasic)]
+#[registry(namespace = WellKnownNamespace::MicrosoftVisualBasic, module = MicrosoftVisualBasic)]
 pub enum MicrosoftVisualBasicType {
     #[registry(value_type)]
     CallType,
@@ -711,7 +713,7 @@ pub enum MicrosoftVisualBasicType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "Microsoft.VisualBasic.CompilerServices", module = MicrosoftVisualBasic)]
+#[registry(namespace = WellKnownNamespace::MicrosoftVisualBasicCompilerServices, module = MicrosoftVisualBasic)]
 pub enum MicrosoftVisualBasicCompilerServicesType {
     Conversions,
     Operators,
@@ -733,7 +735,7 @@ pub enum MicrosoftVisualBasicCompilerServicesType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "Microsoft.VisualBasic.ApplicationServices", module = MicrosoftVisualBasic)]
+#[registry(namespace = WellKnownNamespace::MicrosoftVisualBasicApplicationServices, module = MicrosoftVisualBasic)]
 pub enum MicrosoftVisualBasicApplicationServicesType {
     ApplicationBase,
     WindowsFormsApplicationBase,
@@ -744,7 +746,7 @@ pub enum MicrosoftVisualBasicApplicationServicesType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Runtime.InteropServices.WindowsRuntime", module = SystemRuntimeInteropServices)]
+#[registry(namespace = WellKnownNamespace::SystemRuntimeInteropServicesWindowsRuntime, module = SystemRuntimeInteropServices)]
 pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
     #[registry(value_type)]
     EventRegistrationToken,
@@ -759,7 +761,7 @@ pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "Windows.Foundation", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::WindowsFoundation, module = SystemRuntime)]
 pub enum WindowsFoundationType {
     IAsyncAction,
     #[registry(name = "IAsyncActionWithProgress`1")]
@@ -775,7 +777,7 @@ pub enum WindowsFoundationType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.ComponentModel", module = SystemComponentModelPrimitives)]
+#[registry(namespace = WellKnownNamespace::SystemComponentModel, module = SystemComponentModelPrimitives)]
 pub enum SystemComponentModelType {
     DesignerSerializationVisibilityAttribute,
     INotifyPropertyChanged,
@@ -789,7 +791,7 @@ pub enum SystemComponentModelType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Linq", module = SystemLinq)]
+#[registry(namespace = WellKnownNamespace::SystemLinq, module = SystemLinq)]
 pub enum SystemLinqType {
     Enumerable,
     IQueryable,
@@ -805,7 +807,7 @@ pub enum SystemLinqType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Linq.Expressions", module = SystemLinqExpressions)]
+#[registry(namespace = WellKnownNamespace::SystemLinqExpressions, module = SystemLinqExpressions)]
 pub enum SystemLinqExpressionsType {
     Expression,
     #[registry(name = "Expression`1")]
@@ -822,7 +824,7 @@ pub enum SystemLinqExpressionsType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Xml.Linq", module = SystemXmlLinq)]
+#[registry(namespace = WellKnownNamespace::SystemXmlLinq, module = SystemXmlLinq)]
 pub enum SystemXmlLinqType {
     Extensions,
     XAttribute,
@@ -843,7 +845,7 @@ pub enum SystemXmlLinqType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Security", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemSecurity, module = SystemRuntime)]
 pub enum SystemSecurityType {
     UnverifiableCodeAttribute,
 }
@@ -853,7 +855,7 @@ pub enum SystemSecurityType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Security.Permissions", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemSecurityPermissions, module = SystemRuntime)]
 pub enum SystemSecurityPermissionsType {
     #[registry(value_type)]
     SecurityAction,
@@ -867,7 +869,7 @@ pub enum SystemSecurityPermissionsType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Windows.Forms", module = SystemWindowsForms)]
+#[registry(namespace = WellKnownNamespace::SystemWindowsForms, module = SystemWindowsForms)]
 pub enum SystemWindowsFormsType {
     Form,
     Application,
@@ -878,7 +880,7 @@ pub enum SystemWindowsFormsType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Runtime", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemRuntime, module = SystemRuntime)]
 pub enum SystemRuntimeType {
     #[registry(value_type)]
     GCLatencyMode,
@@ -889,7 +891,7 @@ pub enum SystemRuntimeType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Numerics", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemNumerics, module = SystemRuntime)]
 pub enum SystemNumericsType {
     BitOperations,
 }
@@ -899,7 +901,7 @@ pub enum SystemNumericsType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Text", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemText, module = SystemRuntime)]
 pub enum SystemTextType {
     Encoding,
     StringBuilder,
@@ -918,7 +920,7 @@ pub enum SystemTextType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemText, member_of = WellKnown, module = SystemRuntime)]
 pub enum StringBuilderNestedType {
     #[registry(nested_in = SystemTextType::StringBuilder)]
     #[registry(value_type)]
@@ -929,7 +931,7 @@ pub enum StringBuilderNestedType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "", module = SystemCollections)]
+#[registry(namespace = WellKnownNamespace::SystemCollectionsGeneric, member_of = WellKnown, module = SystemCollections)]
 pub enum ListNestedType {
     #[registry(nested_in = SystemCollectionsGenericType::List_1)]
     #[registry(value_type)]
@@ -941,7 +943,7 @@ pub enum ListNestedType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Threading.Tasks.Sources", module = SystemThreadingTasks)]
+#[registry(namespace = WellKnownNamespace::SystemThreadingTasksSources, module = SystemThreadingTasks)]
 pub enum SystemThreadingTasksSourcesType {
     #[registry(name = "ManualResetValueTaskSourceCore`1")]
     #[registry(value_type)]
@@ -960,7 +962,7 @@ pub enum SystemThreadingTasksSourcesType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.IO", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemIo, module = SystemRuntime)]
 pub enum SystemIoType {
     Path,
     File,
@@ -993,7 +995,7 @@ pub enum SystemIoType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.IO.Compression", module = SystemIoCompression)]
+#[registry(namespace = WellKnownNamespace::SystemIoCompression, module = SystemIoCompression)]
 pub enum SystemIoCompressionType {
     DeflateStream,
     GZipStream,
@@ -1010,7 +1012,7 @@ pub enum SystemIoCompressionType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Globalization", module = SystemRuntime)]
+#[registry(namespace = WellKnownNamespace::SystemGlobalization, module = SystemRuntime)]
 pub enum SystemGlobalizationType {
     CultureInfo,
     #[registry(value_type)]
@@ -1029,7 +1031,7 @@ pub enum SystemGlobalizationType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = "System.Security.Cryptography", module = SystemSecurityCryptography)]
+#[registry(namespace = WellKnownNamespace::SystemSecurityCryptography, module = SystemSecurityCryptography)]
 pub enum SystemSecurityCryptographyType {
     RSA,
     SHA256,

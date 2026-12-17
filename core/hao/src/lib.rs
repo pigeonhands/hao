@@ -156,6 +156,41 @@ pub use hao_macros::callchain;
 /// (`TypeName` + `is_value_type`) it implements.
 pub use hao_macros::TypeRegistry;
 
+/// Derive a *namespace registry* for an enum naming .NET namespaces, generating
+/// the aggregate type enum (hao's `WellKnown`) from the type registries it lists.
+///
+/// ```
+/// use hao::{NamespaceRegistry, TypeRegistry};
+///
+/// #[derive(Debug, Copy, Clone, PartialEq, Eq, NamespaceRegistry)]
+/// #[registry(types = GameType)]
+/// #[aggregate(derive(Debug, Copy, Clone, PartialEq))]
+/// enum GameNamespace {
+///     #[registry(name = "Game.Core", types = CoreType, nested(PlayerNested(PlayerNestedType)))]
+///     Core,
+/// }
+///
+/// #[derive(TypeRegistry, Debug, Clone, Copy, PartialEq)]
+/// #[registry(namespace = GameNamespace::Core, module = SystemRuntime)]
+/// enum CoreType {
+///     Player,
+/// }
+///
+/// #[derive(TypeRegistry, Debug, Clone, Copy, PartialEq)]
+/// #[registry(namespace = GameNamespace::Core, member_of = GameType, module = SystemRuntime)]
+/// enum PlayerNestedType {
+///     #[registry(nested_in = CoreType::Player)]
+///     Stats,
+/// }
+///
+/// let player = GameType::from_full_name("Game.Core", "Player").unwrap();
+/// let stats = GameType::from_nested(player, "Stats").unwrap();
+/// assert_eq!(stats.enclosing(), Some(player));
+/// assert_eq!(stats.namespace(), GameNamespace::Core);
+/// assert_eq!(GameNamespace::Core.name(), "Game.Core");
+/// ```
+pub use hao_macros::NamespaceRegistry;
+
 /// Derive a *method registry* for an enum naming a type's methods — each variant
 /// carries its signature in `#[sig(..)]`; the enum's `#[registry(on = Type)]`
 /// names the declaring type. See [`dotnet::entries::well_known::RegistryImport`].

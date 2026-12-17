@@ -20,13 +20,19 @@
 //! where `Enclosing` is a sibling variant: it has an empty namespace, its `full_name()`
 //! is `<enclosing full name>/<name>`, and it imports through its enclosing type.
 //!
-//! Generates inherent `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`full_name`
-//! (a `const fn`)/`module` (a `const fn`),
-//! a `TypeName` impl whose `is_value_type()` reports the `#[registry(value_type)]`
-//! variants, and a `RegistryImport` impl. A built-in BCL sub-enum's
-//! `to_well_known`/`From<Self> for WellKnown` are generated separately by
-//! `well_known_namespaces!` from the namespace table, so the derive needs no
-//! knowledge of the central `WellKnown` aggregate.
+//! `namespace` is a string, or a `#[derive(NamespaceRegistry)]` variant
+//! (`namespace = WellKnownNamespace::SystemText`), which also gives
+//! `From<Self> for` that namespace enum. A nested registry names its enclosing
+//! type's namespace; its types' metadata namespace stays empty.
+//! `member_of = Aggregate` names the aggregate enum wrapping the registry, which
+//! `enclosing`/`from_nested` return for a type nested in another registry's type.
+//!
+//! Generates inherent `NAMESPACE`/`metadata_namespace`/`from_type_name`/
+//! `from_full_name`/`name`/`metadata_name`/`full_name` (a `const fn`)/`module`
+//! (a `const fn`), `enclosing`/`from_nested` for nesting, a `TypeName` impl whose
+//! `is_value_type()` reports the `#[registry(value_type)]` variants, and a
+//! `RegistryImport` impl. The aggregate's `From<Self>` and `to_well_known` come
+//! from the `NamespaceRegistry` that lists the registry.
 
 use darling::ast::Data;
 use darling::{FromDeriveInput, FromVariant};
@@ -39,13 +45,39 @@ use syn::{Attribute, DeriveInput, Ident, LitStr};
 struct Container {
     ident: Ident,
     data: Data<RegVariant, ()>,
-    namespace: String,
+    namespace: Namespace,
+    /// `member_of = Aggregate` — the aggregate enum wrapping this registry
+    /// (`WellKnown` for hao's catalog). `enclosing`/`from_nested` return it, so a
+    /// registry nested in another registry's type can name its enclosing type.
+    #[darling(default)]
+    member_of: Option<syn::Path>,
     /// `module = <WellKnownModule>` — a built-in BCL assembly.
     #[darling(default)]
     module: Option<Ident>,
     /// `assembly = "Name"` — a custom DLL's assembly (alternative to `module`).
     #[darling(default)]
     assembly: Option<String>,
+}
+
+/// The registry's namespace: a string, or a namespace-registry variant
+/// (`WellKnownNamespace::SystemText`), whose `name()` gives the string.
+enum Namespace {
+    Literal(String),
+    Variant(syn::Path),
+}
+
+impl darling::FromMeta for Namespace {
+    fn from_expr(expr: &syn::Expr) -> darling::Result<Self> {
+        match expr {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(s),
+                ..
+            }) => Ok(Self::Literal(s.value())),
+            syn::Expr::Path(p) => Ok(Self::Variant(p.path.clone())),
+            syn::Expr::Group(g) => Self::from_expr(&g.expr),
+            _ => Err(darling::Error::unexpected_expr_type(expr)),
+        }
+    }
 }
 
 impl Container {
@@ -133,6 +165,7 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         ident: name,
         data,
         namespace,
+        member_of,
         ..
     } = container;
     let variants = data.take_enum().expect("supports(enum_unit)");
@@ -176,35 +209,137 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         .to_compile_error();
     }
 
-    // The full metadata name as a derive-time literal (so `full_name()` stays const).
-    // A sibling-nested type is `<enclosing full name>/<name>` (built from the sibling's
-    // name); a cross-enum-nested type uses the bare name (its enclosing's full name is
-    // not known at this expansion); a top-level type is `<namespace>.<name>`.
+    // The full metadata name, `const` either way. With a string namespace it is a
+    // derive-time literal. A sibling-nested type is `<enclosing full name>/<name>`
+    // (built from the sibling's name); a cross-enum-nested type uses the bare name
+    // (its enclosing's full name is not known at this expansion); a top-level type
+    // is `<namespace>.<name>`. With a namespace-registry variant the namespace isn't
+    // a literal here, so the parts are joined at compile time instead.
     let full_name_arms = variants.iter().map(|v| {
         let id = &v.ident;
         let meta = v.metadata_name();
-        let full = match &v.nested_in {
+        let parts: Vec<TokenStream> = match &v.nested_in {
             Some(p) if is_sibling(p) => {
                 let encl_meta = &meta_by_ident[&p.get_ident().unwrap().to_string()];
-                if namespace.is_empty() {
-                    format!("{encl_meta}/{meta}")
-                } else {
-                    format!("{namespace}.{encl_meta}/{meta}")
-                }
+                vec![quote!(#encl_meta), quote!("/"), quote!(#meta)]
             }
-            Some(_) => meta, // cross-enum: bare name
-            None if namespace.is_empty() => meta,
-            None => format!("{namespace}.{meta}"),
+            Some(_) => vec![quote!(#meta)], // cross-enum: bare name
+            None => vec![quote!(#meta)],
+        };
+        let top_level_or_sibling = !matches!(&v.nested_in, Some(p) if !is_sibling(p));
+        let full = match &namespace {
+            Namespace::Literal(ns) => {
+                let joined: String = parts.iter().map(|t| {
+                    let lit: LitStr = syn::parse2(t.clone()).expect("a string literal");
+                    lit.value()
+                }).collect();
+                let full = if ns.is_empty() || !top_level_or_sibling {
+                    joined
+                } else {
+                    format!("{ns}.{joined}")
+                };
+                quote!(#full)
+            }
+            Namespace::Variant(path) if top_level_or_sibling => quote! {{
+                const PARTS: &[&str] = &[#path.name(), ".", #(#parts),*];
+                const BYTES: [u8; ::hao::dotnet::entries::well_known::const_str::concat_len(PARTS)] =
+                    ::hao::dotnet::entries::well_known::const_str::concat(PARTS);
+                ::hao::dotnet::entries::well_known::const_str::as_str(&BYTES)
+            }},
+            Namespace::Variant(_) => quote!(#meta),
         };
         quote!(Self::#id => #full,)
+    });
+    let namespace_value = match &namespace {
+        Namespace::Literal(ns) => quote!(#ns),
+        Namespace::Variant(path) => quote!(#path.name()),
+    };
+    // `From<Self>` into the namespace enum, when the namespace is one of its variants.
+    let namespace_from = match &namespace {
+        Namespace::Literal(_) => quote!(),
+        Namespace::Variant(path) => {
+            let mut ty = path.clone();
+            ty.segments.pop();
+            ty.segments.pop_punct();
+            quote! {
+                impl ::core::convert::From<#name> for #ty {
+                    fn from(_: #name) -> Self {
+                        #path
+                    }
+                }
+            }
+        }
+    };
+
+    // Nesting: `enclosing()` and `from_nested()` return the aggregate (`member_of`),
+    // or `Self` when every enclosing type is a sibling variant. A registry nested in
+    // another registry's types without `member_of` has neither.
+    let nested: Vec<_> = variants.iter().filter(|v| v.nested_in.is_some()).collect();
+    let aggregate = match &member_of {
+        Some(agg) => Some(quote!(#agg)),
+        None if nested
+            .iter()
+            .all(|v| is_sibling(v.nested_in.as_ref().unwrap())) =>
+        {
+            Some(quote!(Self))
+        }
+        None => None,
+    };
+    let nesting = aggregate.map(|agg| {
+        let encl_of = |v: &RegVariant| {
+            let encl = v.nested_in.as_ref().unwrap();
+            if is_sibling(encl) {
+                let eid = encl.get_ident().unwrap();
+                quote!(::core::convert::Into::<#agg>::into(Self::#eid))
+            } else {
+                quote!(::core::convert::Into::<#agg>::into(#encl))
+            }
+        };
+        let enclosing_arms = nested.iter().map(|v| {
+            let id = &v.ident;
+            let encl = encl_of(v);
+            quote!(Self::#id => ::core::option::Option::Some(#encl),)
+        });
+        let from_nested_checks = nested.iter().map(|v| {
+            let id = &v.ident;
+            let meta = v.metadata_name();
+            let encl = encl_of(v);
+            quote! {
+                if name == #meta && parent == #encl {
+                    return ::core::option::Option::Some(Self::#id);
+                }
+            }
+        });
+        quote! {
+            /// The type this one is nested in, or `None` for a top-level type.
+            #[allow(unreachable_patterns)]
+            pub fn enclosing(self) -> ::core::option::Option<#agg> {
+                match self {
+                    #(#enclosing_arms)*
+                    _ => ::core::option::Option::None,
+                }
+            }
+
+            /// The type named `name` (as in metadata) nested in `parent`, if this
+            /// registry has it.
+            #[allow(unused_variables)]
+            pub fn from_nested(parent: #agg, name: &str) -> ::core::option::Option<Self> {
+                #(#from_nested_checks)*
+                ::core::option::Option::None
+            }
+        }
     });
 
     // Per-variant namespace for `type_name()`: a nested type has an empty namespace
     // (it is scoped through its enclosing type), everything else uses the container's.
-    let namespace_arms = variants.iter().filter(|v| v.nested_in.is_some()).map(|v| {
-        let id = &v.ident;
-        quote!(Self::#id => "",)
-    });
+    let namespace_arms: Vec<_> = variants
+        .iter()
+        .filter(|v| v.nested_in.is_some())
+        .map(|v| {
+            let id = &v.ident;
+            quote!(Self::#id => "",)
+        })
+        .collect();
 
     // `RegistryImport` arms for nested variants: import the enclosing type, then a
     // `TypeRef` scoped to it. Non-nested variants fall through to the flat resolver.
@@ -270,13 +405,34 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
     };
 
     // `to_well_known` / `From<Self> for WellKnown` for a BCL sub-enum are generated
-    // by `well_known_namespaces!` from the namespace table (the single home of the
-    // variant↔sub-enum binding), so the derive needs no `well_known = ..` attribute.
+    // by the `NamespaceRegistry` derive that lists it.
 
     quote! {
+        #namespace_from
+
         impl #name {
-            /// The .NET namespace these types live in.
-            pub const NAMESPACE: &'static str = #namespace;
+            /// The .NET namespace these types live in (a nested type's is its
+            /// enclosing type's; see [`metadata_namespace`](Self::metadata_namespace)).
+            pub const NAMESPACE: &'static str = #namespace_value;
+
+            /// The namespace as metadata records it: empty for a nested type,
+            /// which is scoped through its enclosing type.
+            pub const fn metadata_namespace(&self) -> &'static str {
+                match self {
+                    #(#namespace_arms)*
+                    #[allow(unreachable_patterns)]
+                    _ => Self::NAMESPACE,
+                }
+            }
+
+            #nesting
+
+            /// The type `namespace.name` (as in metadata: `List`1`), if this
+            /// registry has it. A nested type has no namespace of its own; find it
+            /// through its enclosing type with `from_nested`.
+            pub fn from_full_name(namespace: &str, name: &str) -> ::core::option::Option<Self> {
+                Self::from_type_name(name).filter(|t| t.metadata_namespace() == namespace)
+            }
 
             /// Parse a metadata type name into this registry type (arity suffix
             /// included, as in metadata: `List`1`).
@@ -324,11 +480,7 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
 
         impl ::hao::dotnet::entries::well_known::TypeName for #name {
             fn type_name(&self) -> (::std::borrow::Cow<'_, str>, ::std::borrow::Cow<'_, str>) {
-                let __ns = match self {
-                    #(#namespace_arms)*
-                    #[allow(unreachable_patterns)]
-                    _ => #namespace,
-                };
+                let __ns = self.metadata_namespace();
                 (
                     ::std::borrow::Cow::Borrowed(__ns),
                     ::std::borrow::Cow::Borrowed(self.metadata_name()),
