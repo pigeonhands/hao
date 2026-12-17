@@ -38,11 +38,23 @@ use crate::Result;
 ///
 /// Each entry may carry doc comments (kept on the enum variant) and an optional
 /// `#[cfg(..)]` (kept on the variant, the `all` push and the `inner` arm).
+/// `true` when a catalog entry carries the trailing `default` marker, `false`
+/// when it doesn't — lets [`builtin_protections`] turn the marker's presence
+/// into a compile-time flag.
+macro_rules! default_flag {
+    () => {
+        false
+    };
+    (default) => {
+        true
+    };
+}
+
 macro_rules! builtin_protections {
     ($(
         $(#[doc = $doc:literal])*
         $(#[cfg($cfg:meta)])?
-        $variant:ident($pass:ty)
+        $variant:ident($pass:ty) $($on:ident)?
     ),* $(,)?) => {
         /// The closed set of built-in protections, as one enum — the counterpart
         /// to the open [`Protection`] trait (which anyone can `impl`). Every
@@ -64,15 +76,31 @@ macro_rules! builtin_protections {
 
         impl BuiltinProtection {
             /// Every variant at its default configuration, in pipeline order — the
-            /// full catalog a CLI/host offers (a superset of [`Obfuscator::all`],
-            /// the recommended default-on subset).
+            /// full catalog a CLI/host offers (a superset of [`default_set`], the
+            /// recommended default-on subset).
             ///
-            /// [`Obfuscator::all`]: crate::Obfuscator::all
+            /// [`default_set`]: Self::default_set
             pub fn all() -> Vec<Self> {
                 let mut passes = Vec::new();
                 $(
                     $(#[cfg($cfg)])?
                     passes.push(Self::$variant(<$pass>::default()));
+                )*
+                passes
+            }
+
+            /// The recommended default-on subset at default configuration, in
+            /// pipeline (declaration) order — the exact set
+            /// [`Obfuscator::all`](crate::Obfuscator::all) applies. A filtered
+            /// view of [`all`](Self::all) (the entries flagged on in the one
+            /// catalog list), so the set and its order can't drift from `all`.
+            pub fn default_set() -> Vec<Self> {
+                let mut passes = Vec::new();
+                $(
+                    $(#[cfg($cfg)])?
+                    if default_flag!($($on)?) {
+                        passes.push(Self::$variant(<$pass>::default()));
+                    }
                 )*
                 passes
             }
@@ -104,78 +132,87 @@ macro_rules! builtin_protections {
     };
 }
 
+// The one catalog: declaration order IS the pipeline order every consumer runs
+// (`all`, `Obfuscator`, the CLI), and the trailing `default` marker flags the
+// recommended default-on subset (`Obfuscator::all` / `default_set`). The
+// default-on passes appear in their recommended order; the off passes are
+// interleaved near their on-pass cousins. Adding a protection is one line here.
 builtin_protections! {
+    /// Integer constant mutation: each `ldc.i4` becomes an arithmetic expression.
+    Arithmetic(Arithmetic) default,
     /// Encrypt string literals, integer constants and array initializers.
-    Constants(Constants),
-    /// Rename types, methods and fields.
-    Rename(Rename),
-    /// Obfuscate control flow (a `switch` dispatcher, or shuffled blocks).
-    ControlFlow(ControlFlow),
+    Constants(Constants) default,
+    /// Collect integer literals into a static array accessed by index.
+    ConstantPool(ConstantPool),
+    /// Mixed Boolean-Arithmetic: rewrite a binary op as an equal MBA expression.
+    Mba(Mba) default,
+    /// Interleaved MBA: weave MBA expressions across nearby operations.
+    InterleavedMba(InterleavedMba) default,
     /// Route calls through generated proxy methods.
-    ReferenceProxy(ReferenceProxy),
+    ReferenceProxy(ReferenceProxy) default,
     /// Route field accesses through generated get/set proxy methods.
-    FieldProxy(FieldProxy),
-    /// Genericize methods' signature types (see [`TypeScramble`]).
-    TypeScramble(TypeScramble),
+    FieldProxy(FieldProxy) default,
+    /// Rename types, methods and fields.
+    Rename(Rename) default,
     /// Exit when a debugger is attached.
-    AntiDebug(AntiDebug),
+    AntiDebug(AntiDebug) default,
     /// Scrub the in-memory PE headers at startup to defeat process dumping
     /// (Windows only; a no-op elsewhere).
     AntiDump(AntiDump),
+    /// Obfuscate control flow (a `switch` dispatcher, or shuffled blocks).
+    ControlFlow(ControlFlow) default,
+    /// Prefix each method with an always-true opaque predicate.
+    OpaquePredicates(OpaquePredicates) default,
+    /// Opaque predicates driven by an injected static field.
+    OpaqueFieldPredicates(OpaqueFieldPredicates),
+    /// Virtualize eligible int methods into VM bytecode + an interpreter.
+    Vm(Vm),
+    /// Genericize methods' signature types (see [`TypeScramble`]).
+    TypeScramble(TypeScramble) default,
+    /// Encrypt eligible method IL bodies at rest, rebuilt at load (.NET Core).
+    #[cfg(feature = "body_encryption")]
+    BodyEncryption(BodyEncryption),
+    /// Encrypt embedded resources, decrypted when they're read.
+    Resources(Resources),
     /// Mark the assembly so ILDasm refuses to disassemble it.
-    AntiIlDasm(AntiIlDasm),
+    AntiIlDasm(AntiIlDasm) default,
     /// Check a hash of the file on load, exiting if it was modified.
     AntiTamper(AntiTamper),
+    /// An RSA-signed integrity check of the file on load.
+    #[cfg(feature = "integrity")]
+    Integrity(Integrity),
     /// Write the sort-dependent metadata tables unsorted (a write-time trick).
     UnsortedTables(UnsortedTables),
     /// Append an unreferenced decoy metadata stream (a write-time trick).
     DecoyStream(DecoyStream),
-    /// Encrypt embedded resources, decrypted when they're read.
-    Resources(Resources),
-    /// Mixed Boolean-Arithmetic: rewrite a binary op as an equal MBA expression.
-    Mba(Mba),
-    /// Interleaved MBA: weave MBA expressions across nearby operations.
-    InterleavedMba(InterleavedMba),
-    /// Integer constant mutation: each `ldc.i4` becomes an arithmetic expression.
-    Arithmetic(Arithmetic),
-    /// Prefix each method with an always-true opaque predicate.
-    OpaquePredicates(OpaquePredicates),
-    /// Opaque predicates driven by an injected static field.
-    OpaqueFieldPredicates(OpaqueFieldPredicates),
-    /// Collect integer literals into a static array accessed by index.
-    ConstantPool(ConstantPool),
-    /// Virtualize eligible int methods into VM bytecode + an interpreter.
-    Vm(Vm),
-    /// An RSA-signed integrity check of the file on load.
-    #[cfg(feature = "integrity")]
-    Integrity(Integrity),
     /// Pack the whole assembly into a compressed resource inside a loader stub.
     #[cfg(feature = "compressor")]
     Compressor(Compressor),
-    /// Encrypt eligible method IL bodies at rest, rebuilt at load (.NET Core).
-    #[cfg(feature = "body_encryption")]
-    BodyEncryption(BodyEncryption),
 }
 
-impl BuiltinProtection {
-    /// The recommended default-on subset, in pipeline order — the exact set
-    /// [`Obfuscator::all`](crate::Obfuscator::all) applies. Hand-picked, unlike
-    /// [`all`](Self::all) (the full catalog), and the single source of truth for
-    /// that default so the two can't drift.
-    pub fn default_set() -> Vec<Self> {
-        vec![
-            Self::Arithmetic(Arithmetic::default()),
-            Self::Constants(Constants::default()),
-            Self::Mba(Mba::default()),
-            Self::InterleavedMba(InterleavedMba::default()),
-            Self::ReferenceProxy(ReferenceProxy::default()),
-            Self::FieldProxy(FieldProxy::default()),
-            Self::Rename(Rename::default()),
-            Self::AntiDebug(AntiDebug::default()),
-            Self::ControlFlow(ControlFlow::default()),
-            Self::OpaquePredicates(OpaquePredicates::default()),
-            Self::TypeScramble(TypeScramble::default()),
-            Self::AntiIlDasm(AntiIlDasm::default()),
-        ]
+#[cfg(test)]
+mod tests {
+    use super::BuiltinProtection;
+    use crate::pipeline::Protection;
+
+    /// The default set is a subsequence of the full catalog: same membership
+    /// and order as `all`, just filtered — so the two can't drift.
+    #[test]
+    fn default_set_is_a_subsequence_of_all() {
+        let all: Vec<String> = BuiltinProtection::all()
+            .iter()
+            .map(|p| p.name().to_owned())
+            .collect();
+        let defaults: Vec<String> = BuiltinProtection::default_set()
+            .iter()
+            .map(|p| p.name().to_owned())
+            .collect();
+        let mut it = all.iter();
+        for d in &defaults {
+            assert!(
+                it.any(|a| a == d),
+                "default `{d}` is missing from `all`, or out of catalog order"
+            );
+        }
     }
 }
