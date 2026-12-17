@@ -66,3 +66,92 @@ fn write_corlib() {
     });
     assert!(source.contains("public abstract class Enum"));
 }
+
+/// An attribute applied with constructor arguments renders them — `[MyAttr(1, 2)]`
+/// — rather than just the bare name.
+#[test]
+fn renders_positional_attribute_arguments() {
+    use hao::prelude::well_known::SystemType;
+    use hao::prelude::*;
+
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let attribute = module.corlib_type(SystemType::Attribute).unwrap();
+    let my_attr = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "App",
+        "MyAttr",
+        Some(attribute),
+    ));
+    let ctor = my_attr.add_method(Method::new_ctor(vec![TypeSig::INT32, TypeSig::INT32]));
+
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let widget = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "App",
+        "Widget",
+        Some(object),
+    ));
+    let value = CustomAttributeValue::default().arg(1).arg(2);
+    widget
+        .get_mut()
+        .add_attribute(CustomAttribute::new(CustomAttributeCtor::Method(ctor), &value).unwrap());
+
+    let source = module.to_csharp();
+    assert!(
+        source.contains("[MyAttr(1, 2)]"),
+        "missing [MyAttr(1, 2)] in\n{source}"
+    );
+}
+
+/// String and named (field/property) arguments render as C# literals too —
+/// `[MyAttr("x", Bar = 3)]` — and a parameterless attribute stays `[MyAttr]`.
+#[test]
+fn renders_named_and_string_attribute_arguments() {
+    use hao::prelude::well_known::SystemType;
+    use hao::prelude::*;
+
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let attribute = module.corlib_type(SystemType::Attribute).unwrap();
+    let my_attr = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "App",
+        "MyAttr",
+        Some(attribute.clone()),
+    ));
+    let with_args = my_attr.add_method(Method::new_ctor(vec![TypeSig::STRING]));
+    let parameterless = my_attr.add_method(Method::new_ctor(vec![]));
+
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let widget = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "App",
+        "Widget",
+        Some(object),
+    ));
+    let gadget = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "App",
+        "Gadget",
+        Some(attribute),
+    ));
+
+    let value = CustomAttributeValue::default().arg("x").property("Bar", 3);
+    widget.get_mut().add_attribute(
+        CustomAttribute::new(CustomAttributeCtor::Method(with_args), &value).unwrap(),
+    );
+    gadget
+        .get_mut()
+        .add_attribute(CustomAttribute::without_arguments(
+            CustomAttributeCtor::Method(parameterless),
+        ));
+
+    let source = module.to_csharp();
+    assert!(
+        source.contains(r#"[MyAttr("x", Bar = 3)]"#),
+        "missing named/string args in\n{source}"
+    );
+    assert!(
+        source.contains("[MyAttr]\n"),
+        "parameterless attribute should stay bare in\n{source}"
+    );
+}

@@ -8,12 +8,12 @@ use crate::dotnet::{
 
 /// Lists the instructions as `// IL_0000: opcode operand` comment lines.
 impl WriteCSharp for MethodBody {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         write_il(w, self)
     }
 }
 
-fn write_il<W: Write>(w: &mut CSharpWriter<W>, body: &MethodBody) -> fmt::Result {
+fn write_il<W: Write>(w: &mut CSharpWriter<'_, W>, body: &MethodBody) -> fmt::Result {
     let offsets = instruction_offsets(&body.instructions);
     let label = |index: usize| format!("IL_{:04x}", offsets.get(index).copied().unwrap_or(0));
 
@@ -59,7 +59,7 @@ fn write_il<W: Write>(w: &mut CSharpWriter<W>, body: &MethodBody) -> fmt::Result
     Ok(())
 }
 
-fn token_name<W: Write>(w: &CSharpWriter<W>, token: &MemberToken) -> String {
+fn token_name<W: Write>(w: &CSharpWriter<'_, W>, token: &MemberToken) -> String {
     match token {
         MemberToken::TypeDef(t) => t.get().full_name(),
         MemberToken::TypeRef(t) => t.get().full_name(),

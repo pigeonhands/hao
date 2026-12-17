@@ -22,8 +22,8 @@ const RELATIONAL: u8 = 10;
 const UNARY: u8 = 14;
 const PRIMARY: u8 = 16;
 
-pub(crate) struct Emitter<'a, 'w, W: Write> {
-    pub w: &'w mut CSharpWriter<W>,
+pub(crate) struct Emitter<'a, 'w, 'm, W: Write> {
+    pub w: &'w mut CSharpWriter<'m, W>,
     pub names: &'a Names,
     pub types: &'a Types<'a>,
     /// The type the method is declared in; its members are written unqualified.
@@ -102,7 +102,7 @@ fn precedence(e: &Expr) -> u8 {
     }
 }
 
-impl<W: Write> Emitter<'_, '_, W> {
+impl<W: Write> Emitter<'_, '_, '_, W> {
     fn text(&mut self, s: &str) -> fmt::Result {
         self.w.write_str(s)
     }

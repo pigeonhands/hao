@@ -73,7 +73,7 @@ pub struct CSharpOptions {
 /// Usually reached through [`WriteCSharp::to_csharp`] or
 /// [`Module::to_csharp`]; use it directly to write several items into one
 /// output or to set [`CSharpOptions`].
-pub struct CSharpWriter<W: Write> {
+pub struct CSharpWriter<'a, W: Write> {
     out: W,
     indent: usize,
     at_line_start: bool,
@@ -86,9 +86,14 @@ pub struct CSharpWriter<W: Write> {
     recorder: Option<Recorder>,
     /// The entry being written, for the target of its declared name.
     member: Option<MemberToken>,
+    /// The module being written, when known, so custom-attribute arguments can
+    /// be decoded (which needs the module to resolve enum/type references) and
+    /// rendered as `[Attr(1, 2)]`. `None` for a standalone write such as
+    /// [`TypeDef::to_csharp_with`]; then attributes render as the bare name.
+    module: Option<&'a Module>,
 }
 
-impl<W: Write> CSharpWriter<W> {
+impl<'a, W: Write> CSharpWriter<'a, W> {
     /// Writes to `out` with default options.
     pub fn new(out: W) -> Self {
         Self::with_options(out, CSharpOptions::default())
@@ -106,7 +111,17 @@ impl<W: Write> CSharpWriter<W> {
             pos: 0,
             recorder: None,
             member: None,
+            module: None,
         }
+    }
+
+    /// Records `module` as the one being written, so custom-attribute arguments
+    /// can be decoded and rendered (`[Attr(1, 2)]`). Set by [`Module::to_csharp`]
+    /// and [`Module::to_csharp_with`]; a write not rooted at a module leaves it
+    /// unset, and attributes then render as the bare name.
+    pub fn with_module(mut self, module: &'a Module) -> Self {
+        self.module = Some(module);
+        self
     }
 
     /// Returns the output, e.g. the finished `String`.
@@ -286,7 +301,7 @@ impl<W: Write> CSharpWriter<W> {
     }
 }
 
-impl<W: Write> Write for CSharpWriter<W> {
+impl<'a, W: Write> Write for CSharpWriter<'a, W> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for (i, line) in s.split('\n').enumerate() {
             if i > 0 {
@@ -310,7 +325,7 @@ impl<W: Write> Write for CSharpWriter<W> {
 /// Implemented for the entries themselves and for [`Entry`] handles to them.
 pub trait WriteCSharp {
     /// Writes `self` to `w`, using its options and generic context.
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result;
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result;
 
     /// `self` as C#, with default options.
     fn to_csharp(&self) -> String {
@@ -335,7 +350,7 @@ impl<T: WriteCSharp + ?Sized> fmt::Display for CSharp<'_, T> {
 }
 
 impl<T: WriteCSharp> WriteCSharp for Entry<T> {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         self.get().write_csharp(w)
     }
 }
@@ -372,7 +387,7 @@ fn keyword_alias(namespace: &str, name: &str) -> Option<&'static str> {
 }
 
 impl WriteCSharp for TypeDefOrRef {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         match self {
             Self::TypeDef(t) => {
                 let target = MemberToken::TypeDef(t.clone());
@@ -390,7 +405,7 @@ impl WriteCSharp for TypeDefOrRef {
 }
 
 impl WriteCSharp for TypeSig {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         match self {
             Self::Primitive(p) => w.kw(p.keyword()),
             Self::ValueType(t) | Self::Class(t) => t.write_csharp(w),
@@ -450,7 +465,7 @@ impl WriteCSharp for TypeSig {
 }
 
 impl WriteCSharp for MethodSig {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         self.ret.write_csharp(w)?;
         w.write_str(" (")?;
         w.separated(&self.params, ", ", |w, p| p.write_csharp(w))?;
@@ -485,7 +500,7 @@ fn member_visibility(access: u16) -> &'static str {
 }
 
 fn write_attributes<W: Write>(
-    w: &mut CSharpWriter<W>,
+    w: &mut CSharpWriter<'_, W>,
     attributes: &[CustomAttribute],
 ) -> fmt::Result {
     for attribute in attributes {
@@ -504,12 +519,101 @@ fn write_attributes<W: Write>(
         }
         w.write_str("[")?;
         w.span(SpanKind::Type, None, short)?;
+        // Render the applied arguments when the module is known (needed to decode
+        // the value blob) and they decode to something with arguments. A
+        // parameterless attribute, a module-less write, or an undecodable blob
+        // (e.g. a value referencing an unloaded assembly) falls back to the bare
+        // name.
+        if let Some(value) = w
+            .module
+            .and_then(|m| attribute.decode(m).ok())
+            .filter(|v| !v.fixed.is_empty() || !v.named.is_empty())
+        {
+            w.write_str("(")?;
+            let mut first = true;
+            for arg in &value.fixed {
+                if !std::mem::take(&mut first) {
+                    w.write_str(", ")?;
+                }
+                write_attr_value(w, arg)?;
+            }
+            for named in &value.named {
+                if !std::mem::take(&mut first) {
+                    w.write_str(", ")?;
+                }
+                w.write_str(&named.name)?;
+                w.write_str(" = ")?;
+                write_attr_value(w, &named.value)?;
+            }
+            w.write_str(")")?;
+        }
         w.write_str("]\n")?;
     }
     Ok(())
 }
 
-fn write_constant<W: Write>(w: &mut CSharpWriter<W>, constant: &Constant) -> fmt::Result {
+/// Writes a decoded custom-attribute argument as a C# literal, reusing the span
+/// kinds of [`write_constant`]. Enum values render as their underlying integer
+/// (not `EnumType.Member`), and a `typeof` argument as `typeof(ShortName)`.
+fn write_attr_value<W: Write>(w: &mut CSharpWriter<'_, W>, value: &CAValue) -> fmt::Result {
+    let (kind, text) = match value {
+        CAValue::Bool(b) => (SpanKind::Keyword, b.to_string()),
+        CAValue::Char(c) => match char::from_u32(*c as u32) {
+            Some(c) => (SpanKind::String, format!("{c:?}")),
+            None => (SpanKind::String, "'\\0'".into()),
+        },
+        CAValue::I1(v) => (SpanKind::Number, v.to_string()),
+        CAValue::U1(v) => (SpanKind::Number, v.to_string()),
+        CAValue::I2(v) => (SpanKind::Number, v.to_string()),
+        CAValue::U2(v) => (SpanKind::Number, v.to_string()),
+        CAValue::I4(v) => (SpanKind::Number, v.to_string()),
+        CAValue::U4(v) => (SpanKind::Number, v.to_string()),
+        CAValue::I8(v) => (SpanKind::Number, v.to_string()),
+        CAValue::U8(v) => (SpanKind::Number, v.to_string()),
+        CAValue::R4(v) => (SpanKind::Number, format!("{v}f")),
+        CAValue::R8(v) => (SpanKind::Number, format!("{v}")),
+        CAValue::String(Some(s)) => (SpanKind::String, format!("{s:?}")),
+        CAValue::String(None) | CAValue::Type(None) => (SpanKind::Keyword, "null".into()),
+        CAValue::Type(Some(name)) => {
+            w.write_str("typeof(")?;
+            w.span(SpanKind::Type, None, short_type_name(name))?;
+            return w.write_str(")");
+        }
+        CAValue::Enum { value, .. } => (
+            SpanKind::Number,
+            value.as_i64().unwrap_or_default().to_string(),
+        ),
+        CAValue::Boxed(inner) => return write_attr_value(w, inner),
+        CAValue::Array { values: None, .. } => (SpanKind::Keyword, "null".into()),
+        CAValue::Array {
+            values: Some(items),
+            ..
+        } => {
+            w.write_str("new[] { ")?;
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    w.write_str(", ")?;
+                }
+                write_attr_value(w, item)?;
+            }
+            return w.write_str(" }");
+        }
+    };
+    w.span(kind, None, &text)
+}
+
+/// The short C# name from a serialized attribute type name such as
+/// `Ns.Outer+Inner, Assembly, Version=...`: drops the assembly qualification and
+/// any namespace/nesting prefix.
+fn short_type_name(serialized: &str) -> &str {
+    let no_assembly = serialized.split(',').next().unwrap_or(serialized).trim();
+    no_assembly
+        .rsplit(['.', '+', '/'])
+        .next()
+        .unwrap_or(no_assembly)
+}
+
+fn write_constant<W: Write>(w: &mut CSharpWriter<'_, W>, constant: &Constant) -> fmt::Result {
     let (kind, text) = match constant.decode() {
         Some(ConstantValue::String(s)) => (SpanKind::String, format!("{:?}", s)),
         Some(ConstantValue::Bool(b)) => (SpanKind::Keyword, b.to_string()),
@@ -531,7 +635,7 @@ fn write_constant<W: Write>(w: &mut CSharpWriter<W>, constant: &Constant) -> fmt
 }
 
 fn write_generic_params<W: Write>(
-    w: &mut CSharpWriter<W>,
+    w: &mut CSharpWriter<'_, W>,
     params: &[Entry<GenericParam>],
 ) -> fmt::Result {
     if params.is_empty() {
@@ -554,7 +658,7 @@ fn write_generic_params<W: Write>(
 }
 
 fn write_constraints<W: Write>(
-    w: &mut CSharpWriter<W>,
+    w: &mut CSharpWriter<'_, W>,
     params: &[Entry<GenericParam>],
 ) -> fmt::Result {
     for p in params {
@@ -609,12 +713,12 @@ enum Constraint<'a> {
 }
 
 trait ToCSharpWith {
-    fn to_csharp_with<W: Write>(&self, w: &CSharpWriter<W>) -> String;
+    fn to_csharp_with<W: Write>(&self, w: &CSharpWriter<'_, W>) -> String;
 }
 
 impl<T: WriteCSharp> ToCSharpWith for T {
     /// Writes into a new string using the generic context of `w`.
-    fn to_csharp_with<W: Write>(&self, w: &CSharpWriter<W>) -> String {
+    fn to_csharp_with<W: Write>(&self, w: &CSharpWriter<'_, W>) -> String {
         let mut inner = CSharpWriter::with_options(String::new(), w.options.clone());
         inner.type_generics = w.type_generics.clone();
         inner.method_generics = w.method_generics.clone();
@@ -624,7 +728,7 @@ impl<T: WriteCSharp> ToCSharpWith for T {
 }
 
 /// Writes space-separated keywords, each followed by a space.
-fn keywords<W: Write>(w: &mut CSharpWriter<W>, words: &str) -> fmt::Result {
+fn keywords<W: Write>(w: &mut CSharpWriter<'_, W>, words: &str) -> fmt::Result {
     for word in words.split(' ').filter(|s| !s.is_empty()) {
         w.kw(word)?;
         w.write_str(" ")?;
@@ -633,7 +737,7 @@ fn keywords<W: Write>(w: &mut CSharpWriter<W>, words: &str) -> fmt::Result {
 }
 
 impl WriteCSharp for Field {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         write_attributes(w, &self.custom_attributes)?;
         keywords(w, member_visibility(self.flags.bits()))?;
         if self.flags.contains(FieldFlags::Literal) {
@@ -658,7 +762,7 @@ impl WriteCSharp for Field {
 }
 
 impl WriteCSharp for Method {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         w.method_generics = self
             .generic_params
             .iter()
@@ -673,7 +777,7 @@ impl WriteCSharp for Method {
 /// Writes a method's declaration, then its body as `options` ask; `body`
 /// is an already decompiled body to use.
 fn write_method<W: Write>(
-    w: &mut CSharpWriter<W>,
+    w: &mut CSharpWriter<'_, W>,
     m: &Method,
     body: Option<&decompile::Body>,
 ) -> fmt::Result {
@@ -784,7 +888,7 @@ fn write_method<W: Write>(
 }
 
 impl WriteCSharp for Property {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         write_attributes(w, &self.custom_attributes)?;
         let accessor = self.getter.as_ref().or(self.setter.as_ref());
         if let Some(accessor) = accessor {
@@ -831,7 +935,7 @@ impl WriteCSharp for Property {
 }
 
 impl WriteCSharp for Event {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         write_attributes(w, &self.custom_attributes)?;
         if let Some(add) = &self.add {
             let add = add.get();
@@ -873,7 +977,7 @@ fn accessor_methods(t: &TypeDef) -> Vec<Entry<Method>> {
 }
 
 impl WriteCSharp for TypeDef {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         let saved = std::mem::replace(
             &mut w.type_generics,
             self.generic_params
@@ -888,14 +992,17 @@ impl WriteCSharp for TypeDef {
 }
 
 /// Writes a method, accessor bodies included when `options.bodies` is set.
-fn write_member_method<W: Write>(w: &mut CSharpWriter<W>, method: &Entry<Method>) -> fmt::Result {
+fn write_member_method<W: Write>(
+    w: &mut CSharpWriter<'_, W>,
+    method: &Entry<Method>,
+) -> fmt::Result {
     w.member = Some(MemberToken::Method(method.clone()));
     let result = method.write_csharp(w);
     w.member = None;
     result
 }
 
-fn write_type<W: Write>(w: &mut CSharpWriter<W>, t: &TypeDef) -> fmt::Result {
+fn write_type<W: Write>(w: &mut CSharpWriter<'_, W>, t: &TypeDef) -> fmt::Result {
     write_attributes(w, &t.custom_attributes)?;
     keywords(w, type_visibility(t.flags))?;
     let own = w.member.take();
@@ -1056,7 +1163,7 @@ enum Base {
 }
 
 impl WriteCSharp for Module {
-    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<W>) -> fmt::Result {
+    fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         let mut namespaces: Vec<(String, Vec<Entry<TypeDef>>)> = Vec::new();
         for ty in self.types.iter().skip(1) {
             if ty.get().name.starts_with('<') {
@@ -1097,13 +1204,15 @@ impl WriteCSharp for Module {
 impl Module {
     /// Every type in the module as C#, grouped by namespace.
     pub fn to_csharp(&self) -> String {
-        WriteCSharp::to_csharp(self)
+        self.to_csharp_with(CSharpOptions::default())
     }
 
     /// [`to_csharp`](Self::to_csharp) with `options`, e.g. to include IL or
     /// decompiled bodies.
     pub fn to_csharp_with(&self, options: CSharpOptions) -> String {
-        let mut w = CSharpWriter::with_options(String::new(), options);
+        // Carry the module into the writer so custom-attribute arguments decode
+        // and render (`[Attr(1, 2)]`).
+        let mut w = CSharpWriter::with_options(String::new(), options).with_module(self);
         let _ = self.write_csharp(&mut w);
         w.into_inner()
     }

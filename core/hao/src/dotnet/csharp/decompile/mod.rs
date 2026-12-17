@@ -138,7 +138,7 @@ fn take_initializer(stmts: &mut Vec<Stmt>) -> Option<Expr> {
 
 /// Writes ` : base(...)` and the `{ ... }` body.
 pub(crate) fn write_body<W: Write>(
-    w: &mut CSharpWriter<W>,
+    w: &mut CSharpWriter<'_, W>,
     method: &Method,
     body: &Body,
 ) -> fmt::Result {

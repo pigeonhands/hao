@@ -85,7 +85,7 @@ pub(super) struct Recorder {
     pub statements: Vec<StatementMap>,
 }
 
-impl CSharpWriter<String> {
+impl CSharpWriter<'_, String> {
     /// A writer into a new `String` that records [`Span`]s.
     pub fn spanned(options: CSharpOptions) -> Self {
         let mut w = Self::with_options(String::new(), options);
