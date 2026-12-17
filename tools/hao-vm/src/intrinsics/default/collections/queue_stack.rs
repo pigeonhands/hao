@@ -80,43 +80,38 @@ pub(super) fn call_queue(
     callee: &MemberToken,
 ) -> Option<Intrinsic> {
     use QueueTMethod as Q;
-    // The constructor runs through `newobj`.
-    if m == Q::New {
-        return Some(Intrinsic::Unhandled);
-    }
     let elem = type_arg(callee, 0);
     let arg = match m {
+        // The constructor runs through `newobj`; a `base(...)` call's receiver
+        // isn't a modeled queue.
+        Q::New => return Some(Intrinsic::Unhandled),
         Q::Enqueue | Q::Contains => Some(emu.pop()),
         _ => None,
     };
-    let pushed = with::<Queue, _>(emu, |q| {
+    with::<Queue, _>(emu, |q| {
         Some(match m {
-            Q::New => return None,
             Q::Enqueue => {
                 q.items.push_back(arg?);
                 q.version += 1;
-                None
+                Intrinsic::Applied
             }
             Q::Dequeue => {
                 let v = q.items.pop_front()?;
                 q.version += 1;
-                Some(v)
+                Intrinsic::Value(v)
             }
-            Q::Peek => Some(q.items.front()?.clone()),
-            Q::Contains => Some(Value::I32(contains(q.items.iter(), &arg?)? as i32)),
-            Q::GetCount => Some(Value::I32(q.items.len() as i32)),
+            Q::Peek => Intrinsic::Value(q.items.front()?.clone()),
+            Q::Contains => Intrinsic::Value(Value::I32(contains(q.items.iter(), &arg?)? as i32)),
+            Q::GetCount => Intrinsic::Value(Value::I32(q.items.len() as i32)),
             Q::Clear => {
                 q.items.clear();
                 q.version += 1;
-                None
+                Intrinsic::Applied
             }
-            Q::ToArray => Some(Value::array(elem, q.items())),
+            Q::ToArray => Intrinsic::Value(Value::array(elem, q.items())),
+            _ => Intrinsic::Unhandled,
         })
-    })?;
-    if let Some(v) = pushed {
-        emu.push(v);
-    }
-    Some(Intrinsic::Applied)
+    })
 }
 
 pub(super) fn call_stack(
@@ -125,43 +120,38 @@ pub(super) fn call_stack(
     callee: &MemberToken,
 ) -> Option<Intrinsic> {
     use StackTMethod as S;
-    // The constructor runs through `newobj`.
-    if m == S::New {
-        return Some(Intrinsic::Unhandled);
-    }
     let elem = type_arg(callee, 0);
     let arg = match m {
+        // The constructor runs through `newobj`; a `base(...)` call's receiver
+        // isn't a modeled stack.
+        S::New => return Some(Intrinsic::Unhandled),
         S::Push | S::Contains => Some(emu.pop()),
         _ => None,
     };
-    let pushed = with::<Stack, _>(emu, |s| {
+    with::<Stack, _>(emu, |s| {
         Some(match m {
-            S::New => return None,
             S::Push => {
                 s.items.push(arg?);
                 s.version += 1;
-                None
+                Intrinsic::Applied
             }
             S::Pop => {
                 let v = s.items.pop()?;
                 s.version += 1;
-                Some(v)
+                Intrinsic::Value(v)
             }
-            S::Peek => Some(s.items.last()?.clone()),
-            S::Contains => Some(Value::I32(contains(s.items.iter(), &arg?)? as i32)),
-            S::GetCount => Some(Value::I32(s.items.len() as i32)),
+            S::Peek => Intrinsic::Value(s.items.last()?.clone()),
+            S::Contains => Intrinsic::Value(Value::I32(contains(s.items.iter(), &arg?)? as i32)),
+            S::GetCount => Intrinsic::Value(Value::I32(s.items.len() as i32)),
             S::Clear => {
                 s.items.clear();
                 s.version += 1;
-                None
+                Intrinsic::Applied
             }
-            S::ToArray => Some(Value::array(elem, s.items())),
+            S::ToArray => Intrinsic::Value(Value::array(elem, s.items())),
+            _ => Intrinsic::Unhandled,
         })
-    })?;
-    if let Some(v) = pushed {
-        emu.push(v);
-    }
-    Some(Intrinsic::Applied)
+    })
 }
 
 fn with<T: NativeObject, R>(emu: &mut Emulator, f: impl FnOnce(&mut T) -> Option<R>) -> Option<R> {

@@ -21,8 +21,11 @@ pub enum Intrinsic {
     /// Handled, with its whole stack effect applied: a void method, or a
     /// handler that pushed its own result.
     Applied,
-    /// Not handled, and the stack untouched: the call takes the unmodeled-call
-    /// path (its arguments consumed, an `Unknown` result).
+    /// Not handled: whatever the handler popped or pushed is undone, and the
+    /// call takes the unmodeled-call path (its arguments consumed, an
+    /// `Unknown` result). A handler can pop first and decide after, but must
+    /// not have made another change (a write through a reference, to a static)
+    /// before answering this.
     Unhandled,
     /// Handled, but an argument it needs isn't known: the run is abandoned.
     Unevaluable,

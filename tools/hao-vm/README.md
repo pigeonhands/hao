@@ -193,7 +193,9 @@ let opts = VmOptions {
 To model a member differently, or one the default doesn't, implement `Intrinsics`: answer
 what you handle, pass the rest to a `DefaultIntrinsics`. An answer is an `Intrinsic`: a
 `Value` to push, `Applied` (the handler did its own stack effect), `Unhandled` (the call
-takes the unmodeled path and yields `Unknown`), or `Unevaluable` (the run stops).
+takes the unmodeled path and yields `Unknown`), or `Unevaluable` (the run stops). An
+`Unhandled` answer undoes whatever the handler popped or pushed, so a handler can take its
+arguments first and decide after.
 
 ```rust
 use hao::dotnet::entries::well_known::WellKnownField;

@@ -40,6 +40,9 @@ pub struct Emulator {
     /// was modeled as `Unknown` instead of allocated. The concrete interpreter
     /// reads this to surface a limit error; the abstract path ignores it.
     pub(crate) hit_array_cap: bool,
+    /// The arguments of the call an intrinsics handler is answering, kept so
+    /// an `Unhandled` answer can undo the handler's pops. Reused call to call.
+    saved_args: Vec<Value>,
 }
 
 impl Emulator {
@@ -57,7 +60,25 @@ impl Emulator {
             locals: vec![Value::Unknown; num_locals],
             max_array_len: None,
             hit_array_cap: false,
+            saved_args: Vec::new(),
         }
+    }
+
+    /// Notes the top `count` values (a call's arguments) so
+    /// [`restore_args`](Self::restore_args) can put them back, and returns the
+    /// stack depth beneath them.
+    pub(crate) fn mark_args(&mut self, count: usize) -> usize {
+        let base = self.stack.len().saturating_sub(count);
+        self.saved_args.clear();
+        self.saved_args.extend_from_slice(&self.stack[base..]);
+        base
+    }
+
+    /// Puts the stack back as [`mark_args`](Self::mark_args) found it: what was
+    /// pushed since is dropped, what was popped is restored.
+    pub(crate) fn restore_args(&mut self, base: usize) {
+        self.stack.truncate(base);
+        self.stack.append(&mut self.saved_args);
     }
 
     /// Seeds a known argument value.

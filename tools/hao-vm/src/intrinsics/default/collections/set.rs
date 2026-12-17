@@ -54,8 +54,6 @@ impl Collection for HashSet {
 pub(super) fn call(m: HashSetTMethod, emu: &mut Emulator) -> Option<Intrinsic> {
     use HashSetTMethod as H;
     let result = match m {
-        // The constructors run through `newobj`.
-        H::New => return Some(Intrinsic::Unhandled),
         H::Add => {
             let value = emu.pop();
             with_set(emu, |s| {
@@ -98,6 +96,8 @@ pub(super) fn call(m: HashSetTMethod, emu: &mut Emulator) -> Option<Intrinsic> {
             })?;
             return Some(Intrinsic::Applied);
         }
+        // The constructors run through `newobj`.
+        _ => return Some(Intrinsic::Unhandled),
     };
     emu.push(Value::I32(result));
     Some(Intrinsic::Applied)

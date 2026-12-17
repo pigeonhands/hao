@@ -59,8 +59,6 @@ pub(super) fn call(
 ) -> Option<Intrinsic> {
     use DictionaryTMethod as D;
     match m {
-        // The constructors run through `newobj`.
-        D::New | D::NewCapacity => return Some(Intrinsic::Unhandled),
         // A null key throws; so does `Add` of a key already present.
         D::Add | D::SetItem => {
             let value = emu.pop();
@@ -131,6 +129,8 @@ pub(super) fn call(
             *d = Dictionary::default();
             Some(())
         })?,
+        // The constructors run through `newobj`.
+        _ => return Some(Intrinsic::Unhandled),
     }
     Some(Intrinsic::Applied)
 }

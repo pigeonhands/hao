@@ -90,8 +90,6 @@ pub(super) fn construct(callee: &MemberToken, emu: &mut Emulator) -> Option<()> 
 pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> Option<Intrinsic> {
     use ListTMethod as L;
     match m {
-        // The constructors run through `newobj`.
-        L::New | L::NewCapacity | L::NewFrom => return Some(Intrinsic::Unhandled),
         L::Add => {
             let value = emu.pop();
             with_list(emu, |l| {
@@ -187,6 +185,8 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
             let list = list_receiver(emu)?;
             emu.push(Value::Native(CollectionEnumerator::over(&list)?));
         }
+        // The constructors run through `newobj`.
+        _ => return Some(Intrinsic::Unhandled),
     }
     Some(Intrinsic::Applied)
 }

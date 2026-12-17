@@ -253,6 +253,7 @@ pub(super) fn builtin_step_inner(
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
             if let Some(method) = token.well_known_method() {
+                let base = emu.mark_args(insn.arg_count().unwrap_or(0));
                 let mut call = IntrinsicCall::new(emu, token, code, pc);
                 match opts.host.intrinsics.construct(method, &mut call) {
                     Intrinsic::Value(value) => {
@@ -261,7 +262,8 @@ pub(super) fn builtin_step_inner(
                     }
                     Intrinsic::Applied => return Some(Step::Advance),
                     Intrinsic::Unevaluable => return None,
-                    Intrinsic::Unhandled => {}
+                    // Undo whatever the handler popped or pushed.
+                    Intrinsic::Unhandled => emu.restore_args(base),
                 }
             }
             if callee_method(token).is_some() {
@@ -292,6 +294,7 @@ pub(super) fn builtin_step_inner(
             };
             if let Some(method) = token.well_known_method() {
                 let cells = static_cells(emu, insn, statics);
+                let base = emu.mark_args(insn.arg_count().unwrap_or(0));
                 let mut call = IntrinsicCall::new(emu, token, code, pc);
                 let answer = opts.host.intrinsics.call(method, &mut call);
                 for (field, cell) in cells {
@@ -305,7 +308,8 @@ pub(super) fn builtin_step_inner(
                     }
                     Intrinsic::Applied => return Some(Step::Advance),
                     Intrinsic::Unevaluable => return None,
-                    Intrinsic::Unhandled => {}
+                    // Undo whatever the handler popped or pushed.
+                    Intrinsic::Unhandled => emu.restore_args(base),
                 }
             }
             match callee_method(token) {

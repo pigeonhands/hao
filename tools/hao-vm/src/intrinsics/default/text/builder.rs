@@ -113,7 +113,8 @@ pub(super) fn call(
     intrinsics: &DefaultIntrinsics,
 ) -> Option<Intrinsic> {
     use StringBuilderMethod as S;
-    // The constructors run through `newobj`.
+    // The constructors run through `newobj`; a `base(...)` call's receiver isn't
+    // a modeled builder, so answer it before the receiver is taken.
     if matches!(m, S::New | S::NewStr) {
         return Some(Intrinsic::Unhandled);
     }
@@ -132,7 +133,6 @@ pub(super) fn call(
         (args, emu.pop().as_native()?)
     };
     let result = match m {
-        S::New | S::NewStr => return Some(Intrinsic::Unhandled),
         S::AppendStr
         | S::AppendChar
         | S::AppendI32
@@ -261,6 +261,7 @@ pub(super) fn call(
                 _ => return None,
             }
         }
+        _ => return Some(Intrinsic::Unhandled),
     };
     if let Some(value) = result {
         emu.push(value);

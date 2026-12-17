@@ -3,7 +3,7 @@
 //! passes the rest to the default.
 
 use hao::dotnet::entries::well_known::{StringField, WellKnownField};
-use hao::dotnet::il::{Emitter, MethodBody};
+use hao::dotnet::il::{Emitter, MethodBody, OpCode};
 use hao::prelude::well_known::{
     EnvironmentMethod, MathMethod, StringBuilderMethod, StringMethod, WellKnownMethod,
 };
@@ -145,4 +145,45 @@ fn a_custom_handler_replaces_a_constructor_and_a_field() {
         run(&body, &CUSTOM),
         Some(Value::Str("built from xE".into()))
     );
+}
+
+/// Pops `Math.Max`'s arguments and pushes a value, then declines it.
+struct PopsThenDeclines;
+
+impl Intrinsics for PopsThenDeclines {
+    fn call(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        match method {
+            WellKnownMethod::Math(MathMethod::MaxI32) => {
+                call.pop_args();
+                call.emu.push(Value::I32(99));
+                Intrinsic::Unhandled
+            }
+            _ => DefaultIntrinsics::SANDBOXED.call(method, call),
+        }
+    }
+
+    fn construct(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        DefaultIntrinsics::SANDBOXED.construct(method, call)
+    }
+
+    fn static_field(&self, field: WellKnownField) -> Intrinsic {
+        DefaultIntrinsics::SANDBOXED.static_field(field)
+    }
+}
+
+#[test]
+fn an_unhandled_answer_undoes_the_handlers_pops_and_pushes() {
+    let mut module = module();
+    let max = module.import_well_known_method(MathMethod::MaxI32).unwrap();
+    // 7 stays under the call; Math.Max(3, 4) is dropped, so 7 is returned only
+    // if the stack is exactly as the call found it.
+    let body = Emitter::build(move |e| {
+        e.ldc_i4(7)
+            .ldc_i4(3)
+            .ldc_i4(4)
+            .call(max)
+            .op(OpCode::Pop)
+            .ret();
+    });
+    assert_eq!(run(&body, &PopsThenDeclines), Some(Value::I32(7)));
 }

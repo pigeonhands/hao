@@ -28,16 +28,6 @@ pub(super) fn call(
     use ThreadMethod as T;
     use VolatileMethod as V;
     use WellKnownMethod as W;
-    // Whether the lock is held would need the enters and exits counted.
-    if !matches!(
-        method,
-        W::Interlocked(_)
-            | W::Volatile(_)
-            | W::Thread(_)
-            | W::Monitor(M::Enter | M::Exit | M::EnterTaken | M::TryEnter)
-    ) {
-        return Some(Intrinsic::Unhandled);
-    }
     let sig = callee.method_sig()?;
     let params = sig.params;
     let mut args: Vec<Value> = (0..params.len()).map(|_| emu.pop()).collect();
@@ -109,7 +99,7 @@ pub(super) fn call(
         }
         // `Monitor.Enter`/`TryEnter`/`Exit`: always acquired, so a `ref bool
         // lockTaken` is set and `TryEnter` returns `true`.
-        W::Monitor(_) => {
+        W::Monitor(M::Enter | M::Exit | M::EnterTaken | M::TryEnter) => {
             // Locking `null` throws ArgumentNullException.
             if matches!(args[0], Value::Null | Value::Unknown) {
                 return None;
@@ -128,7 +118,10 @@ pub(super) fn call(
         // `Thread.Yield()`: with no other thread to run, `false`.
         W::Thread(T::Yield) => emu.push(Value::I32(0)),
         // Barriers, `Sleep`, `SpinWait`: no effect.
-        _ => {}
+        W::Interlocked(I::MemoryBarrier) | W::Thread(T::MemoryBarrier | T::Sleep | T::SpinWait) => {
+        }
+        // `Monitor.IsEntered` would need the enters and exits counted.
+        _ => return Some(Intrinsic::Unhandled),
     }
     Some(Intrinsic::Applied)
 }
