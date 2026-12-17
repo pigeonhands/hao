@@ -21,6 +21,7 @@ mod bits;
 mod buffer;
 mod char;
 mod convert;
+pub(super) mod environment;
 mod integer;
 mod math;
 mod number;

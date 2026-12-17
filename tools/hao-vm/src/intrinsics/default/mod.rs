@@ -9,15 +9,14 @@
 //! live here and an in-module method can never be mistaken for a BCL call.
 
 mod collections;
+mod compiler_services;
 #[cfg(feature = "hashing")]
 mod crypto;
-mod env;
 pub(crate) mod exceptions;
 mod fields;
 mod io;
 mod reflection;
 mod render;
-mod runtime_helpers;
 mod system;
 mod text;
 mod threading;
@@ -132,7 +131,7 @@ impl Intrinsics for DefaultIntrinsics<'_> {
             );
         }
         answer(match method {
-            W::RuntimeHelpers(m) => runtime_helpers::call(m, emu, code, pc),
+            W::RuntimeHelpers(m) => compiler_services::call(m, emu, code, pc),
             W::Encoding(_)
             | W::StringBuilder(_)
             | W::AppendInterpolatedStringHandler(_)
@@ -164,7 +163,7 @@ impl Intrinsics for DefaultIntrinsics<'_> {
             | W::QueueT(_)
             | W::StackT(_) => collections::call(method, emu, callee),
             W::MethodBase(_) | W::FieldInfo(_) => reflection::call(method, emu, code, pc),
-            W::Environment(m) => return env::call(m, self),
+            W::Environment(m) => return system::environment::call(m, self),
             W::Exception(ExceptionMethod::GetMessage) => {
                 exceptions::get_message(emu).map(|()| Intrinsic::Applied)
             }
