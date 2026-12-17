@@ -4,7 +4,10 @@
 
 #[cfg(feature = "signing")]
 use super::SnkKey;
-use super::{DecoyStreamHook, MetadataEdit, UnsortedTablesHook};
+use super::{
+    DecoyStreamHook, MetadataEdit, ShadowHeapHook, ShadowHeapKind, ShrinkDataDirectoriesHook,
+    UnsortedTablesHook,
+};
 use crate::error::Result;
 
 /// A hook into module writing. Lets a caller inspect or modify the metadata
@@ -190,6 +193,27 @@ impl<'a> WriterOptions<'a> {
     /// style).
     pub fn with_decoy_stream(self) -> Self {
         self.with_added_hook(Box::new(DecoyStreamHook::new()))
+    }
+
+    /// Shadows the `#Strings` heap with a duplicate, same-named decoy stream by
+    /// adding a [`ShadowHeapHook`] (builder style). The CLR binds the real heap
+    /// (first of its name); a last-wins parser binds the decoy.
+    pub fn with_shadow_heap(self) -> Self {
+        self.with_added_hook(Box::new(ShadowHeapHook::new()))
+    }
+
+    /// Shadows a specific heap with a duplicate, same-named decoy stream by
+    /// adding a [`ShadowHeapHook`] (builder style).
+    pub fn with_shadow_heap_for(self, heap: ShadowHeapKind) -> Self {
+        self.with_added_hook(Box::new(ShadowHeapHook::for_heap(heap)))
+    }
+
+    /// Shrinks the PE data-directory count so the CLR-header directory (index
+    /// 14) drops out, by adding a [`ShrinkDataDirectoriesHook`] (builder style).
+    /// A parser that finds the metadata through directory #14 must fall back to
+    /// scanning for the `BSJB` root. Runtime-legality depends on the loader.
+    pub fn with_shrink_data_directories(self) -> Self {
+        self.with_added_hook(Box::new(ShrinkDataDirectoriesHook::new()))
     }
 
     /// Disables the automatic structural validation ([`MetadataEdit::validate`])

@@ -326,6 +326,9 @@ pub struct MetadataEdit<'a> {
     /// Extra metadata streams to emit after the standard five, in push order.
     /// Each is serialized verbatim (padded to a 4-byte boundary like the rest).
     pub(super) extra_streams: &'a mut Vec<(String, Vec<u8>)>,
+    /// Decoy streams to emit *before* the standard heaps (right after `#~`), in
+    /// push order. Serialized verbatim like `extra_streams`.
+    pub(super) leading_streams: &'a mut Vec<(String, Vec<u8>)>,
     /// The `SORTED` mask advertised in the tables-stream header. Starts as the
     /// canonical set of sort-dependent tables; clearing a table's bit while its
     /// rows are left unsorted is the "unsorted tables" trick.
@@ -474,6 +477,19 @@ impl MetadataEdit<'_> {
     /// is); a well-formed heap stream must carry its own internal structure.
     pub fn append_stream(&mut self, name: &str, bytes: Vec<u8>) {
         self.extra_streams.push((name.to_owned(), bytes));
+    }
+
+    /// Emits an extra metadata stream named `name` carrying `bytes` *before* the
+    /// standard heaps (right after `#~`), rather than after them like
+    /// [`append_stream`](Self::append_stream).
+    ///
+    /// For a duplicate heap name this is the shadowing placement: the decoy
+    /// header precedes the genuine heap's header, so a parser that binds the
+    /// *first* header of a name (e.g. dnlib) reads the decoy, while the CoreCLR
+    /// runtime — which binds the *last* header of a name — still reads the real
+    /// heap and runs. `bytes` is written verbatim (padded to a 4-byte boundary).
+    pub fn prepend_stream(&mut self, name: &str, bytes: Vec<u8>) {
+        self.leading_streams.push((name.to_owned(), bytes));
     }
 
     /// Sets or clears `table`'s bit in the advertised `SORTED` mask of the

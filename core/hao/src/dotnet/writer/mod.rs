@@ -17,7 +17,10 @@ mod signing;
 mod tables;
 
 pub use edit::{MetadataEdit, MetadataTable};
-pub use hooks::{DecoyStreamHook, UnsortedTablesHook};
+pub use hooks::{
+    DecoyStreamHook, ShadowHeapHook, ShadowHeapKind, ShrinkDataDirectoriesHook, UnsortedTablesHook,
+    DROP_CLR_HEADER_DIRECTORIES,
+};
 pub use options::{NoHook, WriterHook, WriterOptions};
 #[cfg(feature = "signing")]
 pub use signing::SnkKey;
@@ -160,6 +163,12 @@ pub(super) struct ModuleWriter<'m> {
     /// Extra metadata streams appended after the standard five, pushed through
     /// the [`MetadataEdit`] seam. Empty by default.
     extra_streams: Vec<(String, Vec<u8>)>,
+    /// Decoy streams emitted *before* the standard heaps (right after `#~`),
+    /// pushed through the [`MetadataEdit`] seam. A duplicate heap name placed
+    /// here shadows the genuine one for a first-wins parser while the runtime,
+    /// which binds the last header of a name, still uses the real heap. Empty by
+    /// default.
+    leading_streams: Vec<(String, Vec<u8>)>,
     /// The `SORTED` mask advertised in the tables-stream header. Initialized to
     /// the canonical set; the [`MetadataEdit`] seam can clear table bits.
     sorted_mask: u64,
@@ -206,6 +215,7 @@ impl<'m> ModuleWriter<'m> {
             pending_field_rvas: Vec::new(),
             row_count_overrides: HashMap::new(),
             extra_streams: Vec::new(),
+            leading_streams: Vec::new(),
             sorted_mask: SORTED_TABLES_MASK,
             preserve_rids,
         }
@@ -1184,6 +1194,7 @@ impl<'m> ModuleWriter<'m> {
             guids: &self.guids,
             row_count_overrides: &mut self.row_count_overrides,
             extra_streams: &mut self.extra_streams,
+            leading_streams: &mut self.leading_streams,
             sorted_mask: &mut self.sorted_mask,
         }
     }
@@ -1254,14 +1265,24 @@ impl<'m> ModuleWriter<'m> {
             ),
         ];
 
-        if self.extra_streams.is_empty() {
+        if self.extra_streams.is_empty() && self.leading_streams.is_empty() {
             // The common no-hook path: emit the fixed five streams directly,
             // with no owned stream list to allocate.
             serialize(&standard)
         } else {
-            // Extra streams requested through the mid-build seam, in push order
-            // (see `DecoyStreamHook`). Only this path builds an owned list.
-            let mut streams: Vec<(Cow<'static, str>, Vec<u8>)> = standard.into();
+            // Streams requested through the mid-build seam. Only this path
+            // builds an owned list. Order: `#~`, then any leading (decoy)
+            // streams, then the standard heaps, then trailing extra streams.
+            // Leading decoys sit before the genuine heaps so a first-wins parser
+            // binds them, while the runtime (last-wins) still uses the real heap.
+            let mut standard = standard.into_iter();
+            let mut streams: Vec<(Cow<'static, str>, Vec<u8>)> = Vec::new();
+            // `#~` stays first.
+            streams.push(standard.next().expect("standard streams start with #~"));
+            for (name, data) in std::mem::take(&mut self.leading_streams) {
+                streams.push((Cow::Owned(name), padded(data)));
+            }
+            streams.extend(standard);
             for (name, data) in std::mem::take(&mut self.extra_streams) {
                 streams.push((Cow::Owned(name), padded(data)));
             }

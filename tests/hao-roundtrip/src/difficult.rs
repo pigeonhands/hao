@@ -90,12 +90,27 @@ pub struct Variant {
 /// Every hook-based difficult module. Each preserves the base module's
 /// semantics, so the round-trip test compares all of them against one base.
 pub fn hook_variants() -> Vec<Variant> {
+    // A shadow heap: a differing decoy under a real heap name, emitted *before*
+    // the genuine heap. The runtime (and hao) bind the last stream of a name, so
+    // a correct reader uses the real heap and the round-trip stays equivalent;
+    // only a first-wins reader would bind the decoy and read garbage. Placing
+    // the decoy first is also what keeps the image runtime-legal.
     let dup_stream = |name: &'static str, content: Vec<u8>| Variant {
         name,
         bytes: write_with(EditHook(move |md: &mut MetadataEdit| {
-            md.append_stream(name, content.clone());
+            md.prepend_stream(name, content.clone());
             Ok(())
         })),
+    };
+    // Flips the interior bytes of a heap copy so the decoy differs from the real
+    // heap (the leading empty entry at index 0 is kept), making the shadow a
+    // genuine direction test rather than a byte-identical duplicate.
+    let perturbed = |bytes: &[u8]| -> Vec<u8> {
+        bytes
+            .iter()
+            .enumerate()
+            .map(|(i, &b)| if i == 0 { b } else { b ^ 0x7F })
+            .collect()
     };
 
     vec![
@@ -121,27 +136,29 @@ pub fn hook_variants() -> Vec<Variant> {
                 Ok(())
             })),
         },
-        // Byte-identical duplicate heap streams (AsmResolver's Double*Stream).
+        // Shadowed heap streams (a differing decoy before the real heap, like a
+        // last-wins obfuscator's duplicate *Stream): a first-wins reader binds
+        // the decoy, a correct last-wins reader binds the genuine heap.
         Variant {
             name: "double_blob_stream",
-            bytes: write_with(EditHook(|md: &mut MetadataEdit| {
-                let copy = md.blob_bytes().to_vec();
-                md.append_stream("#Blob", copy);
+            bytes: write_with(EditHook(move |md: &mut MetadataEdit| {
+                let decoy = perturbed(md.blob_bytes());
+                md.prepend_stream("#Blob", decoy);
                 Ok(())
             })),
         },
         Variant {
             name: "double_strings_stream",
-            bytes: write_with(EditHook(|md: &mut MetadataEdit| {
-                let copy = md.strings_bytes().to_vec();
-                md.append_stream("#Strings", copy);
+            bytes: write_with(EditHook(move |md: &mut MetadataEdit| {
+                let decoy = perturbed(md.strings_bytes());
+                md.prepend_stream("#Strings", decoy);
                 Ok(())
             })),
         },
-        // #US / #GUID have no byte getter; a same-named decoy still tests that
-        // hao binds the heap to the first stream of that name.
-        dup_stream("#US", vec![0x00]),
-        dup_stream("#GUID", vec![0x00; 16]),
+        // #US / #GUID have no byte getter; a differing same-named decoy still
+        // tests that hao binds the heap to the last stream of that name.
+        dup_stream("#US", vec![0x00, 0x7F, 0x7F]),
+        dup_stream("#GUID", vec![0xFF; 16]),
         // Duplicate decoy rows in reference tables (semantics-neutral).
         Variant {
             name: "duplicate_typeref_row",
