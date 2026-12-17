@@ -117,9 +117,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
                 _ => return None,
             };
             let bytes = scheme.encode(&text);
-            emu.push(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
-                bytes.iter().map(|&b| Value::I32(b as i32)).collect(),
-            ))));
+            emu.push(Value::byte_array(&bytes));
         }
         Op::SbAppend => sb_append(emu, insn)?,
         Op::SbAppendLine => {

@@ -130,9 +130,10 @@ pub(super) fn string_apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Op
                 }
                 None => units,
             };
-            emu.push(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
+            emu.push(Value::array(
+                Some(hao::dotnet::signature::TypeSig::CHAR),
                 slice,
-            ))));
+            ));
         }
         _ => unreachable!(),
     }

@@ -90,7 +90,7 @@ pub fn into_vm(value: DotnetValue, module: &Module) -> Option<Value> {
                 .into_iter()
                 .map(|v| into_vm(v, module))
                 .collect::<Option<Vec<_>>>()?;
-            Value::Array(std::rc::Rc::new(std::cell::RefCell::new(values)))
+            Value::array(None, values)
         }
     })
 }

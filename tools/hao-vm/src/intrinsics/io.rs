@@ -10,7 +10,7 @@ use hao::prelude::well_known::{
 
 use crate::emul::Emulator;
 use crate::interp::{FileIo, ResourceProvider};
-use crate::value::{ByteStream, Native, Value};
+use crate::value::{ArrayData, ByteStream, Native, Value};
 
 use super::member_param_count;
 
@@ -87,9 +87,7 @@ pub(super) fn apply(
             };
             let bytes = io.and_then(|io| io.read(&path));
             emu.push(match (op, bytes) {
-                (Op::ReadFileBytes, Some(b)) => Value::Array(Rc::new(RefCell::new(
-                    b.iter().map(|&x| Value::I32(x as i32)).collect(),
-                ))),
+                (Op::ReadFileBytes, Some(b)) => Value::byte_array(&b),
                 (Op::ReadFileText, Some(b)) => Value::Str(String::from_utf8_lossy(&b).into_owned()),
                 _ => Value::Unknown,
             });
@@ -107,9 +105,7 @@ pub(super) fn apply(
             };
             match bytes {
                 Some(b) => {
-                    let data = Rc::new(RefCell::new(
-                        b.iter().map(|&x| Value::I32(x as i32)).collect::<Vec<_>>(),
-                    ));
+                    let data = Rc::new(RefCell::new(ArrayData::bytes(&b)));
                     emu.push(Value::Native(Native::new(ByteStream::new(data, false))));
                 }
                 None => emu.push(Value::Unknown),
@@ -246,7 +242,7 @@ pub(crate) fn is_memorystream_ctor(insn: &Instruction) -> bool {
 pub(crate) fn newobj_stream(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     let (buf, writable) = match member_param_count(insn) {
         // `MemoryStream()` — empty, growable, writable.
-        0 => (Rc::new(RefCell::new(Vec::new())), true),
+        0 => (Rc::new(RefCell::new(ArrayData::bytes(&[]))), true),
         // `MemoryStream(byte[])` / `MemoryStream(byte[], bool)` — the optional
         // trailing `bool` (on top of the array) is the writable flag.
         n => {
@@ -286,7 +282,7 @@ mod compression {
     use hao::prelude::well_known::{DeflateStreamMethod, GZipStreamMethod, WellKnownMethod};
 
     use crate::emul::Emulator;
-    use crate::value::{ByteStream, Native, Value};
+    use crate::value::{ArrayData, ByteStream, Native, Value};
 
     use super::super::member_param_count;
 
@@ -349,9 +345,7 @@ mod compression {
                 .collect::<Vec<u8>>()
         })?;
         let inflated = inflate(codec, &compressed)?;
-        let buf = Rc::new(RefCell::new(
-            inflated.iter().map(|&b| Value::I32(b as i32)).collect(),
-        ));
+        let buf = Rc::new(RefCell::new(ArrayData::bytes(&inflated)));
         emu.push(Value::Native(Native::new(ByteStream::new(buf, false))));
         Some(())
     }

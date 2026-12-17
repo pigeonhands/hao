@@ -7,7 +7,9 @@ use hao::prelude::well_known::{QueueTMethod, StackTMethod};
 use crate::emul::Emulator;
 use crate::value::{Collection, NativeObject, Value};
 
-use super::super::pop_deref;
+use hao::dotnet::il::Instruction;
+
+use super::super::{pop_deref, type_arg};
 use super::clr_equals;
 
 /// A modeled `Queue<T>`: enumerates front (oldest) to back.
@@ -119,13 +121,10 @@ fn contains<'a>(mut items: impl Iterator<Item = &'a Value>, value: &Value) -> Op
     items.try_fold(false, |found, item| Some(found || clr_equals(item, value)?))
 }
 
-fn array(items: Vec<Value>) -> Value {
-    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(items)))
-}
-
 // Taking from an empty queue or stack throws `InvalidOperationException`, so
 // `Dequeue`/`Pop`/`Peek` abandon the run then.
-pub(super) fn apply_queue(op: QueueOp, emu: &mut Emulator) -> Option<()> {
+pub(super) fn apply_queue(op: QueueOp, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+    let elem = type_arg(insn, 0);
     let arg = match op {
         QueueOp::Enqueue | QueueOp::Contains => Some(emu.pop()),
         _ => None,
@@ -150,7 +149,7 @@ pub(super) fn apply_queue(op: QueueOp, emu: &mut Emulator) -> Option<()> {
                 q.version += 1;
                 None
             }
-            QueueOp::ToArray => Some(array(q.items())),
+            QueueOp::ToArray => Some(Value::array(elem, q.items())),
         })
     })?;
     if let Some(v) = pushed {
@@ -159,7 +158,8 @@ pub(super) fn apply_queue(op: QueueOp, emu: &mut Emulator) -> Option<()> {
     Some(())
 }
 
-pub(super) fn apply_stack(op: StackOp, emu: &mut Emulator) -> Option<()> {
+pub(super) fn apply_stack(op: StackOp, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
+    let elem = type_arg(insn, 0);
     let arg = match op {
         StackOp::Push | StackOp::Contains => Some(emu.pop()),
         _ => None,
@@ -184,7 +184,7 @@ pub(super) fn apply_stack(op: StackOp, emu: &mut Emulator) -> Option<()> {
                 s.version += 1;
                 None
             }
-            StackOp::ToArray => Some(array(s.items())),
+            StackOp::ToArray => Some(Value::array(elem, s.items())),
         })
     })?;
     if let Some(v) = pushed {

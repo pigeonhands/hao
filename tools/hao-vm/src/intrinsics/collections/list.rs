@@ -7,7 +7,7 @@ use hao::prelude::well_known::ListTMethod;
 use crate::emul::Emulator;
 use crate::value::{Collection, Native, NativeObject, Value};
 
-use super::super::{first_param_is, member_param_count, pop_deref};
+use super::super::{first_param_is, member_param_count, pop_deref, type_arg};
 use super::{clr_equals, items_of, CollectionEnumerator};
 
 /// A modeled `List<T>`.
@@ -125,7 +125,7 @@ pub(super) fn construct(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     Some(())
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
+pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()> {
     match op {
         Op::Add => {
             let value = emu.pop();
@@ -216,9 +216,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
         })?,
         Op::ToArray => {
             let items = with_list(emu, |l| Some(l.items.clone()))?;
-            emu.push(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
-                items,
-            ))));
+            emu.push(Value::array(type_arg(insn, 0), items));
         }
         Op::GetEnumerator => {
             let list = list_receiver(emu)?;

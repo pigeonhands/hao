@@ -4,9 +4,6 @@
 //! statically.
 #![cfg(feature = "compression")]
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use hao::dotnet::il::Emitter;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{
@@ -34,9 +31,7 @@ const GZIP: &[u8] = &[
 
 /// A `byte[]` [`Value`] seeded as the method argument.
 fn byte_array(bytes: &[u8]) -> Value {
-    Value::Array(Rc::new(RefCell::new(
-        bytes.iter().map(|&b| Value::I32(b as i32)).collect(),
-    )))
+    Value::byte_array(bytes)
 }
 
 /// The bytes behind a folded `byte[]` result.

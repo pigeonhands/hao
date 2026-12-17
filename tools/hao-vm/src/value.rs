@@ -9,9 +9,129 @@ use hao::dotnet::entries::{Entry, Field, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
-/// A shared, mutable single-dimension array of [`Value`]s. Shared (`Rc`) so that
-/// `dup`ing an array reference aliases the same storage, as the CLR does.
-pub type Array = std::rc::Rc<std::cell::RefCell<Vec<Value>>>;
+/// A shared, mutable single-dimension array. Shared (`Rc`) so that `dup`ing an
+/// array reference aliases the same storage, as the CLR does.
+pub type Array = std::rc::Rc<std::cell::RefCell<ArrayData>>;
+
+/// A single-dimension array's elements and element type. Derefs to its
+/// elements, so it reads like the `Vec<Value>` it wraps.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ArrayData {
+    /// The element type, when known (`None` for an array built without one).
+    /// It is what gives the array a byte layout for `Buffer` operations.
+    pub elem: Option<TypeSig>,
+    /// The elements.
+    pub items: Vec<Value>,
+}
+
+impl ArrayData {
+    /// An array of `items` whose elements are of type `elem`.
+    pub fn new(elem: Option<TypeSig>, items: Vec<Value>) -> Self {
+        Self { elem, items }
+    }
+
+    /// A `byte[]` holding `bytes`.
+    pub fn bytes(bytes: &[u8]) -> Self {
+        Self::new(
+            Some(TypeSig::Primitive(PrimitiveType::U1)),
+            bytes.iter().map(|&b| Value::I32(b as i32)).collect(),
+        )
+    }
+
+    /// The size in bytes of one element, for a primitive element type.
+    pub fn elem_size(&self) -> Option<usize> {
+        use PrimitiveType as P;
+        Some(match self.elem.as_ref()? {
+            TypeSig::Primitive(p) => match p {
+                P::Boolean | P::I1 | P::U1 => 1,
+                P::Char | P::I2 | P::U2 => 2,
+                P::I4 | P::U4 | P::R4 => 4,
+                P::I8 | P::U8 | P::R8 | P::I | P::U => 8,
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+}
+
+impl From<Vec<Value>> for ArrayData {
+    /// An array of unknown element type.
+    fn from(items: Vec<Value>) -> Self {
+        Self { elem: None, items }
+    }
+}
+
+impl std::ops::Deref for ArrayData {
+    type Target = Vec<Value>;
+
+    fn deref(&self) -> &Vec<Value> {
+        &self.items
+    }
+}
+
+impl std::ops::DerefMut for ArrayData {
+    fn deref_mut(&mut self) -> &mut Vec<Value> {
+        &mut self.items
+    }
+}
+
+impl Value {
+    /// A fresh array of `items`, of element type `elem`.
+    pub fn array(elem: Option<TypeSig>, items: Vec<Value>) -> Value {
+        Value::Array(std::rc::Rc::new(std::cell::RefCell::new(ArrayData::new(
+            elem, items,
+        ))))
+    }
+
+    /// A fresh `byte[]` holding `bytes`.
+    pub fn byte_array(bytes: &[u8]) -> Value {
+        Value::Array(std::rc::Rc::new(std::cell::RefCell::new(ArrayData::bytes(
+            bytes,
+        ))))
+    }
+}
+
+/// The signature type of an element type named by a `newarr`/`ldelem` token,
+/// when it can be stated: a primitive or `string`/`object` by its well-known
+/// name, an in-module type, or a type spec's own signature.
+pub(crate) fn elem_sig(ty: &TypeDefOrRef) -> Option<TypeSig> {
+    use hao::prelude::well_known::{SystemType as S, WellKnown};
+    use PrimitiveType as P;
+    Some(match ty {
+        TypeDefOrRef::TypeDef(td) => {
+            if td.get().is_value_type() {
+                TypeSig::ValueType(ty.clone())
+            } else {
+                TypeSig::Class(ty.clone())
+            }
+        }
+        TypeDefOrRef::TypeRef(r) => {
+            let WellKnown::System(st) = r.get().well_known()? else {
+                return None;
+            };
+            TypeSig::Primitive(match st {
+                S::Boolean => P::Boolean,
+                S::Char => P::Char,
+                S::SByte => P::I1,
+                S::Byte => P::U1,
+                S::Int16 => P::I2,
+                S::UInt16 => P::U2,
+                S::Int32 => P::I4,
+                S::UInt32 => P::U4,
+                S::Int64 => P::I8,
+                S::UInt64 => P::U8,
+                S::Single => P::R4,
+                S::Double => P::R8,
+                S::IntPtr => P::I,
+                S::UIntPtr => P::U,
+                S::String => P::String,
+                S::Object => P::Object,
+                _ => return None,
+            })
+        }
+        TypeDefOrRef::TypeSpec(spec) => spec.get().signature.clone(),
+    })
+}
 
 /// The source width of a [`Value::F64`]: `float32` (`r4`) or `float64` (`r8`).
 ///

@@ -523,10 +523,13 @@ impl Emulator {
                                 .unwrap_or(Value::Unknown),
                             _ => Value::Unknown,
                         };
-                        Value::Array(std::rc::Rc::new(std::cell::RefCell::new(vec![
-                            zero;
-                            n as usize
-                        ])))
+                        let elem = match &insn.operand {
+                            Operand::Token(t) => {
+                                t.as_type().and_then(|ty| crate::value::elem_sig(&ty))
+                            }
+                            _ => None,
+                        };
+                        Value::array(elem, vec![zero; n as usize])
                     }
                     // A known length past the cap: record it so the concrete
                     // interpreter can surface a limit error (the abstract path

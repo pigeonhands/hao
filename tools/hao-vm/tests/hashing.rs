@@ -3,9 +3,6 @@
 //! shortcut or the `Create()` + `ComputeHash` instance pair.
 #![cfg(feature = "hashing")]
 
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use hao::dotnet::il::Emitter;
 use hao::prelude::well_known::{HashAlgorithmMethod, Sha1Method, Sha256Method, WellKnownMethod};
 use hao::prelude::*;
@@ -23,9 +20,7 @@ const SHA1: &[u8] = &[
 ];
 
 fn byte_array(bytes: &[u8]) -> Value {
-    Value::Array(Rc::new(RefCell::new(
-        bytes.iter().map(|&b| Value::I32(b as i32)).collect(),
-    )))
+    Value::byte_array(bytes)
 }
 
 fn result_bytes(v: Option<Value>) -> Vec<u8> {

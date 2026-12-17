@@ -223,7 +223,7 @@ pub(super) fn invoke(
                     let cell = match write_back.iter().find(|(local, _)| *local == n) {
                         Some((_, cell)) => cell.clone(),
                         None => {
-                            let cell = Rc::new(RefCell::new(vec![value]));
+                            let cell = Rc::new(RefCell::new(vec![value].into()));
                             write_back.push((n, cell.clone()));
                             cell
                         }

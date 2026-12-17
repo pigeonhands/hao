@@ -1612,8 +1612,6 @@ fn iterates_a_generic_enumerable() {
     use hao::dotnet::il::{Emitter, OpCode};
     use hao::prelude::well_known::{IEnumerableTMethod, IEnumeratorTMethod};
     use hao::prelude::*;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     let mut module = Module::new("It", ModuleKind::Dll, TargetRuntime::NetCore(9));
     let get_enum = module
@@ -1658,11 +1656,10 @@ fn iterates_a_generic_enumerable() {
         })),
     );
 
-    let xs = Value::Array(Rc::new(RefCell::new(vec![
-        Value::I32(1),
-        Value::I32(2),
-        Value::I32(3),
-    ])));
+    let xs = Value::array(
+        Some(TypeSig::INT32),
+        vec![Value::I32(1), Value::I32(2), Value::I32(3)],
+    );
     assert_eq!(run_method(&sum, &[xs]), Some(Value::I32(6)));
 }
 
@@ -1674,8 +1671,6 @@ fn iterates_an_instantiated_generic_enumerable() {
     use hao::dotnet::il::{Emitter, OpCode};
     use hao::prelude::well_known::{IEnumerableTMethod, IEnumeratorTMethod};
     use hao::prelude::*;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     let mut module = Module::new("It2", ModuleKind::Dll, TargetRuntime::NetCore(9));
     let int = [TypeSig::INT32];
@@ -1721,11 +1716,10 @@ fn iterates_an_instantiated_generic_enumerable() {
         })),
     );
 
-    let xs = Value::Array(Rc::new(RefCell::new(vec![
-        Value::I32(10),
-        Value::I32(20),
-        Value::I32(12),
-    ])));
+    let xs = Value::array(
+        Some(TypeSig::INT32),
+        vec![Value::I32(10), Value::I32(20), Value::I32(12)],
+    );
     assert_eq!(run_method(&sum, &[xs]), Some(Value::I32(42)));
 }
 

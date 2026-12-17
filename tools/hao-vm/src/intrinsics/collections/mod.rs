@@ -178,11 +178,11 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
                 return None;
             }
         }
-        Op::List(op) => list::apply(op, emu)?,
+        Op::List(op) => list::apply(op, emu, insn)?,
         Op::Dictionary(op) => dictionary::apply(op, emu, insn)?,
         Op::HashSet(op) => set::apply(op, emu)?,
-        Op::Queue(op) => queue_stack::apply_queue(op, emu)?,
-        Op::Stack(op) => queue_stack::apply_stack(op, emu)?,
+        Op::Queue(op) => queue_stack::apply_queue(op, emu, insn)?,
+        Op::Stack(op) => queue_stack::apply_stack(op, emu, insn)?,
     }
     Some(())
 }
@@ -200,7 +200,7 @@ fn receiver(emu: &mut Emulator) -> Option<Native> {
 /// collection, in enumeration order.
 pub(super) fn items_of(value: &Value) -> Option<Vec<Value>> {
     match value {
-        Value::Array(a) => Some(a.borrow().clone()),
+        Value::Array(a) => Some(a.borrow().items.clone()),
         Value::Native(n) => n.collection(|c| c.items()),
         _ => None,
     }

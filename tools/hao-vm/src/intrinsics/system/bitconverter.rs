@@ -62,7 +62,5 @@ pub(super) fn array_bytes(value: &Value) -> Option<Vec<u8>> {
 
 /// A `byte[]` [`Value`] from raw bytes (one `I32` element per byte).
 pub(super) fn bytes_to_array(bytes: &[u8]) -> Value {
-    Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
-        bytes.iter().map(|&b| Value::I32(b as i32)).collect(),
-    )))
+    Value::byte_array(bytes)
 }
