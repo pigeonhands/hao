@@ -346,3 +346,47 @@ pub fn pdbdump(pdb: &[u8], scratch: &Path) -> Option<PdbDump> {
     let text = std::fs::read_to_string(&output).ok()?;
     serde_json::from_str(&text).ok()
 }
+
+/// How SRM pairs a PE's CodeView debug entry to a standalone PDB. See [`pelink`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PeLink {
+    /// The `.pdb` path named in the CodeView entry.
+    pub path: String,
+    /// The CodeView age.
+    pub age: u32,
+    /// The PE's 20-byte debug id (CodeView GUID + entry stamp), hex.
+    pub pe_id: String,
+    /// The standalone PDB's own 20-byte id, hex.
+    pub pdb_id: String,
+    /// Whether the PE and PDB ids match — the pairing a debugger loads them by.
+    pub matches: bool,
+}
+
+/// Runs the `srmdump` tool's `pelink` mode, returning how SRM pairs the PE's
+/// CodeView debug entry to the standalone PDB, or `None` when the SDK/tool is
+/// unavailable (so callers can skip rather than fail).
+pub fn pelink(pe: &[u8], pdb: &[u8], scratch: &Path) -> Option<PeLink> {
+    std::fs::create_dir_all(scratch).ok()?;
+    let pe_path = scratch.join("input.dll");
+    let pdb_path = scratch.join("input.pdb");
+    let output = scratch.join("pelink.json");
+    std::fs::write(&pe_path, pe).ok()?;
+    std::fs::write(&pdb_path, pdb).ok()?;
+
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("srmdump");
+    let status = Command::new("dotnet")
+        .args(["run", "-c", "Release", "--verbosity", "quiet", "--project"])
+        .arg(&project)
+        .arg("--")
+        .arg("pelink")
+        .arg(&pe_path)
+        .arg(&pdb_path)
+        .arg(&output)
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&output).ok()?;
+    serde_json::from_str(&text).ok()
+}
