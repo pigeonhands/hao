@@ -1,0 +1,89 @@
+//! The up-front check of whether a method body is one the interpreter can run.
+
+use super::*;
+
+/// Whether `body` contains only opcodes the stateless interpreter can execute
+/// with no observable side effects: value computation, local arrays, control
+/// flow, `ret`, `ldtoken`, and calls to recognized pure intrinsics. It's what
+/// [`eval`] and [`eval_with_budget`] run; a body reading or writing statics
+/// needs [`is_interpretable_with_statics`].
+pub fn is_interpretable(body: &MethodBody) -> bool {
+    interpretable(body, false)
+}
+
+/// Like [`is_interpretable`] but also admitting static-field reads/writes
+/// (`ldsfld`/`stsfld`): what the runners with a [`StaticStore`] run
+/// ([`run_method`] and its variants, [`eval_with_statics`]), so whether a
+/// method can be run at all.
+pub fn is_interpretable_with_statics(body: &MethodBody) -> bool {
+    interpretable(body, true)
+}
+
+pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
+    body.exception_handlers.is_empty()
+        && body.instructions.iter().all(|i| {
+            opcodes::is_value(i.opcode)
+                || opcodes::is_array(i.opcode)
+                || opcodes::is_branch(i.opcode)
+                || i.opcode == OpCode::Ret
+                || i.opcode == OpCode::Ldtoken
+                || matches!(
+                    i.opcode,
+                    OpCode::Box
+                        | OpCode::Unbox_Any
+                        | OpCode::Isinst
+                        | OpCode::Ldloca
+                        | OpCode::Ldloca_S
+                        | OpCode::Initobj
+                        | OpCode::Sizeof
+                )
+                // Instance-field access on a modeled object, of a field it
+                // can name (a FieldDef, or a MemberRef on an in-module type).
+                || (matches!(i.opcode, OpCode::Ldfld | OpCode::Stfld | OpCode::Ldflda)
+                    && field_operand(i).is_some())
+                || call_ok(i)
+                || opcodes::is_pointer_read(i.opcode)
+                || (allow_statics
+                    && ((matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)
+                        && field_operand(i).is_some())
+                        || opcodes::is_pointer_write(i.opcode)))
+        })
+}
+
+/// Whether a call-like instruction is admissible: a recognized intrinsic, a
+/// modeled `MemoryStream` ctor, or — via [`call_target_ok`] — an in-module
+/// callee or an unmodeled BCL call handled by the generic fallback.
+pub(super) fn call_ok(insn: &Instruction) -> bool {
+    match insn.opcode {
+        OpCode::Call | OpCode::Callvirt => {
+            intrinsics::recognize(insn).is_some() || call_target_ok(insn)
+        }
+        OpCode::Newobj => {
+            intrinsics::is_memorystream_ctor(insn)
+                || intrinsics::is_stringbuilder_ctor(insn)
+                || intrinsics::is_string_ctor(insn)
+                || call_target_ok(insn)
+        }
+        _ => false,
+    }
+}
+
+/// For a non-intrinsic call/`newobj` token: an in-module callee is always
+/// admitted — it is recurse-interpreted when it runs (in both the stateless and
+/// stateful modes), and its own interpretability, including any static access, is
+/// checked there; whether the *caller* may touch statics directly (`ldsfld`/
+/// `stsfld`) is a separate gate in [`interpretable`]. An unmodeled BCL callee —
+/// one with a signature but no in-module body — is likewise admitted, since
+/// [`intrinsics::unmodeled_call`] handles it without touching static state.
+pub(super) fn call_target_ok(insn: &Instruction) -> bool {
+    match &insn.operand {
+        Operand::Token(token) => {
+            if callee_method(token).is_some() {
+                true
+            } else {
+                token.method_sig().is_some()
+            }
+        }
+        _ => false,
+    }
+}

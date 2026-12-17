@@ -1,0 +1,384 @@
+//! One instruction's built-in semantics, and the branch/compare helpers it uses.
+
+use super::*;
+
+/// Executes one instruction's default semantics over the machine state (`emu`)
+/// and the run context (`ctx`), returning the [`Step`] the driver takes next.
+/// This is the single opcode-semantics core shared by the concrete driver
+/// ([`run`]) and, later, the abstract emulator — a `Bail` is the "couldn't
+/// evaluate; abandon the run" (`None`-is-a-bail) contract.
+pub fn builtin_step(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Step {
+    builtin_step_inner(insn, emu, ctx).unwrap_or(Step::Bail)
+}
+
+pub(super) fn builtin_step_inner(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    ctx: &mut Ctx,
+) -> Option<Step> {
+    // Re-bind the context under the names the arms use, so each arm reads like
+    // the original interpreter loop. A `?` or an explicit `return None` in any
+    // arm becomes `Step::Bail` via `builtin_step`'s `unwrap_or`.
+    let opts = ctx.opts;
+    let depth = ctx.depth;
+    let pc = ctx.pc;
+    let code = ctx.code;
+    let statics = &mut *ctx.statics;
+    let report = &mut *ctx.report;
+    let next = match insn.opcode {
+        // Reaching `ret` is a successful completion: return the value on the
+        // stack (possibly `Unknown`, e.g. for a `void` method). A `Bail` is
+        // reserved strictly for "couldn't interpret" — budget, an unsupported
+        // op, an unknown branch — so a caller can tell that apart from "ran,
+        // produced nothing foldable", and never trusts a half-run method.
+        OpCode::Ret => return Some(Step::Return(emu.peek())),
+        OpCode::Br | OpCode::Br_S => target(insn)?,
+        OpCode::Brtrue | OpCode::Brtrue_S => {
+            if emu.pop().as_bool()? {
+                target(insn)?
+            } else {
+                pc + 1
+            }
+        }
+        OpCode::Brfalse | OpCode::Brfalse_S => {
+            if emu.pop().as_bool()? {
+                pc + 1
+            } else {
+                target(insn)?
+            }
+        }
+        OpCode::Beq | OpCode::Beq_S => branch_if(emu, insn, pc, Cmp::Eq, false)?,
+        OpCode::Bne_Un | OpCode::Bne_Un_S => branch_if(emu, insn, pc, Cmp::Ne, true)?,
+        OpCode::Bge | OpCode::Bge_S => branch_if(emu, insn, pc, Cmp::Ge, false)?,
+        OpCode::Bge_Un | OpCode::Bge_Un_S => branch_if(emu, insn, pc, Cmp::Ge, true)?,
+        OpCode::Bgt | OpCode::Bgt_S => branch_if(emu, insn, pc, Cmp::Gt, false)?,
+        OpCode::Bgt_Un | OpCode::Bgt_Un_S => branch_if(emu, insn, pc, Cmp::Gt, true)?,
+        OpCode::Ble | OpCode::Ble_S => branch_if(emu, insn, pc, Cmp::Le, false)?,
+        OpCode::Ble_Un | OpCode::Ble_Un_S => branch_if(emu, insn, pc, Cmp::Le, true)?,
+        OpCode::Blt | OpCode::Blt_S => branch_if(emu, insn, pc, Cmp::Lt, false)?,
+        OpCode::Blt_Un | OpCode::Blt_Un_S => branch_if(emu, insn, pc, Cmp::Lt, true)?,
+        OpCode::Switch => {
+            let index = emu.pop().as_i32()?;
+            let labels = match &insn.operand {
+                Operand::Switch(labels) => labels,
+                _ => return None,
+            };
+            usize::try_from(index)
+                .ok()
+                .and_then(|i| labels.get(i))
+                .map(|l| l.0)
+                .unwrap_or(pc + 1)
+        }
+        // A runtime handle we don't model as a value; its only consumer here
+        // is `InitializeArray`, which reads the field via the preceding ldtoken.
+        OpCode::Ldtoken => {
+            emu.push(Value::Unknown);
+            pc + 1
+        }
+        // The address of a local, as a `LocalRef` pointer: lets `initobj`
+        // zero-initialize a value-type local and lets value-type method/field
+        // access reach the struct in place.
+        OpCode::Ldloca | OpCode::Ldloca_S => {
+            let n = match &insn.operand {
+                Operand::Local(n) => *n as usize,
+                _ => return None,
+            };
+            emu.push(Value::LocalRef(n));
+            pc + 1
+        }
+        // `initobj T` zero-initializes the pointed-to storage. A value-type
+        // local of an in-module struct becomes a fresh modeled object; other
+        // targets stay as-is (a later store overwrites them, and a primitive
+        // default is rarely read before assignment).
+        OpCode::Initobj => {
+            if let Value::LocalRef(n) = emu.pop() {
+                if let Operand::Token(t) = &insn.operand {
+                    if let Some(TypeDefOrRef::TypeDef(td)) = t.as_type() {
+                        emu.set_local(
+                            n,
+                            Value::Object(Rc::new(RefCell::new(ObjectState::new(td)))),
+                        );
+                    }
+                }
+            }
+            pc + 1
+        }
+        OpCode::Ldsfld => {
+            let field = field_operand(insn)?;
+            init_owner(&field, statics, opts, depth, report);
+            let value = statics.get(&field);
+            emu.push(value);
+            pc + 1
+        }
+        OpCode::Stsfld => {
+            let value = emu.pop();
+            let field = field_operand(insn)?;
+            init_owner(&field, statics, opts, depth, report);
+            statics.set(&field, value);
+            pc + 1
+        }
+        // Instance-field read/write on a modeled object (or a value-type
+        // array element accessed through its `ldelema` pointer).
+        OpCode::Ldfld => {
+            let field = field_operand(insn)?;
+            let receiver = emu.pop();
+            let obj = field_receiver(receiver, &field, emu)?;
+            let value = obj.borrow().load(&field);
+            emu.push(value);
+            pc + 1
+        }
+        OpCode::Stfld => {
+            let field = field_operand(insn)?;
+            let value = emu.pop();
+            let receiver = emu.pop();
+            let obj = field_receiver(receiver, &field, emu)?;
+            obj.borrow_mut().store(&field, value);
+            pc + 1
+        }
+        // `ldflda` — the address of a field, as a FieldRef pointer. Used to
+        // access a value-type struct field in place or pass a field by ref.
+        OpCode::Ldflda => {
+            let field = field_operand(insn)?;
+            let receiver = emu.pop();
+            let obj = field_receiver(receiver, &field, emu)?;
+            emu.push(Value::FieldRef(obj, field));
+            pc + 1
+        }
+        // `box`/`unbox.any` are identity in our (already-unboxed) value model.
+        OpCode::Box | OpCode::Unbox_Any => pc + 1,
+        // `isinst T` as a type test. The emitted VM interpreter uses
+        // `isinst int64` to pick its int-vs-long path, and its result feeds
+        // only a `brtrue`/`brfalse` null-test (never used as a reference).
+        // Model it for a known primitive target: push a non-null sentinel
+        // (`I32(1)`, truthy) when the operand's concrete type IS that
+        // primitive, `Null` (falsy) when it is a different known primitive,
+        // `Unknown` otherwise.
+        OpCode::Isinst => {
+            let value = emu.pop();
+            emu.push(match isinst_primitive(insn, &value) {
+                Some(true) => Value::I32(1),
+                Some(false) => Value::Null,
+                None => Value::Unknown,
+            });
+            pc + 1
+        }
+        // `sizeof` of a generic/unmodeled type: unknown (used only on paths
+        // we don't fold, e.g. the array branch of a generic decrypter).
+        OpCode::Sizeof => {
+            emu.push(Value::Unknown);
+            pc + 1
+        }
+        // `newobj MemoryStream(byte[])`: wrap the byte buffer in a stream.
+        OpCode::Newobj if intrinsics::is_memorystream_ctor(insn) => {
+            intrinsics::newobj_stream(insn, emu)?;
+            pc + 1
+        }
+        // `newobj DeflateStream|GZipStream(Stream, Decompress)`: fold to a
+        // stream over the inflated bytes.
+        #[cfg(feature = "compression")]
+        OpCode::Newobj if intrinsics::is_decompress_stream_ctor(insn).is_some() => {
+            let codec =
+                intrinsics::is_decompress_stream_ctor(insn).unwrap_or(intrinsics::Codec::Deflate);
+            intrinsics::newobj_decompress_stream(insn, emu, codec)?;
+            pc + 1
+        }
+        // `newobj StringBuilder(..)`: a fresh modeled builder.
+        OpCode::Newobj if intrinsics::is_stringbuilder_ctor(insn) => {
+            intrinsics::newobj_stringbuilder(insn, emu)?;
+            pc + 1
+        }
+        // `newobj String(char[])`: build the string from the char array.
+        OpCode::Newobj if intrinsics::is_string_ctor(insn) => {
+            intrinsics::newobj_string(insn, emu)?;
+            pc + 1
+        }
+        // `newobj` of an in-module type: allocate the instance and run its
+        // constructor over it. A BCL type we can't model yields an `Unknown`
+        // instance (its ctor args consumed per the signature).
+        OpCode::Newobj => {
+            match &insn.operand {
+                Operand::Token(token) if callee_method(token).is_some() => {
+                    construct(insn, emu, opts, statics, depth, report)?;
+                }
+                _ => intrinsics::unmodeled_call(insn, emu, true, report)?,
+            }
+            pc + 1
+        }
+        OpCode::Call | OpCode::Callvirt => {
+            if let Some(intr) = intrinsics::recognize(insn) {
+                intrinsics::apply(intr, emu, insn, code, pc, &opts.host)?;
+            } else if let Operand::Token(token) = &insn.operand {
+                match callee_method(token) {
+                    // An in-module method: interpret its body recursively,
+                    // sharing the static store (so a cctor can run a decoder).
+                    Some(method) => match invoke(&method, emu, opts, statics, depth, report) {
+                        CallEval::Value(v) => emu.push(v),
+                        CallEval::Void => {}
+                        CallEval::Unevaluable => return None,
+                    },
+                    // A BCL method with no IL to interpret: consume its
+                    // arguments per the signature and yield Unknown.
+                    None => intrinsics::unmodeled_call(insn, emu, false, report)?,
+                }
+            } else {
+                return None;
+            }
+            pc + 1
+        }
+        _ => {
+            // Everything left goes to the emulator, which models only value,
+            // array and pointer ops faithfully; for any other opcode it applies
+            // just the stack effect. Reaching one here (`throw`, `leave`,
+            // `castclass`, … in a body the entry gate never saw, such as a
+            // callee's) must stop the run rather than continue on wrong state.
+            if !opcodes::is_emulated(insn.opcode) {
+                return None;
+            }
+            // A write through a pointer we can't resolve would be dropped.
+            if opcodes::is_pointer_write(insn.opcode)
+                && !matches!(
+                    emu.stack.iter().rev().nth(1),
+                    Some(Value::ElemRef(..) | Value::LocalRef(_) | Value::FieldRef(..))
+                )
+            {
+                return None;
+            }
+            emu.emulate(insn);
+            // A `newarr` past the array-length limit degrades to `Unknown` in
+            // the emulator; surface it as a hard limit here so a huge-alloc
+            // input is reported, not silently folded away.
+            if emu.hit_array_cap {
+                report.limit_hit = Some(Limit::ArrayLen);
+                return None;
+            }
+            pc + 1
+        }
+    };
+    // Fall-through to the next instruction is the common case; distinguish it
+    // from a real jump so the driver (and overrides) can treat it cheaply.
+    Some(if next == pc + 1 {
+        Step::Advance
+    } else {
+        Step::Jump(next)
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Cmp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+/// Evaluates a two-operand comparison branch and returns the next pc.
+pub(super) fn branch_if(
+    emu: &mut Emulator,
+    insn: &Instruction,
+    pc: usize,
+    cmp: Cmp,
+    unsigned: bool,
+) -> Option<usize> {
+    let b = emu.pop();
+    let a = emu.pop();
+    Some(if compare(&a, &b, cmp, unsigned)? {
+        target(insn)?
+    } else {
+        pc + 1
+    })
+}
+
+pub(super) fn compare(a: &Value, b: &Value, cmp: Cmp, unsigned: bool) -> Option<bool> {
+    match (a, b) {
+        (Value::I32(x), Value::I32(y)) => Some(cmp_int(*x as i64, *y as i64, cmp, unsigned, 32)),
+        (Value::I64(x), Value::I64(y)) => Some(cmp_int(*x, *y, cmp, unsigned, 64)),
+        (Value::I32(x), Value::I64(y)) => Some(cmp_int(*x as i64, *y, cmp, unsigned, 64)),
+        (Value::I64(x), Value::I32(y)) => Some(cmp_int(*x, *y as i64, cmp, unsigned, 64)),
+        // Float branches: the `.un` forms (`bge.un`/`bgt.un`/`ble.un`/`blt.un`)
+        // are *unordered*, so a NaN operand makes them branch; the ordered forms
+        // stay false on NaN (Rust's comparisons already give that). `beq`/`bne.un`
+        // need no special-casing — Rust's `==`/`!=` already treat NaN as unequal.
+        (Value::F64(x, _), Value::F64(y, _)) => {
+            let unordered = unsigned && (x.is_nan() || y.is_nan());
+            Some(match cmp {
+                Cmp::Eq => x == y,
+                Cmp::Ne => x != y,
+                Cmp::Lt => x < y || unordered,
+                Cmp::Le => x <= y || unordered,
+                Cmp::Gt => x > y || unordered,
+                Cmp::Ge => x >= y || unordered,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn cmp_int(a: i64, b: i64, cmp: Cmp, unsigned: bool, bits: u32) -> bool {
+    if unsigned {
+        let (ua, ub) = if bits == 32 {
+            (a as u32 as u64, b as u32 as u64)
+        } else {
+            (a as u64, b as u64)
+        };
+        match cmp {
+            Cmp::Eq => ua == ub,
+            Cmp::Ne => ua != ub,
+            Cmp::Lt => ua < ub,
+            Cmp::Le => ua <= ub,
+            Cmp::Gt => ua > ub,
+            Cmp::Ge => ua >= ub,
+        }
+    } else {
+        match cmp {
+            Cmp::Eq => a == b,
+            Cmp::Ne => a != b,
+            Cmp::Lt => a < b,
+            Cmp::Le => a <= b,
+            Cmp::Gt => a > b,
+            Cmp::Ge => a >= b,
+        }
+    }
+}
+
+/// The absolute instruction index a single-target branch jumps to.
+pub(super) fn target(insn: &Instruction) -> Option<usize> {
+    match &insn.operand {
+        Operand::Target(label) => Some(label.0),
+        _ => None,
+    }
+}
+
+/// For `isinst T`: `Some(true)`/`Some(false)` when `value`'s concrete type is
+/// known to be / not be the primitive well-known type `T` names, else `None`
+/// (unmodeled target, or an operand we can't pin down). Only primitive targets
+/// are decided — enough for the VM interpreter's `isinst int64`/`double`/`single`
+/// run-time type dispatch.
+pub(super) fn isinst_primitive(insn: &Instruction, value: &Value) -> Option<bool> {
+    use hao::prelude::well_known::{SystemType, WellKnown};
+    let Operand::Token(t) = &insn.operand else {
+        return None;
+    };
+    let TypeDefOrRef::TypeRef(r) = t.as_type()? else {
+        return None;
+    };
+    let WellKnown::System(st) = r.get().well_known()? else {
+        return None;
+    };
+    use crate::value::FloatWidth;
+    match (st, value) {
+        (SystemType::Int64, Value::I64(_)) => Some(true),
+        (SystemType::Int32, Value::I32(_)) => Some(true),
+        (SystemType::Double, Value::F64(_, FloatWidth::R8)) => Some(true),
+        (SystemType::Single, Value::F64(_, FloatWidth::R4)) => Some(true),
+        // A concretely-typed numeric value that is not the named type: the VM
+        // interpreter's `isinst int64`/`double`/`single` dispatch needs a
+        // definite `false` here (not `None`) so the fall-through path is taken.
+        (
+            SystemType::Int64 | SystemType::Int32 | SystemType::Double | SystemType::Single,
+            Value::I32(_) | Value::I64(_) | Value::F64(..),
+        ) => Some(false),
+        _ => None,
+    }
+}

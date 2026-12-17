@@ -1,0 +1,317 @@
+//! Calls into in-module methods and constructors, and the field/method resolution they share.
+
+use super::*;
+
+/// The field a field instruction's operand refers to: a FieldDef, or a
+/// MemberRef to a field of an in-module type, as the IL of a generic type
+/// reaches its own fields (`ldfld !0 class Box`1<!T>::Value`).
+pub(super) fn field_operand(insn: &Instruction) -> Option<Entry<Field>> {
+    match &insn.operand {
+        Operand::Token(token) => field_of(token),
+        _ => None,
+    }
+}
+
+/// The in-module type a MemberRef's parent names: the type itself, or the
+/// generic definition of an instantiation of it (`Box`1<int>`). A type of
+/// another assembly isn't one: its members are modeled or left unknown.
+pub(super) fn member_ref_owner(
+    parent: &hao::dotnet::entries::MemberRefParent,
+) -> Option<Entry<hao::dotnet::entries::TypeDef>> {
+    use hao::dotnet::entries::MemberRefParent;
+    match parent {
+        MemberRefParent::TypeDef(t) => Some(t.clone()),
+        MemberRefParent::TypeSpec(spec) => match spec.get().signature.type_def_or_ref()? {
+            TypeDefOrRef::TypeDef(t) => Some(t.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The FieldDef `token` names, directly or through a MemberRef on an
+/// in-module type (see [`member_ref_owner`]).
+pub(super) fn field_of(token: &MemberToken) -> Option<Entry<Field>> {
+    use hao::dotnet::signature::MemberRefSig;
+    match token {
+        MemberToken::Field(f) => Some(f.clone()),
+        MemberToken::MemberRef(r) => {
+            let r = r.get();
+            if !matches!(r.signature, MemberRefSig::Field(_)) {
+                return None;
+            }
+            let owner = member_ref_owner(&r.parent)?;
+            let owner = owner.get();
+            owner
+                .fields
+                .iter()
+                .find(|f| f.get().name == r.name)
+                .cloned()
+        }
+        _ => None,
+    }
+}
+
+/// The MethodDef a MemberRef to an in-module type's method names: by name,
+/// then the overload with the same parameter count and `this`.
+pub(super) fn method_of_ref(r: &Entry<hao::dotnet::entries::MemberRef>) -> Option<Entry<Method>> {
+    use hao::dotnet::signature::MemberRefSig;
+    let r = r.get();
+    let MemberRefSig::Method(sig) = &r.signature else {
+        return None;
+    };
+    let owner = member_ref_owner(&r.parent)?;
+    let owner = owner.get();
+    owner
+        .methods
+        .iter()
+        .find(|m| {
+            let m = m.get();
+            m.name == r.name
+                && m.signature.params.len() == sig.params.len()
+                && m.signature.has_this() == sig.has_this()
+        })
+        .cloned()
+}
+
+/// The object a `ldfld`/`stfld` operates on: a modeled object, or a value-type
+/// struct reached through a managed pointer (an array element, another object's
+/// field, or a local). In the pointer cases the zero-initialized struct is
+/// promoted to a modeled object stored back in its slot on first access, so it
+/// persists and aliases like the storage it stands for (the CLR accesses such a
+/// struct in place, by managed pointer). `field`'s declaring type is the struct.
+pub(super) fn field_receiver(
+    receiver: Value,
+    field: &Entry<Field>,
+    emu: &mut Emulator,
+) -> Option<Object> {
+    match receiver {
+        Value::Object(o) => Some(o),
+        Value::ElemRef(arr, idx) => {
+            let mut elems = arr.borrow_mut();
+            let slot = elems.get_mut(idx)?;
+            if let Value::Object(o) = slot {
+                return Some(o.clone());
+            }
+            let ty = field.get().declaring_type.upgrade()?;
+            let obj: Object = Rc::new(RefCell::new(ObjectState::new(ty)));
+            *slot = Value::Object(obj.clone());
+            Some(obj)
+        }
+        Value::FieldRef(obj, slot_field) => {
+            let ty = field.get().declaring_type.upgrade()?;
+            Some(obj.borrow_mut().field_object(&slot_field, ty))
+        }
+        Value::LocalRef(n) => {
+            if let Value::Object(o) = emu.local(n) {
+                return Some(o);
+            }
+            let ty = field.get().declaring_type.upgrade()?;
+            let obj: Object = Rc::new(RefCell::new(ObjectState::new(ty)));
+            emu.set_local(n, Value::Object(obj.clone()));
+            Some(obj)
+        }
+        _ => None,
+    }
+}
+
+/// The in-module method a call token targets, resolving a generic instantiation
+/// (`MethodSpec`) to its definition. Type arguments are irrelevant here — the
+/// decrypter dispatches on a numeric tag, not `typeof(T)`.
+pub fn callee_method(
+    token: &MemberToken,
+) -> Option<hao::dotnet::entries::Entry<hao::dotnet::entries::Method>> {
+    use hao::dotnet::entries::MethodDefOrRef;
+    match token {
+        MemberToken::Method(m) => Some(m.clone()),
+        // A method of an in-module generic type, through its instantiation.
+        MemberToken::MemberRef(r) => method_of_ref(r),
+        MemberToken::MethodSpec(ms) => match &ms.get().method {
+            MethodDefOrRef::Method(m) => Some(m.clone()),
+            MethodDefOrRef::MemberRef(r) => method_of_ref(r),
+        },
+        _ => None,
+    }
+}
+
+/// Outcome of trying to interpret a `call` to an in-module method.
+pub(super) enum CallEval {
+    /// The callee returned this value.
+    Value(Value),
+    /// The callee returned void (ran for its effect on the static store).
+    Void,
+    /// The callee can't be interpreted — abandon the whole evaluation.
+    Unevaluable,
+}
+
+/// Runs an in-module `method` recursively: pops its arguments (and receiver, for
+/// an instance method) off the stack, runs its body against the shared static
+/// store, and reports the result. An instance method receives its receiver as
+/// argument 0, per ECMA-335.
+///
+/// A `callvirt` is dispatched to the method the token names, not re-resolved
+/// against the receiver's concrete type — true virtual override resolution is a
+/// later refinement, unneeded for the non-polymorphic calls obfuscators emit.
+/// Maps an [`ExternHandler`]'s [`ExternOutcome`] onto a [`CallEval`], folding the
+/// `void`/value distinction: a `Value` on a void method is discarded, and an
+/// `Unknown` result pushes `Unknown` (as any unmodeled call does).
+pub(super) fn extern_outcome(outcome: ExternOutcome, returns_value: bool) -> CallEval {
+    match outcome {
+        ExternOutcome::Value(v) if returns_value => CallEval::Value(v),
+        ExternOutcome::Value(_) => CallEval::Void,
+        ExternOutcome::Unknown if returns_value => CallEval::Value(Value::Unknown),
+        ExternOutcome::Unknown => CallEval::Void,
+        ExternOutcome::Bail => CallEval::Unevaluable,
+    }
+}
+
+pub(super) fn invoke(
+    method: &Entry<Method>,
+    emu: &mut Emulator,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> CallEval {
+    if depth >= opts.limits.call_depth {
+        report.limit_hit = Some(Limit::CallDepth);
+        return CallEval::Unevaluable;
+    }
+    // Hold the entry borrowed and pass `&body` into `run` rather than cloning the
+    // whole body on every (nested) dispatch; `run` clones lazily only under a
+    // debugger. `emu`/`statics` are independent of this borrow.
+    let m = method.get();
+    let argc = m.signature.params.len() + usize::from(!m.is_static());
+    let returns_value = !m.signature.ret.is_void();
+    let Some(body) = m.body.as_ref() else {
+        // No IL. A P/Invoke (`extern`) method is routed to the registered extern
+        // handler if there is one; otherwise it stays unevaluable, as before.
+        if let (Some(impl_map), Some(handler)) = (m.impl_map.as_ref(), opts.host.pinvoke) {
+            let mut call_args = vec![Value::Unknown; argc];
+            for slot in call_args.iter_mut().rev() {
+                *slot = emu.pop();
+            }
+            let library = impl_map.scope.get().name.clone();
+            let call = ExternCall {
+                library: &library,
+                entry_point: &impl_map.import_name,
+                signature: &m.signature,
+                args: &call_args,
+            };
+            return extern_outcome(handler.call(&call), returns_value);
+        }
+        return CallEval::Unevaluable;
+    };
+
+    // The arguments sit on top of the stack and the receiver beneath them, so a
+    // single reverse-order pop fills `[this, params..]` (the receiver last).
+    let mut call_args = vec![Value::Unknown; argc];
+    for slot in call_args.iter_mut().rev() {
+        *slot = emu.pop();
+    }
+    // A `&local` pointer is relative to the caller's frame, so it can't cross
+    // into the callee as-is. A struct object in the local is shared directly
+    // (the callee mutates it in place); any other local is passed through a
+    // one-slot cell the callee reads and writes via `ldind`/`stind`, then
+    // copied back into the local once the call returns (`ref`/`out` params).
+    let mut write_back: Vec<(usize, crate::value::Array)> = Vec::new();
+    for arg in &mut call_args {
+        if let Value::LocalRef(n) = *arg {
+            *arg = match emu.local(n) {
+                obj @ Value::Object(_) => obj,
+                value => {
+                    let cell = match write_back.iter().find(|(local, _)| *local == n) {
+                        Some((_, cell)) => cell.clone(),
+                        None => {
+                            let cell = Rc::new(RefCell::new(vec![value]));
+                            write_back.push((n, cell.clone()));
+                            cell
+                        }
+                    };
+                    Value::ElemRef(cell, 0)
+                }
+            };
+        }
+    }
+    let result = run(
+        Some(method),
+        body,
+        &call_args,
+        opts,
+        statics,
+        depth + 1,
+        report,
+    );
+    for (n, cell) in write_back {
+        let value = cell.borrow()[0].clone();
+        emu.set_local(n, value);
+    }
+    match result {
+        // A real bail: the method couldn't be fully interpreted, so its side
+        // effects are incomplete and any result untrustworthy — abandon the whole
+        // evaluation rather than silently proceed with half-applied state.
+        None => CallEval::Unevaluable,
+        // Reached `ret`: fold a known return value; an unknown return can't be
+        // folded. A void method that completed ran purely for its side effects.
+        Some(v) if returns_value => {
+            if v.is_known() {
+                CallEval::Value(v)
+            } else {
+                CallEval::Unevaluable
+            }
+        }
+        Some(_) => CallEval::Void,
+    }
+}
+
+/// Executes `newobj <ctor>` of an in-module type: allocates the instance, runs
+/// its constructor over it (an instance method with the new object as `this`),
+/// and pushes the constructed object. Returns `None` to abandon evaluation.
+pub(super) fn construct(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> Option<()> {
+    if depth >= opts.limits.call_depth {
+        report.limit_hit = Some(Limit::CallDepth);
+        return None;
+    }
+    let Operand::Token(token) = &insn.operand else {
+        return None;
+    };
+    let ctor = callee_method(token)?;
+    // Borrow the ctor's body for the nested `run` instead of deep-cloning it.
+    let m = ctor.get();
+    if m.is_static() {
+        return None; // a constructor is an instance method
+    }
+    let body = m.body.as_ref()?;
+    let nparams = m.signature.params.len();
+    let ty = m.declaring_type.upgrade()?;
+
+    let obj = Rc::new(RefCell::new(ObjectState::new(ty)));
+    // The receiver is the freshly-made object (argument 0); only the declared
+    // parameters are on the stack, so pop them into `call_args[1..]`.
+    let mut call_args = vec![Value::Unknown; nparams + 1];
+    for slot in call_args[1..].iter_mut().rev() {
+        *slot = emu.pop();
+    }
+    call_args[0] = Value::Object(obj.clone());
+    // Run the constructor over the new object. A bail means it couldn't be fully
+    // interpreted, so the instance is only partially initialized — abandon rather
+    // than push a half-built object whose fields would read as misleading defaults.
+    run(
+        Some(&ctor),
+        body,
+        &call_args,
+        opts,
+        statics,
+        depth + 1,
+        report,
+    )?;
+    emu.push(Value::Object(obj));
+    Some(())
+}

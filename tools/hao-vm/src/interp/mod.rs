@@ -1,0 +1,416 @@
+//! A bounded concrete interpreter for side-effect-free methods.
+//!
+//! Where [`emul`](crate::emul) abstractly interprets one straight-line
+//! run (and bails at the first branch), this executes a whole method with
+//! *concrete* arguments, following branches and loops with a program counter
+//! until it hits `ret` — bounded by a step budget so it always terminates.
+//!
+//! It only runs methods that pass [`is_interpretable`]: value computation,
+//! local/argument traffic and control flow, plus the field and array access and
+//! the interpreter-modeled calls it supports (and, via
+//! [`is_interpretable_with_statics`], static fields) — but no exception handling.
+//! That makes it safe to replace a call to such a method with the value it returns,
+//! and it is exactly what the numeric constant decoders obfuscators emit (pure
+//! integer math, often with a loop) reduce to.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use hao::dotnet::entries::{Entry, Field, Method, TypeDefOrRef};
+use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
+
+use crate::debug::{DebugAction, DebugHook, Frame};
+use crate::emul::Emulator;
+use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
+pub use crate::statics::StaticStore;
+use crate::value::{Object, ObjectState, Value};
+use crate::vm::{OnMissing, OpCodeHandle, Vm};
+use crate::{intrinsics, opcodes};
+
+mod call;
+mod gate;
+mod options;
+mod step;
+#[cfg(test)]
+mod tests;
+
+pub use call::callee_method;
+use call::*;
+pub use gate::{is_interpretable, is_interpretable_with_statics};
+pub use options::*;
+pub use step::builtin_step;
+
+/// Interprets `body` with concrete `args`, returning the value it returns, if
+/// the method [is interpretable](is_interpretable), terminates within
+/// [`DEFAULT_BUDGET`] steps, and returns a known value.
+pub fn eval(body: &MethodBody, args: &[Value]) -> Option<Value> {
+    eval_with_budget(body, args, DEFAULT_BUDGET)
+}
+
+/// [`eval`] with an explicit step budget.
+pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Option<Value> {
+    if !is_interpretable(body) {
+        return None;
+    }
+    let opts = VmOptions {
+        limits: VmLimits {
+            steps: budget,
+            ..VmLimits::default()
+        },
+        ..VmOptions::default()
+    };
+    run(
+        None,
+        body,
+        args,
+        opts,
+        &mut StaticStore::new(),
+        0,
+        &mut VmReport::default(),
+    )
+    .filter(Value::is_known)
+}
+
+/// Like [`eval`], but sharing `statics` across calls and permitting `ldsfld`/
+/// `stsfld` (which stateless [`eval`] rejects, since inlining a method that
+/// writes a global would drop the write). Used by the ConfuserEx constants
+/// strategy to run a decoder, then its decrypter, against one static store.
+pub fn eval_with_statics(
+    body: &MethodBody,
+    args: &[Value],
+    statics: &mut StaticStore,
+) -> Option<Value> {
+    eval_with_statics_options(body, args, statics, VmOptions::default())
+}
+
+/// [`eval_with_statics`] with explicit [`VmOptions`] — e.g. a
+/// [`resource provider`](VmOptions::resources) so a decrypter (or the `.cctor`
+/// that primes it) can read an embedded manifest resource.
+pub fn eval_with_statics_options(
+    body: &MethodBody,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Option<Value> {
+    if !is_interpretable_with_statics(body) {
+        return None;
+    }
+    run(None, body, args, opts, statics, 0, &mut VmReport::default()).filter(Value::is_known)
+}
+
+/// Interprets an in-module `method` with concrete `args`, returning the value it
+/// computes. An instance method takes its receiver (`this`) as argument 0 — build
+/// one with [`ObjectBuilder`](crate::value::ObjectBuilder). This is the entry
+/// point for running a method of a loaded module straight from its
+/// [`Method`] entry; it uses a fresh static store (see [`run_method_with`] to
+/// share one, e.g. after running type initializers).
+///
+/// Returns `None` if the method has no body, isn't interpretable, needs an
+/// argument that isn't known, or exceeds the step budget.
+pub fn run_method(method: &Entry<Method>, args: &[Value]) -> Option<Value> {
+    run_method_with(method, args, &mut StaticStore::new())
+}
+
+/// [`run_method`] against a caller-supplied static store, so static state (filled
+/// by a `.cctor` or a previous call) persists across invocations.
+pub fn run_method_with(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+) -> Option<Value> {
+    run_method_with_options(method, args, statics, VmOptions::default())
+}
+
+/// [`run_method_with`] under explicit [`VmOptions`] — e.g. to raise the step
+/// budget or set [`io`](VmOptions::io) so the method may read files.
+pub fn run_method_with_options(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Option<Value> {
+    // Borrow the body straight from the entry: `run` only needs an owned copy when
+    // a debugger edits it, which it makes itself (its `Cow`), so the common path
+    // avoids deep-cloning the whole body.
+    let guard = method.get();
+    let body = guard.body.as_ref()?;
+    if !is_interpretable_with_statics(body) {
+        return None;
+    }
+    run(
+        Some(method),
+        body,
+        args,
+        opts,
+        statics,
+        0,
+        &mut VmReport::default(),
+    )
+    .filter(Value::is_known)
+}
+
+/// What the interpreter collected about why a run produced no foldable value.
+#[derive(Debug, Default, Clone)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct VmReport {
+    /// BCL/intrinsic methods called that the interpreter does not model, in the
+    /// order encountered. The first is usually the thing to implement next.
+    pub unmodeled_calls: Vec<String>,
+    /// A debugger stopped the run.
+    pub stopped: bool,
+    /// Total instructions executed so far — cumulative across nested calls, so
+    /// this is what the step budget ([`VmLimits::steps`]) is checked against.
+    pub steps: usize,
+    /// Set when the run bailed on a resource limit (see [`VmError::LimitExceeded`]).
+    pub limit_hit: Option<Limit>,
+    /// Set when the run reached an opcode the installed [`Vm`] disables (no
+    /// registered handle) — recorded whatever the [`OnMissing`] policy, so even a
+    /// silent bail says which opcode stopped it.
+    pub missing: Option<OpCode>,
+}
+
+/// Why [`run_method_explained`] could not fold a concrete value.
+#[derive(Debug, Clone)]
+pub enum VmError {
+    /// The body uses IL outside the interpretable subset.
+    NotInterpretable,
+    /// Interpretation bailed or left only an `Unknown` value; `report` lists the
+    /// unmodeled calls encountered along the way.
+    Unresolved(VmReport),
+    /// A debugger ([`VmOptions::debug`]) stopped the run.
+    Stopped,
+    /// The run exceeded a resource limit (non-terminating loop, runaway
+    /// recursion, or an oversized allocation) — bounded work on hostile input.
+    LimitExceeded(Limit),
+    /// The run reached an opcode the installed [`Vm`] disables, under the
+    /// [`OnMissing::Error`] policy. Carries the offending opcode.
+    MissingCapability(OpCode),
+}
+
+impl std::fmt::Display for VmError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VmError::NotInterpretable => f.write_str("method is not interpretable"),
+            VmError::Stopped => f.write_str("stopped by the debugger"),
+            VmError::LimitExceeded(limit) => match limit {
+                Limit::Steps => f.write_str("exceeded the step budget"),
+                Limit::CallDepth => f.write_str("exceeded the call-depth limit"),
+                Limit::ArrayLen => f.write_str("exceeded the array-length limit"),
+            },
+            VmError::MissingCapability(op) => {
+                write!(f, "opcode `{op}` is not enabled in this VM")
+            }
+            VmError::Unresolved(r) if r.unmodeled_calls.is_empty() => {
+                f.write_str("could not fold a concrete value")
+            }
+            VmError::Unresolved(r) => {
+                write!(
+                    f,
+                    "unimplemented intrinsic(s): {}",
+                    r.unmodeled_calls.join(", ")
+                )
+            }
+        }
+    }
+}
+
+/// Like [`run_method`], but on failure returns *why* — in particular the
+/// unmodeled BCL/intrinsic calls it hit — instead of a bare `None`.
+pub fn run_method_explained(method: &Entry<Method>, args: &[Value]) -> Result<Value, VmError> {
+    run_method_explained_with(method, args, &mut StaticStore::new(), VmOptions::default())
+}
+
+/// [`run_method_explained`] with an explicit static store and options.
+pub fn run_method_explained_with(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Result<Value, VmError> {
+    let guard = method.get();
+    let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
+    if !is_interpretable_with_statics(body) {
+        return Err(VmError::NotInterpretable);
+    }
+    let mut report = VmReport::default();
+    match run(Some(method), body, args, opts, statics, 0, &mut report).filter(Value::is_known) {
+        Some(v) => Ok(v),
+        None if report.stopped => Err(VmError::Stopped),
+        None if report.limit_hit.is_some() => {
+            Err(VmError::LimitExceeded(report.limit_hit.unwrap()))
+        }
+        // A disabled opcode under the `Error` policy surfaces loudly; under
+        // `Bail` it is an ordinary "couldn't fold".
+        None if report.missing.is_some() && opts.on_missing == OnMissing::Error => {
+            Err(VmError::MissingCapability(report.missing.unwrap()))
+        }
+        None => Err(VmError::Unresolved(report)),
+    }
+}
+
+/// Like [`run_method_explained_with`], but always returns the [`VmReport`]
+/// alongside the folded value (if the run produced a known one), whatever the
+/// outcome. For a caller that wants to inspect *why* a run did or did not fold —
+/// the unmodeled calls it hit, the limit it tripped, the opcode it was missing —
+/// rather than only a success/error. `Err` only when the method cannot be
+/// interpreted at all (no body, or a shape the interpreter rejects up front).
+pub fn run_method_reported_with(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Result<(Option<Value>, VmReport), VmError> {
+    let guard = method.get();
+    let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
+    if !is_interpretable_with_statics(body) {
+        return Err(VmError::NotInterpretable);
+    }
+    let mut report = VmReport::default();
+    let value =
+        run(Some(method), body, args, opts, statics, 0, &mut report).filter(Value::is_known);
+    Ok((value, report))
+}
+
+/// Maximum nested in-module call depth before giving up (guards recursion).
+pub(crate) const MAX_CALL_DEPTH: usize = 64;
+
+/// Initializes the type declaring static `field` (see [`VmOptions::init_types`]).
+fn init_owner(
+    field: &Entry<Field>,
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+    depth: usize,
+    report: &mut VmReport,
+) {
+    let owner = field.get().declaring_type.upgrade();
+    if let Some(ty) = owner {
+        crate::statics::ensure_init(&ty, statics, opts, depth, report);
+    }
+}
+
+/// The outcome of executing one instruction: what the driver loop should do with
+/// the program counter next. This is the unit the single opcode-semantics core
+/// ([`builtin_step`]) speaks, so the concrete pc-loop (here) and later an
+/// abstract driver share one set of handlers.
+pub enum Step {
+    /// Fall through to the next instruction (`pc + 1`).
+    Advance,
+    /// Jump to an absolute instruction index.
+    Jump(usize),
+    /// The method returned this value (`ret`).
+    Return(Value),
+    /// Couldn't evaluate — abandon the whole run (the `None`-is-a-bail contract).
+    Bail,
+}
+
+/// The run-scoped context a context-needing handler reaches through: the shared
+/// static store, the report, the call depth, the options, and the current
+/// instruction stream + pc (for branch targets and the call-site lookups that
+/// read neighbouring instructions). Built fresh per instruction over reborrows,
+/// so it holds no state of its own beyond `pc`.
+pub struct Ctx<'c, 'm> {
+    pub opts: VmOptions<'m>,
+    pub statics: &'c mut StaticStore,
+    pub depth: usize,
+    pub report: &'c mut VmReport,
+    pub code: &'c [Instruction],
+    pub pc: usize,
+}
+
+pub(crate) fn run(
+    method: Option<&Entry<Method>>,
+    body: &MethodBody,
+    args: &[Value],
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> Option<Value> {
+    // With a debugger the frame gets its own copy of the body (made when it's
+    // first changed), so an edit affects this run of this frame only.
+    // Running a method of a type initializes the type first (its own static
+    // constructor excepted).
+    if let Some(method) = method {
+        let m = method.get();
+        if !m.is_cctor() {
+            if let Some(ty) = m.declaring_type.upgrade() {
+                drop(m);
+                crate::statics::ensure_init(&ty, statics, opts, depth, report);
+            }
+        }
+    }
+    let mut body = std::borrow::Cow::Borrowed(body);
+    let mut emu = Emulator::with_max_stack(args.len(), body.locals.len(), body.max_stack as usize);
+    emu.max_array_len = Some(opts.limits.array_len);
+    for (i, a) in args.iter().enumerate() {
+        emu.set_arg(i, a.clone());
+    }
+
+    let mut pc = 0usize;
+    while pc < body.instructions.len() {
+        // The step budget is cumulative across nested calls (`report.steps` is
+        // shared), so a deep call chain can't multiply the allowance.
+        report.steps += 1;
+        if report.steps > opts.limits.steps {
+            report.limit_hit = Some(Limit::Steps);
+            return None;
+        }
+        if let Some(hook) = opts.host.debug {
+            let mut frame = Frame {
+                method,
+                depth,
+                pc,
+                emu: &mut emu,
+                body: body.to_mut(),
+                statics,
+            };
+            match hook.step(&mut frame) {
+                DebugAction::Continue => {}
+                DebugAction::Jump(to) => {
+                    pc = to;
+                    continue;
+                }
+                DebugAction::Stop => {
+                    report.stopped = true;
+                    return None;
+                }
+            }
+        }
+        let code: &[Instruction] = &body.instructions;
+        let insn = &code[pc];
+        let mut ctx = Ctx {
+            opts,
+            statics,
+            depth,
+            report,
+            code,
+            pc,
+        };
+        // Dispatch through the VM's per-opcode handle when one is installed;
+        // with none, every opcode uses its built-in semantics.
+        let step = match opts.vm {
+            None => builtin_step(insn, &mut emu, &mut ctx),
+            Some(vm) => {
+                vm.observe(insn);
+                match vm.handle(insn.opcode) {
+                    OpCodeHandle::Default => builtin_step(insn, &mut emu, &mut ctx),
+                    OpCodeHandle::Handler(f) => f(insn, &mut emu, &mut ctx),
+                    // A disabled opcode is unavailable in this VM: record which
+                    // one and stop. The on-missing policy decides only how the
+                    // explained entry surfaces it.
+                    OpCodeHandle::Disabled => {
+                        ctx.report.missing = Some(insn.opcode);
+                        Step::Bail
+                    }
+                }
+            }
+        };
+        match step {
+            Step::Advance => pc += 1,
+            Step::Jump(to) => pc = to,
+            Step::Return(v) => return Some(v),
+            Step::Bail => return None,
+        }
+    }
+    None
+}
