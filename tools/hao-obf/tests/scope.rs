@@ -4,6 +4,7 @@
 use hao::dotnet::il::Const;
 use hao::prelude::*;
 use hao_obf::protections::arithmetic::Arithmetic;
+use hao_obf::protections::rename::Rename;
 use hao_obf::{Obfuscator, Scope};
 
 /// Two static methods `A`/`B`, each returning the literal 1000.
@@ -27,11 +28,22 @@ fn module_two_methods() -> Module {
 /// mutation replaces the literal with a computed chain, so a mutated method no
 /// longer holds it — a shape-agnostic "was this method touched?" signal.
 fn holds_literal(module: &Module, name: &str, value: i32) -> bool {
+    body_holds_literal(&method_named(module, name), value)
+}
+
+fn method_named(module: &Module, name: &str) -> Entry<Method> {
     module
         .all_methods()
-        .iter()
+        .into_iter()
         .find(|m| m.get().name == name)
-        .and_then(|m| m.get().body.clone())
+        .expect("method exists")
+}
+
+fn body_holds_literal(method: &Entry<Method>, value: i32) -> bool {
+    method
+        .get()
+        .body
+        .as_ref()
         .map(|b| {
             b.instructions
                 .iter()
@@ -55,6 +67,31 @@ fn scope_limits_protection_to_matching_methods() {
     );
     assert!(
         holds_literal(&module, "B", 1000),
+        "B (out of scope) should still hold the literal"
+    );
+}
+
+#[test]
+fn scope_by_name_survives_an_earlier_rename() {
+    let mut module = module_two_methods();
+    let (a, b) = (method_named(&module, "A"), method_named(&module, "B"));
+    // Rename runs first, so by the time Arithmetic runs `A` has a new name.
+    Obfuscator::new()
+        .add_protection(Rename {
+            rename_public: true,
+            ..Rename::default()
+        })
+        .add_protection_for(Arithmetic::new(), Scope::named("A"))
+        .obfuscate(&mut module)
+        .unwrap();
+
+    assert_ne!(a.get().name, "A", "rename should have renamed A");
+    assert!(
+        !body_holds_literal(&a, 1000),
+        "the method that was A should still be in scope and mutated"
+    );
+    assert!(
+        body_holds_literal(&b, 1000),
         "B (out of scope) should still hold the literal"
     );
 }

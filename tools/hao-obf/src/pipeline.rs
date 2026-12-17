@@ -6,6 +6,7 @@
 //! protection draws from its own named RNG stream, so adding or reordering
 //! protections does not disturb another's choices.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::rng::Random;
@@ -88,6 +89,11 @@ type MethodPredicate = Arc<dyn Fn(&Entry<Method>) -> bool>;
 /// Which methods a protection applies to. A protection registered with a narrow
 /// scope (e.g. the heavy VM virtualization) only touches the methods that match;
 /// the default is [`All`](Scope::All).
+///
+/// A narrow scope is evaluated once, against the module as it was handed in,
+/// before any protection runs. So `Scope::named("Foo")` still means `Foo` after
+/// an earlier rename. A method that an earlier protection adds is never in a
+/// narrow scope.
 #[derive(Clone, Default)]
 pub enum Scope {
     /// Every method in the module.
@@ -119,11 +125,18 @@ impl Scope {
         Scope::matching(move |m| m.ptr_eq(&target))
     }
 
-    /// Whether `method` is in scope.
-    fn includes(&self, method: &Entry<Method>) -> bool {
+    /// The methods of `module` in scope, by handle identity; `None` for every
+    /// method.
+    fn resolve(&self, module: &Module) -> Option<HashSet<Entry<Method>>> {
         match self {
-            Scope::All => true,
-            Scope::Matching(predicate) => predicate(method),
+            Scope::All => None,
+            Scope::Matching(predicate) => Some(
+                module
+                    .all_methods()
+                    .into_iter()
+                    .filter(|m| predicate(m))
+                    .collect(),
+            ),
         }
     }
 }
@@ -149,9 +162,9 @@ pub struct Context<'a> {
     pub symbols: Vec<Symbol>,
     /// The progress sink a protection reports to (see [`report`](Self::report)).
     progress: &'a mut dyn Progress,
-    /// The method scope of the currently-running protection (set by
-    /// [`run_all`]); read it via [`target_methods`](Self::target_methods).
-    scope: Scope,
+    /// The methods the currently-running protection may touch (`None` = all),
+    /// resolved by [`run_all`]; read it via [`target_methods`](Self::target_methods).
+    scope: Option<HashSet<Entry<Method>>>,
 }
 
 impl<'a> Context<'a> {
@@ -162,7 +175,7 @@ impl<'a> Context<'a> {
             rng: Random::new(seed),
             symbols: Vec::new(),
             progress,
-            scope: Scope::All,
+            scope: None,
         }
     }
 
@@ -173,11 +186,11 @@ impl<'a> Context<'a> {
     /// protection that needs to scan the set more than once, or to snapshot it
     /// before injecting new methods, collects it into a `Vec` itself.
     pub fn target_methods(&self) -> impl Iterator<Item = Entry<Method>> + '_ {
-        let scope = &self.scope;
+        let scope = self.scope.as_ref();
         self.module
             .all_methods()
             .into_iter()
-            .filter(move |m| scope.includes(m))
+            .filter(move |m| scope.is_none_or(|methods| methods.contains(m)))
     }
 
     /// Reports a progress event from the current protection.
@@ -220,14 +233,19 @@ pub trait Protection: std::any::Any + std::fmt::Debug {
 }
 
 /// Applies `protections` (each with its method [`Scope`]) to `cx`, reporting to
-/// the sink in `cx`. The active scope is set on `cx` before each protection runs,
-/// so [`Context::target_methods`] narrows accordingly.
+/// the sink in `cx`. Every scope is resolved against the module before the first
+/// protection runs, so a rename can't move a method out of a later scope; the
+/// active one is set on `cx` so [`Context::target_methods`] narrows accordingly.
 pub fn run_all(cx: &mut Context<'_>, protections: &[(&dyn Protection, &Scope)]) -> Result<()> {
     cx.report(&ProgressEvent::Begin {
         protections: protections.len(),
     });
-    for &(protection, scope) in protections {
-        cx.scope = scope.clone();
+    let scopes: Vec<_> = protections
+        .iter()
+        .map(|(_, scope)| scope.resolve(cx.module))
+        .collect();
+    for (&(protection, _), scope) in protections.iter().zip(scopes) {
+        cx.scope = scope;
         let name = protection.name();
         cx.report(&ProgressEvent::ProtectionBegin {
             name: name.to_owned(),
@@ -237,7 +255,7 @@ pub fn run_all(cx: &mut Context<'_>, protections: &[(&dyn Protection, &Scope)]) 
             name: name.to_owned(),
         });
     }
-    cx.scope = Scope::All;
+    cx.scope = None;
     cx.report(&ProgressEvent::End);
     Ok(())
 }
