@@ -1179,9 +1179,83 @@ macro_rules! exception_constructors {
             NewInner,
         }
 
+        impl From<$group> for ExceptionConstructorKind {
+            fn from(method: $group) -> Self {
+                match method {
+                    $group::New => Self::New,
+                    $group::NewMessage => Self::NewMessage,
+                    $group::NewInner => Self::NewInner,
+                }
+            }
+        }
     )*
 
+        impl TryFrom<WellKnownMethod> for ExceptionConstructor {
+            type Error = WellKnownMethod;
+
+            /// The exception constructor `method` is, whatever its exception type.
+            fn try_from(method: WellKnownMethod) -> Result<Self, Self::Error> {
+                let (exception, kind) = match method {
+                    WellKnownMethod::Exception(ExceptionMethod::New) => {
+                        (SystemType::Exception, ExceptionConstructorKind::New)
+                    }
+                    WellKnownMethod::Exception(ExceptionMethod::NewMessage) => {
+                        (SystemType::Exception, ExceptionConstructorKind::NewMessage)
+                    }
+                    WellKnownMethod::Exception(ExceptionMethod::NewInner) => {
+                        (SystemType::Exception, ExceptionConstructorKind::NewInner)
+                    }
+                    $(WellKnownMethod::$ty(m) => (SystemType::$ty, m.into()),)*
+                    other => return Err(other),
+                };
+                Ok(Self { exception, kind })
+            }
+        }
+
+        impl ExceptionConstructor {
+            /// The catalog method for this constructor, or `None` when the catalog
+            /// has no constructors for `exception`.
+            pub fn method(self) -> Option<WellKnownMethod> {
+                use ExceptionConstructorKind as K;
+                Some(match self.exception {
+                    SystemType::Exception => WellKnownMethod::Exception(match self.kind {
+                        K::New => ExceptionMethod::New,
+                        K::NewMessage => ExceptionMethod::NewMessage,
+                        K::NewInner => ExceptionMethod::NewInner,
+                    }),
+                    $(SystemType::$ty => WellKnownMethod::$ty(match self.kind {
+                        K::New => $group::New,
+                        K::NewMessage => $group::NewMessage,
+                        K::NewInner => $group::NewInner,
+                    }),)*
+                    _ => return None,
+                })
+            }
+        }
     };
+}
+
+/// A constructor of a BCL exception type, by its exception type and its shape,
+/// so one match handles the same constructor of every exception type.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct ExceptionConstructor {
+    /// The exception type it constructs.
+    pub exception: SystemType,
+    /// Which of its constructors it is.
+    pub kind: ExceptionConstructorKind,
+}
+
+/// The constructors every BCL exception type has.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ExceptionConstructorKind {
+    /// `()`: the type's default message.
+    New,
+    /// `(string)`: the message, or the parameter or object name on
+    /// `ArgumentNullException`, `ArgumentOutOfRangeException` and
+    /// `ObjectDisposedException`.
+    NewMessage,
+    /// `(string message, Exception inner)`.
+    NewInner,
 }
 
 exception_constructors! {

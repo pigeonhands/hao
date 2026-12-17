@@ -217,6 +217,31 @@ fn every_modeled_exception_type_has_its_constructors() {
         .import_well_known_method(ArgumentNullExceptionMethod::NewInner)
         .unwrap();
     assert_eq!(null.method_sig().unwrap().params.len(), 2);
+
+    // Every exception type's constructors read as one cross-type view, and back.
+    use hao::dotnet::entries::well_known::{
+        ExceptionConstructor, ExceptionConstructorKind, ExceptionMethod, SystemType,
+    };
+    let ctor = ExceptionConstructor::try_from(format.well_known_method().unwrap()).unwrap();
+    assert_eq!(
+        ctor,
+        ExceptionConstructor {
+            exception: SystemType::FormatException,
+            kind: ExceptionConstructorKind::NewMessage,
+        }
+    );
+    assert_eq!(
+        ctor.method(),
+        Some(WellKnownMethod::FormatException(
+            FormatExceptionMethod::NewMessage
+        ))
+    );
+    let base = ExceptionConstructor::try_from(WellKnownMethod::Exception(ExceptionMethod::New));
+    assert_eq!(base.map(|c| c.exception), Ok(SystemType::Exception));
+    assert!(ExceptionConstructor::try_from(WellKnownMethod::Exception(
+        ExceptionMethod::GetMessage
+    ))
+    .is_err());
 }
 
 #[test]
