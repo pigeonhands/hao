@@ -1,5 +1,5 @@
-//! Core `System` intrinsics: `Math`, `Buffer`, `String`, `Convert`,
-//! `BitConverter`, `Object`.
+//! Core `System` intrinsics: `Math`, `Buffer`, `Array`, `String`, `Convert`,
+//! `BitConverter`, `Object`, `Char` and the integer types.
 //!
 //! Where .NET overloads share a name, [`MemberToken::well_known_method`] collapses
 //! them to one variant, so the operation is chosen here from the actual operand
@@ -7,8 +7,9 @@
 
 use hao::dotnet::il::{Instruction, Operand};
 use hao::prelude::well_known::{
-    ArrayMethod, BitConverterMethod, BufferMethod, ConvertMethod, EnumMethod, Int32Method,
-    MathMethod, ObjectMethod, StringMethod, WellKnownMethod,
+    ArrayMethod, BitConverterMethod, BufferMethod, ByteMethod, CharMethod, ConvertMethod,
+    EnumMethod, Int32Method, Int64Method, MathMethod, ObjectMethod, StringMethod, UInt32Method,
+    WellKnownMethod,
 };
 
 use crate::emul::Emulator;
@@ -19,7 +20,9 @@ use super::member_param_count;
 mod array;
 mod bitconverter;
 mod buffer;
+mod char;
 mod convert;
+mod integer;
 mod math;
 mod string;
 
@@ -80,9 +83,10 @@ pub(crate) enum Op {
     /// `Object.ToString()` (virtual) — dispatched to the receiver's modeled
     /// `ToString`.
     ObjectToString,
-    // --- Int32 / Enum ---
-    /// `Int32.ToString()` (and other integer `ToString()`).
-    IntToString,
+    Char(char::Op),
+    /// `ToString`/`Parse`/`TryParse` on an integer type.
+    Integer(integer::Op),
+    // --- Enum ---
     /// `Enum.HasFlag(flag)`.
     EnumHasFlag,
 }
@@ -148,10 +152,28 @@ pub(super) fn object(m: ObjectMethod) -> Option<Op> {
     }
 }
 
+fn integer(kind: integer::Kind, member: integer::Member) -> Option<Op> {
+    Some(Op::Integer(integer::Op { kind, member }))
+}
+
 pub(super) fn int32(m: Int32Method) -> Option<Op> {
-    match m {
-        Int32Method::ToString => Some(Op::IntToString),
-    }
+    integer(integer::Kind::I32, integer::member_of!(Int32Method, m))
+}
+
+pub(super) fn int64(m: Int64Method) -> Option<Op> {
+    integer(integer::Kind::I64, integer::member_of!(Int64Method, m))
+}
+
+pub(super) fn uint32(m: UInt32Method) -> Option<Op> {
+    integer(integer::Kind::U32, integer::member_of!(UInt32Method, m))
+}
+
+pub(super) fn byte(m: ByteMethod) -> Option<Op> {
+    integer(integer::Kind::U8, integer::member_of!(ByteMethod, m))
+}
+
+pub(super) fn char(m: CharMethod) -> Option<Op> {
+    Some(Op::Char(char::recognize(m)))
 }
 
 pub(super) fn enum_method(m: EnumMethod) -> Option<Op> {
@@ -224,21 +246,8 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
         Op::ToStringConv | Op::ToInt32Conv | Op::ToInt64Conv | Op::ToBooleanConv => {
             convert_apply(op, emu)
         }
-        Op::IntToString => {
-            // The receiver is the int, or a managed pointer to it (`&int`, the
-            // usual value-type instance-call form) — deref the local in that case.
-            let recv = match emu.pop() {
-                Value::LocalRef(slot) => emu.local(slot),
-                other => other,
-            };
-            let s = match recv {
-                Value::I32(n) => n.to_string(),
-                Value::I64(n) => n.to_string(),
-                _ => return None,
-            };
-            emu.push(Value::Str(s));
-            Some(())
-        }
+        Op::Integer(op) => integer::apply(op, emu, insn),
+        Op::Char(op) => char::apply(op, emu, insn),
         Op::EnumHasFlag => {
             // HasFlag(flag): (this & flag) == flag. Enum values model as integers.
             let flag = emu.pop().as_i64()?;

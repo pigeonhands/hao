@@ -929,7 +929,9 @@ pub enum SystemIoCompressionType {
 #[registry(namespace = "System.Globalization", module = SystemRuntime)]
 pub enum SystemGlobalizationType {
     CultureInfo,
+    #[registry(value_type)]
     NumberStyles,
+    #[registry(value_type)]
     DateTimeStyles,
     NumberFormatInfo,
     DateTimeFormatInfo,

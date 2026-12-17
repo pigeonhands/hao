@@ -247,6 +247,22 @@ if let Some(Value::Native(list)) = result {
 }
 ```
 
+## Numbers and characters
+
+`Int32`, `Int64`, `UInt32` and `Byte` support `Parse` and `TryParse`, including the
+`NumberStyles` overloads for white space, a leading sign and hex. They also support `ToString`
+with the standard `D`, `X` and `G` formats. `TryParse` writes its `out` argument back to the
+caller's local. `Char` supports `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsWhiteSpace`,
+`IsUpper`, `IsLower`, `ToUpper`, `ToLower` and `ToString`.
+
+Formatting and parsing follow the invariant culture. A run stops instead of guessing when it
+reaches any of these:
+- a failed `Parse`, which throws in the CLR;
+- a culture-dependent format such as `N0`, or a custom pattern;
+- a `NumberStyles` flag that isn't modeled, such as thousands separators or a decimal point;
+- `Char` classification or case mapping of a non-ASCII character, which .NET decides by
+  Unicode category.
+
 ## Running a decoder with shared static state
 
 [`eval_with_statics`] runs a method against a persistent static-field store, so a type's
