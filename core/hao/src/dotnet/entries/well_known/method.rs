@@ -57,7 +57,7 @@ pub enum ConsoleMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemType::Object, member_of = WellKnownMethod::Object)]
 pub enum ObjectMethod {
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     Ctor,
     #[sig(instance "ToString" () -> string)]
     ToString,
@@ -133,9 +133,9 @@ pub enum StringMethod {
     ToCharArray,
     #[sig(instance "ToCharArray" (i32, i32) -> [char])]
     ToCharArrayRange,
-    #[sig(instance ".ctor" ([char]) -> void)]
+    #[sig(ctor ".ctor" ([char]) -> void)]
     NewChars,
-    #[sig(instance ".ctor" ([char], i32, i32) -> void)]
+    #[sig(ctor ".ctor" ([char], i32, i32) -> void)]
     NewCharsRange,
     #[sig(static "op_Equality" (string, string) -> bool)]
     OpEquality,
@@ -446,11 +446,11 @@ pub enum StreamMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemIoType::MemoryStream, member_of = WellKnownMethod::MemoryStream)]
 pub enum MemoryStreamMethod {
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     New,
-    #[sig(instance ".ctor" ([u8]) -> void)]
+    #[sig(ctor ".ctor" ([u8]) -> void)]
     NewBytes,
-    #[sig(instance ".ctor" ([u8], bool) -> void)]
+    #[sig(ctor ".ctor" ([u8], bool) -> void)]
     NewFromArrayWritable,
     #[sig(instance "ToArray" () -> [u8])]
     ToArray,
@@ -546,9 +546,9 @@ pub enum BitOperationsMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemTextType::StringBuilder, member_of = WellKnownMethod::StringBuilder)]
 pub enum StringBuilderMethod {
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     New,
-    #[sig(instance ".ctor" (string) -> void)]
+    #[sig(ctor ".ctor" (string) -> void)]
     NewStr,
     #[sig(instance "Append" (string) -> { SystemTextType::StringBuilder })]
     AppendStr,
@@ -609,7 +609,7 @@ pub enum StringBuilderMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = StringBuilderNestedType::AppendInterpolatedStringHandler, member_of = WellKnownMethod::AppendInterpolatedStringHandler)]
 pub enum AppendInterpolatedStringHandlerMethod {
-    #[sig(instance ".ctor" (i32, i32, { SystemTextType::StringBuilder }) -> void)]
+    #[sig(ctor ".ctor" (i32, i32, { SystemTextType::StringBuilder }) -> void)]
     New,
     #[sig(instance "AppendLiteral" (string) -> void)]
     AppendLiteral,
@@ -624,7 +624,7 @@ pub enum AppendInterpolatedStringHandlerMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemRuntimeCompilerServicesType::DefaultInterpolatedStringHandler, member_of = WellKnownMethod::DefaultInterpolatedStringHandler)]
 pub enum DefaultInterpolatedStringHandlerMethod {
-    #[sig(instance ".ctor" (i32, i32) -> void)]
+    #[sig(ctor ".ctor" (i32, i32) -> void)]
     New,
     #[sig(instance "AppendLiteral" (string) -> void)]
     AppendLiteral,
@@ -661,11 +661,11 @@ pub enum IEnumeratorTMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemCollectionsGenericType::List_1, member_of = WellKnownMethod::ListT, type_generics(T))]
 pub enum ListTMethod {
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     New,
-    #[sig(instance ".ctor" (i32) -> void)]
+    #[sig(ctor ".ctor" (i32) -> void)]
     NewCapacity,
-    #[sig(instance ".ctor" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (typegeneric T))) -> void)]
+    #[sig(ctor ".ctor" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (typegeneric T))) -> void)]
     NewFrom,
     #[sig(instance "Add" ((typegeneric T)) -> void)]
     Add,
@@ -715,9 +715,9 @@ pub enum ListEnumeratorMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemCollectionsGenericType::Dictionary_2, member_of = WellKnownMethod::DictionaryT, type_generics(TKey, TValue))]
 pub enum DictionaryTMethod {
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     New,
-    #[sig(instance ".ctor" (i32) -> void)]
+    #[sig(ctor ".ctor" (i32) -> void)]
     NewCapacity,
     #[sig(instance "Add" ((typegeneric TKey), (typegeneric TValue)) -> void)]
     Add,
@@ -742,7 +742,7 @@ pub enum DictionaryTMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemCollectionsGenericType::HashSet_1, member_of = WellKnownMethod::HashSetT, type_generics(T))]
 pub enum HashSetTMethod {
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     New,
     #[sig(instance "Add" ((typegeneric T)) -> bool)]
     Add,
@@ -761,7 +761,7 @@ pub enum HashSetTMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemCollectionsGenericType::Queue_1, member_of = WellKnownMethod::QueueT, type_generics(T))]
 pub enum QueueTMethod {
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     New,
     #[sig(instance "Enqueue" ((typegeneric T)) -> void)]
     Enqueue,
@@ -784,7 +784,7 @@ pub enum QueueTMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemCollectionsGenericType::Stack_1, member_of = WellKnownMethod::StackT, type_generics(T))]
 pub enum StackTMethod {
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     New,
     #[sig(instance "Push" ((typegeneric T)) -> void)]
     Push,
@@ -1150,11 +1150,11 @@ pub enum ArrayMethod {
 pub enum ExceptionMethod {
     #[sig(instance "get_HResult" () -> i32)]
     GetHResult,
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     New,
-    #[sig(instance ".ctor" (string) -> void)]
+    #[sig(ctor ".ctor" (string) -> void)]
     NewMessage,
-    #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
+    #[sig(ctor ".ctor" (string, { SystemType::Exception }) -> void)]
     NewInner,
     #[sig(virtual "get_Message" () -> string)]
     GetMessage,
@@ -1171,11 +1171,11 @@ macro_rules! exception_constructors {
         #[allow(non_camel_case_types, missing_docs)]
         #[registry(on = SystemType::$ty, member_of = WellKnownMethod::$ty)]
         pub enum $group {
-            #[sig(instance ".ctor" () -> void)]
+            #[sig(ctor ".ctor" () -> void)]
             New,
-            #[sig(instance ".ctor" (string) -> void)]
+            #[sig(ctor ".ctor" (string) -> void)]
             NewMessage,
-            #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
+            #[sig(ctor ".ctor" (string, { SystemType::Exception }) -> void)]
             NewInner,
         }
 
@@ -1452,9 +1452,9 @@ pub enum HashAlgorithmMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemIoCompressionType::DeflateStream, member_of = WellKnownMethod::DeflateStream)]
 pub enum DeflateStreamMethod {
-    #[sig(instance ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }) -> void)]
+    #[sig(ctor ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }) -> void)]
     New,
-    #[sig(instance ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }, bool) -> void)]
+    #[sig(ctor ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }, bool) -> void)]
     NewLeaveOpen,
 }
 
@@ -1463,9 +1463,9 @@ pub enum DeflateStreamMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemIoCompressionType::GZipStream, member_of = WellKnownMethod::GZipStream)]
 pub enum GZipStreamMethod {
-    #[sig(instance ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }) -> void)]
+    #[sig(ctor ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }) -> void)]
     New,
-    #[sig(instance ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }, bool) -> void)]
+    #[sig(ctor ".ctor" ({ SystemIoType::Stream }, { SystemIoCompressionType::CompressionMode }, bool) -> void)]
     NewLeaveOpen,
 }
 
@@ -1514,7 +1514,7 @@ pub enum DebuggerMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemIoType::StreamReader, member_of = WellKnownMethod::StreamReader)]
 pub enum StreamReaderMethod {
-    #[sig(instance ".ctor" ({ SystemIoType::Stream }) -> void)]
+    #[sig(ctor ".ctor" ({ SystemIoType::Stream }) -> void)]
     NewStream,
     #[sig(instance "ReadToEnd" () -> string)]
     ReadToEnd,
@@ -1578,7 +1578,7 @@ pub enum StringExtMethod {
 #[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemCollectionsType::ArrayList, member_of = WellKnownMethod::ArrayList)]
 pub enum ArrayListMethod {
-    #[sig(instance ".ctor" () -> void)]
+    #[sig(ctor ".ctor" () -> void)]
     New,
     #[sig(instance "Add" (object) -> i32)]
     Add,
@@ -1712,7 +1712,9 @@ well_known_methods_aggregate! {
 
 impl WellKnownMethod {
     /// The call kind to invoke this method with when none is given explicitly:
-    /// a static method → [`Static`](crate::dotnet::il::CallKind::Static); an
+    /// a constructor → [`Ctor`](crate::dotnet::il::CallKind::Ctor) (`newobj`;
+    /// a `base(...)` call names its kind itself); a static method →
+    /// [`Static`](crate::dotnet::il::CallKind::Static); an
     /// instance method → [`Instance`](crate::dotnet::il::CallKind::Instance)
     /// (a plain `call`) when its declaring type is a value type — `callvirt` is
     /// illegal on a value-type receiver — else
@@ -1720,7 +1722,9 @@ impl WellKnownMethod {
     pub fn default_call_kind(self) -> crate::dotnet::il::CallKind {
         use crate::dotnet::entries::well_known::TypeName;
         use crate::dotnet::il::CallKind;
-        if self.is_instance() {
+        if self.method_name() == ".ctor" {
+            CallKind::Ctor
+        } else if self.is_instance() {
             if self.declaring().is_value_type() {
                 CallKind::Instance
             } else {
@@ -1757,6 +1761,19 @@ mod tests {
             Some(crate::dotnet::entries::ResolutionScope::AssemblyRef(a)) => a.get().name.clone(),
             _ => panic!("an assembly scope"),
         }
+    }
+
+    #[test]
+    fn constructors_emit_newobj() {
+        use crate::dotnet::il::{CallKind, EmitCall, Emitter, OpCode};
+        let ctor = WellKnownMethod::from(InvalidOperationExceptionMethod::NewMessage);
+        assert_eq!(ctor.default_call_kind(), CallKind::Ctor);
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let mut e = Emitter::new();
+        e.ldstr("bad state");
+        ctor.emit_call(&mut module, &mut e).unwrap();
+        let body = e.finish();
+        assert_eq!(body.instructions[1].opcode, OpCode::Newobj);
     }
 
     #[test]
