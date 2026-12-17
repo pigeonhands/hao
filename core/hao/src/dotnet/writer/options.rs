@@ -117,6 +117,11 @@ pub struct WriterOptions<'a> {
     /// default; set via [`preserve`](Self::preserve). The writer falls back to
     /// its normal rebuild for any module an edit has made non-preservable.
     pub(super) preserve_rids: bool,
+
+    /// Carry metadata streams the reader doesn't model (an embedded `#Pdb`, an
+    /// obfuscator's private stream) through the write by copying them verbatim
+    /// from the original image. Off by default; set via [`preserve`](Self::preserve).
+    pub(super) preserve_streams: bool,
     //
     // The heavier metadata tricks (oversized or mismatched table row counts,
     // duplicate rows in deduplicated tables, bypassing heap deduplication) reach
@@ -162,8 +167,16 @@ impl<'a> WriterOptions<'a> {
     /// input. If an edit has made the model non-preservable (a row added or
     /// removed, members moved between types), the writer transparently falls back
     /// to the normal rebuild.
+    ///
+    /// Preserve mode also carries through any metadata stream the reader doesn't
+    /// model — an embedded `#Pdb`, an obfuscator's private stream — by copying it
+    /// verbatim from the original image (a plain write drops such streams). The
+    /// copy is faithful for opaque streams; one that encodes offsets into the
+    /// heaps or tables keeps its bytes but not its referents if the rebuild moved
+    /// them.
     pub fn preserve(mut self) -> Self {
         self.preserve_rids = true;
+        self.preserve_streams = true;
         self
     }
 

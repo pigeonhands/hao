@@ -9,11 +9,14 @@
 //! anchors on two framework assemblies laid out that way, so the guarantee is
 //! tested where it actually bites.
 
-use hao::dotnet::WriterOptions;
+use hao::dotnet::md::metadata_header::MetadataHeader;
+use hao::dotnet::{MetadataEdit, WriterHook, WriterOptions};
+use hao::error::Result;
+use hao::io::PEImage;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao::Module;
-use hao_roundtrip::corpus;
+use hao_roundtrip::{corpus, difficult};
 
 /// `(rid, label)` pairs — a sorted token fingerprint of one metadata table.
 type Tokens = Vec<(u32, String)>;
@@ -161,5 +164,78 @@ fn preserve_falls_back_when_not_preservable() {
     assert!(
         reloaded.find_type_by_full_name("NS.Added").is_some(),
         "fallback rebuild lost the added type"
+    );
+}
+
+/// A [`WriterHook`] that appends one extra metadata stream mid-build.
+struct AppendStream {
+    name: String,
+    payload: Vec<u8>,
+}
+impl WriterHook for AppendStream {
+    fn on_metadata(&mut self, md: &mut MetadataEdit) -> Result<()> {
+        md.append_stream(&self.name, self.payload.clone());
+        Ok(())
+    }
+}
+
+/// Returns the raw bytes of the metadata stream named `name` in `image_bytes`,
+/// read straight from the stream directory (so it sees streams hao doesn't
+/// model and would drop on load).
+fn stream_bytes(image_bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+    let image = PEImage::load_bytes(image_bytes).unwrap();
+    let cor20 = image.read_clr_rt_header().unwrap();
+    let md_rva = cor20.metadata.virtual_address;
+    let header =
+        MetadataHeader::from_reader(&mut image.create_reader(md_rva, None).unwrap()).ok()?;
+    let sh = header.streams.iter().find(|s| s.name == name)?;
+    let mut reader = image
+        .create_reader(md_rva + sh.offset, Some(sh.stream_size as usize))
+        .unwrap();
+    Some(reader.read_slice(sh.stream_size as usize).unwrap().to_vec())
+}
+
+/// A stream hao doesn't model (here a synthetic `#Test`) is dropped by a plain
+/// write but carried through verbatim by `preserve()`.
+#[test]
+fn preserve_carries_unknown_streams() {
+    // 24 bytes (4-aligned, so the metadata writer adds no stream padding) with
+    // non-text bytes, to prove the copy is byte-faithful rather than string-aware.
+    let payload = b"opaque-obfuscator!!!\x00\x01\x02\xff".to_vec();
+    assert_eq!(payload.len() % 4, 0);
+
+    // An on-disk module that carries a `#Test` stream the reader doesn't model.
+    let mut hook = AppendStream {
+        name: "#Test".to_owned(),
+        payload: payload.clone(),
+    };
+    let original = difficult::base_module()
+        .write_with_options(WriterOptions::default().with_hook(&mut hook))
+        .unwrap();
+    assert_eq!(
+        stream_bytes(&original, "#Test").as_deref(),
+        Some(payload.as_slice()),
+        "fixture should carry the #Test stream on disk"
+    );
+
+    // Loading drops the unmodelled stream from the model.
+    let module = Module::from_bytes(&original).unwrap();
+
+    // Baseline: a plain rewrite drops it.
+    let plain = module.write().unwrap();
+    assert_eq!(
+        stream_bytes(&plain, "#Test"),
+        None,
+        "a plain write should not carry an unmodelled stream"
+    );
+
+    // preserve(): carries it through, byte-identical.
+    let preserved = module
+        .write_with_options(WriterOptions::default().preserve())
+        .unwrap();
+    assert_eq!(
+        stream_bytes(&preserved, "#Test").as_deref(),
+        Some(payload.as_slice()),
+        "preserve() must carry the unmodelled stream through unchanged"
     );
 }

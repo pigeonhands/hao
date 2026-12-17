@@ -68,6 +68,18 @@ pub(crate) fn write_module_with_image(
     let mut writer = ModuleWriter::new(module, loc.section_rva, preserve_rids);
     let security = writer.build()?;
     writer.finish_tables(security)?;
+
+    // Carry through any stream hao doesn't model, copied verbatim from the
+    // original metadata root. Done before the seam so a hook can still adjust
+    // the extra-stream list.
+    if options.preserve_streams {
+        writer
+            .extra_streams
+            .extend(super::preserve::unknown_streams(
+                &module.image,
+                &module.cor20,
+            ));
+    }
     run_metadata_seam(&mut writer, &mut options)?;
 
     let section = assemble_section_data(&mut writer, loc.section_rva, &options);

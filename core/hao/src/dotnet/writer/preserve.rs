@@ -13,8 +13,71 @@
 //! emission order [`build`](super::ModuleWriter::build) uses; when it is false
 //! the writer silently falls back to its normal rebuild.
 
+use pewter::pe::sections::cor20::ImageCor20Header;
+
 use crate::dotnet::entries::*;
+use crate::dotnet::md::metadata_header::MetadataHeader;
+use crate::io::PEImage;
 use crate::Module;
+
+/// The metadata streams hao models and rebuilds itself; everything else is
+/// carried through verbatim by [`unknown_streams`].
+const MODELLED_STREAMS: [&str; 6] = ["#~", "#-", "#Strings", "#US", "#Blob", "#GUID"];
+
+/// Reads back the streams hao doesn't model (an embedded `#Pdb`, an obfuscator's
+/// private stream) from the original image's metadata root, so preserve mode can
+/// copy them into the output a plain rebuild would otherwise drop.
+///
+/// Best-effort: the metadata root is self-describing, so this re-parses the
+/// stream directory straight from the module's original image bytes (no reader
+/// state is needed, and the original image — not any caller-supplied base — is
+/// the authoritative source). A stream that can't be located or read is skipped
+/// rather than failing the write, and the first header to claim a name wins
+/// (matching the reader's dedupe).
+///
+/// The copy is a faithful byte image, which is exactly right for an opaque
+/// stream. A stream that encodes offsets into the heaps or tables keeps its bytes
+/// but not its referents if the rebuild moved them — byte-stable heaps (a later
+/// step) are needed for that.
+pub(super) fn unknown_streams(
+    image_bytes: &[u8],
+    cor20: &ImageCor20Header,
+) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+
+    let md_rva = cor20.metadata.virtual_address;
+    if md_rva == 0 {
+        return out;
+    }
+    let Ok(image) = PEImage::load_bytes(image_bytes) else {
+        return out;
+    };
+    let Ok(mut header_reader) = image.create_reader(md_rva, None) else {
+        return out;
+    };
+    let Ok(header) = MetadataHeader::from_reader(&mut header_reader) else {
+        return out;
+    };
+
+    for sh in &header.streams {
+        let name = sh.name.as_ref();
+        if MODELLED_STREAMS.contains(&name) || out.iter().any(|(seen, _)| seen == name) {
+            continue;
+        }
+        let Some(stream_rva) = md_rva.checked_add(sh.offset) else {
+            continue;
+        };
+        let size = sh.stream_size as usize;
+        let Ok(mut reader) = image.create_reader(stream_rva, Some(size)) else {
+            continue;
+        };
+        let Ok(bytes) = reader.read_slice(size) else {
+            continue;
+        };
+        out.push((name.to_owned(), bytes.to_vec()));
+    }
+    out
+}
 
 /// The module's types in the order preserve mode emits them: ascending original
 /// RID.
