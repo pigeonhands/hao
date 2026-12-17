@@ -1019,6 +1019,10 @@ pub enum ConvertMethod {
     ToInt32Base,
     #[sig(static "ToInt64" (string, i32) -> i64)]
     ToInt64Base,
+    #[sig(static "ToInt32" (object) -> i32)]
+    ToInt32Obj,
+    #[sig(static "ToInt64" (object) -> i64)]
+    ToInt64Obj,
     #[sig(static "ToByte" (string) -> u8)]
     ToByteStr,
     #[sig(static "ToByte" (i32) -> u8)]
