@@ -959,7 +959,7 @@ fn block_copy_moves_bytes() {
     // byte[] src = { 1, 2, 3, 4 }; byte[] dst = new byte[4];
     // Buffer.BlockCopy(src, 1, dst, 0, 2);   // dst = { 2, 3, 0, 0 }
     // return dst[0] * 10 + dst[1];           // => 23
-    use hao::dotnet::il::{Emitter, Instruction, OpCode};
+    use hao::dotnet::il::{Emitter, Instruction, OpCode, Operand};
     use hao::prelude::well_known::BufferMethod;
     use hao::prelude::*;
 
@@ -967,11 +967,15 @@ fn block_copy_moves_bytes() {
     let block_copy = module
         .import_well_known_method(BufferMethod::BlockCopy)
         .unwrap();
+    let byte = module
+        .corlib_type(hao::prelude::well_known::SystemType::Byte)
+        .unwrap();
+    let newarr = || Instruction::new(OpCode::Newarr, Operand::Token(byte.clone().into()));
     let body = Emitter::build(|e| {
         let src = e.declare_local(TypeSig::OBJECT);
         let dst = e.declare_local(TypeSig::OBJECT);
         e.ldc_i4(4);
-        e.emit(Instruction::simple(OpCode::Newarr));
+        e.emit(newarr());
         e.stloc(src);
         for (i, v) in [(0, 1), (1, 2), (2, 3), (3, 4)] {
             e.ldloc(src);
@@ -980,7 +984,7 @@ fn block_copy_moves_bytes() {
             e.op(OpCode::Stelem_I1);
         }
         e.ldc_i4(4);
-        e.emit(Instruction::simple(OpCode::Newarr));
+        e.emit(newarr());
         e.stloc(dst);
         // Buffer.BlockCopy(src, 1, dst, 0, 2)
         e.ldloc(src);

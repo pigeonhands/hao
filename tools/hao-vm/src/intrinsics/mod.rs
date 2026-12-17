@@ -59,6 +59,7 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::MemoryStream(m) => Intrinsic::Io(io::recognize_memorystream(m)?),
         W::Math(m) => Intrinsic::System(system::math(m)?),
         W::Buffer(m) => Intrinsic::System(system::buffer(m)?),
+        W::Array(m) => Intrinsic::System(system::array(m)?),
         W::String(m) => Intrinsic::System(system::string(m)?),
         W::Object(m) => Intrinsic::System(system::object(m)?),
         W::Int32(m) => Intrinsic::System(system::int32(m)?),
@@ -210,6 +211,17 @@ pub(super) fn type_arg(insn: &Instruction, index: usize) -> Option<TypeSig> {
         TypeSig::GenericInst { args, .. } => args.get(index).cloned(),
         _ => None,
     };
+    arg
+}
+
+/// The `index`th type argument a generic method call is instantiated with
+/// (`T` of `Array.Empty<int>` is index 0), if the call is a `MethodSpec`.
+pub(super) fn method_type_arg(insn: &Instruction, index: usize) -> Option<TypeSig> {
+    use hao::dotnet::il::MemberToken;
+    let MemberToken::MethodSpec(spec) = insn.callee()? else {
+        return None;
+    };
+    let arg = spec.get().instantiation.get(index).cloned();
     arg
 }
 

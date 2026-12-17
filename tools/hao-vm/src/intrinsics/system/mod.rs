@@ -7,8 +7,8 @@
 
 use hao::dotnet::il::{Instruction, Operand};
 use hao::prelude::well_known::{
-    BitConverterMethod, BufferMethod, ConvertMethod, EnumMethod, Int32Method, MathMethod,
-    ObjectMethod, StringMethod, WellKnownMethod,
+    ArrayMethod, BitConverterMethod, BufferMethod, ConvertMethod, EnumMethod, Int32Method,
+    MathMethod, ObjectMethod, StringMethod, WellKnownMethod,
 };
 
 use crate::emul::Emulator;
@@ -16,6 +16,7 @@ use crate::value::{FloatWidth, ObjectVirtual, Value};
 
 use super::member_param_count;
 
+mod array;
 mod bitconverter;
 mod buffer;
 mod convert;
@@ -23,7 +24,6 @@ mod math;
 mod string;
 
 use bitconverter::*;
-use buffer::*;
 use convert::*;
 use math::*;
 use string::*;
@@ -42,8 +42,8 @@ pub(crate) enum Op {
     MathTruncate,
     MathSqrt,
     MathPow,
-    // --- Buffer ---
-    BlockCopy,
+    Buffer(buffer::Op),
+    Array(array::Op),
     // --- String ---
     Concat,
     IsNullOrEmpty,
@@ -103,10 +103,11 @@ pub(super) fn math(m: MathMethod) -> Option<Op> {
 }
 
 pub(super) fn buffer(m: BufferMethod) -> Option<Op> {
-    match m {
-        BufferMethod::BlockCopy => Some(Op::BlockCopy),
-        _ => None,
-    }
+    Some(Op::Buffer(buffer::recognize(m)))
+}
+
+pub(super) fn array(m: ArrayMethod) -> Option<Op> {
+    Some(Op::Array(array::recognize(m)))
 }
 
 pub(super) fn string(m: StringMethod) -> Option<Op> {
@@ -193,7 +194,8 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
         | Op::MathTruncate
         | Op::MathSqrt
         | Op::MathPow => math_apply(op, emu),
-        Op::BlockCopy => block_copy(emu),
+        Op::Buffer(op) => buffer::apply(op, emu),
+        Op::Array(op) => array::apply(op, emu, insn),
         Op::BaseCtor => {
             emu.pop(); // the receiver; base ctor has no modeled effect
             Some(())

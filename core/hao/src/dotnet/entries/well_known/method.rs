@@ -628,6 +628,24 @@ pub enum OSPlatformMethod {
 pub enum ArrayMethod {
     #[sig(instance "get_Length" () -> i32)]
     GetLength,
+    #[sig(static "Copy" ({ SystemType::Array }, { SystemType::Array }, i32) -> void)]
+    Copy,
+    #[sig(static "Copy" ({ SystemType::Array }, i32, { SystemType::Array }, i32, i32) -> void)]
+    CopyRange,
+    #[sig(static "Clear" ({ SystemType::Array }, i32, i32) -> void)]
+    Clear,
+    #[sig(static "Reverse" ({ SystemType::Array }) -> void)]
+    Reverse,
+    #[sig(static <T> "IndexOf" ([(generic T)], (generic T)) -> i32)]
+    IndexOf,
+    #[sig(static <T> "Resize" ((byref [(generic T)]), i32) -> void)]
+    Resize,
+    #[sig(static <T> "Empty" () -> [(generic T)])]
+    Empty,
+    #[sig(static <T> "Fill" ([(generic T)], (generic T)) -> void)]
+    Fill,
+    #[sig(virtual "Clone" () -> object)]
+    Clone,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
