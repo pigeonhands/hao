@@ -6,8 +6,7 @@ use crate::emul::Emulator;
 use crate::intrinsics::Intrinsic;
 use crate::value::{Collection, NativeObject, Value};
 
-use super::super::pop_deref;
-use super::clr_equals;
+use super::{clr_equals, with_receiver};
 
 /// A modeled `HashSet<T>`, with the same slot-and-free-list layout as the
 /// dictionary so enumeration order after removals matches the CLR's.
@@ -56,7 +55,7 @@ pub(super) fn call(m: HashSetTMethod, emu: &mut Emulator) -> Option<Intrinsic> {
     let result = match m {
         H::Add => {
             let value = emu.pop();
-            with_set(emu, |s| {
+            with_receiver::<HashSet, _>(emu, |s| {
                 if s.find(&value)?.is_some() {
                     return Some(false);
                 }
@@ -70,7 +69,7 @@ pub(super) fn call(m: HashSetTMethod, emu: &mut Emulator) -> Option<Intrinsic> {
         }
         H::Remove => {
             let value = emu.pop();
-            with_set(emu, |s| {
+            with_receiver::<HashSet, _>(emu, |s| {
                 let Some(i) = s.find(&value)? else {
                     return Some(false);
                 };
@@ -82,11 +81,13 @@ pub(super) fn call(m: HashSetTMethod, emu: &mut Emulator) -> Option<Intrinsic> {
         }
         H::Contains => {
             let value = emu.pop();
-            with_set(emu, |s| s.find(&value))?.is_some() as i32
+            with_receiver::<HashSet, _>(emu, |s| s.find(&value))?.is_some() as i32
         }
-        H::GetCount => with_set(emu, |s| Some(s.slots.iter().flatten().count()))? as i32,
+        H::GetCount => {
+            with_receiver::<HashSet, _>(emu, |s| Some(s.slots.iter().flatten().count()))? as i32
+        }
         H::Clear => {
-            with_set(emu, |s| {
+            with_receiver::<HashSet, _>(emu, |s| {
                 let version = s.version + 1;
                 *s = HashSet {
                     version,
@@ -101,11 +102,4 @@ pub(super) fn call(m: HashSetTMethod, emu: &mut Emulator) -> Option<Intrinsic> {
     };
     emu.push(Value::I32(result));
     Some(Intrinsic::Applied)
-}
-
-fn with_set<R>(emu: &mut Emulator, f: impl FnOnce(&mut HashSet) -> Option<R>) -> Option<R> {
-    match pop_deref(emu) {
-        Value::Native(n) => n.with_mut::<HashSet, _>(f)?,
-        _ => None,
-    }
 }

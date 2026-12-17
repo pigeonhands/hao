@@ -60,17 +60,19 @@ pub(super) fn call(
         }
         // `Stream.get_Length` returns `i64`.
         W::Stream(S::GetLength) => {
-            let len = stream(emu.pop())?.with::<ByteStream, _>(|s| s.len())?;
+            let len = emu.pop().with_native(|s: &ByteStream| s.len())?;
             emu.push(Value::I64(len as i64));
         }
         W::Stream(S::ReadByte) => {
-            let byte = stream(emu.pop())?.with_mut::<ByteStream, _>(|s| s.read_byte())?;
+            let byte = emu
+                .pop()
+                .with_native_mut(|s: &mut ByteStream| s.read_byte())?;
             emu.push(Value::I32(byte));
         }
         W::Stream(S::Read) => {
             let count = usize::try_from(emu.pop().as_i32()?).ok()?;
             let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
-            let (buffer, s) = (emu.pop(), stream(emu.pop())?);
+            let (buffer, s) = (emu.pop(), emu.pop().into_native()?);
             let Value::Array(dst) = buffer else {
                 return None;
             };
@@ -94,7 +96,7 @@ pub(super) fn call(
         W::Stream(S::Write) => {
             let count = usize::try_from(emu.pop().as_i32()?).ok()?;
             let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
-            let (buffer, s) = (emu.pop(), stream(emu.pop())?);
+            let (buffer, s) = (emu.pop(), emu.pop().into_native()?);
             let Value::Array(src) = buffer else {
                 return None;
             };
@@ -118,8 +120,8 @@ pub(super) fn call(
         // `new DeflateStream(ms, Decompress).CopyTo(out)`, which lands the
         // inflated bytes in `out`.
         W::Stream(S::CopyTo) => {
-            let dest = stream(emu.pop())?;
-            let src = stream(emu.pop())?;
+            let dest = emu.pop().into_native()?;
+            let src = emu.pop().into_native()?;
             let bytes = src.with_mut::<ByteStream, _>(|st| {
                 let mut out = Vec::new();
                 loop {
@@ -142,22 +144,14 @@ pub(super) fn call(
         // independent of position (as `MemoryStream.ToArray` returns the written
         // bytes, not just those from the current position).
         W::MemoryStream(MemoryStreamMethod::ToArray) => {
-            let bytes = stream(emu.pop())?.with::<ByteStream, _>(|st| st.buf.borrow().clone())?;
+            let bytes = emu
+                .pop()
+                .with_native(|st: &ByteStream| st.buf.borrow().clone())?;
             emu.push(Value::Array(Rc::new(RefCell::new(bytes))));
         }
         _ => return Some(Intrinsic::Unhandled),
     }
     Some(Intrinsic::Applied)
-}
-
-/// The native handle behind a popped stream receiver, or `None` if it isn't one.
-/// (Whether it is actually a [`ByteStream`] is then checked by the downcast in
-/// [`Native::with`]/[`Native::with_mut`].)
-fn stream(value: Value) -> Option<Native> {
-    match value {
-        Value::Native(n) => Some(n),
-        _ => None,
-    }
 }
 
 /// Handles a modeled `MemoryStream` ctor, distinguished by argument count:

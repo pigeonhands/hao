@@ -10,8 +10,8 @@ use crate::value::{Collection, NativeObject, Value};
 
 use hao::dotnet::il::MemberToken;
 
-use super::super::{pop_deref, type_arg};
-use super::clr_equals;
+use super::super::type_arg;
+use super::{clr_equals, with_receiver};
 
 /// A modeled `Queue<T>`: enumerates front (oldest) to back.
 #[derive(Debug, Default)]
@@ -88,7 +88,7 @@ pub(super) fn call_queue(
         Q::Enqueue | Q::Contains => Some(emu.pop()),
         _ => None,
     };
-    with::<Queue, _>(emu, |q| {
+    with_receiver::<Queue, _>(emu, |q| {
         Some(match m {
             Q::Enqueue => {
                 q.items.push_back(arg?);
@@ -128,7 +128,7 @@ pub(super) fn call_stack(
         S::Push | S::Contains => Some(emu.pop()),
         _ => None,
     };
-    with::<Stack, _>(emu, |s| {
+    with_receiver::<Stack, _>(emu, |s| {
         Some(match m {
             S::Push => {
                 s.items.push(arg?);
@@ -152,11 +152,4 @@ pub(super) fn call_stack(
             _ => Intrinsic::Unhandled,
         })
     })
-}
-
-fn with<T: NativeObject, R>(emu: &mut Emulator, f: impl FnOnce(&mut T) -> Option<R>) -> Option<R> {
-    match pop_deref(emu) {
-        Value::Native(n) => n.with_mut::<T, _>(f)?,
-        _ => None,
-    }
 }

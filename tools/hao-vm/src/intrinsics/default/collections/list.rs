@@ -9,7 +9,7 @@ use crate::intrinsics::Intrinsic;
 use crate::value::{Collection, Native, NativeObject, Value};
 
 use super::super::{first_param_is, member_param_count, pop_deref, type_arg};
-use super::{clr_equals, items_of, CollectionEnumerator};
+use super::{clr_equals, items_of, with_receiver, CollectionEnumerator};
 
 /// A modeled `List<T>`.
 #[derive(Debug, Default)]
@@ -92,7 +92,7 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
     match m {
         L::Add => {
             let value = emu.pop();
-            with_list(emu, |l| {
+            with_receiver::<List, _>(emu, |l| {
                 l.items.push(value);
                 l.touch();
                 Some(())
@@ -100,7 +100,7 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
         }
         L::AddRange => {
             let items = items_of(&emu.pop())?;
-            with_list(emu, |l| {
+            with_receiver::<List, _>(emu, |l| {
                 l.items.extend(items);
                 l.touch();
                 Some(())
@@ -109,7 +109,7 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
         L::Insert => {
             let value = emu.pop();
             let index = emu.pop().as_i32()?;
-            with_list(emu, |l| {
+            with_receiver::<List, _>(emu, |l| {
                 let index = usize::try_from(index)
                     .ok()
                     .filter(|&i| i <= l.items.len())?;
@@ -120,7 +120,7 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
         }
         L::Remove => {
             let value = emu.pop();
-            let removed = with_list(emu, |l| {
+            let removed = with_receiver::<List, _>(emu, |l| {
                 let found = l.position(&value)?;
                 if let Some(i) = found {
                     l.items.remove(i);
@@ -132,7 +132,7 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
         }
         L::RemoveAt => {
             let index = emu.pop().as_i32()?;
-            with_list(emu, |l| {
+            with_receiver::<List, _>(emu, |l| {
                 let index = usize::try_from(index).ok().filter(|&i| i < l.items.len())?;
                 l.items.remove(index);
                 l.touch();
@@ -141,13 +141,15 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
         }
         L::GetItem => {
             let index = emu.pop().as_i32()?;
-            let item = with_list(emu, |l| l.items.get(usize::try_from(index).ok()?).cloned())?;
+            let item = with_receiver::<List, _>(emu, |l| {
+                l.items.get(usize::try_from(index).ok()?).cloned()
+            })?;
             emu.push(item);
         }
         L::SetItem => {
             let value = emu.pop();
             let index = emu.pop().as_i32()?;
-            with_list(emu, |l| {
+            with_receiver::<List, _>(emu, |l| {
                 let slot = l.items.get_mut(usize::try_from(index).ok()?)?;
                 *slot = value;
                 l.touch();
@@ -155,30 +157,30 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
             })?;
         }
         L::GetCount => {
-            let count = with_list(emu, |l| Some(l.items.len()))?;
+            let count = with_receiver::<List, _>(emu, |l| Some(l.items.len()))?;
             emu.push(Value::I32(count as i32));
         }
         L::Contains | L::IndexOf => {
             let value = emu.pop();
-            let found = with_list(emu, |l| l.position(&value))?;
+            let found = with_receiver::<List, _>(emu, |l| l.position(&value))?;
             emu.push(Value::I32(match (m, found) {
                 (L::Contains, found) => found.is_some() as i32,
                 (_, Some(i)) => i as i32,
                 (_, None) => -1,
             }));
         }
-        L::Clear => with_list(emu, |l| {
+        L::Clear => with_receiver::<List, _>(emu, |l| {
             l.items.clear();
             l.touch();
             Some(())
         })?,
-        L::Reverse => with_list(emu, |l| {
+        L::Reverse => with_receiver::<List, _>(emu, |l| {
             l.items.reverse();
             l.touch();
             Some(())
         })?,
         L::ToArray => {
-            let items = with_list(emu, |l| Some(l.items.clone()))?;
+            let items = with_receiver::<List, _>(emu, |l| Some(l.items.clone()))?;
             emu.push(Value::array(type_arg(callee, 0), items));
         }
         L::GetEnumerator => {
@@ -192,14 +194,7 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
 }
 
 fn list_receiver(emu: &mut Emulator) -> Option<Native> {
-    match pop_deref(emu) {
-        Value::Native(n) => n.with(|_: &List| ()).map(|_| n),
-        _ => None,
-    }
-}
-
-/// Pops the list receiver and runs `f` over it; `None` (abandon) if the
-/// receiver isn't a modeled list or `f` declines.
-fn with_list<R>(emu: &mut Emulator, f: impl FnOnce(&mut List) -> Option<R>) -> Option<R> {
-    list_receiver(emu)?.with_mut::<List, _>(f)?
+    let list = pop_deref(emu).into_native()?;
+    list.with(|_: &List| ())?;
+    Some(list)
 }

@@ -85,7 +85,7 @@ pub(super) fn call(method: WellKnownMethod, emu: &mut Emulator) -> Option<Intrin
         | W::Md5(Md5Method::ComputeHash)
         | W::HashAlgorithm(HashAlgorithmMethod::ComputeHash) => {
             let bytes = emu.pop().as_bytes()?;
-            let algo = emu.pop().as_native()?.with::<HashObject, _>(|h| h.algo)?;
+            let algo = emu.pop().with_native(|h: &HashObject| h.algo)?;
             emu.push(Value::byte_array(&algo.digest(&bytes)));
         }
         // `Algo.HashData(bytes)`: static, one argument.

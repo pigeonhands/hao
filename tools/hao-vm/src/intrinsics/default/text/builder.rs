@@ -121,10 +121,10 @@ pub(super) fn call(
         S::AppendFormat | S::AppendFormat2 | S::AppendFormatObjects
     ) {
         let text = pop_format_call(emu, callee)?;
-        (vec![Value::Str(text)], emu.pop().as_native()?)
+        (vec![Value::Str(text)], emu.pop().into_native()?)
     } else {
         let args = emu.pop_many(params.len());
-        (args, emu.pop().as_native()?)
+        (args, emu.pop().into_native()?)
     };
     let result = match m {
         S::AppendStr

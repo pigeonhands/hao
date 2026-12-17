@@ -677,12 +677,28 @@ impl Value {
         }
     }
 
-    /// The modeled native object ([`Native`] — a `StringBuilder`, stream, …), if
-    /// this is one. Clones the (`Rc`-backed, cheap) handle so it chains on a
-    /// popped value, e.g. `emu.pop().as_native()?`.
-    pub fn as_native(&self) -> Option<Native> {
+    /// The modeled native object ([`Native`]: a `StringBuilder`, stream, …), if
+    /// this is one.
+    pub fn into_native(self) -> Option<Native> {
         match self {
-            Value::Native(n) => Some(n.clone()),
+            Value::Native(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Runs `f` on the native object as a `T`: `None` when this isn't a native
+    /// value, or holds another type.
+    pub fn with_native<T: NativeObject, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {
+        match self {
+            Value::Native(n) => n.with(f),
+            _ => None,
+        }
+    }
+
+    /// Like [`with_native`](Self::with_native), with mutable access.
+    pub fn with_native_mut<T: NativeObject, R>(&self, f: impl FnOnce(&mut T) -> R) -> Option<R> {
+        match self {
+            Value::Native(n) => n.with_mut(f),
             _ => None,
         }
     }
@@ -808,5 +824,23 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
             std::cell::RefCell::new(ObjectState::new(td.clone())),
         )),
         _ => Value::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_native_downcasts_or_gives_none() {
+        let Value::Array(buf) = Value::array(None, vec![Value::I32(1); 3]) else {
+            unreachable!()
+        };
+        let stream = Value::Native(Native::new(ByteStream::new(buf, false)));
+        assert_eq!(stream.with_native(|s: &ByteStream| s.len()), Some(3));
+        // Another native type, and a value that isn't native.
+        assert_eq!(stream.with_native(|_: &ArrayEnumerator| ()), None);
+        assert_eq!(Value::I32(1).with_native(|s: &ByteStream| s.len()), None);
+        assert!(stream.into_native().is_some());
     }
 }

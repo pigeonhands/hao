@@ -39,17 +39,11 @@ impl NativeObject for Delegate {
 }
 
 fn pointer_of(value: &Value) -> Option<MemberToken> {
-    match value {
-        Value::Native(n) => n.with(|p: &FunctionPointer| p.method.clone()),
-        _ => None,
-    }
+    value.with_native(|p: &FunctionPointer| p.method.clone())
 }
 
 fn delegate_of(value: &Value) -> Option<Delegate> {
-    match value {
-        Value::Native(n) => n.with(|d: &Delegate| d.clone()),
-        _ => None,
-    }
+    value.with_native(|d: &Delegate| d.clone())
 }
 
 /// `ldftn method`, or `ldvirtftn method` on the object it pops: the pointer

@@ -125,10 +125,16 @@ pub(super) fn construct(
 /// The native object behind a popped receiver (a value-type enumerator is
 /// called through a pointer to its local, so that is followed first).
 fn receiver(emu: &mut Emulator) -> Option<Native> {
-    match pop_deref(emu) {
-        Value::Native(n) => Some(n),
-        _ => None,
-    }
+    pop_deref(emu).into_native()
+}
+
+/// Pops a collection receiver (following a managed pointer) and runs `f` over
+/// it as a `T`.
+pub(super) fn with_receiver<T: NativeObject, R>(
+    emu: &mut Emulator,
+    f: impl FnOnce(&mut T) -> Option<R>,
+) -> Option<R> {
+    pop_deref(emu).with_native_mut(f)?
 }
 
 /// The elements of an enumerable argument: a known array or any modeled

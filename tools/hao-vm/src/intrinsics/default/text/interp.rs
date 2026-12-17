@@ -17,7 +17,7 @@ use super::builder::StringBuilder;
 pub(super) fn new_builder(emu: &mut Emulator) -> Option<()> {
     // .ctor(int literalLength, int formattedCount, StringBuilder target)
     // on a `&handler` local; stack is [&handler, litLen, fmtCount, target].
-    let target = emu.pop().as_native()?;
+    let target = emu.pop().into_native()?;
     let _formatted_count = emu.pop().as_i32()?;
     let _literal_length = emu.pop().as_i32()?;
     let slot = pop_local_ref(emu)?;
@@ -77,7 +77,7 @@ pub(super) fn append_formatted(emu: &mut Emulator, callee: &MemberToken) -> Opti
 pub(super) fn to_string(emu: &mut Emulator) -> Option<()> {
     // ToStringAndClear() on an owned handler: take its accumulated text.
     let slot = pop_local_ref(emu)?;
-    let handler = emu.local(slot).as_native()?;
+    let handler = emu.local(slot).into_native()?;
     let taken = handler.with_mut::<InterpHandler, _>(InterpHandler::take_owned)?;
     emu.push(Value::Str(taken?));
     Some(())
@@ -93,7 +93,7 @@ fn pop_local_ref(emu: &mut Emulator) -> Option<usize> {
 /// Pops a `&handler` local-ref and appends `text` to whatever it writes into.
 fn interp_append(emu: &mut Emulator, text: &str) -> Option<()> {
     let slot = pop_local_ref(emu)?;
-    let handler = emu.local(slot).as_native()?;
+    let handler = emu.local(slot).into_native()?;
     handler
         .with_mut::<InterpHandler, _>(|h| h.append(text))?
         .then_some(())

@@ -7,8 +7,8 @@ use crate::emul::Emulator;
 use crate::intrinsics::Intrinsic;
 use crate::value::{zero_default, NativeObject, Value};
 
-use super::super::{member_param_count, pop_deref, type_arg, write_ref};
-use super::clr_equals;
+use super::super::{member_param_count, type_arg, write_ref};
+use super::{clr_equals, with_receiver};
 
 /// A modeled `Dictionary<TKey, TValue>`. Entries live in slots; a removed slot
 /// goes on a free list that the next insertion reuses (most recently freed
@@ -63,7 +63,7 @@ pub(super) fn call(
         D::Add | D::SetItem => {
             let value = emu.pop();
             let key = non_null(emu.pop())?;
-            with_dict(emu, |d| {
+            with_receiver::<Dictionary, _>(emu, |d| {
                 match d.find(&key)? {
                     Some(i) if matches!(m, D::SetItem) => d.slots[i] = Some((key, value)),
                     Some(_) => return None,
@@ -75,7 +75,7 @@ pub(super) fn call(
         // A missing key throws `KeyNotFoundException`.
         D::GetItem => {
             let key = non_null(emu.pop())?;
-            let value = with_dict(emu, |d| {
+            let value = with_receiver::<Dictionary, _>(emu, |d| {
                 let i = d.find(&key)??;
                 d.slots[i].as_ref().map(|(_, v)| v.clone())
             })?;
@@ -83,7 +83,7 @@ pub(super) fn call(
         }
         D::ContainsKey => {
             let key = non_null(emu.pop())?;
-            let found = with_dict(emu, |d| d.find(&key))?;
+            let found = with_receiver::<Dictionary, _>(emu, |d| d.find(&key))?;
             emu.push(Value::I32(found.is_some() as i32));
         }
         // `TryGetValue(key, out value)`: on a miss the out slot gets
@@ -91,7 +91,7 @@ pub(super) fn call(
         D::TryGetValue => {
             let out = emu.pop();
             let key = non_null(emu.pop())?;
-            let found = with_dict(emu, |d| {
+            let found = with_receiver::<Dictionary, _>(emu, |d| {
                 Some(
                     d.find(&key)?
                         .and_then(|i| d.slots[i].as_ref().map(|(_, v)| v.clone())),
@@ -111,7 +111,7 @@ pub(super) fn call(
                 return None;
             }
             let key = non_null(emu.pop())?;
-            let removed = with_dict(emu, |d| {
+            let removed = with_receiver::<Dictionary, _>(emu, |d| {
                 let found = d.find(&key)?;
                 if let Some(i) = found {
                     d.slots[i] = None;
@@ -122,10 +122,10 @@ pub(super) fn call(
             emu.push(Value::I32(removed as i32));
         }
         D::GetCount => {
-            let count = with_dict(emu, |d| Some(d.entries().count()))?;
+            let count = with_receiver::<Dictionary, _>(emu, |d| Some(d.entries().count()))?;
             emu.push(Value::I32(count as i32));
         }
-        D::Clear => with_dict(emu, |d| {
+        D::Clear => with_receiver::<Dictionary, _>(emu, |d| {
             *d = Dictionary::default();
             Some(())
         })?,
@@ -137,12 +137,4 @@ pub(super) fn call(
 
 fn non_null(key: Value) -> Option<Value> {
     (key != Value::Null).then_some(key)
-}
-
-/// Pops the dictionary receiver and runs `f` over it.
-fn with_dict<R>(emu: &mut Emulator, f: impl FnOnce(&mut Dictionary) -> Option<R>) -> Option<R> {
-    match pop_deref(emu) {
-        Value::Native(n) => n.with_mut::<Dictionary, _>(f)?,
-        _ => None,
-    }
 }
