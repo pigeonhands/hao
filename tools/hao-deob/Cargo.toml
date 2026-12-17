@@ -1,7 +1,7 @@
 [package]
 name = "hao-deob"
 authors = ["Sam M."]
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 description = "A static .NET deobfuscator built on hao: reads a Module, applies deobfuscation, returns a cleaned Module"
 license = "MIT"
@@ -11,8 +11,8 @@ readme = "README.md"
 keywords = ["dotnet", "deobfuscator", "confuserex", "reverse-engineering"]
 
 [dependencies]
-hao = { version = "0.0.23", path = "../../core/hao" }
-hao-vm = { version = "0.0.3", path = "../hao-vm" }
+hao = { version = "0.0.24", path = "../../core/hao" }
+hao-vm = { version = "0.0.4", path = "../hao-vm" }
 flate2 = "1"
 thiserror = "2"
 facet = { version = "0.50.0-rc.7", optional = true }
@@ -26,7 +26,7 @@ reflect = ["dep:facet", "hao/reflect"]
 # obfuscated sample assemblies to deobfuscate. The hao-deob library itself does
 # NOT depend on hao-obf — it reverse-engineers the formats it reverses (the VM
 # ISA in `passes::vm_isa`), so the two crates stay independent adversaries.
-hao-obf = { version = "0.0.3", path = "../hao-obf" }
+hao-obf = { version = "0.0.4", path = "../hao-obf" }
 # For asserting the compressor's packed payload is encrypted (not a standalone
 # raw-DEFLATE stream) in the round-trip test.
 flate2 = "1"

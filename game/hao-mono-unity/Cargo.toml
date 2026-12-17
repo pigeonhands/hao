@@ -18,6 +18,6 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-hao = { version = "0.0.23", path = "../../core/hao" }
-hao-runtime = { version = "0.0.20", path = "../../runtime/hao-runtime", default-features = false, features = ["mono"] }
+hao = { version = "0.0.24", path = "../../core/hao" }
+hao-runtime = { version = "0.0.21", path = "../../runtime/hao-runtime", default-features = false, features = ["mono"] }
 tracing = "0.1.45"

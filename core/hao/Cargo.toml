@@ -4,7 +4,7 @@ authors = ["Sam M."]
 categories = ["parsing"]
 keywords = ["dotnet", "managed", "csharp", "netcore",  "dnlib"]
 
-version = "0.0.23"
+version = "0.0.24"
 edition = "2021"
 description = "Read, edit, create and write .net assemblies"
 license = "MIT"
@@ -15,7 +15,7 @@ readme = "README.md"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-hao-macros = { version = "0.0.1", path = "../hao-macros" }
+hao-macros = { version = "0.0.2", path = "../hao-macros" }
 thiserror = "2"
 pewter = "0.0.13"
 strum = { version = "0.28", features = ["derive"] }
