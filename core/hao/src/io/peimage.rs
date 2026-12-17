@@ -74,6 +74,42 @@ impl<'a> PEImage<'a> {
         Ok(DataReader::new(data))
     }
 
+    /// Reads `size` bytes at `rva`, zero-filling any part that falls past a
+    /// section's raw data but still within its `virtual_size`.
+    ///
+    /// A section may reserve more virtual space than it stores on disk
+    /// (`virtual_size` > `size_of_raw_data`); the loader maps that tail as
+    /// zeroes at run time. A `FieldRVA` pointing into such a tail — the
+    /// "virtual segment" obfuscation trick, which hides a field initializer
+    /// from tools that read straight from the file — would make the plain
+    /// [`create_reader`](Self::create_reader) fail with [`BadRva`](HaoError::BadRva)
+    /// because no bytes back the address. Modelling the zero-fill instead lets
+    /// the initializer read back as the zeroes the runtime would see.
+    ///
+    /// Unlike the missing-heap / header-shrink tolerances this needs no opt-in:
+    /// returning zeroes for a virtual tail is what the runtime does, not a
+    /// lenient guess. Fails with [`BadRva`](HaoError::BadRva) only when `rva` is
+    /// in no section, or the span runs past the section's virtual end.
+    pub fn read_virtual_slice(&self, rva: u32, size: usize) -> Result<Vec<u8>> {
+        let section = self.rva_to_section(rva).ok_or(HaoError::BadRva(rva))?;
+        let offset = (rva - section.row.virtual_address) as usize;
+        // The effective in-memory extent: older linkers leave `virtual_size` 0
+        // and rely on `size_of_raw_data`, so take whichever reaches further.
+        let virtual_end =
+            (section.row.virtual_size as usize).max(section.row.size_of_raw_data as usize);
+        if offset.checked_add(size).is_none_or(|end| end > virtual_end) {
+            return Err(HaoError::BadRva(rva));
+        }
+
+        let mut out = vec![0u8; size];
+        // Copy whatever physical bytes the section actually stores here; the
+        // remainder of `out` stays zero (the virtual tail).
+        let physical = section.get_data(rva as usize);
+        let n = physical.len().min(size);
+        out[..n].copy_from_slice(&physical[..n]);
+        Ok(out)
+    }
+
     /// Reads the CLI (COR20) header, which locates the metadata, resources and
     /// strong-name signature. Fails with [`NotDotNetBinary`](HaoError::NotDotNetBinary)
     /// for a native image.
@@ -155,6 +191,76 @@ mod tests {
         assert!(image.create_reader(rva, Some(4)).is_ok());
         assert!(matches!(
             image.create_reader(rva, Some(usize::MAX)),
+            Err(HaoError::BadRva(_))
+        ));
+    }
+
+    #[test]
+    fn read_virtual_slice_zero_fills_the_section_tail() {
+        // Write a real module, then shrink `.text`'s raw size so the section
+        // keeps its virtual extent but loses the backing bytes at the end — the
+        // shape a `.virtual` FieldRVA segment exploits. (Real content lives in
+        // that lost tail, so the module no longer *loads*, but this test drives
+        // the PE reader directly, which is all that matters here.)
+        let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let mut bytes = module.write().unwrap();
+
+        // Locate `.text` by the section that holds the metadata, and read its
+        // real geometry (virtual_size can be smaller or larger than the
+        // file-aligned raw size, so derive the shrink from it).
+        let (va, vsize, raw_off) = {
+            let image = PEImage::load_bytes(&bytes).unwrap();
+            let md_rva = image.read_clr_rt_header().unwrap().metadata.virtual_address;
+            let s = image.rva_to_section(md_rva).unwrap();
+            (
+                s.row.virtual_address,
+                s.row.virtual_size,
+                s.row.pointer_to_raw_data,
+            )
+        };
+        assert!(vsize >= 32, "need a section big enough to split");
+        // Back only the first half on disk; the rest becomes a zero-filled tail.
+        let shrunk_raw = vsize / 2;
+        // Patch size_of_raw_data in the section header (name[8] + vsize[4] +
+        // va[4] then size_of_raw_data[4] at offset 16).
+        let hdr = bytes
+            .windows(8)
+            .position(|w| w == b".text\0\0\0")
+            .expect(".text section header");
+        bytes[hdr + 16..hdr + 20].copy_from_slice(&shrunk_raw.to_le_bytes());
+        // Keep the header's reported offset in sync with what we measured.
+        assert_eq!(
+            u32::from_le_bytes(bytes[hdr + 20..hdr + 24].try_into().unwrap()),
+            raw_off
+        );
+
+        let image = PEImage::load_bytes(&bytes).unwrap();
+        let section = image.rva_to_section(va).unwrap();
+        assert_eq!(section.row.size_of_raw_data, shrunk_raw);
+
+        let tail_rva = va + shrunk_raw + 8;
+        assert!(tail_rva < va + vsize);
+
+        // The scenario must be real: the plain reader cannot read the tail at
+        // all (no bytes back it) — that failure is exactly what the zero-fill
+        // reader exists to handle. Without this, the test would be vacuous.
+        assert!(image.create_reader(tail_rva, Some(16)).is_err());
+
+        // The fix: an address wholly inside the tail reads back as zeroes...
+        assert_eq!(
+            image.read_virtual_slice(tail_rva, 16).unwrap(),
+            vec![0u8; 16]
+        );
+        // ...the start of the section still reads its real backing bytes...
+        assert_eq!(image.read_virtual_slice(va, 8).unwrap(), section.data[..8]);
+        // ...a span straddling the raw/virtual boundary keeps the real bytes and
+        // zero-fills only the part past the raw end...
+        let straddle = image.read_virtual_slice(va + shrunk_raw - 4, 8).unwrap();
+        assert_eq!(&straddle[..4], &section.data[shrunk_raw as usize - 4..]);
+        assert_eq!(&straddle[4..], &[0u8; 4]);
+        // ...and reading past the section's virtual end still fails.
+        assert!(matches!(
+            image.read_virtual_slice(va, vsize as usize + 1),
             Err(HaoError::BadRva(_))
         ));
     }

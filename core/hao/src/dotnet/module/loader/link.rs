@@ -286,12 +286,10 @@ impl Loader<'_> {
                 // open the module.
                 None => continue,
             };
-            let data = self
-                .md
-                .pe_image
-                .create_reader(row.rva, None)?
-                .read_slice(size)?
-                .to_vec();
+            // `read_virtual_slice` (not `create_reader`) so a FieldRVA pointing
+            // into a section's zero-filled virtual tail — the virtual-segment
+            // trick — reads back as zeroes instead of failing.
+            let data = self.md.pe_image.read_virtual_slice(row.rva, size)?;
             field.get_mut().initial_value = Some(data);
         }
         Ok(())
