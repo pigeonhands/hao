@@ -1,13 +1,32 @@
-//! `System.Runtime.CompilerServices.RuntimeHelpers` intrinsics.
+//! `System.Runtime.CompilerServices` intrinsics: `RuntimeHelpers`, and the
+//! `DefaultInterpolatedStringHandler` C# lowers `$"..."` to, which the text
+//! module models with the other interpolated-string handler.
 
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
-use hao::prelude::well_known::RuntimeHelpersMethod;
+use hao::prelude::well_known::{RuntimeHelpersMethod, WellKnownMethod};
 
 use crate::emul::Emulator;
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
 use crate::value::{Array, Value};
 
 pub(super) fn call(
+    method: WellKnownMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+    code: &[Instruction],
+    pc: usize,
+    intrinsics: &DefaultIntrinsics,
+) -> Option<Intrinsic> {
+    match method {
+        WellKnownMethod::RuntimeHelpers(m) => runtime_helpers(m, emu, code, pc),
+        WellKnownMethod::DefaultInterpolatedStringHandler(_) => {
+            super::text::call(method, emu, callee, intrinsics)
+        }
+        _ => Some(Intrinsic::Unhandled),
+    }
+}
+
+fn runtime_helpers(
     m: RuntimeHelpersMethod,
     emu: &mut Emulator,
     code: &[Instruction],

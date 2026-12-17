@@ -26,8 +26,8 @@ pub use collections::{Dictionary, HashSet, List, Queue, Stack};
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{
-    ExceptionConstructor, ExceptionMethod, MemoryStreamMethod, StringBuilderMethod, StringMethod,
-    WellKnownField, WellKnownMethod,
+    ExceptionConstructor, MemoryStreamMethod, StringBuilderMethod, StringMethod, WellKnownField,
+    WellKnownMethod, WellKnownNamespace,
 };
 
 use crate::emul::Emulator;
@@ -116,7 +116,7 @@ fn answer(outcome: Option<Intrinsic>) -> Intrinsic {
 
 impl Intrinsics for DefaultIntrinsics<'_> {
     fn call(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
-        use WellKnownMethod as W;
+        use WellKnownNamespace as N;
         let IntrinsicCall {
             emu,
             token: callee,
@@ -130,50 +130,20 @@ impl Intrinsics for DefaultIntrinsics<'_> {
                 exceptions::base_ctor(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
             );
         }
-        answer(match method {
-            W::RuntimeHelpers(m) => compiler_services::call(m, emu, code, pc),
-            W::Encoding(_)
-            | W::StringBuilder(_)
-            | W::AppendInterpolatedStringHandler(_)
-            | W::DefaultInterpolatedStringHandler(_) => text::call(method, emu, callee, self),
-            W::Stream(_) | W::MemoryStream(_) | W::File(_) | W::Assembly(_) => {
-                io::call(method, emu, self)
+        answer(match method.namespace() {
+            N::System | N::SystemNumerics => system::call(method, emu, callee, self),
+            N::SystemText => text::call(method, emu, callee, self),
+            N::SystemIo => io::call(method, emu, self),
+            N::SystemCollectionsGeneric => collections::call(method, emu, callee),
+            N::SystemReflection => reflection::call(method, emu, code, pc, self),
+            N::SystemRuntimeCompilerServices => {
+                compiler_services::call(method, emu, callee, code, pc, self)
             }
-            W::Math(_)
-            | W::Buffer(_)
-            | W::Array(_)
-            | W::String(_)
-            | W::Object(_)
-            | W::Int32(_)
-            | W::Int64(_)
-            | W::UInt32(_)
-            | W::Byte(_)
-            | W::Char(_)
-            | W::Enum(_)
-            | W::Convert(_)
-            | W::BitConverter(_)
-            | W::BitOperations(_) => system::call(method, emu, callee),
-            W::IEnumerableT(_)
-            | W::IEnumeratorT(_)
-            | W::ListEnumerator(_)
-            | W::IDisposable(_)
-            | W::ListT(_)
-            | W::DictionaryT(_)
-            | W::HashSetT(_)
-            | W::QueueT(_)
-            | W::StackT(_) => collections::call(method, emu, callee),
-            W::MethodBase(_) | W::FieldInfo(_) => reflection::call(method, emu, code, pc),
-            W::Environment(m) => return system::environment::call(m, self),
-            W::Exception(ExceptionMethod::GetMessage) => {
-                exceptions::get_message(emu).map(|()| Intrinsic::Applied)
-            }
-            W::Interlocked(_) | W::Volatile(_) | W::Monitor(_) | W::Thread(_) => {
-                threading::call(method, emu, callee)
-            }
+            N::SystemThreading => threading::call(method, emu, callee),
             #[cfg(feature = "hashing")]
-            W::Sha256(_) | W::Sha1(_) | W::Md5(_) | W::HashAlgorithm(_) => {
-                crypto::call(method, emu)
-            }
+            N::SystemSecurityCryptography => crypto::call(method, emu),
+            // No method of another namespace is modeled: the call's generic
+            // fallback runs.
             _ => Some(Intrinsic::Unhandled),
         })
     }

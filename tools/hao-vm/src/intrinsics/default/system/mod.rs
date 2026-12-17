@@ -1,16 +1,19 @@
 //! Core `System` intrinsics: `Math`, `Buffer`, `Array`, `String`, `Convert`,
-//! `BitConverter`, `BitOperations`, `Object`, `Char` and the integer types.
+//! `BitConverter`, `Object`, `Char`, `Enum`, `Environment`, `Exception` and the
+//! integer types, plus `System.Numerics.BitOperations`. `IDisposable.Dispose` is
+//! modeled by the collections module, with the enumerators it disposes.
 //!
 //! Overloads that share an implementation share an arm, which reads the call's
 //! own parameter types or argument count (see [`member_param_count`]).
 
 use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
-    ByteMethod, EnumMethod, Int32Method, Int64Method, ObjectMethod, UInt32Method, WellKnownMethod,
+    ByteMethod, EnumMethod, ExceptionMethod, Int32Method, Int64Method, ObjectMethod, UInt32Method,
+    WellKnownMethod,
 };
 
 use crate::emul::Emulator;
-use crate::intrinsics::Intrinsic;
+use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
 use crate::value::{ObjectVirtual, Value};
 
 use super::member_param_count;
@@ -21,7 +24,7 @@ mod bits;
 mod buffer;
 mod char;
 mod convert;
-pub(super) mod environment;
+mod environment;
 mod integer;
 mod math;
 mod number;
@@ -29,12 +32,12 @@ mod string;
 
 pub(crate) use string::{newobj_string, pop_format_call};
 
-/// A `System` method: `Math`, `Buffer`, `Array`, `String`, `Convert`,
-/// `BitConverter`, `BitOperations`, `Object`, `Char`, `Enum` or an integer type.
+/// A `System` (or `System.Numerics`) method.
 pub(super) fn call(
     method: WellKnownMethod,
     emu: &mut Emulator,
     callee: &MemberToken,
+    intrinsics: &DefaultIntrinsics,
 ) -> Option<Intrinsic> {
     use integer::{member_of, Kind};
     use WellKnownMethod as W;
@@ -43,6 +46,11 @@ pub(super) fn call(
     };
     match method {
         W::Math(m) => math::call(m, emu, callee),
+        W::Environment(m) => Some(environment::call(m, intrinsics)),
+        W::Exception(ExceptionMethod::GetMessage) => {
+            super::exceptions::get_message(emu).map(|()| Intrinsic::Applied)
+        }
+        W::IDisposable(_) => super::collections::call(method, emu, callee),
         W::Convert(m) => convert::call(m, emu, callee),
         W::BitConverter(m) => bitconverter::call(m, emu, callee),
         W::BitOperations(m) => bits::call(m, emu, callee),

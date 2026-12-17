@@ -9,10 +9,7 @@ use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
 use crate::value::Value;
 
 /// `ProcessorCount` and `NewLine` are no-argument static getters.
-pub(in crate::intrinsics::default) fn call(
-    m: EnvironmentMethod,
-    intrinsics: &DefaultIntrinsics,
-) -> Intrinsic {
+pub(super) fn call(m: EnvironmentMethod, intrinsics: &DefaultIntrinsics) -> Intrinsic {
     match m {
         EnvironmentMethod::GetProcessorCount => {
             Intrinsic::Value(Value::I32(intrinsics.env.processor_count()))
