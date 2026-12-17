@@ -265,6 +265,29 @@ let bytes = module.write_with_options(
 See [`examples/metadata_edit.rs`](examples/metadata_edit.rs) and
 [`examples/write_customization.rs`](examples/write_customization.rs).
 
+## Preserving tokens and streams
+
+By default a write rebuilds the metadata and reassigns every RID, so tokens can shift between input
+and output. `WriterOptions::preserve()` keeps the module as close to the original as possible:
+
+```rust
+use hao::dotnet::WriterOptions;
+use hao::prelude::*;
+
+let module = Module::from_path_no_resolve("Sample.dll")?;
+let bytes = module.write_with_options(WriterOptions::default().preserve())?;
+```
+
+It does two things. It emits the primary tables in their original RID order, so a round-trip keeps
+every type/method/field **token** — useful for patching tools and PDB-referenced tokens. If an edit
+has made the model non-preservable (a row added or removed, members moved between types) it falls
+back transparently to the normal rebuild. It also carries through any metadata **stream** hao
+doesn't model — an embedded `#Pdb`, an obfuscator's private stream — which a plain write would drop.
+(Note: in practice hao's plain rebuild already preserves tokens for most well-formed assemblies,
+since it walks types depth-first; `preserve()` matters for assemblies whose on-disk table order
+differs, and for the stream passthrough. The stream copy is byte-faithful, so a stream that encodes
+heap/table offsets keeps its bytes but not its referents if the rebuild moved them.)
+
 ## Strong-name signing
 
 The `signing` feature adds strong-name signing to the write path. Parse a CAPI key blob (the raw
