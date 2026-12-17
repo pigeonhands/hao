@@ -1450,3 +1450,38 @@ fn generic_method_import_instantiates_a_method_spec() {
         .expect("a MethodSpec call");
     assert_eq!(spec.get().instantiation, vec![TypeSig::INT32]);
 }
+
+/// A value-type group (`List<T>.Enumerator`, a nested struct) types its locals
+/// `valuetype`, so an instance call loads the receiver's address (`ldloca`).
+#[test]
+fn value_type_group_receiver_is_passed_by_address() {
+    use hao::prelude::well_known::{
+        ListEnumeratorMethod, ListNestedType, ListTMethod, SystemCollectionsGenericType,
+    };
+    let mut module = test_module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import {
+            class List<i32> = SystemCollectionsGenericType::List_1 {
+                ctor ListTMethod::New, ListTMethod::GetEnumerator,
+            }
+            class Enumerator<i32> = ListNestedType::Enumerator { ListEnumeratorMethod::MoveNext }
+        }
+        result: bool,
+        body {
+            let l: List<i32> = new List<i32>();
+            let it: Enumerator<i32> = l.GetEnumerator();
+            return it.MoveNext();
+        },
+    }
+    .unwrap();
+    let ops: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+    let at = ops
+        .iter()
+        .position(|&o| o == OpCode::Call)
+        .expect("MoveNext call");
+    assert!(
+        matches!(ops[at - 1], OpCode::Ldloca | OpCode::Ldloca_S),
+        "{ops:?}"
+    );
+}

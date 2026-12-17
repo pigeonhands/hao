@@ -1031,11 +1031,14 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                 methods,
             } => {
                 // Bind the (open, for a generic group) type as a `TypeSig`, usable in
-                // signatures and as the open of a `Name<Args>` local type.
+                // signatures and as the open of a `Name<Args>` local type. The
+                // registry import references a nested type through its enclosing
+                // type and makes a value type `valuetype`, so a struct local (a
+                // `List<T>.Enumerator`) is called through its address.
                 out.extend(quote! {
                     #[allow(non_snake_case, unused_variables)]
                     let #type_name: ::hao::dotnet::signature::TypeSig =
-                        ::hao::dotnet::signature::TypeSig::class(__module.corlib_type(#ty)?);
+                        ::hao::dotnet::entries::well_known::RegistryImport::import_into(#ty, __module)?;
                 });
                 let arg_sigs: Vec<TokenStream> = type_args.iter().map(|a| a.type_sig()).collect();
                 for (m, kind, wk) in methods {
