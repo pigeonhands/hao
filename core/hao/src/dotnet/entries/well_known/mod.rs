@@ -54,6 +54,9 @@ pub use module::{AssemblyName, WellKnownModule};
 #[doc(hidden)]
 pub mod const_str;
 
+mod registry;
+pub use registry::{MethodRegistry, NamespaceRegistry, TypeRegistry};
+
 mod namespaces;
 pub use namespaces::{WellKnown, WellKnownNamespace};
 

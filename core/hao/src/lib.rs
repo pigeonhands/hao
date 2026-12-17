@@ -156,6 +156,10 @@ pub use hao_macros::callchain;
 /// (`TypeName` + `is_value_type`) it implements.
 pub use hao_macros::TypeRegistry;
 
+// The registry traits share the derives' names, so `use hao::TypeRegistry;`
+// brings in both.
+pub use dotnet::entries::well_known::{MethodRegistry, NamespaceRegistry, TypeRegistry};
+
 /// Derive a *namespace registry* for an enum naming .NET namespaces, generating
 /// the aggregate type enum (hao's `WellKnown`) from the type registries it lists.
 ///

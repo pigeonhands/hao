@@ -407,8 +407,57 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
     // `to_well_known` / `From<Self> for WellKnown` for a BCL sub-enum are generated
     // by the `NamespaceRegistry` derive that lists it.
 
+    // The trait: `from_nested_in` matches a nested variant by its name and its
+    // enclosing type's metadata namespace and name.
+    let nested_in_checks = variants.iter().filter_map(|v| {
+        let encl = v.nested_in.as_ref()?;
+        let id = &v.ident;
+        let meta = v.metadata_name();
+        let encl = if is_sibling(encl) {
+            let eid = encl.get_ident().unwrap();
+            quote!(Self::#eid)
+        } else {
+            quote!(#encl)
+        };
+        Some(quote! {
+            if name == #meta && is_enclosing(#encl.metadata_namespace(), #encl.metadata_name()) {
+                return ::core::option::Option::Some(Self::#id);
+            }
+        })
+    });
+
     quote! {
         #namespace_from
+
+        impl ::hao::dotnet::entries::well_known::TypeRegistry for #name {
+            type Module = #module_ret_ty;
+            const NAMESPACE: &'static str = <#name>::NAMESPACE;
+
+            fn metadata_namespace(&self) -> &'static str {
+                <#name>::metadata_namespace(self)
+            }
+
+            fn metadata_name(&self) -> &'static str {
+                <#name>::metadata_name(self)
+            }
+
+            fn module(&self) -> #module_ret_ty {
+                <#name>::module(self)
+            }
+
+            fn from_full_name(namespace: &str, name: &str) -> ::core::option::Option<Self> {
+                <#name>::from_full_name(namespace, name)
+            }
+
+            #[allow(unused_variables)]
+            fn from_nested_in(
+                name: &str,
+                is_enclosing: impl ::core::ops::Fn(&str, &str) -> bool,
+            ) -> ::core::option::Option<Self> {
+                #(#nested_in_checks)*
+                ::core::option::Option::None
+            }
+        }
 
         impl #name {
             /// The .NET namespace these types live in (a nested type's is its

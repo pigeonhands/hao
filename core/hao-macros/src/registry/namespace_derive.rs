@@ -32,24 +32,31 @@ struct NamespaceVariant {
     nested: Vec<(Ident, Path)>,
 }
 
-/// The `#[registry(..)]` on the enum: the aggregate and its `module()` type.
+/// The `#[registry(..)]` on the enum: the aggregate, its `module()` type, and
+/// an optional `from_type = path` that replaces the aggregate's
+/// `TypeRegistry::from_type`.
 struct Container {
     aggregate: Ident,
     module: TokenStream,
+    from_type: Option<Path>,
 }
 
 fn parse_container(input: &DeriveInput) -> syn::Result<Container> {
     let mut aggregate = None;
     let mut module = None;
+    let mut from_type = None;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("registry")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("types") {
                 aggregate = Some(meta.value()?.parse::<Ident>()?);
+            } else if meta.path.is_ident("from_type") {
+                from_type = Some(meta.value()?.parse::<Path>()?);
             } else if meta.path.is_ident("module") {
                 let path: Path = meta.value()?.parse()?;
                 module = Some(quote!(#path));
             } else {
-                return Err(meta.error("expected `types = Aggregate` or `module = Type`"));
+                return Err(meta
+                    .error("expected `types = Aggregate`, `module = Type` or `from_type = path`"));
             }
             Ok(())
         })?;
@@ -64,6 +71,7 @@ fn parse_container(input: &DeriveInput) -> syn::Result<Container> {
         aggregate,
         module: module
             .unwrap_or_else(|| quote!(::hao::dotnet::entries::well_known::WellKnownModule)),
+        from_type,
     })
 }
 
@@ -137,6 +145,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let Container {
         aggregate: agg,
         module,
+        from_type,
     } = parse_container(input)?;
     let namespaces = data
         .variants
@@ -223,6 +232,27 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let is_value_type = delegate(quote!(
         <_ as ::hao::dotnet::entries::well_known::TypeName>::is_value_type(t)
     ));
+    let metadata_namespace = delegate(quote!(t.metadata_namespace()));
+    let metadata_name = delegate(quote!(t.metadata_name()));
+    let import = delegate(quote!(
+        ::hao::dotnet::entries::well_known::RegistryImport::import_into(t, module)
+    ));
+    let nested_in_tries = wrapped.iter().map(|(v, ty, _, _)| {
+        quote! {
+            if let ::core::option::Option::Some(t) =
+                <#ty as ::hao::dotnet::entries::well_known::TypeRegistry>::from_nested_in(name, &is_enclosing)
+            {
+                return ::core::option::Option::Some(#agg::#v(t));
+            }
+        }
+    });
+    let from_type_override = from_type.map(|f| {
+        quote! {
+            fn from_type(ty: &::hao::dotnet::entries::TypeDefOrRef) -> ::core::option::Option<Self> {
+                #f(ty)
+            }
+        }
+    });
     let conversions = wrapped.iter().map(|(v, ty, _, _)| {
         quote! {
             impl #ty {
@@ -343,6 +373,66 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn is_value_type(&self) -> bool {
                 #is_value_type
             }
+        }
+
+        impl ::hao::dotnet::entries::well_known::NamespaceRegistry for #ns {
+            type Types = #agg;
+            const ALL: &'static [Self] = <#ns>::ALL;
+
+            fn name(self) -> &'static str {
+                <#ns>::name(self)
+            }
+
+            fn from_name(name: &str) -> ::core::option::Option<Self> {
+                <#ns>::from_name(name)
+            }
+
+            fn of(ty: #agg) -> Self {
+                ty.namespace()
+            }
+        }
+
+        impl ::hao::dotnet::entries::well_known::RegistryImport for #agg {
+            type Imported = ::hao::dotnet::signature::TypeSig;
+
+            fn import_into(
+                self,
+                module: &mut ::hao::Module,
+            ) -> ::hao::error::Result<Self::Imported> {
+                #import
+            }
+        }
+
+        impl ::hao::dotnet::entries::well_known::TypeRegistry for #agg {
+            type Module = #module;
+            // The aggregate spans namespaces.
+            const NAMESPACE: &'static str = "";
+
+            fn metadata_namespace(&self) -> &'static str {
+                #metadata_namespace
+            }
+
+            fn metadata_name(&self) -> &'static str {
+                #metadata_name
+            }
+
+            fn module(&self) -> #module {
+                <#agg>::module(self)
+            }
+
+            fn from_full_name(namespace: &str, name: &str) -> ::core::option::Option<Self> {
+                <#agg>::from_full_name(namespace, name)
+            }
+
+            fn from_nested_in(
+                name: &str,
+                is_enclosing: impl ::core::ops::Fn(&str, &str) -> bool,
+            ) -> ::core::option::Option<Self> {
+                #(#nested_in_tries)*
+                ::core::option::Option::None
+            }
+
+            #from_type_override
         }
 
         impl ::core::convert::From<#agg> for #ns {

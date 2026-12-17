@@ -5,13 +5,29 @@
 //! the two both ways.
 
 use super::*;
+use crate::dotnet::entries::TypeDefOrRef;
 use crate::NamespaceRegistry;
+
+/// The well-known type `ty` names. A type reference must come from a BCL
+/// assembly (corlib or a well-known one), so a same-named type of another
+/// library isn't mistaken for it; a constructed generic (`IEnumerable<int>`)
+/// names its open type.
+fn bcl_type(ty: &TypeDefOrRef) -> Option<WellKnown> {
+    match ty {
+        TypeDefOrRef::TypeRef(r) => r.get().well_known(),
+        TypeDefOrRef::TypeDef(d) => {
+            let d = d.get();
+            WellKnown::from_full_name(&d.namespace, &d.name)
+        }
+        TypeDefOrRef::TypeSpec(s) => bcl_type(s.get().signature.type_def_or_ref()?),
+    }
+}
 
 /// A .NET namespace with well-known types. [`WellKnown::namespace`] and
 /// [`WellKnownMethod::namespace`] give the one a type or method is declared in.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, NamespaceRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(types = WellKnown)]
+#[registry(types = WellKnown, from_type = bcl_type)]
 #[aggregate(doc = " A well-known .NET type, grouped by namespace. `full_name`, `type_name` and")]
 #[aggregate(doc = " the registries' `name` strip the generic arity suffix (``Nullable`1`` ->")]
 #[aggregate(doc = " `Nullable`); `from_full_name` expects it.")]

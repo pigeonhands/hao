@@ -470,6 +470,47 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
 
+    // The trait, when the declaring type's registry is known.
+    let trait_impl = declaring_type.as_ref().map(|ty| {
+        quote! {
+            impl ::hao::dotnet::entries::well_known::MethodRegistry for #name {
+                type Declaring = #ty;
+
+                fn declaring(&self) -> #ty {
+                    #on
+                }
+
+                fn method_name(&self) -> &'static str {
+                    <#name>::method_name(self)
+                }
+
+                fn is_instance(&self) -> bool {
+                    <#name>::is_instance(self)
+                }
+
+                fn param_count(&self) -> i32 {
+                    <#name>::param_count(self)
+                }
+
+                fn generic_param_count(&self) -> u32 {
+                    <#name>::generic_param_count(self)
+                }
+
+                fn from_declaring_name_and_params(
+                    declaring: #ty,
+                    name: &str,
+                    params: &[::hao::dotnet::signature::TypeSig],
+                ) -> ::core::option::Option<Self> {
+                    // A registry of fieldless variants: same variant, same type.
+                    if ::core::mem::discriminant(&declaring) != ::core::mem::discriminant(&#on) {
+                        return ::core::option::Option::None;
+                    }
+                    <#name>::from_name_and_params(name, params)
+                }
+            }
+        }
+    });
+
     // `From<Self> for WellKnownMethod`, folding a built-in catalog group into the
     // aggregate (e.g. `WellKnownMethod::Console(self)`).
     let member_of_impl = member_of.as_ref().map(|variant| {
@@ -485,6 +526,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     });
 
     Ok(quote! {
+        #trait_impl
+
         impl #name {
             /// The method's metadata name.
             pub const fn method_name(&self) -> &'static str {

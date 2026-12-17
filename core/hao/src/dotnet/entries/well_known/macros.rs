@@ -223,6 +223,38 @@ macro_rules! well_known_methods_aggregate {
             }
         }
 
+        impl crate::dotnet::entries::well_known::MethodRegistry for WellKnownMethod {
+            type Declaring = WellKnown;
+
+            fn declaring(&self) -> WellKnown {
+                WellKnownMethod::declaring(*self)
+            }
+
+            fn method_name(&self) -> &'static str {
+                WellKnownMethod::method_name(*self)
+            }
+
+            fn is_instance(&self) -> bool {
+                WellKnownMethod::is_instance(*self)
+            }
+
+            fn param_count(&self) -> i32 {
+                WellKnownMethod::param_count(*self)
+            }
+
+            fn generic_param_count(&self) -> u32 {
+                WellKnownMethod::generic_param_count(*self)
+            }
+
+            fn from_declaring_name_and_params(
+                declaring: WellKnown,
+                name: &str,
+                params: &[crate::dotnet::signature::TypeSig],
+            ) -> Option<WellKnownMethod> {
+                WellKnownMethod::from_declaring_name_and_params(declaring, name, params)
+            }
+        }
+
         // The aggregate imports by dispatching to the wrapped sub-enum's derived
         // `RegistryImport`, so `import_well_known_method` goes through one path.
         impl crate::dotnet::entries::well_known::RegistryImport for WellKnownMethod {
