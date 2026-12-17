@@ -235,6 +235,13 @@ base types, its interface implementations (by name or by explicit `.override`) a
 `newslot` method starts. That includes an in-module override of a BCL virtual, such as
 `ToString` or `Exception.Message`.
 
+Delegates and function pointers work too. `ldftn` and `ldvirtftn` take a method's address
+(`ldvirtftn` resolves the receiver's override), and `newobj` of a delegate type over it builds
+the delegate. A delegate's `Invoke`, and `calli` on a pointer, run as a direct call of the
+method it holds, with the delegate's target as `this` for an instance method. So a delegate
+reaches an in-module method, a modeled BCL method or the unmodeled-call fallback, like a
+direct call.
+
 ## Collections
 
 `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>` and `Stack<T>` are modeled as native

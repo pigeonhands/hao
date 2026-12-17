@@ -216,7 +216,14 @@ pub(super) fn builtin_step_inner(
         // `newobj` of an in-module type: allocate the instance and run its
         // constructor over it. A BCL type we can't model yields an `Unknown`
         // instance (its ctor args consumed per the signature).
+        OpCode::Ldftn | OpCode::Ldvirtftn => {
+            delegates::load_function(insn, emu)?;
+            pc + 1
+        }
         OpCode::Newobj => {
+            if delegates::construct(insn, emu).is_some() {
+                return Some(Step::Advance);
+            }
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
             if let Some(ctor) = intrinsics::recognize_ctor(insn) {
@@ -235,7 +242,14 @@ pub(super) fn builtin_step_inner(
             }
             pc + 1
         }
-        OpCode::Call | OpCode::Callvirt => {
+        OpCode::Call | OpCode::Callvirt | OpCode::Calli => {
+            // A call through a delegate or function pointer runs as a call of
+            // the method it holds.
+            let redirected = delegates::redirect(insn, emu);
+            if insn.opcode == OpCode::Calli && redirected.is_none() {
+                return None;
+            }
+            let insn = redirected.as_ref().unwrap_or(insn);
             if let Some(method) = dispatch::override_for(insn, emu) {
                 let result = invoke(&method, emu, opts, statics, depth, report);
                 return called(result, emu);

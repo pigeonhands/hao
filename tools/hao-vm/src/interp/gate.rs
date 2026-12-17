@@ -37,6 +37,9 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                         | OpCode::Ldloca_S
                         | OpCode::Initobj
                         | OpCode::Sizeof
+                        | OpCode::Ldftn
+                        | OpCode::Ldvirtftn
+                        | OpCode::Calli
                 )
                 // Instance-field access on a modeled object, of a field it
                 // can name (a FieldDef, or a MemberRef on an in-module type).

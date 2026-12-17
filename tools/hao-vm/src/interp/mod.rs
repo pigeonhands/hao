@@ -30,6 +30,7 @@ use hao::prelude::well_known::SystemType;
 
 mod call;
 mod casts;
+mod delegates;
 mod dispatch;
 mod eh;
 mod gate;
@@ -40,6 +41,7 @@ mod tests;
 
 pub use call::callee_method;
 use call::*;
+pub use delegates::{Delegate, FunctionPointer};
 pub use gate::{is_interpretable, is_interpretable_with_statics};
 pub use options::*;
 pub use step::builtin_step;

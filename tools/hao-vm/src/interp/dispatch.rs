@@ -117,10 +117,16 @@ pub(super) fn override_for(insn: &Instruction, emu: &Emulator) -> Option<Entry<M
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    let named = Named::of(token)?;
-    let depth = named.signature.params.len();
+    let depth = token.method_sig()?.params.len();
     let receiver = emu.stack.len().checked_sub(depth + 1)?;
-    let Value::Object(object) = &emu.stack[receiver] else {
+    resolve(token, &emu.stack[receiver])
+}
+
+/// The override of the method `token` names that `receiver` runs, when it
+/// isn't that method (see [`override_for`]).
+pub(super) fn resolve(token: &MemberToken, receiver: &Value) -> Option<Entry<Method>> {
+    let named = Named::of(token)?;
+    let Value::Object(object) = receiver else {
         return None;
     };
     let types = chain(object.borrow().ty.clone());
