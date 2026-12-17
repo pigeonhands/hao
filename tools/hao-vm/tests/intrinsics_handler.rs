@@ -10,7 +10,8 @@ use hao::prelude::well_known::{
 use hao::prelude::*;
 use hao_vm::{
     eval_with_statics_options, run_method_reported_with, DefaultIntrinsics, EnvProvider, Host,
-    Intrinsic, IntrinsicCall, Intrinsics, StaticStore, Value, VmOptions, VmWarning,
+    Intrinsic, IntrinsicCall, Intrinsics, StaticStore, UnmodeledCall, Value, VmError, VmOptions,
+    VmWarning,
 };
 
 fn module() -> Module {
@@ -249,4 +250,49 @@ fn a_handler_that_miscounts_the_stack_is_reported_not_stopped() {
             actual: 0,
         }]
     );
+}
+
+#[test]
+fn unmodeled_calls_name_catalog_methods_by_their_catalog_entry() {
+    let mut module = module();
+    let max = module.import_well_known_method(MathMethod::MaxI32).unwrap();
+    let other = module
+        .import_method(
+            ("System", "Math"),
+            "NotInTheCatalog",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .unwrap();
+    // CUSTOM declines Math.Max; `Math.NotInTheCatalog` isn't in the catalog.
+    let body = Emitter::build(move |e| {
+        e.ldc_i4(3)
+            .ldc_i4(4)
+            .call(max)
+            .call(other)
+            .op(OpCode::Add)
+            .ret();
+    });
+    let holder = module.add_static_class("I", "H").unwrap();
+    let method = holder.add_method(
+        Method::public_static("F", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(body),
+    );
+    let opts = VmOptions {
+        host: Host {
+            intrinsics: &CUSTOM,
+            ..Host::default()
+        },
+        ..VmOptions::default()
+    };
+    let report = match run_method_reported_with(&method, &[], &mut StaticStore::new(), opts) {
+        Ok((_, report)) | Err(VmError::Unresolved(report)) => report,
+        Err(other) => panic!("{other}"),
+    };
+    assert_eq!(
+        report.unmodeled_calls,
+        [
+            UnmodeledCall::WellKnown(WellKnownMethod::Math(MathMethod::MaxI32)),
+            UnmodeledCall::Other("System.Math::NotInTheCatalog".into()),
+        ]
+    );
+    assert_eq!(report.unmodeled_calls[0].to_string(), "System.Math::Max");
 }

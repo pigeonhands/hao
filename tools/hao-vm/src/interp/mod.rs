@@ -27,7 +27,7 @@ pub use crate::statics::StaticStore;
 use crate::value::{Object, ObjectState, Value};
 use crate::vm::{OnMissing, OpCodeHandle, Vm};
 use crate::{intrinsics, opcodes};
-use hao::prelude::well_known::SystemType;
+use hao::prelude::well_known::{SystemType, WellKnownMethod};
 
 mod boxing;
 mod call;
@@ -161,9 +161,9 @@ pub fn run_method_with_options(
 #[derive(Debug, Default, Clone)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct VmReport {
-    /// BCL/intrinsic methods called that the interpreter does not model, in the
-    /// order encountered. The first is usually the thing to implement next.
-    pub unmodeled_calls: Vec<String>,
+    /// BCL methods called that no intrinsics handler took, in the order
+    /// encountered. The first is usually the thing to implement next.
+    pub unmodeled_calls: Vec<UnmodeledCall>,
     /// A debugger stopped the run.
     pub stopped: bool,
     /// Total instructions executed so far — cumulative across nested calls, so
@@ -181,6 +181,29 @@ pub struct VmReport {
     /// Things the run did that are allowed but likely mistakes, in the order
     /// encountered. They don't stop the run.
     pub warnings: Vec<VmWarning>,
+}
+
+/// A BCL call the run had no model for (see [`VmReport::unmodeled_calls`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(C))]
+pub enum UnmodeledCall {
+    /// A catalog method the intrinsics handler answered
+    /// [`Unhandled`](crate::Intrinsic::Unhandled) for.
+    WellKnown(WellKnownMethod),
+    /// A method outside the catalog, as `Namespace.Type::Name`.
+    Other(String),
+}
+
+impl std::fmt::Display for UnmodeledCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UnmodeledCall::WellKnown(method) => {
+                let (namespace, name) = method.declaring().full_name();
+                write!(f, "{namespace}.{name}::{}", method.method_name())
+            }
+            UnmodeledCall::Other(name) => f.write_str(name),
+        }
+    }
 }
 
 /// Something a run did that is allowed but likely a mistake (see
@@ -244,7 +267,11 @@ impl std::fmt::Display for VmError {
                 write!(
                     f,
                     "unimplemented intrinsic(s): {}",
-                    r.unmodeled_calls.join(", ")
+                    r.unmodeled_calls
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 )
             }
         }
