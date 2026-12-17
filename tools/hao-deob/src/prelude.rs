@@ -30,8 +30,8 @@
 //!     }
 //!
 //!     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
-//!         let _ = progress; // report counts/messages here if you like
 //!         let mut changed = false;
+//!         let mut simplified = 0;
 //!         for method in module.all_methods() {
 //!             method.edit_body(|body| {
 //!                 let mut blocks = Blocks::from_body(body);
@@ -39,9 +39,16 @@
 //!                 if cflow::simplify(&mut blocks) {
 //!                     *body = blocks.to_body();
 //!                     changed = true;
+//!                     simplified += 1;
 //!                 }
 //!             });
 //!         }
+//!         // Events outside the built-in set go out as `Custom`.
+//!         progress.event(&ProgressEvent::custom(
+//!             "methods-simplified",
+//!             "methods whose control flow was simplified",
+//!             simplified,
+//!         ));
 //!         Ok(changed) // the pipeline re-runs while deobfuscators report change
 //!     }
 //! }
@@ -57,7 +64,9 @@ pub use crate::deobfuscators::group::{
 };
 pub use crate::deobfuscators::Deobfuscator;
 pub use crate::error::{Error, Result};
-pub use crate::pipeline::{deobfuscate, Detection, NoProgress, Pipeline, Progress, ProgressEvent};
+pub use crate::pipeline::{
+    deobfuscate, Detection, NoProgress, Pipeline, Progress, ProgressEvent, ProgressEventValue,
+};
 
 // The engine a strategy drives: the mutable block graph, the emulator, and the
 // value/control-flow passes.

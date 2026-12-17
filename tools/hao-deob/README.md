@@ -284,7 +284,10 @@ impl Deobfuscator for MyProtector {
         // for a `deobfuscate_block(&self, …)` hook to read in the same run.
         // Return whether anything changed — the pipeline re-runs while any
         // deobfuscator reports change (bounded by `max_rounds`).
-        let _ = (module, progress);
+        let _ = module;
+        // Report what happened. Events outside the built-in set go out as
+        // `ProgressEvent::Custom`: a kind to match on, a description, a value.
+        progress.event(&ProgressEvent::custom("keys-recovered", "decryption keys recovered", 3));
         Ok(false)
     }
 }
@@ -293,6 +296,10 @@ let module = Module::from_path("Protected.dll")?;
 let clean = Pipeline::with_builtins().with(MyProtector).run(module)?;
 clean.write_to_path("Clean.dll")?;
 ```
+
+A `Progress` sink passed to `Pipeline::run_with` sees every event in order: the built-in ones
+(`Detected`, `StringsDecrypted`, …) and any `Custom { kind, description, value }`, where `value`
+is a `ProgressEventValue` (`None`, `Bool`, `Int`, `Float` or `String`).
 
 The pipeline re-runs the whole detect→deobfuscate→cleanup sequence until a full round changes
 nothing, so one deobfuscator's output can unlock another's. Each deobfuscator runs at most

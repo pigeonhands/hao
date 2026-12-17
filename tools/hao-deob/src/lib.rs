@@ -36,4 +36,6 @@ pub use deobfuscators::Deobfuscator;
 pub use engine::deadcode::remove_unreachable_types;
 pub use engine::rename::{rename_back, SymbolMap, SymbolRename};
 pub use error::{Error, Result};
-pub use pipeline::{deobfuscate, Detection, NoProgress, Pipeline, Progress, ProgressEvent};
+pub use pipeline::{
+    deobfuscate, Detection, NoProgress, Pipeline, Progress, ProgressEvent, ProgressEventValue,
+};

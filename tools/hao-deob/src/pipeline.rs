@@ -91,6 +91,17 @@ pub enum ProgressEvent {
         /// Number of methods lifted out of the `HaoVm` interpreter.
         count: usize,
     },
+    /// An event outside this set, from a custom deobfuscator: what kind it is,
+    /// what happened, and the value it carries (a count, a name, …).
+    /// [`ProgressEvent::custom`] builds one.
+    Custom {
+        /// The event's kind, e.g. `"keys-recovered"`, for a consumer to match on.
+        kind: String,
+        /// A human-readable account of what happened.
+        description: String,
+        /// The event's payload.
+        value: ProgressEventValue,
+    },
     /// A deobfuscator has finished.
     DeobfuscateEnd {
         /// The deobfuscator name.
@@ -98,6 +109,90 @@ pub enum ProgressEvent {
     },
     /// The run has finished.
     End,
+}
+
+impl ProgressEvent {
+    /// A [`Custom`](ProgressEvent::Custom) event.
+    pub fn custom(
+        kind: impl Into<String>,
+        description: impl Into<String>,
+        value: impl Into<ProgressEventValue>,
+    ) -> Self {
+        ProgressEvent::Custom {
+            kind: kind.into(),
+            description: description.into(),
+            value: value.into(),
+        }
+    }
+}
+
+/// The payload of a [`ProgressEvent::Custom`].
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+pub enum ProgressEventValue {
+    /// No payload.
+    None,
+    /// A flag.
+    Bool(bool),
+    /// An integer, such as a count.
+    Int(i64),
+    /// A floating-point number, such as a ratio.
+    Float(f64),
+    /// Text, such as a recovered name or key.
+    String(String),
+}
+
+impl std::fmt::Display for ProgressEventValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProgressEventValue::None => Ok(()),
+            ProgressEventValue::Bool(v) => write!(f, "{v}"),
+            ProgressEventValue::Int(v) => write!(f, "{v}"),
+            ProgressEventValue::Float(v) => write!(f, "{v}"),
+            ProgressEventValue::String(v) => f.write_str(v),
+        }
+    }
+}
+
+impl From<()> for ProgressEventValue {
+    fn from((): ()) -> Self {
+        ProgressEventValue::None
+    }
+}
+
+impl From<bool> for ProgressEventValue {
+    fn from(v: bool) -> Self {
+        ProgressEventValue::Bool(v)
+    }
+}
+
+macro_rules! int_value {
+    ($($t:ty),*) => {$(
+        impl From<$t> for ProgressEventValue {
+            fn from(v: $t) -> Self {
+                ProgressEventValue::Int(v as i64)
+            }
+        }
+    )*};
+}
+int_value!(i8, i16, i32, i64, u8, u16, u32, usize);
+
+impl From<f64> for ProgressEventValue {
+    fn from(v: f64) -> Self {
+        ProgressEventValue::Float(v)
+    }
+}
+
+impl From<String> for ProgressEventValue {
+    fn from(v: String) -> Self {
+        ProgressEventValue::String(v)
+    }
+}
+
+impl From<&str> for ProgressEventValue {
+    fn from(v: &str) -> Self {
+        ProgressEventValue::String(v.to_owned())
+    }
 }
 
 /// A receiver of [`ProgressEvent`]s. Attach one to [`Pipeline::run_with`] to
