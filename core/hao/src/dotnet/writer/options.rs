@@ -122,6 +122,12 @@ pub struct WriterOptions<'a> {
     /// obfuscator's private stream) through the write by copying them verbatim
     /// from the original image. Off by default; set via [`preserve`](Self::preserve).
     pub(super) preserve_streams: bool,
+
+    /// When set, also emit a standalone Portable PDB (via
+    /// [`write_with_debug`](crate::Module::write_with_debug)); the string is the
+    /// `.pdb` path recorded in the PE's debug directory. Set via
+    /// [`emit_pdb`](Self::emit_pdb).
+    pub(super) pdb_path: Option<String>,
     //
     // The heavier metadata tricks (oversized or mismatched table row counts,
     // duplicate rows in deduplicated tables, bypassing heap deduplication) reach
@@ -177,6 +183,16 @@ impl<'a> WriterOptions<'a> {
     pub fn preserve(mut self) -> Self {
         self.preserve_rids = true;
         self.preserve_streams = true;
+        self
+    }
+
+    /// Requests a standalone Portable PDB alongside the PE, recording `pdb_path`
+    /// as its path in the PE's debug directory (builder style). Only
+    /// [`write_with_debug`](crate::Module::write_with_debug) returns the PDB;
+    /// the plain `write*` paths ignore this. A PDB is emitted only if some method
+    /// carries debug info (see [`Emitter`](crate::dotnet::il::Emitter)).
+    pub fn emit_pdb(mut self, pdb_path: impl Into<String>) -> Self {
+        self.pdb_path = Some(pdb_path.into());
         self
     }
 

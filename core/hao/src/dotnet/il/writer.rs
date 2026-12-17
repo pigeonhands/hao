@@ -25,6 +25,14 @@ pub(crate) fn fixed_body(body: &MethodBody) -> Result<(Cow<'_, [Instruction]>, V
     Ok((instructions, offsets))
 }
 
+/// The IL byte offset of each instruction in `body` (and the code size as the
+/// final element), as the written body will use them. Lets the Portable-PDB
+/// writer turn instruction-indexed sequence points and scopes into IL offsets
+/// that match the emitted code exactly.
+pub(crate) fn body_il_offsets(body: &MethodBody) -> Result<Vec<u32>> {
+    Ok(fixed_body(body)?.1)
+}
+
 /// Encodes a method body including its header and exception clauses.
 /// `returns_value` is used for the `ret` stack effect when computing max stack.
 pub(crate) fn encode_body(

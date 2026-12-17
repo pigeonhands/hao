@@ -257,3 +257,69 @@ pub fn srmdump(image: &[u8], scratch: &Path) -> Option<OracleDump> {
     let text = std::fs::read_to_string(&output).ok()?;
     serde_json::from_str(&text).ok()
 }
+
+/// A standalone Portable PDB's documents and per-method sequence points, the
+/// slice of debug metadata hao's writer emits and SRM reads back, for a
+/// cross-check. See [`pdbdump`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PdbDump {
+    /// Every Document row's name, sorted.
+    pub documents: Vec<String>,
+    /// Every method with sequence points, sorted by MethodDef RID.
+    pub methods: Vec<PdbMethod>,
+}
+
+/// One method's debug info in a [`PdbDump`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PdbMethod {
+    /// The MethodDef RID this MethodDebugInformation row describes.
+    pub rid: u32,
+    /// The document the sequence points belong to.
+    pub document: String,
+    /// The method's sequence points, in IL order.
+    pub sequence_points: Vec<PdbSequencePoint>,
+}
+
+/// One sequence point in a [`PdbMethod`]. A hidden point has `hidden = true` and
+/// zeroed line/column fields.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PdbSequencePoint {
+    /// IL byte offset the point maps to.
+    pub offset: u32,
+    /// Whether this is a hidden (non-source) point.
+    pub hidden: bool,
+    /// Start line (1-based), or 0 when hidden.
+    pub start_line: u32,
+    /// Start column (1-based), or 0 when hidden.
+    pub start_column: u32,
+    /// End line (1-based), or 0 when hidden.
+    pub end_line: u32,
+    /// End column (1-based), or 0 when hidden.
+    pub end_column: u32,
+}
+
+/// Runs the `srmdump` tool's `pdb` mode on a standalone Portable PDB, returning
+/// SRM's reading of its documents + sequence points, or `None` when the SDK/tool
+/// is unavailable (so callers can skip rather than fail).
+pub fn pdbdump(pdb: &[u8], scratch: &Path) -> Option<PdbDump> {
+    std::fs::create_dir_all(scratch).ok()?;
+    let input = scratch.join("input.pdb");
+    let output = scratch.join("pdb.json");
+    std::fs::write(&input, pdb).ok()?;
+
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("srmdump");
+    let status = Command::new("dotnet")
+        .args(["run", "-c", "Release", "--verbosity", "quiet", "--project"])
+        .arg(&project)
+        .arg("--")
+        .arg("pdb")
+        .arg(&input)
+        .arg(&output)
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&output).ok()?;
+    serde_json::from_str(&text).ok()
+}

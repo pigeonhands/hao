@@ -16,6 +16,16 @@ internal static class Program
 {
     private static int Main(string[] args)
     {
+        if (args.Length >= 1 && args[0] == "pdb")
+        {
+            if (args.Length < 3)
+            {
+                Console.Error.WriteLine("usage: SrmDump pdb <input.pdb> <output.json>");
+                return 2;
+            }
+            return DumpPdb(args[1], args[2]);
+        }
+
         if (args.Length < 2)
         {
             Console.Error.WriteLine("usage: SrmDump <input> <output.json>");
@@ -96,6 +106,65 @@ internal static class Program
         return 0;
     }
 
+    // Reads a standalone Portable PDB with SRM — the reference Portable-PDB
+    // reader — and dumps its documents and per-method sequence points to the same
+    // canonical JSON hao's PDB oracle produces, so the two can be compared.
+    private static int DumpPdb(string input, string output)
+    {
+        using var stream = File.OpenRead(input);
+        using var provider = MetadataReaderProvider.FromPortablePdbStream(stream);
+        var reader = provider.GetMetadataReader();
+
+        var documents = new List<string>();
+        foreach (var dh in reader.Documents)
+        {
+            documents.Add(reader.GetString(reader.GetDocument(dh).Name));
+        }
+        documents.Sort(static (a, b) => string.CompareOrdinal(a, b));
+
+        var methods = new List<PdbMethod>();
+        foreach (var mh in reader.MethodDebugInformation)
+        {
+            var mdi = reader.GetMethodDebugInformation(mh);
+            if (mdi.SequencePointsBlob.IsNil)
+            {
+                continue;
+            }
+            var points = new List<PdbSequencePoint>();
+            foreach (var sp in mdi.GetSequencePoints())
+            {
+                points.Add(new PdbSequencePoint
+                {
+                    Offset = sp.Offset,
+                    Hidden = sp.IsHidden,
+                    StartLine = sp.IsHidden ? 0 : sp.StartLine,
+                    StartColumn = sp.IsHidden ? 0 : sp.StartColumn,
+                    EndLine = sp.IsHidden ? 0 : sp.EndLine,
+                    EndColumn = sp.IsHidden ? 0 : sp.EndColumn,
+                });
+            }
+            methods.Add(new PdbMethod
+            {
+                Rid = System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber(mh),
+                Document = points.Count > 0
+                    ? reader.GetString(reader.GetDocument(mdi.Document).Name)
+                    : "",
+                SequencePoints = points,
+            });
+        }
+        methods.Sort(static (a, b) => a.Rid.CompareTo(b.Rid));
+
+        var dump = new PdbDump { Documents = documents, Methods = methods };
+        var options = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+            DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+            WriteIndented = true,
+        };
+        File.WriteAllText(output, JsonSerializer.Serialize(dump, options));
+        return 0;
+    }
+
     // The signature blob encodes the parameter count directly after the calling
     // convention (and the generic arity, if generic) — no full decode needed.
     private static uint SignatureParameterCount(MetadataReader reader, MethodDefinition md)
@@ -171,4 +240,27 @@ internal sealed class OracleMethod
     public uint ParameterCount { get; set; }
     public uint Attributes { get; set; }
     public uint ImplAttributes { get; set; }
+}
+
+internal sealed class PdbDump
+{
+    public List<string> Documents { get; set; } = new();
+    public List<PdbMethod> Methods { get; set; } = new();
+}
+
+internal sealed class PdbMethod
+{
+    public int Rid { get; set; }
+    public string Document { get; set; } = "";
+    public List<PdbSequencePoint> SequencePoints { get; set; } = new();
+}
+
+internal sealed class PdbSequencePoint
+{
+    public int Offset { get; set; }
+    public bool Hidden { get; set; }
+    public int StartLine { get; set; }
+    public int StartColumn { get; set; }
+    public int EndLine { get; set; }
+    public int EndColumn { get; set; }
 }
