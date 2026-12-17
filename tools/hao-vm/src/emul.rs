@@ -342,7 +342,8 @@ impl Emulator {
     pub fn emulate(&mut self, insn: &Instruction) {
         use OpCode as O;
         match insn.opcode {
-            O::Nop => {}
+            // The prefixes change nothing in a single-threaded run.
+            O::Nop | O::Volatile | O::Readonly | O::Unaligned | O::Tail => {}
             O::Ldnull => self.push(Value::Null),
             O::Ldstr => {
                 if let Operand::String(s) = &insn.operand {

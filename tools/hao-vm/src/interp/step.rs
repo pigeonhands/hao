@@ -329,6 +329,8 @@ pub(super) fn builtin_step_inner(
             }
             pc + 1
         }
+        // Prefixes that change nothing in a single-threaded run.
+        OpCode::Volatile | OpCode::Readonly | OpCode::Unaligned | OpCode::Tail => pc + 1,
         // Not modeled yet. Only a callee's body can reach these (the entry gate
         // rejects them); stop rather than continue on wrong state.
         opcodes::not_yet_modeled!() => {

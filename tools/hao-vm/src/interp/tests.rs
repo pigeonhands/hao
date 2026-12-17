@@ -1802,3 +1802,42 @@ fn a_callee_using_an_opcode_not_modeled_yet_stops_the_run() {
         Err(VmError::NotModeled(OpCode::Ldobj))
     ));
 }
+
+#[test]
+fn the_no_op_prefixes_are_stepped_over() {
+    use hao::dotnet::il::{Instruction, MethodBody, OpCode};
+
+    // int x = 9; return volatile. *&x;
+    let volatile = MethodBody {
+        instructions: vec![
+            Instruction::ldc_i4(9),
+            Instruction::simple(OpCode::Stloc_0),
+            Instruction::new(OpCode::Ldloca_S, hao::dotnet::il::Operand::Local(0)),
+            Instruction::simple(OpCode::Volatile),
+            Instruction::simple(OpCode::Ldind_I4),
+            Instruction::simple(OpCode::Ret),
+        ],
+        locals: vec![TypeSig::INT32],
+        ..Default::default()
+    };
+    assert_eq!(eval(&volatile, &[]), Some(Value::I32(9)));
+
+    // var a = new int[3]; a[1] = 7; return readonly. ref a[1];
+    let readonly = MethodBody {
+        instructions: vec![
+            Instruction::ldc_i4(3),
+            Instruction::simple(OpCode::Newarr),
+            Instruction::simple(OpCode::Dup),
+            Instruction::ldc_i4(1),
+            Instruction::ldc_i4(7),
+            Instruction::simple(OpCode::Stelem_I4),
+            Instruction::ldc_i4(1),
+            Instruction::simple(OpCode::Readonly),
+            Instruction::simple(OpCode::Ldelema),
+            Instruction::simple(OpCode::Ldind_I4),
+            Instruction::simple(OpCode::Ret),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(eval(&readonly, &[]), Some(Value::I32(7)));
+}

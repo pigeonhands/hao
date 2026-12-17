@@ -29,6 +29,10 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 || i.opcode == OpCode::Ldtoken
                 || matches!(
                     i.opcode,
+                    OpCode::Volatile | OpCode::Readonly | OpCode::Unaligned | OpCode::Tail
+                )
+                || matches!(
+                    i.opcode,
                     OpCode::Box
                         | OpCode::Unbox_Any
                         | OpCode::Isinst
