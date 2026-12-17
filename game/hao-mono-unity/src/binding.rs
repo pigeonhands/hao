@@ -37,10 +37,13 @@ pub use hao_runtime::binding::{Binding, FromReturnRegister};
 /// [`hao::TypeRegistry`]) variant checked at compile time, rather than a raw
 /// string.
 ///
-/// Two forms, matching `hao-godot`'s:
+/// Three forms; the first and last match `hao-godot`'s:
 ///
 /// - `NAME: UnityType::Transform, "get_position" 0;` — type, method name and the
 ///   full parameter count (optional parameters included).
+/// - `NAME: UnityType::Graphics, "Blit" ("UnityEngine.Texture", "UnityEngine.RenderTexture");`
+///   — the overload picked by its parameter types (full names), for overloads
+///   that share a parameter count.
 /// - `NAME: TransformMethod::GetPosition;` — assembly, type, name and arity all
 ///   from a [`hao::MethodRegistry`] variant.
 ///
@@ -60,6 +63,21 @@ macro_rules! bindings {
                 $method,
                 $param_count,
             );)*
+    };
+    // Signature form: the overload is picked by its parameter types (full
+    // names), for overloads with the same count.
+    ($($name:ident: $ty:path, $method:literal ($($param:literal),* $(,)?);)*) => {
+        $(#[doc = concat!(
+            "`", stringify!($ty), "::", $method, "(", $($param, ",",)* ")`."
+        )]
+        pub static $name: $crate::binding::Binding =
+            $crate::binding::Binding::new(
+                $ty.module(),
+                $ty.full_name(),
+                $method,
+                [$($param),*].len() as i32,
+            )
+            .with_params(&[$($param),*]);)*
     };
     // Method-registry form: assembly, type full name, method name and arity all
     // come from a `MethodRegistry` variant.

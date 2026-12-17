@@ -33,6 +33,23 @@ pub enum UnityType {
     /// `UnityEngine.Time` — the time singleton (`time`, `deltaTime`,
     /// `timeScale`).
     Time,
+    /// `UnityEngine.Texture` — the base class of every texture (`width`,
+    /// `height`, `isReadable`).
+    Texture,
+    /// `UnityEngine.Texture2D` — a 2D image texture (`GetPixels32`,
+    /// `ReadPixels`).
+    Texture2D,
+    /// `UnityEngine.RenderTexture` — a texture the GPU renders into
+    /// (`GetTemporary`, `active`).
+    RenderTexture,
+    /// `UnityEngine.Graphics` — static GPU helpers (`Blit`).
+    Graphics,
+    /// `UnityEngine.Sprite` — a 2D image: a texture plus the rectangle it
+    /// occupies (UI icons).
+    Sprite,
+    /// `UnityEngine.Rect` — x, y, width, height as `f32`.
+    #[registry(value_type)]
+    Rect,
     /// `UnityEngine.Vector3` — a 3-component `f32` vector (position, scale, …).
     #[registry(value_type)]
     Vector3,

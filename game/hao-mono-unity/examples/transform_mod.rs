@@ -10,7 +10,7 @@
 //! cargo build --release -p hao-mono-unity --example transform_mod
 //! ```
 
-use hao_mono_unity::unity::{Transform, UnityObject};
+use hao_mono_unity::unity::{Image, Sprite, Transform, UnityObject};
 use hao_mono_unity::{runtime, set_runtime, Runtime, Vector3};
 
 /// Hand the captured Mono runtime to the mod. Call once from the injector,
@@ -37,4 +37,12 @@ pub fn position(transform: usize) -> hao_runtime::Result<Vector3> {
 /// Read any `UnityEngine.Object`'s `name` (a `GameObject`, a `Component`, …).
 pub fn object_name(object: usize) -> hao_runtime::Result<Option<String>> {
     UnityObject::from_addr(object).name(runtime()?)
+}
+
+/// Read a `Sprite`'s pixels as top-down RGBA8, e.g. an item icon to show in an
+/// overlay. Works for GPU-only (non-readable) textures too, by reading them back
+/// through a render texture. Call it from the game's main thread (a hook on a
+/// per-frame game method), not from an overlay's render callback.
+pub fn sprite_rgba(sprite: usize) -> hao_runtime::Result<Image> {
+    Sprite::from_addr(sprite).read_rgba(runtime()?)
 }

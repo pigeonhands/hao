@@ -1,11 +1,12 @@
 //! `UnityEngine.Object` — the base class of every Unity object.
 
-use hao_runtime::{memory, Result, Runtime};
+use hao_runtime::{memory, InvokeArg, Result, Runtime};
 
 use super::UnityType;
 
 crate::bindings! {
     GET_NAME: UnityType::Object, "get_name" 0;
+    DESTROY:  UnityType::Object, "Destroy"  1;
 }
 
 /// A managed `UnityEngine.Object`, held by object address. Named `UnityObject`
@@ -31,5 +32,13 @@ impl UnityObject {
             return Ok(None);
         }
         Ok(Some(memory::read_managed_string(string, rt.backend())?))
+    }
+
+    /// Destroys the object at the end of the frame (`Object.Destroy`). Native
+    /// Unity objects you create (a scratch `Texture2D`) aren't freed by the
+    /// GC, so destroy them when done. Main thread only.
+    pub fn destroy(&self, rt: &Runtime) -> Result<()> {
+        DESTROY.invoke(rt, 0, &[InvokeArg::Object(self.0)])?;
+        Ok(())
     }
 }
