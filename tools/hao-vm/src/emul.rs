@@ -222,7 +222,16 @@ impl Emulator {
                     Cmp::Lt => x < y || unordered,
                 })
             }
-            _ => None,
+            // References compare by identity. `cgt.un` against `null` is how
+            // C# writes `x != null`.
+            _ => match op {
+                Cmp::Eq => a.same_reference(&b),
+                Cmp::Gt if unsigned && b == Value::Null => match &a {
+                    Value::Null => Some(false),
+                    a => a.is_reference().then_some(true),
+                },
+                _ => None,
+            },
         };
         self.push(match r {
             Some(b) => Value::I32(b as i32),

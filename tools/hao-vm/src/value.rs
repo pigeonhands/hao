@@ -703,6 +703,40 @@ impl Value {
         }
     }
 
+    /// Whether this is a known object reference: a string, array, encoding,
+    /// native or in-module object, or a box. `null` and pointers aren't.
+    pub(crate) fn is_reference(&self) -> bool {
+        matches!(
+            self,
+            Value::Str(_)
+                | Value::Array(_)
+                | Value::Encoding(_)
+                | Value::Native(_)
+                | Value::Object(_)
+                | Value::Boxed(_)
+        )
+    }
+
+    /// Whether `self` and `other` are the same object, as `ceq` compares two
+    /// references: by identity, so two boxes of `1` are different objects.
+    /// `None` where that isn't known, such as for two strings, which are the
+    /// same object only if interned.
+    pub fn same_reference(&self, other: &Value) -> Option<bool> {
+        use std::rc::Rc;
+        match (self, other) {
+            (Value::Null, Value::Null) => Some(true),
+            (Value::Null, r) | (r, Value::Null) => r.is_reference().then_some(false),
+            (Value::Boxed(a), Value::Boxed(b)) => Some(Rc::ptr_eq(a, b)),
+            (Value::Object(a), Value::Object(b)) => Some(Rc::ptr_eq(a, b)),
+            (Value::Array(a), Value::Array(b)) => Some(Rc::ptr_eq(a, b)),
+            (Value::Native(a), Value::Native(b)) => Some(a.ptr_eq(b)),
+            (Value::Str(_), Value::Str(_)) | (Value::Encoding(_), Value::Encoding(_)) => None,
+            // References of different kinds are different objects.
+            (a, b) if a.is_reference() && b.is_reference() => Some(false),
+            _ => None,
+        }
+    }
+
     /// Whether the value is known (not [`Unknown`](Value::Unknown)).
     pub fn is_known(&self) -> bool {
         match self {

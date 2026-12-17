@@ -444,7 +444,12 @@ pub(super) fn compare(a: &Value, b: &Value, cmp: Cmp, unsigned: bool) -> Option<
                 Cmp::Ge => x >= y || unordered,
             })
         }
-        _ => None,
+        // `beq`/`bne.un` on references compare by identity.
+        _ => match cmp {
+            Cmp::Eq => a.same_reference(b),
+            Cmp::Ne => a.same_reference(b).map(|same| !same),
+            _ => None,
+        },
     }
 }
 

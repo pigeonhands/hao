@@ -371,6 +371,11 @@ read it the same way.
 A `box` of a generic `T` keeps the bare value, since which type `T` is isn't known there. A box
 is never folded to a constant, because it can't be loaded with one instruction.
 
+`==` on references (`ceq`, `beq`, `bne.un`) compares identity, as the runtime does: a box is
+itself, but two boxes of `1` are different objects, and `o != null` (`cgt.un` against `null`)
+holds for any box, array or object. Two strings don't fold, since whether they are one object
+depends on interning.
+
 ## Exceptions
 
 `try` blocks work as in the runtime. A `throw` goes to the innermost `catch` whose type the
