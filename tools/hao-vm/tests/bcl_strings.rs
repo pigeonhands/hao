@@ -95,21 +95,23 @@ fn composite_format_with_alignment() {
 }
 
 #[test]
-fn formatting_a_boxed_number_abandons_the_run() {
-    // Boxing keeps the bare value, so whether it was an int, a char or a bool
-    // (and so its text) is unknown.
+fn formatting_a_boxed_value_renders_it_by_its_type() {
+    // The same bits, boxed as an int, a char and a bool, render as each type
+    // does: the box keeps the type it was boxed as.
     let mut module = module();
     let body = hao::managed_body! {
         module: &mut module,
-        import { Format = StringMethod::FormatObj; }
+        import { Format = StringMethod::FormatObj3; }
         result: string,
         body {
             let n: i32 = 65;
-            return Format(str "{0}", box n);
+            let c: char = 65;
+            let t: bool = 1;
+            return Format(str "{0} {1} {2}", box n, box c, box t);
         },
     }
     .unwrap();
-    assert_eq!(run(body), None);
+    assert_eq!(run(body), text("65 A True"));
 }
 
 #[test]

@@ -10,7 +10,7 @@ use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::ConvertMethod;
 
 use crate::emul::Emulator;
-use crate::value::Value;
+use crate::value::{BoxedType, Value};
 
 use super::super::callee_sig;
 use super::super::render::render;
@@ -30,8 +30,10 @@ pub(super) fn recognize(m: ConvertMethod) -> Op {
     let int = |kind| Op::To(Scalar::Int(kind));
     match m {
         C::ToStringObj | C::ToStringI32 | C::ToStringBase => Op::ToString,
-        C::ToInt32Str | C::ToInt32F64 | C::ToInt32I64 | C::ToInt32Base => int(Kind::I32),
-        C::ToInt64Str | C::ToInt64Base => int(Kind::I64),
+        C::ToInt32Str | C::ToInt32F64 | C::ToInt32I64 | C::ToInt32Base | C::ToInt32Obj => {
+            int(Kind::I32)
+        }
+        C::ToInt64Str | C::ToInt64Base | C::ToInt64Obj => int(Kind::I64),
         C::ToByteStr | C::ToByteI32 => int(Kind::U8),
         C::ToSByteStr => int(Kind::I8),
         C::ToInt16Str => int(Kind::I16),
@@ -110,6 +112,26 @@ fn to_base(kind: Kind, raw: i64, base: i32) -> Option<String> {
     })
 }
 
+/// `value`, of type `source`, converted to `target`.
+fn from_scalar(target: Scalar, source: Scalar, value: &Value) -> Option<Value> {
+    let number = source.read(value)?;
+    // `char` converts only to and from integers.
+    if matches!(source, Scalar::Bool | Scalar::R4 | Scalar::R8) && target == Scalar::Char
+        || source == Scalar::Char && matches!(target, Scalar::Bool | Scalar::R8)
+    {
+        return None;
+    }
+    // A `ulong` beyond 2^53 rounds when widened, and runtimes have disagreed
+    // on that rounding.
+    if source == Scalar::Int(Kind::U64)
+        && target == Scalar::R8
+        && matches!(number, Number::Int(n) if n > 1 << 53)
+    {
+        return None;
+    }
+    from_number(target, number)
+}
+
 fn convert(target: Scalar, emu: &mut Emulator, insn: &Instruction) -> Option<Value> {
     let provider = callee_sig(insn)?.params.len() == 2 && source_params(insn)?.len() == 1;
     if provider {
@@ -122,27 +144,16 @@ fn convert(target: Scalar, emu: &mut Emulator, insn: &Instruction) -> Option<Val
             // A null string or object converts to zero/false; `ToChar(null)`
             // throws.
             Value::Null if target != Scalar::Char => from_number(target, Number::Int(0)),
+            // A boxed primitive converts as its own type does.
+            Value::Boxed(b) => match &b.ty {
+                BoxedType::Primitive(p) => {
+                    from_scalar(target, Scalar::of(&TypeSig::Primitive(*p))?, &b.value)
+                }
+                BoxedType::ValueType(_) => None,
+            },
             _ => None,
         },
-        [ty] => {
-            let source = Scalar::of(ty)?;
-            let number = source.read(&emu.pop())?;
-            // `char` converts only to and from integers.
-            if matches!(source, Scalar::Bool | Scalar::R4 | Scalar::R8) && target == Scalar::Char
-                || source == Scalar::Char && matches!(target, Scalar::Bool | Scalar::R8)
-            {
-                return None;
-            }
-            // A `ulong` beyond 2^53 rounds when widened, and runtimes have
-            // disagreed on that rounding.
-            if source == Scalar::Int(Kind::U64)
-                && target == Scalar::R8
-                && matches!(number, Number::Int(n) if n > 1 << 53)
-            {
-                return None;
-            }
-            from_number(target, number)
-        }
+        [ty] => from_scalar(target, Scalar::of(ty)?, &emu.pop()),
         // `ToInt32(string, fromBase)` and `ToInt64(string, fromBase)`.
         [text, base] if *text == TypeSig::STRING && *base == TypeSig::INT32 => {
             let Scalar::Int(kind @ (Kind::I32 | Kind::I64)) = target else {

@@ -289,6 +289,19 @@ A cast that fails throws `InvalidCastException`. A run stops on a cast whose ans
 a type the VM can't see, such as a BCL interface. An unknown value passes through
 `castclass` as unknown, the same assumption the VM makes about the results of unmodeled calls.
 
+## Boxing
+
+`box T` makes a box: a non-null object that remembers `T`. So `object o = 0;` is not `null`, and
+`isinst` tells a boxed `int` from a boxed `char` or `bool`, as the runtime does. `unbox.any`
+gives the value back when the box holds that type, or an enum's underlying type (the runtime
+allows both). It throws `InvalidCastException` for any other type, and `NullReferenceException`
+for `null`. A boxed primitive renders by its own type through `ToString`, `String.Format`,
+`Concat(object)` and `StringBuilder.Append(object)`, and `Convert.ToInt32(object)` and the like
+read it the same way.
+
+A `box` of a generic `T` keeps the bare value, since which type `T` is isn't known there. A box
+is never folded to a constant, because it can't be loaded with one instruction.
+
 ## Exceptions
 
 `try` blocks work as in the runtime. A `throw` goes to the innermost `catch` whose type the
@@ -343,8 +356,7 @@ pick its overload, and they also decide how a value prints: an `I32` on the stac
 `int`, a `char`, a `bool` or a `uint`.
 
 A run stops instead of guessing when it reaches any of these:
-- A value boxed to `object`. `box` keeps the bare value, so `String.Format("{0}", (object)x)`
-  formats only strings, `null` and modeled objects.
+- A boxed enum or struct reached through `object`. A boxed primitive formats as its type does.
 - A culture-sensitive comparison (the default for `IndexOf(string)`, `StartsWith` and `EndsWith`)
   on text that culture rules treat differently from ordinal. That means control characters,
   which ICU ignores, and `-` or `'`, which .NET Framework weights specially. Printable ASCII

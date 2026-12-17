@@ -165,7 +165,14 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         // `box`/`unbox.any` are identity in our (already-unboxed) value model.
-        OpCode::Box | OpCode::Unbox_Any => pc + 1,
+        OpCode::Box => {
+            boxing::box_value(insn, emu)?;
+            pc + 1
+        }
+        OpCode::Unbox_Any => match boxing::unbox_any(insn, emu)? {
+            boxing::Unboxed::Value => pc + 1,
+            boxing::Unboxed::Throw(exception) => return Some(Step::Throw(exception)),
+        },
         // `castclass T`: the value itself when it is a `T` (or null). An
         // unknown value stays unknown, as an unmodeled call's result is taken
         // not to throw; a value known not to be a `T` (InvalidCastException)

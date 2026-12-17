@@ -28,6 +28,7 @@ use crate::vm::{OnMissing, OpCodeHandle, Vm};
 use crate::{intrinsics, opcodes};
 use hao::prelude::well_known::SystemType;
 
+mod boxing;
 mod call;
 mod casts;
 mod delegates;

@@ -5,6 +5,8 @@
 //! [`Value::Unknown`]. Reference-like values (arrays, element pointers, streams)
 //! share their storage so aliasing and in-place mutation behave as on the CLR.
 
+use std::rc::Rc;
+
 use hao::dotnet::entries::{Entry, Field, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
@@ -218,6 +220,43 @@ pub enum Value {
     /// A managed pointer to a static field (`&Type.field`), as produced by
     /// `ldsflda`: read and written through the run's static store.
     StaticRef(Entry<Field>),
+    /// A value-type value boxed into an object by `box`: a non-null reference
+    /// that remembers the type it was boxed as, for `unbox.any`, `isinst` and
+    /// `ToString`. Equal to another box of the same type and value.
+    Boxed(Rc<Boxed>),
+}
+
+/// The contents of a [`Value::Boxed`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Boxed {
+    /// The type the value was boxed as.
+    pub ty: BoxedType,
+    /// The value, as it was on the stack.
+    pub value: Value,
+}
+
+/// The type of a boxed value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BoxedType {
+    /// A primitive: `int`, `bool`, `char`, `double`, ….
+    Primitive(PrimitiveType),
+    /// Any other value type: an enum, or a struct of another assembly.
+    ValueType(TypeDefOrRef),
+}
+
+impl Value {
+    /// `value` boxed as `ty`.
+    pub fn boxed(ty: BoxedType, value: Value) -> Value {
+        Value::Boxed(Rc::new(Boxed { ty, value }))
+    }
+
+    /// The value inside a box, or the value itself if it isn't one.
+    pub fn unboxed(&self) -> &Value {
+        match self {
+            Value::Boxed(b) => &b.value,
+            other => other,
+        }
+    }
 }
 
 /// Rust-side state for a modeled native (BCL) object — the extension point for
@@ -650,7 +689,11 @@ impl Value {
 
     /// Whether the value is known (not [`Unknown`](Value::Unknown)).
     pub fn is_known(&self) -> bool {
-        !matches!(self, Value::Unknown)
+        match self {
+            Value::Unknown => false,
+            Value::Boxed(b) => b.value.is_known(),
+            _ => true,
+        }
     }
 
     /// Truthiness for a conditional branch, if statically known. A known
@@ -664,6 +707,7 @@ impl Value {
             | Value::Array(_)
             | Value::Native(_)
             | Value::Object(_)
+            | Value::Boxed(_)
             | Value::FieldRef(..)
             | Value::LocalRef(_)
             | Value::StaticRef(_)
@@ -695,6 +739,7 @@ impl Value {
             | Value::FieldRef(..)
             | Value::LocalRef(_)
             | Value::StaticRef(_)
+            | Value::Boxed(_)
             | Value::Unknown => return None,
         })
     }

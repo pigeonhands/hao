@@ -9,10 +9,12 @@
 
 use hao::dotnet::entries::{Entry, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, Operand};
-use hao::prelude::well_known::{SystemType, WellKnown};
+use hao::prelude::well_known::{SystemType, TypeName, WellKnown};
+use hao::prelude::TypeAttributes;
 
+use super::boxing;
 use crate::intrinsics::exceptions;
-use crate::value::{FloatWidth, Value};
+use crate::value::{BoxedType, FloatWidth, Value};
 
 /// The type a `castclass`/`isinst` names.
 pub(super) fn cast_target(insn: &Instruction) -> Option<TypeDefOrRef> {
@@ -77,6 +79,7 @@ pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
             let have = array.borrow().elem.clone()?;
             (have == **want).then_some(true)
         }
+        Value::Boxed(b) => boxed_instance_of(&b.ty, target),
         Value::Native(_) => {
             let exception = exceptions::exception_of(value)?;
             exceptions::exception_instance_of(exception.ty, target)
@@ -146,6 +149,46 @@ fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
         }
     }
     (!unresolved).then_some(false)
+}
+
+/// A box of `ty` against `target`: `System.Object` and `System.ValueType`
+/// hold any box, `System.Enum` an enum's; another value type is matched
+/// exactly. A reference type is never one, and an interface (`IComparable`,
+/// …) depends on the boxed type's interfaces, not visible here.
+fn boxed_instance_of(ty: &BoxedType, target: &TypeDefOrRef) -> Option<bool> {
+    if target.is_system_type(SystemType::Object) || target.is_system_type(SystemType::ValueType) {
+        return Some(true);
+    }
+    if target.is_system_type(SystemType::Enum) {
+        return match ty {
+            BoxedType::Primitive(_) => Some(false),
+            BoxedType::ValueType(t) => t.resolve().map(|def| {
+                def.get()
+                    .extends
+                    .as_ref()
+                    .is_some_and(|base| base.is_system_type(SystemType::Enum))
+            }),
+        };
+    }
+    if let Some(def) = target.resolve() {
+        if def.get().flags.contains(TypeAttributes::Interface) {
+            return None;
+        }
+    }
+    match boxing::boxed_type(target) {
+        // `string`, `object` and generic targets.
+        None if target.is_system_type(SystemType::String) => Some(false),
+        None => None,
+        Some(BoxedType::ValueType(t)) if t.resolve().is_none() && !is_value_type_name(&t) => None,
+        Some(want) => boxing::is_exactly(ty, &want),
+    }
+}
+
+/// Whether a type of another assembly is known to be a value type: one the
+/// catalog marks as such. A boxed value may be an instance of another BCL
+/// type it doesn't know, such as an interface the value type implements.
+fn is_value_type_name(ty: &TypeDefOrRef) -> bool {
+    ty.well_known().is_some_and(|known| known.is_value_type())
 }
 
 /// The BCL exception type `ty` names, if it names one.

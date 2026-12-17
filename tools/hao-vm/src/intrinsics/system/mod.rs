@@ -139,6 +139,9 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, insn: &Instruction) -> Option<()
                     .object_virtual(ObjectVirtual::ToString, &[])
                     .unwrap_or(Value::Unknown),
                 Value::Str(s) => Value::Str(s),
+                boxed @ Value::Boxed(_) => {
+                    super::render::render_object(&boxed).map_or(Value::Unknown, Value::Str)
+                }
                 Value::I32(n) => Value::Str(n.to_string()),
                 Value::I64(n) => Value::Str(n.to_string()),
                 Value::F64(n, _) => Value::Str(n.to_string()),

@@ -1,14 +1,14 @@
 //! Text of a value as .NET's `ToString` renders it.
 //!
-//! On the stack a `bool`, `char`, `int` and `uint` are all an `I32`, and `box`
-//! keeps the value as it is, so the text depends on the type the value was
-//! declared with: a parameter's or a generic argument's. Through `object` the
-//! type is gone, so only values that carry their own type (strings, modeled
-//! objects) render there.
+//! On the stack a `bool`, `char`, `int` and `uint` are all an `I32`, so the
+//! text depends on the type the value was declared with: a parameter's or a
+//! generic argument's. Through `object` a value carries its own type: a
+//! string, a modeled object, or a box, which remembers the type it was boxed
+//! as.
 
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
-use crate::value::{ObjectVirtual, Value};
+use crate::value::{BoxedType, ObjectVirtual, Value};
 
 /// `value` as a value of static type `ty` renders. `None` where the text
 /// isn't known.
@@ -46,6 +46,11 @@ pub(super) fn render_object(value: &Value) -> Option<String> {
     match value {
         Value::Str(s) => Some(s.clone()),
         Value::Null => Some(String::new()),
+        Value::Boxed(b) => match &b.ty {
+            BoxedType::Primitive(p) => render(&b.value, &TypeSig::Primitive(*p)),
+            // An enum renders its member's name, a struct its own `ToString`.
+            BoxedType::ValueType(_) => None,
+        },
         Value::Native(n) => match n.object_virtual(ObjectVirtual::ToString, &[])? {
             Value::Str(s) => Some(s),
             _ => None,
