@@ -77,8 +77,7 @@ pub(super) fn append_formatted(emu: &mut Emulator, callee: &MemberToken) -> Opti
 pub(super) fn to_string(emu: &mut Emulator) -> Option<()> {
     // ToStringAndClear() on an owned handler: take its accumulated text.
     let slot = pop_local_ref(emu)?;
-    let handler = emu.local(slot).into_native()?;
-    let taken = handler.with_mut::<InterpHandler, _>(InterpHandler::take_owned)?;
+    let taken = emu.local(slot).with_native_mut(InterpHandler::take_owned)?;
     emu.push(Value::Str(taken?));
     Some(())
 }
@@ -93,9 +92,8 @@ fn pop_local_ref(emu: &mut Emulator) -> Option<usize> {
 /// Pops a `&handler` local-ref and appends `text` to whatever it writes into.
 fn interp_append(emu: &mut Emulator, text: &str) -> Option<()> {
     let slot = pop_local_ref(emu)?;
-    let handler = emu.local(slot).into_native()?;
-    handler
-        .with_mut::<InterpHandler, _>(|h| h.append(text))?
+    emu.local(slot)
+        .with_native_mut(|h: &mut InterpHandler| h.append(text))?
         .then_some(())
 }
 

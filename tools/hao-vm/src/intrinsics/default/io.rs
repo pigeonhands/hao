@@ -72,11 +72,11 @@ pub(super) fn call(
         W::Stream(S::Read) => {
             let count = usize::try_from(emu.pop().as_i32()?).ok()?;
             let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
-            let (buffer, s) = (emu.pop(), emu.pop().into_native()?);
+            let (buffer, stream) = (emu.pop(), emu.pop());
             let Value::Array(dst) = buffer else {
                 return None;
             };
-            let n = s.with_mut::<ByteStream, _>(|st| {
+            let n = stream.with_native_mut(|st: &mut ByteStream| {
                 let mut n = 0usize;
                 for k in 0..count {
                     let byte = st.read_byte();
@@ -96,11 +96,11 @@ pub(super) fn call(
         W::Stream(S::Write) => {
             let count = usize::try_from(emu.pop().as_i32()?).ok()?;
             let offset = usize::try_from(emu.pop().as_i32()?).ok()?;
-            let (buffer, s) = (emu.pop(), emu.pop().into_native()?);
+            let (buffer, stream) = (emu.pop(), emu.pop());
             let Value::Array(src) = buffer else {
                 return None;
             };
-            s.with_mut::<ByteStream, _>(|st| {
+            stream.with_native_mut(|st: &mut ByteStream| {
                 for k in 0..count {
                     // Read the source byte (borrow released before the stream
                     // write, so a stream written from its own buffer doesn't
@@ -120,9 +120,8 @@ pub(super) fn call(
         // `new DeflateStream(ms, Decompress).CopyTo(out)`, which lands the
         // inflated bytes in `out`.
         W::Stream(S::CopyTo) => {
-            let dest = emu.pop().into_native()?;
-            let src = emu.pop().into_native()?;
-            let bytes = src.with_mut::<ByteStream, _>(|st| {
+            let (dest, src) = (emu.pop(), emu.pop());
+            let bytes = src.with_native_mut(|st: &mut ByteStream| {
                 let mut out = Vec::new();
                 loop {
                     let byte = st.read_byte();
@@ -133,7 +132,7 @@ pub(super) fn call(
                 }
                 out
             })?;
-            dest.with_mut::<ByteStream, _>(|st| {
+            dest.with_native_mut(|st: &mut ByteStream| {
                 for byte in bytes {
                     st.write_byte(byte)?;
                 }
