@@ -147,7 +147,15 @@ fn convert(target: Scalar, emu: &mut Emulator, callee: &MemberToken) -> Option<V
                 BoxedType::Primitive(p) => {
                     from_scalar(target, Scalar::of(&TypeSig::Primitive(*p))?, &b.value)
                 }
-                BoxedType::ValueType(_) => None,
+                // An enum converts as its underlying type.
+                BoxedType::ValueType(ty) => {
+                    let primitive = crate::enums::underlying(ty)?;
+                    from_scalar(
+                        target,
+                        Scalar::of(&TypeSig::Primitive(primitive))?,
+                        &b.value,
+                    )
+                }
             },
             _ => None,
         },

@@ -3,7 +3,7 @@
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::Instruction;
-use hao::dotnet::signature::{PrimitiveType, TypeSig};
+use hao::dotnet::signature::PrimitiveType;
 use hao::prelude::well_known::{SystemType, WellKnown};
 
 use super::casts;
@@ -34,26 +34,6 @@ pub(super) fn boxed_type(ty: &TypeDefOrRef) -> Option<BoxedType> {
     }
 }
 
-/// The primitive underlying an in-module enum, read from its `value__` field.
-fn enum_underlying(ty: &TypeDefOrRef) -> Option<PrimitiveType> {
-    let def = ty.resolve()?;
-    let def = def.get();
-    if !def
-        .extends
-        .as_ref()
-        .is_some_and(|base| base.is_system_type(SystemType::Enum))
-    {
-        return None;
-    }
-    def.fields.iter().find_map(|f| {
-        let f = f.get();
-        match (f.is_static(), &f.signature.ty) {
-            (false, TypeSig::Primitive(p)) => Some(*p),
-            _ => None,
-        }
-    })
-}
-
 fn same_value_type(a: &TypeDefOrRef, b: &TypeDefOrRef) -> bool {
     match (a.resolve(), b.resolve()) {
         (Some(a), Some(b)) => a == b,
@@ -77,7 +57,7 @@ pub(super) fn is_exactly(boxed: &BoxedType, target: &BoxedType) -> Option<bool> 
 fn unboxes_as(boxed: &BoxedType, target: &BoxedType) -> Option<bool> {
     let underlying = |ty: &BoxedType| match ty {
         BoxedType::Primitive(p) => Some(*p),
-        BoxedType::ValueType(t) => enum_underlying(t),
+        BoxedType::ValueType(t) => crate::enums::underlying(t),
     };
     if is_exactly(boxed, target) == Some(true) {
         return Some(true);

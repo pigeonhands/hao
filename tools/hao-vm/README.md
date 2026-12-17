@@ -430,7 +430,10 @@ pick its overload, and they also decide how a value prints: an `I32` on the stac
 `int`, a `char`, a `bool` or a `uint`.
 
 A run stops instead of guessing when it reaches any of these:
-- A boxed enum or struct reached through `object`. A boxed primitive formats as its type does.
+- An object reached through `object` whose `ToString` is overridden, a generic type's instance,
+  or an enum or struct of another assembly. A boxed primitive formats as its type does, a boxed
+  in-module enum as `Enum.ToString()` does (`[Flags]` included), and any other in-module object
+  as its type's name.
 - A culture-sensitive comparison (the default for `IndexOf(string)`, `StartsWith` and `EndsWith`)
   on text that culture rules treat differently from ordinal. That means control characters,
   which ICU ignores, and `-` or `'`, which .NET Framework weights specially. Printable ASCII

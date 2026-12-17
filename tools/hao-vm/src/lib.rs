@@ -138,6 +138,7 @@ pub mod pinvoke_native;
 pub mod value;
 pub mod vm;
 
+mod enums;
 mod intrinsics;
 mod opcodes;
 mod statics;

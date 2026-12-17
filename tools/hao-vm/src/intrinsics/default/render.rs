@@ -8,6 +8,8 @@
 
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
+use hao::dotnet::entries::{Entry, TypeDef};
+
 use crate::value::{BoxedType, ObjectVirtual, Value};
 
 /// `value` as a value of static type `ty` renders. `None` where the text
@@ -48,15 +50,42 @@ pub(super) fn render_object(value: &Value) -> Option<String> {
         Value::Null => Some(String::new()),
         Value::Boxed(b) => match &b.ty {
             BoxedType::Primitive(p) => render(&b.value, &TypeSig::Primitive(*p)),
-            // An enum renders its member's name, a struct its own `ToString`.
-            BoxedType::ValueType(_) => None,
+            BoxedType::ValueType(ty) => crate::enums::to_string(ty, &b.value),
         },
+        Value::Object(object) => default_to_string(&object.borrow().ty),
         Value::Native(n) => match n.object_virtual(ObjectVirtual::ToString, &[])? {
             Value::Str(s) => Some(s),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// The text `Object.ToString()` gives an instance of the in-module `ty`: its
+/// type's full name, `Ns.Outer+Inner`. `None` when the type or one of its
+/// in-module bases declares its own `ToString()`, which would have to run,
+/// and for a generic type, whose name includes its type arguments.
+fn default_to_string(ty: &Entry<TypeDef>) -> Option<String> {
+    let name = {
+        let def = ty.get();
+        if !def.generic_params.is_empty() {
+            return None;
+        }
+        def.full_name().replace('/', "+")
+    };
+    let mut next = Some(ty.clone());
+    while let Some(ty) = next {
+        let def = ty.get();
+        let overrides = def.methods.iter().any(|m| {
+            let m = m.get();
+            !m.is_static() && m.name == "ToString" && m.signature.params.is_empty()
+        });
+        if overrides {
+            return None;
+        }
+        next = def.extends.as_ref().and_then(|base| base.resolve());
+    }
+    Some(name)
 }
 
 /// A `float`/`double` in its shortest round-trip form, while that is plain
