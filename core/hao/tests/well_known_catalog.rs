@@ -139,3 +139,29 @@ fn generic_struct_method_parent_is_a_value_type() {
     ));
     assert!(matches!(parent(ListTMethod::Add.into()), TypeSig::Class(_)));
 }
+
+/// Structs and enums outside the primitives are value types too, so a signature
+/// naming one (`Split(char, StringSplitOptions)`, a `KeyValuePair<,>` local)
+/// encodes `valuetype`, as the runtime requires to bind it.
+#[test]
+fn library_structs_and_enums_are_value_types() {
+    use hao::dotnet::entries::well_known::{
+        SystemCollectionsGenericType, SystemGlobalizationType, SystemIoType,
+        SystemRuntimeCompilerServicesType, SystemThreadingTasksType, SystemThreadingType,
+    };
+    assert!(SystemType::StringComparison.is_value_type());
+    assert!(SystemType::StringSplitOptions.is_value_type());
+    assert!(SystemType::ValueTuple_2.is_value_type());
+    assert!(SystemType::ReadOnlySpan_1.is_value_type());
+    assert!(SystemType::DateTimeOffset.is_value_type());
+    assert!(SystemGlobalizationType::NumberStyles.is_value_type());
+    assert!(SystemCollectionsGenericType::KeyValuePair_2.is_value_type());
+    assert!(SystemThreadingType::CancellationToken.is_value_type());
+    assert!(SystemThreadingTasksType::ValueTask_1.is_value_type());
+    assert!(SystemRuntimeCompilerServicesType::AsyncTaskMethodBuilder_1.is_value_type());
+    assert!(SystemIoType::SeekOrigin.is_value_type());
+    // Their reference-type neighbours stay classes.
+    assert!(!SystemType::ArgumentException.is_value_type());
+    assert!(!SystemThreadingType::CancellationTokenSource.is_value_type());
+    assert!(!SystemThreadingTasksType::Task_1.is_value_type());
+}

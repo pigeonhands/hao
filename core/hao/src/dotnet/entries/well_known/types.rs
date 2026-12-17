@@ -160,35 +160,49 @@ pub enum SystemType {
     Environment,
     IFormatProvider,
     #[registry(name = "ValueTuple`1")]
+    #[registry(value_type)]
     ValueTuple_1,
     #[registry(name = "ValueTuple`2")]
+    #[registry(value_type)]
     ValueTuple_2,
     #[registry(name = "ValueTuple`3")]
+    #[registry(value_type)]
     ValueTuple_3,
     #[registry(name = "ValueTuple`4")]
+    #[registry(value_type)]
     ValueTuple_4,
     #[registry(name = "ValueTuple`5")]
+    #[registry(value_type)]
     ValueTuple_5,
     #[registry(name = "ValueTuple`6")]
+    #[registry(value_type)]
     ValueTuple_6,
     #[registry(name = "ValueTuple`7")]
+    #[registry(value_type)]
     ValueTuple_7,
     #[registry(name = "ValueTuple`8")]
+    #[registry(value_type)]
     ValueTuple_8,
     AppDomain,
     ContextBoundObject,
     SerializableAttribute,
+    #[registry(value_type)]
     RuntimeMethodHandleInternal,
     #[registry(name = "ByReference`1")]
+    #[registry(value_type)]
     ByReference_1,
     __ComObject,
     DBNull,
     ObsoleteAttribute,
     #[registry(name = "Span`1")]
+    #[registry(value_type)]
     Span_1,
     #[registry(name = "ReadOnlySpan`1")]
+    #[registry(value_type)]
     ReadOnlySpan_1,
+    #[registry(value_type)]
     Index,
+    #[registry(value_type)]
     Range,
     IAsyncDisposable,
 
@@ -196,9 +210,11 @@ pub enum SystemType {
     #[registry(module = SystemConsole)]
     Console,
     GC,
+    #[registry(value_type)]
     GCCollectionMode,
     #[registry(value_type)]
     TimeSpan,
+    #[registry(value_type)]
     DateTimeOffset,
     Random,
     Version,
@@ -206,6 +222,7 @@ pub enum SystemType {
     BitConverter,
     Buffer,
     MathF,
+    #[registry(value_type)]
     HashCode,
     EventArgs,
     EventHandler,
@@ -230,10 +247,15 @@ pub enum SystemType {
     Predicate_1,
     #[registry(name = "Converter`2")]
     Converter_2,
+    #[registry(value_type)]
     StringComparison,
+    #[registry(value_type)]
     StringSplitOptions,
+    #[registry(value_type)]
     AttributeTargets,
+    #[registry(value_type)]
     DateTimeKind,
+    #[registry(value_type)]
     MidpointRounding,
     ArgumentException,
     ArgumentNullException,
@@ -261,6 +283,7 @@ pub enum SystemType {
 #[registry(namespace = "System.Runtime.CompilerServices", module = SystemRuntime)]
 pub enum SystemRuntimeCompilerServicesType {
     MethodImplAttribute,
+    #[registry(value_type)]
     MethodImplOptions,
     Unsafe,
     CallerMemberNameAttribute,
@@ -275,6 +298,7 @@ pub enum SystemRuntimeCompilerServicesType {
     ConditionalWeakTable_2,
     IsVolatile,
     FormattableStringFactory,
+    #[registry(value_type)]
     DefaultInterpolatedStringHandler,
     RuntimeHelpers,
     SuppressIldasmAttribute,
@@ -298,9 +322,12 @@ pub enum SystemRuntimeCompilerServicesType {
     CallSite_1,
     ICriticalNotifyCompletion,
     IAsyncStateMachine,
+    #[registry(value_type)]
     AsyncVoidMethodBuilder,
+    #[registry(value_type)]
     AsyncTaskMethodBuilder,
     #[registry(name = "AsyncTaskMethodBuilder`1")]
+    #[registry(value_type)]
     AsyncTaskMethodBuilder_1,
     AsyncStateMachineAttribute,
     IteratorStateMachineAttribute,
@@ -309,6 +336,7 @@ pub enum SystemRuntimeCompilerServicesType {
     TypeForwardedToAttribute,
     IsReadOnlyAttribute,
     IsByRefLikeAttribute,
+    #[registry(value_type)]
     AsyncIteratorMethodBuilder,
     AsyncIteratorStateMachineAttribute,
     NullableAttribute,
@@ -377,6 +405,7 @@ pub enum SystemCollectionsGenericType {
     #[registry(name = "IReadOnlyDictionary`2")]
     IReadOnlyDictionary_2,
     #[registry(name = "KeyValuePair`2")]
+    #[registry(value_type)]
     KeyValuePair_2,
     #[registry(name = "IAsyncEnumerable`1")]
     IAsyncEnumerable_1,
@@ -400,6 +429,7 @@ pub enum SystemCollectionsType {
     Queue,
     Stack,
     BitArray,
+    #[registry(value_type)]
     DictionaryEntry,
     #[registry(module = SystemRuntime)]
     IEnumerator,
@@ -449,12 +479,19 @@ pub enum SystemReflectionType {
     Pointer,
     #[registry(value_type)]
     BindingFlags,
+    #[registry(value_type)]
     MethodAttributes,
+    #[registry(value_type)]
     FieldAttributes,
+    #[registry(value_type)]
     TypeAttributes,
+    #[registry(value_type)]
     PropertyAttributes,
+    #[registry(value_type)]
     ParameterAttributes,
+    #[registry(value_type)]
     MethodImplAttributes,
+    #[registry(value_type)]
     CallingConventions,
     MethodInfo,
     ConstructorInfo,
@@ -490,6 +527,7 @@ pub enum SystemDiagnosticsType {
     DebuggerHiddenAttribute,
     DebuggerBrowsableAttribute,
     DebuggerStepThroughAttribute,
+    #[registry(value_type)]
     DebuggerBrowsableState,
     DebuggableAttribute,
 }
@@ -514,12 +552,15 @@ pub enum SystemRuntimeInteropServicesType {
     StructLayoutAttribute,
     UnknownWrapper,
     DispatchWrapper,
+    #[registry(value_type)]
     CallingConvention,
     ClassInterfaceAttribute,
+    #[registry(value_type)]
     ClassInterfaceType,
     CoClassAttribute,
     ComAwareEventInfo,
     ComEventInterfaceAttribute,
+    #[registry(value_type)]
     ComInterfaceType,
     ComSourceInterfacesAttribute,
     ComVisibleAttribute,
@@ -540,14 +581,21 @@ pub enum SystemRuntimeInteropServicesType {
     OptionalAttribute,
     OutAttribute,
     PreserveSigAttribute,
+    #[registry(value_type)]
     CharSet,
+    #[registry(value_type)]
     UnmanagedType,
+    #[registry(value_type)]
     VarEnum,
+    #[registry(value_type)]
     GCHandle,
+    #[registry(value_type)]
     GCHandleType,
     UnmanagedCallersOnlyAttribute,
+    #[registry(value_type)]
     LayoutKind,
     SafeHandle,
+    #[registry(value_type)]
     HandleRef,
     NativeLibrary,
     MemoryMarshal,
@@ -561,6 +609,7 @@ pub enum SystemRuntimeInteropServicesType {
     #[registry(value_type)]
     #[registry(module = SystemPrivateCoreLib)]
     OSPlatform,
+    #[registry(value_type)]
     Architecture,
     ComWrappers,
 }
@@ -578,14 +627,19 @@ pub enum SystemThreadingTasksType {
     TaskScheduler,
     Parallel,
     TaskFactory,
+    #[registry(value_type)]
     TaskStatus,
+    #[registry(value_type)]
     TaskCreationOptions,
+    #[registry(value_type)]
     TaskContinuationOptions,
     Task,
     #[registry(name = "Task`1")]
     Task_1,
     #[registry(name = "ValueTask`1")]
+    #[registry(value_type)]
     ValueTask_1,
+    #[registry(value_type)]
     ValueTask,
 }
 
@@ -599,6 +653,7 @@ pub enum SystemThreadingType {
     Interlocked,
     Monitor,
     Thread,
+    #[registry(value_type)]
     CancellationToken,
     CancellationTokenSource,
     SemaphoreSlim,
@@ -625,7 +680,9 @@ pub enum SystemThreadingType {
 pub enum MicrosoftCSharpRuntimeBinderType {
     Binder,
     CSharpArgumentInfo,
+    #[registry(value_type)]
     CSharpArgumentInfoFlags,
+    #[registry(value_type)]
     CSharpBinderFlags,
 }
 
@@ -636,8 +693,10 @@ pub enum MicrosoftCSharpRuntimeBinderType {
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "Microsoft.VisualBasic", module = MicrosoftVisualBasic)]
 pub enum MicrosoftVisualBasicType {
+    #[registry(value_type)]
     CallType,
     Embedded,
+    #[registry(value_type)]
     CompareMethod,
     Strings,
     ErrObject,
@@ -687,6 +746,7 @@ pub enum MicrosoftVisualBasicApplicationServicesType {
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Runtime.InteropServices.WindowsRuntime", module = SystemRuntimeInteropServices)]
 pub enum SystemRuntimeInteropServicesWindowsRuntimeType {
+    #[registry(value_type)]
     EventRegistrationToken,
     #[registry(name = "EventRegistrationTokenTable`1")]
     EventRegistrationTokenTable_1,
@@ -720,6 +780,7 @@ pub enum SystemComponentModelType {
     DesignerSerializationVisibilityAttribute,
     INotifyPropertyChanged,
     EditorBrowsableAttribute,
+    #[registry(value_type)]
     EditorBrowsableState,
 }
 
@@ -752,6 +813,7 @@ pub enum SystemLinqExpressionsType {
     ParameterExpression,
     ElementInit,
     MemberBinding,
+    #[registry(value_type)]
     ExpressionType,
 }
 
@@ -793,6 +855,7 @@ pub enum SystemSecurityType {
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Security.Permissions", module = SystemRuntime)]
 pub enum SystemSecurityPermissionsType {
+    #[registry(value_type)]
     SecurityAction,
     SecurityAttribute,
     SecurityPermissionAttribute,
@@ -817,6 +880,7 @@ pub enum SystemWindowsFormsType {
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = "System.Runtime", module = SystemRuntime)]
 pub enum SystemRuntimeType {
+    #[registry(value_type)]
     GCLatencyMode,
 }
 
@@ -829,10 +893,12 @@ pub enum SystemRuntimeType {
 pub enum SystemTextType {
     Encoding,
     StringBuilder,
+    #[registry(value_type)]
     Rune,
     UTF8Encoding,
     UnicodeEncoding,
     ASCIIEncoding,
+    #[registry(value_type)]
     NormalizationForm,
 }
 
@@ -845,6 +911,7 @@ pub enum SystemTextType {
 #[registry(namespace = "", module = SystemRuntime)]
 pub enum StringBuilderNestedType {
     #[registry(nested_in = SystemTextType::StringBuilder)]
+    #[registry(value_type)]
     AppendInterpolatedStringHandler,
 }
 
@@ -867,8 +934,11 @@ pub enum ListNestedType {
 #[registry(namespace = "System.Threading.Tasks.Sources", module = SystemThreadingTasks)]
 pub enum SystemThreadingTasksSourcesType {
     #[registry(name = "ManualResetValueTaskSourceCore`1")]
+    #[registry(value_type)]
     ManualResetValueTaskSourceCore_1,
+    #[registry(value_type)]
     ValueTaskSourceStatus,
+    #[registry(value_type)]
     ValueTaskSourceOnCompletedFlags,
     #[registry(name = "IValueTaskSource`1")]
     IValueTaskSource_1,
@@ -896,9 +966,13 @@ pub enum SystemIoType {
     BinaryWriter,
     TextReader,
     TextWriter,
+    #[registry(value_type)]
     FileMode,
+    #[registry(value_type)]
     FileAccess,
+    #[registry(value_type)]
     FileShare,
+    #[registry(value_type)]
     SeekOrigin,
     IOException,
     FileNotFoundException,
