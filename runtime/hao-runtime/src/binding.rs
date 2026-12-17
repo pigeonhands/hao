@@ -58,6 +58,10 @@ pub struct Binding {
     /// The first parameter's type full name, e.g. `"System.String"`, for
     /// overloads with the same count; `None` matches any.
     pub first_param: Option<&'static str>,
+    /// Every parameter's type full name, for overloads that differ past the
+    /// first parameter; `None` matches by count (and `first_param`) alone.
+    /// Takes precedence over `first_param` when set.
+    pub params: Option<&'static [&'static str]>,
     cache: OnceLock<usize>,
 }
 
@@ -77,6 +81,7 @@ impl Binding {
             method,
             param_count,
             first_param: None,
+            params: None,
             cache: OnceLock::new(),
         }
     }
@@ -86,6 +91,16 @@ impl Binding {
     /// parameter count.
     pub const fn with_first_param(mut self, first_param: &'static str) -> Self {
         self.first_param = Some(first_param);
+        self
+    }
+
+    /// A binding that requires the full parameter list, by type full name
+    /// (e.g. `&["UnityEngine.Texture", "UnityEngine.RenderTexture"]`), to pick
+    /// between overloads that differ in any parameter. `param_count` must equal
+    /// `params.len()`. Mono only past the first parameter (see
+    /// [`Runtime::find_method_from_loaded_sig`]).
+    pub const fn with_params(mut self, params: &'static [&'static str]) -> Self {
+        self.params = Some(params);
         self
     }
 
@@ -101,15 +116,18 @@ impl Binding {
             self.method,
             self.param_count
         );
-        let ptr = match self.first_param {
-            Some(first) => rt.find_method_from_loaded_typed(
+        let ptr = match (self.params, self.first_param) {
+            (Some(params), _) => {
+                rt.find_method_from_loaded_sig(self.assembly, self.type_name, self.method, params)
+            }
+            (None, Some(first)) => rt.find_method_from_loaded_typed(
                 self.assembly,
                 self.type_name,
                 self.method,
                 self.param_count,
                 first,
             ),
-            None => rt.find_method_from_loaded(
+            (None, None) => rt.find_method_from_loaded(
                 self.assembly,
                 self.type_name,
                 self.method,

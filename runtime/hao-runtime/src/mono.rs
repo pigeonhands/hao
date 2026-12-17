@@ -61,6 +61,12 @@ struct Api {
     image_loaded: unsafe extern "C" fn(*const c_char) -> Ptr,
     class_get_field_from_name: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
     field_get_offset: unsafe extern "C" fn(Ptr) -> u32,
+    // Signature inspection, for picking an overload by its parameter types.
+    method_signature: unsafe extern "C" fn(Ptr) -> Ptr,
+    signature_get_param_count: unsafe extern "C" fn(Ptr) -> u32,
+    signature_get_params: unsafe extern "C" fn(Ptr, *mut Ptr) -> Ptr,
+    type_get_name: unsafe extern "C" fn(Ptr) -> *mut c_char,
+    free: unsafe extern "C" fn(Ptr),
 }
 
 /// The `MONO_TABLE_TYPEDEF` index for `mono_image_get_table_rows`.
@@ -165,6 +171,11 @@ impl Mono {
             image_loaded: symbol!("mono_image_loaded"),
             class_get_field_from_name: symbol!("mono_class_get_field_from_name"),
             field_get_offset: symbol!("mono_field_get_offset"),
+            method_signature: symbol!("mono_method_signature"),
+            signature_get_param_count: symbol!("mono_signature_get_param_count"),
+            signature_get_params: symbol!("mono_signature_get_params"),
+            type_get_name: symbol!("mono_type_get_name"),
+            free: symbol!("mono_free"),
         };
         Ok((library, api))
     }
@@ -355,26 +366,124 @@ impl Mono {
         method: &str,
         params: c_int,
     ) -> Result<Ptr> {
+        let class = self.class(assembly, type_name)?;
+        let method_name = cstring(method)?;
+        let method_ptr =
+            unsafe { (self.api.class_get_method_from_name)(class, method_name.as_ptr(), params) };
+        if method_ptr.is_null() {
+            return Err(Error::NotFound(format!("method {}::{}", type_name, method)));
+        }
+        Ok(method_ptr)
+    }
+
+    /// The `MonoClass*` of `type_name` (`namespace.name`) in a loaded assembly.
+    fn class(&self, assembly: &str, type_name: &str) -> Result<Ptr> {
         self.attach_thread();
         let image = self.image(assembly)?;
         let (namespace, name) = type_name.rsplit_once('.').unwrap_or(("", type_name));
-        let (namespace, name, method_name) =
-            (cstring(namespace)?, cstring(name)?, cstring(method)?);
-        unsafe {
-            let class = (self.api.class_from_name)(image, namespace.as_ptr(), name.as_ptr());
-            if class.is_null() {
-                return Err(Error::NotFound(format!(
-                    "type {} in {}",
-                    type_name, assembly
-                )));
-            }
-            let method_ptr =
-                (self.api.class_get_method_from_name)(class, method_name.as_ptr(), params);
-            if method_ptr.is_null() {
-                return Err(Error::NotFound(format!("method {}::{}", type_name, method)));
-            }
-            Ok(method_ptr)
+        let (namespace, name) = (cstring(namespace)?, cstring(name)?);
+        let class = unsafe { (self.api.class_from_name)(image, namespace.as_ptr(), name.as_ptr()) };
+        if class.is_null() {
+            return Err(Error::NotFound(format!(
+                "type {} in {}",
+                type_name, assembly
+            )));
         }
+        Ok(class)
+    }
+
+    /// The full type names of a `MonoMethod*`'s parameters, in order, as
+    /// `mono_type_get_name` spells them (e.g. `UnityEngine.Texture`,
+    /// `System.Int32`).
+    fn param_type_names(&self, method: Ptr) -> Vec<String> {
+        let mut out = Vec::new();
+        unsafe {
+            let sig = (self.api.method_signature)(method);
+            if sig.is_null() {
+                return out;
+            }
+            // `iter` must start null; Mono advances it and returns null when done.
+            let mut iter: Ptr = std::ptr::null_mut();
+            loop {
+                let ty = (self.api.signature_get_params)(sig, &mut iter);
+                if ty.is_null() {
+                    break;
+                }
+                // mono_type_get_name allocates; the caller frees with mono_free.
+                let name = (self.api.type_get_name)(ty);
+                out.push(cstr(name));
+                if !name.is_null() {
+                    (self.api.free)(name.cast());
+                }
+            }
+        }
+        out
+    }
+
+    /// Resolves the overload of `type_name::method` that takes `param_count`
+    /// parameters whose leading types are `leading` (full names such as
+    /// `"UnityEngine.Texture"`; C# aliases like `int` are accepted). With
+    /// `leading.len() == param_count` this is an exact signature match, which
+    /// tells apart overloads that differ in any parameter, e.g.
+    /// `Graphics.Blit(Texture, RenderTexture)` and `Blit(Texture, Material)`.
+    fn resolve_method_typed(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: c_int,
+        leading: &[&str],
+    ) -> Result<Ptr> {
+        let class = self.class(assembly, type_name)?;
+        let mut iter: Ptr = std::ptr::null_mut();
+        loop {
+            let candidate = unsafe { (self.api.class_get_methods)(class, &mut iter) };
+            if candidate.is_null() {
+                break;
+            }
+            if cstr(unsafe { (self.api.method_get_name)(candidate) }) != method {
+                continue;
+            }
+            let sig = unsafe { (self.api.method_signature)(candidate) };
+            if sig.is_null()
+                || unsafe { (self.api.signature_get_param_count)(sig) } as c_int != param_count
+            {
+                continue;
+            }
+            if params_match(&self.param_type_names(candidate), leading) {
+                return Ok(candidate);
+            }
+        }
+        Err(Error::NotFound(format!(
+            "method {}::{}({})",
+            type_name,
+            method,
+            leading.join(", ")
+        )))
+    }
+
+    /// Like [`find_method`](Self::find_method), but picks the overload by
+    /// parameter types too (see [`resolve_method_typed`](Self::resolve_method_typed)).
+    pub fn find_method_typed(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: c_int,
+        leading: &[&str],
+    ) -> Result<*const c_void> {
+        let method_ptr =
+            self.resolve_method_typed(assembly, type_name, method, param_count, leading)?;
+        let code = unsafe { (self.api.compile_method)(method_ptr) };
+        if code.is_null() {
+            return Err(Error::Other(format!(
+                "could not compile {}::{}({})",
+                type_name,
+                method,
+                leading.join(", ")
+            )));
+        }
+        Ok(code)
     }
 
     pub fn function_pointer(
@@ -641,5 +750,69 @@ impl Mono {
             }
         }
         Ok(out)
+    }
+}
+
+/// The `System.*` name of a C# keyword alias (`int` → `System.Int32`), or the
+/// name unchanged. Lets callers spell parameter types either way.
+fn canonical_type_name(name: &str) -> &str {
+    match name {
+        "bool" => "System.Boolean",
+        "byte" => "System.Byte",
+        "sbyte" => "System.SByte",
+        "char" => "System.Char",
+        "short" => "System.Int16",
+        "ushort" => "System.UInt16",
+        "int" => "System.Int32",
+        "uint" => "System.UInt32",
+        "long" => "System.Int64",
+        "ulong" => "System.UInt64",
+        "float" => "System.Single",
+        "double" => "System.Double",
+        "string" => "System.String",
+        "object" => "System.Object",
+        "intptr" | "nint" => "System.IntPtr",
+        "uintptr" | "nuint" => "System.UIntPtr",
+        other => other,
+    }
+}
+
+/// Whether a method's parameter types (`actual`, as Mono names them) start
+/// with `leading`, comparing through [`canonical_type_name`].
+fn params_match(actual: &[String], leading: &[&str]) -> bool {
+    leading.len() <= actual.len()
+        && actual
+            .iter()
+            .zip(leading)
+            .all(|(a, l)| canonical_type_name(a) == canonical_type_name(l))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn params_match_by_full_name_and_alias() {
+        let blit = names(&["UnityEngine.Texture", "UnityEngine.RenderTexture"]);
+        assert!(params_match(
+            &blit,
+            &["UnityEngine.Texture", "UnityEngine.RenderTexture"]
+        ));
+        assert!(!params_match(
+            &blit,
+            &["UnityEngine.Texture", "UnityEngine.Material"]
+        ));
+        // A prefix only checks the leading parameters.
+        assert!(params_match(&blit, &["UnityEngine.Texture"]));
+        assert!(params_match(&blit, &[]));
+        // Aliases resolve either way round.
+        let ints = names(&["int", "System.Int32"]);
+        assert!(params_match(&ints, &["System.Int32", "int"]));
+        // Asking for more parameters than the method has never matches.
+        assert!(!params_match(&names(&["int"]), &["int", "int"]));
     }
 }

@@ -377,7 +377,8 @@ impl Runtime {
     /// `"System.String"`), to tell apart overloads with the same parameter
     /// count, like `GD.Print(string)` and `GD.Print(params object[])`.
     ///
-    /// CoreCLR only: on Mono it returns [`Error::UnsupportedOnBackend`].
+    /// On Mono the match goes through each overload's signature
+    /// (`mono_method_signature`); C# aliases such as `int` are accepted.
     pub fn find_method_from_loaded_typed(
         &self,
         assembly: &str,
@@ -396,12 +397,41 @@ impl Runtime {
                 Some(first_param),
             ),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => {
-                let _ = (assembly, type_name, method, param_count, first_param);
-                Err(Error::UnsupportedOnBackend {
-                    backend: Backend::Mono,
-                    op: "matching methods by parameter type",
-                })
+            Inner::Mono(mono) => {
+                mono.find_method_typed(assembly, type_name, method, param_count, &[first_param])
+            }
+        }
+    }
+
+    /// Like [`find_method_from_loaded`](Self::find_method_from_loaded), but
+    /// picks the overload by its full parameter list: each entry of `params`
+    /// is a parameter type's full name (e.g. `"UnityEngine.Texture"`), so
+    /// overloads that differ in any parameter — not only the first — are told
+    /// apart, like `Graphics.Blit(Texture, RenderTexture)` and
+    /// `Blit(Texture, Material)`.
+    ///
+    /// On CoreCLR only the first parameter's type can be checked, so a list
+    /// longer than one returns [`Error::UnsupportedOnBackend`] there.
+    pub fn find_method_from_loaded_sig(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        params: &[&str],
+    ) -> Result<*const c_void> {
+        match &*self.0 {
+            #[cfg(feature = "coreclr")]
+            Inner::CoreClr(clr) => match params {
+                [] => clr.find_method_from_loaded(assembly, type_name, method, 0, None),
+                [first] => clr.find_method_from_loaded(assembly, type_name, method, 1, Some(first)),
+                _ => Err(Error::UnsupportedOnBackend {
+                    backend: Backend::CoreClr,
+                    op: "matching methods by more than the first parameter type",
+                }),
+            },
+            #[cfg(feature = "mono")]
+            Inner::Mono(mono) => {
+                mono.find_method_typed(assembly, type_name, method, params.len() as i32, params)
             }
         }
     }
