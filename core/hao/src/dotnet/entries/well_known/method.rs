@@ -829,6 +829,85 @@ pub enum MonitorMethod {
     Enter,
     #[sig(static "Exit" (object) -> void)]
     Exit,
+    #[sig(static "Enter" (object, (byref bool)) -> void)]
+    EnterTaken,
+    #[sig(static "TryEnter" (object) -> bool)]
+    TryEnter,
+    #[sig(static "IsEntered" (object) -> bool)]
+    IsEntered,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemThreadingType::Interlocked, member_of = WellKnownMethod::Interlocked)]
+pub enum InterlockedMethod {
+    #[sig(static "Increment" ((byref i32)) -> i32)]
+    Increment,
+    #[sig(static "Increment" ((byref i64)) -> i64)]
+    IncrementI64,
+    #[sig(static "Decrement" ((byref i32)) -> i32)]
+    Decrement,
+    #[sig(static "Decrement" ((byref i64)) -> i64)]
+    DecrementI64,
+    #[sig(static "Add" ((byref i32), i32) -> i32)]
+    Add,
+    #[sig(static "Add" ((byref i64), i64) -> i64)]
+    AddI64,
+    #[sig(static "Exchange" ((byref i32), i32) -> i32)]
+    Exchange,
+    #[sig(static "Exchange" ((byref i64), i64) -> i64)]
+    ExchangeI64,
+    #[sig(static "Exchange" ((byref object), object) -> object)]
+    ExchangeObject,
+    #[sig(static <T> "Exchange" ((byref (generic T)), (generic T)) -> (generic T))]
+    ExchangeT,
+    #[sig(static "CompareExchange" ((byref i32), i32, i32) -> i32)]
+    CompareExchange,
+    #[sig(static "CompareExchange" ((byref i64), i64, i64) -> i64)]
+    CompareExchangeI64,
+    #[sig(static "CompareExchange" ((byref object), object, object) -> object)]
+    CompareExchangeObject,
+    #[sig(static <T> "CompareExchange" ((byref (generic T)), (generic T), (generic T)) -> (generic T))]
+    CompareExchangeT,
+    #[sig(static "Read" ((byref i64)) -> i64)]
+    Read,
+    #[sig(static "MemoryBarrier" () -> void)]
+    MemoryBarrier,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemThreadingType::Thread, member_of = WellKnownMethod::Thread)]
+pub enum ThreadMethod {
+    #[sig(static "MemoryBarrier" () -> void)]
+    MemoryBarrier,
+    #[sig(static "Sleep" (i32) -> void)]
+    Sleep,
+    #[sig(static "SpinWait" (i32) -> void)]
+    SpinWait,
+    #[sig(static "Yield" () -> bool)]
+    Yield,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemThreadingType::Volatile, member_of = WellKnownMethod::Volatile)]
+pub enum VolatileMethod {
+    #[sig(static "Read" ((byref i32)) -> i32)]
+    Read,
+    #[sig(static "Read" ((byref i64)) -> i64)]
+    ReadI64,
+    #[sig(static <T> "Read" ((byref (generic T))) -> (generic T))]
+    ReadT,
+    #[sig(static "Write" ((byref i32), i32) -> void)]
+    Write,
+    #[sig(static "Write" ((byref i64), i64) -> void)]
+    WriteI64,
+    #[sig(static <T> "Write" ((byref (generic T)), (generic T)) -> void)]
+    WriteT,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1439,6 +1518,9 @@ well_known_methods_aggregate! {
     Task(TaskMethod) on SystemThreadingTasksType::Task,
     TaskT(TaskTMethod) on SystemThreadingTasksType::Task_1,
     Monitor(MonitorMethod) on SystemThreadingType::Monitor,
+    Interlocked(InterlockedMethod) on SystemThreadingType::Interlocked,
+    Thread(ThreadMethod) on SystemThreadingType::Thread,
+    Volatile(VolatileMethod) on SystemThreadingType::Volatile,
     Encoding(EncodingMethod) on SystemTextType::Encoding,
     Math(MathMethod) on SystemType::Math,
     Convert(ConvertMethod) on SystemType::Convert,

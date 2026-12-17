@@ -20,6 +20,7 @@ mod render;
 mod runtime_helpers;
 mod system;
 mod text;
+mod threading;
 
 pub use collections::{Dictionary, HashSet, List, Queue, Stack};
 
@@ -40,6 +41,7 @@ pub(crate) enum Intrinsic {
     Collections(collections::Op),
     Reflection(reflection::Op),
     Env(env::Op),
+    Threading(threading::Op),
     #[cfg(feature = "hashing")]
     Crypto(crypto::Op),
 }
@@ -90,6 +92,10 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::MethodBase(m) => Intrinsic::Reflection(reflection::recognize_methodbase(m)?),
         W::FieldInfo(m) => Intrinsic::Reflection(reflection::recognize_fieldinfo(m)?),
         W::Environment(m) => Intrinsic::Env(env::recognize(m)?),
+        W::Interlocked(m) => Intrinsic::Threading(threading::interlocked(m)?),
+        W::Volatile(m) => Intrinsic::Threading(threading::volatile(m)?),
+        W::Monitor(m) => Intrinsic::Threading(threading::monitor(m)?),
+        W::Thread(m) => Intrinsic::Threading(threading::thread(m)?),
         #[cfg(feature = "hashing")]
         W::Sha256(m) => Intrinsic::Crypto(crypto::sha256(m)?),
         #[cfg(feature = "hashing")]
@@ -121,6 +127,7 @@ pub(crate) fn apply(
         Intrinsic::Collections(op) => collections::apply(op, emu, insn),
         Intrinsic::Reflection(op) => reflection::apply(op, emu, code, pc),
         Intrinsic::Env(op) => env::apply(op, emu, host.env),
+        Intrinsic::Threading(op) => threading::apply(op, emu, insn),
         #[cfg(feature = "hashing")]
         Intrinsic::Crypto(op) => crypto::apply(op, emu),
     }
@@ -284,6 +291,7 @@ fn is_mutable_ref(value: &Value) -> bool {
             | Value::ElemRef(..)
             | Value::FieldRef(..)
             | Value::LocalRef(_)
+            | Value::StaticRef(_)
     )
 }
 

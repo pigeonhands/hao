@@ -247,6 +247,17 @@ if let Some(Value::Native(list)) = result {
 }
 ```
 
+## Threading
+
+A run is single-threaded:
+- `Interlocked` (`Increment`, `Decrement`, `Add`, `Exchange`, `CompareExchange`, `Read`) and
+  `Volatile.Read`/`Write` are plain reads and writes through their `ref` argument. That argument
+  can be a local, an array element, a field, or a static field's address (`ldsflda`).
+- `Monitor.Enter`/`TryEnter` always acquire the lock, and set a `ref bool lockTaken`.
+- `Thread.Sleep`, `SpinWait` and the memory barriers do nothing.
+
+`lock (null)` stops the run, because .NET throws there.
+
 ## Casts
 
 `castclass` and `isinst` decide from the value's own type. A string is a `System.String`. An

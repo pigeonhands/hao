@@ -45,7 +45,7 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 || call_ok(i)
                 || opcodes::is_pointer_read(i.opcode)
                 || (allow_statics
-                    && ((matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld)
+                    && ((matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld | OpCode::Ldsflda)
                         && field_operand(i).is_some())
                         || opcodes::is_pointer_write(i.opcode)))
         })

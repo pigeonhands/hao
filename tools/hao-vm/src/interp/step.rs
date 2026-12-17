@@ -110,6 +110,12 @@ pub(super) fn builtin_step_inner(
             emu.push(value);
             pc + 1
         }
+        OpCode::Ldsflda => {
+            let field = field_operand(insn)?;
+            init_owner(&field, statics, opts, depth, report);
+            emu.push(Value::StaticRef(field));
+            pc + 1
+        }
         OpCode::Stsfld => {
             let value = emu.pop();
             let field = field_operand(insn)?;
@@ -207,7 +213,12 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Call | OpCode::Callvirt => {
             if let Some(intr) = intrinsics::recognize(insn) {
+                let cells = static_cells(emu, insn, statics);
                 intrinsics::apply(intr, emu, insn, code, pc, &opts.host)?;
+                for (field, cell) in cells {
+                    let value = cell.borrow().first().cloned()?;
+                    statics.set(&field, value);
+                }
             } else if let Operand::Token(token) = &insn.operand {
                 match callee_method(token) {
                     // An in-module method: interpret its body recursively,
@@ -230,10 +241,14 @@ pub(super) fn builtin_step_inner(
             // Everything left goes to the emulator, which models only value,
             // array and pointer ops faithfully; for any other opcode it applies
             // just the stack effect. Reaching one here (`throw`, `leave`,
-            // `castclass`, … in a body the entry gate never saw, such as a
+            // `newobj` of a delegate, … in a body the entry gate never saw, such as a
             // callee's) must stop the run rather than continue on wrong state.
             if !opcodes::is_emulated(insn.opcode) {
                 return None;
+            }
+            // Through a static field's address: the static store.
+            if static_pointer_access(insn, emu, statics) {
+                return Some(Step::Advance);
             }
             // A write through a pointer we can't resolve would be dropped.
             if opcodes::is_pointer_write(insn.opcode)
@@ -349,4 +364,56 @@ pub(super) fn target(insn: &Instruction) -> Option<usize> {
         Operand::Target(label) => Some(label.0),
         _ => None,
     }
+}
+
+/// `ldind`/`stind` through a static field's address ([`Value::StaticRef`]),
+/// done against the static store. `false` when the instruction isn't one.
+fn static_pointer_access(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    statics: &mut StaticStore,
+) -> bool {
+    let op = insn.opcode;
+    let reads = opcodes::is_pointer_read(op) && !matches!(op, OpCode::Ldelema | OpCode::Ldflda);
+    let writes = opcodes::is_pointer_write(op);
+    if reads {
+        if let Some(Value::StaticRef(field)) = emu.stack.last().cloned() {
+            emu.pop();
+            emu.push(statics.get(&field));
+            return true;
+        }
+    } else if writes {
+        if let Some(Value::StaticRef(field)) = emu.stack.iter().rev().nth(1).cloned() {
+            let value = emu.pop();
+            emu.pop();
+            statics.set(&field, value);
+            return true;
+        }
+    }
+    false
+}
+
+/// Swaps each static field's address among a call's arguments for a pointer to
+/// a one-element cell holding the field's value, and returns the cells. A
+/// byref doesn't outlive the call it is passed to, so storing each cell back
+/// into its field afterwards gives the call exactly the field's semantics.
+fn static_cells(
+    emu: &mut Emulator,
+    insn: &Instruction,
+    statics: &StaticStore,
+) -> Vec<(Entry<Field>, crate::value::Array)> {
+    let count = insn.arg_count().unwrap_or(0).min(emu.stack.len());
+    let start = emu.stack.len() - count;
+    let mut cells = Vec::new();
+    for slot in &mut emu.stack[start..] {
+        if let Value::StaticRef(field) = slot {
+            let field = field.clone();
+            let Value::Array(cell) = Value::array(None, vec![statics.get(&field)]) else {
+                unreachable!("Value::array builds an array");
+            };
+            *slot = Value::ElemRef(cell.clone(), 0);
+            cells.push((field, cell));
+        }
+    }
+    cells
 }

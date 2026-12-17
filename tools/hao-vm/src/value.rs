@@ -215,6 +215,9 @@ pub enum Value {
     /// object, and value-type method calls / field access reach that struct in
     /// place. Resolved against the current frame's locals when used.
     LocalRef(usize),
+    /// A managed pointer to a static field (`&Type.field`), as produced by
+    /// `ldsflda`: read and written through the run's static store.
+    StaticRef(Entry<Field>),
 }
 
 /// Rust-side state for a modeled native (BCL) object — the extension point for
@@ -288,6 +291,11 @@ impl Native {
     /// Wraps `value` as a shared native handle.
     pub fn new<T: NativeObject>(value: T) -> Self {
         Native(std::rc::Rc::new(std::cell::RefCell::new(value)))
+    }
+
+    /// Whether both handles are the same object.
+    pub fn ptr_eq(&self, other: &Native) -> bool {
+        std::rc::Rc::ptr_eq(&self.0, &other.0)
     }
 
     /// Runs `f` with a shared reference to the state as `T`, or returns `None`
@@ -652,7 +660,10 @@ impl Value {
             | Value::Native(_)
             | Value::Object(_)
             | Value::FieldRef(..)
-            | Value::LocalRef(_) => Some(true),
+            | Value::LocalRef(_)
+            | Value::StaticRef(_)
+            | Value::ElemRef(..)
+            | Value::Encoding(_) => Some(true),
             _ => None,
         }
     }
@@ -678,6 +689,7 @@ impl Value {
             | Value::Object(_)
             | Value::FieldRef(..)
             | Value::LocalRef(_)
+            | Value::StaticRef(_)
             | Value::Unknown => return None,
         })
     }
