@@ -140,12 +140,15 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
             } => {
                 let tlocal = format_ident!("__wk_{}", type_name);
                 // The (open, for a generic group) type, usable in signatures and as
-                // the open of a `Name<Args>` local type.
+                // the open of a `Name<Args>` local type. Imported through the
+                // registry, which references a nested type through its enclosing
+                // type and makes a struct `valuetype`.
                 resolution.extend(quote! {
                     #[allow(non_snake_case)]
-                    let #tlocal = __module.corlib_type(#ty)?;
+                    let #tlocal: ::hao::dotnet::signature::TypeSig =
+                        ::hao::dotnet::entries::well_known::RegistryImport::import_into(#ty, __module)?;
                 });
-                type_entries.push(quote!(#type_name: class(#tlocal.clone())));
+                type_entries.push(quote!(#type_name: sig(#tlocal)));
                 let arg_sigs: Vec<TokenStream> = type_args.iter().map(|a| a.type_sig()).collect();
                 let mut names = Vec::new();
                 for (m, kind, wk) in methods {

@@ -10,6 +10,9 @@ pub(crate) enum TypeKind {
     Class,
     ValueType,
     Array,
+    /// `sig(expr)`: `expr` is already a `TypeSig`, used as is (e.g. a registry
+    /// import, which decides `class`/`valuetype` and nesting itself).
+    Sig,
 }
 
 pub(crate) struct TypeDecl {

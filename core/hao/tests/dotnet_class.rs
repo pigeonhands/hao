@@ -159,3 +159,70 @@ fn managed_body_calls_earlier_sibling() {
         "CallsDouble should call the earlier sibling Double"
     );
 }
+
+/// A `dotnet_class!` group over a struct (`List<T>.Enumerator`, nested in
+/// `List<T>`) declares its locals `valuetype` under the enclosing type, so an
+/// instance call passes the receiver by address (`ldloca`).
+#[test]
+fn value_type_group_receiver_is_passed_by_address() {
+    use hao::prelude::well_known::{
+        ListEnumeratorMethod, ListNestedType, ListTMethod, SystemCollectionsGenericType,
+    };
+
+    let mut module = Module::new(
+        "GroupTest",
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    hao::dotnet_class! { &mut module =>
+        static class "Group.Test".Walker {
+            import {
+                class List<i32> = SystemCollectionsGenericType::List_1 {
+                    ctor ListTMethod::New, ListTMethod::GetEnumerator,
+                }
+                class Enumerator<i32> = ListNestedType::Enumerator {
+                    ListEnumeratorMethod::MoveNext,
+                }
+            }
+            fn Step() -> bool = managed {
+                body {
+                    let l: List<i32> = new List<i32>();
+                    let it: Enumerator<i32> = l.GetEnumerator();
+                    return it.MoveNext();
+                },
+            };
+        }
+    }
+    .unwrap();
+    let body = module
+        .find_method("Group.Test.Walker", "Step")
+        .unwrap()
+        .get()
+        .body
+        .clone()
+        .unwrap();
+    let it = body
+        .locals
+        .iter()
+        .find_map(|l| match l {
+            TypeSig::GenericInst { generic, .. } => match &**generic {
+                TypeSig::ValueType(t) => Some(t.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("a valuetype enumerator local");
+    assert_eq!(
+        it.full_name(),
+        "System.Collections.Generic.List`1/Enumerator"
+    );
+    let ops: Vec<_> = body.instructions.iter().map(|i| i.opcode).collect();
+    let at = ops
+        .iter()
+        .position(|&o| o == OpCode::Call)
+        .expect("MoveNext call");
+    assert!(
+        matches!(ops[at - 1], OpCode::Ldloca | OpCode::Ldloca_S),
+        "{ops:?}"
+    );
+}

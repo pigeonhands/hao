@@ -919,7 +919,8 @@ fn parse_types(input: ParseStream) -> syn::Result<Vec<TypeDecl>> {
     parse_type_entries(&content)
 }
 
-/// The comma-separated `Name: kind(expr)` entries of a `types` block, from an
+/// The comma-separated `Name: kind(expr)` entries (kind: `class`/`valuetype`/
+/// `array` wrap a type reference; `sig` takes a ready `TypeSig`) of a `types` block, from an
 /// already-opened stream (shared by the braced `types {}` and the bridge's
 /// parenthesized `types(..)`).
 pub(super) fn parse_type_entries(content: ParseStream) -> syn::Result<Vec<TypeDecl>> {
@@ -932,10 +933,11 @@ pub(super) fn parse_type_entries(content: ParseStream) -> syn::Result<Vec<TypeDe
             "class" => TypeKind::Class,
             "valuetype" => TypeKind::ValueType,
             "array" => TypeKind::Array,
+            "sig" => TypeKind::Sig,
             _ => {
                 return Err(syn::Error::new(
                     kind_id.span(),
-                    "type kind must be class/valuetype/array",
+                    "type kind must be class/valuetype/array/sig",
                 ))
             }
         };

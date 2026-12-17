@@ -977,6 +977,7 @@ fn emit_type_decls(types: &[TypeDecl]) -> TokenStream {
             TypeKind::Class => quote!(::hao::dotnet::signature::TypeSig::class(#expr)),
             TypeKind::ValueType => quote!(::hao::dotnet::signature::TypeSig::value_type(#expr)),
             TypeKind::Array => quote!(::hao::dotnet::signature::TypeSig::sz_array(#expr.clone())),
+            TypeKind::Sig => quote!(::core::clone::Clone::clone(&#expr)),
         };
         out.extend(quote! {
             #[allow(non_snake_case, unused_variables)]
