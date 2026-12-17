@@ -26,6 +26,9 @@ use bitflags::bitflags;
 #[macro_use]
 mod macros;
 
+mod field;
+pub use field::*;
+
 mod method;
 pub use method::*;
 

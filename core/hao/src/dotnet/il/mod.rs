@@ -143,6 +143,41 @@ impl MemberToken {
         WellKnownMethod::from_declaring_and_name(declaring, &name)
     }
 
+    /// The well-known BCL field this token refers to, if any, by the field's
+    /// declaring type and name: an `ldsfld` of `System.String::Empty` gives
+    /// `Some(WellKnownField::String(StringField::Empty))`. `None` for a method
+    /// token or a field of a type that isn't well-known.
+    pub fn well_known_field(&self) -> Option<crate::dotnet::entries::well_known::WellKnownField> {
+        use crate::dotnet::entries::well_known::WellKnownField;
+        use crate::dotnet::signature::MemberRefSig;
+        let (name, declaring) = match self {
+            Self::MemberRef(m) => {
+                let m = m.get();
+                if !matches!(m.signature, MemberRefSig::Field(_)) {
+                    return None;
+                }
+                let declaring = match &m.parent {
+                    MemberRefParent::TypeRef(t) => t.get().well_known()?,
+                    _ => return None,
+                };
+                (m.name.clone(), declaring)
+            }
+            // A field defined here is well-known only when this module is the
+            // library declaring it.
+            Self::Field(f) => {
+                let f = f.get();
+                let ty = f.declaring_type.upgrade()?;
+                let ty = ty.get();
+                (
+                    f.name.clone(),
+                    WellKnown::from_full_name(&ty.namespace, &ty.name)?,
+                )
+            }
+            _ => return None,
+        };
+        WellKnownField::from_declaring_and_name(declaring, &name)
+    }
+
     /// The referenced method's simple name and the [`WellKnown`] identity of its
     /// declaring type, when both are available (the type is well-known).
     fn method_name_and_declaring(&self) -> Option<(String, WellKnown)> {

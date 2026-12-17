@@ -97,6 +97,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut import_arms = Vec::new();
     let mut name_arms = Vec::new();
     let mut static_arms = Vec::new();
+    let mut from_name_arms = Vec::new();
     for variant in &data.variants {
         let vname = &variant.ident;
         let attr = variant
@@ -112,6 +113,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let ty = field.ty.to_type_sig(&[], &[])?;
         name_arms.push(quote!(Self::#vname => #name_lit,));
         static_arms.push(quote!(Self::#vname => #is_static,));
+        from_name_arms.push(quote!(#name_lit => ::core::option::Option::Some(Self::#vname),));
         import_arms.push(quote! {
             Self::#vname => {
                 let __ty = (#ty)?;
@@ -135,6 +137,14 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             pub const fn field_name(&self) -> &'static str {
                 match self {
                     #(#name_arms)*
+                }
+            }
+
+            /// The variant for the field named `name`, if this type declares one.
+            pub fn from_field_name(name: &str) -> ::core::option::Option<Self> {
+                match name {
+                    #(#from_name_arms)*
+                    _ => ::core::option::Option::None,
                 }
             }
 

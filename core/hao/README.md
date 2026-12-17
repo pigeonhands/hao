@@ -141,6 +141,10 @@ standalone. `Field::public_static`/`private_static` and `Method::with_runtime_im
 builders. `Module::find_type` accepts any `TypeName` — a well-known value, a dotted `"Ns.Name"`
 string or a `(namespace, name)` pair — so querying mirrors `import_type`.
 
+Common BCL static fields have a well-known identity too. `Module::import_well_known_field`
+imports one, such as `StringField::Empty` or `IntPtrField::Zero`, and
+`MemberToken::well_known_field` recognizes one in IL.
+
 Members of other loaded modules are referenced with `import_foreign_method`,
 `import_foreign_type` and `import_foreign_signature`, which copy the needed type and assembly
 references across. `import_foreign_custom_attribute` (and the `copy_attributes_from` convenience)

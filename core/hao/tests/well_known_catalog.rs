@@ -165,3 +165,35 @@ fn library_structs_and_enums_are_value_types() {
     assert!(!SystemThreadingType::CancellationTokenSource.is_value_type());
     assert!(!SystemThreadingTasksType::Task_1.is_value_type());
 }
+
+#[test]
+fn well_known_fields_import_and_recognize() {
+    use hao::dotnet::entries::well_known::{
+        BitConverterField, IntPtrField, StringField, TypeField, WellKnownField,
+    };
+    use hao::prelude::{Module, ModuleKind, TargetRuntime};
+    let mut module = Module::new("F", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    for field in [
+        WellKnownField::from(StringField::Empty),
+        BitConverterField::IsLittleEndian.into(),
+        IntPtrField::Zero.into(),
+        TypeField::EmptyTypes.into(),
+    ] {
+        let token = module.import_well_known_field(field).unwrap();
+        assert_eq!(token.well_known_field(), Some(field), "{field:?}");
+        assert!(field.is_static());
+    }
+    // `IntPtr.Zero` and `UIntPtr.Zero` share a name; the declaring type decides.
+    let uzero = module
+        .import_well_known_field(hao::dotnet::entries::well_known::UIntPtrField::Zero)
+        .unwrap();
+    assert!(matches!(
+        uzero.well_known_field(),
+        Some(WellKnownField::UIntPtr(_))
+    ));
+    // A method token isn't a field.
+    let concat = module
+        .import_well_known_method(hao::prelude::well_known::StringMethod::Concat2)
+        .unwrap();
+    assert_eq!(concat.well_known_field(), None);
+}

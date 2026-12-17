@@ -10,6 +10,15 @@ use crate::dotnet::signature::TypeSig;
 use crate::error::{HaoError, Result};
 
 impl Module {
+    /// Imports a [`WellKnownField`](crate::dotnet::entries::well_known::WellKnownField),
+    /// e.g. `StringField::Empty`, returning its field token for `ldsfld`.
+    pub fn import_well_known_field(
+        &mut self,
+        field: impl Into<crate::dotnet::entries::well_known::WellKnownField>,
+    ) -> Result<MemberToken> {
+        field.into().import_into(self)
+    }
+
     /// Imports a [`WellKnownMethod`] — a common BCL member whose signature is
     /// baked in — in one call, e.g.
     /// `WellKnownMethod::Console(ConsoleMethod::WriteLineStr)`. Adds the
