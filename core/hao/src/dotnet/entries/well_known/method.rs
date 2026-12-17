@@ -1160,43 +1160,45 @@ pub enum ExceptionMethod {
     GetMessage,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[allow(non_camel_case_types, missing_docs)]
-#[registry(on = SystemType::InvalidOperationException, member_of = WellKnownMethod::InvalidOperationException)]
-pub enum InvalidOperationExceptionMethod {
-    #[sig(instance ".ctor" () -> void)]
-    New,
-    #[sig(instance ".ctor" (string) -> void)]
-    NewMessage,
-    #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
-    NewInner,
+/// The constructors every BCL exception type has: `()`, `(string)` and
+/// `(string, Exception)`. The single string is the message, except on
+/// `ArgumentNullException`, `ArgumentOutOfRangeException` and
+/// `ObjectDisposedException`, where it names the parameter or object.
+macro_rules! exception_constructors {
+    ($($ty:ident => $group:ident),* $(,)?) => {$(
+        #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+        #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+        #[allow(non_camel_case_types, missing_docs)]
+        #[registry(on = SystemType::$ty, member_of = WellKnownMethod::$ty)]
+        pub enum $group {
+            #[sig(instance ".ctor" () -> void)]
+            New,
+            #[sig(instance ".ctor" (string) -> void)]
+            NewMessage,
+            #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
+            NewInner,
+        }
+    )*};
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[allow(non_camel_case_types, missing_docs)]
-#[registry(on = SystemType::NotSupportedException, member_of = WellKnownMethod::NotSupportedException)]
-pub enum NotSupportedExceptionMethod {
-    #[sig(instance ".ctor" () -> void)]
-    New,
-    #[sig(instance ".ctor" (string) -> void)]
-    NewMessage,
-    #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
-    NewInner,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[allow(non_camel_case_types, missing_docs)]
-#[registry(on = SystemType::ArgumentException, member_of = WellKnownMethod::ArgumentException)]
-pub enum ArgumentExceptionMethod {
-    #[sig(instance ".ctor" () -> void)]
-    New,
-    #[sig(instance ".ctor" (string) -> void)]
-    NewMessage,
-    #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
-    NewInner,
+exception_constructors! {
+    SystemException => SystemExceptionMethod,
+    AggregateException => AggregateExceptionMethod,
+    ArgumentException => ArgumentExceptionMethod,
+    ArgumentNullException => ArgumentNullExceptionMethod,
+    ArgumentOutOfRangeException => ArgumentOutOfRangeExceptionMethod,
+    InvalidOperationException => InvalidOperationExceptionMethod,
+    NotSupportedException => NotSupportedExceptionMethod,
+    NotImplementedException => NotImplementedExceptionMethod,
+    FormatException => FormatExceptionMethod,
+    NullReferenceException => NullReferenceExceptionMethod,
+    IndexOutOfRangeException => IndexOutOfRangeExceptionMethod,
+    InvalidCastException => InvalidCastExceptionMethod,
+    ArithmeticException => ArithmeticExceptionMethod,
+    OverflowException => OverflowExceptionMethod,
+    DivideByZeroException => DivideByZeroExceptionMethod,
+    TimeoutException => TimeoutExceptionMethod,
+    ObjectDisposedException => ObjectDisposedExceptionMethod,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1582,9 +1584,23 @@ well_known_methods_aggregate! {
     OSPlatform(OSPlatformMethod) on SystemRuntimeInteropServicesType::OSPlatform,
     Array(ArrayMethod) on SystemType::Array,
     Exception(ExceptionMethod) on SystemType::Exception,
+    SystemException(SystemExceptionMethod) on SystemType::SystemException,
+    AggregateException(AggregateExceptionMethod) on SystemType::AggregateException,
+    ArgumentException(ArgumentExceptionMethod) on SystemType::ArgumentException,
+    ArgumentNullException(ArgumentNullExceptionMethod) on SystemType::ArgumentNullException,
+    ArgumentOutOfRangeException(ArgumentOutOfRangeExceptionMethod) on SystemType::ArgumentOutOfRangeException,
     InvalidOperationException(InvalidOperationExceptionMethod) on SystemType::InvalidOperationException,
     NotSupportedException(NotSupportedExceptionMethod) on SystemType::NotSupportedException,
-    ArgumentException(ArgumentExceptionMethod) on SystemType::ArgumentException,
+    NotImplementedException(NotImplementedExceptionMethod) on SystemType::NotImplementedException,
+    FormatException(FormatExceptionMethod) on SystemType::FormatException,
+    NullReferenceException(NullReferenceExceptionMethod) on SystemType::NullReferenceException,
+    IndexOutOfRangeException(IndexOutOfRangeExceptionMethod) on SystemType::IndexOutOfRangeException,
+    InvalidCastException(InvalidCastExceptionMethod) on SystemType::InvalidCastException,
+    ArithmeticException(ArithmeticExceptionMethod) on SystemType::ArithmeticException,
+    OverflowException(OverflowExceptionMethod) on SystemType::OverflowException,
+    DivideByZeroException(DivideByZeroExceptionMethod) on SystemType::DivideByZeroException,
+    TimeoutException(TimeoutExceptionMethod) on SystemType::TimeoutException,
+    ObjectDisposedException(ObjectDisposedExceptionMethod) on SystemType::ObjectDisposedException,
     Assembly(AssemblyMethod) on SystemReflectionType::Assembly,
     TypeExt(TypeExtMethod) on SystemType::Type,
     MethodBase(MethodBaseMethod) on SystemReflectionType::MethodBase,

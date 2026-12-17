@@ -197,3 +197,24 @@ fn well_known_fields_import_and_recognize() {
         .unwrap();
     assert_eq!(concat.well_known_field(), None);
 }
+
+#[test]
+fn every_modeled_exception_type_has_its_constructors() {
+    use hao::dotnet::entries::well_known::{
+        ArgumentNullExceptionMethod, FormatExceptionMethod, WellKnownMethod,
+    };
+    use hao::prelude::{Module, ModuleKind, TargetRuntime};
+    let mut module = Module::new("E", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let format = module
+        .import_well_known_method(FormatExceptionMethod::NewMessage)
+        .unwrap();
+    assert!(format.is_ctor());
+    assert!(matches!(
+        format.well_known_method(),
+        Some(WellKnownMethod::FormatException(_))
+    ));
+    let null = module
+        .import_well_known_method(ArgumentNullExceptionMethod::NewInner)
+        .unwrap();
+    assert_eq!(null.method_sig().unwrap().params.len(), 2);
+}
