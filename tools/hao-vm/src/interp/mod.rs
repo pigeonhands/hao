@@ -201,13 +201,16 @@ pub enum UnmodeledCall {
 impl std::fmt::Display for UnmodeledCall {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            UnmodeledCall::WellKnown(method) => {
-                let (namespace, name) = method.declaring().full_name();
-                write!(f, "{namespace}.{name}::{}", method.method_name())
-            }
+            UnmodeledCall::WellKnown(method) => write_method(f, method),
             UnmodeledCall::Other(name) => f.write_str(name),
         }
     }
+}
+
+/// Writes a catalog method as `Namespace.Type::Name`.
+fn write_method(f: &mut std::fmt::Formatter<'_>, method: &WellKnownMethod) -> std::fmt::Result {
+    let (namespace, name) = method.declaring().full_name();
+    write!(f, "{namespace}.{name}::{}", method.method_name())
 }
 
 /// Something a run did that is allowed but likely a mistake (see
@@ -227,6 +230,22 @@ pub enum VmWarning {
         /// The depth it left.
         actual: usize,
     },
+}
+
+impl std::fmt::Display for VmWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VmWarning::IntrinsicStackDepth {
+                method,
+                expected,
+                actual,
+            } => {
+                f.write_str("intrinsic for ")?;
+                write_method(f, method)?;
+                write!(f, " left the stack at depth {actual}, expected {expected}")
+            }
+        }
+    }
 }
 
 /// Why [`run_method_explained`] could not fold a concrete value.

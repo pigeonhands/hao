@@ -250,6 +250,10 @@ fn a_handler_that_miscounts_the_stack_is_reported_not_stopped() {
             actual: 0,
         }]
     );
+    assert_eq!(
+        warned.warnings[0].to_string(),
+        "intrinsic for System.Math::Max left the stack at depth 0, expected 1"
+    );
 }
 
 #[test]
