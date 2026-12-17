@@ -146,20 +146,39 @@ pub(super) fn builtin_step_inner(
         }
         // `box`/`unbox.any` are identity in our (already-unboxed) value model.
         OpCode::Box | OpCode::Unbox_Any => pc + 1,
-        // `isinst T` as a type test. The emitted VM interpreter uses
-        // `isinst int64` to pick its int-vs-long path, and its result feeds
-        // only a `brtrue`/`brfalse` null-test (never used as a reference).
-        // Model it for a known primitive target: push a non-null sentinel
-        // (`I32(1)`, truthy) when the operand's concrete type IS that
-        // primitive, `Null` (falsy) when it is a different known primitive,
-        // `Unknown` otherwise.
+        // `castclass T`: the value itself when it is a `T` (or null). An
+        // unknown value stays unknown, as an unmodeled call's result is taken
+        // not to throw; a value known not to be a `T` (InvalidCastException)
+        // or one whose type can't be told bails.
+        OpCode::Castclass => {
+            let value = emu.pop();
+            if !matches!(value, Value::Null | Value::Unknown) {
+                let target = casts::cast_target(insn)?;
+                if casts::instance_of(&value, &target) != Some(true) {
+                    return None;
+                }
+            }
+            emu.push(value);
+            pc + 1
+        }
+        // `isinst T`: the value when it is a `T`, else null. A boxed scalar
+        // that is a `T` pushes a non-null `I32(1)` instead of itself, since
+        // its own value may be 0 and the result usually feeds a `brtrue`.
         OpCode::Isinst => {
             let value = emu.pop();
-            emu.push(match isinst_primitive(insn, &value) {
-                Some(true) => Value::I32(1),
-                Some(false) => Value::Null,
-                None => Value::Unknown,
-            });
+            let result = match value {
+                Value::Null => Value::Null,
+                Value::Unknown => Value::Unknown,
+                _ => match casts::instance_of(&value, &casts::cast_target(insn)?) {
+                    Some(true) => match value {
+                        Value::I32(_) | Value::I64(_) | Value::F64(..) => Value::I32(1),
+                        _ => value,
+                    },
+                    Some(false) => Value::Null,
+                    None => Value::Unknown,
+                },
+            };
+            emu.push(result);
             pc + 1
         }
         // `sizeof` of a generic/unmodeled type: unknown (used only on paths
@@ -328,39 +347,6 @@ pub(super) fn cmp_int(a: i64, b: i64, cmp: Cmp, unsigned: bool, bits: u32) -> bo
 pub(super) fn target(insn: &Instruction) -> Option<usize> {
     match &insn.operand {
         Operand::Target(label) => Some(label.0),
-        _ => None,
-    }
-}
-
-/// For `isinst T`: `Some(true)`/`Some(false)` when `value`'s concrete type is
-/// known to be / not be the primitive well-known type `T` names, else `None`
-/// (unmodeled target, or an operand we can't pin down). Only primitive targets
-/// are decided — enough for the VM interpreter's `isinst int64`/`double`/`single`
-/// run-time type dispatch.
-pub(super) fn isinst_primitive(insn: &Instruction, value: &Value) -> Option<bool> {
-    use hao::prelude::well_known::{SystemType, WellKnown};
-    let Operand::Token(t) = &insn.operand else {
-        return None;
-    };
-    let TypeDefOrRef::TypeRef(r) = t.as_type()? else {
-        return None;
-    };
-    let WellKnown::System(st) = r.get().well_known()? else {
-        return None;
-    };
-    use crate::value::FloatWidth;
-    match (st, value) {
-        (SystemType::Int64, Value::I64(_)) => Some(true),
-        (SystemType::Int32, Value::I32(_)) => Some(true),
-        (SystemType::Double, Value::F64(_, FloatWidth::R8)) => Some(true),
-        (SystemType::Single, Value::F64(_, FloatWidth::R4)) => Some(true),
-        // A concretely-typed numeric value that is not the named type: the VM
-        // interpreter's `isinst int64`/`double`/`single` dispatch needs a
-        // definite `false` here (not `None`) so the fall-through path is taken.
-        (
-            SystemType::Int64 | SystemType::Int32 | SystemType::Double | SystemType::Single,
-            Value::I32(_) | Value::I64(_) | Value::F64(..),
-        ) => Some(false),
         _ => None,
     }
 }

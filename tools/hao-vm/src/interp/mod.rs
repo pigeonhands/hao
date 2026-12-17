@@ -28,6 +28,7 @@ use crate::vm::{OnMissing, OpCodeHandle, Vm};
 use crate::{intrinsics, opcodes};
 
 mod call;
+mod casts;
 mod gate;
 mod options;
 mod step;

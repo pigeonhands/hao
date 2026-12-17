@@ -247,6 +247,17 @@ if let Some(Value::Native(list)) = result {
 }
 ```
 
+## Casts
+
+`castclass` and `isinst` decide from the value's own type. A string is a `System.String`. An
+in-module object's type is walked through its base types and interfaces. An array matches
+`System.Array` and an array type with the same element type. `castclass` hands back its operand,
+and so does `isinst` on a match; otherwise `isinst` gives `null`.
+
+A run stops on a cast that would throw `InvalidCastException`, and on a cast whose answer
+depends on a type the VM can't see, such as a BCL interface. An unknown value passes through
+`castclass` as unknown, the same assumption the VM makes about the results of unmodeled calls.
+
 ## Math and conversions
 
 `Math` covers `Max`, `Min`, `Abs`, `Sign`, `Clamp`, `DivRem`, `BigMul`, `Floor`, `Ceiling`,

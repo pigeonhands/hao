@@ -1,0 +1,161 @@
+//! `castclass` and `isinst`: whether a value is an instance of a type.
+//!
+//! The answer comes from what the VM knows of the value's type: a string is a
+//! `System.String`, an in-module object has its `TypeDef` (walked through its
+//! base types and interfaces), an array its element type. `box` keeps a scalar
+//! as it is, so a boxed scalar's exact type is known only as far as its value
+//! kind tells (`I64` is a `long`). Where the type can't be pinned down, the
+//! test answers `None`.
+
+use hao::dotnet::entries::{Entry, TypeDef, TypeDefOrRef};
+use hao::dotnet::il::{Instruction, Operand};
+use hao::prelude::well_known::{SystemType, WellKnown};
+
+use crate::value::{FloatWidth, Value};
+
+/// The type a `castclass`/`isinst` names.
+pub(super) fn cast_target(insn: &Instruction) -> Option<TypeDefOrRef> {
+    match &insn.operand {
+        Operand::Token(token) => token.as_type(),
+        _ => None,
+    }
+}
+
+/// Whether `value` is an instance of `target`; `None` where that isn't known.
+/// `null` and `Unknown` are the callers' to handle.
+pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> {
+    if target.is_system_type(SystemType::Object) {
+        return match value {
+            Value::Str(_)
+            | Value::Array(_)
+            | Value::Object(_)
+            | Value::Native(_)
+            | Value::I32(_)
+            | Value::I64(_)
+            | Value::F64(..) => Some(true),
+            _ => None,
+        };
+    }
+    match value {
+        Value::Str(_) => {
+            if target.is_system_type(SystemType::String) {
+                Some(true)
+            } else if matches!(target, TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeSpec(_))
+                || target.resolve().is_some()
+                || target.is_system_type(SystemType::Array)
+            {
+                // `string` is sealed: not an array, and implementing no
+                // in-module interface.
+                Some(false)
+            } else {
+                // A BCL interface `string` may implement.
+                None
+            }
+        }
+        Value::Object(object) => {
+            let ty = object.borrow().ty.clone();
+            derives_from(&ty, target)
+        }
+        Value::Array(array) => {
+            if target.is_system_type(SystemType::Array) {
+                return Some(true);
+            }
+            if target.is_system_type(SystemType::String) {
+                return Some(false);
+            }
+            let TypeDefOrRef::TypeSpec(spec) = target else {
+                // Some other class or interface: arrays implement BCL
+                // interfaces (`IList<T>`, …) but no in-module type.
+                return target.resolve().map(|_| false);
+            };
+            let hao::dotnet::signature::TypeSig::SzArray(want) = &spec.get().signature else {
+                return None;
+            };
+            // Equal element types match; reference arrays are covariant, so a
+            // different element type isn't a definite no.
+            let have = array.borrow().elem.clone()?;
+            (have == **want).then_some(true)
+        }
+        Value::I32(_) | Value::I64(_) | Value::F64(..) => {
+            if target.is_system_type(SystemType::ValueType) {
+                Some(true)
+            } else {
+                primitive(value, target)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether `ty` is `target` or derives from or implements it.
+fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
+    let wanted = target.resolve();
+    let same = |candidate: &TypeDefOrRef| match (&wanted, candidate.resolve()) {
+        (Some(want), Some(have)) => want == &have,
+        // A BCL type in the chain: compare by name.
+        _ => candidate.full_name() == target.full_name(),
+    };
+    let mut unresolved = false;
+    let mut level = Some(ty.clone());
+    let mut interfaces: Vec<TypeDefOrRef> = Vec::new();
+    while let Some(def) = level {
+        if wanted.as_ref() == Some(&def) {
+            return Some(true);
+        }
+        let def = def.get();
+        interfaces.extend(def.interfaces.iter().map(|i| i.interface.clone()));
+        level = match &def.extends {
+            Some(base) if same(base) => return Some(true),
+            Some(base) => {
+                let next = base.resolve();
+                // A BCL base other than `System.Object` has ancestors not
+                // visible here.
+                if next.is_none() && !base.is_system_type(SystemType::Object) {
+                    unresolved = true;
+                }
+                next
+            }
+            None => None,
+        };
+    }
+    // Interfaces, including the ones they extend.
+    let mut seen = 0;
+    while seen < interfaces.len() {
+        let interface = interfaces[seen].clone();
+        seen += 1;
+        if same(&interface) {
+            return Some(true);
+        }
+        match interface.resolve() {
+            Some(def) => {
+                interfaces.extend(def.get().interfaces.iter().map(|i| i.interface.clone()));
+            }
+            None => unresolved = true,
+        }
+    }
+    (!unresolved).then_some(false)
+}
+
+/// A boxed scalar against a primitive type: `Some(true)` when the value's kind
+/// is that type, `Some(false)` when it is a different number type. On the
+/// stack a `char` or `bool` is also an `I32`, so this answers as the VM's own
+/// interpreter needs for its `isinst int64`/`double` dispatch.
+fn primitive(value: &Value, target: &TypeDefOrRef) -> Option<bool> {
+    let TypeDefOrRef::TypeRef(r) = target else {
+        return None;
+    };
+    let WellKnown::System(st) = r.get().well_known()? else {
+        return None;
+    };
+    match (st, value) {
+        (SystemType::Int64, Value::I64(_)) => Some(true),
+        (SystemType::Int32, Value::I32(_)) => Some(true),
+        (SystemType::Double, Value::F64(_, FloatWidth::R8)) => Some(true),
+        (SystemType::Single, Value::F64(_, FloatWidth::R4)) => Some(true),
+        (
+            SystemType::Int64 | SystemType::Int32 | SystemType::Double | SystemType::Single,
+            Value::I32(_) | Value::I64(_) | Value::F64(..),
+        ) => Some(false),
+        _ => None,
+    }
+}
