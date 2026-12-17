@@ -1249,8 +1249,8 @@ fn members_of_a_generic_type_through_its_instantiation() {
 #[test]
 fn string_ops_fold() {
     // return ("foo" + "bar").Substring(1, 3).ToUpper();   => "OOB"
-    // Exercises name-collapsed overloads: Concat/Substring are chosen by the
-    // call's parameter count, not the (first-declared) well-known variant.
+    // Exercises overloads sharing one implementation: Concat/Substring read
+    // the call's own parameter count.
     use hao::dotnet::il::Emitter;
     use hao::prelude::well_known::StringMethod;
     use hao::prelude::*;
@@ -1354,8 +1354,8 @@ fn convert_parses_string() {
 fn string_builder_appends_and_renders() {
     // return new StringBuilder("a").Append("b").Append(42).Append('!').ToString();
     // => "ab42!"  — exercises the fluent (same-object) return, and the
-    // Append(string)/Append(int)/Append(char) overloads, which collapse by
-    // name and are disambiguated by operand/param type.
+    // Append(string)/Append(int)/Append(char) overloads, which share one arm
+    // and are told apart by their parameter type.
     use hao::dotnet::il::Emitter;
     use hao::prelude::well_known::StringBuilderMethod as Sb;
     use hao::prelude::*;

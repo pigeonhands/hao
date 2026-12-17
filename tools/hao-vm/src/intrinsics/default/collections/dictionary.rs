@@ -4,6 +4,7 @@ use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::DictionaryTMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{zero_default, NativeObject, Value};
 
 use super::super::{member_param_count, pop_deref, type_arg, write_ref};
@@ -51,42 +52,22 @@ impl NativeObject for Dictionary {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    Add,
-    SetItem,
-    GetItem,
-    ContainsKey,
-    TryGetValue,
-    Remove,
-    Count,
-    Clear,
-}
-
-pub(super) fn recognize(m: DictionaryTMethod) -> Option<Op> {
+pub(super) fn call(
+    m: DictionaryTMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+) -> Option<Intrinsic> {
     use DictionaryTMethod as D;
-    Some(match m {
-        D::New | D::NewCapacity => return None,
-        D::Add => Op::Add,
-        D::SetItem => Op::SetItem,
-        D::GetItem => Op::GetItem,
-        D::ContainsKey => Op::ContainsKey,
-        D::TryGetValue => Op::TryGetValue,
-        D::Remove => Op::Remove,
-        D::GetCount => Op::Count,
-        D::Clear => Op::Clear,
-    })
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
-    match op {
+    match m {
+        // The constructors run through `newobj`.
+        D::New | D::NewCapacity => return Some(Intrinsic::Unhandled),
         // A null key throws; so does `Add` of a key already present.
-        Op::Add | Op::SetItem => {
+        D::Add | D::SetItem => {
             let value = emu.pop();
             let key = non_null(emu.pop())?;
             with_dict(emu, |d| {
                 match d.find(&key)? {
-                    Some(i) if op == Op::SetItem => d.slots[i] = Some((key, value)),
+                    Some(i) if matches!(m, D::SetItem) => d.slots[i] = Some((key, value)),
                     Some(_) => return None,
                     None => d.insert_new(key, value),
                 }
@@ -94,7 +75,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             })?;
         }
         // A missing key throws `KeyNotFoundException`.
-        Op::GetItem => {
+        D::GetItem => {
             let key = non_null(emu.pop())?;
             let value = with_dict(emu, |d| {
                 let i = d.find(&key)??;
@@ -102,14 +83,14 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             })?;
             emu.push(value);
         }
-        Op::ContainsKey => {
+        D::ContainsKey => {
             let key = non_null(emu.pop())?;
             let found = with_dict(emu, |d| d.find(&key))?;
             emu.push(Value::I32(found.is_some() as i32));
         }
         // `TryGetValue(key, out value)`: on a miss the out slot gets
         // `default(TValue)`.
-        Op::TryGetValue => {
+        D::TryGetValue => {
             let out = emu.pop();
             let key = non_null(emu.pop())?;
             let found = with_dict(emu, |d| {
@@ -127,7 +108,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
         }
         // Only `Remove(key)`; the `Remove(key, out value)` overload is left
         // unmodeled.
-        Op::Remove => {
+        D::Remove => {
             if member_param_count(callee) != 1 {
                 return None;
             }
@@ -142,16 +123,16 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             })?;
             emu.push(Value::I32(removed as i32));
         }
-        Op::Count => {
+        D::GetCount => {
             let count = with_dict(emu, |d| Some(d.entries().count()))?;
             emu.push(Value::I32(count as i32));
         }
-        Op::Clear => with_dict(emu, |d| {
+        D::Clear => with_dict(emu, |d| {
             *d = Dictionary::default();
             Some(())
         })?,
     }
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 fn non_null(key: Value) -> Option<Value> {

@@ -9,46 +9,20 @@ use hao::prelude::well_known::ArrayMethod;
 use super::*;
 use crate::intrinsics::default::collections::clr_equals;
 use crate::intrinsics::default::{deref, method_type_arg, pop_deref, write_ref};
+use crate::intrinsics::Intrinsic;
 use crate::value::{zero_default, Array, ArrayData};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    Length,
-    Copy,
-    Clear,
-    Reverse,
-    IndexOf,
-    Resize,
-    Empty,
-    Fill,
-    Clone,
-}
-
-pub(super) fn recognize(m: ArrayMethod) -> Op {
+pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> Option<Intrinsic> {
     use ArrayMethod as A;
-    match m {
-        A::GetLength => Op::Length,
-        A::Copy | A::CopyRange => Op::Copy,
-        A::Clear => Op::Clear,
-        A::Reverse => Op::Reverse,
-        A::IndexOf => Op::IndexOf,
-        A::Resize => Op::Resize,
-        A::Empty => Op::Empty,
-        A::Fill => Op::Fill,
-        A::Clone => Op::Clone,
-    }
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     let params = member_param_count(callee);
-    match op {
-        Op::Length => {
+    match m {
+        A::GetLength => {
             let a = array(pop_deref(emu))?;
             let len = a.borrow().len();
             emu.push(Value::I32(len as i32));
         }
         // `Copy(src, dst, length)` or `Copy(src, srcIndex, dst, dstIndex, length)`.
-        Op::Copy => {
+        A::Copy | A::CopyRange => {
             let length = index(emu.pop())?;
             let (src, src_at, dst, dst_at) = if params == 5 {
                 let dst_at = index(emu.pop())?;
@@ -74,7 +48,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 .get_mut(dst_at..dst_at.checked_add(length)?)?
                 .clone_from_slice(&slice);
         }
-        Op::Clear => {
+        A::Clear => {
             if params != 3 {
                 return None;
             }
@@ -87,7 +61,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 *slot = zero.as_ref().map_or(Value::Unknown, zero_default);
             }
         }
-        Op::Reverse => {
+        A::Reverse => {
             let range = if params == 3 {
                 let length = index(emu.pop())?;
                 Some((index(emu.pop())?, length))
@@ -99,7 +73,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             let (at, length) = range.unwrap_or((0, a.len()));
             a.get_mut(at..at.checked_add(length)?)?.reverse();
         }
-        Op::IndexOf => {
+        A::IndexOf => {
             if params != 2 {
                 return None;
             }
@@ -116,7 +90,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
         }
         // `Resize(ref array, newSize)`: a new array of the new length holding the
         // old elements (a null array resizes from empty).
-        Op::Resize => {
+        A::Resize => {
             let size = index(emu.pop())?;
             let target = emu.pop();
             let (elem, mut items) = match deref(emu, target.clone()) {
@@ -131,8 +105,8 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             items.resize(size, zero);
             write_ref(emu, &target, Value::array(elem, items))?;
         }
-        Op::Empty => emu.push(Value::array(method_type_arg(callee, 0), Vec::new())),
-        Op::Fill => {
+        A::Empty => emu.push(Value::array(method_type_arg(callee, 0), Vec::new())),
+        A::Fill => {
             if params != 2 {
                 return None;
             }
@@ -140,7 +114,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             let a = array(emu.pop())?;
             a.borrow_mut().fill(value);
         }
-        Op::Clone => {
+        A::Clone => {
             let a = array(pop_deref(emu))?;
             if is_struct(&a.borrow()) {
                 return None;
@@ -151,7 +125,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             ))));
         }
     }
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 /// Whether `Array.Copy` moves elements between these arrays unchanged: the same

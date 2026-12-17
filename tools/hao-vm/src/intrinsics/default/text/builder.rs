@@ -7,57 +7,14 @@
 
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
-use hao::prelude::well_known::{StringBuilderMethod, WellKnownMethod};
+use hao::prelude::well_known::StringBuilderMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{Native, NativeObject, ObjectVirtual, Value, VirtualDispatch};
 
 use super::super::render::render;
 use super::super::system::pop_format_call;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Op {
-    Append,
-    AppendLine,
-    AppendFormat,
-    Insert,
-    Remove,
-    Replace,
-    Length,
-    SetLength,
-    Chars,
-    SetChars,
-    Clear,
-    ToString,
-}
-
-pub(super) fn recognize(m: StringBuilderMethod) -> Option<Op> {
-    use StringBuilderMethod as S;
-    Some(match m {
-        S::AppendStr
-        | S::AppendChar
-        | S::AppendI32
-        | S::AppendObj
-        | S::AppendBool
-        | S::AppendI64
-        | S::AppendChars
-        | S::AppendCharRepeat
-        | S::AppendSubstring => Op::Append,
-        S::AppendLineStr | S::AppendLine => Op::AppendLine,
-        S::AppendFormat | S::AppendFormat2 | S::AppendFormatObjects => Op::AppendFormat,
-        S::InsertStr | S::InsertChar => Op::Insert,
-        S::Remove => Op::Remove,
-        S::Replace | S::ReplaceChar => Op::Replace,
-        S::GetLength => Op::Length,
-        S::SetLength => Op::SetLength,
-        S::GetChars => Op::Chars,
-        S::SetChars => Op::SetChars,
-        S::Clear => Op::Clear,
-        S::ToString | S::ToStringRange => Op::ToString,
-        // The `.ctor`s are handled on the `newobj` path.
-        S::New | S::NewStr => return None,
-    })
-}
 
 /// A modeled [`System.Text.StringBuilder`], holding its accumulated text.
 #[derive(Debug, Default)]
@@ -147,38 +104,64 @@ fn value_text(params: &[TypeSig], args: &[Value]) -> Option<String> {
     }
 }
 
-pub(super) fn apply(
-    op: Op,
+/// A `StringBuilder` instance method, on a builder made by
+/// [`newobj_stringbuilder`].
+pub(super) fn call(
+    m: StringBuilderMethod,
     emu: &mut Emulator,
     callee: &MemberToken,
     env: &dyn crate::interp::EnvProvider,
-) -> Option<()> {
+) -> Option<Intrinsic> {
+    use StringBuilderMethod as S;
+    // The constructors run through `newobj`.
+    if matches!(m, S::New | S::NewStr) {
+        return Some(Intrinsic::Unhandled);
+    }
     let params = callee.method_sig()?.params;
     // `Append(ref handler)`/`AppendLine(ref handler)` end an interpolated
     // string the handler already wrote into this builder.
     let interpolated = matches!(params.as_slice(), [TypeSig::ByRef(_)]);
-    let (args, builder) = if op == Op::AppendFormat {
+    let (args, builder) = if matches!(
+        m,
+        S::AppendFormat | S::AppendFormat2 | S::AppendFormatObjects
+    ) {
         let text = pop_format_call(emu, callee)?;
         (vec![Value::Str(text)], emu.pop().as_native()?)
     } else {
         let args = pop_args(emu, params.len());
         (args, emu.pop().as_native()?)
     };
-    let result = match op {
-        Op::Append | Op::AppendLine | Op::AppendFormat => {
-            let mut text = match op {
+    let result = match m {
+        S::New | S::NewStr => return Some(Intrinsic::Unhandled),
+        S::AppendStr
+        | S::AppendChar
+        | S::AppendI32
+        | S::AppendObj
+        | S::AppendBool
+        | S::AppendI64
+        | S::AppendChars
+        | S::AppendCharRepeat
+        | S::AppendSubstring
+        | S::AppendLineStr
+        | S::AppendLine
+        | S::AppendFormat
+        | S::AppendFormat2
+        | S::AppendFormatObjects => {
+            let mut text = match m {
                 _ if interpolated => String::new(),
-                Op::AppendFormat => args[0].as_str()?.to_owned(),
-                Op::AppendLine if params.is_empty() => String::new(),
+                S::AppendFormat | S::AppendFormat2 | S::AppendFormatObjects => {
+                    args[0].as_str()?.to_owned()
+                }
+                S::AppendLineStr | S::AppendLine if params.is_empty() => String::new(),
                 _ => value_text(&params, &args)?,
             };
-            if op == Op::AppendLine {
+            if matches!(m, S::AppendLineStr | S::AppendLine) {
                 text.push_str(&env.new_line());
             }
             builder.with_mut::<StringBuilder, _>(|b| b.text.push_str(&text))?;
             Some(Value::Native(builder))
         }
-        Op::Insert => {
+        S::InsertStr | S::InsertChar => {
             let [at, value_type] = params.as_slice() else {
                 return None;
             };
@@ -196,7 +179,7 @@ pub(super) fn apply(
             })?;
             Some(Value::Native(builder))
         }
-        Op::Remove => {
+        S::Remove => {
             if params != [TypeSig::INT32, TypeSig::INT32] {
                 return None;
             }
@@ -209,7 +192,7 @@ pub(super) fn apply(
             })?;
             Some(Value::Native(builder))
         }
-        Op::Replace => {
+        S::Replace | S::ReplaceChar => {
             if params == [TypeSig::CHAR, TypeSig::CHAR] {
                 let (from, to) = (code_unit(&args[0])?, code_unit(&args[1])?);
                 edit_units(&builder, |text| {
@@ -232,11 +215,11 @@ pub(super) fn apply(
             }
             Some(Value::Native(builder))
         }
-        Op::Length => {
+        S::GetLength => {
             let len = builder.with::<StringBuilder, _>(|b| units(&b.text).len())?;
             Some(Value::I32(len as i32))
         }
-        Op::SetLength => {
+        S::SetLength => {
             let len = index(args.first()?)?;
             // Growing pads with NUL characters.
             edit_units(&builder, |text| {
@@ -245,12 +228,12 @@ pub(super) fn apply(
             })?;
             None
         }
-        Op::Chars => {
+        S::GetChars => {
             let at = index(args.first()?)?;
             let unit = builder.with::<StringBuilder, _>(|b| units(&b.text).get(at).copied())??;
             Some(Value::I32(unit.into()))
         }
-        Op::SetChars => {
+        S::SetChars => {
             let [at, unit] = args.as_slice() else {
                 return None;
             };
@@ -261,11 +244,11 @@ pub(super) fn apply(
             })?;
             None
         }
-        Op::Clear => {
+        S::Clear => {
             builder.with_mut::<StringBuilder, _>(|b| b.text.clear())?;
             Some(Value::Native(builder))
         }
-        Op::ToString => {
+        S::ToString | S::ToStringRange => {
             let text = builder.with::<StringBuilder, _>(|b| b.text.clone())?;
             match args.as_slice() {
                 [] => Some(Value::Str(text)),
@@ -282,17 +265,7 @@ pub(super) fn apply(
     if let Some(value) = result {
         emu.push(value);
     }
-    Some(())
-}
-
-/// Whether `callee` constructs a `StringBuilder`. The overloads collapse by
-/// name, so every one matches and its parameters decide.
-pub(crate) fn is_stringbuilder_ctor(callee: &MemberToken) -> bool {
-    use StringBuilderMethod as S;
-    matches!(
-        callee.well_known_method(),
-        Some(WellKnownMethod::StringBuilder(S::New | S::NewStr))
-    )
+    Some(Intrinsic::Applied)
 }
 
 /// Handles `newobj StringBuilder(..)`: no arguments or capacities give an empty

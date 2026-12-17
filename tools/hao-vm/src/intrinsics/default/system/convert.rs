@@ -10,25 +10,18 @@ use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::ConvertMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{BoxedType, Value};
 
 use super::super::render::render;
 use super::integer::{parse_integer, Kind, NumberStyles};
 use super::number::{pop_args, Number, Scalar};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Op {
-    ToString,
-    To(Scalar),
-    FromBase64,
-    ToBase64,
-}
-
-pub(super) fn recognize(m: ConvertMethod) -> Op {
+/// The scalar a `Convert.ToX` method converts to.
+fn target(m: ConvertMethod) -> Option<Scalar> {
     use ConvertMethod as C;
-    let int = |kind| Op::To(Scalar::Int(kind));
-    match m {
-        C::ToStringObj | C::ToStringI32 | C::ToStringBase => Op::ToString,
+    let int = Scalar::Int;
+    Some(match m {
         C::ToInt32Str | C::ToInt32F64 | C::ToInt32I64 | C::ToInt32Base | C::ToInt32Obj => {
             int(Kind::I32)
         }
@@ -39,26 +32,32 @@ pub(super) fn recognize(m: ConvertMethod) -> Op {
         C::ToUInt16Str => int(Kind::U16),
         C::ToUInt32Str => int(Kind::U32),
         C::ToUInt64Str => int(Kind::U64),
-        C::ToBooleanStr => Op::To(Scalar::Bool),
-        C::ToCharI32 => Op::To(Scalar::Char),
-        C::ToDoubleI32 => Op::To(Scalar::R8),
-        C::FromBase64String => Op::FromBase64,
-        C::ToBase64String => Op::ToBase64,
-    }
+        C::ToBooleanStr => Scalar::Bool,
+        C::ToCharI32 => Scalar::Char,
+        C::ToDoubleI32 => Scalar::R8,
+        _ => return None,
+    })
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
-    let out = match op {
-        Op::ToString => to_string(emu, callee)?,
-        Op::To(target) => convert(target, emu, callee)?,
-        Op::FromBase64 => {
+pub(super) fn call(
+    m: ConvertMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+) -> Option<Intrinsic> {
+    use ConvertMethod as C;
+    let out = match m {
+        C::ToStringObj | C::ToStringI32 | C::ToStringBase => to_string(emu, callee)?,
+        C::FromBase64String => {
             let text = emu.pop();
             Value::byte_array(&base64_decode(text.as_str()?)?)
         }
-        Op::ToBase64 => Value::Str(base64_encode(&emu.pop().as_bytes()?)),
+        C::ToBase64String => Value::Str(base64_encode(&emu.pop().as_bytes()?)),
+        _ => match target(m) {
+            Some(target) => convert(target, emu, callee)?,
+            None => return Some(Intrinsic::Unhandled),
+        },
     };
-    emu.push(out);
-    Some(())
+    Some(Intrinsic::Value(out))
 }
 
 /// The parameter types with a trailing `IFormatProvider` dropped: conversions

@@ -6,88 +6,52 @@
 
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
-use hao::prelude::well_known::{InterlockedMethod, MonitorMethod, ThreadMethod, VolatileMethod};
+use hao::prelude::well_known::{
+    InterlockedMethod, MonitorMethod, ThreadMethod, VolatileMethod, WellKnownMethod,
+};
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
 use super::{deref, write_ref};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Op {
-    /// `Increment`/`Decrement`/`Add`: the new value.
-    Add(Delta),
-    /// `Exchange`: the old value.
-    Exchange,
-    /// `CompareExchange(ref location, value, comparand)`: the old value.
-    CompareExchange,
-    /// `Interlocked.Read`, `Volatile.Read`.
-    Read,
-    /// `Volatile.Write`.
-    Write,
-    /// `Monitor.Enter`/`TryEnter`/`Exit`: always acquired, so a `ref bool
-    /// lockTaken` is set and `TryEnter` returns `true`.
-    Lock,
-    /// Barriers, `Sleep`, `SpinWait`: no effect.
-    Nothing,
-    /// `Thread.Yield()`: with no other thread to run, `false`.
-    Yield,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Delta {
-    One,
-    MinusOne,
-    Operand,
-}
-
-pub(super) fn interlocked(m: InterlockedMethod) -> Option<Op> {
+/// `Interlocked`, `Volatile`, `Monitor` and `Thread`. A run has one thread, so
+/// every lock is acquired at once and the atomics are plain reads and writes.
+pub(super) fn call(
+    method: WellKnownMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+) -> Option<Intrinsic> {
     use InterlockedMethod as I;
-    Some(match m {
-        I::Increment | I::IncrementI64 => Op::Add(Delta::One),
-        I::Decrement | I::DecrementI64 => Op::Add(Delta::MinusOne),
-        I::Add | I::AddI64 => Op::Add(Delta::Operand),
-        I::Exchange | I::ExchangeI64 | I::ExchangeObject | I::ExchangeT => Op::Exchange,
-        I::CompareExchange
-        | I::CompareExchangeI64
-        | I::CompareExchangeObject
-        | I::CompareExchangeT => Op::CompareExchange,
-        I::Read => Op::Read,
-        I::MemoryBarrier => Op::Nothing,
-    })
-}
-
-pub(super) fn volatile(m: VolatileMethod) -> Option<Op> {
-    use VolatileMethod as V;
-    Some(match m {
-        V::Read | V::ReadI64 | V::ReadT => Op::Read,
-        V::Write | V::WriteI64 | V::WriteT => Op::Write,
-    })
-}
-
-pub(super) fn monitor(m: MonitorMethod) -> Option<Op> {
     use MonitorMethod as M;
-    match m {
-        M::Enter | M::Exit | M::EnterTaken | M::TryEnter => Some(Op::Lock),
-        // Whether the lock is held would need the enters and exits counted.
-        M::IsEntered => None,
+    use ThreadMethod as T;
+    use VolatileMethod as V;
+    use WellKnownMethod as W;
+    // Whether the lock is held would need the enters and exits counted.
+    if !matches!(
+        method,
+        W::Interlocked(_)
+            | W::Volatile(_)
+            | W::Thread(_)
+            | W::Monitor(M::Enter | M::Exit | M::EnterTaken | M::TryEnter)
+    ) {
+        return Some(Intrinsic::Unhandled);
     }
-}
-
-pub(super) fn thread(m: ThreadMethod) -> Option<Op> {
-    Some(match m {
-        ThreadMethod::MemoryBarrier | ThreadMethod::Sleep | ThreadMethod::SpinWait => Op::Nothing,
-        ThreadMethod::Yield => Op::Yield,
-    })
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     let sig = callee.method_sig()?;
     let params = sig.params;
     let mut args: Vec<Value> = (0..params.len()).map(|_| emu.pop()).collect();
     args.reverse();
-    match op {
-        Op::Add(delta) => {
+    match method {
+        // `Increment`/`Decrement`/`Add`: the new value.
+        W::Interlocked(
+            m @ (I::Increment
+            | I::IncrementI64
+            | I::Decrement
+            | I::DecrementI64
+            | I::Add
+            | I::AddI64),
+        ) => {
             let location = &args[0];
             let wide = match &params[0] {
                 TypeSig::ByRef(inner) if **inner == TypeSig::INT32 => false,
@@ -95,10 +59,10 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 _ => return None,
             };
             let old = deref(emu, location.clone());
-            let delta = match delta {
-                Delta::One => 1,
-                Delta::MinusOne => -1,
-                Delta::Operand => args[1].as_i64()?,
+            let delta = match m {
+                I::Increment | I::IncrementI64 => 1,
+                I::Decrement | I::DecrementI64 => -1,
+                _ => args[1].as_i64()?,
             };
             // Wraps on overflow, as the atomic add does.
             let new = if wide {
@@ -109,19 +73,26 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             write_ref(emu, location, new.clone())?;
             emu.push(new);
         }
-        Op::Exchange => {
+        // `Exchange`: the old value.
+        W::Interlocked(I::Exchange | I::ExchangeI64 | I::ExchangeObject | I::ExchangeT) => {
             let old = known(deref(emu, args[0].clone()))?;
             write_ref(emu, &args[0], args[1].clone())?;
             emu.push(old);
         }
-        Op::CompareExchange => {
+        // `CompareExchange(ref location, value, comparand)`: the old value.
+        W::Interlocked(
+            I::CompareExchange
+            | I::CompareExchangeI64
+            | I::CompareExchangeObject
+            | I::CompareExchangeT,
+        ) => {
             let old = known(deref(emu, args[0].clone()))?;
             if same(&old, &args[2])? {
                 write_ref(emu, &args[0], args[1].clone())?;
             }
             emu.push(old);
         }
-        Op::Read => {
+        W::Interlocked(I::Read) | W::Volatile(V::Read | V::ReadI64 | V::ReadT) => {
             let value = deref(emu, args[0].clone());
             // Only a pointer reads through; anything else isn't a location.
             if matches!(
@@ -133,8 +104,12 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 return None;
             }
         }
-        Op::Write => write_ref(emu, &args[0], args[1].clone())?,
-        Op::Lock => {
+        W::Volatile(V::Write | V::WriteI64 | V::WriteT) => {
+            write_ref(emu, &args[0], args[1].clone())?
+        }
+        // `Monitor.Enter`/`TryEnter`/`Exit`: always acquired, so a `ref bool
+        // lockTaken` is set and `TryEnter` returns `true`.
+        W::Monitor(_) => {
             // Locking `null` throws ArgumentNullException.
             if matches!(args[0], Value::Null | Value::Unknown) {
                 return None;
@@ -150,10 +125,12 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 emu.push(Value::I32(1));
             }
         }
-        Op::Nothing => {}
-        Op::Yield => emu.push(Value::I32(0)),
+        // `Thread.Yield()`: with no other thread to run, `false`.
+        W::Thread(T::Yield) => emu.push(Value::I32(0)),
+        // Barriers, `Sleep`, `SpinWait`: no effect.
+        _ => {}
     }
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 /// `value`, unless it is unknown (no location a pointer resolves to).

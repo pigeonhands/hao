@@ -21,6 +21,7 @@ use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 pub use crate::statics::StaticStore;
 use crate::value::{Object, ObjectState, Value};

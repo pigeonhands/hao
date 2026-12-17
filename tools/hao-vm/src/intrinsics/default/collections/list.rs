@@ -5,6 +5,7 @@ use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::ListTMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{Collection, Native, NativeObject, Value};
 
 use super::super::{first_param_is, member_param_count, pop_deref, type_arg};
@@ -55,45 +56,6 @@ impl Collection for List {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    Add,
-    AddRange,
-    Insert,
-    Remove,
-    RemoveAt,
-    GetItem,
-    SetItem,
-    Count,
-    Contains,
-    IndexOf,
-    Clear,
-    Reverse,
-    ToArray,
-    GetEnumerator,
-}
-
-pub(super) fn recognize(m: ListTMethod) -> Option<Op> {
-    use ListTMethod as L;
-    Some(match m {
-        L::New | L::NewCapacity | L::NewFrom => return None,
-        L::Add => Op::Add,
-        L::AddRange => Op::AddRange,
-        L::Insert => Op::Insert,
-        L::Remove => Op::Remove,
-        L::RemoveAt => Op::RemoveAt,
-        L::GetItem => Op::GetItem,
-        L::SetItem => Op::SetItem,
-        L::GetCount => Op::Count,
-        L::Contains => Op::Contains,
-        L::IndexOf => Op::IndexOf,
-        L::Clear => Op::Clear,
-        L::Reverse => Op::Reverse,
-        L::ToArray => Op::ToArray,
-        L::GetEnumerator => Op::GetEnumerator,
-    })
-}
-
 /// Whether a collection constructor is the parameterless or the `(int
 /// capacity)` overload.
 pub(super) fn empty_or_capacity(callee: &MemberToken) -> bool {
@@ -125,9 +87,12 @@ pub(super) fn construct(callee: &MemberToken, emu: &mut Emulator) -> Option<()> 
     Some(())
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
-    match op {
-        Op::Add => {
+pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> Option<Intrinsic> {
+    use ListTMethod as L;
+    match m {
+        // The constructors run through `newobj`.
+        L::New | L::NewCapacity | L::NewFrom => return Some(Intrinsic::Unhandled),
+        L::Add => {
             let value = emu.pop();
             with_list(emu, |l| {
                 l.items.push(value);
@@ -135,7 +100,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 Some(())
             })?;
         }
-        Op::AddRange => {
+        L::AddRange => {
             let items = items_of(&emu.pop())?;
             with_list(emu, |l| {
                 l.items.extend(items);
@@ -143,7 +108,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 Some(())
             })?;
         }
-        Op::Insert => {
+        L::Insert => {
             let value = emu.pop();
             let index = emu.pop().as_i32()?;
             with_list(emu, |l| {
@@ -155,7 +120,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 Some(())
             })?;
         }
-        Op::Remove => {
+        L::Remove => {
             let value = emu.pop();
             let removed = with_list(emu, |l| {
                 let found = l.position(&value)?;
@@ -167,7 +132,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             })?;
             emu.push(Value::I32(removed as i32));
         }
-        Op::RemoveAt => {
+        L::RemoveAt => {
             let index = emu.pop().as_i32()?;
             with_list(emu, |l| {
                 let index = usize::try_from(index).ok().filter(|&i| i < l.items.len())?;
@@ -176,12 +141,12 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 Some(())
             })?;
         }
-        Op::GetItem => {
+        L::GetItem => {
             let index = emu.pop().as_i32()?;
             let item = with_list(emu, |l| l.items.get(usize::try_from(index).ok()?).cloned())?;
             emu.push(item);
         }
-        Op::SetItem => {
+        L::SetItem => {
             let value = emu.pop();
             let index = emu.pop().as_i32()?;
             with_list(emu, |l| {
@@ -191,39 +156,39 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 Some(())
             })?;
         }
-        Op::Count => {
+        L::GetCount => {
             let count = with_list(emu, |l| Some(l.items.len()))?;
             emu.push(Value::I32(count as i32));
         }
-        Op::Contains | Op::IndexOf => {
+        L::Contains | L::IndexOf => {
             let value = emu.pop();
             let found = with_list(emu, |l| l.position(&value))?;
-            emu.push(Value::I32(match (op, found) {
-                (Op::Contains, found) => found.is_some() as i32,
+            emu.push(Value::I32(match (m, found) {
+                (L::Contains, found) => found.is_some() as i32,
                 (_, Some(i)) => i as i32,
                 (_, None) => -1,
             }));
         }
-        Op::Clear => with_list(emu, |l| {
+        L::Clear => with_list(emu, |l| {
             l.items.clear();
             l.touch();
             Some(())
         })?,
-        Op::Reverse => with_list(emu, |l| {
+        L::Reverse => with_list(emu, |l| {
             l.items.reverse();
             l.touch();
             Some(())
         })?,
-        Op::ToArray => {
+        L::ToArray => {
             let items = with_list(emu, |l| Some(l.items.clone()))?;
             emu.push(Value::array(type_arg(callee, 0), items));
         }
-        Op::GetEnumerator => {
+        L::GetEnumerator => {
             let list = list_receiver(emu)?;
             emu.push(Value::Native(CollectionEnumerator::over(&list)?));
         }
     }
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 fn list_receiver(emu: &mut Emulator) -> Option<Native> {

@@ -58,20 +58,14 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
     })
 }
 
-/// Whether a call-like instruction is admissible: a recognized intrinsic, a
-/// modeled `MemoryStream` ctor, or — via [`call_target_ok`] — an in-module
-/// callee or an unmodeled BCL call handled by the generic fallback.
+/// Whether a call-like instruction is admissible: an in-module callee, or a
+/// BCL call (see [`call_target_ok`]). Which BCL calls are modeled is decided by
+/// the intrinsics when the call runs; the rest take the unmodeled-call path.
 pub(super) fn call_ok(insn: &Instruction) -> bool {
-    let Operand::Token(token) = &insn.operand else {
-        return false;
-    };
-    match insn.opcode {
-        OpCode::Call | OpCode::Callvirt => {
-            intrinsics::recognize(token).is_some() || call_target_ok(insn)
-        }
-        OpCode::Newobj => intrinsics::recognize_ctor(token).is_some() || call_target_ok(insn),
-        _ => false,
-    }
+    matches!(
+        insn.opcode,
+        OpCode::Call | OpCode::Callvirt | OpCode::Newobj
+    ) && call_target_ok(insn)
 }
 
 /// For a non-intrinsic call/`newobj` token: an in-module callee is always

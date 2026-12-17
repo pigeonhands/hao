@@ -16,10 +16,11 @@ mod set;
 use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
     DictionaryTMethod, HashSetTMethod, IDisposableMethod, IEnumerableTMethod, IEnumeratorTMethod,
-    ListEnumeratorMethod, ListTMethod, QueueTMethod, StackTMethod,
+    ListEnumeratorMethod, ListTMethod, QueueTMethod, StackTMethod, WellKnownMethod,
 };
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{ArrayEnumerator, Native, NativeObject, Value};
 
 use super::pop_deref;
@@ -29,123 +30,22 @@ pub use list::List;
 pub use queue_stack::{Queue, Stack};
 pub use set::HashSet;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    /// `IEnumerable<T>.GetEnumerator()` over a known array or modeled collection.
-    GetEnumerator,
-    /// `IEnumerator<T>.MoveNext()` (also `List<T>.Enumerator.MoveNext`).
-    MoveNext,
-    /// `IEnumerator<T>.get_Current` (also `List<T>.Enumerator.Current`).
-    GetCurrent,
-    /// `Dispose()` on an enumerator or collection: nothing to release.
-    Dispose,
-    List(list::Op),
-    Dictionary(dictionary::Op),
-    HashSet(set::Op),
-    Queue(queue_stack::QueueOp),
-    Stack(queue_stack::StackOp),
-}
-
-/// A collection constructor the interpreter models.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ctor {
-    List,
-    Dictionary,
-    HashSet,
-    Queue,
-    Stack,
-}
-
-pub(super) fn recognize_enumerable(m: IEnumerableTMethod) -> Option<Op> {
-    match m {
-        IEnumerableTMethod::GetEnumerator => Some(Op::GetEnumerator),
-    }
-}
-
-pub(super) fn recognize_enumerator(m: IEnumeratorTMethod) -> Option<Op> {
-    match m {
-        IEnumeratorTMethod::MoveNext => Some(Op::MoveNext),
-        IEnumeratorTMethod::GetCurrent => Some(Op::GetCurrent),
-    }
-}
-
-pub(super) fn recognize_list_enumerator(m: ListEnumeratorMethod) -> Option<Op> {
-    Some(match m {
-        ListEnumeratorMethod::MoveNext => Op::MoveNext,
-        ListEnumeratorMethod::GetCurrent => Op::GetCurrent,
-        ListEnumeratorMethod::Dispose => Op::Dispose,
-    })
-}
-
-pub(super) fn recognize_disposable(m: IDisposableMethod) -> Option<Op> {
-    match m {
-        IDisposableMethod::Dispose => Some(Op::Dispose),
-    }
-}
-
-pub(super) fn recognize_list(m: ListTMethod) -> Option<Op> {
-    list::recognize(m).map(Op::List)
-}
-
-pub(super) fn recognize_dictionary(m: DictionaryTMethod) -> Option<Op> {
-    dictionary::recognize(m).map(Op::Dictionary)
-}
-
-pub(super) fn recognize_hashset(m: HashSetTMethod) -> Option<Op> {
-    set::recognize(m).map(Op::HashSet)
-}
-
-pub(super) fn recognize_queue(m: QueueTMethod) -> Option<Op> {
-    queue_stack::recognize_queue(m).map(Op::Queue)
-}
-
-pub(super) fn recognize_stack(m: StackTMethod) -> Option<Op> {
-    queue_stack::recognize_stack(m).map(Op::Stack)
-}
-
-/// The modeled collection constructor `callee` calls, if its overload is one we
-/// model (an overload taking a comparer, say, is left to the generic fallback).
-pub(super) fn recognize_ctor(callee: &MemberToken) -> Option<Ctor> {
-    use hao::prelude::well_known::WellKnownMethod as W;
-    let token = Some(callee)?;
-    Some(match token.well_known_method()? {
-        W::ListT(ListTMethod::New | ListTMethod::NewCapacity | ListTMethod::NewFrom) => Ctor::List,
-        W::DictionaryT(DictionaryTMethod::New | DictionaryTMethod::NewCapacity)
-            if list::empty_or_capacity(callee) =>
-        {
-            Ctor::Dictionary
-        }
-        W::HashSetT(HashSetTMethod::New) if super::member_param_count(callee) == 0 => Ctor::HashSet,
-        W::QueueT(QueueTMethod::New) if list::empty_or_capacity(callee) => Ctor::Queue,
-        W::StackT(StackTMethod::New) if list::empty_or_capacity(callee) => Ctor::Stack,
-        _ => return None,
-    })
-}
-
-pub(super) fn construct(ctor: Ctor, callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
-    let object = match ctor {
-        Ctor::List => return list::construct(callee, emu),
-        Ctor::Dictionary => {
-            list::pop_capacity(callee, emu)?;
-            Native::new(Dictionary::default())
-        }
-        Ctor::HashSet => Native::new(HashSet::default()),
-        Ctor::Queue => {
-            list::pop_capacity(callee, emu)?;
-            Native::new(Queue::default())
-        }
-        Ctor::Stack => {
-            list::pop_capacity(callee, emu)?;
-            Native::new(Stack::default())
-        }
-    };
-    emu.push(Value::Native(object));
-    Some(())
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
-    match op {
-        Op::GetEnumerator => {
+/// A collection or enumerator method: `List<T>`, `Dictionary<K,V>`,
+/// `HashSet<T>`, `Queue<T>`, `Stack<T>`, and enumeration over them or an array.
+pub(super) fn call(
+    method: WellKnownMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+) -> Option<Intrinsic> {
+    use WellKnownMethod as W;
+    match method {
+        W::ListT(m) => return list::call(m, emu, callee),
+        W::DictionaryT(m) => return dictionary::call(m, emu, callee),
+        W::HashSetT(m) => return set::call(m, emu),
+        W::QueueT(m) => return queue_stack::call_queue(m, emu, callee),
+        W::StackT(m) => return queue_stack::call_stack(m, emu, callee),
+        // `GetEnumerator()` over a known array or modeled collection.
+        W::IEnumerableT(IEnumerableTMethod::GetEnumerator) => {
             let enumerator = match pop_deref(emu) {
                 Value::Array(a) => Native::new(ArrayEnumerator::new(a)),
                 Value::Native(n) => CollectionEnumerator::over(&n)?,
@@ -153,14 +53,16 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             };
             emu.push(Value::Native(enumerator));
         }
-        Op::MoveNext => {
+        W::IEnumeratorT(IEnumeratorTMethod::MoveNext)
+        | W::ListEnumerator(ListEnumeratorMethod::MoveNext) => {
             let e = receiver(emu)?;
             let more = e
                 .with_mut::<ArrayEnumerator, _>(|e| Some(e.move_next()))
                 .or_else(|| e.with_mut::<CollectionEnumerator, _>(|e| e.move_next()))??;
             emu.push(Value::I32(more as i32));
         }
-        Op::GetCurrent => {
+        W::IEnumeratorT(IEnumeratorTMethod::GetCurrent)
+        | W::ListEnumerator(ListEnumeratorMethod::GetCurrent) => {
             // An invalid position (before the first / past the last element)
             // throws in the CLR; abandon instead.
             let e = receiver(emu)?;
@@ -169,7 +71,9 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 .or_else(|| e.with::<CollectionEnumerator, _>(|e| e.current()))??;
             emu.push(current);
         }
-        Op::Dispose => {
+        // `Dispose()` on an enumerator or collection: nothing to release.
+        W::IDisposable(IDisposableMethod::Dispose)
+        | W::ListEnumerator(ListEnumeratorMethod::Dispose) => {
             let target = receiver(emu)?;
             let disposable = target.with(|_: &ArrayEnumerator| ()).is_some()
                 || target.with(|_: &CollectionEnumerator| ()).is_some()
@@ -178,13 +82,44 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
                 return None;
             }
         }
-        Op::List(op) => list::apply(op, emu, callee)?,
-        Op::Dictionary(op) => dictionary::apply(op, emu, callee)?,
-        Op::HashSet(op) => set::apply(op, emu)?,
-        Op::Queue(op) => queue_stack::apply_queue(op, emu, callee)?,
-        Op::Stack(op) => queue_stack::apply_stack(op, emu, callee)?,
+        _ => return Some(Intrinsic::Unhandled),
     }
-    Some(())
+    Some(Intrinsic::Applied)
+}
+
+/// A collection constructor: pops its arguments and pushes the new collection.
+/// An overload it doesn't model (one taking a comparer, say) is `Unhandled`.
+pub(super) fn construct(
+    method: WellKnownMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+) -> Option<Intrinsic> {
+    use WellKnownMethod as W;
+    let object = match method {
+        W::ListT(ListTMethod::New | ListTMethod::NewCapacity | ListTMethod::NewFrom) => {
+            list::construct(callee, emu)?;
+            return Some(Intrinsic::Applied);
+        }
+        W::DictionaryT(DictionaryTMethod::New | DictionaryTMethod::NewCapacity)
+            if list::empty_or_capacity(callee) =>
+        {
+            list::pop_capacity(callee, emu)?;
+            Native::new(Dictionary::default())
+        }
+        W::HashSetT(HashSetTMethod::New) if super::member_param_count(callee) == 0 => {
+            Native::new(HashSet::default())
+        }
+        W::QueueT(QueueTMethod::New) if list::empty_or_capacity(callee) => {
+            list::pop_capacity(callee, emu)?;
+            Native::new(Queue::default())
+        }
+        W::StackT(StackTMethod::New) if list::empty_or_capacity(callee) => {
+            list::pop_capacity(callee, emu)?;
+            Native::new(Stack::default())
+        }
+        _ => return Some(Intrinsic::Unhandled),
+    };
+    Some(Intrinsic::Value(Value::Native(object)))
 }
 
 /// The native object behind a popped receiver (a value-type enumerator is

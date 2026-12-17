@@ -3,6 +3,7 @@
 use hao::prelude::well_known::HashSetTMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{Collection, NativeObject, Value};
 
 use super::super::pop_deref;
@@ -50,30 +51,12 @@ impl Collection for HashSet {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    Add,
-    Remove,
-    Contains,
-    Count,
-    Clear,
-}
-
-pub(super) fn recognize(m: HashSetTMethod) -> Option<Op> {
+pub(super) fn call(m: HashSetTMethod, emu: &mut Emulator) -> Option<Intrinsic> {
     use HashSetTMethod as H;
-    Some(match m {
-        H::New => return None,
-        H::Add => Op::Add,
-        H::Remove => Op::Remove,
-        H::Contains => Op::Contains,
-        H::GetCount => Op::Count,
-        H::Clear => Op::Clear,
-    })
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
-    let result = match op {
-        Op::Add => {
+    let result = match m {
+        // The constructors run through `newobj`.
+        H::New => return Some(Intrinsic::Unhandled),
+        H::Add => {
             let value = emu.pop();
             with_set(emu, |s| {
                 if s.find(&value)?.is_some() {
@@ -87,7 +70,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
                 Some(true)
             })? as i32
         }
-        Op::Remove => {
+        H::Remove => {
             let value = emu.pop();
             with_set(emu, |s| {
                 let Some(i) = s.find(&value)? else {
@@ -99,12 +82,12 @@ pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
                 Some(true)
             })? as i32
         }
-        Op::Contains => {
+        H::Contains => {
             let value = emu.pop();
             with_set(emu, |s| s.find(&value))?.is_some() as i32
         }
-        Op::Count => with_set(emu, |s| Some(s.slots.iter().flatten().count()))? as i32,
-        Op::Clear => {
+        H::GetCount => with_set(emu, |s| Some(s.slots.iter().flatten().count()))? as i32,
+        H::Clear => {
             with_set(emu, |s| {
                 let version = s.version + 1;
                 *s = HashSet {
@@ -113,11 +96,11 @@ pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
                 };
                 Some(())
             })?;
-            return Some(());
+            return Some(Intrinsic::Applied);
         }
     };
     emu.push(Value::I32(result));
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 fn with_set<R>(emu: &mut Emulator, f: impl FnOnce(&mut HashSet) -> Option<R>) -> Option<R> {

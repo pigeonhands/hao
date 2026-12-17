@@ -2,7 +2,7 @@
 //! an in-module exception type calls, `Exception.Message`, and the BCL
 //! exception hierarchy `catch` clauses match against.
 
-use hao::dotnet::entries::{MemberRefParent, TypeDefOrRef};
+use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{SystemType, WellKnown};
@@ -84,31 +84,6 @@ pub(crate) fn exception_instance_of(ty: SystemType, target: &TypeDefOrRef) -> Op
         Some(WellKnown::System(t)) if is_exception(t) => Some(false),
         _ => None,
     }
-}
-
-/// The BCL exception type a constructor token belongs to.
-fn exception_ctor_type(token: &MemberToken) -> Option<SystemType> {
-    if !token.is_ctor() {
-        return None;
-    }
-    let MemberToken::MemberRef(r) = token else {
-        return None;
-    };
-    let r = r.get();
-    let MemberRefParent::TypeRef(parent) = &r.parent else {
-        return None;
-    };
-    let known = parent.get().well_known();
-    match known? {
-        WellKnown::System(ty) if is_exception(ty) => Some(ty),
-        _ => None,
-    }
-}
-
-/// The BCL exception type `callee` (a `newobj` or base-constructor `call`)
-/// constructs.
-pub(crate) fn exception_ctor(callee: &MemberToken) -> Option<SystemType> {
-    exception_ctor_type(callee)
 }
 
 /// Pops a BCL exception constructor's arguments and builds the exception.

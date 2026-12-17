@@ -1,6 +1,6 @@
 //! `ToString`, `Parse` and `TryParse` on `Int32`, `Int64`, `UInt32` and `Byte`.
 //!
-//! Every overload of a name maps to one catalog variant, so the call's own
+//! The overloads of a name share one implementation, so the call's own
 //! parameter types pick the shape (format string, `NumberStyles`, provider,
 //! `out`). A shape outside those (a `ReadOnlySpan<char>` overload) bails.
 //! Formatting and parsing follow the invariant culture.
@@ -26,17 +26,12 @@ pub(crate) enum Kind {
     U64,
 }
 
+/// Which of an integer type's members a method is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Member {
     ToString,
     Parse,
     TryParse,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Op {
-    pub(crate) kind: Kind,
-    pub(crate) member: Member,
 }
 
 /// Maps one of the integer catalog enums (they share variant names) to its
@@ -151,11 +146,17 @@ fn params(callee: &MemberToken) -> Option<Vec<Param>> {
         .collect()
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
-    match op.member {
-        Member::ToString => to_string(op.kind, emu, callee),
-        Member::Parse => parse(op.kind, emu, callee, false),
-        Member::TryParse => parse(op.kind, emu, callee, true),
+/// `member` of the integer type `kind`.
+pub(super) fn call(
+    kind: Kind,
+    member: Member,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+) -> Option<()> {
+    match member {
+        Member::ToString => to_string(kind, emu, callee),
+        Member::Parse => parse(kind, emu, callee, false),
+        Member::TryParse => parse(kind, emu, callee, true),
     }
 }
 

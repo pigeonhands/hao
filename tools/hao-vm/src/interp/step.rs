@@ -239,9 +239,16 @@ pub(super) fn builtin_step_inner(
             };
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
-            if let Some(ctor) = intrinsics::recognize_ctor(token) {
-                intrinsics::construct(ctor, token, emu)?;
-                return Some(Step::Advance);
+            if let Some(method) = token.well_known_method() {
+                match intrinsics::construct(method, emu, token) {
+                    Intrinsic::Value(value) => {
+                        emu.push(value);
+                        return Some(Step::Advance);
+                    }
+                    Intrinsic::Applied => return Some(Step::Advance),
+                    Intrinsic::Unevaluable => return None,
+                    Intrinsic::Unhandled => {}
+                }
             }
             if callee_method(token).is_some() {
                 match construct(insn, emu, opts, statics, depth, report) {
@@ -269,25 +276,33 @@ pub(super) fn builtin_step_inner(
             let Operand::Token(token) = &insn.operand else {
                 return None;
             };
-            if let Some(intr) = intrinsics::recognize(token) {
+            if let Some(method) = token.well_known_method() {
                 let cells = static_cells(emu, insn, statics);
-                intrinsics::apply(intr, emu, token, code, pc, &opts.host)?;
+                let answer = intrinsics::call(method, emu, token, code, pc, &opts.host);
                 for (field, cell) in cells {
                     let value = cell.borrow().first().cloned()?;
                     statics.set(&field, value);
                 }
-            } else {
-                match callee_method(token) {
-                    // An in-module method: interpret its body recursively,
-                    // sharing the static store (so a cctor can run a decoder).
-                    Some(method) => {
-                        let result = invoke(&method, emu, opts, statics, depth, report);
-                        return called(result, emu);
+                match answer {
+                    Intrinsic::Value(value) => {
+                        emu.push(value);
+                        return Some(Step::Advance);
                     }
-                    // A BCL method with no IL to interpret: consume its
-                    // arguments per the signature and yield Unknown.
-                    None => intrinsics::unmodeled_call(insn, emu, false, report)?,
+                    Intrinsic::Applied => return Some(Step::Advance),
+                    Intrinsic::Unevaluable => return None,
+                    Intrinsic::Unhandled => {}
                 }
+            }
+            match callee_method(token) {
+                // An in-module method: interpret its body recursively,
+                // sharing the static store (so a cctor can run a decoder).
+                Some(method) => {
+                    let result = invoke(&method, emu, opts, statics, depth, report);
+                    return called(result, emu);
+                }
+                // A BCL method with no IL to interpret: consume its
+                // arguments per the signature and yield Unknown.
+                None => intrinsics::unmodeled_call(insn, emu, false, report)?,
             }
             pc + 1
         }

@@ -1,14 +1,12 @@
-//! BCL calls the interpreter models directly, instead of executing their bodies
-//! — the irreducible foreign-function boundary (a BCL method has no IL in the
-//! loaded module). Everything else is interpreted as ordinary IL, or handled by
-//! the generic [`unmodeled_call`] fallback.
+//! The default intrinsics: the BCL methods the interpreter models itself,
+//! since a BCL method has no IL in the loaded module to run. Everything else
+//! is interpreted as ordinary IL, or handled by the unmodeled-call fallback.
 //!
-//! One submodule per .NET namespace, each self-contained: its own `Op` sub-enum,
-//! a `recognize` that maps a [`WellKnownMethod`] to an `Op`, and an `apply` that
-//! performs the stack effect. To teach the interpreter a new BCL method, add a
-//! variant + arm in the matching namespace module; recognition is keyed on hao's
-//! well-known catalog, so no method-name strings live here and an in-module
-//! method can never be mistaken for a BCL call.
+//! One submodule per .NET namespace, each matching the catalog methods it
+//! models and answering [`Intrinsic::Unhandled`] for the rest. To teach the
+//! interpreter a new BCL method, add an arm in the matching namespace module;
+//! recognition is keyed on hao's well-known catalog, so no method-name strings
+//! live here and an in-module method can never be mistaken for a BCL call.
 
 mod collections;
 #[cfg(feature = "hashing")]
@@ -29,168 +27,123 @@ pub use collections::{Dictionary, HashSet, List, Queue, Stack};
 
 use hao::dotnet::il::{Instruction, MemberToken, Operand};
 use hao::dotnet::signature::TypeSig;
+use hao::prelude::well_known::{
+    ExceptionConstructor, ExceptionMethod, MemoryStreamMethod, StringBuilderMethod, StringMethod,
+    WellKnownMethod,
+};
 
 use crate::emul::Emulator;
 use crate::interp::Host;
+use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
-/// A BCL call the interpreter evaluates itself, grouped by declaring namespace.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Intrinsic {
-    RuntimeHelpers(runtime_helpers::Op),
-    Text(text::Op),
-    Io(io::Op),
-    System(system::Op),
-    Collections(collections::Op),
-    Reflection(reflection::Op),
-    Env(env::Op),
-    /// An in-module exception's call to a BCL exception's base constructor.
-    ExceptionBaseCtor(hao::prelude::well_known::SystemType),
-    /// `Exception.Message`.
-    ExceptionMessage,
-    Threading(threading::Op),
-    #[cfg(feature = "hashing")]
-    Crypto(crypto::Op),
+/// A modeled method's answer: `None` from a module (an argument it needed
+/// wasn't known) is [`Intrinsic::Unevaluable`].
+fn answer(outcome: Option<Intrinsic>) -> Intrinsic {
+    outcome.unwrap_or(Intrinsic::Unevaluable)
 }
 
-/// The intrinsic a call targets, by the [`WellKnownMethod`] it resolves to, or
-/// `None` for an in-module method or an unmodeled BCL call. The top-level
-/// variant selects the namespace module, which maps its own inner method enum.
-pub(crate) fn recognize(token: &MemberToken) -> Option<Intrinsic> {
-    use hao::prelude::well_known::WellKnownMethod as W;
-    if let Some(ty) = exceptions::exception_ctor(token) {
-        return Some(Intrinsic::ExceptionBaseCtor(ty));
-    }
-    let wk = token.well_known_method()?;
-    Some(match wk {
-        W::RuntimeHelpers(m) => Intrinsic::RuntimeHelpers(runtime_helpers::recognize(m)?),
-        W::Encoding(m) => Intrinsic::Text(text::recognize(m)?),
-        W::Stream(m) => Intrinsic::Io(io::recognize(m)?),
-        W::MemoryStream(m) => Intrinsic::Io(io::recognize_memorystream(m)?),
-        W::Math(m) => Intrinsic::System(system::math(m)?),
-        W::Buffer(m) => Intrinsic::System(system::buffer(m)?),
-        W::Array(m) => Intrinsic::System(system::array(m)?),
-        W::String(m) => Intrinsic::System(system::string(m)?),
-        W::Object(m) => Intrinsic::System(system::object(m)?),
-        W::Int32(m) => Intrinsic::System(system::int32(m)?),
-        W::Int64(m) => Intrinsic::System(system::int64(m)?),
-        W::UInt32(m) => Intrinsic::System(system::uint32(m)?),
-        W::Byte(m) => Intrinsic::System(system::byte(m)?),
-        W::Char(m) => Intrinsic::System(system::char(m)?),
-        W::Enum(m) => Intrinsic::System(system::enum_method(m)?),
-        W::Convert(m) => Intrinsic::System(system::convert(m)?),
-        W::BitConverter(m) => Intrinsic::System(system::bitconverter(m)?),
-        W::BitOperations(m) => Intrinsic::System(system::bit_operations(m)?),
-        W::File(m) => Intrinsic::Io(io::recognize_file(m)?),
-        W::Assembly(m) => Intrinsic::Io(io::recognize_assembly(m)?),
-        W::StringBuilder(m) => Intrinsic::Text(text::recognize_sb(m)?),
-        // C#'s interpolated-string lowering, both flavours (now in the catalog).
-        W::AppendInterpolatedStringHandler(m) => Intrinsic::Text(text::recognize_interp_nested(m)?),
-        W::DefaultInterpolatedStringHandler(m) => Intrinsic::Text(text::recognize_interp_flat(m)?),
-        W::IEnumerableT(m) => Intrinsic::Collections(collections::recognize_enumerable(m)?),
-        W::IEnumeratorT(m) => Intrinsic::Collections(collections::recognize_enumerator(m)?),
-        W::ListEnumerator(m) => Intrinsic::Collections(collections::recognize_list_enumerator(m)?),
-        W::IDisposable(m) => Intrinsic::Collections(collections::recognize_disposable(m)?),
-        W::ListT(m) => Intrinsic::Collections(collections::recognize_list(m)?),
-        W::DictionaryT(m) => Intrinsic::Collections(collections::recognize_dictionary(m)?),
-        W::HashSetT(m) => Intrinsic::Collections(collections::recognize_hashset(m)?),
-        W::QueueT(m) => Intrinsic::Collections(collections::recognize_queue(m)?),
-        W::StackT(m) => Intrinsic::Collections(collections::recognize_stack(m)?),
-        W::MethodBase(m) => Intrinsic::Reflection(reflection::recognize_methodbase(m)?),
-        W::FieldInfo(m) => Intrinsic::Reflection(reflection::recognize_fieldinfo(m)?),
-        W::Environment(m) => Intrinsic::Env(env::recognize(m)?),
-        W::Exception(hao::prelude::well_known::ExceptionMethod::GetMessage) => {
-            Intrinsic::ExceptionMessage
-        }
-        W::Interlocked(m) => Intrinsic::Threading(threading::interlocked(m)?),
-        W::Volatile(m) => Intrinsic::Threading(threading::volatile(m)?),
-        W::Monitor(m) => Intrinsic::Threading(threading::monitor(m)?),
-        W::Thread(m) => Intrinsic::Threading(threading::thread(m)?),
-        #[cfg(feature = "hashing")]
-        W::Sha256(m) => Intrinsic::Crypto(crypto::sha256(m)?),
-        #[cfg(feature = "hashing")]
-        W::Sha1(m) => Intrinsic::Crypto(crypto::sha1(m)?),
-        #[cfg(feature = "hashing")]
-        W::Md5(m) => Intrinsic::Crypto(crypto::md5(m)?),
-        #[cfg(feature = "hashing")]
-        W::HashAlgorithm(m) => Intrinsic::Crypto(crypto::hash_algorithm(m)?),
-        _ => return None,
-    })
-}
-
-/// Performs a recognized intrinsic's stack effect. `code`/`pc` locate the call
-/// (InitializeArray reads the field in the preceding `ldtoken`). Returns `None`
-/// to abandon the whole evaluation (an argument it needed wasn't known).
-pub(crate) fn apply(
-    intrinsic: Intrinsic,
+/// A `call`/`callvirt` of a catalog method. `code`/`pc` locate the call
+/// (`InitializeArray` reads the field in the preceding `ldtoken`).
+pub(crate) fn call(
+    method: WellKnownMethod,
     emu: &mut Emulator,
     callee: &MemberToken,
     code: &[Instruction],
     pc: usize,
     host: &Host,
-) -> Option<()> {
-    match intrinsic {
-        Intrinsic::RuntimeHelpers(op) => runtime_helpers::apply(op, emu, code, pc),
-        Intrinsic::Text(op) => text::apply(op, emu, callee, host.env),
-        Intrinsic::Io(op) => io::apply(op, emu, host.io, host.resources),
-        Intrinsic::System(op) => system::apply(op, emu, callee),
-        Intrinsic::Collections(op) => collections::apply(op, emu, callee),
-        Intrinsic::Reflection(op) => reflection::apply(op, emu, code, pc),
-        Intrinsic::Env(op) => env::apply(op, emu, host.env),
-        Intrinsic::ExceptionBaseCtor(ty) => exceptions::base_ctor(ty, callee, emu),
-        Intrinsic::ExceptionMessage => exceptions::get_message(emu),
-        Intrinsic::Threading(op) => threading::apply(op, emu, callee),
+) -> Intrinsic {
+    use WellKnownMethod as W;
+    // An in-module exception's call to its BCL base constructor.
+    if let Ok(ctor) = ExceptionConstructor::try_from(method) {
+        return answer(
+            exceptions::base_ctor(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
+        );
+    }
+    answer(match method {
+        W::RuntimeHelpers(m) => runtime_helpers::call(m, emu, code, pc),
+        W::Encoding(_)
+        | W::StringBuilder(_)
+        | W::AppendInterpolatedStringHandler(_)
+        | W::DefaultInterpolatedStringHandler(_) => text::call(method, emu, callee, host.env),
+        W::Stream(_) | W::MemoryStream(_) | W::File(_) | W::Assembly(_) => {
+            io::call(method, emu, host.io, host.resources)
+        }
+        W::Math(_)
+        | W::Buffer(_)
+        | W::Array(_)
+        | W::String(_)
+        | W::Object(_)
+        | W::Int32(_)
+        | W::Int64(_)
+        | W::UInt32(_)
+        | W::Byte(_)
+        | W::Char(_)
+        | W::Enum(_)
+        | W::Convert(_)
+        | W::BitConverter(_)
+        | W::BitOperations(_) => system::call(method, emu, callee),
+        W::IEnumerableT(_)
+        | W::IEnumeratorT(_)
+        | W::ListEnumerator(_)
+        | W::IDisposable(_)
+        | W::ListT(_)
+        | W::DictionaryT(_)
+        | W::HashSetT(_)
+        | W::QueueT(_)
+        | W::StackT(_) => collections::call(method, emu, callee),
+        W::MethodBase(_) | W::FieldInfo(_) => reflection::call(method, emu, code, pc),
+        W::Environment(m) => return env::call(m, host.env),
+        W::Exception(ExceptionMethod::GetMessage) => {
+            exceptions::get_message(emu).map(|()| Intrinsic::Applied)
+        }
+        W::Interlocked(_) | W::Volatile(_) | W::Monitor(_) | W::Thread(_) => {
+            threading::call(method, emu, callee)
+        }
         #[cfg(feature = "hashing")]
-        Intrinsic::Crypto(op) => crypto::apply(op, emu),
-    }
+        W::Sha256(_) | W::Sha1(_) | W::Md5(_) | W::HashAlgorithm(_) => crypto::call(method, emu),
+        _ => Some(Intrinsic::Unhandled),
+    })
 }
 
-/// A BCL constructor the interpreter models: `newobj` of it builds a modeled
-/// object (a stream, a builder, a collection, …) instead of an `Unknown`.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Ctor {
-    MemoryStream,
-    #[cfg(feature = "compression")]
-    Decompress(io::Codec),
-    StringBuilder,
-    String,
-    Collection(collections::Ctor),
-    Exception(hao::prelude::well_known::SystemType),
-}
-
-/// The modeled constructor a `newobj` calls, if any.
-pub(crate) fn recognize_ctor(callee: &MemberToken) -> Option<Ctor> {
-    if io::is_memorystream_ctor(callee) {
-        return Some(Ctor::MemoryStream);
+/// A `newobj` of a catalog constructor: a modeled object (a stream, a
+/// builder, a collection, an exception, …) instead of an `Unknown`.
+pub(crate) fn construct(
+    method: WellKnownMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+) -> Intrinsic {
+    use WellKnownMethod as W;
+    if let Ok(ctor) = ExceptionConstructor::try_from(method) {
+        return answer(
+            exceptions::construct(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
+        );
     }
-    #[cfg(feature = "compression")]
-    if let Some(codec) = io::is_decompress_stream_ctor(callee) {
-        return Some(Ctor::Decompress(codec));
-    }
-    if text::is_stringbuilder_ctor(callee) {
-        return Some(Ctor::StringBuilder);
-    }
-    if system::is_string_ctor(callee) {
-        return Some(Ctor::String);
-    }
-    if let Some(ty) = exceptions::exception_ctor(callee) {
-        return Some(Ctor::Exception(ty));
-    }
-    collections::recognize_ctor(callee).map(Ctor::Collection)
-}
-
-/// Performs a recognized constructor: pops its arguments and pushes the new
-/// object. `None` abandons the run (an argument it needed wasn't known).
-pub(crate) fn construct(ctor: Ctor, callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
-    match ctor {
-        Ctor::MemoryStream => io::newobj_stream(callee, emu),
+    let effect = match method {
+        W::MemoryStream(
+            MemoryStreamMethod::New
+            | MemoryStreamMethod::NewBytes
+            | MemoryStreamMethod::NewFromArrayWritable,
+        ) => io::newobj_stream(callee, emu),
         #[cfg(feature = "compression")]
-        Ctor::Decompress(codec) => io::newobj_decompress_stream(callee, emu, codec),
-        Ctor::StringBuilder => text::newobj_stringbuilder(callee, emu),
-        Ctor::String => system::newobj_string(callee, emu),
-        Ctor::Collection(c) => collections::construct(c, callee, emu),
-        Ctor::Exception(ty) => exceptions::construct(ty, callee, emu),
-    }
+        W::DeflateStream(
+            hao::prelude::well_known::DeflateStreamMethod::New
+            | hao::prelude::well_known::DeflateStreamMethod::NewLeaveOpen,
+        ) => io::newobj_decompress_stream(callee, emu, io::Codec::Deflate),
+        #[cfg(feature = "compression")]
+        W::GZipStream(
+            hao::prelude::well_known::GZipStreamMethod::New
+            | hao::prelude::well_known::GZipStreamMethod::NewLeaveOpen,
+        ) => io::newobj_decompress_stream(callee, emu, io::Codec::Gzip),
+        W::StringBuilder(StringBuilderMethod::New | StringBuilderMethod::NewStr) => {
+            text::newobj_stringbuilder(callee, emu)
+        }
+        W::String(StringMethod::NewChars | StringMethod::NewCharsRange) => {
+            system::newobj_string(callee, emu)
+        }
+        _ => return answer(collections::construct(method, emu, callee)),
+    };
+    answer(effect.map(|()| Intrinsic::Applied))
 }
 
 /// The value a managed pointer refers to, or `value` itself if it isn't one. A

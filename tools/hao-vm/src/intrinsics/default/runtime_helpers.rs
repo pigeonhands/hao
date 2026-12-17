@@ -4,33 +4,28 @@ use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::prelude::well_known::RuntimeHelpersMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{Array, Value};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    /// `RuntimeHelpers.InitializeArray(array, fieldHandle)` — fill `array` from
-    /// the FieldRVA bytes of the field named by the preceding `ldtoken`.
-    InitializeArray,
-}
-
-pub(super) fn recognize(m: RuntimeHelpersMethod) -> Option<Op> {
+pub(super) fn call(
+    m: RuntimeHelpersMethod,
+    emu: &mut Emulator,
+    code: &[Instruction],
+    pc: usize,
+) -> Option<Intrinsic> {
     match m {
-        RuntimeHelpersMethod::InitializeArray => Some(Op::InitializeArray),
-        _ => None,
-    }
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator, code: &[Instruction], pc: usize) -> Option<()> {
-    match op {
-        Op::InitializeArray => {
+        // `InitializeArray(array, fieldHandle)`: fill `array` from the FieldRVA
+        // bytes of the field named by the preceding `ldtoken`.
+        RuntimeHelpersMethod::InitializeArray => {
             emu.pop(); // the field handle
             let array = emu.pop();
             if let (Value::Array(a), Some(bytes)) = (array, field_rva_before(code, pc)) {
                 fill_array(&a, &bytes);
             }
         }
+        _ => return Some(Intrinsic::Unhandled),
     }
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 /// The FieldRVA bytes of the field in the `ldtoken` immediately before `pc`.

@@ -4,30 +4,15 @@
 
 use hao::prelude::well_known::EnvironmentMethod;
 
-use crate::emul::Emulator;
 use crate::interp::EnvProvider;
+use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
-/// A `System.Environment` member the interpreter models.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    ProcessorCount,
-    NewLine,
-}
-
-pub(crate) fn recognize(m: EnvironmentMethod) -> Option<Op> {
-    match m {
-        EnvironmentMethod::GetProcessorCount => Some(Op::ProcessorCount),
-        EnvironmentMethod::GetNewLine => Some(Op::NewLine),
-        _ => None,
-    }
-}
-
 /// `ProcessorCount` and `NewLine` are no-argument static getters.
-pub(crate) fn apply(op: Op, emu: &mut Emulator, env: &dyn EnvProvider) -> Option<()> {
-    match op {
-        Op::ProcessorCount => emu.push(Value::I32(env.processor_count())),
-        Op::NewLine => emu.push(Value::Str(env.new_line())),
+pub(super) fn call(m: EnvironmentMethod, env: &dyn EnvProvider) -> Intrinsic {
+    match m {
+        EnvironmentMethod::GetProcessorCount => Intrinsic::Value(Value::I32(env.processor_count())),
+        EnvironmentMethod::GetNewLine => Intrinsic::Value(Value::Str(env.new_line())),
+        _ => Intrinsic::Unhandled,
     }
-    Some(())
 }

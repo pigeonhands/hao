@@ -9,66 +9,61 @@ use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::BitConverterMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
 use super::integer::Kind;
 use super::number::{pop_args, Number, Scalar};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Op {
-    GetBytes,
-    /// `ToX(byte[], startIndex)`.
-    To(Scalar),
-    ToString,
-    DoubleToInt64Bits,
-    Int64BitsToDouble,
-    SingleToInt32Bits,
-    Int32BitsToSingle,
-}
-
-pub(super) fn recognize(m: BitConverterMethod) -> Op {
+/// The scalar a `BitConverter.ToX(byte[], startIndex)` method reads.
+fn target(m: BitConverterMethod) -> Option<Scalar> {
     use BitConverterMethod as B;
-    match m {
-        B::GetBytesI32
-        | B::GetBytesI64
-        | B::GetBytesBool
-        | B::GetBytesChar
-        | B::GetBytesI16
-        | B::GetBytesF64 => Op::GetBytes,
-        B::ToBoolean => Op::To(Scalar::Bool),
-        B::ToChar => Op::To(Scalar::Char),
-        B::ToInt16 => Op::To(Scalar::Int(Kind::I16)),
-        B::ToUInt16 => Op::To(Scalar::Int(Kind::U16)),
-        B::ToInt32 => Op::To(Scalar::Int(Kind::I32)),
-        B::ToUInt32 => Op::To(Scalar::Int(Kind::U32)),
-        B::ToInt64 => Op::To(Scalar::Int(Kind::I64)),
-        B::ToUInt64 => Op::To(Scalar::Int(Kind::U64)),
-        B::ToSingle => Op::To(Scalar::R4),
-        B::ToDouble => Op::To(Scalar::R8),
-        B::ToStringBytes | B::ToStringRange => Op::ToString,
-        B::DoubleToInt64Bits => Op::DoubleToInt64Bits,
-        B::Int64BitsToDouble => Op::Int64BitsToDouble,
-        B::SingleToInt32Bits => Op::SingleToInt32Bits,
-        B::Int32BitsToSingle => Op::Int32BitsToSingle,
-    }
+    Some(match m {
+        B::ToBoolean => Scalar::Bool,
+        B::ToChar => Scalar::Char,
+        B::ToInt16 => Scalar::Int(Kind::I16),
+        B::ToUInt16 => Scalar::Int(Kind::U16),
+        B::ToInt32 => Scalar::Int(Kind::I32),
+        B::ToUInt32 => Scalar::Int(Kind::U32),
+        B::ToInt64 => Scalar::Int(Kind::I64),
+        B::ToUInt64 => Scalar::Int(Kind::U64),
+        B::ToSingle => Scalar::R4,
+        B::ToDouble => Scalar::R8,
+        _ => return None,
+    })
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+pub(super) fn call(
+    m: BitConverterMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+) -> Option<Intrinsic> {
+    use BitConverterMethod as B;
     let params = callee.method_sig()?.params;
-    let out = match (op, params.as_slice()) {
-        (Op::GetBytes, [ty]) => {
+    let to = target(m);
+    let out = match (m, params.as_slice()) {
+        (
+            B::GetBytesI32
+            | B::GetBytesI64
+            | B::GetBytesBool
+            | B::GetBytesChar
+            | B::GetBytesI16
+            | B::GetBytesF64,
+            [ty],
+        ) => {
             let ty = Scalar::of(ty)?;
             Value::byte_array(&bytes_of(ty, ty.read(&emu.pop())?)?)
         }
         // The `ReadOnlySpan<byte>` overloads bail.
-        (Op::To(ty), [TypeSig::SzArray(_), index]) if *index == TypeSig::INT32 => {
+        (_, [TypeSig::SzArray(_), index]) if to.is_some() && *index == TypeSig::INT32 => {
+            let ty = to?;
             let args = pop_args(emu, 2);
             let bytes = args[0].as_bytes()?;
             let start = usize::try_from(args[1].as_i32()?).ok()?;
             // A start past the end, or too few bytes after it, throws.
             from_bytes(ty, bytes.get(start..start.checked_add(width(ty))?)?)?
         }
-        (Op::ToString, [TypeSig::SzArray(_), rest @ ..])
+        (B::ToStringBytes | B::ToStringRange, [TypeSig::SzArray(_), rest @ ..])
             if rest.len() <= 2 && rest.iter().all(|p| *p == TypeSig::INT32) =>
         {
             let args = pop_args(emu, params.len());
@@ -78,26 +73,25 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             let count = args.get(2).map_or(Some(len - start), |a| a.as_i64())?;
             Value::Str(hex_dashes(&bytes, start, count)?)
         }
-        (Op::DoubleToInt64Bits, [_]) => match emu.pop() {
+        (B::DoubleToInt64Bits, [_]) => match emu.pop() {
             Value::F64(v, _) if !v.is_nan() => Value::I64(v.to_bits() as i64),
             _ => return None,
         },
-        (Op::SingleToInt32Bits, [_]) => match emu.pop() {
+        (B::SingleToInt32Bits, [_]) => match emu.pop() {
             Value::F64(v, _) if !v.is_nan() => Value::I32((v as f32).to_bits() as i32),
             _ => return None,
         },
-        (Op::Int64BitsToDouble, [_]) => {
+        (B::Int64BitsToDouble, [_]) => {
             let v = f64::from_bits(emu.pop().as_i64()? as u64);
             Scalar::R8.float(v).filter(|_| !v.is_nan())?
         }
-        (Op::Int32BitsToSingle, [_]) => {
+        (B::Int32BitsToSingle, [_]) => {
             let v = f32::from_bits(emu.pop().as_i32()? as u32);
             Scalar::R4.float(v.into()).filter(|_| !v.is_nan())?
         }
         _ => return None,
     };
-    emu.push(out);
-    Some(())
+    Some(Intrinsic::Value(out))
 }
 
 /// How many bytes a scalar of `ty` occupies.

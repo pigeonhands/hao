@@ -6,22 +6,11 @@
 //! `InitializeArray`; the result is carried as an opaque [`MemberRef`].
 
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
-use hao::prelude::well_known::{FieldInfoMethod, MethodBaseMethod};
+use hao::prelude::well_known::{FieldInfoMethod, MethodBaseMethod, WellKnownMethod};
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{Native, NativeObject, Value};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    /// `MethodBase.GetMethodFromHandle(RuntimeMethodHandle)`.
-    MethodFromHandle,
-    /// `MethodBase.GetMethodFromHandle(RuntimeMethodHandle, RuntimeTypeHandle)`.
-    MethodFromHandleGeneric,
-    /// `FieldInfo.GetFieldFromHandle(RuntimeFieldHandle)`.
-    FieldFromHandle,
-    /// `FieldInfo.GetFieldFromHandle(RuntimeFieldHandle, RuntimeTypeHandle)`.
-    FieldFromHandleGeneric,
-}
 
 /// An opaque reference to a resolved reflection member (a `MethodBase`/`FieldInfo`
 /// recovered from its handle). Carries the member token so a later consumer can
@@ -38,29 +27,24 @@ impl NativeObject for MemberRef {
     }
 }
 
-pub(super) fn recognize_methodbase(m: MethodBaseMethod) -> Option<Op> {
-    match m {
-        MethodBaseMethod::GetMethodFromHandle => Some(Op::MethodFromHandle),
-        MethodBaseMethod::GetMethodFromHandleGeneric => Some(Op::MethodFromHandleGeneric),
-        _ => None,
-    }
-}
-
-pub(super) fn recognize_fieldinfo(m: FieldInfoMethod) -> Option<Op> {
-    match m {
-        FieldInfoMethod::GetFieldFromHandle => Some(Op::FieldFromHandle),
-        FieldInfoMethod::GetFieldFromHandleGeneric => Some(Op::FieldFromHandleGeneric),
-        _ => None,
-    }
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator, code: &[Instruction], pc: usize) -> Option<()> {
+/// `MethodBase.GetMethodFromHandle` and `FieldInfo.GetFieldFromHandle`, each
+/// with an optional declaring-type handle.
+pub(super) fn call(
+    method: WellKnownMethod,
+    emu: &mut Emulator,
+    code: &[Instruction],
+    pc: usize,
+) -> Option<Intrinsic> {
+    use WellKnownMethod as W;
     // The handle (and, for the generic overload, the declaring-type handle) are
     // on the stack as `Unknown`; the member's own handle was the *first* argument
     // pushed, so its `ldtoken` is `argc` instructions back.
-    let argc = match op {
-        Op::MethodFromHandle | Op::FieldFromHandle => 1,
-        Op::MethodFromHandleGeneric | Op::FieldFromHandleGeneric => 2,
+    let argc = match method {
+        W::MethodBase(MethodBaseMethod::GetMethodFromHandle)
+        | W::FieldInfo(FieldInfoMethod::GetFieldFromHandle) => 1,
+        W::MethodBase(MethodBaseMethod::GetMethodFromHandleGeneric)
+        | W::FieldInfo(FieldInfoMethod::GetFieldFromHandleGeneric) => 2,
+        _ => return Some(Intrinsic::Unhandled),
     };
     for _ in 0..argc {
         emu.pop();
@@ -68,8 +52,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, code: &[Instruction], pc: usize)
     let value = member_before(code, pc, argc)
         .map(|token| Value::Native(Native::new(MemberRef { token })))
         .unwrap_or(Value::Unknown);
-    emu.push(value);
-    Some(())
+    Some(Intrinsic::Value(value))
 }
 
 /// The member named by the `ldtoken` `back` instructions before `pc` (the first

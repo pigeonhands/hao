@@ -12,11 +12,14 @@
 //!
 //! Block ciphers are out of scope: an `Aes`/`ICryptoTransform` intrinsic — which
 //! would carry key/IV/mode state on a native object much like [`HashObject`] and
-//! transform on `TransformFinalBlock` — would plug in here as another `Op`.
+//! transform on `TransformFinalBlock` — would plug in here as more arms.
 
-use hao::prelude::well_known::{HashAlgorithmMethod, Md5Method, Sha1Method, Sha256Method};
+use hao::prelude::well_known::{
+    HashAlgorithmMethod, Md5Method, Sha1Method, Sha256Method, WellKnownMethod,
+};
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{Native, NativeObject, Value};
 
 /// A hash algorithm the interpreter can compute.
@@ -60,64 +63,47 @@ impl NativeObject for HashObject {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    /// Static `HashData(byte[])` — algorithm fixed by the declaring type.
-    HashData(HashAlgo),
-    /// Static `Create()` — a fresh modeled [`HashObject`] for that algorithm.
-    Create(HashAlgo),
-    /// Instance `ComputeHash(byte[])` — algorithm taken from the receiver.
-    ComputeHash,
-}
-
-pub(super) fn sha256(m: Sha256Method) -> Option<Op> {
-    Some(match m {
-        Sha256Method::HashData => Op::HashData(HashAlgo::Sha256),
-        Sha256Method::Create => Op::Create(HashAlgo::Sha256),
-        Sha256Method::ComputeHash => Op::ComputeHash,
+/// The algorithm a hash type's static methods use.
+fn algorithm(method: WellKnownMethod) -> Option<HashAlgo> {
+    Some(match method {
+        WellKnownMethod::Sha256(_) => HashAlgo::Sha256,
+        WellKnownMethod::Sha1(_) => HashAlgo::Sha1,
+        WellKnownMethod::Md5(_) => HashAlgo::Md5,
+        _ => return None,
     })
 }
 
-pub(super) fn sha1(m: Sha1Method) -> Option<Op> {
-    Some(match m {
-        Sha1Method::HashData => Op::HashData(HashAlgo::Sha1),
-        Sha1Method::Create => Op::Create(HashAlgo::Sha1),
-        Sha1Method::ComputeHash => Op::ComputeHash,
-    })
-}
-
-pub(super) fn md5(m: Md5Method) -> Option<Op> {
-    Some(match m {
-        Md5Method::HashData => Op::HashData(HashAlgo::Md5),
-        Md5Method::Create => Op::Create(HashAlgo::Md5),
-        Md5Method::ComputeHash => Op::ComputeHash,
-    })
-}
-
-pub(super) fn hash_algorithm(m: HashAlgorithmMethod) -> Option<Op> {
-    match m {
-        HashAlgorithmMethod::ComputeHash => Some(Op::ComputeHash),
-    }
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
-    match op {
-        // `Algo.HashData(bytes)`: static, one argument.
-        Op::HashData(algo) => {
-            let bytes = emu.pop().as_bytes()?;
-            emu.push(Value::byte_array(&algo.digest(&bytes)));
-        }
-        // `Algo.Create()`: static, no arguments; push the modeled instance.
-        Op::Create(algo) => {
-            emu.push(Value::Native(Native::new(HashObject { algo })));
-        }
+/// `SHA256`, `SHA1` and `MD5`: the static `HashData` and `Create`, and
+/// `ComputeHash` on any `HashAlgorithm`.
+pub(super) fn call(method: WellKnownMethod, emu: &mut Emulator) -> Option<Intrinsic> {
+    use WellKnownMethod as W;
+    match method {
         // `hash.ComputeHash(bytes)`: pop the buffer and the receiver; the
         // receiver carries which algorithm (set at `Create`).
-        Op::ComputeHash => {
+        W::Sha256(Sha256Method::ComputeHash)
+        | W::Sha1(Sha1Method::ComputeHash)
+        | W::Md5(Md5Method::ComputeHash)
+        | W::HashAlgorithm(HashAlgorithmMethod::ComputeHash) => {
             let bytes = emu.pop().as_bytes()?;
             let algo = emu.pop().as_native()?.with::<HashObject, _>(|h| h.algo)?;
             emu.push(Value::byte_array(&algo.digest(&bytes)));
         }
+        // `Algo.HashData(bytes)`: static, one argument.
+        W::Sha256(Sha256Method::HashData)
+        | W::Sha1(Sha1Method::HashData)
+        | W::Md5(Md5Method::HashData) => {
+            let algo = algorithm(method)?;
+            let bytes = emu.pop().as_bytes()?;
+            emu.push(Value::byte_array(&algo.digest(&bytes)));
+        }
+        // `Algo.Create()`: static, no arguments; push the modeled instance.
+        W::Sha256(Sha256Method::Create)
+        | W::Sha1(Sha1Method::Create)
+        | W::Md5(Md5Method::Create) => {
+            let algo = algorithm(method)?;
+            emu.push(Value::Native(Native::new(HashObject { algo })));
+        }
+        _ => return Some(Intrinsic::Unhandled),
     }
-    Some(())
+    Some(Intrinsic::Applied)
 }

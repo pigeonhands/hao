@@ -9,6 +9,7 @@ use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::CharMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
 use super::super::{member_param_count, pop_deref};
@@ -23,32 +24,44 @@ pub(crate) enum Class {
     Lower,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Op {
-    Is(Class),
-    ToUpper,
-    ToLower,
-    ToString,
+/// The class a `Char.Is*` method tests for.
+fn class_of(m: CharMethod) -> Option<Class> {
+    use CharMethod as C;
+    Some(match m {
+        C::IsDigit | C::IsDigitAt => Class::Digit,
+        C::IsLetter | C::IsLetterAt => Class::Letter,
+        C::IsLetterOrDigit | C::IsLetterOrDigitAt => Class::LetterOrDigit,
+        C::IsWhiteSpace | C::IsWhiteSpaceAt => Class::WhiteSpace,
+        C::IsUpper | C::IsUpperAt => Class::Upper,
+        C::IsLower | C::IsLowerAt => Class::Lower,
+        _ => return None,
+    })
 }
 
-pub(super) fn recognize(m: CharMethod) -> Op {
+pub(super) fn call(m: CharMethod, emu: &mut Emulator, callee: &MemberToken) -> Option<Intrinsic> {
     use CharMethod as C;
     match m {
-        C::IsDigit | C::IsDigitAt => Op::Is(Class::Digit),
-        C::IsLetter | C::IsLetterAt => Op::Is(Class::Letter),
-        C::IsLetterOrDigit | C::IsLetterOrDigitAt => Op::Is(Class::LetterOrDigit),
-        C::IsWhiteSpace | C::IsWhiteSpaceAt => Op::Is(Class::WhiteSpace),
-        C::IsUpper | C::IsUpperAt => Op::Is(Class::Upper),
-        C::IsLower | C::IsLowerAt => Op::Is(Class::Lower),
-        C::ToUpper | C::ToUpperInvariant => Op::ToUpper,
-        C::ToLower | C::ToLowerInvariant => Op::ToLower,
-        C::ToString | C::ToStringStatic => Op::ToString,
-    }
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
-    match op {
-        Op::Is(class) => {
+        C::ToUpper | C::ToUpperInvariant | C::ToLower | C::ToLowerInvariant => {
+            let unit = code_unit(emu.pop())?;
+            let ascii = u8::try_from(unit).ok().filter(u8::is_ascii)?;
+            let mapped = if matches!(m, C::ToUpper | C::ToUpperInvariant) {
+                ascii.to_ascii_uppercase()
+            } else {
+                ascii.to_ascii_lowercase()
+            };
+            emu.push(Value::I32(mapped.into()));
+        }
+        C::ToString | C::ToStringStatic => {
+            // Instance `ToString()` receives the char's address; the static
+            // `ToString(char)` the char itself.
+            let unit = code_unit(pop_deref(emu))?;
+            // A lone surrogate has no `String` form.
+            emu.push(Value::Str(String::from_utf16(&[unit]).ok()?));
+        }
+        _ => {
+            let Some(class) = class_of(m) else {
+                return Some(Intrinsic::Unhandled);
+            };
             // `(string s, int index)` tests `s[index]`; `(char c)` tests `c`.
             let unit = if member_param_count(callee) == 2 {
                 let index = usize::try_from(emu.pop().as_i32()?).ok()?;
@@ -59,25 +72,8 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             };
             emu.push(Value::I32(is(class, unit)? as i32));
         }
-        Op::ToUpper | Op::ToLower => {
-            let unit = code_unit(emu.pop())?;
-            let ascii = u8::try_from(unit).ok().filter(u8::is_ascii)?;
-            let mapped = if op == Op::ToUpper {
-                ascii.to_ascii_uppercase()
-            } else {
-                ascii.to_ascii_lowercase()
-            };
-            emu.push(Value::I32(mapped.into()));
-        }
-        Op::ToString => {
-            // Instance `ToString()` receives the char's address; the static
-            // `ToString(char)` the char itself.
-            let unit = code_unit(pop_deref(emu))?;
-            // A lone surrogate has no `String` form.
-            emu.push(Value::Str(String::from_utf16(&[unit]).ok()?));
-        }
     }
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 fn code_unit(value: Value) -> Option<u16> {

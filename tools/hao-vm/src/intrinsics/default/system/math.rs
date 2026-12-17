@@ -9,62 +9,42 @@ use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::MathMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
 use super::super::write_ref;
 use super::integer::Kind;
 use super::number::{pop_args, Number, Scalar};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Op {
-    Max,
-    Min,
-    Abs,
-    Sign,
-    Clamp,
-    DivRem,
-    BigMul,
-    Floor,
-    Ceiling,
-    Truncate,
-    Round,
-    Sqrt,
-    Pow,
-}
-
-pub(super) fn recognize(m: MathMethod) -> Op {
+pub(super) fn call(m: MathMethod, emu: &mut Emulator, callee: &MemberToken) -> Option<Intrinsic> {
     use MathMethod as M;
-    match m {
-        M::MaxI32 | M::MaxI64 | M::MaxF64 | M::MaxU32 => Op::Max,
-        M::MinI32 | M::MinI64 | M::MinF64 | M::MinU32 => Op::Min,
-        M::AbsI32 | M::AbsI64 | M::AbsF64 => Op::Abs,
-        M::SignI32 | M::SignF64 => Op::Sign,
-        M::ClampI32 | M::ClampF64 => Op::Clamp,
-        M::DivRemI32 | M::DivRemI64 => Op::DivRem,
-        M::BigMul => Op::BigMul,
-        M::Floor => Op::Floor,
-        M::Ceiling => Op::Ceiling,
-        M::Truncate => Op::Truncate,
-        M::Round | M::RoundDigits | M::RoundMode | M::RoundDigitsMode => Op::Round,
-        M::Sqrt => Op::Sqrt,
-        M::Pow => Op::Pow,
-    }
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     let params = callee.method_sig()?.params;
     // Every overload's first parameter has the operand type; `decimal` and
     // `nint` ones aren't scalars here and bail.
     let ty = Scalar::of(params.first()?)?;
     let same_type =
         |count: usize| params.len() == count && params.iter().all(|p| Scalar::of(p) == Some(ty));
-    let out = match op {
-        Op::Max | Op::Min if same_type(2) => {
+    let out = match m {
+        M::MaxI32
+        | M::MaxI64
+        | M::MaxF64
+        | M::MaxU32
+        | M::MinI32
+        | M::MinI64
+        | M::MinF64
+        | M::MinU32
+            if same_type(2) =>
+        {
             let args = pop_args(emu, 2);
             let (a, b) = (ty.read(&args[0])?, ty.read(&args[1])?);
-            extreme(ty, a, b, op == Op::Max)?
+            extreme(
+                ty,
+                a,
+                b,
+                matches!(m, M::MaxI32 | M::MaxI64 | M::MaxF64 | M::MaxU32),
+            )?
         }
-        Op::Abs if same_type(1) => match (ty, ty.read(&emu.pop())?) {
+        M::AbsI32 | M::AbsI64 | M::AbsF64 if same_type(1) => match (ty, ty.read(&emu.pop())?) {
             // `Abs(int.MinValue)` throws OverflowException.
             (Scalar::Int(kind), Number::Int(n)) if kind.signed() && n != kind.range().0 => {
                 kind.value(n.abs())
@@ -72,7 +52,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             (_, Number::Float(v)) => ty.float(v.abs())?,
             _ => return None,
         },
-        Op::Sign if same_type(1) => {
+        M::SignI32 | M::SignF64 if same_type(1) => {
             let sign = match ty.read(&emu.pop())? {
                 Number::Int(n) => n.signum() as i32,
                 // `Sign(NaN)` throws ArithmeticException.
@@ -81,29 +61,31 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             };
             Value::I32(sign)
         }
-        Op::Clamp if same_type(3) => {
+        M::ClampI32 | M::ClampF64 if same_type(3) => {
             let args = pop_args(emu, 3);
             let [value, min, max] = [0, 1, 2].map(|i| ty.read(&args[i]));
             clamp(ty, value?, min?, max?)?
         }
-        Op::DivRem => div_rem(emu, &params)?,
-        Op::BigMul if same_type(2) && ty == Scalar::Int(Kind::I32) => {
+        M::DivRemI32 | M::DivRemI64 => div_rem(emu, &params)?,
+        M::BigMul if same_type(2) && ty == Scalar::Int(Kind::I32) => {
             let args = pop_args(emu, 2);
             Value::I64(i64::from(args[0].as_i32()?) * i64::from(args[1].as_i32()?))
         }
-        Op::Floor | Op::Ceiling | Op::Truncate | Op::Sqrt if same_type(1) && ty == Scalar::R8 => {
+        M::Floor | M::Ceiling | M::Truncate | M::Sqrt if same_type(1) && ty == Scalar::R8 => {
             let Number::Float(v) = ty.read(&emu.pop())? else {
                 return None;
             };
-            ty.float(match op {
-                Op::Floor => v.floor(),
-                Op::Ceiling => v.ceil(),
-                Op::Truncate => v.trunc(),
+            ty.float(match m {
+                M::Floor => v.floor(),
+                M::Ceiling => v.ceil(),
+                M::Truncate => v.trunc(),
                 _ => v.sqrt(),
             })?
         }
-        Op::Round if ty == Scalar::R8 => round(emu, &params)?,
-        Op::Pow if same_type(2) && ty == Scalar::R8 => {
+        M::Round | M::RoundDigits | M::RoundMode | M::RoundDigitsMode if ty == Scalar::R8 => {
+            round(emu, &params)?
+        }
+        M::Pow if same_type(2) && ty == Scalar::R8 => {
             let args = pop_args(emu, 2);
             let (Number::Float(x), Number::Float(y)) = (ty.read(&args[0])?, ty.read(&args[1])?)
             else {
@@ -114,7 +96,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
         _ => return None,
     };
     emu.push(out);
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 /// `Max`/`Min`. A NaN operand makes the result NaN. On `0.0` against `-0.0`

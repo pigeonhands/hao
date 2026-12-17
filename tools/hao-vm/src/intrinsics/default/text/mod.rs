@@ -3,10 +3,11 @@
 use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
     AppendInterpolatedStringHandlerMethod, DefaultInterpolatedStringHandlerMethod, EncodingMethod,
-    StringBuilderMethod,
+    WellKnownMethod,
 };
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::{TextEncoding, Value};
 
 use super::member_param_count;
@@ -14,89 +15,32 @@ use super::member_param_count;
 mod builder;
 mod interp;
 
-pub(crate) use builder::{is_stringbuilder_ctor, newobj_stringbuilder};
+pub(crate) use builder::newobj_stringbuilder;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    /// An `Encoding` property getter (`get_UTF8`/`get_Unicode`/`get_ASCII`).
-    Encoding(TextEncoding),
-    /// `Encoding.GetString(byte[])` or `GetString(byte[], int, int)`.
-    GetString,
-    /// `Encoding.GetBytes(string)`.
-    GetBytes,
-    Builder(builder::Op),
-    /// `StringBuilder.AppendInterpolatedStringHandler..ctor(int, int, StringBuilder)`:
-    /// a handler that forwards into the given builder.
-    InterpNewBuilder,
-    /// `DefaultInterpolatedStringHandler..ctor(int, int, ..)`: a handler that
-    /// accumulates its own string (interpolation whose result is a `string`).
-    InterpNewOwned,
-    /// Either handler's `AppendLiteral(string)`.
-    InterpAppendLiteral,
-    /// Either handler's `AppendFormatted(...)`.
-    InterpAppendFormatted,
-    /// `DefaultInterpolatedStringHandler.ToStringAndClear() -> string`.
-    InterpToString,
-}
-
-/// Recognizes the nested `StringBuilder/AppendInterpolatedStringHandler` methods —
-/// C#'s lowering of `sb.Append($"..{x}..")`, which forwards into the target
-/// `StringBuilder` captured by the ctor. The lowering's final
-/// `StringBuilder.Append(ref handler)` sink is handled as a no-op in [`sb_append`].
-/// Recognition is keyed on the well-known catalog (the nested type is in hao's
-/// vocabulary), not on method-name strings.
-pub(super) fn recognize_interp_nested(m: AppendInterpolatedStringHandlerMethod) -> Option<Op> {
-    use AppendInterpolatedStringHandlerMethod as M;
-    match m {
-        M::New => Some(Op::InterpNewBuilder),
-        M::AppendLiteral => Some(Op::InterpAppendLiteral),
-        // Both the `object` and generic `<T>` overloads append; apply disambiguates.
-        M::AppendFormatted | M::AppendFormattedT => Some(Op::InterpAppendFormatted),
-    }
-}
-
-/// Recognizes the flat `DefaultInterpolatedStringHandler` methods — C#'s lowering
-/// of a standalone `$"..{x}.."` whose result is a `string`: the handler
-/// accumulates its own text and ends in `ToStringAndClear`. Keyed on the
-/// well-known catalog.
-pub(super) fn recognize_interp_flat(m: DefaultInterpolatedStringHandlerMethod) -> Option<Op> {
-    use DefaultInterpolatedStringHandlerMethod as M;
-    match m {
-        M::New => Some(Op::InterpNewOwned),
-        M::AppendLiteral => Some(Op::InterpAppendLiteral),
-        M::AppendFormatted | M::AppendFormattedT => Some(Op::InterpAppendFormatted),
-        M::ToStringAndClear => Some(Op::InterpToString),
-    }
-}
-
-pub(super) fn recognize(m: EncodingMethod) -> Option<Op> {
-    use EncodingMethod as E;
-    match m {
-        E::GetUtf8 => Some(Op::Encoding(TextEncoding::Utf8)),
-        E::GetUnicode => Some(Op::Encoding(TextEncoding::Utf16Le)),
-        E::GetAscii => Some(Op::Encoding(TextEncoding::Ascii)),
-        E::GetString | E::GetStringPart => Some(Op::GetString),
-        E::GetBytes => Some(Op::GetBytes),
-    }
-}
-
-pub(super) fn recognize_sb(m: StringBuilderMethod) -> Option<Op> {
-    Some(Op::Builder(builder::recognize(m)?))
-}
-
-pub(super) fn apply(
-    op: Op,
+/// `Encoding`, `StringBuilder`, and the two interpolated-string handlers C#
+/// lowers `$"..."` to.
+pub(super) fn call(
+    method: WellKnownMethod,
     emu: &mut Emulator,
     callee: &MemberToken,
     env: &dyn crate::interp::EnvProvider,
-) -> Option<()> {
-    match op {
-        Op::Encoding(scheme) => emu.push(Value::Encoding(scheme)),
-        Op::GetString => {
+) -> Option<Intrinsic> {
+    use AppendInterpolatedStringHandlerMethod as Nested;
+    use DefaultInterpolatedStringHandlerMethod as Flat;
+    use EncodingMethod as E;
+    use WellKnownMethod as W;
+    match method {
+        W::StringBuilder(m) => return builder::call(m, emu, callee, env),
+        // The property getters `get_UTF8`/`get_Unicode`/`get_ASCII`.
+        W::Encoding(E::GetUtf8) => emu.push(Value::Encoding(TextEncoding::Utf8)),
+        W::Encoding(E::GetUnicode) => emu.push(Value::Encoding(TextEncoding::Utf16Le)),
+        W::Encoding(E::GetAscii) => emu.push(Value::Encoding(TextEncoding::Ascii)),
+        // `GetString(byte[])` or `GetString(byte[], int, int)`.
+        W::Encoding(E::GetString | E::GetStringPart) => {
             let s = get_string(emu, callee)?;
             emu.push(Value::Str(s));
         }
-        Op::GetBytes => {
+        W::Encoding(E::GetBytes) => {
             // GetBytes(string): receiver is the Encoding, arg is the string.
             let text = match emu.pop() {
                 Value::Str(s) => s,
@@ -109,14 +53,23 @@ pub(super) fn apply(
             let bytes = scheme.encode(&text);
             emu.push(Value::byte_array(&bytes));
         }
-        Op::Builder(op) => builder::apply(op, emu, callee, env)?,
-        Op::InterpNewBuilder => interp::new_builder(emu)?,
-        Op::InterpNewOwned => interp::new_owned(emu, callee)?,
-        Op::InterpAppendLiteral => interp::append_literal(emu)?,
-        Op::InterpAppendFormatted => interp::append_formatted(emu, callee)?,
-        Op::InterpToString => interp::to_string(emu)?,
+        // `StringBuilder.AppendInterpolatedStringHandler(int, int, StringBuilder)`:
+        // a handler that forwards into the given builder.
+        W::AppendInterpolatedStringHandler(Nested::New) => interp::new_builder(emu)?,
+        // `DefaultInterpolatedStringHandler(int, int, ..)`: a handler that
+        // accumulates its own string (interpolation whose result is a `string`).
+        W::DefaultInterpolatedStringHandler(Flat::New) => interp::new_owned(emu, callee)?,
+        W::AppendInterpolatedStringHandler(Nested::AppendLiteral)
+        | W::DefaultInterpolatedStringHandler(Flat::AppendLiteral) => interp::append_literal(emu)?,
+        // Both the `object` and the generic `<T>` overloads append.
+        W::AppendInterpolatedStringHandler(Nested::AppendFormatted | Nested::AppendFormattedT)
+        | W::DefaultInterpolatedStringHandler(Flat::AppendFormatted | Flat::AppendFormattedT) => {
+            interp::append_formatted(emu, callee)?
+        }
+        W::DefaultInterpolatedStringHandler(Flat::ToStringAndClear) => interp::to_string(emu)?,
+        _ => return Some(Intrinsic::Unhandled),
     }
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 /// Evaluates an `Encoding.GetString` call: pops the (optional) `count`/`start`,

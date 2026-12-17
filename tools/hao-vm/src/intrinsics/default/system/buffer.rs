@@ -8,30 +8,14 @@ use hao::dotnet::signature::{PrimitiveType as P, TypeSig};
 use hao::prelude::well_known::BufferMethod;
 
 use super::*;
+use crate::intrinsics::Intrinsic;
 use crate::value::{ArrayData, FloatWidth};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Op {
-    BlockCopy,
-    ByteLength,
-    GetByte,
-    SetByte,
-}
-
-pub(super) fn recognize(m: BufferMethod) -> Op {
+pub(super) fn call(m: BufferMethod, emu: &mut Emulator) -> Option<Intrinsic> {
     match m {
-        BufferMethod::BlockCopy => Op::BlockCopy,
-        BufferMethod::ByteLength => Op::ByteLength,
-        BufferMethod::GetByte => Op::GetByte,
-        BufferMethod::SetByte => Op::SetByte,
-    }
-}
-
-pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
-    match op {
         // `BlockCopy(src, srcOffset, dst, dstOffset, count)`, offsets and count
         // in bytes. Out-of-range throws in the CLR.
-        Op::BlockCopy => {
+        BufferMethod::BlockCopy => {
             let count = usize::try_from(emu.pop().as_i32()?).ok()?;
             let dst_off = usize::try_from(emu.pop().as_i32()?).ok()?;
             let dst = array(emu.pop())?;
@@ -49,19 +33,19 @@ pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
                 .copy_from_slice(&slice);
             write_bytes(&mut dst, &bytes)?;
         }
-        Op::ByteLength => {
+        BufferMethod::ByteLength => {
             let a = array(emu.pop())?;
             let a = a.borrow();
             let len = a.len().checked_mul(a.elem_size()?)?;
             emu.push(Value::I32(i32::try_from(len).ok()?));
         }
-        Op::GetByte => {
+        BufferMethod::GetByte => {
             let index = usize::try_from(emu.pop().as_i32()?).ok()?;
             let a = array(emu.pop())?;
             let byte = *to_bytes(&a.borrow())?.get(index)?;
             emu.push(Value::I32(byte as i32));
         }
-        Op::SetByte => {
+        BufferMethod::SetByte => {
             let value = emu.pop().as_i32()? as u8;
             let index = usize::try_from(emu.pop().as_i32()?).ok()?;
             let a = array(emu.pop())?;
@@ -71,7 +55,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator) -> Option<()> {
             write_bytes(&mut a, &bytes)?;
         }
     }
-    Some(())
+    Some(Intrinsic::Applied)
 }
 
 fn array(value: Value) -> Option<crate::value::Array> {

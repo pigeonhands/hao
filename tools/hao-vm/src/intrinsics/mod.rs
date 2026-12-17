@@ -3,8 +3,8 @@
 //! implementation lives in [`default`].
 
 pub(crate) mod default;
+mod handler;
 
-pub(crate) use default::{
-    apply, construct, exceptions, external_static, recognize, recognize_ctor, unmodeled_call,
-};
+pub(crate) use default::{call, construct, exceptions, external_static, unmodeled_call};
 pub use default::{Dictionary, HashSet, List, Queue, Stack};
+pub use handler::Intrinsic;

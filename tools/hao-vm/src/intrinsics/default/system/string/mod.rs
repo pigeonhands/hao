@@ -7,9 +7,10 @@
 
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
-use hao::prelude::well_known::{StringMethod, WellKnownMethod};
+use hao::prelude::well_known::StringMethod;
 
 use crate::emul::Emulator;
+use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
 use super::super::member_param_count;
@@ -19,90 +20,37 @@ mod edit;
 mod format;
 mod search;
 
+use edit::Side;
 pub(crate) use format::pop_format_call;
-use search::Cmp;
+use search::{Cmp, Search};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Op {
-    Concat,
-    IsNullOrEmpty,
-    IsNullOrWhiteSpace,
-    Equals,
-    NotEquals,
-    CompareOrdinal,
-    Length,
-    Chars,
-    Substring,
-    ToUpper,
-    ToLower,
-    Intern,
-    ToCharArray,
-    Search(search::Search),
-    Replace,
-    Trim(edit::Side),
-    Pad(edit::Side),
-    Remove,
-    Insert,
-    Split,
-    Join,
-    Format,
-}
-
-pub(super) fn recognize(m: StringMethod) -> Option<Op> {
-    use edit::Side;
-    use search::Search;
+/// The search a `String` search method (`IndexOf`, `StartsWith`, …) runs.
+fn search_of(m: StringMethod) -> Option<Search> {
     use StringMethod as S;
     Some(match m {
-        S::Concat2
-        | S::Concat3
-        | S::Concat4
-        | S::ConcatObj
-        | S::ConcatObj2
-        | S::ConcatStrings
-        | S::ConcatObjects => Op::Concat,
-        S::IsNullOrEmpty => Op::IsNullOrEmpty,
-        S::IsNullOrWhiteSpace => Op::IsNullOrWhiteSpace,
-        S::EqualsStr | S::EqualsStatic | S::EqualsComparison | S::OpEquality => Op::Equals,
-        S::OpInequality => Op::NotEquals,
-        S::CompareOrdinal => Op::CompareOrdinal,
-        S::GetLength => Op::Length,
-        S::GetChars => Op::Chars,
-        S::SubstringI32 | S::SubstringLen => Op::Substring,
-        S::ToUpper | S::ToUpperInv => Op::ToUpper,
-        S::ToLower | S::ToLowerInv => Op::ToLower,
-        S::Intern => Op::Intern,
-        S::ToCharArray | S::ToCharArrayRange => Op::ToCharArray,
         S::IndexOfStr
         | S::IndexOfChar
         | S::IndexOfCharFrom
         | S::IndexOfStrFrom
-        | S::IndexOfStrComparison => Op::Search(Search::IndexOf),
-        S::LastIndexOfStr | S::LastIndexOfChar => Op::Search(Search::LastIndexOf),
-        S::StartsWith | S::StartsWithChar | S::StartsWithComparison => {
-            Op::Search(Search::StartsWith)
-        }
-        S::EndsWith | S::EndsWithChar | S::EndsWithComparison => Op::Search(Search::EndsWith),
-        S::ContainsStr | S::ContainsChar | S::ContainsComparison => Op::Search(Search::Contains),
-        S::ReplaceStr | S::ReplaceChar => Op::Replace,
-        S::Trim | S::TrimChar | S::TrimChars => Op::Trim(Side::Both),
-        S::TrimStart | S::TrimStartChar | S::TrimStartChars => Op::Trim(Side::Start),
-        S::TrimEnd | S::TrimEndChar | S::TrimEndChars => Op::Trim(Side::End),
-        S::PadLeft | S::PadLeftChar => Op::Pad(Side::Start),
-        S::PadRight | S::PadRightChar => Op::Pad(Side::End),
-        S::RemoveFrom | S::RemoveRange => Op::Remove,
-        S::Insert => Op::Insert,
-        S::SplitChars | S::SplitChar | S::SplitCharsOptions | S::SplitString | S::SplitStrings => {
-            Op::Split
-        }
-        S::JoinStrings | S::JoinObjects | S::JoinCharStrings => Op::Join,
-        S::FormatObj
-        | S::FormatObj2
-        | S::FormatObj3
-        | S::FormatObjects
-        | S::FormatProviderObjects => Op::Format,
-        // The char[] ctors are handled on the `newobj` path (is_string_ctor).
-        S::NewChars | S::NewCharsRange => return None,
+        | S::IndexOfStrComparison => Search::IndexOf,
+        S::LastIndexOfStr | S::LastIndexOfChar => Search::LastIndexOf,
+        S::StartsWith | S::StartsWithChar | S::StartsWithComparison => Search::StartsWith,
+        S::EndsWith | S::EndsWithChar | S::EndsWithComparison => Search::EndsWith,
+        S::ContainsStr | S::ContainsChar | S::ContainsComparison => Search::Contains,
+        _ => return None,
     })
+}
+
+/// The side a `Trim*` or `Pad*` method works on.
+fn side_of(m: StringMethod) -> Side {
+    use StringMethod as S;
+    match m {
+        S::TrimStart | S::TrimStartChar | S::TrimStartChars | S::PadLeft | S::PadLeftChar => {
+            Side::Start
+        }
+        S::TrimEnd | S::TrimEndChar | S::TrimEndChars | S::PadRight | S::PadRightChar => Side::End,
+        _ => Side::Both,
+    }
 }
 
 /// The UTF-16 code units of `s`.
@@ -140,24 +88,49 @@ pub(super) fn code_unit(value: &Value) -> Option<u16> {
     u16::try_from(value.as_i32()?).ok()
 }
 
-pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
+pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) -> Option<Intrinsic> {
+    use StringMethod as S;
+    if let Some(search) = search_of(m) {
+        search::apply(search, emu, callee)?;
+        return Some(Intrinsic::Applied);
+    }
     let params = callee.method_sig()?.params;
-    let result = match op {
-        Op::Search(search) => return search::apply(search, emu, callee),
-        Op::Format => {
-            let text = pop_format_call(emu, callee)?;
-            emu.push(Value::Str(text));
-            return Some(());
+    let result = match m {
+        S::FormatObj
+        | S::FormatObj2
+        | S::FormatObj3
+        | S::FormatObjects
+        | S::FormatProviderObjects => Value::Str(pop_format_call(emu, callee)?),
+        S::Trim
+        | S::TrimChar
+        | S::TrimChars
+        | S::TrimStart
+        | S::TrimStartChar
+        | S::TrimStartChars
+        | S::TrimEnd
+        | S::TrimEndChar
+        | S::TrimEndChars => edit::trim(side_of(m), emu, &params)?,
+        S::PadLeft | S::PadLeftChar | S::PadRight | S::PadRightChar => {
+            edit::pad(side_of(m), emu, &params)?
         }
-        Op::Trim(side) => edit::trim(side, emu, &params)?,
-        Op::Pad(side) => edit::pad(side, emu, &params)?,
-        Op::Remove => edit::remove(emu, &params)?,
-        Op::Insert => edit::insert(emu, &params)?,
-        Op::Replace => edit::replace(emu, &params)?,
-        Op::Split => edit::split(emu, &params)?,
-        Op::Join => edit::join(emu, &params)?,
-        Op::Equals | Op::NotEquals => equals(op, emu, callee)?,
-        Op::Concat => {
+        S::RemoveFrom | S::RemoveRange => edit::remove(emu, &params)?,
+        S::Insert => edit::insert(emu, &params)?,
+        S::ReplaceStr | S::ReplaceChar => edit::replace(emu, &params)?,
+        S::SplitChars | S::SplitChar | S::SplitCharsOptions | S::SplitString | S::SplitStrings => {
+            edit::split(emu, &params)?
+        }
+        S::JoinStrings | S::JoinObjects | S::JoinCharStrings => edit::join(emu, &params)?,
+        S::EqualsStr | S::EqualsStatic | S::EqualsComparison | S::OpEquality => {
+            equals(false, emu, callee)?
+        }
+        S::OpInequality => equals(true, emu, callee)?,
+        S::Concat2
+        | S::Concat3
+        | S::Concat4
+        | S::ConcatObj
+        | S::ConcatObj2
+        | S::ConcatStrings
+        | S::ConcatObjects => {
             let args = pop_args(emu, params.len());
             let mut text = String::new();
             for (param, arg) in params.iter().zip(&args) {
@@ -178,29 +151,29 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             }
             Value::Str(text)
         }
-        Op::IsNullOrEmpty => match emu.pop() {
+        S::IsNullOrEmpty => match emu.pop() {
             Value::Str(s) => Value::I32(s.is_empty() as i32),
             Value::Null => Value::I32(1),
             _ => return None,
         },
-        Op::IsNullOrWhiteSpace => match emu.pop() {
+        S::IsNullOrWhiteSpace => match emu.pop() {
             Value::Str(s) => Value::I32(s.chars().all(char::is_whitespace) as i32),
             Value::Null => Value::I32(1),
             _ => return None,
         },
-        Op::CompareOrdinal => {
+        S::CompareOrdinal => {
             if params != [TypeSig::STRING, TypeSig::STRING] {
                 return None;
             }
             let [a, b] = <[Value; 2]>::try_from(pop_args(emu, 2)).ok()?;
             Value::I32(compare_ordinal(&a, &b)?)
         }
-        Op::Length => Value::I32(units(&pop_str(emu)?).len() as i32),
-        Op::Chars => {
+        S::GetLength => Value::I32(units(&pop_str(emu)?).len() as i32),
+        S::GetChars => {
             let at = index(&emu.pop())?;
             Value::I32((*units(&pop_str(emu)?).get(at)?).into())
         }
-        Op::Substring => {
+        S::SubstringI32 | S::SubstringLen => {
             let len = if params.len() == 2 {
                 Some(index(&emu.pop())?)
             } else {
@@ -214,7 +187,7 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             };
             Value::Str(string_of(text.get(start..end)?)?)
         }
-        Op::ToUpper | Op::ToLower => {
+        S::ToUpper | S::ToUpperInv | S::ToLower | S::ToLowerInv => {
             // The culture and invariant mappings agree on ASCII only.
             if !params.is_empty() {
                 return None;
@@ -223,15 +196,15 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             if !text.is_ascii() {
                 return None;
             }
-            Value::Str(if op == Op::ToUpper {
+            Value::Str(if matches!(m, S::ToUpper | S::ToUpperInv) {
                 text.to_ascii_uppercase()
             } else {
                 text.to_ascii_lowercase()
             })
         }
         // `string.Intern(s)` returns the same string: leave it on the stack.
-        Op::Intern => return Some(()),
-        Op::ToCharArray => {
+        S::Intern => return Some(Intrinsic::Applied),
+        S::ToCharArray | S::ToCharArrayRange => {
             let range = if member_param_count(callee) >= 2 {
                 let len = index(&emu.pop())?;
                 let start = index(&emu.pop())?;
@@ -247,14 +220,16 @@ pub(super) fn apply(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<
             let chars = slice.iter().map(|&u| Value::I32(u.into())).collect();
             Value::array(Some(TypeSig::CHAR), chars)
         }
+        // The char[] constructors run through `newobj`.
+        _ => return Some(Intrinsic::Unhandled),
     };
-    emu.push(result);
-    Some(())
+    Some(Intrinsic::Value(result))
 }
 
 /// `string.Equals` (instance or static, with an optional `StringComparison`),
 /// `op_Equality` and `op_Inequality`. A null instance receiver throws.
-fn equals(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
+/// `String.Equals` and `==`, or `!=` when `negate`.
+fn equals(negate: bool, emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
     let sig = callee.method_sig()?;
     let mut params = sig.params.as_slice();
     let cmp = match params {
@@ -277,7 +252,7 @@ fn equals(op: Op, emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
         (Value::Str(x), Value::Str(y)) => search::equal(x, y, cmp.unwrap_or(Cmp::Ordinal))?,
         _ => return None,
     };
-    Some(Value::I32((equal != (op == Op::NotEquals)) as i32))
+    Some(Value::I32((equal != negate) as i32))
 }
 
 /// `String.CompareOrdinal`: the difference of the first differing code units,
@@ -298,17 +273,6 @@ fn compare_ordinal(a: &Value, b: &Value) -> Option<i32> {
         }
         _ => return None,
     })
-}
-
-/// Whether `callee` constructs a `String` from a `char[]` (`new String(char[])` or
-/// `new String(char[], int, int)`). The overloads collapse by name, so both are
-/// matched and the argument count decides.
-pub(crate) fn is_string_ctor(callee: &MemberToken) -> bool {
-    use StringMethod as S;
-    matches!(
-        callee.well_known_method(),
-        Some(WellKnownMethod::String(S::NewChars | S::NewCharsRange))
-    )
 }
 
 /// Handles `newobj String(char[])` / `(char[], int, int)`: builds the string from
