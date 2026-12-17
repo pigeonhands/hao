@@ -10,6 +10,21 @@ pub(crate) trait BodyEncoder {
     fn locals_token(&mut self, locals: &[TypeSig]) -> Result<u32>;
 }
 
+/// The body's instructions in the final form they are emitted in (short/long
+/// branches and variable/`ldc` forms resolved) together with
+/// [`instruction_offsets`] over that form: `offsets[i]` is the IL byte offset of
+/// instruction `i`, and `offsets[len]` is the code size.
+///
+/// This is the single source of truth for IL offsets, shared by [`encode_body`]
+/// and the Portable-PDB writer, so sequence points and scopes resolve to exactly
+/// the offsets the emitted code uses. `fix_operand_forms` never adds or removes
+/// instructions, so an index into `body.instructions` is also an index here.
+pub(crate) fn fixed_body(body: &MethodBody) -> Result<(Cow<'_, [Instruction]>, Vec<u32>)> {
+    let instructions = fix_operand_forms(&body.instructions)?;
+    let offsets = instruction_offsets(&instructions);
+    Ok((instructions, offsets))
+}
+
 /// Encodes a method body including its header and exception clauses.
 /// `returns_value` is used for the `ret` stack effect when computing max stack.
 pub(crate) fn encode_body(
@@ -17,8 +32,7 @@ pub(crate) fn encode_body(
     returns_value: bool,
     encoder: &mut impl BodyEncoder,
 ) -> Result<Vec<u8>> {
-    let instructions = fix_operand_forms(&body.instructions)?;
-    let offsets = instruction_offsets(&instructions);
+    let (instructions, offsets) = fixed_body(body)?;
     let code_size = *offsets.last().unwrap() as usize;
     let offset_of = |label: Label| -> Result<u32> {
         offsets

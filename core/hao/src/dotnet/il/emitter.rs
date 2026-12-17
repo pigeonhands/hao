@@ -37,6 +37,16 @@ pub struct Emitter {
     labels: Vec<Option<usize>>,
     pending: Vec<(usize, PendingTarget)>,
     handlers: Vec<PendingHandler>,
+    document: Option<Document>,
+    sequence_points: Vec<SequencePoint>,
+    scopes: Vec<PendingScope>,
+}
+
+#[derive(Debug)]
+struct PendingScope {
+    start: EmitLabel,
+    end: EmitLabel,
+    locals: Vec<LocalVariable>,
 }
 
 /// A position in the code, usable before it is marked.
@@ -485,6 +495,41 @@ impl Emitter {
         });
     }
 
+    /// Sets the source [`Document`] this body's sequence points and scopes refer
+    /// to. Needed for the written debug info to point a debugger at source.
+    pub fn set_document(&mut self, document: Document) -> &mut Self {
+        self.document = Some(document);
+        self
+    }
+
+    /// Records a [`SequencePoint`] at the next instruction, mapping it to `span`.
+    /// Call it just before the instruction that begins a source statement.
+    pub fn sequence_point(&mut self, span: SourceSpan) -> &mut Self {
+        let at = self.body.instructions.len();
+        self.sequence_points.push(SequencePoint::new(at, span));
+        self
+    }
+
+    /// Records a hidden sequence point at the next instruction (the debugger
+    /// steps over it with no source line).
+    pub fn hidden_sequence_point(&mut self) -> &mut Self {
+        let at = self.body.instructions.len();
+        self.sequence_points.push(SequencePoint::hidden(at));
+        self
+    }
+
+    /// Names the locals in scope between the `start` and `end` labels (`end`
+    /// exclusive). Mark both labels like any other.
+    pub fn local_scope(
+        &mut self,
+        start: EmitLabel,
+        end: EmitLabel,
+        locals: Vec<LocalVariable>,
+    ) -> &mut Self {
+        self.scopes.push(PendingScope { start, end, locals });
+        self
+    }
+
     /// Resolves labels. Panics if a used label was never marked.
     pub fn finish(mut self) -> MethodBody {
         let labels = self.labels;
@@ -505,6 +550,27 @@ impl Emitter {
                 try_end: resolve(h.try_end),
                 handler_start: resolve(h.handler_start),
                 handler_end: resolve(h.handler_end),
+            });
+        }
+
+        if self.document.is_some() || !self.sequence_points.is_empty() || !self.scopes.is_empty() {
+            // Resolve each scope's labels to the instruction indices the debug
+            // model is keyed by (the writer turns those into IL offsets).
+            let scope_index =
+                |l: EmitLabel| labels[l.0].expect("scope label used but never marked");
+            let scopes = self
+                .scopes
+                .into_iter()
+                .map(|s| LocalScope {
+                    start: scope_index(s.start),
+                    end: scope_index(s.end),
+                    locals: s.locals,
+                })
+                .collect();
+            self.body.debug = Some(MethodDebug {
+                document: self.document,
+                sequence_points: self.sequence_points,
+                scopes,
             });
         }
         self.body
