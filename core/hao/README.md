@@ -36,6 +36,35 @@ A module can also be loaded from bytes with `Module::from_bytes`, or from a PE a
 with pewter via `Module::from_pe` (or `Module::from_pe_image` for a `hao::io::PEImage`), which
 avoids re-parsing the PE.
 
+## Load options
+
+`Module::from_bytes_with_options` (and `from_path_*_with_options`) take a `ModuleLoadOptions`.
+Each flag defaults to the strict, spec-faithful behaviour; the lenient ones opt into recoveries a
+malformed or deliberately obfuscated assembly may need. `ModuleLoadOptions` embeds a
+`MetadataLoadOptions` (`.metadata`) for the parse layer, which is also usable on its own via
+`Metadata::parse_with_options` when reading raw metadata without building a `Module`.
+
+| Option | Struct | Default | What it does and when to set it |
+| --- | --- | --- | --- |
+| `skip_method_bodies` | `ModuleLoadOptions` | `false` | Skip decoding IL bodies, loading only metadata — faster when you don't need code. Fill them in later with `load_all_bodies` / `load_body`. |
+| `max_table_rows` | `ModuleLoadOptions` | `Some(16M)` | Reject a metadata table that declares more rows than this *before* allocating, so a corrupt or hostile row count can't force an out-of-memory abort. Lower it for small untrusted input; raise or set `None` for unusually large assemblies. |
+| `strict_field_rva` | `ModuleLoadOptions` | `false` | Error when a field initializer's size can't be determined (an external value type), instead of skipping that initializer and loading the rest. |
+| `strict_missing_heaps` | `MetadataLoadOptions` | `false` | Require every `#Strings`/`#Blob`/`#GUID` heap to be physically present. By default an absent heap becomes an empty one (as the runtime does), so an assembly that uses none of a heap still loads. |
+| `recover_clr_header` | `MetadataLoadOptions` | `false` | When the PE's data-directory array is too short to include the CLI header (directory #14 shrunk away — a header-hiding trick), scan the image for the metadata root instead of rejecting it as non-.NET. Opt-in, since it trusts a located signature. |
+
+```rust
+use hao::prelude::*;
+
+// Load untrusted bytes conservatively, then read a single method's body on demand.
+let options = ModuleLoadOptions::default()
+    .with_skip_method_bodies(true)
+    .with_max_table_rows(Some(100_000));
+let module = Module::from_bytes_with_options(&bytes, options)?;
+
+let method = module.find_method("Sample.Calc", "Add").unwrap();
+module.load_body(&method)?; // decode just this body, from the retained image
+```
+
 ## Patching IL
 
 ```rust
