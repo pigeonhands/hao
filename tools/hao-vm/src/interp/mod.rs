@@ -30,6 +30,7 @@ use hao::prelude::well_known::SystemType;
 
 mod call;
 mod casts;
+mod dispatch;
 mod eh;
 mod gate;
 mod options;

@@ -150,10 +150,6 @@ pub(super) enum CallEval {
 /// an instance method) off the stack, runs its body against the shared static
 /// store, and reports the result. An instance method receives its receiver as
 /// argument 0, per ECMA-335.
-///
-/// A `callvirt` is dispatched to the method the token names, not re-resolved
-/// against the receiver's concrete type — true virtual override resolution is a
-/// later refinement, unneeded for the non-polymorphic calls obfuscators emit.
 /// Maps an [`ExternHandler`]'s [`ExternOutcome`] onto a [`CallEval`], folding the
 /// `void`/value distinction: a `Value` on a void method is discarded, and an
 /// `Unknown` result pushes `Unknown` (as any unmodeled call does).

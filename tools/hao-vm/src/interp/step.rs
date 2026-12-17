@@ -236,6 +236,10 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Call | OpCode::Callvirt => {
+            if let Some(method) = dispatch::override_for(insn, emu) {
+                let result = invoke(&method, emu, opts, statics, depth, report);
+                return called(result, emu);
+            }
             if let Some(intr) = intrinsics::recognize(insn) {
                 let cells = static_cells(emu, insn, statics);
                 intrinsics::apply(intr, emu, insn, code, pc, &opts.host)?;
@@ -247,12 +251,10 @@ pub(super) fn builtin_step_inner(
                 match callee_method(token) {
                     // An in-module method: interpret its body recursively,
                     // sharing the static store (so a cctor can run a decoder).
-                    Some(method) => match invoke(&method, emu, opts, statics, depth, report) {
-                        CallEval::Value(v) => emu.push(v),
-                        CallEval::Void => {}
-                        CallEval::Unevaluable => return None,
-                        CallEval::Threw(exception) => return Some(Step::Throw(exception)),
-                    },
+                    Some(method) => {
+                        let result = invoke(&method, emu, opts, statics, depth, report);
+                        return called(result, emu);
+                    }
                     // A BCL method with no IL to interpret: consume its
                     // arguments per the signature and yield Unknown.
                     None => intrinsics::unmodeled_call(insn, emu, false, report)?,
@@ -306,6 +308,18 @@ pub(super) fn builtin_step_inner(
     } else {
         Step::Jump(next)
     })
+}
+
+/// The step after an in-module call: its result pushed, or its exception
+/// thrown.
+fn called(result: CallEval, emu: &mut Emulator) -> Option<Step> {
+    match result {
+        CallEval::Value(v) => emu.push(v),
+        CallEval::Void => {}
+        CallEval::Unevaluable => return None,
+        CallEval::Threw(exception) => return Some(Step::Throw(exception)),
+    }
+    Some(Step::Advance)
 }
 
 #[derive(Clone, Copy)]

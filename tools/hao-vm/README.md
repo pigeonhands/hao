@@ -230,6 +230,11 @@ let result = eval_with_statics(&caller, &[], &mut StaticStore::new());
 assert_eq!(result, Some(Value::I32(42)));
 ```
 
+A `callvirt` runs the override for the receiver's own type. It is found through the receiver's
+base types, its interface implementations (by name or by explicit `.override`) and the slots a
+`newslot` method starts. That includes an in-module override of a BCL virtual, such as
+`ToString` or `Exception.Message`.
+
 ## Collections
 
 `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>` and `Stack<T>` are modeled as native
