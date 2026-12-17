@@ -13,16 +13,20 @@
 //! to a method lives one layer up.
 
 use crate::{
-    dotnet::md::{
-        metadata_header::MetadataHeader,
-        streams::{
-            tables_stream::{
-                metadata::{TableExistsFlags, TableRows},
-                DocumentTableRow, LocalScopeTableRow, LocalVariableTableRow,
-                MethodDebugInformationTableRow, TablesStreams,
+    dotnet::{
+        il::{Document, DocumentHash, DocumentLanguage, HashAlgorithm, SourceSpan},
+        md::{
+            metadata_header::MetadataHeader,
+            streams::{
+                tables_stream::{
+                    metadata::{TableExistsFlags, TableRows},
+                    DocumentTableRow, LocalScopeTableRow, LocalVariableTableRow,
+                    MethodDebugInformationTableRow, TablesStreams,
+                },
+                BlobStream, GuidStream, StringsStream,
             },
-            BlobStream, GuidStream, StringsStream,
         },
+        signature::decode_compressed_u32,
     },
     error::{HaoError, Result},
     io::{DataReader, ReadData},
@@ -203,4 +207,174 @@ impl<'a> PortablePdb<'a> {
     pub fn guids(&self) -> &GuidStream<'a> {
         &self.guids
     }
+
+    /// Decodes the source [`Document`] a Document-table row describes: its path
+    /// (from the document-name blob), language and optional content hash.
+    pub fn document(&self, row: &DocumentTableRow) -> Result<Document> {
+        let name = self.document_name(row.name.0)?;
+        let language =
+            DocumentLanguage::from_guid(self.guids.read_guid(row.language.0)?.to_bytes_le());
+        let hash = if row.hash.0 == 0 && row.hash_algorithm.0 == 0 {
+            None
+        } else {
+            Some(DocumentHash {
+                algorithm: HashAlgorithm::from_guid(
+                    self.guids.read_guid(row.hash_algorithm.0)?.to_bytes_le(),
+                ),
+                hash: self.blobs.read_blob(row.hash.0)?.to_vec(),
+            })
+        };
+        Ok(Document {
+            name,
+            language,
+            hash,
+        })
+    }
+
+    /// Decodes a document-name blob: a separator byte (0 = a single part), then
+    /// each path part as the compressed `#Blob` offset of its bytes. Parts are
+    /// joined with the separator character.
+    fn document_name(&self, blob_offset: u32) -> Result<String> {
+        let blob = self.blobs.read_blob(blob_offset)?;
+        let Some((&separator, rest)) = blob.split_first() else {
+            return Ok(String::new());
+        };
+        let mut cursor = BlobCursor::new(rest);
+        let mut parts: Vec<String> = Vec::new();
+        while !cursor.at_end() {
+            let part_offset = cursor.read_u32()?;
+            parts.push(if part_offset == 0 {
+                String::new()
+            } else {
+                String::from_utf8_lossy(self.blobs.read_blob(part_offset)?).into_owned()
+            });
+        }
+        Ok(match separator {
+            0 => parts.concat(),
+            sep => parts.join(&(sep as char).to_string()),
+        })
+    }
+
+    /// Decodes a method's sequence points: the IL byte offset of each point and
+    /// its source span (`None` for a hidden point). A method with no points
+    /// (blob offset 0) yields an empty list. A single source document is assumed
+    /// (as hao's writer emits); document-change records are not handled.
+    pub fn sequence_points(
+        &self,
+        row: &MethodDebugInformationTableRow,
+    ) -> Result<Vec<SequencePointInfo>> {
+        if row.sequence_points.0 == 0 {
+            return Ok(Vec::new());
+        }
+        decode_sequence_points(self.blobs.read_blob(row.sequence_points.0)?)
+    }
+}
+
+/// One decoded sequence point: where it sits in the IL and the source it maps
+/// to. The IL offset is turned into an instruction index when the points are
+/// attached to a method body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SequencePointInfo {
+    /// IL byte offset of the point.
+    pub il_offset: u32,
+    /// Source span, or `None` for a hidden point.
+    pub span: Option<SourceSpan>,
+}
+
+/// A cursor reading compressed integers (ECMA-335 §II.23.2) out of a blob.
+struct BlobCursor<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> BlobCursor<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    fn at_end(&self) -> bool {
+        self.pos >= self.data.len()
+    }
+
+    fn read_u32(&mut self) -> Result<u32> {
+        let (value, len) = decode_compressed_u32(&self.data[self.pos.min(self.data.len())..])
+            .ok_or(HaoError::BadImageFormat(
+                "invalid compressed integer in a PDB blob",
+            ))?;
+        self.pos += len;
+        Ok(value)
+    }
+
+    /// The signed form: a compressed unsigned value rotated so the sign is in
+    /// the low bit, decoded by width (matching the writer's `encode_compressed_i32`).
+    fn read_i32(&mut self) -> Result<i32> {
+        let start = self.pos;
+        let raw = self.read_u32()?;
+        let value = (raw >> 1) as i32;
+        Ok(match (raw & 1 != 0, self.pos - start) {
+            (false, _) => value,
+            (true, 1) => value - 0x40,
+            (true, 2) => value - 0x2000,
+            (true, _) => value - 0x1000_0000,
+        })
+    }
+}
+
+/// Decodes a sequence-points blob, the inverse of the writer's
+/// `encode_sequence_points`. Single-document: the LocalSignature header is read
+/// and discarded, and document-change records are not handled.
+fn decode_sequence_points(blob: &[u8]) -> Result<Vec<SequencePointInfo>> {
+    let mut cursor = BlobCursor::new(blob);
+    let _local_signature = cursor.read_u32()?; // header
+    let mut points = Vec::new();
+    let mut il_offset = 0u32;
+    let mut prev_start: Option<(u32, u16)> = None;
+    let mut first = true;
+    while !cursor.at_end() {
+        let delta_il = cursor.read_u32()?;
+        il_offset = if first {
+            delta_il
+        } else {
+            il_offset.saturating_add(delta_il)
+        };
+        first = false;
+
+        let delta_lines = cursor.read_u32()?;
+        // ΔColumns is unsigned when ΔLines is 0 (a single-line span), signed
+        // otherwise — exactly how the writer chose to encode it.
+        let delta_columns = if delta_lines == 0 {
+            cursor.read_u32()? as i32
+        } else {
+            cursor.read_i32()?
+        };
+
+        // A hidden point is ΔLines = 0 and ΔColumns = 0, with no line/column.
+        if delta_lines == 0 && delta_columns == 0 {
+            points.push(SequencePointInfo {
+                il_offset,
+                span: None,
+            });
+            continue;
+        }
+
+        let (start_line, start_column) = match prev_start {
+            None => (cursor.read_u32()?, cursor.read_u32()? as u16),
+            Some((line, column)) => (
+                (line as i32 + cursor.read_i32()?) as u32,
+                (column as i32 + cursor.read_i32()?) as u16,
+            ),
+        };
+        prev_start = Some((start_line, start_column));
+
+        points.push(SequencePointInfo {
+            il_offset,
+            span: Some(SourceSpan {
+                start_line,
+                start_column,
+                end_line: (start_line as i32 + delta_lines as i32) as u32,
+                end_column: (start_column as i32 + delta_columns) as u16,
+            }),
+        });
+    }
+    Ok(points)
 }

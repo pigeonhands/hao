@@ -10,7 +10,7 @@
 
 use std::path::PathBuf;
 
-use hao::dotnet::il::LocalVariable;
+use hao::dotnet::il::{LocalVariable, MethodDebug};
 use hao::dotnet::{MethodTableOffset, PortablePdb, WriterOptions};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
@@ -127,6 +127,42 @@ fn hao_reads_back_the_pdb_it_wrote() {
     assert_eq!(locals.len(), 1);
     assert_eq!(locals[0].index, 0);
     assert_eq!(pdb.strings().read_string(locals[0].name.0).unwrap(), "x");
+}
+
+/// The debug info of the (single) method that carries any.
+fn method_debug(module: &Module) -> MethodDebug {
+    module
+        .all_methods()
+        .into_iter()
+        .find_map(|m| m.get().body.as_ref().and_then(|b| b.debug.clone()))
+        .expect("a method with debug info")
+}
+
+/// The full debug round-trip: write a module's debug info to a PDB, read the PE
+/// back with the PDB attached, and the reconstructed `MethodDebug` equals the
+/// original model — documents, sequence points (spans and the hidden point),
+/// the local scope, and the named local, all keyed by instruction index again.
+#[test]
+fn debug_info_round_trips_through_a_pdb() {
+    let module = module_with_debug_info();
+    let original = method_debug(&module);
+
+    let out = module
+        .write_with_debug(WriterOptions::default().emit_pdb("Demo.pdb"))
+        .expect("write with debug");
+
+    let reloaded = Module::from_bytes_with_pdb(
+        &out.pe,
+        &out.pdb.expect("a PDB was emitted"),
+        ModuleLoadOptions::default(),
+    )
+    .expect("load the PE with its PDB");
+
+    assert_eq!(
+        method_debug(&reloaded),
+        original,
+        "the reloaded debug info matches what was emitted"
+    );
 }
 
 /// The 20-byte Portable-PDB id stored in the `#Pdb` stream.

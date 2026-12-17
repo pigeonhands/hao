@@ -323,8 +323,26 @@ if let Some(pdb) = out.pdb {
 `write_with_debug` returns the PE plus the PDB bytes (`None` when no method carries debug info). The
 PE gains a CodeView debug-directory entry naming the `.pdb` and carrying its id, so a debugger pairs
 the two. Sequence points are keyed by instruction, so editing a body keeps them attached; the writer
-resolves them to IL offsets. The plain `write*` paths are unchanged and emit no PDB. Reading PDBs is
-out of scope; this writes them.
+resolves them to IL offsets. The plain `write*` paths are unchanged and emit no PDB.
+
+## Reading debug info (Portable PDB)
+
+The inverse is `Module::from_bytes_with_pdb` (or `attach_pdb` on a loaded module), which reads a
+standalone `.pdb` and fills each method body's `debug`, mapping sequence points and scope bounds back
+from IL offsets to instruction indices:
+
+```rust,ignore
+use hao::prelude::*;
+
+let module = Module::from_bytes_with_pdb(&pe_bytes, &pdb_bytes, ModuleLoadOptions::default())?;
+for method in module.all_methods() {
+    if let Some(debug) = method.get().body.as_ref().and_then(|b| b.debug.as_ref()) {
+        // debug.document, debug.sequence_points, debug.scopes (named locals)
+    }
+}
+```
+
+For the raw tables and heaps without a module, `PortablePdb::from_bytes` parses the `.pdb` directly.
 
 ## Strong-name signing
 

@@ -8,7 +8,8 @@
 //! not a byte offset: the writer turns each index into the real IL offset when it
 //! encodes the body, so edits that move code keep their debug info attached.
 //!
-//! Reading PDBs is not modelled; this exists only to emit them.
+//! The same model is populated when reading a PDB back (see
+//! [`Module::attach_pdb`](crate::Module::attach_pdb)).
 
 /// Source-language GUIDs defined for Portable PDBs (the `Document` language
 /// column). `Other` carries a raw GUID for languages not called out here.
@@ -48,6 +49,22 @@ impl DocumentLanguage {
             DocumentLanguage::Other(guid) => *guid,
         }
     }
+
+    /// The language a 16-byte GUID names (on-disk little-endian layout), or
+    /// [`Other`](Self::Other) for one not called out here. Inverse of
+    /// [`guid`](Self::guid).
+    pub fn from_guid(guid: [u8; 16]) -> Self {
+        for known in [
+            DocumentLanguage::CSharp,
+            DocumentLanguage::FSharp,
+            DocumentLanguage::VisualBasic,
+        ] {
+            if known.guid() == guid {
+                return known;
+            }
+        }
+        DocumentLanguage::Other(guid)
+    }
 }
 
 /// The hash algorithm a [`DocumentHash`] uses (the `Document` hash-algorithm
@@ -80,6 +97,18 @@ impl HashAlgorithm {
             ],
             HashAlgorithm::Other(guid) => *guid,
         }
+    }
+
+    /// The algorithm a 16-byte GUID names (on-disk little-endian layout), or
+    /// [`Other`](Self::Other) for one not called out here. Inverse of
+    /// [`guid`](Self::guid).
+    pub fn from_guid(guid: [u8; 16]) -> Self {
+        for known in [HashAlgorithm::Sha1, HashAlgorithm::Sha256] {
+            if known.guid() == guid {
+                return known;
+            }
+        }
+        HashAlgorithm::Other(guid)
     }
 }
 

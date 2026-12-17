@@ -34,6 +34,7 @@ mod import;
 mod loaded;
 mod loader;
 mod new;
+mod pdb;
 mod pe;
 pub mod resolver;
 mod well_known;
