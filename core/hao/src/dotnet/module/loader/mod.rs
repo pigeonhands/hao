@@ -5,12 +5,12 @@
 
 use pewter::pe::sections::cor20::Cor20Flags;
 
-use super::ModuleLoadOptions;
+use super::{Module, ModuleLoadOptions};
 
 use crate::{
     dotnet::{
         entries::*,
-        il::{BodyReader, BodyResolver, MemberToken},
+        il::{BodyReader, BodyResolver, MemberToken, MethodBody},
         md::streams::{
             tables_stream::{coded_tokens::*, metadata::TableLocations, *},
             MetadataStreams,
@@ -207,6 +207,154 @@ impl<'a> Loader<'a> {
         self.load_bodies(&method_rvas)?;
         self.t.entry_point = self.entry_point()?;
         Ok(self.t)
+    }
+
+    /// Builds a loader over a freshly re-parsed image whose tables are populated
+    /// with an existing module's entries, keyed by their original row id, so a
+    /// method body read through it resolves tokens back to that module's own
+    /// shared entries (setting a body on a table entry sets it on the module).
+    /// Only the tables the body reader resolves against are filled.
+    pub(crate) fn for_body_reload(
+        md: &'a Metadata<'a>,
+        module: &Module,
+        options: ModuleLoadOptions,
+    ) -> Result<Self> {
+        let streams = &md.metadata_streams;
+        let locations = &streams.tables_stream.header.table_locations;
+
+        // Place each entry at `rid - 1`, growing with placeholder gaps. A valid
+        // module's rids are dense, so gaps only arise for malformed input and
+        // are never the target of a real token.
+        fn by_rid<T: Default>(entries: impl Iterator<Item = Entry<T>>) -> Vec<Entry<T>> {
+            let mut v: Vec<Entry<T>> = Vec::new();
+            for entry in entries {
+                let i = entry.rid().saturating_sub(1) as usize;
+                if i >= v.len() {
+                    v.resize_with(i + 1, || Entry::placeholder(0));
+                }
+                v[i] = entry;
+            }
+            v
+        }
+
+        let mut type_defs = Vec::new();
+        let mut methods = Vec::new();
+        let mut fields = Vec::new();
+        for ty in module.all_types() {
+            let borrowed = ty.get();
+            methods.extend(borrowed.methods.iter().cloned());
+            fields.extend(borrowed.fields.iter().cloned());
+            drop(borrowed);
+            type_defs.push(ty);
+        }
+
+        let sig_rows: Vec<StandAloneSigTableRow> = streams
+            .tables_stream
+            .row_iter(locations.stand_alone_sig)?
+            .collect::<Result<_>>()?;
+
+        let t = Tables {
+            type_refs: by_rid(module.type_refs.iter().cloned()),
+            type_specs: by_rid(module.type_specs.iter().cloned()),
+            member_refs: by_rid(module.member_refs.iter().cloned()),
+            method_specs: by_rid(module.method_specs.iter().cloned()),
+            type_defs: by_rid(type_defs.into_iter()),
+            methods: by_rid(methods.into_iter()),
+            fields: by_rid(fields.into_iter()),
+            stand_alone_sigs: sig_rows.into_iter().map(|r| r.signature).collect(),
+            ..Tables::default()
+        };
+
+        Ok(Loader {
+            md,
+            streams,
+            locations,
+            t,
+            ptrs: PtrTables::default(),
+            options,
+        })
+    }
+
+    /// Method-body RVAs indexed by logical MethodDef rid (`vec[rid - 1]`),
+    /// following the MethodPtr indirection of uncompressed metadata.
+    fn method_rvas_by_rid(&self) -> Result<Vec<u32>> {
+        let l = self.locations;
+        let rows: Vec<MethodTableRow> = self.rows(l.method)?;
+        let ptr: Vec<MethodPtrTableRow> = self.rows(l.method_ptr)?;
+        let count = if ptr.is_empty() {
+            rows.len()
+        } else {
+            ptr.len()
+        };
+        let mut rvas = vec![0u32; count];
+        if ptr.is_empty() {
+            for (i, row) in rows.iter().enumerate() {
+                rvas[i] = row.rva;
+            }
+        } else {
+            for (logical, slot) in ptr.iter().zip(rvas.iter_mut()) {
+                if let Some(row) = (logical.method.0 as usize)
+                    .checked_sub(1)
+                    .and_then(|i| rows.get(i))
+                {
+                    *slot = row.rva;
+                }
+            }
+        }
+        Ok(rvas)
+    }
+
+    fn is_il_body(method: &Entry<Method>) -> bool {
+        let m = method.get();
+        m.impl_flags & MethodImplFlags::CodeTypeMask == MethodImplFlags::IL
+            && !m.flags.contains(MethodFlags::Abstract)
+    }
+
+    /// Reads the method body at `rva`, resolving tokens against this loader's
+    /// (module-backed) tables.
+    pub(crate) fn read_body_at(&self, rva: u32) -> Result<MethodBody> {
+        let data = self.md.pe_image.create_reader(rva, None)?.remaining_slice();
+        BodyReader::new(data, self).read()
+    }
+
+    fn rva_for(&self, rvas: &[u32], method: &Entry<Method>) -> u32 {
+        method
+            .rid()
+            .checked_sub(1)
+            .and_then(|i| rvas.get(i as usize))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Re-reads one method's body, overwriting the current one. Returns whether
+    /// a body was set (false for abstract/extern methods, or a 0 RVA).
+    pub(crate) fn reload_one(&self, method: &Entry<Method>) -> Result<bool> {
+        let rvas = self.method_rvas_by_rid()?;
+        let rva = self.rva_for(&rvas, method);
+        if rva == 0 || !Self::is_il_body(method) {
+            return Ok(false);
+        }
+        let body = self.read_body_at(rva)?;
+        method.get_mut().body = Some(body);
+        Ok(true)
+    }
+
+    /// Fills every IL method body that is currently `None`, returning the count.
+    pub(crate) fn reload_missing(&self) -> Result<usize> {
+        let rvas = self.method_rvas_by_rid()?;
+        let mut count = 0;
+        for method in &self.t.methods {
+            if method.get().body.is_some() || !Self::is_il_body(method) {
+                continue;
+            }
+            let rva = self.rva_for(&rvas, method);
+            if rva == 0 {
+                continue;
+            }
+            method.get_mut().body = Some(self.read_body_at(rva)?);
+            count += 1;
+        }
+        Ok(count)
     }
 
     fn rows<T>(&self, location: TableLocation) -> Result<Vec<T>>

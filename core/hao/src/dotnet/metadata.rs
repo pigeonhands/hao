@@ -99,7 +99,6 @@ impl<'a> Metadata<'a> {
         pe_image: PEImage<'a>,
         options: MetadataLoadOptions,
     ) -> Result<Self> {
-        let data = pe_image.pe.file_bytes();
         let cor20_header = match pe_image.read_clr_rt_header() {
             Ok(header) => header,
             // A shrunk data-directory array hides the CLI header; recover the
@@ -109,6 +108,18 @@ impl<'a> Metadata<'a> {
             }
             Err(e) => return Err(e),
         };
+        Self::from_image_and_cor20(pe_image, cor20_header, options)
+    }
+
+    /// Reads the metadata at the location given by an already-known CLI header,
+    /// skipping header detection. Used when re-parsing an image whose header was
+    /// recovered or is otherwise already in hand (e.g. re-reading method bodies).
+    pub(crate) fn from_image_and_cor20(
+        pe_image: PEImage<'a>,
+        cor20_header: ImageCor20Header,
+        options: MetadataLoadOptions,
+    ) -> Result<Self> {
+        let data = pe_image.pe.file_bytes();
 
         if cor20_header.metadata.virtual_address == 0 {
             return Err(HaoError::BadImageFormat(".NET metadata RVA is 0"));
