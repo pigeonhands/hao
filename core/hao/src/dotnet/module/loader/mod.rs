@@ -433,9 +433,36 @@ impl<'a> Loader<'a> {
         })
     }
 
+    /// Fills every placeholder entry from its table row, in dependency order,
+    /// returning the method-body RVAs (aligned with `self.t.methods`). Each
+    /// table is a focused `load_*` step.
     fn fill(&mut self) -> Result<Vec<u32>> {
-        let l = self.locations;
+        self.load_modules()?;
+        self.load_type_refs()?;
+        self.load_type_defs()?;
+        self.load_fields()?;
+        let method_rvas = self.load_methods()?;
+        self.load_params()?;
+        self.load_module_refs()?;
+        self.load_type_specs()?;
+        self.load_member_refs()?;
+        self.load_properties()?;
+        self.load_events()?;
+        self.load_assembly()?;
+        self.load_assembly_refs()?;
+        self.load_files()?;
+        self.load_exported_types()?;
+        self.load_resources()?;
+        self.load_generic_params()?;
+        self.load_method_specs()?;
+        self.load_stand_alone_sigs()?;
+        self.load_property_map()?;
+        self.load_event_map()?;
+        Ok(method_rvas)
+    }
 
+    fn load_modules(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .module
@@ -451,7 +478,11 @@ impl<'a> Loader<'a> {
                 custom_attributes: Vec::new(),
             });
         }
+        Ok(())
+    }
 
+    fn load_type_refs(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .type_refs
@@ -481,7 +512,11 @@ impl<'a> Loader<'a> {
                 custom_attributes: Vec::new(),
             });
         }
+        Ok(())
+    }
 
+    fn load_type_defs(&mut self) -> Result<()> {
+        let l = self.locations;
         let type_rows = self.rows::<TypeDefTableRow>(l.type_def)?;
         for (i, row) in type_rows.iter().enumerate() {
             let next = type_rows.get(i + 1);
@@ -505,7 +540,11 @@ impl<'a> Loader<'a> {
                 ..Default::default()
             });
         }
+        Ok(())
+    }
 
+    fn load_fields(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .fields
@@ -519,7 +558,13 @@ impl<'a> Loader<'a> {
                 ..Default::default()
             });
         }
+        Ok(())
+    }
 
+    /// Fills the method entries and returns their body RVAs, aligned with
+    /// `self.t.methods`.
+    fn load_methods(&mut self) -> Result<Vec<u32>> {
+        let l = self.locations;
         let method_rows = self.rows::<MethodTableRow>(l.method)?;
         for (i, row) in method_rows.iter().enumerate() {
             let next = method_rows.get(i + 1);
@@ -537,7 +582,11 @@ impl<'a> Loader<'a> {
                 ..Default::default()
             });
         }
+        Ok(method_rows.iter().map(|r| r.rva).collect())
+    }
 
+    fn load_params(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .params
@@ -551,7 +600,11 @@ impl<'a> Loader<'a> {
                 ..Default::default()
             });
         }
+        Ok(())
+    }
 
+    fn load_module_refs(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .module_refs
@@ -563,7 +616,11 @@ impl<'a> Loader<'a> {
                 custom_attributes: Vec::new(),
             });
         }
+        Ok(())
+    }
 
+    fn load_type_specs(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .type_specs
@@ -577,7 +634,11 @@ impl<'a> Loader<'a> {
                 custom_attributes: Vec::new(),
             });
         }
+        Ok(())
+    }
 
+    fn load_member_refs(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .member_refs
@@ -610,7 +671,11 @@ impl<'a> Loader<'a> {
                 custom_attributes: Vec::new(),
             });
         }
+        Ok(())
+    }
 
+    fn load_properties(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .properties
@@ -624,7 +689,11 @@ impl<'a> Loader<'a> {
                 ..Default::default()
             });
         }
+        Ok(())
+    }
 
+    fn load_events(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .events
@@ -638,7 +707,11 @@ impl<'a> Loader<'a> {
                 ..Default::default()
             });
         }
+        Ok(())
+    }
 
+    fn load_assembly(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .assembly
@@ -660,7 +733,11 @@ impl<'a> Loader<'a> {
                 ..Default::default()
             });
         }
+        Ok(())
+    }
 
+    fn load_assembly_refs(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .assembly_refs
@@ -682,7 +759,11 @@ impl<'a> Loader<'a> {
                 ..Default::default()
             });
         }
+        Ok(())
+    }
 
+    fn load_files(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self.t.files.iter().zip(self.rows::<FileTableRow>(l.file)?) {
             entry.replace(File {
                 flags: row.flags,
@@ -691,7 +772,11 @@ impl<'a> Loader<'a> {
                 custom_attributes: Vec::new(),
             });
         }
+        Ok(())
+    }
 
+    fn load_exported_types(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .exported_types
@@ -707,7 +792,11 @@ impl<'a> Loader<'a> {
                 custom_attributes: Vec::new(),
             });
         }
+        Ok(())
+    }
 
+    fn load_resources(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .resources
@@ -728,7 +817,11 @@ impl<'a> Loader<'a> {
                 custom_attributes: Vec::new(),
             });
         }
+        Ok(())
+    }
 
+    fn load_generic_params(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .generic_params
@@ -742,7 +835,11 @@ impl<'a> Loader<'a> {
                 ..Default::default()
             });
         }
+        Ok(())
+    }
 
+    fn load_method_specs(&mut self) -> Result<()> {
+        let l = self.locations;
         for (entry, row) in self
             .t
             .method_specs
@@ -755,13 +852,21 @@ impl<'a> Loader<'a> {
                 custom_attributes: Vec::new(),
             });
         }
+        Ok(())
+    }
 
+    fn load_stand_alone_sigs(&mut self) -> Result<()> {
+        let l = self.locations;
         self.t.stand_alone_sigs = self
             .rows::<StandAloneSigTableRow>(l.stand_alone_sig)?
             .into_iter()
             .map(|r| r.signature)
             .collect();
+        Ok(())
+    }
 
+    fn load_property_map(&mut self) -> Result<()> {
+        let l = self.locations;
         let map_rows = self.rows::<PropertyMapTableRow>(l.property_map)?;
         for (i, row) in map_rows.iter().enumerate() {
             let next = map_rows.get(i + 1).map(|n| n.property_list.0);
@@ -773,7 +878,11 @@ impl<'a> Loader<'a> {
                 next,
             )?;
         }
+        Ok(())
+    }
 
+    fn load_event_map(&mut self) -> Result<()> {
+        let l = self.locations;
         let map_rows = self.rows::<EventMapTableRow>(l.event_map)?;
         for (i, row) in map_rows.iter().enumerate() {
             let next = map_rows.get(i + 1).map(|n| n.event_list.0);
@@ -781,8 +890,7 @@ impl<'a> Loader<'a> {
             parent.get_mut().events =
                 range(&self.t.events, &self.ptrs.events, row.event_list.0, next)?;
         }
-
-        Ok(method_rows.iter().map(|r| r.rva).collect())
+        Ok(())
     }
 
     fn embedded_resource(&self, offset: u32) -> Result<Vec<u8>> {
