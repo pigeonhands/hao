@@ -2030,19 +2030,18 @@ impl<'a> ReadData<ImportScopeTableRow> for TablesStreamReader<'a> {
 
 /// A row of the Portable PDB StateMachineMethod table: ties an async or iterator `MoveNext` to the
 /// method that starts it.
-///
-/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct StateMachineMethodTableRow {
-    /// Not read yet.
-    pub move_next_method: (),
-    /// Not read yet.
-    pub kickoff_method: (),
+    /// The compiler-generated `MoveNext` method that runs the state machine (a MethodDef).
+    pub move_next_method: MethodTableOffset,
+    /// The user-written method that kicks the state machine off (a MethodDef).
+    pub kickoff_method: MethodTableOffset,
 }
 
 impl<'a> CalculateTableSize<StateMachineMethodTableRow> for SizeCalculator<'a> {
     fn calculate_table_size_bytes(&self) -> usize {
-        0
+        MethodTableOffset::table_offset_size(self.rows).byte_size()
+            + MethodTableOffset::table_offset_size(self.rows).byte_size()
     }
 }
 
@@ -2057,21 +2056,21 @@ impl<'a> ReadData<StateMachineMethodTableRow> for TablesStreamReader<'a> {
 
 /// A row of the Portable PDB CustomDebugInformation table: extra debug data attached to
 /// anything.
-///
-/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct CustomDebugInformationTableRow {
-    /// Not read yet.
-    pub parent: (),
-    /// Not read yet.
-    pub kind: (),
-    /// Not read yet.
-    pub value: (),
+    /// What the debug data is attached to.
+    pub parent: CodedToken<HasCustomDebugInformationToken>,
+    /// A `#GUID` identifying the kind of data held in `value`.
+    pub kind: GuidStreamOffset,
+    /// The kind-specific payload, in `#Blob`.
+    pub value: BlobStreamOffset,
 }
 
 impl<'a> CalculateTableSize<CustomDebugInformationTableRow> for SizeCalculator<'a> {
     fn calculate_table_size_bytes(&self) -> usize {
-        0
+        HasCustomDebugInformationToken::token_size(self.coded_tokens_sizes).byte_size()
+            + GuidStreamOffset::streams_offset_size(self.flags).byte_size()
+            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
     }
 }
 
