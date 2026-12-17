@@ -22,8 +22,13 @@ pub fn cleanup(blocks: &mut Blocks) -> bool {
     loop {
         let folded = fold_constants(blocks);
         let stores = demote_dead_stores(blocks);
+        // Faint-local elimination catches a self-referential dead local (a
+        // flattening state register) that `demote_dead_stores` cannot — its stores
+        // feed only its own reads. Demoting them to `pop` exposes the orphaned pure
+        // producers that `remove_dead_pure_values` then deletes.
+        let faint = crate::engine::faint::remove_faint_locals(blocks);
         let pairs = remove_dead_pure_values(blocks);
-        if folded || stores || pairs {
+        if folded || stores || faint || pairs {
             changed = true;
         } else {
             break;

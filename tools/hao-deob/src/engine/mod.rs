@@ -21,6 +21,7 @@ pub mod constants;
 pub mod control_flow;
 pub mod dataflow;
 pub mod deadcode;
+pub mod faint;
 pub mod inline;
 pub mod locals;
 pub mod proxies;

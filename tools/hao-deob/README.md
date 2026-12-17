@@ -50,6 +50,11 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
       stores, push/pop)
+- [x] faint-local elimination (`engine::faint`): removes a local whose value is never observed —
+      a control-flow-flattening **state register** left behind as a dead self-referential chain
+      (`num ^= c; …`, read only to compute its own next value). A dependency-graph (not flow-
+      sensitive liveness) analysis, so the cyclic loop case is caught too; sound (only stores to a
+      provably-unobserved local are dropped)
 - [x] generic arithmetic/MBA simplifier (`simplify_expr`): a symbolic normalizer, not a fixed
       reverse-codebook. Lifts each straight-line 32-bit integer expression to a canonical linear
       combination `c + Σ kᵢ·atomᵢ` (`~x ≡ -x-1`, `-(−x) ≡ x`, like terms collected), applies the
@@ -59,11 +64,13 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       cooperation assumed)
 - [x] local/`nop` pruning (`locals`): after the fixpoint, drop locals nothing references any
       more (renumbering the survivors) and remove residual `nop`s — pinned (`fixed`) locals kept
-- [x] proxy-call restoration (`engine::proxies`): static and non-virtual instance thin
-      forwarders, and static-delegate (`ldsfld F; … ; callvirt Invoke`) dispatch bound once in a
-      `.cctor`, rewritten back to direct calls — including delegate-based reference proxies, where
-      the call site is folded through the forwarder and its hidden delegate all the way to the
-      real target
+- [x] proxy restoration (`engine::proxies`): static and non-virtual instance thin forwarders,
+      static-delegate (`ldsfld F; … ; callvirt Invoke`) dispatch bound once in a `.cctor`, and
+      **field proxies** (a static `get_N`/`set_N` whose body is one field access —
+      `ldsfld`/`stsfld`/`ldfld`/`stfld`), all rewritten back to the direct call or field
+      instruction — including delegate-based reference proxies, where the call site is folded
+      through the forwarder and its hidden delegate all the way to the real target. A field proxy
+      left dead on the user's own type (where no whole-type removal would reach it) is then dropped
 - [x] reachability-based dead-type removal (`engine::deadcode`): drops non-visible helper types
       left unreferenced after inlining; never touches visible/referenced types
 - [x] whole-assembly unpacking (`engine::compressor`), best-effort: recognizes a compressor/packer

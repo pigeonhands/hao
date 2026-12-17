@@ -1,7 +1,8 @@
-//! Reverse of reference-proxy / call-indirection protection (hao-obf's and any
-//! equivalent thin forwarder or delegate dispatcher).
+//! Reverse of reference-proxy / call-indirection and field-proxy protection
+//! (hao-obf's and any equivalent thin forwarder, delegate dispatcher or field
+//! accessor).
 //!
-//! Three shapes are restored to direct calls:
+//! These shapes are restored to direct calls / field accesses:
 //!
 //! - **Static thin forwarders** — hao-obf's reference proxy: a generated static
 //!   method whose whole body is `ldarg.0 … ldarg.(k-1); <call|callvirt> target;
@@ -12,16 +13,27 @@
 //!   method (`ldnull; ldftn target; newobj …::.ctor; stsfld F`), invoked as
 //!   `ldsfld F; <args>; callvirt Invoke`. The field load is dropped and the
 //!   `Invoke` retargeted to a direct `call target`.
+//! - **Field accessors** — hao-obf's field proxy: a generated static method
+//!   whose whole body is one intra-module field access forwarding its arguments —
+//!   `ldsfld F; ret` (get static), `ldarg.0; stsfld F; ret` (set static),
+//!   `ldarg.0; ldfld F; ret` (get instance) or `ldarg.0; ldarg.1; stfld F; ret`
+//!   (set instance). Every `call accessor` is rewritten back to the single field
+//!   instruction; the stack shapes line up exactly.
 //!
 //! Each is behaviour-preserving: a method (or delegate) that does nothing but
-//! forward its arguments to one call is semantically equal to that call, so
-//! redirecting its callers is sound (the forwarder is simply left unused). Only
-//! non-virtual forwarders are recognized, so no virtual dispatch is lost.
+//! forward its arguments to one call or field access is semantically equal to
+//! that access, so redirecting its callers is sound. Only non-virtual forwarders
+//! are recognized, so no virtual dispatch is lost.
+//!
+//! After inlining, a recognized proxy with no remaining token references anywhere
+//! in the module is itself removed ([`remove_dead_field_proxies`]) — a
+//! reference-proxy forwarder on an injected type is swept with that type, but a
+//! field proxy lives on the user's own type, so it must be dropped individually.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::engine::blocks::Blocks;
-use hao::dotnet::entries::{Entry, Field, Method};
+use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::dotnet::md::streams::tables_stream::MethodFlags;
 use hao::Module;
@@ -37,8 +49,23 @@ pub fn inline_forwarders(module: &Module) -> usize {
     // thin forwarder, which the thin-forwarder pass then inlines at its call
     // sites. Run the other order and the proxy's delegate-Invoke body is never
     // recognized as a forwarder, leaving one level of indirection behind.
+    // Snapshot the field-proxy accessors *before* any inlining. A field accessor
+    // is a thin field access from the start, so this set is exactly the generated
+    // proxies — never a user method that merely *becomes* thin once its own body
+    // is inlined (that is the pitfall a post-inlining scan falls into).
+    let field_proxies: Vec<Entry<Method>> = module
+        .all_methods()
+        .into_iter()
+        .filter(|m| field_accessor_target(m).is_some())
+        .collect();
+
     let mut redirected = inline_delegate_dispatch(module);
     redirected += inline_thin_forwarders(module);
+    // Sweep the field proxies now left dead by the inlining above. (Reference-proxy
+    // forwarders live on injected types and are swept with those types by the
+    // HaoObf protector's scaffolding removal, so they need no per-method pass.)
+    // Counted toward progress so the engine re-runs while still simplifying.
+    redirected += remove_dead_field_proxies(module, &field_proxies);
     redirected
 }
 
@@ -55,7 +82,14 @@ fn inline_thin_forwarders(module: &Module) -> usize {
     // not a linear scan over every forwarder.
     let forwarders: HashMap<Entry<Method>, (OpCode, MemberToken)> = methods
         .iter()
-        .filter_map(|m| forwarder_target(m).map(|t| (m.clone(), t)))
+        .filter_map(|m| {
+            // A thin call forwarder, or (same mechanics, different inner op) a
+            // thin field accessor: in both cases every `call m` becomes the single
+            // inner instruction the proxy forwards to.
+            forwarder_target(m)
+                .or_else(|| field_accessor_target(m))
+                .map(|t| (m.clone(), t))
+        })
         .collect();
     if forwarders.is_empty() {
         return 0;
@@ -193,6 +227,127 @@ fn ldarg_index(insn: &Instruction) -> Option<u16> {
         (OpCode::Ldarg_3, _) => 3,
         _ => return None,
     })
+}
+
+/// If `method` is a thin **field accessor** — a static method whose whole body
+/// forwards its arguments to one intra-module field access — returns the
+/// `(field opcode, field token)` a `call` to it becomes. The four hao-obf
+/// field-proxy shapes (argument count = the method's parameter count, all
+/// static):
+///
+/// ```text
+///   get static:   ldsfld F; ret                     -> (Ldsfld, F)
+///   set static:   ldarg.0; stsfld F; ret            -> (Stsfld, F)
+///   get instance: ldarg.0; ldfld F; ret             -> (Ldfld, F)
+///   set instance: ldarg.0; ldarg.1; stfld F; ret    -> (Stfld, F)
+/// ```
+///
+/// The stack shapes line up with the call site, so rewriting `call accessor` to
+/// the single field instruction is behaviour-preserving. Only an **intra-module**
+/// field ([`MemberToken::Field`]) is accepted, matching hao-obf's field proxy
+/// (external fields are left alone). `None` for anything else. A leading
+/// empty-forwarder `br`-chain (a folded opaque guard) is skipped first, as in
+/// [`forwarder_target`].
+fn field_accessor_target(method: &Entry<Method>) -> Option<(OpCode, MemberToken)> {
+    let md = method.get();
+    // Field proxies are always static (an instance accessor takes its receiver as
+    // an explicit argument); a special-name method is never a proxy.
+    if md.special_name().is_some() || !md.is_static() {
+        return None;
+    }
+    let body = md.body.as_ref()?;
+    let nargs = md.signature.params.len();
+
+    let blocks = Blocks::from_body(body);
+    let mut id = 0usize; // entry block
+    for _ in 0..=blocks.blocks.len() {
+        let block = blocks.blocks.get(id)?;
+        if is_empty_forwarder(block) {
+            id = block
+                .fall_through
+                .or_else(|| block.targets.first().copied())?;
+        } else {
+            return match_field_accessor(&block.instructions, nargs);
+        }
+    }
+    None // cyclic chain — not an accessor
+}
+
+/// Matches `ldarg.0 … ldarg.(nargs-1); <field op> F; ret`, returning the inner
+/// `(field opcode, field token)`. The field op and `nargs` must agree (a getter
+/// takes one fewer argument than a setter, an instance accessor one more than the
+/// matching static one), and `F` must be an intra-module field.
+fn match_field_accessor(code: &[Instruction], nargs: usize) -> Option<(OpCode, MemberToken)> {
+    if code.len() != nargs + 2 || code[nargs + 1].opcode != OpCode::Ret {
+        return None;
+    }
+    for (i, insn) in code.iter().take(nargs).enumerate() {
+        if ldarg_index(insn) != Some(i as u16) {
+            return None;
+        }
+    }
+    let access = &code[nargs];
+    // The argument count pins down which access this must be, so a malformed
+    // proxy (wrong arity for its op) is rejected rather than miscompiled.
+    let shape_ok = matches!(
+        (access.opcode, nargs),
+        (OpCode::Ldsfld, 0) | (OpCode::Stsfld, 1) | (OpCode::Ldfld, 1) | (OpCode::Stfld, 2)
+    );
+    if !shape_ok {
+        return None;
+    }
+    match &access.operand {
+        Operand::Token(token @ MemberToken::Field(_)) => Some((access.opcode, token.clone())),
+        _ => None,
+    }
+}
+
+/// Removes the field-proxy accessors in `candidates` (a snapshot taken *before*
+/// inlining) that nothing in the module still references. Returns how many were
+/// removed.
+///
+/// Conservative: a candidate is dropped only when **no instruction anywhere** still
+/// names it via a method token (`call`/`ldftn`/…) and it is **not the entry
+/// point**. Each is a `static`, non-`specialname` method (so never a real property
+/// accessor — those carry `SpecialName` and are excluded by
+/// [`field_accessor_target`]) with no generic parameters, so removing a dead one
+/// disturbs no virtual slot and no live code. One still reached only from another
+/// (also dead) proxy is kept this round and swept on a later one.
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
+fn remove_dead_field_proxies(module: &Module, candidates: &[Entry<Method>]) -> usize {
+    if candidates.is_empty() {
+        return 0;
+    }
+
+    // Every method named by a token operand anywhere in the module.
+    let mut referenced: HashSet<Entry<Method>> = HashSet::new();
+    for m in &module.all_methods() {
+        let md = m.get();
+        if let Some(body) = md.body.as_ref() {
+            for insn in &body.instructions {
+                if let Operand::Token(MemberToken::Method(t)) = &insn.operand {
+                    referenced.insert(t.clone());
+                }
+            }
+        }
+    }
+
+    let entry = module.entry_point.clone();
+    let mut removed = 0usize;
+    for cand in candidates {
+        if referenced.contains(cand) {
+            continue;
+        }
+        if entry.as_ref().is_some_and(|e| e.ptr_eq(cand)) {
+            continue;
+        }
+        if let Some(dt) = cand.get().declaring_type.upgrade() {
+            if TypeDef::remove_method(&dt, cand) {
+                removed += 1;
+            }
+        }
+    }
+    removed
 }
 
 /// Rewrites delegate-dispatch call sites (`ldsfld F; <args>; callvirt Invoke`)
@@ -410,6 +565,133 @@ mod tests {
             .find(|i| i.is_call())
             .and_then(|i| i.callee())
             .map(|t| t.name())
+    }
+
+    /// Builds `App.P` with a private static `int F`, a getter proxy
+    /// `static int get_0() { return F; }`, and a caller `static int Use() { return
+    /// get_0(); }`, returning `(module, use_method)`.
+    fn module_with_static_field_getter() -> (Module, Entry<Method>) {
+        let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("App", "P").unwrap();
+        let field = holder.add_field(Field::new(
+            FieldFlags::Private | FieldFlags::Static,
+            "F",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let getter = holder.add_method(
+            Method::public_static("get_0", MethodSig::new_static(TypeSig::INT32, vec![]))
+                .with_body(Emitter::build({
+                    let field = field.clone();
+                    move |e| {
+                        e.ldsfld(field.clone());
+                        e.ret();
+                    }
+                })),
+        );
+        let use_m = holder.add_method(
+            Method::public_static("Use", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+                Emitter::build(move |e| {
+                    e.call(getter.clone());
+                    e.ret();
+                }),
+            ),
+        );
+        (module, use_m)
+    }
+
+    fn method_named(module: &Module, name: &str) -> bool {
+        module.all_methods().iter().any(|m| m.get().name == name)
+    }
+
+    #[test]
+    fn inlines_and_removes_static_field_getter() {
+        let (module, use_m) = module_with_static_field_getter();
+        assert!(inline_forwarders(&module) >= 1);
+        // The call became a direct `ldsfld F`.
+        let body = use_m.get().body.clone().unwrap();
+        assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Ldsfld));
+        assert!(!body.instructions.iter().any(|i| i.is_call()));
+        // The now-dead getter proxy is gone.
+        assert!(!method_named(&module, "get_0"), "dead field proxy removed");
+        assert_valid(&module);
+    }
+
+    #[test]
+    fn inlines_and_removes_static_field_setter() {
+        // static void set_0(int v) { F = v; }  caller: set_0(3).
+        let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let holder = module.add_static_class("App", "P").unwrap();
+        let field = holder.add_field(Field::new(
+            FieldFlags::Private | FieldFlags::Static,
+            "F",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let setter = holder.add_method(
+            Method::public_static(
+                "set_0",
+                MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+            )
+            .with_body(Emitter::build({
+                let field = field.clone();
+                move |e| {
+                    e.ldarg(0);
+                    e.stsfld(field.clone());
+                    e.ret();
+                }
+            })),
+        );
+        let caller = holder.add_method(
+            Method::public_static("Use", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(move |e| {
+                    e.ldc_i4(3);
+                    e.call(setter.clone());
+                    e.ret();
+                }),
+            ),
+        );
+        assert!(inline_forwarders(&module) >= 1);
+        let body = caller.get().body.clone().unwrap();
+        assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Stsfld));
+        assert!(!body.instructions.iter().any(|i| i.is_call()));
+        assert!(!method_named(&module, "set_0"), "dead field proxy removed");
+        assert_valid(&module);
+    }
+
+    #[test]
+    fn keeps_user_method_that_becomes_a_field_access_after_inlining() {
+        // A user method `Wrap()` whose body is `call get_0; ret` becomes
+        // `ldsfld F; ret` once the proxy is inlined — but it was *not* a field
+        // accessor before inlining, so it must not be mistaken for a proxy and
+        // removed, even though it ends up unreferenced.
+        let (module, _use_m) = module_with_static_field_getter();
+        let holder = module
+            .all_types()
+            .into_iter()
+            .find(|t| t.get().name == "P")
+            .unwrap();
+        let getter = holder
+            .get()
+            .methods
+            .iter()
+            .find(|m| m.get().name == "get_0")
+            .unwrap()
+            .clone();
+        let wrap = holder.add_method(
+            Method::public_static("Wrap", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+                Emitter::build(move |e| {
+                    e.call(getter.clone());
+                    e.ret();
+                }),
+            ),
+        );
+        inline_forwarders(&module);
+        assert!(
+            method_named(&module, "Wrap"),
+            "a method that merely becomes thin is kept"
+        );
+        let body = wrap.get().body.clone().unwrap();
+        assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Ldsfld));
+        assert_valid(&module);
     }
 
     #[test]
