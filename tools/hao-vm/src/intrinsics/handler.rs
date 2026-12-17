@@ -34,7 +34,10 @@ pub enum Intrinsic {
 /// A call or `newobj` an intrinsics handler is asked about: the evaluation
 /// stack, the callee's token, and where the call sits in its method.
 pub struct IntrinsicCall<'c> {
-    /// The stack, with the call's arguments on top (receiver first).
+    /// The stack, with the call's arguments on top (receiver first). It is the
+    /// whole frame's stack: an answer that leaves it at a depth the call's
+    /// signature doesn't account for is recorded in
+    /// [`VmReport::warnings`](crate::VmReport::warnings).
     pub emu: &'c mut Emulator,
     /// The callee, as the instruction references it.
     pub token: &'c MemberToken,

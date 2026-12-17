@@ -9,8 +9,8 @@ use hao::prelude::well_known::{
 };
 use hao::prelude::*;
 use hao_vm::{
-    eval_with_statics_options, DefaultIntrinsics, EnvProvider, Host, Intrinsic, IntrinsicCall,
-    Intrinsics, StaticStore, Value, VmOptions,
+    eval_with_statics_options, run_method_reported_with, DefaultIntrinsics, EnvProvider, Host,
+    Intrinsic, IntrinsicCall, Intrinsics, StaticStore, Value, VmOptions, VmWarning,
 };
 
 fn module() -> Module {
@@ -186,4 +186,67 @@ fn an_unhandled_answer_undoes_the_handlers_pops_and_pushes() {
             .ret();
     });
     assert_eq!(run(&body, &PopsThenDeclines), Some(Value::I32(7)));
+}
+
+/// Answers `Math.Max` but takes one value too many: the caller's.
+struct OverPops;
+
+impl Intrinsics for OverPops {
+    fn call(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        match method {
+            WellKnownMethod::Math(MathMethod::MaxI32) => {
+                call.pop_args();
+                call.emu.pop();
+                Intrinsic::Value(Value::I32(4))
+            }
+            _ => DefaultIntrinsics::SANDBOXED.call(method, call),
+        }
+    }
+
+    fn construct(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
+        DefaultIntrinsics::SANDBOXED.construct(method, call)
+    }
+
+    fn static_field(&self, field: WellKnownField) -> Intrinsic {
+        DefaultIntrinsics::SANDBOXED.static_field(field)
+    }
+}
+
+#[test]
+fn a_handler_that_miscounts_the_stack_is_reported_not_stopped() {
+    let mut module = module();
+    let max = module.import_well_known_method(MathMethod::MaxI32).unwrap();
+    // return Math.Max(3, 4), with 7 under the call.
+    let body = Emitter::build(move |e| {
+        e.ldc_i4(7).ldc_i4(3).ldc_i4(4).call(max).ret();
+    });
+    let holder = module.add_static_class("I", "H").unwrap();
+    let method = holder.add_method(
+        Method::public_static("Max", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(body),
+    );
+    let report = |intrinsics: &dyn Intrinsics| {
+        let opts = VmOptions {
+            host: Host {
+                intrinsics,
+                ..Host::default()
+            },
+            ..VmOptions::default()
+        };
+        run_method_reported_with(&method, &[], &mut StaticStore::new(), opts).unwrap()
+    };
+    // The default leaves the stack as the signature says: no warning.
+    let (value, clean) = report(&DefaultIntrinsics::SANDBOXED);
+    assert_eq!(value, Some(Value::I32(4)));
+    assert!(clean.warnings.is_empty());
+    // The over-popping handler still runs to its answer, and is reported.
+    let (value, warned) = report(&OverPops);
+    assert_eq!(value, Some(Value::I32(4)));
+    assert_eq!(
+        warned.warnings,
+        [VmWarning::IntrinsicStackDepth {
+            method: "System.Math::Max".into(),
+            expected: 1,
+            actual: 0,
+        }]
+    );
 }

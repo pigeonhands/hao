@@ -178,6 +178,28 @@ pub struct VmReport {
     /// Set when an exception left the method no handler caught, described as
     /// `System.FormatException: bad input`.
     pub thrown: Option<String>,
+    /// Things the run did that are allowed but likely mistakes, in the order
+    /// encountered. They don't stop the run.
+    pub warnings: Vec<VmWarning>,
+}
+
+/// Something a run did that is allowed but likely a mistake (see
+/// [`VmReport::warnings`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+pub enum VmWarning {
+    /// An intrinsics handler left the stack at a depth the call's signature
+    /// doesn't account for: it popped more or fewer values than the call's
+    /// arguments, or pushed when it answered with a value. The run carried on
+    /// with the stack as the handler left it.
+    IntrinsicStackDepth {
+        /// The called method, as `Namespace.Type::Name`.
+        method: String,
+        /// The depth the answer should have left.
+        expected: usize,
+        /// The depth it left.
+        actual: usize,
+    },
 }
 
 /// Why [`run_method_explained`] could not fold a concrete value.

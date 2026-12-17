@@ -255,7 +255,9 @@ pub(super) fn builtin_step_inner(
             if let Some(method) = token.well_known_method() {
                 let base = emu.mark_args(insn.arg_count().unwrap_or(0));
                 let mut call = IntrinsicCall::new(emu, token, code, pc);
-                match opts.host.intrinsics.construct(method, &mut call) {
+                let answer = opts.host.intrinsics.construct(method, &mut call);
+                check_depth(emu, base, &answer, true, token, report);
+                match answer {
                     Intrinsic::Value(value) => {
                         emu.push(value);
                         return Some(Step::Advance);
@@ -301,6 +303,8 @@ pub(super) fn builtin_step_inner(
                     let value = cell.borrow().first().cloned()?;
                     statics.set(&field, value);
                 }
+                let returns = token.method_sig().is_some_and(|s| !s.ret.is_void());
+                check_depth(emu, base, &answer, returns, token, report);
                 match answer {
                     Intrinsic::Value(value) => {
                         emu.push(value);
@@ -520,4 +524,36 @@ fn static_cells(
         }
     }
     cells
+}
+
+/// Records a [`VmWarning::IntrinsicStackDepth`] when an intrinsics handler's
+/// answer left the stack at a depth the call's signature doesn't account for.
+/// `base` is the depth beneath the call's arguments; `returns` is whether the
+/// call leaves a value (a `newobj` always does). The run continues either way.
+fn check_depth(
+    emu: &Emulator,
+    base: usize,
+    answer: &Intrinsic,
+    returns: bool,
+    token: &MemberToken,
+    report: &mut VmReport,
+) {
+    let actual = emu.stack.len();
+    let expected = match answer {
+        // The VM pushes the value itself.
+        Intrinsic::Value(_) => base,
+        Intrinsic::Applied => base + usize::from(returns),
+        // Anything at or above `base` is undone; below it, the caller's values
+        // were taken and can't be put back.
+        Intrinsic::Unhandled if actual >= base => return,
+        Intrinsic::Unhandled => base,
+        Intrinsic::Unevaluable => return,
+    };
+    if actual != expected {
+        report.warnings.push(VmWarning::IntrinsicStackDepth {
+            method: token.display_name(),
+            expected,
+            actual,
+        });
+    }
 }

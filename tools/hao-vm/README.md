@@ -195,7 +195,9 @@ what you handle, pass the rest to a `DefaultIntrinsics`. An answer is an `Intrin
 `Value` to push, `Applied` (the handler did its own stack effect), `Unhandled` (the call
 takes the unmodeled path and yields `Unknown`), or `Unevaluable` (the run stops). An
 `Unhandled` answer undoes whatever the handler popped or pushed, so a handler can take its
-arguments first and decide after.
+arguments first and decide after. The handler gets the whole stack; one that leaves it at a
+depth the call's signature doesn't account for is not stopped, but recorded in
+`VmReport::warnings`.
 
 ```rust
 use hao::dotnet::entries::well_known::WellKnownField;
