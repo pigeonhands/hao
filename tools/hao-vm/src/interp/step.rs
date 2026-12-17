@@ -329,14 +329,21 @@ pub(super) fn builtin_step_inner(
             }
             pc + 1
         }
+        // Not modeled yet. Only a callee's body can reach these (the entry gate
+        // rejects them); stop rather than continue on wrong state.
+        opcodes::not_yet_modeled!() => {
+            report.not_modeled = Some(insn.opcode);
+            return None;
+        }
         _ => {
-            // Everything left goes to the emulator, which models only value,
-            // array and pointer ops faithfully; for any other opcode it applies
-            // just the stack effect. Reaching one here (`localloc`, `cpblk`, …
-            // in a body the entry gate never saw, such as a callee's) must stop
-            // the run rather than continue on wrong state. An operation that
-            // faults on known operands throws instead.
+            // Everything left goes to the emulator, which models the value,
+            // array and pointer ops. What remains stops the run: varargs and
+            // `TypedReference` (`arglist`, `mkrefany`, `refanyval`,
+            // `refanytype`), `jmp`, `break`, `ckfinite` and the `no.` prefix,
+            // which C# never emits. An operation that faults on known operands
+            // throws instead.
             if !opcodes::is_emulated(insn.opcode) {
+                report.not_modeled = Some(insn.opcode);
                 return None;
             }
             if let Some(exception) = eh::arithmetic_fault(insn, emu) {

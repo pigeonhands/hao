@@ -35,6 +35,11 @@ limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` nam
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
 
+A called method may use an opcode the VM doesn't model: `ldobj`/`stobj`/`cpobj`, `unbox`,
+`constrained.`, `localloc`/`cpblk`/`initblk`, or ones C# never emits (`jmp`, `arglist`,
+`ckfinite`, …). The run stops there, and the `*_explained` entry points return
+`VmError::NotModeled` naming the opcode.
+
 BCL methods have no IL to run, so the run's intrinsics handler answers for them (see
 [Intrinsics](#intrinsics--change-how-bcl-members-behave)); by default the environment is fixed
 (`Environment.ProcessorCount` is 1, `Environment.NewLine` is `"\n"`) and nothing reads files.

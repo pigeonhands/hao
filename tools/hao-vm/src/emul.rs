@@ -690,15 +690,23 @@ impl Emulator {
                     self.push(Value::Unknown);
                 }
             }
-            other => {
-                let sb = other.stack_behaviour();
-                for _ in 0..sb.pop.unwrap_or(0) {
-                    self.pop();
-                }
-                for _ in 0..sb.push.unwrap_or(0) {
-                    self.push(Value::Unknown);
-                }
-            }
+            // Not modeled yet: only the stack effect.
+            op @ crate::opcodes::not_yet_modeled!() => self.stack_effect(op),
+            // Done by the interpreter's step (control flow, fields, casts,
+            // boxing, …), or never emitted by C# (varargs, `jmp`, `break`,
+            // `ckfinite`, `no.`): only the stack effect.
+            other => self.stack_effect(other),
+        }
+    }
+
+    /// `op`'s static stack effect: its pops, then an `Unknown` per push.
+    fn stack_effect(&mut self, op: OpCode) {
+        let sb = op.stack_behaviour();
+        for _ in 0..sb.pop.unwrap_or(0) {
+            self.pop();
+        }
+        for _ in 0..sb.push.unwrap_or(0) {
+            self.push(Value::Unknown);
         }
     }
 }

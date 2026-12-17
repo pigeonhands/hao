@@ -175,6 +175,10 @@ pub struct VmReport {
     /// registered handle) — recorded whatever the [`OnMissing`] policy, so even a
     /// silent bail says which opcode stopped it.
     pub missing: Option<OpCode>,
+    /// Set when the run reached an opcode the VM doesn't model (`ldobj`,
+    /// `constrained.`, `localloc`, …), which stops it. Only a callee's body can
+    /// hold one: an entry body with one isn't interpretable.
+    pub not_modeled: Option<OpCode>,
     /// Set when an exception left the method no handler caught, described as
     /// `System.FormatException: bad input`.
     pub thrown: Option<String>,
@@ -241,6 +245,9 @@ pub enum VmError {
     /// The run reached an opcode the installed [`Vm`] disables, under the
     /// [`OnMissing::Error`] policy. Carries the offending opcode.
     MissingCapability(OpCode),
+    /// The run reached an opcode the VM doesn't model (see
+    /// [`VmReport::not_modeled`]).
+    NotModeled(OpCode),
     /// The method threw an exception it doesn't catch, described as
     /// `System.FormatException: bad input`.
     Threw(String),
@@ -260,6 +267,7 @@ impl std::fmt::Display for VmError {
             VmError::MissingCapability(op) => {
                 write!(f, "opcode `{op}` is not enabled in this VM")
             }
+            VmError::NotModeled(op) => write!(f, "opcode `{op}` is not modeled"),
             VmError::Unresolved(r) if r.unmodeled_calls.is_empty() => {
                 f.write_str("could not fold a concrete value")
             }
@@ -303,6 +311,9 @@ pub fn run_method_explained_with(
         None if report.thrown.is_some() => Err(VmError::Threw(report.thrown.unwrap())),
         None if report.limit_hit.is_some() => {
             Err(VmError::LimitExceeded(report.limit_hit.unwrap()))
+        }
+        None if report.not_modeled.is_some() => {
+            Err(VmError::NotModeled(report.not_modeled.unwrap()))
         }
         // A disabled opcode under the `Error` policy surfaces loudly; under
         // `Bail` it is an ordinary "couldn't fold".
