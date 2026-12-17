@@ -15,7 +15,7 @@ use crate::value::{BoxedType, Value};
 
 use super::super::render::render;
 use super::integer::{parse_integer, Kind, NumberStyles};
-use super::number::{pop_args, Number, Scalar};
+use super::number::{Number, Scalar};
 
 /// The scalar a `Convert.ToX` method converts to.
 fn target(m: ConvertMethod) -> Option<Scalar> {
@@ -88,7 +88,7 @@ fn to_string(emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
             let Some(Scalar::Int(kind)) = Scalar::of(ty) else {
                 return None;
             };
-            let args = pop_args(emu, 2);
+            let args = emu.pop_many(2);
             let raw = args[0].as_i64()?;
             Some(Value::Str(to_base(kind, raw, args[1].as_i32()?)?))
         }
@@ -157,7 +157,7 @@ fn convert(target: Scalar, emu: &mut Emulator, callee: &MemberToken) -> Option<V
             let Scalar::Int(kind @ (Kind::I32 | Kind::I64)) = target else {
                 return None;
             };
-            let args = pop_args(emu, 2);
+            let args = emu.pop_many(2);
             let number = parse_radix(args[0].as_str()?, args[1].as_i32()?, kind.bits())?;
             kind.checked(number)
         }

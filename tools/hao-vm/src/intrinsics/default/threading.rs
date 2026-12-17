@@ -30,8 +30,7 @@ pub(super) fn call(
     use WellKnownMethod as W;
     let sig = callee.method_sig()?;
     let params = sig.params;
-    let mut args: Vec<Value> = (0..params.len()).map(|_| emu.pop()).collect();
-    args.reverse();
+    let args = emu.pop_many(params.len());
     match method {
         // `Increment`/`Decrement`/`Add`: the new value.
         W::Interlocked(

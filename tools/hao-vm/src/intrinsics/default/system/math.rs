@@ -14,7 +14,7 @@ use crate::value::Value;
 
 use super::super::write_ref;
 use super::integer::Kind;
-use super::number::{pop_args, Number, Scalar};
+use super::number::{Number, Scalar};
 
 pub(super) fn call(m: MathMethod, emu: &mut Emulator, callee: &MemberToken) -> Option<Intrinsic> {
     use MathMethod as M;
@@ -35,7 +35,7 @@ pub(super) fn call(m: MathMethod, emu: &mut Emulator, callee: &MemberToken) -> O
         | M::MinU32
             if same_type(2) =>
         {
-            let args = pop_args(emu, 2);
+            let args = emu.pop_many(2);
             let (a, b) = (ty.read(&args[0])?, ty.read(&args[1])?);
             extreme(
                 ty,
@@ -62,13 +62,13 @@ pub(super) fn call(m: MathMethod, emu: &mut Emulator, callee: &MemberToken) -> O
             Value::I32(sign)
         }
         M::ClampI32 | M::ClampF64 if same_type(3) => {
-            let args = pop_args(emu, 3);
+            let args = emu.pop_many(3);
             let [value, min, max] = [0, 1, 2].map(|i| ty.read(&args[i]));
             clamp(ty, value?, min?, max?)?
         }
         M::DivRemI32 | M::DivRemI64 => div_rem(emu, &params)?,
         M::BigMul if same_type(2) && ty == Scalar::Int(Kind::I32) => {
-            let args = pop_args(emu, 2);
+            let args = emu.pop_many(2);
             Value::I64(i64::from(args[0].as_i32()?) * i64::from(args[1].as_i32()?))
         }
         M::Floor | M::Ceiling | M::Truncate | M::Sqrt if same_type(1) && ty == Scalar::R8 => {
@@ -86,7 +86,7 @@ pub(super) fn call(m: MathMethod, emu: &mut Emulator, callee: &MemberToken) -> O
             round(emu, &params)?
         }
         M::Pow if same_type(2) && ty == Scalar::R8 => {
-            let args = pop_args(emu, 2);
+            let args = emu.pop_many(2);
             let (Number::Float(x), Number::Float(y)) = (ty.read(&args[0])?, ty.read(&args[1])?)
             else {
                 return None;
@@ -151,7 +151,7 @@ fn div_rem(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
         (Scalar::Int(k @ (Kind::I32 | Kind::I64)), Scalar::Int(l)) if k == l => k,
         _ => return None,
     };
-    let args = pop_args(emu, 3);
+    let args = emu.pop_many(3);
     let a = kind.number(args[0].as_i64()?);
     let b = kind.number(args[1].as_i64()?);
     // Division by zero and `MinValue / -1` throw.
@@ -172,7 +172,7 @@ fn round(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
             _ => None,
         })
         .collect::<Option<_>>()?;
-    let args = pop_args(emu, params.len());
+    let args = emu.pop_many(params.len());
     let (mut digits, mut mode) = (0, 0);
     for (is_digits, arg) in shape.iter().zip(&args[1..]) {
         if *is_digits {

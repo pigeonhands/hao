@@ -13,7 +13,7 @@ use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
 use super::integer::Kind;
-use super::number::{pop_args, Number, Scalar};
+use super::number::{Number, Scalar};
 
 /// The scalar a `BitConverter.ToX(byte[], startIndex)` method reads.
 fn target(m: BitConverterMethod) -> Option<Scalar> {
@@ -57,7 +57,7 @@ pub(super) fn call(
         // The `ReadOnlySpan<byte>` overloads bail.
         (_, [TypeSig::SzArray(_), index]) if to.is_some() && *index == TypeSig::INT32 => {
             let ty = to?;
-            let args = pop_args(emu, 2);
+            let args = emu.pop_many(2);
             let bytes = args[0].as_bytes()?;
             let start = usize::try_from(args[1].as_i32()?).ok()?;
             // A start past the end, or too few bytes after it, throws.
@@ -66,7 +66,7 @@ pub(super) fn call(
         (B::ToStringBytes | B::ToStringRange, [TypeSig::SzArray(_), rest @ ..])
             if rest.len() <= 2 && rest.iter().all(|p| *p == TypeSig::INT32) =>
         {
-            let args = pop_args(emu, params.len());
+            let args = emu.pop_many(params.len());
             let bytes = args[0].as_bytes()?;
             let len = i64::try_from(bytes.len()).ok()?;
             let start = args.get(1).map_or(Some(0), |a| a.as_i64())?;

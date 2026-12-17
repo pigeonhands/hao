@@ -6,7 +6,7 @@ use crate::emul::Emulator;
 use crate::value::Value;
 
 use super::super::super::render::render;
-use super::{code_unit, index, pop_args, pop_str, string_of, units};
+use super::{code_unit, index, pop_str, string_of, units};
 
 /// Which end(s) `Trim*`/`Pad*` work on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,7 +96,7 @@ pub(super) fn remove(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
     if params.is_empty() || params.len() > 2 || params.iter().any(|p| *p != TypeSig::INT32) {
         return None;
     }
-    let args = pop_args(emu, params.len());
+    let args = emu.pop_many(params.len());
     let text = units(&pop_str(emu)?);
     let start = index(&args[0])?;
     let end = match args.get(1) {

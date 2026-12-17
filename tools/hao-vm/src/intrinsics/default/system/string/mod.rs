@@ -71,13 +71,6 @@ pub(crate) fn pop_str(emu: &mut Emulator) -> Option<String> {
     }
 }
 
-/// Pops the call's arguments, first parameter first.
-pub(super) fn pop_args(emu: &mut Emulator, count: usize) -> Vec<Value> {
-    let mut args: Vec<Value> = (0..count).map(|_| emu.pop()).collect();
-    args.reverse();
-    args
-}
-
 /// A non-negative `int` argument as an index.
 pub(super) fn index(value: &Value) -> Option<usize> {
     usize::try_from(value.as_i32()?).ok()
@@ -131,7 +124,7 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         | S::ConcatObj2
         | S::ConcatStrings
         | S::ConcatObjects => {
-            let args = pop_args(emu, params.len());
+            let args = emu.pop_many(params.len());
             let mut text = String::new();
             for (param, arg) in params.iter().zip(&args) {
                 match param {
@@ -165,7 +158,7 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
             if params != [TypeSig::STRING, TypeSig::STRING] {
                 return None;
             }
-            let [a, b] = <[Value; 2]>::try_from(pop_args(emu, 2)).ok()?;
+            let [a, b] = <[Value; 2]>::try_from(emu.pop_many(2)).ok()?;
             Value::I32(compare_ordinal(&a, &b)?)
         }
         S::GetLength => Value::I32(units(&pop_str(emu)?).len() as i32),

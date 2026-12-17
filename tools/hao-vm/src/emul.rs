@@ -105,6 +105,20 @@ impl Emulator {
         self.stack.pop().unwrap_or(Value::Unknown)
     }
 
+    /// Pops `count` values, returned in the order they were pushed (a call's
+    /// arguments, first parameter first). Past the bottom of the stack, the
+    /// missing values are [`Value::Unknown`], as [`pop`](Self::pop) yields.
+    pub fn pop_many(&mut self, count: usize) -> Vec<Value> {
+        let at = self.stack.len().saturating_sub(count);
+        let taken = self.stack.split_off(at);
+        if taken.len() == count {
+            return taken;
+        }
+        let mut values = vec![Value::Unknown; count - taken.len()];
+        values.extend(taken);
+        values
+    }
+
     /// The top of the stack without removing it.
     pub fn peek(&self) -> Value {
         self.stack.last().cloned().unwrap_or(Value::Unknown)
@@ -786,6 +800,20 @@ fn call_stack_effect(insn: &Instruction) -> (usize, usize) {
 mod tests {
     use super::*;
     use hao::dotnet::il::{Emitter, OpCode};
+
+    #[test]
+    fn pop_many_returns_values_in_push_order_and_pads_past_the_bottom() {
+        let mut emu = Emulator::new(0, 0);
+        for n in 1..=3 {
+            emu.push(Value::I32(n));
+        }
+        assert_eq!(emu.pop_many(2), [Value::I32(2), Value::I32(3)]);
+        assert_eq!(
+            emu.pop_many(3),
+            [Value::Unknown, Value::Unknown, Value::I32(1)]
+        );
+        assert!(emu.stack.is_empty());
+    }
 
     /// Emulate a straight-line body (no branches) and return the final stack top.
     fn eval(args: &[Value], build: impl FnOnce(&mut Emitter)) -> Value {

@@ -7,7 +7,6 @@
 
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
-use crate::emul::Emulator;
 use crate::value::{FloatWidth, Value};
 
 use super::integer::Kind;
@@ -75,11 +74,4 @@ impl Scalar {
             _ => None,
         }
     }
-}
-
-/// Pops `count` arguments, returned in declaration order.
-pub(super) fn pop_args(emu: &mut Emulator, count: usize) -> Vec<Value> {
-    let mut args: Vec<Value> = (0..count).map(|_| emu.pop()).collect();
-    args.reverse();
-    args
 }

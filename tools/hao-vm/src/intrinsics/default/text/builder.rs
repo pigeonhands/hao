@@ -57,12 +57,6 @@ fn code_unit(value: &Value) -> Option<u16> {
     u16::try_from(value.as_i32()?).ok()
 }
 
-fn pop_args(emu: &mut Emulator, count: usize) -> Vec<Value> {
-    let mut args: Vec<Value> = (0..count).map(|_| emu.pop()).collect();
-    args.reverse();
-    args
-}
-
 /// Runs `edit` on the builder's text as code units and stores the result.
 fn edit_units(builder: &Native, edit: impl FnOnce(&mut Vec<u16>) -> Option<()>) -> Option<()> {
     builder.with_mut::<StringBuilder, _>(|b| {
@@ -129,7 +123,7 @@ pub(super) fn call(
         let text = pop_format_call(emu, callee)?;
         (vec![Value::Str(text)], emu.pop().as_native()?)
     } else {
-        let args = pop_args(emu, params.len());
+        let args = emu.pop_many(params.len());
         (args, emu.pop().as_native()?)
     };
     let result = match m {
@@ -274,7 +268,7 @@ pub(super) fn call(
 /// capacity)` seeds a substring. Pushes the new builder.
 pub(crate) fn newobj_stringbuilder(callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
     let params = callee.method_sig()?.params;
-    let args = pop_args(emu, params.len());
+    let args = emu.pop_many(params.len());
     let int = TypeSig::INT32;
     let seed = |value: &Value| match value {
         Value::Str(s) => Some(s.clone()),

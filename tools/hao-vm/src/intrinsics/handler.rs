@@ -91,9 +91,7 @@ impl<'c> IntrinsicCall<'c> {
         };
         let receiver = sig.has_this() && !self.token.is_ctor();
         let count = sig.params.len() + usize::from(receiver);
-        let mut args: Vec<Value> = (0..count).map(|_| self.emu.pop()).collect();
-        args.reverse();
-        args
+        self.emu.pop_many(count)
     }
 }
 

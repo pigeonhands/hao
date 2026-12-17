@@ -93,8 +93,7 @@ fn pop_exception(
     callee: &MemberToken,
 ) -> Option<ExceptionObject> {
     let params = callee.method_sig()?.params;
-    let mut args: Vec<Value> = (0..params.len()).map(|_| emu.pop()).collect();
-    args.reverse();
+    let args = emu.pop_many(params.len());
     // These take a parameter or object name first, not a message.
     let name_first = matches!(
         ty,

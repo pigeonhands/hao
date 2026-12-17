@@ -12,14 +12,14 @@ use crate::emul::Emulator;
 use crate::value::Value;
 
 use super::super::super::render::render_object;
-use super::{pop_args, string_of, units};
+use super::{string_of, units};
 
 /// Pops a `Format`-shaped call's arguments: an optional `IFormatProvider`, the
 /// format string, then one to three `object`s or an `object[]`. Returns the
 /// composed text, leaving any receiver on the stack.
 pub(crate) fn pop_format_call(emu: &mut Emulator, callee: &MemberToken) -> Option<String> {
     let params = callee.method_sig()?.params;
-    let args = pop_args(emu, params.len());
+    let args = emu.pop_many(params.len());
     // An `IFormatProvider` first, then the format string. A `CompositeFormat`
     // (also a class) in the second position doesn't match.
     let first = match params.first()? {

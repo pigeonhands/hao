@@ -8,7 +8,7 @@ use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 
 use super::integer::Kind;
-use super::number::{pop_args, Scalar};
+use super::number::Scalar;
 
 pub(super) fn call(
     m: BitOperationsMethod,
@@ -24,7 +24,7 @@ pub(super) fn call(
     if !matches!(kind, Kind::I32 | Kind::U32 | Kind::I64 | Kind::U64) {
         return None;
     }
-    let args = pop_args(emu, params.len());
+    let args = emu.pop_many(params.len());
     let bits = kind.bits_of(args[0].as_i64()?);
     let width = kind.bits();
     // The value's bits in the high end of a u64, so counts read the same at
