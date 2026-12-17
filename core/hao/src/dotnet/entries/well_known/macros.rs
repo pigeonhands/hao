@@ -353,10 +353,27 @@ macro_rules! well_known_methods_aggregate {
                 match self { $( Self::$group(m) => m.method_sig(module), )+ }
             }
 
-            /// The well-known method declared on `declaring` with the given `name`,
-            /// if any — the method-level analogue of [`WellKnown::from_full_name`].
-            /// Overloads share a name; the first declared wins (callers disambiguate
-            /// by parameter count).
+            /// The well-known method declared on `declaring` with the given `name`
+            /// and parameter types — the method-level analogue of
+            /// [`WellKnown::from_full_name`]. Among overloads the one whose
+            /// parameters match wins; with none matching, the first declared.
+            pub fn from_declaring_name_and_params(
+                declaring: WellKnown,
+                name: &str,
+                params: &[crate::dotnet::signature::TypeSig],
+            ) -> Option<WellKnownMethod> {
+                $(
+                    if declaring == $declaring.into() {
+                        if let Some(m) = $sub::from_name_and_params(name, params) {
+                            return Some(WellKnownMethod::$group(m));
+                        }
+                    }
+                )+
+                None
+            }
+
+            /// The first method of `declaring` named `name` (overloads collapse
+            /// to the first declared; see [`Self::from_declaring_name_and_params`]).
             pub fn from_declaring_and_name(
                 declaring: WellKnown,
                 name: &str,

@@ -32,6 +32,22 @@ pub use field::*;
 mod method;
 pub use method::*;
 
+/// Whether the signature type `sig` is the registry type `ty`: a class or value
+/// type of that namespace and name, its generic arity (`` List`1 ``) ignored.
+/// The derived `matches_params` of a method registry compares named parameter
+/// types with it.
+#[doc(hidden)]
+pub fn sig_names_type(sig: &crate::dotnet::signature::TypeSig, ty: impl TypeName) -> bool {
+    use crate::dotnet::signature::TypeSig;
+    let (TypeSig::Class(t) | TypeSig::ValueType(t)) = sig else {
+        return false;
+    };
+    let (namespace, name) = ty.type_name();
+    let actual = t.name();
+    let actual = actual.split('`').next().unwrap_or_default();
+    t.namespace() == *namespace && actual == &*name
+}
+
 mod module;
 pub use module::{AssemblyName, WellKnownModule};
 

@@ -185,6 +185,73 @@ impl SigType {
     /// module via `RegistryImport`, hence fallible). `method_g` / `type_g` are the
     /// method's and declaring type's generic parameter lists, for resolving
     /// `(generic T)` → `MVar` and `(typegeneric T)` → `Var` by index.
+    /// A `bool` expression: whether `__sig` (a `&TypeSig` in scope) is this type.
+    /// A named registry type matches by namespace and name, so no module is needed.
+    pub(crate) fn to_type_check(
+        &self,
+        method_g: &[Ident],
+        type_g: &[Ident],
+    ) -> syn::Result<TokenStream> {
+        let index = |name: &Ident, list: &[Ident], what: &str| {
+            list.iter()
+                .position(|g| g == name)
+                .map(|i| i as u32)
+                .ok_or_else(|| syn::Error::new(name.span(), format!("unknown {what} `{name}`")))
+        };
+        let sig = quote!(::hao::dotnet::signature::TypeSig);
+        Ok(match self {
+            SigType::Prim(variant) => {
+                let v = Ident::new(variant, proc_macro2::Span::call_site());
+                quote!(::core::matches!(
+                    __sig,
+                    #sig::Primitive(::hao::dotnet::signature::PrimitiveType::#v)
+                ))
+            }
+            SigType::Array(inner) => {
+                let inner = inner.to_type_check(method_g, type_g)?;
+                quote!(match __sig {
+                    #sig::SzArray(__inner) => { let __sig: &#sig = __inner; #inner }
+                    _ => false,
+                })
+            }
+            SigType::ByRef(inner) => {
+                let inner = inner.to_type_check(method_g, type_g)?;
+                quote!(match __sig {
+                    #sig::ByRef(__inner) => { let __sig: &#sig = __inner; #inner }
+                    _ => false,
+                })
+            }
+            SigType::Named(expr) => {
+                quote!(::hao::dotnet::entries::well_known::sig_names_type(__sig, #expr))
+            }
+            SigType::Generic(name) => {
+                let idx = index(name, method_g, "method generic")?;
+                quote!(::core::matches!(__sig, #sig::MVar(#idx)))
+            }
+            SigType::TypeGeneric(name) => {
+                let idx = index(name, type_g, "type generic")?;
+                quote!(::core::matches!(__sig, #sig::Var(#idx)))
+            }
+            SigType::Inst { open, args } => {
+                let open = open.to_type_check(method_g, type_g)?;
+                let count = args.len();
+                let args = args
+                    .iter()
+                    .map(|a| a.to_type_check(method_g, type_g))
+                    .collect::<syn::Result<Vec<_>>>()?;
+                let indices = 0..count;
+                quote!(match __sig {
+                    #sig::GenericInst { generic: __generic, args: __args } => ({
+                        let __sig: &#sig = __generic;
+                        #open
+                    } && __args.len() == #count
+                        #( && { let __sig: &#sig = &__args[#indices]; #args } )*),
+                    _ => false,
+                })
+            }
+        })
+    }
+
     pub(crate) fn to_type_sig(
         &self,
         method_g: &[Ident],
@@ -317,6 +384,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut is_instance_arms = Vec::new();
     let mut generic_count_arms = Vec::new();
     let mut from_name_arms = Vec::new();
+    let mut params_arms = Vec::new();
+    let mut overload_arms = Vec::new();
     for variant in &data.variants {
         let vname = &variant.ident;
         let sig_attr = variant
@@ -359,6 +428,22 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         };
         let generic_count = sig.generics.len() as u32;
         callkind_arms.push(quote!(Self::#vname => #call_kind,));
+        let checks = sig
+            .params
+            .iter()
+            .map(|p| p.to_type_check(&sig.generics, &type_generics))
+            .collect::<syn::Result<Vec<_>>>()?;
+        let indices = 0..checks.len();
+        let arity = checks.len();
+        params_arms.push(quote! {
+            Self::#vname => params.len() == #arity
+                #( && { let __sig: &::hao::dotnet::signature::TypeSig = &params[#indices]; #checks } )*,
+        });
+        overload_arms.push(quote! {
+            if name == #name_lit && Self::#vname.matches_params(params) {
+                return ::core::option::Option::Some(Self::#vname);
+            }
+        });
         sig_arms.push(quote! {
             Self::#vname => {
                 let ret = (#ret)?;
@@ -438,6 +523,25 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     #(#from_name_arms)*
                     _ => ::core::option::Option::None,
                 }
+            }
+
+            /// Whether `params` are this method's parameter types (named types
+            /// compared by namespace and name).
+            pub fn matches_params(&self, params: &[::hao::dotnet::signature::TypeSig]) -> bool {
+                #[allow(unused_variables)]
+                match self {
+                    #(#params_arms)*
+                }
+            }
+
+            /// The overload named `name` whose parameters are `params`; when none
+            /// matches exactly, the first method named `name` (as [`Self::from_name`]).
+            pub fn from_name_and_params(
+                name: &str,
+                params: &[::hao::dotnet::signature::TypeSig],
+            ) -> ::core::option::Option<Self> {
+                #(#overload_arms)*
+                Self::from_name(name)
             }
 
             /// The method's call kind (`static`/`instance`/`virtual`/`ctor`).

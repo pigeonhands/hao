@@ -1178,7 +1178,10 @@ macro_rules! exception_constructors {
             #[sig(instance ".ctor" (string, { SystemType::Exception }) -> void)]
             NewInner,
         }
-    )*};
+
+    )*
+
+    };
 }
 
 exception_constructors! {
@@ -2071,8 +2074,8 @@ mod tests {
     #[test]
     fn import_generic_instantiates_method() {
         // AppendFormatted<int> imported in its emittable form: a MethodSpec with
-        // instantiation [i32]. Recognition collapses by name to the first
-        // "AppendFormatted" overload (the object one), as always.
+        // instantiation [i32]. Recognition picks the overload by its parameter
+        // types: the generic one, not the `object` one of the same name.
         use crate::dotnet::signature::TypeSig;
 
         let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
@@ -2090,7 +2093,7 @@ mod tests {
         assert_eq!(
             token.well_known_method(),
             Some(WellKnownMethod::AppendInterpolatedStringHandler(
-                AppendInterpolatedStringHandlerMethod::AppendFormatted
+                AppendInterpolatedStringHandlerMethod::AppendFormattedT
             ))
         );
     }
@@ -2152,16 +2155,15 @@ mod tests {
                 Some(WellKnownMethod::DefaultInterpolatedStringHandler(m))
             );
         }
-        // Name-only resolution collapses the two `AppendFormatted` overloads onto
-        // the first declared one (callers disambiguate by arity) — documents the
-        // deliberate contract.
+        // The two `AppendFormatted` overloads share a name; the parameter types
+        // pick the generic one.
         let formatted_t = module
             .import_well_known_method(M::AppendFormattedT)
             .unwrap();
         assert_eq!(
             formatted_t.well_known_method(),
             Some(WellKnownMethod::DefaultInterpolatedStringHandler(
-                M::AppendFormatted
+                M::AppendFormattedT
             ))
         );
     }

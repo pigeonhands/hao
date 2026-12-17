@@ -218,3 +218,35 @@ fn every_modeled_exception_type_has_its_constructors() {
         .unwrap();
     assert_eq!(null.method_sig().unwrap().params.len(), 2);
 }
+
+#[test]
+fn overloads_resolve_by_parameter_types() {
+    use hao::dotnet::entries::well_known::{ConvertMethod, MathMethod, WellKnownMethod};
+    use hao::prelude::{Module, ModuleKind, TargetRuntime};
+    let mut module = Module::new("O", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    // Same name, same arity, different parameter types: each token names its own row.
+    for method in [
+        MathMethod::MaxI32,
+        MathMethod::MaxI64,
+        MathMethod::MaxF64,
+        MathMethod::MaxU32,
+    ] {
+        let token = module.import_well_known_method(method).unwrap();
+        assert_eq!(
+            token.well_known_method(),
+            Some(WellKnownMethod::Math(method))
+        );
+    }
+    // A named parameter type (`object`, `string`) tells overloads apart too.
+    for method in [
+        ConvertMethod::ToInt64Str,
+        ConvertMethod::ToInt64Obj,
+        ConvertMethod::ToInt64Base,
+    ] {
+        let token = module.import_well_known_method(method).unwrap();
+        assert_eq!(
+            token.well_known_method(),
+            Some(WellKnownMethod::Convert(method))
+        );
+    }
+}

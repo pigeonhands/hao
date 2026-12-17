@@ -140,7 +140,12 @@ impl MemberToken {
     /// `None` for an in-module method or any non-method token.
     pub fn well_known_method(&self) -> Option<WellKnownMethod> {
         let (name, declaring) = self.method_name_and_declaring()?;
-        WellKnownMethod::from_declaring_and_name(declaring, &name)
+        match self.method_sig() {
+            Some(sig) => {
+                WellKnownMethod::from_declaring_name_and_params(declaring, &name, &sig.params)
+            }
+            None => WellKnownMethod::from_declaring_and_name(declaring, &name),
+        }
     }
 
     /// The well-known BCL field this token refers to, if any, by the field's
