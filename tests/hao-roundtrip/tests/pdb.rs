@@ -209,3 +209,29 @@ fn pdb_matches_srm() {
         "SRM reads the local's slot and name hao emitted"
     );
 }
+
+/// SRM pairs the written PE's CodeView debug entry to the standalone PDB — the
+/// match a .NET debugger makes to load the PDB for the image.
+#[test]
+#[ignore = "needs the dotnet SDK; run explicitly with --ignored"]
+fn pe_and_pdb_pair_in_srm() {
+    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pelink");
+    let module = module_with_debug_info();
+    let out = module
+        .write_with_debug(WriterOptions::default().emit_pdb("Demo.pdb"))
+        .expect("write with debug");
+    let pdb = out.pdb.expect("a PDB was emitted");
+
+    let Some(link) = oracle::pelink(&out.pe, &pdb, &scratch) else {
+        eprintln!("dotnet/srmdump unavailable; skipping");
+        return;
+    };
+
+    assert_eq!(link.path, "Demo.pdb");
+    assert_eq!(link.age, 1);
+    assert_eq!(
+        link.pe_id, link.pdb_id,
+        "PE and PDB ids are the same 20 bytes"
+    );
+    assert!(link.matches, "SRM pairs the PE with its PDB");
+}

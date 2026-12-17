@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection.Metadata;
 using System.Reflection.PortableExecutable;
 using System.Text.Json;
@@ -24,6 +25,16 @@ internal static class Program
                 return 2;
             }
             return DumpPdb(args[1], args[2]);
+        }
+
+        if (args.Length >= 1 && args[0] == "pelink")
+        {
+            if (args.Length < 4)
+            {
+                Console.Error.WriteLine("usage: SrmDump pelink <input.dll> <input.pdb> <output.json>");
+                return 2;
+            }
+            return DumpPeLink(args[1], args[2], args[3]);
         }
 
         if (args.Length < 2)
@@ -195,6 +206,64 @@ internal static class Program
         return 0;
     }
 
+    // Reads the PE's CodeView debug directory entry and the standalone PDB's own
+    // id with SRM, and reports whether they pair — the match a .NET debugger makes
+    // to load the PDB for the image.
+    private static int DumpPeLink(string pe, string pdb, string output)
+    {
+        using var peStream = File.OpenRead(pe);
+        using var reader = new PEReader(peStream);
+        var entries = reader.ReadDebugDirectory();
+        var link = new PeLink();
+        foreach (var entry in entries)
+        {
+            if (entry.Type != DebugDirectoryEntryType.CodeView)
+            {
+                continue;
+            }
+            var cv = reader.ReadCodeViewDebugDirectoryData(entry);
+            link.Path = cv.Path;
+            link.Age = cv.Age;
+            link.PeId = ToHex(CombineId(cv.Guid, entry.Stamp));
+            break;
+        }
+
+        using var pdbStream = File.OpenRead(pdb);
+        using var provider = MetadataReaderProvider.FromPortablePdbStream(pdbStream);
+        var pdbReader = provider.GetMetadataReader();
+        link.PdbId = ToHex(pdbReader.DebugMetadataHeader!.Id.ToArray());
+        link.Matches = link.PeId.Length > 0 && link.PeId == link.PdbId;
+
+        var options = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
+            DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+            WriteIndented = true,
+        };
+        File.WriteAllText(output, JsonSerializer.Serialize(link, options));
+        return 0;
+    }
+
+    // The 20-byte Portable-PDB id is the CodeView GUID (16, as stored) followed by
+    // the debug entry's 4-byte stamp.
+    private static byte[] CombineId(Guid guid, uint stamp)
+    {
+        var id = new byte[20];
+        Array.Copy(guid.ToByteArray(), id, 16);
+        BitConverter.GetBytes(stamp).CopyTo(id, 16);
+        return id;
+    }
+
+    private static string ToHex(byte[] bytes)
+    {
+        var sb = new System.Text.StringBuilder(bytes.Length * 2);
+        foreach (var b in bytes)
+        {
+            sb.Append(b.ToString("x2"));
+        }
+        return sb.ToString();
+    }
+
     // The signature blob encodes the parameter count directly after the calling
     // convention (and the generic arity, if generic) — no full decode needed.
     private static uint SignatureParameterCount(MetadataReader reader, MethodDefinition md)
@@ -297,6 +366,15 @@ internal sealed class PdbLocal
 {
     public int Index { get; set; }
     public string Name { get; set; } = "";
+}
+
+internal sealed class PeLink
+{
+    public string Path { get; set; } = "";
+    public int Age { get; set; }
+    public string PeId { get; set; } = "";
+    public string PdbId { get; set; } = "";
+    public bool Matches { get; set; }
 }
 
 internal sealed class PdbSequencePoint
