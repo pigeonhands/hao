@@ -345,6 +345,15 @@ impl TypeSig {
         }
     }
 
+    /// `valuetype ty<args...>` for a generic struct, e.g. `List<int>.Enumerator`
+    /// or `KeyValuePair<string, int>`.
+    pub fn generic_value_type(ty: TypeDefOrRef, args: Vec<TypeSig>) -> Self {
+        Self::GenericInst {
+            generic: Box::new(Self::ValueType(ty)),
+            args,
+        }
+    }
+
     /// An unmanaged pointer, `element*`.
     pub fn ptr(element: TypeSig) -> Self {
         Self::Ptr(Box::new(element))

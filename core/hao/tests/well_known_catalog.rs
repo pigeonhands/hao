@@ -103,3 +103,39 @@ fn module_defaults_and_overrides() {
         WellKnownModule::SystemRuntime
     );
 }
+
+/// A method on an instantiated generic *struct* references its declaring type
+/// as `valuetype` (`List<int>.Enumerator::MoveNext`); a generic class stays
+/// `class` (`List<int>::Add`).
+#[test]
+fn generic_struct_method_parent_is_a_value_type() {
+    use hao::dotnet::entries::TypeDefOrRef;
+    use hao::dotnet::il::MemberToken;
+    use hao::dotnet::module::{ModuleKind, TargetRuntime};
+    use hao::dotnet::signature::TypeSig;
+    use hao::prelude::well_known::{ListEnumeratorMethod, ListTMethod};
+    use hao::Module;
+
+    let mut module = Module::new("P", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let mut parent = |m: hao::prelude::well_known::WellKnownMethod| {
+        let MemberToken::MemberRef(r) = module
+            .import_well_known_method_generic(m, &[TypeSig::INT32], &[])
+            .unwrap()
+        else {
+            panic!("expected a MemberRef");
+        };
+        let parent = r.get().parent.clone();
+        let TypeDefOrRef::TypeSpec(spec) = parent.as_type().expect("a type parent") else {
+            panic!("expected a TypeSpec parent");
+        };
+        let TypeSig::GenericInst { generic, .. } = spec.get().signature.clone() else {
+            panic!("expected a generic instance");
+        };
+        *generic
+    };
+    assert!(matches!(
+        parent(ListEnumeratorMethod::MoveNext.into()),
+        TypeSig::ValueType(_)
+    ));
+    assert!(matches!(parent(ListTMethod::Add.into()), TypeSig::Class(_)));
+}

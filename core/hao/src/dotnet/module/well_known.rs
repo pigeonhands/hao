@@ -53,9 +53,12 @@ impl Module {
         method_args: &[TypeSig],
     ) -> Result<MemberToken> {
         let method = method.into();
-        let generic_type = self.import_type_or_corlib(method.declaring())?;
+        let declaring_type = method.declaring();
+        let generic_type = self.import_type_or_corlib(declaring_type)?;
         let declaring = if type_args.is_empty() {
             generic_type
+        } else if declaring_type.is_value_type() {
+            self.import_generic_value_type_instance(generic_type, type_args.to_vec())
         } else {
             self.import_generic_instance(generic_type, type_args.to_vec())
         };

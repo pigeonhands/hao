@@ -244,15 +244,31 @@ impl Module {
     /// in order. This is the parent a call on a member of an instantiated generic
     /// type uses (see [`import_method_on`](Self::import_method_on)).
     ///
-    /// Builds a reference type (`class`) instantiation; a generic value type would
-    /// need its own constructor.
+    /// Builds a reference type (`class`) instantiation; for a generic struct use
+    /// [`import_generic_value_type_instance`](Self::import_generic_value_type_instance).
     pub fn import_generic_instance(
         &mut self,
         generic_type: TypeDefOrRef,
         generic_args: Vec<TypeSig>,
     ) -> TypeDefOrRef {
+        self.add_type_spec(TypeSig::generic_class(generic_type, generic_args))
+    }
+
+    /// Like [`import_generic_instance`](Self::import_generic_instance), for a
+    /// generic struct: `valuetype generic_type<generic_args..>` (e.g.
+    /// `List<int>.Enumerator`). A member reference on it must name the struct as
+    /// a value type, matching how its locals and parameters are declared.
+    pub fn import_generic_value_type_instance(
+        &mut self,
+        generic_type: TypeDefOrRef,
+        generic_args: Vec<TypeSig>,
+    ) -> TypeDefOrRef {
+        self.add_type_spec(TypeSig::generic_value_type(generic_type, generic_args))
+    }
+
+    fn add_type_spec(&mut self, signature: TypeSig) -> TypeDefOrRef {
         let spec = Entry::new(TypeSpec {
-            signature: TypeSig::generic_class(generic_type, generic_args),
+            signature,
             custom_attributes: Vec::new(),
         });
         self.type_specs.push(spec.clone());
