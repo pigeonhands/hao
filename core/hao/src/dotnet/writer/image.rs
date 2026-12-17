@@ -13,6 +13,7 @@ use pewter::pe::{
     definition::{align_up, PEImageDef},
     optional_header::data_directories::ImageDataDirectory,
     sections::cor20::{Cor20Flags, ImageCor20Header},
+    sections::debug::DebugEntry,
 };
 
 use super::pe_layout::*;
@@ -41,6 +42,20 @@ struct SectionData {
     resources_rva: u32,
     resources_len: u32,
     sign_slot: Option<(u32, u32)>,
+    debug: Option<DebugPlacement>,
+}
+
+/// Where the debug directory and its CodeView `RSDS` blob were laid into the
+/// section, so the PE's debug data directory can point at them (and the entry's
+/// file pointer be filled in once the section's file offset is known).
+struct DebugPlacement {
+    /// RVA of the one-entry `IMAGE_DEBUG_DIRECTORY`.
+    dir_rva: u32,
+    /// Offset of that directory within the assembled section payload, so the
+    /// entry's `PointerToRawData` can be patched after layout.
+    dir_offset: usize,
+    /// RVA of the `RSDS` blob the entry points at.
+    blob_rva: u32,
 }
 
 /// Writes `module`, optionally onto a caller-supplied base PE image (as carried
@@ -82,10 +97,14 @@ pub(crate) fn write_module_and_pdb(
 
     // The Portable PDB depends only on the model's debug info and the method
     // RIDs just assigned, so build it now (before the metadata seam mutates the
-    // PE-side tables). Stage 3 will wire the id into the PE's debug directory.
+    // PE-side tables). Its 20-byte id is echoed into the PE's debug directory.
     let pdb = match &options.pdb_path {
-        Some(_) => writer.write_portable_pdb(0)?.map(|(bytes, _id)| bytes),
+        Some(_) => writer.write_portable_pdb(0)?,
         None => None,
+    };
+    let debug_id = match (&options.pdb_path, &pdb) {
+        (Some(path), Some((_, id))) => Some((*id, path.clone())),
+        _ => None,
     };
 
     // Carry through any stream hao doesn't model, copied verbatim from the
@@ -101,9 +120,12 @@ pub(crate) fn write_module_and_pdb(
     }
     run_metadata_seam(&mut writer, &mut options)?;
 
-    let section = assemble_section_data(&mut writer, loc.section_rva, &options);
+    let section = assemble_section_data(&mut writer, loc.section_rva, &options, debug_id.as_ref());
     patch_cor20(&mut cor20, &mut image, module, &writer, &section)?;
     assemble_pe_image(&mut image, &loc, &section.data)?;
+    if let Some(placement) = &section.debug {
+        apply_debug_directory(&mut image, placement);
+    }
 
     let mut cor20_bytes = Vec::new();
     pewter::io::Writer::write(&mut cor20_bytes, &cor20).map_err(HaoError::PeError)?;
@@ -111,6 +133,14 @@ pub(crate) fn write_module_and_pdb(
         .write_at_rva(loc.cor20_rva, &cor20_bytes)
         .map_err(HaoError::PeError)?;
     image.strip_certificate();
+
+    // The debug entry's file pointer needs the final layout. Serialize once to
+    // resolve it, patch it into the section data, so the real write below (and
+    // any strong-name re-serialize) carries the correct, hashed value.
+    if let Some(placement) = &section.debug {
+        let probe = image.write_file().map_err(HaoError::PeError)?;
+        patch_debug_pointer(&mut image, &loc, placement, &probe)?;
+    }
 
     let mut bytes = image.write_file().map_err(HaoError::PeError)?;
 
@@ -125,7 +155,7 @@ pub(crate) fn write_module_and_pdb(
     for slot in options.hooks.iter_mut() {
         slot.as_mut().on_image_bytes(&mut bytes)?;
     }
-    Ok((bytes, pdb))
+    Ok((bytes, pdb.map(|(pdb_bytes, _id)| pdb_bytes)))
 }
 
 /// Picks the base PE image to write onto: a caller-supplied one, a fresh image
@@ -194,6 +224,7 @@ fn assemble_section_data(
     writer: &mut ModuleWriter,
     section_rva: u32,
     options: &WriterOptions,
+    debug_id: Option<&([u8; 20], String)>,
 ) -> SectionData {
     let mut data = std::mem::take(&mut writer.code);
     data.resize(align_up(data.len(), 8), 0);
@@ -211,6 +242,7 @@ fn assemble_section_data(
     data.extend_from_slice(&metadata);
 
     let sign_slot = reserve_sign_slot(&mut data, section_rva, options);
+    let debug = debug_id.map(|(id, path)| place_debug_directory(&mut data, section_rva, id, path));
 
     SectionData {
         data,
@@ -219,7 +251,86 @@ fn assemble_section_data(
         resources_rva,
         resources_len,
         sign_slot,
+        debug,
     }
+}
+
+/// Appends a CodeView `RSDS` blob and a one-entry `IMAGE_DEBUG_DIRECTORY` to the
+/// section payload, so a debugger can find the matching Portable PDB. The 20-byte
+/// PDB `id` splits into the RSDS GUID (first 16 bytes) and the directory entry's
+/// timestamp (last 4) — the pairing a debugger matches against the `.pdb`. The
+/// entry's `PointerToRawData` is left 0 and filled in by [`apply_debug_directory`]
+/// once the section's file offset is known.
+fn place_debug_directory(
+    data: &mut Vec<u8>,
+    section_rva: u32,
+    id: &[u8; 20],
+    path: &str,
+) -> DebugPlacement {
+    data.resize(align_up(data.len(), 4), 0);
+    let blob_rva = section_rva + data.len() as u32;
+    data.extend_from_slice(b"RSDS");
+    data.extend_from_slice(&id[0..16]); // GUID
+    data.extend_from_slice(&1u32.to_le_bytes()); // age
+    data.extend_from_slice(path.as_bytes());
+    data.push(0);
+    let blob_len = section_rva + data.len() as u32 - blob_rva;
+
+    data.resize(align_up(data.len(), 4), 0);
+    let dir_offset = data.len();
+    let dir_rva = section_rva + dir_offset as u32;
+    data.extend_from_slice(&0u32.to_le_bytes()); // characteristics
+    data.extend_from_slice(&u32::from_le_bytes([id[16], id[17], id[18], id[19]]).to_le_bytes()); // timestamp
+    data.extend_from_slice(&0u16.to_le_bytes()); // major version
+    data.extend_from_slice(&0u16.to_le_bytes()); // minor version
+    data.extend_from_slice(&2u32.to_le_bytes()); // type: CodeView
+    data.extend_from_slice(&blob_len.to_le_bytes()); // size of data
+    data.extend_from_slice(&blob_rva.to_le_bytes()); // address of raw data (RVA)
+    data.extend_from_slice(&0u32.to_le_bytes()); // pointer to raw data (patched later)
+
+    DebugPlacement {
+        dir_rva,
+        dir_offset,
+        blob_rva,
+    }
+}
+
+/// Points the PE's debug data directory at the laid-out `IMAGE_DEBUG_DIRECTORY`.
+/// The entry's `PointerToRawData` is filled in separately by
+/// [`patch_debug_pointer`], once the section's file offset is known.
+fn apply_debug_directory(image: &mut PEImageDef, placement: &DebugPlacement) {
+    image.optional_header.data_directories.debug = ImageDataDirectory {
+        virtual_address: placement.dir_rva,
+        size: DebugEntry::SIZE as u32,
+    };
+}
+
+/// Fills in the debug entry's `PointerToRawData` by patching the section's own
+/// data (so a later strong-name re-serialize keeps it, and the field stays in
+/// the signed hash). `probe` is a provisional serialization used only to resolve
+/// the RSDS blob's RVA to a file offset.
+fn patch_debug_pointer(
+    image: &mut PEImageDef,
+    loc: &ContentLocation,
+    placement: &DebugPlacement,
+    probe: &[u8],
+) -> Result<()> {
+    let parsed = crate::io::PEFile::parse(probe).map_err(HaoError::PeError)?;
+    let blob_file = parsed
+        .rva_to_offset(placement.blob_rva)
+        .ok_or_else(|| err("debug RSDS blob RVA is unmapped"))? as u32;
+
+    let section = image
+        .sections
+        .find_rva_mut(loc.cor20_rva as usize)
+        .ok_or_else(|| err("CLR runtime header section disappeared"))?;
+    // The entry sits at content_offset + dir_offset in the section; its
+    // PointerToRawData is the last (4-byte) field, 24 bytes in.
+    let field = loc.content_offset + placement.dir_offset + 24;
+    if field + 4 <= section.data.len() {
+        section.data[field..field + 4].copy_from_slice(&blob_file.to_le_bytes());
+    }
+    Ok(())
 }
 
 /// Reserves a zeroed strong-name signature slot after the metadata (the CLR

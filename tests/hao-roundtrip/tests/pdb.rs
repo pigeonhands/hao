@@ -62,8 +62,8 @@ fn module_with_debug_info() -> Module {
     module
 }
 
-/// A PDB is produced when a method carries debug info, and the PE bytes match a
-/// plain write (the debug info never leaks into the PE).
+/// A PDB is produced when a method carries debug info, and the PE gains a
+/// CodeView debug link (a plain write has none).
 #[test]
 fn pdb_is_emitted_for_debug_info() {
     let module = module_with_debug_info();
@@ -71,11 +71,89 @@ fn pdb_is_emitted_for_debug_info() {
         .write_with_debug(WriterOptions::default().emit_pdb("Demo.pdb"))
         .expect("write with debug");
     assert!(out.pdb.is_some(), "a PDB was emitted");
-    assert_eq!(
-        out.pe,
-        module.write().unwrap(),
-        "PE is unchanged by emit_pdb"
+
+    let plain = module.write().unwrap();
+    assert!(
+        hao::io::PEFile::parse(&plain)
+            .unwrap()
+            .read_codeview()
+            .unwrap()
+            .is_none(),
+        "a plain write has no debug link"
     );
+    assert!(
+        hao::io::PEFile::parse(&out.pe)
+            .unwrap()
+            .read_codeview()
+            .unwrap()
+            .is_some(),
+        "emit_pdb adds a CodeView debug link"
+    );
+}
+
+/// The 20-byte Portable-PDB id stored in the `#Pdb` stream.
+fn read_pdb_id(pdb: &[u8]) -> [u8; 20] {
+    let version_len = u32::from_le_bytes(pdb[12..16].try_into().unwrap()) as usize;
+    let mut off = 16 + version_len + 2; // skip version + flags
+    let count = u16::from_le_bytes(pdb[off..off + 2].try_into().unwrap()) as usize;
+    off += 2;
+    for _ in 0..count {
+        let s_off = u32::from_le_bytes(pdb[off..off + 4].try_into().unwrap()) as usize;
+        off += 8; // offset + size
+        let name_start = off;
+        while pdb[off] != 0 {
+            off += 1;
+        }
+        let name = std::str::from_utf8(&pdb[name_start..off])
+            .unwrap()
+            .to_string();
+        off = name_start + ((name.len() + 1 + 3) & !3);
+        if name == "#Pdb" {
+            return pdb[s_off..s_off + 20].try_into().unwrap();
+        }
+    }
+    panic!("#Pdb stream not found");
+}
+
+/// The PE's debug directory names the emitted `.pdb` with a CodeView RSDS entry
+/// whose id matches the PDB's own id — the pairing a debugger loads it by.
+#[test]
+fn pe_debug_directory_links_the_pdb() {
+    let module = module_with_debug_info();
+    let out = module
+        .write_with_debug(WriterOptions::default().emit_pdb("Demo.pdb"))
+        .expect("write with debug");
+    let pe = out.pe;
+    let id = read_pdb_id(&out.pdb.expect("a PDB was emitted"));
+
+    let file = hao::io::PEFile::parse(&pe).expect("parse the written PE");
+    let codeview = file
+        .read_codeview()
+        .expect("read the debug directory")
+        .expect("a CodeView RSDS entry");
+    assert_eq!(codeview.path, "Demo.pdb", "entry names the PDB");
+    assert_eq!(codeview.age, 1);
+    assert_eq!(
+        codeview.guid.as_slice(),
+        &id[0..16],
+        "RSDS GUID is the PDB id's first 16 bytes"
+    );
+
+    let entries = file.read_debug_directory().expect("debug entries");
+    assert_eq!(entries.len(), 1, "one debug entry");
+    assert_eq!(
+        entries[0].time_date_stamp,
+        u32::from_le_bytes(id[16..20].try_into().unwrap()),
+        "entry timestamp is the PDB id's trailing stamp"
+    );
+    assert_eq!(
+        &entries[0].data[0..4],
+        b"RSDS",
+        "entry points at the RSDS blob"
+    );
+
+    // The debug directory didn't corrupt the image: it still loads as a module.
+    Module::from_bytes(&pe).expect("the written PE still loads as a .NET module");
 }
 
 /// SRM reads back the documents and sequence points hao wrote. This is the

@@ -288,6 +288,43 @@ since it walks types depth-first; `preserve()` matters for assemblies whose on-d
 differs, and for the stream passthrough. The stream copy is byte-faithful, so a stream that encodes
 heap/table offsets keeps its bytes but not its referents if the rebuild moved them.)
 
+## Writing debug info (Portable PDB)
+
+Attach source-line and local-name debug info to a method body as you emit it, then write a standalone
+Portable PDB alongside the PE. A debugger can then step hao-built or hao-patched code:
+
+```rust,ignore
+use hao::dotnet::il::{Document, Emitter, LocalVariable, SourceSpan};
+use hao::dotnet::WriterOptions;
+use hao::prelude::*;
+
+let body = Emitter::build(|e| {
+    e.set_document(Document::new("Program.cs"));
+    let start = e.label();
+    let end = e.label();
+    e.mark(start);
+    e.sequence_point(SourceSpan { start_line: 10, start_column: 9, end_line: 10, end_column: 25 })
+        .ldc_i4(42)
+        .stloc(0);
+    e.mark(end);
+    e.sequence_point(SourceSpan { start_line: 11, start_column: 9, end_line: 11, end_column: 16 })
+        .ret();
+    e.local_scope(start, end, vec![LocalVariable { index: 0, name: "answer".into() }]);
+});
+// ... attach `body` to a method, then:
+let out = module.write_with_debug(WriterOptions::default().emit_pdb("Sample.pdb"))?;
+std::fs::write("Sample.dll", &out.pe)?;
+if let Some(pdb) = out.pdb {
+    std::fs::write("Sample.pdb", pdb)?;
+}
+```
+
+`write_with_debug` returns the PE plus the PDB bytes (`None` when no method carries debug info). The
+PE gains a CodeView debug-directory entry naming the `.pdb` and carrying its id, so a debugger pairs
+the two. Sequence points are keyed by instruction, so editing a body keeps them attached; the writer
+resolves them to IL offsets. The plain `write*` paths are unchanged and emit no PDB. Reading PDBs is
+out of scope; this writes them.
+
 ## Strong-name signing
 
 The `signing` feature adds strong-name signing to the write path. Parse a CAPI key blob (the raw
