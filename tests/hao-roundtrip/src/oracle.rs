@@ -1,0 +1,259 @@
+//! A read-equivalence oracle: cross-check hao's parse against Microsoft's
+//! canonical reader, `System.Reflection.Metadata` (SRM).
+//!
+//! The companion `srmdump/` C# tool emits a [canonical JSON dump](OracleDump) of
+//! a module's type/field/method graph using SRM. That JSON is committed as a
+//! *golden* under `goldens/`. Two tests use it:
+//!
+//! * [`dump`] produces the **same** schema from hao's model; the fast default
+//!   test asserts hao's dump equals the committed golden, so a plain `cargo test`
+//!   needs no `dotnet`.
+//! * an `#[ignore]`d test re-runs [`srmdump`] (needs the SDK) to prove the golden
+//!   still matches SRM — regenerating it under `HAO_UPDATE_GOLDENS=1`.
+//!
+//! Fixtures are built in code with hao's own writer (never committed binaries,
+//! per the crate docs), so each golden is reproducible: hao's writer is
+//! deterministic, so SRM's reading of the fixture is stable.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use hao::prelude::well_known::SystemType;
+use hao::prelude::*;
+use serde::{Deserialize, Serialize};
+
+/// A module's type graph, reduced to the fields two independent readers can
+/// agree on exactly. Types are identified by [full name](TypeDef::full_name)
+/// (so nested types, joined with `/`, stay distinct) and every collection is
+/// sorted, so the comparison ignores row order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OracleDump {
+    /// The module's name (`ModuleDef.Name`).
+    pub module: String,
+    /// Every `TypeDef` except the `<Module>` global pseudo-type, sorted by name.
+    pub types: Vec<OracleType>,
+}
+
+/// One `TypeDef`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct OracleType {
+    /// Namespace-qualified name; nested types are `Parent/Child`.
+    pub full_name: String,
+    /// `TypeAttributes` bits.
+    pub attributes: u32,
+    /// Full name of the base type, or `None` for `System.Object`/interfaces.
+    pub base_type: Option<String>,
+    /// Fields, sorted by name.
+    pub fields: Vec<OracleField>,
+    /// Methods, sorted by name then parameter count.
+    pub methods: Vec<OracleMethod>,
+}
+
+/// One `Field` row.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct OracleField {
+    /// Field name.
+    pub name: String,
+    /// `FieldAttributes` bits.
+    pub attributes: u32,
+}
+
+/// One `MethodDef` row.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct OracleMethod {
+    /// Method name.
+    pub name: String,
+    /// Number of signature parameters (not counting `this`).
+    pub parameter_count: u32,
+    /// `MethodAttributes` bits.
+    pub attributes: u32,
+    /// `MethodImplAttributes` bits.
+    pub impl_attributes: u32,
+}
+
+impl OracleDump {
+    /// Sorts every collection into one canonical order, so two dumps compare
+    /// equal no matter what row order their reader emitted. Applied to [`dump`]'s
+    /// output and to goldens/SRM output before comparison.
+    pub fn canonicalize(&mut self) {
+        for ty in &mut self.types {
+            ty.fields.sort();
+            ty.methods.sort();
+        }
+        self.types.sort();
+    }
+}
+
+/// hao's canonical dump of `module`, in the same schema the SRM tool emits.
+pub fn dump(module: &Module) -> OracleDump {
+    let types: Vec<OracleType> = module
+        .all_types()
+        .iter()
+        .filter_map(|ty| {
+            let ty = ty.get();
+            if ty.name == "<Module>" {
+                return None;
+            }
+            let fields: Vec<OracleField> = ty
+                .fields
+                .iter()
+                .map(|f| {
+                    let f = f.get();
+                    OracleField {
+                        name: f.name.clone(),
+                        attributes: u32::from(f.flags.bits()),
+                    }
+                })
+                .collect();
+            let methods: Vec<OracleMethod> = ty
+                .methods
+                .iter()
+                .map(|m| {
+                    let m = m.get();
+                    OracleMethod {
+                        name: m.name.clone(),
+                        parameter_count: m.signature.params.len() as u32,
+                        attributes: u32::from(m.flags.bits()),
+                        impl_attributes: u32::from(m.impl_flags.bits()),
+                    }
+                })
+                .collect();
+            Some(OracleType {
+                full_name: ty.full_name(),
+                attributes: ty.flags.bits(),
+                base_type: ty.extends.as_ref().map(|e| e.full_name()),
+                fields,
+                methods,
+            })
+        })
+        .collect();
+    let mut dump = OracleDump {
+        module: module.name(),
+        types,
+    };
+    dump.canonicalize();
+    dump
+}
+
+/// The fixtures the oracle covers: `(name, image bytes)`, each built in code so
+/// nothing binary is committed. The `name` keys the golden file.
+pub fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        ("minimal", minimal_fixture().write().expect("write minimal")),
+        ("rich", rich_fixture().write().expect("write rich")),
+    ]
+}
+
+/// An almost-empty module: one public class deriving from `Object`, nothing else.
+fn minimal_fixture() -> Module {
+    let mut module = Module::new("Minimal", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Sample",
+        "Empty",
+        Some(object),
+    ));
+    module
+}
+
+/// A richer module exercising fields (instance/static), methods with and without
+/// parameters, and a nested type.
+fn rich_fixture() -> Module {
+    let mut module = Module::new("Oracle", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+
+    let widget = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Oracle",
+        "Widget",
+        Some(object.clone()),
+    ));
+    widget.add_field(Field::new(
+        FieldFlags::Private,
+        "count",
+        FieldSig::new(TypeSig::INT32),
+    ));
+    widget.add_field(Field::public_static(
+        "Label",
+        FieldSig::new(TypeSig::STRING),
+    ));
+    widget.add_method(
+        Method::public_static("Reset", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ret();
+            }),
+        ),
+    );
+    widget.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig,
+            "Configure",
+            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ret();
+        })),
+    );
+    widget.add_nested_type(TypeDef::new(
+        TypeAttributes::NestedPublic,
+        "",
+        "Inner",
+        Some(object.clone()),
+    ));
+
+    let gadget = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Oracle",
+        "Gadget",
+        Some(object),
+    ));
+    gadget.add_method(
+        Method::public_static("Spin", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ret();
+            }),
+        ),
+    );
+
+    module
+}
+
+/// The directory holding the committed golden JSON files.
+pub fn goldens_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("goldens")
+}
+
+/// The committed golden for `name`, parsed, or `None` if it isn't committed yet.
+pub fn golden(name: &str) -> Option<OracleDump> {
+    let path = goldens_dir().join(format!("{name}.json"));
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Runs the `srmdump` C# tool on `image`, returning SRM's dump, or `None` when
+/// the SDK/tool is unavailable (so callers can skip rather than fail).
+///
+/// The tool writes JSON to a file argument (not stdout) so `dotnet run`'s build
+/// chatter can't corrupt the payload.
+pub fn srmdump(image: &[u8], scratch: &Path) -> Option<OracleDump> {
+    std::fs::create_dir_all(scratch).ok()?;
+    let input = scratch.join("input.dll");
+    let output = scratch.join("srm.json");
+    std::fs::write(&input, image).ok()?;
+
+    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("srmdump");
+    let status = Command::new("dotnet")
+        .args(["run", "-c", "Release", "--verbosity", "quiet", "--project"])
+        .arg(&project)
+        .arg("--")
+        .arg(&input)
+        .arg(&output)
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&output).ok()?;
+    serde_json::from_str(&text).ok()
+}

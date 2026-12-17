@@ -17,6 +17,7 @@
 pub mod corpus;
 pub mod difficult;
 pub mod fuzz;
+pub mod oracle;
 pub mod verify;
 
 use std::path::Path;

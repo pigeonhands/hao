@@ -8,6 +8,13 @@ assemblies, write each one back, reload it, and assert that
 - the write is a **fixed point** (writing the reloaded module reproduces the first
   write byte for byte).
 
+It also carries a **read-equivalence oracle** (the `oracle` module): small modules
+built in code with hao's writer are dumped to a canonical JSON by both hao and
+Microsoft's `System.Reflection.Metadata` (the `srmdump/` C# tool). The SRM dump is
+committed as a golden under `goldens/`, and a plain `cargo test` diffs hao's dump
+against it — so hao's reader is cross-checked against the canonical one without
+needing the `dotnet` SDK at test time.
+
 The corpus is never committed. It comes from two sources, both resolved at test
 time:
 

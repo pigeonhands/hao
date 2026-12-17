@@ -1,0 +1,55 @@
+{
+  "module": "Oracle.dll",
+  "types": [
+    {
+      "full_name": "Oracle.Gadget",
+      "attributes": 1,
+      "base_type": "System.Object",
+      "fields": [],
+      "methods": [
+        {
+          "name": "Spin",
+          "parameter_count": 0,
+          "attributes": 150,
+          "impl_attributes": 0
+        }
+      ]
+    },
+    {
+      "full_name": "Oracle.Widget",
+      "attributes": 1,
+      "base_type": "System.Object",
+      "fields": [
+        {
+          "name": "Label",
+          "attributes": 22
+        },
+        {
+          "name": "count",
+          "attributes": 1
+        }
+      ],
+      "methods": [
+        {
+          "name": "Configure",
+          "parameter_count": 1,
+          "attributes": 134,
+          "impl_attributes": 0
+        },
+        {
+          "name": "Reset",
+          "parameter_count": 0,
+          "attributes": 150,
+          "impl_attributes": 0
+        }
+      ]
+    },
+    {
+      "full_name": "Oracle.Widget/Inner",
+      "attributes": 2,
+      "base_type": "System.Object",
+      "fields": [],
+      "methods": []
+    }
+  ]
+}

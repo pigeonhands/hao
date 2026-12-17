@@ -1,0 +1,12 @@
+{
+  "module": "Minimal.dll",
+  "types": [
+    {
+      "full_name": "Sample.Empty",
+      "attributes": 1,
+      "base_type": "System.Object",
+      "fields": [],
+      "methods": []
+    }
+  ]
+}
