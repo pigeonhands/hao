@@ -1950,21 +1950,21 @@ impl<'a> ReadData<LocalScopeTableRow> for TablesStreamReader<'a> {
 }
 
 /// A row of the Portable PDB LocalVariable table: a local variable's name.
-///
-/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct LocalVariableTableRow {
-    /// Not read yet.
-    pub attributes: (),
-    /// Not read yet.
-    pub index: (),
-    /// Not read yet.
-    pub name: (),
+    /// Attribute flags (e.g. `DebuggerHidden`).
+    pub attributes: u16,
+    /// Slot index of the variable in the method's local signature.
+    pub index: u16,
+    /// Variable name, in #Strings.
+    pub name: StringsStreamOffset,
 }
 
 impl<'a> CalculateTableSize<LocalVariableTableRow> for SizeCalculator<'a> {
     fn calculate_table_size_bytes(&self) -> usize {
-        0
+        self.size_of_prim::<u16>()
+            + self.size_of_prim::<u16>()
+            + StringsStreamOffset::streams_offset_size(self.flags).byte_size()
     }
 }
 
@@ -1979,19 +1979,18 @@ impl<'a> ReadData<LocalVariableTableRow> for TablesStreamReader<'a> {
 }
 
 /// A row of the Portable PDB LocalConstant table: a local constant's name and value.
-///
-/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct LocalConstantTableRow {
-    /// Not read yet.
-    pub name: (),
-    /// Not read yet.
-    pub signature: (),
+    /// Constant name, in #Strings.
+    pub name: StringsStreamOffset,
+    /// The constant's type and value signature, in #Blob.
+    pub signature: BlobStreamOffset,
 }
 
 impl<'a> CalculateTableSize<LocalConstantTableRow> for SizeCalculator<'a> {
     fn calculate_table_size_bytes(&self) -> usize {
-        0
+        StringsStreamOffset::streams_offset_size(self.flags).byte_size()
+            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
     }
 }
 
@@ -2005,19 +2004,18 @@ impl<'a> ReadData<LocalConstantTableRow> for TablesStreamReader<'a> {
 }
 
 /// A row of the Portable PDB ImportScope table: a set of namespace imports.
-///
-/// Not parsed yet: the columns are placeholders and the row takes no bytes.
 #[derive(Debug, Clone)]
 pub struct ImportScopeTableRow {
-    /// Not read yet.
-    pub parent: (),
-    /// Not read yet.
-    pub imports: (),
+    /// Enclosing scope; 0 for the root scope.
+    pub parent: ImportScopeTableOffset,
+    /// The imports (encoded `using`/`import` entries), in #Blob.
+    pub imports: BlobStreamOffset,
 }
 
 impl<'a> CalculateTableSize<ImportScopeTableRow> for SizeCalculator<'a> {
     fn calculate_table_size_bytes(&self) -> usize {
-        0
+        ImportScopeTableOffset::table_offset_size(self.rows).byte_size()
+            + BlobStreamOffset::streams_offset_size(self.flags).byte_size()
     }
 }
 

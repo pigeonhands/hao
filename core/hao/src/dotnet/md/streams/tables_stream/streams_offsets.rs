@@ -939,7 +939,7 @@ pub struct DocumentTableRowOffset(pub u32);
 
 impl<'a> ReadData<DocumentTableRowOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<DocumentTableRowOffset> {
-        self.read_table_offset(self.header.table_locations.generic_param)
+        self.read_table_offset(self.header.table_locations.document)
             .map(DocumentTableRowOffset)
     }
 }
