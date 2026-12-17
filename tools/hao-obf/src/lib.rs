@@ -202,6 +202,34 @@ impl Obfuscator {
         self.add_protection(metadata_tricks::DecoyStream::new())
     }
 
+    /// Shadows the `#Strings` heap with a second, same-named stream carrying
+    /// perturbed decoy content, placed before the genuine heap. Runtime-legal —
+    /// the CoreCLR runtime binds each heap to the *last* stream of its name, so
+    /// the genuine heap wins — but a parser that takes the *first* stream of a
+    /// name (dnlib, dnSpy, de4dot) resolves every index into garbage. Off by
+    /// default; applies to all output written through [`write`](Self::write).
+    ///
+    /// Registers a [`metadata_tricks::ShadowHeap`] protection, whose write-time
+    /// [`on_write`](Protection::on_write) performs the trick; equivalent to
+    /// `add_protection(metadata_tricks::ShadowHeap::new())`.
+    pub fn with_shadow_heap(self) -> Self {
+        self.add_protection(metadata_tricks::ShadowHeap::new())
+    }
+
+    /// Shrinks the PE data-directory count so the CLR-runtime-header directory
+    /// (index 14) is no longer advertised; a tool that locates the metadata
+    /// through that directory must fall back to scanning for the `BSJB` root.
+    /// Off by default; applies to all output written through
+    /// [`write`](Self::write). Its runtime-legality depends on the loader, so
+    /// verify the output executes on your target runtimes before relying on it.
+    ///
+    /// Registers a [`metadata_tricks::ShrinkDataDirectories`] protection, whose
+    /// write-time [`on_write`](Protection::on_write) performs the trick;
+    /// equivalent to `add_protection(metadata_tricks::ShrinkDataDirectories::new())`.
+    pub fn with_shrink_data_directories(self) -> Self {
+        self.add_protection(metadata_tricks::ShrinkDataDirectories::new())
+    }
+
     /// Appends a protection, run after the ones already added. Works for both
     /// the built-ins ([`protections`](crate::protections)) and your own types.
     pub fn add_protection(mut self, protection: impl Protection + 'static) -> Self {

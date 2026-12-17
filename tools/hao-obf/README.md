@@ -61,8 +61,10 @@ The provenance marker attribute `ObfuscatedByHaoAttribute` is **off by default**
 
 **Planned / out of scope:** fuller control-flow exception-handler support
 (straight-line prefix flattening is done; per-region flattening of the protected
-blocks themselves is deferred), broader vtable-aware rename, and heavier
-invalid-metadata tricks (on the roadmap); x86/native modes (out of scope).
+blocks themselves is deferred), broader vtable-aware rename, and further
+metadata tricks (the shadow-heap and data-directory-shrink tricks are done — see
+*Write-time options* — with heavier shapes still on the roadmap); x86/native
+modes (out of scope).
 
 ```rust
 use hao::prelude::*;
@@ -159,22 +161,37 @@ use hao::dotnet::SnkKey;
 use hao_obf::Obfuscator;
 
 let obfuscator = Obfuscator::all()
-    .with_unsorted_tables()   // emit sort-dependent metadata tables unsorted
-    .with_decoy_stream();     // append an unreferenced decoy metadata stream
+    .with_unsorted_tables()        // emit sort-dependent metadata tables unsorted
+    .with_decoy_stream()           // append an unreferenced decoy metadata stream
+    .with_shadow_heap()            // shadow #Strings with a wrong, same-named decoy
+    .with_shrink_data_directories(); // drop the CLR-header data directory
 
 // Strong-name sign the output with a full SNK (the `signing` feature):
 let key = SnkKey::from_snk(&snk_bytes)?;
 let signed = Obfuscator::all().with_signing_key(key);
 ```
 
-- `with_unsorted_tables()` / `with_decoy_stream()` are runtime-legal metadata
-  tricks (the CLR re-sorts tables on load and ignores extra streams) that trip
-  naive parsers; they apply to output written through `Obfuscator::write`. Each
-  is a thin protection (`protections::metadata_tricks::UnsortedTables` /
-  `DecoyStream`) that registers a write-time `WriterHook` from its
-  `Protection::on_write`, so these builders are just
-  `add_protection(…)` shorthands — a protection of your own can inject metadata
-  tricks the same way.
+- `with_unsorted_tables()` / `with_decoy_stream()` / `with_shadow_heap()` /
+  `with_shrink_data_directories()` are metadata tricks that trip naive parsers;
+  they apply to output written through `Obfuscator::write`. Each is a thin
+  protection under `protections::metadata_tricks` (`UnsortedTables`,
+  `DecoyStream`, `ShadowHeap`, `ShrinkDataDirectories`) that registers a
+  write-time `WriterHook` from its `Protection::on_write`, so these builders are
+  just `add_protection(…)` shorthands — a protection of your own can inject
+  metadata tricks the same way.
+  - **Unsorted tables / decoy stream** are runtime-legal by construction: the
+    CLR re-sorts tables on load and ignores streams whose name it doesn't know.
+  - **Shadow heap** emits a second, same-named heap (`#Strings` by default)
+    carrying perturbed decoy content *before* the genuine heap. The CoreCLR
+    runtime binds the *last* stream of a duplicated name, so the real heap wins
+    and the image runs; a parser that binds the *first* (dnlib, and dnSpy /
+    de4dot built on it) reads the decoy and resolves every index into garbage.
+  - **Shrink data directories** lowers the PE optional header's
+    `NumberOfRvaAndSizes` so the CLR-runtime-header directory (index 14) is no
+    longer advertised; a tool that locates the metadata through that directory
+    must fall back to scanning for the `BSJB` root. Verified to run on CoreCLR
+    (Linux) and the Windows PE loader (win-x64 under wine); hao reads it back
+    with `MetadataLoadOptions::with_recover_clr_header(true)`.
 - `with_signing_key(key)` signs the written image for real (behind the `signing`
   feature, which enables `hao/signing`). Without a key, a module that already
   carries a strong-name public key — e.g. a compressor stub that inherited one —
