@@ -48,14 +48,16 @@ macro_rules! member_of {
             | $methods::ToStringFormat
             | $methods::ToStringProvider
             | $methods::ToStringFormatProvider => {
-                $crate::intrinsics::system::integer::Member::ToString
+                $crate::intrinsics::default::system::integer::Member::ToString
             }
             $methods::Parse
             | $methods::ParseStyles
             | $methods::ParseProvider
-            | $methods::ParseStylesProvider => $crate::intrinsics::system::integer::Member::Parse,
+            | $methods::ParseStylesProvider => {
+                $crate::intrinsics::default::system::integer::Member::Parse
+            }
             $methods::TryParse | $methods::TryParseStyles => {
-                $crate::intrinsics::system::integer::Member::TryParse
+                $crate::intrinsics::default::system::integer::Member::TryParse
             }
         }
     };

@@ -6,8 +6,8 @@ use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::ArrayMethod;
 
 use super::*;
-use crate::intrinsics::collections::clr_equals;
-use crate::intrinsics::{deref, method_type_arg, pop_deref, write_ref};
+use crate::intrinsics::default::collections::clr_equals;
+use crate::intrinsics::default::{deref, method_type_arg, pop_deref, write_ref};
 use crate::value::{zero_default, Array, ArrayData};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
