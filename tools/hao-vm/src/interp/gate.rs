@@ -20,9 +20,9 @@ pub fn is_interpretable_with_statics(body: &MethodBody) -> bool {
 }
 
 pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
-    body.exception_handlers.is_empty()
-        && body.instructions.iter().all(|i| {
-            opcodes::is_value(i.opcode)
+    body.instructions.iter().all(|i| {
+        opcodes::is_value(i.opcode)
+                || opcodes::is_exception_flow(i.opcode)
                 || opcodes::is_array(i.opcode)
                 || opcodes::is_branch(i.opcode)
                 || i.opcode == OpCode::Ret
@@ -52,7 +52,7 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                     && ((matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld | OpCode::Ldsflda)
                         && field_operand(i).is_some())
                         || opcodes::is_pointer_write(i.opcode)))
-        })
+    })
 }
 
 /// Whether a call-like instruction is admissible: a recognized intrinsic, a

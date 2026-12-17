@@ -33,6 +33,17 @@ pub(super) fn builtin_step_inner(
         // produced nothing foldable", and never trusts a half-run method.
         OpCode::Ret => return Some(Step::Return(emu.peek())),
         OpCode::Br | OpCode::Br_S => target(insn)?,
+        // `throw null` throws a NullReferenceException.
+        OpCode::Throw => {
+            return Some(Step::Throw(match emu.pop() {
+                Value::Null => intrinsics::exceptions::runtime(SystemType::NullReferenceException),
+                exception => exception,
+            }))
+        }
+        OpCode::Rethrow => return Some(Step::Rethrow),
+        OpCode::Leave | OpCode::Leave_S => return Some(Step::Leave(target(insn)?)),
+        OpCode::Endfinally => return Some(Step::EndFinally),
+        OpCode::Endfilter => return Some(Step::EndFilter(emu.pop().as_bool()?)),
         OpCode::Brtrue | OpCode::Brtrue_S => {
             if emu.pop().as_bool()? {
                 target(insn)?
@@ -163,8 +174,14 @@ pub(super) fn builtin_step_inner(
             let value = emu.pop();
             if !matches!(value, Value::Null | Value::Unknown) {
                 let target = casts::cast_target(insn)?;
-                if casts::instance_of(&value, &target) != Some(true) {
-                    return None;
+                match casts::instance_of(&value, &target) {
+                    Some(true) => {}
+                    Some(false) => {
+                        return Some(Step::Throw(intrinsics::exceptions::runtime(
+                            SystemType::InvalidCastException,
+                        )))
+                    }
+                    None => return None,
                 }
             }
             emu.push(value);
@@ -208,7 +225,11 @@ pub(super) fn builtin_step_inner(
             }
             match &insn.operand {
                 Operand::Token(token) if callee_method(token).is_some() => {
-                    construct(insn, emu, opts, statics, depth, report)?;
+                    match construct(insn, emu, opts, statics, depth, report) {
+                        CallEval::Threw(exception) => return Some(Step::Throw(exception)),
+                        CallEval::Unevaluable => return None,
+                        CallEval::Value(_) | CallEval::Void => {}
+                    }
                 }
                 _ => intrinsics::unmodeled_call(insn, emu, true, report)?,
             }
@@ -230,6 +251,7 @@ pub(super) fn builtin_step_inner(
                         CallEval::Value(v) => emu.push(v),
                         CallEval::Void => {}
                         CallEval::Unevaluable => return None,
+                        CallEval::Threw(exception) => return Some(Step::Throw(exception)),
                     },
                     // A BCL method with no IL to interpret: consume its
                     // arguments per the signature and yield Unknown.
@@ -243,11 +265,15 @@ pub(super) fn builtin_step_inner(
         _ => {
             // Everything left goes to the emulator, which models only value,
             // array and pointer ops faithfully; for any other opcode it applies
-            // just the stack effect. Reaching one here (`throw`, `leave`,
-            // `newobj` of a delegate, … in a body the entry gate never saw, such as a
-            // callee's) must stop the run rather than continue on wrong state.
+            // just the stack effect. Reaching one here (`localloc`, `cpblk`, …
+            // in a body the entry gate never saw, such as a callee's) must stop
+            // the run rather than continue on wrong state. An operation that
+            // faults on known operands throws instead.
             if !opcodes::is_emulated(insn.opcode) {
                 return None;
+            }
+            if let Some(exception) = eh::arithmetic_fault(insn, emu) {
+                return Some(Step::Throw(exception));
             }
             // Through a static field's address: the static store.
             if static_pointer_access(insn, emu, statics) {

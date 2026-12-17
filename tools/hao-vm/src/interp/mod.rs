@@ -26,9 +26,11 @@ pub use crate::statics::StaticStore;
 use crate::value::{Object, ObjectState, Value};
 use crate::vm::{OnMissing, OpCodeHandle, Vm};
 use crate::{intrinsics, opcodes};
+use hao::prelude::well_known::SystemType;
 
 mod call;
 mod casts;
+mod eh;
 mod gate;
 mod options;
 mod step;
@@ -168,6 +170,9 @@ pub struct VmReport {
     /// registered handle) — recorded whatever the [`OnMissing`] policy, so even a
     /// silent bail says which opcode stopped it.
     pub missing: Option<OpCode>,
+    /// Set when an exception left the method no handler caught, described as
+    /// `System.FormatException: bad input`.
+    pub thrown: Option<String>,
 }
 
 /// Why [`run_method_explained`] could not fold a concrete value.
@@ -186,6 +191,9 @@ pub enum VmError {
     /// The run reached an opcode the installed [`Vm`] disables, under the
     /// [`OnMissing::Error`] policy. Carries the offending opcode.
     MissingCapability(OpCode),
+    /// The method threw an exception it doesn't catch, described as
+    /// `System.FormatException: bad input`.
+    Threw(String),
 }
 
 impl std::fmt::Display for VmError {
@@ -198,6 +206,7 @@ impl std::fmt::Display for VmError {
                 Limit::CallDepth => f.write_str("exceeded the call-depth limit"),
                 Limit::ArrayLen => f.write_str("exceeded the array-length limit"),
             },
+            VmError::Threw(exception) => write!(f, "threw {exception}"),
             VmError::MissingCapability(op) => {
                 write!(f, "opcode `{op}` is not enabled in this VM")
             }
@@ -234,9 +243,10 @@ pub fn run_method_explained_with(
         return Err(VmError::NotInterpretable);
     }
     let mut report = VmReport::default();
-    match run(Some(method), body, args, opts, statics, 0, &mut report).filter(Value::is_known) {
+    match run_top(method, body, args, opts, statics, &mut report).filter(Value::is_known) {
         Some(v) => Ok(v),
         None if report.stopped => Err(VmError::Stopped),
+        None if report.thrown.is_some() => Err(VmError::Threw(report.thrown.unwrap())),
         None if report.limit_hit.is_some() => {
             Err(VmError::LimitExceeded(report.limit_hit.unwrap()))
         }
@@ -267,8 +277,7 @@ pub fn run_method_reported_with(
         return Err(VmError::NotInterpretable);
     }
     let mut report = VmReport::default();
-    let value =
-        run(Some(method), body, args, opts, statics, 0, &mut report).filter(Value::is_known);
+    let value = run_top(method, body, args, opts, statics, &mut report).filter(Value::is_known);
     Ok((value, report))
 }
 
@@ -302,6 +311,28 @@ pub enum Step {
     Return(Value),
     /// Couldn't evaluate — abandon the whole run (the `None`-is-a-bail contract).
     Bail,
+    /// Throw this exception (`throw`, or a runtime fault such as a failed
+    /// cast): the frame's handlers, then its callers', take it.
+    Throw(Value),
+    /// `rethrow`: throw the exception the enclosing catch handler caught.
+    Rethrow,
+    /// `leave`: exit protected regions to this instruction, running their
+    /// `finally` blocks on the way.
+    Leave(usize),
+    /// `endfinally`: the `finally` or `fault` block is done.
+    EndFinally,
+    /// `endfilter`: whether the filter's handler takes the exception.
+    EndFilter(bool),
+}
+
+/// How a frame ended.
+pub(crate) enum Exit {
+    /// It returned this value.
+    Return(Value),
+    /// An exception left it.
+    Throw(Value),
+    /// It couldn't be evaluated.
+    Bail,
 }
 
 /// The run-scoped context a context-needing handler reaches through: the shared
@@ -318,6 +349,7 @@ pub struct Ctx<'c, 'm> {
     pub pc: usize,
 }
 
+/// Runs a frame to its return value; an exception that leaves it is a bail.
 pub(crate) fn run(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
@@ -327,6 +359,41 @@ pub(crate) fn run(
     depth: usize,
     report: &mut VmReport,
 ) -> Option<Value> {
+    match run_frame(method, body, args, opts, statics, depth, report) {
+        Exit::Return(value) => Some(value),
+        Exit::Throw(_) | Exit::Bail => None,
+    }
+}
+
+/// Runs a top-level frame, recording an exception that leaves it in the
+/// report.
+fn run_top(
+    method: &Entry<Method>,
+    body: &MethodBody,
+    args: &[Value],
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    report: &mut VmReport,
+) -> Option<Value> {
+    match run_frame(Some(method), body, args, opts, statics, 0, report) {
+        Exit::Return(value) => Some(value),
+        Exit::Throw(exception) => {
+            report.thrown = Some(crate::intrinsics::exceptions::describe(&exception));
+            None
+        }
+        Exit::Bail => None,
+    }
+}
+
+pub(crate) fn run_frame(
+    method: Option<&Entry<Method>>,
+    body: &MethodBody,
+    args: &[Value],
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> Exit {
     // With a debugger the frame gets its own copy of the body (made when it's
     // first changed), so an edit affects this run of this frame only.
     // Running a method of a type initializes the type first (its own static
@@ -347,6 +414,7 @@ pub(crate) fn run(
         emu.set_arg(i, a.clone());
     }
 
+    let mut eh = eh::FrameEh::default();
     let mut pc = 0usize;
     while pc < body.instructions.len() {
         // The step budget is cumulative across nested calls (`report.steps` is
@@ -354,7 +422,7 @@ pub(crate) fn run(
         report.steps += 1;
         if report.steps > opts.limits.steps {
             report.limit_hit = Some(Limit::Steps);
-            return None;
+            return Exit::Bail;
         }
         if let Some(hook) = opts.host.debug {
             let mut frame = Frame {
@@ -373,7 +441,7 @@ pub(crate) fn run(
                 }
                 DebugAction::Stop => {
                     report.stopped = true;
-                    return None;
+                    return Exit::Bail;
                 }
             }
         }
@@ -406,12 +474,23 @@ pub(crate) fn run(
                 }
             }
         };
-        match step {
-            Step::Advance => pc += 1,
-            Step::Jump(to) => pc = to,
-            Step::Return(v) => return Some(v),
-            Step::Bail => return None,
+        let handlers = &body.exception_handlers;
+        let resume = match step {
+            Step::Advance => eh::Resume::At(pc + 1),
+            Step::Jump(to) => eh::Resume::At(to),
+            Step::Return(v) => return Exit::Return(v),
+            Step::Bail => return Exit::Bail,
+            Step::Throw(exception) => eh.throw(handlers, pc, exception, &mut emu),
+            Step::Rethrow => eh.rethrow(handlers, pc, &mut emu),
+            Step::Leave(target) => eh.leave(handlers, pc, target, &mut emu),
+            Step::EndFinally => eh.end_finally(handlers, &mut emu),
+            Step::EndFilter(accepted) => eh.end_filter(handlers, accepted, &mut emu),
+        };
+        match resume {
+            eh::Resume::At(to) => pc = to,
+            eh::Resume::Throw(exception) => return Exit::Throw(exception),
+            eh::Resume::Bail => return Exit::Bail,
         }
     }
-    None
+    Exit::Bail
 }

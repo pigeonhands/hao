@@ -142,6 +142,8 @@ pub(super) enum CallEval {
     Void,
     /// The callee can't be interpreted — abandon the whole evaluation.
     Unevaluable,
+    /// An exception left the callee.
+    Threw(Value),
 }
 
 /// Runs an in-module `method` recursively: pops its arguments (and receiver, for
@@ -233,7 +235,7 @@ pub(super) fn invoke(
             };
         }
     }
-    let result = run(
+    let result = run_frame(
         Some(method),
         body,
         &call_args,
@@ -250,23 +252,24 @@ pub(super) fn invoke(
         // A real bail: the method couldn't be fully interpreted, so its side
         // effects are incomplete and any result untrustworthy — abandon the whole
         // evaluation rather than silently proceed with half-applied state.
-        None => CallEval::Unevaluable,
+        Exit::Bail => CallEval::Unevaluable,
+        Exit::Throw(exception) => CallEval::Threw(exception),
         // Reached `ret`: fold a known return value; an unknown return can't be
         // folded. A void method that completed ran purely for its side effects.
-        Some(v) if returns_value => {
+        Exit::Return(v) if returns_value => {
             if v.is_known() {
                 CallEval::Value(v)
             } else {
                 CallEval::Unevaluable
             }
         }
-        Some(_) => CallEval::Void,
+        Exit::Return(_) => CallEval::Void,
     }
 }
 
 /// Executes `newobj <ctor>` of an in-module type: allocates the instance, runs
 /// its constructor over it (an instance method with the new object as `this`),
-/// and pushes the constructed object. Returns `None` to abandon evaluation.
+/// and pushes the constructed object.
 pub(super) fn construct(
     insn: &Instruction,
     emu: &mut Emulator,
@@ -274,11 +277,22 @@ pub(super) fn construct(
     statics: &mut StaticStore,
     depth: usize,
     report: &mut VmReport,
-) -> Option<()> {
+) -> CallEval {
     if depth >= opts.limits.call_depth {
         report.limit_hit = Some(Limit::CallDepth);
-        return None;
+        return CallEval::Unevaluable;
     }
+    construct_object(insn, emu, opts, statics, depth, report).unwrap_or(CallEval::Unevaluable)
+}
+
+fn construct_object(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> Option<CallEval> {
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
@@ -303,7 +317,7 @@ pub(super) fn construct(
     // Run the constructor over the new object. A bail means it couldn't be fully
     // interpreted, so the instance is only partially initialized — abandon rather
     // than push a half-built object whose fields would read as misleading defaults.
-    run(
+    match run_frame(
         Some(&ctor),
         body,
         &call_args,
@@ -311,7 +325,12 @@ pub(super) fn construct(
         statics,
         depth + 1,
         report,
-    )?;
-    emu.push(Value::Object(obj));
-    Some(())
+    ) {
+        Exit::Return(_) => {
+            emu.push(Value::Object(obj));
+            Some(CallEval::Void)
+        }
+        Exit::Throw(exception) => Some(CallEval::Threw(exception)),
+        Exit::Bail => None,
+    }
 }

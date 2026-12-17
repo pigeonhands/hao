@@ -15,10 +15,7 @@ fn module() -> Module {
 }
 
 fn instance(ty: &Entry<TypeDef>) -> Value {
-    Value::Object(Rc::new(RefCell::new(ObjectState {
-        ty: ty.clone(),
-        fields: Vec::new(),
-    })))
+    Value::Object(Rc::new(RefCell::new(ObjectState::new(ty.clone()))))
 }
 
 /// `static <ret> name(object o) { <body> }` on a fresh static class.

@@ -353,6 +353,10 @@ pub struct ObjectState {
     /// Instance-field slots, keyed by field identity (`ptr_eq`); a field never
     /// stored is [`Value::Unknown`] when read (its default is not modeled).
     pub fields: Vec<(Entry<Field>, Value)>,
+    /// The BCL part of an instance whose type derives from a modeled BCL type
+    /// (an in-module exception's `System.Exception` state), set by its base
+    /// constructor.
+    pub native_base: Option<Native>,
 }
 
 impl ObjectState {
@@ -361,6 +365,7 @@ impl ObjectState {
         Self {
             ty,
             fields: Vec::new(),
+            native_base: None,
         }
     }
 

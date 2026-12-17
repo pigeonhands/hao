@@ -195,32 +195,68 @@ pub(crate) fn is_pointer_write(op: OpCode) -> bool {
 /// effect): the value, array and pointer classes above, plus the checked
 /// conversions (an out-of-range source yields `Unknown` rather than a value).
 pub(crate) fn is_emulated(op: OpCode) -> bool {
-    use OpCode::*;
     is_value(op)
         || is_array(op)
         || is_pointer_read(op)
         || is_pointer_write(op)
+        || is_checked_conversion(op)
+}
+
+/// The checked conversions `conv.ovf.*`: an out-of-range source throws
+/// `OverflowException`.
+pub(crate) fn is_checked_conversion(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        Conv_Ovf_I1
+            | Conv_Ovf_I1_Un
+            | Conv_Ovf_U1
+            | Conv_Ovf_U1_Un
+            | Conv_Ovf_I2
+            | Conv_Ovf_I2_Un
+            | Conv_Ovf_U2
+            | Conv_Ovf_U2_Un
+            | Conv_Ovf_I4
+            | Conv_Ovf_I4_Un
+            | Conv_Ovf_U4
+            | Conv_Ovf_U4_Un
+            | Conv_Ovf_I8
+            | Conv_Ovf_I8_Un
+            | Conv_Ovf_U8
+            | Conv_Ovf_U8_Un
+            | Conv_Ovf_I
+            | Conv_Ovf_I_Un
+            | Conv_Ovf_U
+            | Conv_Ovf_U_Un
+    )
+}
+
+/// Integer operations that throw on some operands: division and remainder
+/// (`DivideByZeroException`, or `OverflowException` for `MIN / -1`) and the
+/// checked arithmetic and conversions (`OverflowException`).
+pub(crate) fn can_fault(op: OpCode) -> bool {
+    use OpCode::*;
+    is_checked_conversion(op)
         || matches!(
             op,
-            Conv_Ovf_I1
-                | Conv_Ovf_I1_Un
-                | Conv_Ovf_U1
-                | Conv_Ovf_U1_Un
-                | Conv_Ovf_I2
-                | Conv_Ovf_I2_Un
-                | Conv_Ovf_U2
-                | Conv_Ovf_U2_Un
-                | Conv_Ovf_I4
-                | Conv_Ovf_I4_Un
-                | Conv_Ovf_U4
-                | Conv_Ovf_U4_Un
-                | Conv_Ovf_I8
-                | Conv_Ovf_I8_Un
-                | Conv_Ovf_U8
-                | Conv_Ovf_U8_Un
-                | Conv_Ovf_I
-                | Conv_Ovf_I_Un
-                | Conv_Ovf_U
-                | Conv_Ovf_U_Un
+            Div | Div_Un
+                | Rem
+                | Rem_Un
+                | Add_Ovf
+                | Add_Ovf_Un
+                | Sub_Ovf
+                | Sub_Ovf_Un
+                | Mul_Ovf
+                | Mul_Ovf_Un
         )
+}
+
+/// The opcodes of exception handling: `throw`, `rethrow`, `leave`,
+/// `endfinally` and `endfilter`.
+pub(crate) fn is_exception_flow(op: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        op,
+        Throw | Rethrow | Leave | Leave_S | Endfinally | Endfilter
+    )
 }

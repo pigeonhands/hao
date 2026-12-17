@@ -24,8 +24,8 @@ Two layers share one [`Value`] model:
   blobs), a modeled `MemoryStream`, `DeflateStream`/`GZipStream` decompression (`compression`
   feature), and the pure `Encoding`/`Buffer` helpers.
 
-This is a *static-analysis* evaluator, not a conformant CLR: no GC, threading, reflection or
-exception semantics, and it models only the BCL surface analysis needs.
+This is a *static-analysis* evaluator, not a conformant CLR: no GC, threading or reflection,
+and it models only the BCL surface analysis needs.
 
 Because the input IL is untrusted, resource use is bounded by `VmLimits` on `VmOptions`
 (`VmOptions::limits`): a **cumulative** step budget across nested calls (so a non-terminating
@@ -273,9 +273,28 @@ in-module object's type is walked through its base types and interfaces. An arra
 `System.Array` and an array type with the same element type. `castclass` hands back its operand,
 and so does `isinst` on a match; otherwise `isinst` gives `null`.
 
-A run stops on a cast that would throw `InvalidCastException`, and on a cast whose answer
-depends on a type the VM can't see, such as a BCL interface. An unknown value passes through
+A cast that fails throws `InvalidCastException`. A run stops on a cast whose answer depends on
+a type the VM can't see, such as a BCL interface. An unknown value passes through
 `castclass` as unknown, the same assumption the VM makes about the results of unmodeled calls.
+
+## Exceptions
+
+`try` blocks work as in the runtime. A `throw` goes to the innermost `catch` whose type the
+exception is, or whose filter accepts it. The `finally` and `fault` blocks of the regions it
+leaves run first, innermost first. `leave` runs the `finally` blocks it exits, and `rethrow`
+throws the caught exception again. An exception no handler of a method catches leaves it for the
+caller's handlers.
+
+BCL exceptions are modeled: `new InvalidOperationException("…")`, `Exception.Message`, and the
+hierarchy a `catch (ArgumentException)` matches against. An in-module exception type keeps the
+message its base constructor got. The runtime's own faults throw too: a failed cast, `throw
+null`, integer division by zero, and overflow in checked arithmetic and conversions.
+
+`catch (Exception)` and `catch (object)` take any exception, even one whose value the VM doesn't
+know, such as the result of an unmodeled call. A more specific `catch` stops the run on such an
+exception, since the VM can't tell whether it matches. An exception nothing catches makes the
+`*_explained` entry points return `VmError::Threw`, describing it as
+`System.InvalidOperationException: boom`.
 
 ## Math and conversions
 

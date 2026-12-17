@@ -367,18 +367,6 @@ fn static_fields_shared_across_runs() {
     assert_eq!(eval(&reader, &[]), None);
     assert!(!is_interpretable(&reader));
     assert!(is_interpretable_with_statics(&reader));
-    // Exception handling stays out of both.
-    let guarded = MethodBody {
-        exception_handlers: vec![hao::dotnet::il::ExceptionHandler {
-            kind: hao::dotnet::il::HandlerKind::Finally,
-            try_start: hao::dotnet::il::Label(0),
-            try_end: hao::dotnet::il::Label(1),
-            handler_start: hao::dotnet::il::Label(1),
-            handler_end: hao::dotnet::il::Label(2),
-        }],
-        ..reader.clone()
-    };
-    assert!(!is_interpretable_with_statics(&guarded));
     // Before the writer runs, the static is unknown.
     assert_eq!(eval_with_statics(&reader, &[], &mut statics), None);
     // Run the writer, then the reader sees 42 and folds to 43.

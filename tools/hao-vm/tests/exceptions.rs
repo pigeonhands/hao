@@ -1,0 +1,343 @@
+//! Exception handling: `throw`, `catch` by type, `finally` on every exit,
+//! filters, `rethrow`, exceptions crossing calls, runtime faults that throw,
+//! and an exception no handler catches.
+
+use hao::dotnet::entries::TypeDefOrRef;
+use hao::dotnet::il::{Emitter, ExceptionHandler, HandlerKind, Label, MemberToken, OpCode};
+use hao::prelude::well_known::{
+    ArgumentExceptionMethod, ExceptionMethod, InvalidOperationExceptionMethod, SystemType,
+};
+use hao::prelude::*;
+use hao_vm::{run_method, run_method_explained, Value, VmError};
+
+fn module() -> Module {
+    Module::new("Eh", ModuleKind::Dll, TargetRuntime::NetCore(9))
+}
+
+/// `static <ret> name(int arg) { <body> }`.
+fn method(
+    module: &mut Module,
+    name: &str,
+    ret: TypeSig,
+    body: impl FnOnce(&mut Emitter) + 'static,
+) -> Entry<Method> {
+    let holder = module.add_static_class("Eh", name).unwrap();
+    holder.add_method(
+        Method::public_static(name, MethodSig::new_static(ret, vec![TypeSig::INT32]))
+            .with_body(Emitter::build(body)),
+    )
+}
+
+/// `try { body } finally { finally }`.
+fn try_finally(
+    e: &mut Emitter,
+    body: impl FnOnce(&mut Emitter),
+    finally: impl FnOnce(&mut Emitter),
+) {
+    let (start, handler, end) = (e.label(), e.label(), e.label());
+    e.mark(start);
+    body(e);
+    e.branch(OpCode::Leave, end);
+    e.mark(handler);
+    finally(e);
+    e.op(OpCode::Endfinally);
+    e.mark(end);
+    e.exception_handler(None, start, handler, handler, end);
+}
+
+/// The BCL types and members the tests throw and catch.
+struct Bcl {
+    exception: TypeDefOrRef,
+    invalid_operation: TypeDefOrRef,
+    argument: TypeDefOrRef,
+    new_invalid_operation: MemberToken,
+    new_argument: MemberToken,
+    message: MemberToken,
+}
+
+fn bcl(module: &mut Module) -> Bcl {
+    Bcl {
+        exception: module.corlib_type(SystemType::Exception).unwrap(),
+        invalid_operation: module
+            .corlib_type(SystemType::InvalidOperationException)
+            .unwrap(),
+        argument: module.corlib_type(SystemType::ArgumentException).unwrap(),
+        new_invalid_operation: module
+            .import_well_known_method(InvalidOperationExceptionMethod::NewMessage)
+            .unwrap(),
+        new_argument: module
+            .import_well_known_method(ArgumentExceptionMethod::NewMessage)
+            .unwrap(),
+        message: module
+            .import_well_known_method(ExceptionMethod::GetMessage)
+            .unwrap(),
+    }
+}
+
+#[test]
+fn a_catch_takes_a_matching_exception_with_its_message() {
+    // try {
+    //     try { throw new InvalidOperationException("boom"); }
+    //     catch (ArgumentException) { return "argument"; }
+    // } catch (InvalidOperationException e) { return e.Message; }
+    let mut module = module();
+    let b = bcl(&mut module);
+    let m = method(&mut module, "Catch", TypeSig::STRING, move |e| {
+        let result = e.declare_local(TypeSig::STRING);
+        let outer_body = |e: &mut Emitter| {
+            e.try_catch(
+                b.argument.clone(),
+                |e| {
+                    e.ldstr("boom").newobj(b.new_invalid_operation.clone());
+                    e.op(OpCode::Throw);
+                },
+                |e| {
+                    e.pop().ldstr("argument").stloc(result);
+                },
+            );
+        };
+        e.try_catch(b.invalid_operation.clone(), outer_body, |e| {
+            e.callvirt(b.message.clone()).stloc(result);
+        });
+        e.ldloc(result).ret();
+    });
+    assert_eq!(
+        run_method(&m, &[Value::I32(0)]),
+        Some(Value::Str("boom".into()))
+    );
+}
+
+#[test]
+fn finally_runs_on_leave_and_before_an_outer_catch() {
+    // int x = 1; try { x *= 10; } finally { x += 2; } return x;   // 12
+    let mut module = module();
+    let leave = method(&mut module, "Leave", TypeSig::INT32, |e| {
+        let x = e.declare_local(TypeSig::INT32);
+        e.ldc_i4(1).stloc(x);
+        try_finally(
+            e,
+            |e| {
+                e.ldloc(x).ldc_i4(10).op(OpCode::Mul).stloc(x);
+            },
+            |e| {
+                e.ldloc(x).ldc_i4(2).op(OpCode::Add).stloc(x);
+            },
+        );
+        e.ldloc(x).ret();
+    });
+    assert_eq!(run_method(&leave, &[Value::I32(0)]), Some(Value::I32(12)));
+
+    // int x = 1;
+    // try { try { throw new ArgumentException("a"); } finally { x += 2; } }
+    // catch (Exception) { x *= 10; }
+    // return x;   // 30: the finally ran first
+    let b = bcl(&mut module);
+    let unwind = method(&mut module, "Unwind", TypeSig::INT32, move |e| {
+        let x = e.declare_local(TypeSig::INT32);
+        e.ldc_i4(1).stloc(x);
+        e.try_catch(
+            b.exception.clone(),
+            |e| {
+                try_finally(
+                    e,
+                    |e| {
+                        e.ldstr("a").newobj(b.new_argument.clone());
+                        e.op(OpCode::Throw);
+                    },
+                    |e| {
+                        e.ldloc(x).ldc_i4(2).op(OpCode::Add).stloc(x);
+                    },
+                );
+            },
+            |e| {
+                e.pop().ldloc(x).ldc_i4(10).op(OpCode::Mul).stloc(x);
+            },
+        );
+        e.ldloc(x).ret();
+    });
+    assert_eq!(run_method(&unwind, &[Value::I32(0)]), Some(Value::I32(30)));
+}
+
+#[test]
+fn an_exception_crosses_calls_and_in_module_types_derive_from_bcl_ones() {
+    // class MyError : Exception { MyError(string m) : base(m) {} }
+    // static void Fail() { throw new MyError("mine"); }
+    // try { try { Fail(); } catch (InvalidOperationException) { return "wrong"; } }
+    // catch (Exception e) { return e.Message; }
+    let mut module = module();
+    let b = bcl(&mut module);
+    let base_ctor = module
+        .import_well_known_method(ExceptionMethod::NewMessage)
+        .unwrap();
+    let my_error = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Eh",
+        "MyError",
+        Some(b.exception.clone()),
+    ));
+    let ctor = my_error.add_method(Method::new_ctor(vec![TypeSig::STRING]).with_body(
+        Emitter::build(move |e| {
+            e.ldarg(0).ldarg(1).call(base_ctor).ret();
+        }),
+    ));
+    let fail = method(&mut module, "Fail", TypeSig::VOID, move |e| {
+        e.ldstr("mine").newobj(ctor).op(OpCode::Throw);
+    });
+    let m = method(&mut module, "Caller", TypeSig::STRING, move |e| {
+        let result = e.declare_local(TypeSig::STRING);
+        let inner = |e: &mut Emitter| {
+            e.try_catch(
+                b.invalid_operation.clone(),
+                |e| {
+                    e.ldc_i4(0).call(fail);
+                },
+                |e| {
+                    e.pop().ldstr("wrong").stloc(result);
+                },
+            );
+        };
+        e.try_catch(b.exception.clone(), inner, |e| {
+            e.callvirt(b.message.clone()).stloc(result);
+        });
+        e.ldloc(result).ret();
+    });
+    assert_eq!(
+        run_method(&m, &[Value::I32(0)]),
+        Some(Value::Str("mine".into()))
+    );
+}
+
+#[test]
+fn runtime_faults_throw_catchable_exceptions() {
+    // try { return 10 / d; } catch (ArithmeticException) { return -1; }
+    let mut module = module();
+    let arithmetic = module.corlib_type(SystemType::ArithmeticException).unwrap();
+    let divide = method(&mut module, "Divide", TypeSig::INT32, move |e| {
+        let result = e.declare_local(TypeSig::INT32);
+        e.try_catch(
+            arithmetic,
+            |e| {
+                e.ldc_i4(10).ldarg(0).op(OpCode::Div).stloc(result);
+            },
+            |e| {
+                e.pop().ldc_i4(-1).stloc(result);
+            },
+        );
+        e.ldloc(result).ret();
+    });
+    assert_eq!(run_method(&divide, &[Value::I32(2)]), Some(Value::I32(5)));
+    assert_eq!(run_method(&divide, &[Value::I32(0)]), Some(Value::I32(-1)));
+
+    // try { (string)(object)new int[1]; return 0; } catch (InvalidCastException) { return 1; }
+    let int = module.corlib_type(SystemType::Int32).unwrap();
+    let string = module.corlib_type(SystemType::String).unwrap();
+    let invalid_cast = module
+        .corlib_type(SystemType::InvalidCastException)
+        .unwrap();
+    let cast = method(&mut module, "Cast", TypeSig::INT32, move |e| {
+        let result = e.declare_local(TypeSig::INT32);
+        e.try_catch(
+            invalid_cast,
+            |e| {
+                e.ldc_i4(1).newarr(int).castclass(string).pop();
+                e.ldc_i4(0).stloc(result);
+            },
+            |e| {
+                e.pop().ldc_i4(1).stloc(result);
+            },
+        );
+        e.ldloc(result).ret();
+    });
+    assert_eq!(run_method(&cast, &[Value::I32(0)]), Some(Value::I32(1)));
+}
+
+#[test]
+fn rethrow_reaches_the_outer_handler() {
+    // int x = 0;
+    // try { try { throw new ArgumentException("a"); } catch (Exception) { x = 1; throw; } }
+    // catch (ArgumentException) { x += 10; }
+    // return x;   // 11
+    let mut module = module();
+    let b = bcl(&mut module);
+    let m = method(&mut module, "Rethrow", TypeSig::INT32, move |e| {
+        let x = e.declare_local(TypeSig::INT32);
+        let inner = |e: &mut Emitter| {
+            e.try_catch(
+                b.exception.clone(),
+                |e| {
+                    e.ldstr("a").newobj(b.new_argument.clone());
+                    e.op(OpCode::Throw);
+                },
+                |e| {
+                    e.pop().ldc_i4(1).stloc(x).op(OpCode::Rethrow);
+                },
+            );
+        };
+        e.try_catch(b.argument.clone(), inner, |e| {
+            e.pop().ldloc(x).ldc_i4(10).op(OpCode::Add).stloc(x);
+        });
+        e.ldloc(x).ret();
+    });
+    assert_eq!(run_method(&m, &[Value::I32(0)]), Some(Value::I32(11)));
+}
+
+#[test]
+fn a_filter_decides_whether_its_handler_runs() {
+    // try { throw new InvalidOperationException("x"); }
+    // catch when (arg != 0) { return 1; }
+    // catch (Exception) { return 2; }
+    let mut module = module();
+    let b = bcl(&mut module);
+    let exception = b.exception.clone();
+    let holder = module.add_static_class("Eh", "Filter").unwrap();
+    let mut body = Emitter::build(move |e| {
+        let (result, end) = (e.declare_local(TypeSig::INT32), e.label());
+        // 0..3: the protected block.
+        e.ldstr("x").newobj(b.new_invalid_operation.clone());
+        e.op(OpCode::Throw);
+        // 3..6: the filter.
+        e.pop().ldarg(0).op(OpCode::Endfilter);
+        // 6..10: the filtered handler.
+        e.pop().ldc_i4(1).stloc(result).branch(OpCode::Leave, end);
+        // 10..14: the catch.
+        e.pop().ldc_i4(2).stloc(result).branch(OpCode::Leave, end);
+        e.mark(end);
+        e.ldloc(result).ret();
+    });
+    let region = |kind, handler_start, handler_end| ExceptionHandler {
+        kind,
+        try_start: Label(0),
+        try_end: Label(3),
+        handler_start: Label(handler_start),
+        handler_end: Label(handler_end),
+    };
+    body.exception_handlers = vec![
+        region(HandlerKind::Filter(Label(3)), 6, 10),
+        region(HandlerKind::Catch(exception), 10, 14),
+    ];
+    let m = holder.add_method(
+        Method::public_static(
+            "Filter",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(body),
+    );
+    assert_eq!(run_method(&m, &[Value::I32(1)]), Some(Value::I32(1)));
+    assert_eq!(run_method(&m, &[Value::I32(0)]), Some(Value::I32(2)));
+}
+
+#[test]
+fn an_uncaught_exception_is_reported() {
+    let mut module = module();
+    let b = bcl(&mut module);
+    let m = method(&mut module, "Throws", TypeSig::INT32, move |e| {
+        e.ldstr("boom").newobj(b.new_invalid_operation.clone());
+        e.op(OpCode::Throw);
+    });
+    match run_method_explained(&m, &[Value::I32(0)]) {
+        Err(VmError::Threw(exception)) => {
+            assert_eq!(exception, "System.InvalidOperationException: boom")
+        }
+        other => panic!("expected an uncaught exception, got {other:?}"),
+    }
+}

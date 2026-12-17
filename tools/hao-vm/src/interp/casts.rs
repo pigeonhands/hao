@@ -11,6 +11,7 @@ use hao::dotnet::entries::{Entry, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, Operand};
 use hao::prelude::well_known::{SystemType, WellKnown};
 
+use crate::intrinsics::exceptions;
 use crate::value::{FloatWidth, Value};
 
 /// The type a `castclass`/`isinst` names.
@@ -76,6 +77,10 @@ pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
             let have = array.borrow().elem.clone()?;
             (have == **want).then_some(true)
         }
+        Value::Native(_) => {
+            let exception = exceptions::exception_of(value)?;
+            exceptions::exception_instance_of(exception.ty, target)
+        }
         Value::I32(_) | Value::I64(_) | Value::F64(..) => {
             if target.is_system_type(SystemType::ValueType) {
                 Some(true)
@@ -108,10 +113,17 @@ fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
             Some(base) if same(base) => return Some(true),
             Some(base) => {
                 let next = base.resolve();
-                // A BCL base other than `System.Object` has ancestors not
-                // visible here.
                 if next.is_none() && !base.is_system_type(SystemType::Object) {
-                    unresolved = true;
+                    match bcl_exception(base) {
+                        // A BCL exception base: its ancestors are known.
+                        Some(ty) => match exceptions::exception_instance_of(ty, target) {
+                            Some(true) => return Some(true),
+                            Some(false) => {}
+                            None => unresolved = true,
+                        },
+                        // Another BCL base has ancestors not visible here.
+                        None => unresolved = true,
+                    }
                 }
                 next
             }
@@ -134,6 +146,14 @@ fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
         }
     }
     (!unresolved).then_some(false)
+}
+
+/// The BCL exception type `ty` names, if it names one.
+fn bcl_exception(ty: &TypeDefOrRef) -> Option<SystemType> {
+    match ty.well_known()? {
+        WellKnown::System(t) if exceptions::is_exception(t) => Some(t),
+        _ => None,
+    }
 }
 
 /// A boxed scalar against a primitive type: `Some(true)` when the value's kind

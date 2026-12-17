@@ -14,6 +14,7 @@ mod collections;
 #[cfg(feature = "hashing")]
 mod crypto;
 mod env;
+pub(crate) mod exceptions;
 mod fields;
 pub(crate) use fields::external_static;
 mod io;
@@ -43,6 +44,10 @@ pub(crate) enum Intrinsic {
     Collections(collections::Op),
     Reflection(reflection::Op),
     Env(env::Op),
+    /// An in-module exception's call to a BCL exception's base constructor.
+    ExceptionBaseCtor(hao::prelude::well_known::SystemType),
+    /// `Exception.Message`.
+    ExceptionMessage,
     Threading(threading::Op),
     #[cfg(feature = "hashing")]
     Crypto(crypto::Op),
@@ -56,6 +61,9 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         return None;
     };
     use hao::prelude::well_known::WellKnownMethod as W;
+    if let Some(ty) = exceptions::exception_ctor(insn) {
+        return Some(Intrinsic::ExceptionBaseCtor(ty));
+    }
     let wk = token.well_known_method()?;
     Some(match wk {
         W::RuntimeHelpers(m) => Intrinsic::RuntimeHelpers(runtime_helpers::recognize(m)?),
@@ -94,6 +102,9 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::MethodBase(m) => Intrinsic::Reflection(reflection::recognize_methodbase(m)?),
         W::FieldInfo(m) => Intrinsic::Reflection(reflection::recognize_fieldinfo(m)?),
         W::Environment(m) => Intrinsic::Env(env::recognize(m)?),
+        W::Exception(hao::prelude::well_known::ExceptionMethod::GetMessage) => {
+            Intrinsic::ExceptionMessage
+        }
         W::Interlocked(m) => Intrinsic::Threading(threading::interlocked(m)?),
         W::Volatile(m) => Intrinsic::Threading(threading::volatile(m)?),
         W::Monitor(m) => Intrinsic::Threading(threading::monitor(m)?),
@@ -129,6 +140,8 @@ pub(crate) fn apply(
         Intrinsic::Collections(op) => collections::apply(op, emu, insn),
         Intrinsic::Reflection(op) => reflection::apply(op, emu, code, pc),
         Intrinsic::Env(op) => env::apply(op, emu, host.env),
+        Intrinsic::ExceptionBaseCtor(ty) => exceptions::base_ctor(ty, insn, emu),
+        Intrinsic::ExceptionMessage => exceptions::get_message(emu),
         Intrinsic::Threading(op) => threading::apply(op, emu, insn),
         #[cfg(feature = "hashing")]
         Intrinsic::Crypto(op) => crypto::apply(op, emu),
@@ -145,6 +158,7 @@ pub(crate) enum Ctor {
     StringBuilder,
     String,
     Collection(collections::Ctor),
+    Exception(hao::prelude::well_known::SystemType),
 }
 
 /// The modeled constructor a `newobj` calls, if any.
@@ -162,6 +176,9 @@ pub(crate) fn recognize_ctor(insn: &Instruction) -> Option<Ctor> {
     if system::is_string_ctor(insn) {
         return Some(Ctor::String);
     }
+    if let Some(ty) = exceptions::exception_ctor(insn) {
+        return Some(Ctor::Exception(ty));
+    }
     collections::recognize_ctor(insn).map(Ctor::Collection)
 }
 
@@ -175,6 +192,7 @@ pub(crate) fn construct(ctor: Ctor, insn: &Instruction, emu: &mut Emulator) -> O
         Ctor::StringBuilder => text::newobj_stringbuilder(insn, emu),
         Ctor::String => system::newobj_string(insn, emu),
         Ctor::Collection(c) => collections::construct(c, insn, emu),
+        Ctor::Exception(ty) => exceptions::construct(ty, insn, emu),
     }
 }
 
