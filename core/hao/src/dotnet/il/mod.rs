@@ -47,8 +47,8 @@ pub use analysis::CallArg;
 pub use callchain::ChainImports;
 pub use constant::Const;
 pub use debug::{
-    Document, DocumentHash, DocumentLanguage, HashAlgorithm, LocalScope, LocalVariable,
-    MethodDebug, SequencePoint, SourceSpan,
+    CustomDebugInformationKind, Document, DocumentHash, DocumentLanguage, HashAlgorithm,
+    LocalScope, LocalVariable, MethodDebug, SequencePoint, SourceSpan,
 };
 pub use emit::{EmitCall, EmitType};
 pub use emitter::{EmitLabel, Emitter};

@@ -12,7 +12,7 @@ pub mod module;
 pub mod signature;
 mod writer;
 
-pub use md::pdb::{PdbStreamHeader, PortablePdb, SequencePointInfo};
+pub use md::pdb::{CustomDebugInfo, PdbStreamHeader, PortablePdb, SequencePointInfo};
 pub use metadata::{Metadata, MetadataLoadOptions};
 pub use module::Module;
 #[cfg(feature = "signing")]
