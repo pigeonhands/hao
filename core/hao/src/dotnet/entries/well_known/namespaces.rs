@@ -10,7 +10,9 @@ well_known_namespaces! {
     // "<namespace>" => Variant(SubEnum) [nested { Enclosing => NVariant(NSub), .. }]
     "System" => System(SystemType),
     "System.Runtime.CompilerServices" => SystemRuntimeCompilerServices(SystemRuntimeCompilerServicesType),
-    "System.Collections.Generic" => SystemCollectionsGeneric(SystemCollectionsGenericType),
+    "System.Collections.Generic" => SystemCollectionsGeneric(SystemCollectionsGenericType) nested {
+        List_1 => ListNested(ListNestedType),
+    },
     "System.Collections" => SystemCollections(SystemCollectionsType),
     "System.Collections.ObjectModel" => SystemCollectionsObjectModel(SystemCollectionsObjectModelType),
     "System.Collections.Specialized" => SystemCollectionsSpecialized(SystemCollectionsSpecializedType),

@@ -110,6 +110,23 @@ pub trait NativeObject: std::any::Any + std::fmt::Debug {
     fn as_object_virtual(&self) -> Option<&dyn VirtualDispatch<ObjectVirtual>> {
         None
     }
+
+    /// This object viewed as an enumerable collection, if it is one: what lets
+    /// `foreach`, `AddRange` and the collection constructors read any modeled
+    /// collection. The default is `None`.
+    fn as_collection(&self) -> Option<&dyn Collection> {
+        None
+    }
+}
+
+/// A modeled collection's contents, in enumeration order, plus a version that
+/// changes on every mutation, so an enumerator can detect that its source was
+/// modified while it was being walked.
+pub trait Collection {
+    /// The elements, in the order `foreach` visits them.
+    fn items(&self) -> Vec<Value>;
+    /// Bumped by every mutation.
+    fn version(&self) -> u64;
 }
 
 /// A native object's overrides of one *group* of virtual BCL methods, dispatched
@@ -165,6 +182,13 @@ impl Native {
     pub fn object_virtual(&self, method: ObjectVirtual, args: &[Value]) -> Option<Value> {
         let borrow = self.0.borrow();
         borrow.as_object_virtual()?.dispatch(method, args)
+    }
+
+    /// Runs `f` over the held object viewed as a [`Collection`], or returns
+    /// `None` if it isn't one.
+    pub fn collection<R>(&self, f: impl FnOnce(&dyn Collection) -> R) -> Option<R> {
+        let borrow = self.0.borrow();
+        borrow.as_collection().map(f)
     }
 }
 

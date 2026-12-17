@@ -58,12 +58,7 @@ pub(super) fn call_ok(insn: &Instruction) -> bool {
         OpCode::Call | OpCode::Callvirt => {
             intrinsics::recognize(insn).is_some() || call_target_ok(insn)
         }
-        OpCode::Newobj => {
-            intrinsics::is_memorystream_ctor(insn)
-                || intrinsics::is_stringbuilder_ctor(insn)
-                || intrinsics::is_string_ctor(insn)
-                || call_target_ok(insn)
-        }
+        OpCode::Newobj => intrinsics::recognize_ctor(insn).is_some() || call_target_ok(insn),
         _ => false,
     }
 }

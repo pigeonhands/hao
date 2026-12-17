@@ -14,10 +14,10 @@
 //! where a type is a primitive (`void`, `bool`, `char`, `i8`/`i16`/`i32`/`i64`,
 //! `u8`/`u16`/`u32`/`u64`, `f32`, `f64`, `nint`), `string`, `object`, a class
 //! type `{ <WellKnown> }`, a value type `(valuetype { <WellKnown> })` or an
-//! array `[..]`.
+//! array `[..]`; `(byref T)` is a `ref`/`out` parameter.
 
 use super::{
-    StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
+    ListNestedType, StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
     SystemDiagnosticsType, SystemIoCompressionType, SystemIoType, SystemReflectionType,
     SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
     SystemSecurityCryptographyType, SystemTextType, SystemThreadingTasksType, SystemThreadingType,
@@ -315,14 +315,51 @@ pub enum IEnumeratorTMethod {
 pub enum ListTMethod {
     #[sig(instance ".ctor" () -> void)]
     New,
+    #[sig(instance ".ctor" (i32) -> void)]
+    NewCapacity,
+    #[sig(instance ".ctor" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (typegeneric T))) -> void)]
+    NewFrom,
     #[sig(instance "Add" ((typegeneric T)) -> void)]
     Add,
+    #[sig(instance "AddRange" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (typegeneric T))) -> void)]
+    AddRange,
+    #[sig(instance "Insert" (i32, (typegeneric T)) -> void)]
+    Insert,
+    #[sig(instance "Remove" ((typegeneric T)) -> bool)]
+    Remove,
+    #[sig(instance "RemoveAt" (i32) -> void)]
+    RemoveAt,
     #[sig(instance "get_Item" (i32) -> (typegeneric T))]
     GetItem,
+    #[sig(instance "set_Item" (i32, (typegeneric T)) -> void)]
+    SetItem,
     #[sig(instance "get_Count" () -> i32)]
     GetCount,
+    #[sig(instance "Contains" ((typegeneric T)) -> bool)]
+    Contains,
+    #[sig(instance "IndexOf" ((typegeneric T)) -> i32)]
+    IndexOf,
+    #[sig(instance "Clear" () -> void)]
+    Clear,
+    #[sig(instance "Reverse" () -> void)]
+    Reverse,
     #[sig(instance "ToArray" () -> [(typegeneric T)])]
     ToArray,
+    #[sig(instance "GetEnumerator" () -> (inst { ListNestedType::Enumerator } (typegeneric T)))]
+    GetEnumerator,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = ListNestedType::Enumerator, member_of = WellKnownMethod::ListEnumerator, type_generics(T))]
+pub enum ListEnumeratorMethod {
+    #[sig(instance "MoveNext" () -> bool)]
+    MoveNext,
+    #[sig(instance "get_Current" () -> (typegeneric T))]
+    GetCurrent,
+    #[sig(instance "Dispose" () -> void)]
+    Dispose,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -332,12 +369,89 @@ pub enum ListTMethod {
 pub enum DictionaryTMethod {
     #[sig(instance ".ctor" () -> void)]
     New,
+    #[sig(instance ".ctor" (i32) -> void)]
+    NewCapacity,
+    #[sig(instance "Add" ((typegeneric TKey), (typegeneric TValue)) -> void)]
+    Add,
     #[sig(instance "set_Item" ((typegeneric TKey), (typegeneric TValue)) -> void)]
     SetItem,
     #[sig(instance "get_Item" ((typegeneric TKey)) -> (typegeneric TValue))]
     GetItem,
     #[sig(instance "ContainsKey" ((typegeneric TKey)) -> bool)]
     ContainsKey,
+    #[sig(instance "TryGetValue" ((typegeneric TKey), (byref (typegeneric TValue))) -> bool)]
+    TryGetValue,
+    #[sig(instance "Remove" ((typegeneric TKey)) -> bool)]
+    Remove,
+    #[sig(instance "get_Count" () -> i32)]
+    GetCount,
+    #[sig(instance "Clear" () -> void)]
+    Clear,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsGenericType::HashSet_1, member_of = WellKnownMethod::HashSetT, type_generics(T))]
+pub enum HashSetTMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance "Add" ((typegeneric T)) -> bool)]
+    Add,
+    #[sig(instance "Remove" ((typegeneric T)) -> bool)]
+    Remove,
+    #[sig(instance "Contains" ((typegeneric T)) -> bool)]
+    Contains,
+    #[sig(instance "get_Count" () -> i32)]
+    GetCount,
+    #[sig(instance "Clear" () -> void)]
+    Clear,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsGenericType::Queue_1, member_of = WellKnownMethod::QueueT, type_generics(T))]
+pub enum QueueTMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance "Enqueue" ((typegeneric T)) -> void)]
+    Enqueue,
+    #[sig(instance "Dequeue" () -> (typegeneric T))]
+    Dequeue,
+    #[sig(instance "Peek" () -> (typegeneric T))]
+    Peek,
+    #[sig(instance "Contains" ((typegeneric T)) -> bool)]
+    Contains,
+    #[sig(instance "get_Count" () -> i32)]
+    GetCount,
+    #[sig(instance "Clear" () -> void)]
+    Clear,
+    #[sig(instance "ToArray" () -> [(typegeneric T)])]
+    ToArray,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemCollectionsGenericType::Stack_1, member_of = WellKnownMethod::StackT, type_generics(T))]
+pub enum StackTMethod {
+    #[sig(instance ".ctor" () -> void)]
+    New,
+    #[sig(instance "Push" ((typegeneric T)) -> void)]
+    Push,
+    #[sig(instance "Pop" () -> (typegeneric T))]
+    Pop,
+    #[sig(instance "Peek" () -> (typegeneric T))]
+    Peek,
+    #[sig(instance "Contains" ((typegeneric T)) -> bool)]
+    Contains,
+    #[sig(instance "get_Count" () -> i32)]
+    GetCount,
+    #[sig(instance "Clear" () -> void)]
+    Clear,
+    #[sig(instance "ToArray" () -> [(typegeneric T)])]
+    ToArray,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -884,6 +998,10 @@ well_known_methods_aggregate! {
     IEnumeratorT(IEnumeratorTMethod) on SystemCollectionsGenericType::IEnumerator_1,
     ListT(ListTMethod) on SystemCollectionsGenericType::List_1,
     DictionaryT(DictionaryTMethod) on SystemCollectionsGenericType::Dictionary_2,
+    ListEnumerator(ListEnumeratorMethod) on ListNestedType::Enumerator,
+    HashSetT(HashSetTMethod) on SystemCollectionsGenericType::HashSet_1,
+    QueueT(QueueTMethod) on SystemCollectionsGenericType::Queue_1,
+    StackT(StackTMethod) on SystemCollectionsGenericType::Stack_1,
     Task(TaskMethod) on SystemThreadingTasksType::Task,
     TaskT(TaskTMethod) on SystemThreadingTasksType::Task_1,
     Monitor(MonitorMethod) on SystemThreadingType::Monitor,

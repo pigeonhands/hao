@@ -168,34 +168,16 @@ pub(super) fn builtin_step_inner(
             emu.push(Value::Unknown);
             pc + 1
         }
-        // `newobj MemoryStream(byte[])`: wrap the byte buffer in a stream.
-        OpCode::Newobj if intrinsics::is_memorystream_ctor(insn) => {
-            intrinsics::newobj_stream(insn, emu)?;
-            pc + 1
-        }
-        // `newobj DeflateStream|GZipStream(Stream, Decompress)`: fold to a
-        // stream over the inflated bytes.
-        #[cfg(feature = "compression")]
-        OpCode::Newobj if intrinsics::is_decompress_stream_ctor(insn).is_some() => {
-            let codec =
-                intrinsics::is_decompress_stream_ctor(insn).unwrap_or(intrinsics::Codec::Deflate);
-            intrinsics::newobj_decompress_stream(insn, emu, codec)?;
-            pc + 1
-        }
-        // `newobj StringBuilder(..)`: a fresh modeled builder.
-        OpCode::Newobj if intrinsics::is_stringbuilder_ctor(insn) => {
-            intrinsics::newobj_stringbuilder(insn, emu)?;
-            pc + 1
-        }
-        // `newobj String(char[])`: build the string from the char array.
-        OpCode::Newobj if intrinsics::is_string_ctor(insn) => {
-            intrinsics::newobj_string(insn, emu)?;
-            pc + 1
-        }
         // `newobj` of an in-module type: allocate the instance and run its
         // constructor over it. A BCL type we can't model yields an `Unknown`
         // instance (its ctor args consumed per the signature).
         OpCode::Newobj => {
+            // A BCL type the interpreter models (a stream, a builder, a
+            // collection, …) is built directly.
+            if let Some(ctor) = intrinsics::recognize_ctor(insn) {
+                intrinsics::construct(ctor, insn, emu)?;
+                return Some(Step::Advance);
+            }
             match &insn.operand {
                 Operand::Token(token) if callee_method(token).is_some() => {
                     construct(insn, emu, opts, statics, depth, report)?;

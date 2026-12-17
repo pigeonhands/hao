@@ -848,6 +848,17 @@ pub enum StringBuilderNestedType {
     AppendInterpolatedStringHandler,
 }
 
+/// Well-known types nested inside `System.Collections.Generic.List<T>`.
+#[allow(non_camel_case_types, missing_docs)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[registry(namespace = "", module = SystemCollections)]
+pub enum ListNestedType {
+    #[registry(nested_in = SystemCollectionsGenericType::List_1)]
+    #[registry(value_type)]
+    Enumerator,
+}
+
 /// Well-known types in the `System.Threading.Tasks.Sources` namespace. Each variant is the .NET
 /// type name; a generic type ends in `_N` for its arity (.NET's `` `N `` suffix).
 #[allow(non_camel_case_types, missing_docs)]

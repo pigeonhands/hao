@@ -97,6 +97,8 @@ pub(crate) enum SigType {
     Generic(Ident),
     /// `(typegeneric T)` — the declaring type's generic parameter (→ `Var`).
     TypeGeneric(Ident),
+    /// `(byref T)` — a managed pointer, as a `ref`/`out` parameter.
+    ByRef(Box<SigType>),
     /// `(inst { Open } A B ..)` — a generic instance, e.g. `List<int>`.
     Inst {
         open: Box<SigType>,
@@ -116,7 +118,7 @@ impl Parse for SigType {
             braced!(inner in input);
             return Ok(SigType::Named(inner.parse()?));
         }
-        // `(generic T)` / `(typegeneric T)` / `(inst { Open } A B ..)`.
+        // `(generic T)` / `(typegeneric T)` / `(byref T)` / `(inst { Open } A B ..)`.
         if input.peek(syn::token::Paren) {
             let inner;
             parenthesized!(inner in input);
@@ -124,6 +126,7 @@ impl Parse for SigType {
             return match kw.to_string().as_str() {
                 "generic" => Ok(SigType::Generic(inner.parse()?)),
                 "typegeneric" => Ok(SigType::TypeGeneric(inner.parse()?)),
+                "byref" => Ok(SigType::ByRef(Box::new(inner.parse()?))),
                 "inst" => {
                     let open_content;
                     braced!(open_content in inner);
@@ -139,7 +142,7 @@ impl Parse for SigType {
                 }
                 other => Err(syn::Error::new(
                     kw.span(),
-                    format!("expected `generic`/`typegeneric`/`inst`, found `{other}`"),
+                    format!("expected `generic`/`typegeneric`/`byref`/`inst`, found `{other}`"),
                 )),
             };
         }
@@ -209,6 +212,10 @@ impl SigType {
             SigType::Named(expr) => {
                 // A registry type → its TypeSig (class/valuetype derived).
                 quote!(::hao::dotnet::entries::well_known::RegistryImport::import_into(#expr, module))
+            }
+            SigType::ByRef(inner) => {
+                let inner = inner.to_type_sig(method_g, type_g)?;
+                quote!((#inner).map(|ty| ::hao::dotnet::signature::TypeSig::ByRef(::std::boxed::Box::new(ty))))
             }
             SigType::Generic(name) => {
                 let idx = index(name, method_g, "method generic")?;

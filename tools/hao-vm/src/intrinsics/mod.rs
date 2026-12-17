@@ -20,11 +20,7 @@ mod runtime_helpers;
 mod system;
 mod text;
 
-#[cfg(feature = "compression")]
-pub(crate) use io::{is_decompress_stream_ctor, newobj_decompress_stream, Codec};
-pub(crate) use io::{is_memorystream_ctor, newobj_stream};
-pub(crate) use system::{is_string_ctor, newobj_string};
-pub(crate) use text::{is_stringbuilder_ctor, newobj_stringbuilder};
+pub use collections::{Dictionary, HashSet, List, Queue, Stack};
 
 use hao::dotnet::il::{Instruction, Operand};
 use hao::dotnet::signature::TypeSig;
@@ -77,6 +73,13 @@ pub(crate) fn recognize(insn: &Instruction) -> Option<Intrinsic> {
         W::DefaultInterpolatedStringHandler(m) => Intrinsic::Text(text::recognize_interp_flat(m)?),
         W::IEnumerableT(m) => Intrinsic::Collections(collections::recognize_enumerable(m)?),
         W::IEnumeratorT(m) => Intrinsic::Collections(collections::recognize_enumerator(m)?),
+        W::ListEnumerator(m) => Intrinsic::Collections(collections::recognize_list_enumerator(m)?),
+        W::IDisposable(m) => Intrinsic::Collections(collections::recognize_disposable(m)?),
+        W::ListT(m) => Intrinsic::Collections(collections::recognize_list(m)?),
+        W::DictionaryT(m) => Intrinsic::Collections(collections::recognize_dictionary(m)?),
+        W::HashSetT(m) => Intrinsic::Collections(collections::recognize_hashset(m)?),
+        W::QueueT(m) => Intrinsic::Collections(collections::recognize_queue(m)?),
+        W::StackT(m) => Intrinsic::Collections(collections::recognize_stack(m)?),
         W::MethodBase(m) => Intrinsic::Reflection(reflection::recognize_methodbase(m)?),
         W::FieldInfo(m) => Intrinsic::Reflection(reflection::recognize_fieldinfo(m)?),
         W::Environment(m) => Intrinsic::Env(env::recognize(m)?),
@@ -108,12 +111,106 @@ pub(crate) fn apply(
         Intrinsic::Text(op) => text::apply(op, emu, insn),
         Intrinsic::Io(op) => io::apply(op, emu, host.io, host.resources),
         Intrinsic::System(op) => system::apply(op, emu, insn),
-        Intrinsic::Collections(op) => collections::apply(op, emu),
+        Intrinsic::Collections(op) => collections::apply(op, emu, insn),
         Intrinsic::Reflection(op) => reflection::apply(op, emu, code, pc),
         Intrinsic::Env(op) => env::apply(op, emu, host.env),
         #[cfg(feature = "hashing")]
         Intrinsic::Crypto(op) => crypto::apply(op, emu),
     }
+}
+
+/// A BCL constructor the interpreter models: `newobj` of it builds a modeled
+/// object (a stream, a builder, a collection, …) instead of an `Unknown`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ctor {
+    MemoryStream,
+    #[cfg(feature = "compression")]
+    Decompress(io::Codec),
+    StringBuilder,
+    String,
+    Collection(collections::Ctor),
+}
+
+/// The modeled constructor a `newobj` calls, if any.
+pub(crate) fn recognize_ctor(insn: &Instruction) -> Option<Ctor> {
+    if io::is_memorystream_ctor(insn) {
+        return Some(Ctor::MemoryStream);
+    }
+    #[cfg(feature = "compression")]
+    if let Some(codec) = io::is_decompress_stream_ctor(insn) {
+        return Some(Ctor::Decompress(codec));
+    }
+    if text::is_stringbuilder_ctor(insn) {
+        return Some(Ctor::StringBuilder);
+    }
+    if system::is_string_ctor(insn) {
+        return Some(Ctor::String);
+    }
+    collections::recognize_ctor(insn).map(Ctor::Collection)
+}
+
+/// Performs a recognized constructor: pops its arguments and pushes the new
+/// object. `None` abandons the run (an argument it needed wasn't known).
+pub(crate) fn construct(ctor: Ctor, insn: &Instruction, emu: &mut Emulator) -> Option<()> {
+    match ctor {
+        Ctor::MemoryStream => io::newobj_stream(insn, emu),
+        #[cfg(feature = "compression")]
+        Ctor::Decompress(codec) => io::newobj_decompress_stream(insn, emu, codec),
+        Ctor::StringBuilder => text::newobj_stringbuilder(insn, emu),
+        Ctor::String => system::newobj_string(insn, emu),
+        Ctor::Collection(c) => collections::construct(c, insn, emu),
+    }
+}
+
+/// The value a managed pointer refers to, or `value` itself if it isn't one. A
+/// call on a value type (`List<T>.Enumerator.MoveNext`, `int.ToString`) takes
+/// its receiver by pointer, typically `&local`.
+pub(super) fn deref(emu: &Emulator, value: Value) -> Value {
+    match value {
+        Value::LocalRef(n) => emu.local(n),
+        Value::ElemRef(a, i) => a.borrow().get(i).cloned().unwrap_or(Value::Unknown),
+        Value::FieldRef(o, f) => o.borrow().load(&f),
+        other => other,
+    }
+}
+
+/// Pops a value and follows it if it is a managed pointer (see [`deref`]).
+pub(super) fn pop_deref(emu: &mut Emulator) -> Value {
+    let value = emu.pop();
+    deref(emu, value)
+}
+
+/// Stores `value` through a managed pointer (an `out`/`ref` argument). `None`
+/// if `pointer` isn't one we can resolve, since dropping the write would leave
+/// the caller's variable silently stale.
+pub(super) fn write_ref(emu: &mut Emulator, pointer: &Value, value: Value) -> Option<()> {
+    match pointer {
+        Value::LocalRef(n) => emu.set_local(*n, value),
+        Value::ElemRef(a, i) => *a.borrow_mut().get_mut(*i)? = value,
+        Value::FieldRef(o, f) => o.borrow_mut().store(f, value),
+        _ => return None,
+    }
+    Some(())
+}
+
+/// The `index`th type argument of the generic instantiation a call's declaring
+/// type is (`TValue` of `Dictionary<string, int>` is index 1), if the call
+/// names one through a `TypeSpec`.
+pub(super) fn type_arg(insn: &Instruction, index: usize) -> Option<TypeSig> {
+    use hao::dotnet::entries::MemberRefParent;
+    use hao::dotnet::il::MemberToken;
+    let MemberToken::MemberRef(r) = insn.callee()? else {
+        return None;
+    };
+    let r = r.get();
+    let MemberRefParent::TypeSpec(spec) = &r.parent else {
+        return None;
+    };
+    let arg = match &spec.get().signature {
+        TypeSig::GenericInst { args, .. } => args.get(index).cloned(),
+        _ => None,
+    };
+    arg
 }
 
 /// The generic fallback for a `call`/`callvirt`/`newobj` the interpreter doesn't

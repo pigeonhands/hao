@@ -229,6 +229,24 @@ let result = eval_with_statics(&caller, &[], &mut StaticStore::new());
 assert_eq!(result, Some(Value::I32(42)));
 ```
 
+## Collections
+
+`List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>` and `Stack<T>` are modeled as native
+objects: construction, the common mutators and queries, `foreach` (including `List<T>`'s struct
+enumerator called through `&local`), and `TryGetValue`'s `out` write. Elements compare by the
+CLR's default equality; when that can't be decided (an unknown value, a struct, a type that
+overrides `Equals`) the run stops rather than guess. So does anything that would throw: a missing
+key, a duplicate `Add`, an empty `Pop`, or modifying a collection while enumerating it. A
+collection a method returns can be read back from Rust:
+
+```rust
+use hao_vm::{List, Value};
+
+if let Some(Value::Native(list)) = result {
+    let items = list.with(|l: &List| l.items.clone());
+}
+```
+
 ## Running a decoder with shared static state
 
 [`eval_with_statics`] runs a method against a persistent static-field store, so a type's
