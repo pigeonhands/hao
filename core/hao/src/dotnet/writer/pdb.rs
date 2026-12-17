@@ -24,6 +24,11 @@ use crate::error::Result;
 /// `Valid` mask).
 const DOCUMENT: u8 = 0x30;
 const METHOD_DEBUG_INFORMATION: u8 = 0x31;
+const LOCAL_SCOPE: u8 = 0x32;
+const LOCAL_VARIABLE: u8 = 0x33;
+
+/// The MethodDef type-system table number, referenced by `LocalScope.Method`.
+const METHOD_DEF: u8 = 0x06;
 
 /// One Document table row — all columns are heap offsets.
 struct DocumentRow {
@@ -37,6 +42,32 @@ struct DocumentRow {
 struct MethodDebugRow {
     document: u32,
     sequence_points: u32,
+}
+
+/// One LocalScope table row. `variable_list`/`constant_list` are 1-based indexes
+/// of the first child row; a scope's run ends where the next scope's begins.
+struct LocalScopeRow {
+    method: u32,
+    import_scope: u32,
+    variable_list: u32,
+    constant_list: u32,
+    start_offset: u32,
+    length: u32,
+}
+
+/// One LocalVariable table row.
+struct LocalVariableRow {
+    attributes: u16,
+    index: u16,
+    name: u32,
+}
+
+/// A scope gathered before sorting: its method RID, resolved IL range and locals.
+struct PendingScope {
+    method: u32,
+    start_offset: u32,
+    length: u32,
+    locals: Vec<crate::dotnet::il::LocalVariable>,
 }
 
 impl ModuleWriter<'_> {
@@ -68,9 +99,12 @@ impl ModuleWriter<'_> {
         let mut document_rows: Vec<DocumentRow> = Vec::new();
 
         // One MethodDebugInformation row per MethodDef, in RID order, so row N
-        // describes method N. Methods with no debug info get an empty row.
+        // describes method N. Methods with no debug info get an empty row. Local
+        // scopes are gathered across all methods and sorted afterwards.
         let mut method_debug: Vec<MethodDebugRow> = Vec::with_capacity(methods.len());
-        for entry in methods {
+        let mut pending_scopes: Vec<PendingScope> = Vec::new();
+        for (i, entry) in methods.iter().enumerate() {
+            let method_rid = i as u32 + 1;
             let method = entry.get();
             let debug = method
                 .body
@@ -86,6 +120,7 @@ impl ModuleWriter<'_> {
             };
             let body = method.body.as_ref().expect("debug implies a body");
             let offsets = body_il_offsets(body)?;
+            let offset_at = |index: usize| offsets.get(index).copied().unwrap_or(0);
 
             let document = match &debug.document {
                 Some(doc) => document_rid(
@@ -107,17 +142,77 @@ impl ModuleWriter<'_> {
                 document,
                 sequence_points,
             });
+
+            for scope in &debug.scopes {
+                let start = offset_at(scope.start);
+                let end = offset_at(scope.end);
+                pending_scopes.push(PendingScope {
+                    method: method_rid,
+                    start_offset: start,
+                    length: end.saturating_sub(start),
+                    locals: scope.locals.clone(),
+                });
+            }
         }
 
-        let tables = build_tables_stream(&document_rows, &method_debug, &strings, &blobs, &guids);
+        // LocalScope must be sorted by Method, then StartOffset ascending, then
+        // Length descending — SRM binary-searches it per method.
+        pending_scopes.sort_by(|a, b| {
+            a.method
+                .cmp(&b.method)
+                .then(a.start_offset.cmp(&b.start_offset))
+                .then(b.length.cmp(&a.length))
+        });
+        let mut local_scopes: Vec<LocalScopeRow> = Vec::with_capacity(pending_scopes.len());
+        let mut local_variables: Vec<LocalVariableRow> = Vec::new();
+        for scope in &pending_scopes {
+            let variable_list = local_variables.len() as u32 + 1;
+            for local in &scope.locals {
+                local_variables.push(LocalVariableRow {
+                    attributes: 0,
+                    index: local.index,
+                    name: strings.add(&local.name),
+                });
+            }
+            local_scopes.push(LocalScopeRow {
+                method: scope.method,
+                import_scope: 0,
+                variable_list,
+                // No LocalConstant table yet, so every run is empty (points to 1).
+                constant_list: 1,
+                start_offset: scope.start_offset,
+                length: scope.length,
+            });
+        }
+
+        let method_count = methods.len() as u32;
+        let tables = build_tables_stream(
+            &document_rows,
+            &method_debug,
+            &local_scopes,
+            &local_variables,
+            method_count,
+            &strings,
+            &blobs,
+            &guids,
+        );
         let pdb_id = pdb_id_from(&tables);
 
-        // #Pdb: the id, the entry-point token, and (none, for now) referenced
-        // type-system tables. Stage 2b's LocalScope.Method will add a reference.
-        let mut pdb = Vec::with_capacity(32);
+        // #Pdb: the id, the entry-point token, the referenced type-system tables
+        // and their row counts. LocalScope.Method references MethodDef, so when
+        // any scope exists the MethodDef table and its row count are declared.
+        let (referenced, type_system_rows) = if local_scopes.is_empty() {
+            (0u64, Vec::new())
+        } else {
+            (1u64 << METHOD_DEF, vec![method_count])
+        };
+        let mut pdb = Vec::new();
         pdb.extend_from_slice(&pdb_id);
         pdb.extend_from_slice(&entry_point.to_le_bytes());
-        pdb.extend_from_slice(&0u64.to_le_bytes());
+        pdb.extend_from_slice(&referenced.to_le_bytes());
+        for rows in &type_system_rows {
+            pdb.extend_from_slice(&rows.to_le_bytes());
+        }
 
         let version = b"PDB v1.0\0".to_vec();
         let streams: [(Cow<'_, str>, Vec<u8>); 6] = [
@@ -173,10 +268,16 @@ fn document_rid(
     rows.len() as u32
 }
 
-/// Assembles the debug `#~` tables stream (Document + MethodDebugInformation).
+/// Assembles the debug `#~` tables stream (Document, MethodDebugInformation,
+/// LocalScope, LocalVariable). `method_count` sizes the LocalScope.Method column,
+/// which references the type-system MethodDef table declared in `#Pdb`.
+#[allow(clippy::too_many_arguments)]
 fn build_tables_stream(
     documents: &[DocumentRow],
     method_debug: &[MethodDebugRow],
+    local_scopes: &[LocalScopeRow],
+    local_variables: &[LocalVariableRow],
+    method_count: u32,
     strings: &StringsHeap,
     blobs: &BlobHeap,
     guids: &GuidHeap,
@@ -185,8 +286,11 @@ fn build_tables_stream(
     let big_guid = guids.data.len() / 16 > 0xFFFF;
     let big_blob = blobs.data.len() > 0xFFFF;
     let big_document = documents.len() > 0xFFFF;
+    let big_method = method_count > 0xFFFF;
+    let big_variable = local_variables.len() > 0xFFFF;
 
     let mut valid = 0u64;
+    let mut sorted = 0u64;
     let mut counts: Vec<u32> = Vec::new();
     if !documents.is_empty() {
         valid |= 1 << DOCUMENT;
@@ -195,6 +299,15 @@ fn build_tables_stream(
     if !method_debug.is_empty() {
         valid |= 1 << METHOD_DEBUG_INFORMATION;
         counts.push(method_debug.len() as u32);
+    }
+    if !local_scopes.is_empty() {
+        valid |= 1 << LOCAL_SCOPE;
+        sorted |= 1 << LOCAL_SCOPE; // sorted by method, start, length
+        counts.push(local_scopes.len() as u32);
+    }
+    if !local_variables.is_empty() {
+        valid |= 1 << LOCAL_VARIABLE;
+        counts.push(local_variables.len() as u32);
     }
 
     let mut rows = Vec::new();
@@ -208,13 +321,26 @@ fn build_tables_stream(
         push_sized(&mut rows, m.document, big_document);
         push_sized(&mut rows, m.sequence_points, big_blob);
     }
+    for s in local_scopes {
+        push_sized(&mut rows, s.method, big_method);
+        push_sized(&mut rows, s.import_scope, false); // ImportScope table: deferred (0 rows)
+        push_sized(&mut rows, s.variable_list, big_variable);
+        push_sized(&mut rows, s.constant_list, false); // LocalConstant table: deferred (0 rows)
+        rows.extend_from_slice(&s.start_offset.to_le_bytes()); // fixed uint32
+        rows.extend_from_slice(&s.length.to_le_bytes()); // fixed uint32
+    }
+    for v in local_variables {
+        rows.extend_from_slice(&v.attributes.to_le_bytes()); // fixed uint16
+        rows.extend_from_slice(&v.index.to_le_bytes()); // fixed uint16
+        push_sized(&mut rows, v.name, big_strings);
+    }
 
     let heap_sizes = (big_strings as u8) | ((big_guid as u8) << 1) | ((big_blob as u8) << 2);
     let mut out = Vec::new();
     out.extend_from_slice(&0u32.to_le_bytes()); // reserved
     out.extend_from_slice(&[2, 0, heap_sizes, 1]); // major, minor, heap sizes, reserved
     out.extend_from_slice(&valid.to_le_bytes());
-    out.extend_from_slice(&0u64.to_le_bytes()); // sorted: none
+    out.extend_from_slice(&sorted.to_le_bytes());
     for c in &counts {
         out.extend_from_slice(&c.to_le_bytes());
     }
@@ -234,7 +360,8 @@ fn encode_sequence_points(points: &[SequencePoint], offsets: &[u32]) -> Vec<u8> 
     resolved.sort_by_key(|(il, _)| *il);
 
     let mut buf = Vec::new();
-    // Header: LocalSignature RID. 0 here; Stage 2b wires the real locals sig.
+    // Header: LocalSignature RID. Left 0 (the field is informational — local
+    // names come from the LocalVariable table, which the writer emits directly).
     encode_compressed_u32(&mut buf, 0).unwrap();
 
     let mut first = true;
@@ -325,10 +452,10 @@ fn pdb_id_from(bytes: &[u8]) -> [u8; 20] {
 
 #[cfg(test)]
 mod tests {
-    use super::{DOCUMENT, METHOD_DEBUG_INFORMATION};
+    use super::{DOCUMENT, LOCAL_SCOPE, LOCAL_VARIABLE, METHOD_DEBUG_INFORMATION, METHOD_DEF};
     use crate::dotnet::entries::well_known::SystemType;
     use crate::dotnet::entries::{Method, TypeDef};
-    use crate::dotnet::il::{Document, Emitter, SourceSpan};
+    use crate::dotnet::il::{Document, Emitter, LocalVariable, SourceSpan};
     use crate::dotnet::md::streams::tables_stream::TypeAttributes;
     use crate::dotnet::module::{ModuleKind, TargetRuntime};
     use crate::dotnet::signature::{MethodSig, TypeSig};
@@ -566,5 +693,71 @@ mod tests {
         assert!(out.pdb.is_none(), "no debug info means no PDB");
         // And the PE is byte-identical to a plain write.
         assert_eq!(out.pe, module.write().unwrap());
+    }
+
+    #[test]
+    fn local_scope_declares_the_methoddef_reference_and_names_the_local() {
+        let mut module = Module::new("Scoped", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let program = module.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "Scoped",
+            "Program",
+            Some(object),
+        ));
+        program.add_method(
+            Method::public_static("M", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(|e| {
+                    let start = e.label();
+                    let end = e.label();
+                    e.mark(start);
+                    e.ldc_i4(0).stloc(0);
+                    e.mark(end);
+                    e.ret();
+                    e.local_scope(
+                        start,
+                        end,
+                        vec![LocalVariable {
+                            index: 0,
+                            name: "answer".into(),
+                        }],
+                    );
+                }),
+            ),
+        );
+
+        let out = module
+            .write_with_debug(WriterOptions::default().emit_pdb("Scoped.pdb"))
+            .expect("write with debug");
+        let pdb = out.pdb.expect("a PDB was emitted");
+        let streams = parse_streams(&pdb);
+        let find = |name: &str| streams.iter().find(|(n, _)| n == name).unwrap().1.clone();
+
+        // #Pdb declares the MethodDef type-system table (referenced by
+        // LocalScope.Method) plus its row count — 20-byte id + 4 entry-point + 8
+        // bitvector + 4 row-count = 36 bytes.
+        let pdb_stream = find("#Pdb");
+        assert_eq!(pdb_stream.len(), 36, "one referenced table row-count");
+        let referenced = u64::from_le_bytes(pdb_stream[24..32].try_into().unwrap());
+        assert_eq!(referenced, 1 << METHOD_DEF, "MethodDef is referenced");
+        assert!(
+            u32::from_le_bytes(pdb_stream[32..36].try_into().unwrap()) >= 1,
+            "MethodDef row count declared"
+        );
+
+        // The LocalScope and LocalVariable tables are present and sorted.
+        let tables = find("#~");
+        let valid = u64::from_le_bytes(tables[8..16].try_into().unwrap());
+        let sorted = u64::from_le_bytes(tables[16..24].try_into().unwrap());
+        assert_ne!(valid & (1 << LOCAL_SCOPE), 0, "LocalScope present");
+        assert_ne!(valid & (1 << LOCAL_VARIABLE), 0, "LocalVariable present");
+        assert_ne!(sorted & (1 << LOCAL_SCOPE), 0, "LocalScope marked sorted");
+
+        // The local's name lives in #Strings.
+        let strings = find("#Strings");
+        assert!(
+            strings.windows(6).any(|w| w == b"answer"),
+            "the local's name is in #Strings"
+        );
     }
 }

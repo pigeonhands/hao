@@ -278,6 +278,29 @@ pub struct PdbMethod {
     pub document: String,
     /// The method's sequence points, in IL order.
     pub sequence_points: Vec<PdbSequencePoint>,
+    /// The method's local scopes, in table order.
+    #[serde(default)]
+    pub scopes: Vec<PdbScope>,
+}
+
+/// One local scope in a [`PdbMethod`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PdbScope {
+    /// IL byte offset the scope starts at.
+    pub start_offset: u32,
+    /// Length of the scope in IL bytes.
+    pub length: u32,
+    /// The named locals in scope.
+    pub variables: Vec<PdbLocal>,
+}
+
+/// One named local variable in a [`PdbScope`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PdbLocal {
+    /// The local's slot index in the method body.
+    pub index: u32,
+    /// The name a debugger shows.
+    pub name: String,
 }
 
 /// One sequence point in a [`PdbMethod`]. A hidden point has `hidden = true` and

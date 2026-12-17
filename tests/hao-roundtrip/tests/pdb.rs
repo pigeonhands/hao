@@ -10,6 +10,7 @@
 
 use std::path::PathBuf;
 
+use hao::dotnet::il::LocalVariable;
 use hao::dotnet::WriterOptions;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
@@ -40,9 +41,21 @@ fn module_with_debug_info() -> Module {
         Method::public_static("M", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
             Emitter::build(|e| {
                 e.set_document(Document::new("Program.cs"));
+                let start = e.label();
+                let end = e.label();
+                e.mark(start);
                 e.sequence_point(span(10)).ldc_i4(1); // IL offset 0
                 e.hidden_sequence_point().pop(); // IL offset 1
                 e.sequence_point(span(11)).ret(); // IL offset 2
+                e.mark(end); // IL offset 3 (code size)
+                e.local_scope(
+                    start,
+                    end,
+                    vec![LocalVariable {
+                        index: 0,
+                        name: "x".into(),
+                    }],
+                );
             }),
         ),
     );
@@ -100,5 +113,21 @@ fn pdb_matches_srm() {
         got,
         vec![(0, false, 10), (1, true, 0), (2, false, 11)],
         "SRM reads the IL offsets and lines hao emitted"
+    );
+
+    assert_eq!(method.scopes.len(), 1, "one local scope");
+    let scope = &method.scopes[0];
+    assert_eq!(
+        (scope.start_offset, scope.length),
+        (0, 3),
+        "scope covers the whole method body"
+    );
+    assert_eq!(
+        scope.variables,
+        vec![oracle::PdbLocal {
+            index: 0,
+            name: "x".to_string(),
+        }],
+        "SRM reads the local's slot and name hao emitted"
     );
 }

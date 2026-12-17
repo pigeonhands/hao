@@ -126,30 +126,60 @@ internal static class Program
         foreach (var mh in reader.MethodDebugInformation)
         {
             var mdi = reader.GetMethodDebugInformation(mh);
-            if (mdi.SequencePointsBlob.IsNil)
+            int rid = System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber(mh);
+
+            var points = new List<PdbSequencePoint>();
+            if (!mdi.SequencePointsBlob.IsNil)
+            {
+                foreach (var sp in mdi.GetSequencePoints())
+                {
+                    points.Add(new PdbSequencePoint
+                    {
+                        Offset = sp.Offset,
+                        Hidden = sp.IsHidden,
+                        StartLine = sp.IsHidden ? 0 : sp.StartLine,
+                        StartColumn = sp.IsHidden ? 0 : sp.StartColumn,
+                        EndLine = sp.IsHidden ? 0 : sp.EndLine,
+                        EndColumn = sp.IsHidden ? 0 : sp.EndColumn,
+                    });
+                }
+            }
+
+            var mdHandle = System.Reflection.Metadata.Ecma335.MetadataTokens.MethodDefinitionHandle(rid);
+            var scopes = new List<PdbScope>();
+            foreach (var sh in reader.GetLocalScopes(mdHandle))
+            {
+                var scope = reader.GetLocalScope(sh);
+                var variables = new List<PdbLocal>();
+                foreach (var vh in scope.GetLocalVariables())
+                {
+                    var v = reader.GetLocalVariable(vh);
+                    variables.Add(new PdbLocal
+                    {
+                        Index = v.Index,
+                        Name = reader.GetString(v.Name),
+                    });
+                }
+                scopes.Add(new PdbScope
+                {
+                    StartOffset = scope.StartOffset,
+                    Length = scope.Length,
+                    Variables = variables,
+                });
+            }
+
+            if (points.Count == 0 && scopes.Count == 0)
             {
                 continue;
             }
-            var points = new List<PdbSequencePoint>();
-            foreach (var sp in mdi.GetSequencePoints())
-            {
-                points.Add(new PdbSequencePoint
-                {
-                    Offset = sp.Offset,
-                    Hidden = sp.IsHidden,
-                    StartLine = sp.IsHidden ? 0 : sp.StartLine,
-                    StartColumn = sp.IsHidden ? 0 : sp.StartColumn,
-                    EndLine = sp.IsHidden ? 0 : sp.EndLine,
-                    EndColumn = sp.IsHidden ? 0 : sp.EndColumn,
-                });
-            }
             methods.Add(new PdbMethod
             {
-                Rid = System.Reflection.Metadata.Ecma335.MetadataTokens.GetRowNumber(mh),
-                Document = points.Count > 0
+                Rid = rid,
+                Document = points.Count > 0 && !mdi.Document.IsNil
                     ? reader.GetString(reader.GetDocument(mdi.Document).Name)
                     : "",
                 SequencePoints = points,
+                Scopes = scopes,
             });
         }
         methods.Sort(static (a, b) => a.Rid.CompareTo(b.Rid));
@@ -253,6 +283,20 @@ internal sealed class PdbMethod
     public int Rid { get; set; }
     public string Document { get; set; } = "";
     public List<PdbSequencePoint> SequencePoints { get; set; } = new();
+    public List<PdbScope> Scopes { get; set; } = new();
+}
+
+internal sealed class PdbScope
+{
+    public int StartOffset { get; set; }
+    public int Length { get; set; }
+    public List<PdbLocal> Variables { get; set; } = new();
+}
+
+internal sealed class PdbLocal
+{
+    public int Index { get; set; }
+    public string Name { get; set; } = "";
 }
 
 internal sealed class PdbSequencePoint
