@@ -35,11 +35,11 @@ limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` nam
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
 
-Environment-dependent BCL values the VM can't know on its own are injectable: supply an
+Environment-dependent BCL values come from the run's environment host, which is always
+present: by default `DefaultEnv` reports fixed values (`Environment.ProcessorCount` is 1), so
+code that branches on the environment runs. To choose other values, supply your own
 `EnvProvider` in `VmOptions`'s `host` (a `Host` bundling the file-IO/resource/environment/debug
-hooks) and `Environment.ProcessorCount` folds to the value you choose
-(with none it degrades to `Unknown`, like any unmodeled call) — so a decrypter keyed on the
-environment collapses to a controlled constant.
+hooks), overriding only the methods you care about.
 
 ## Abstract emulation — fold a straight-line run
 

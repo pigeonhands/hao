@@ -3,8 +3,8 @@
 //! The interpreter must be safe to point at hostile/obfuscated input: a
 //! non-terminating loop, runaway recursion, or a huge allocation each bail with
 //! a typed [`VmError::LimitExceeded`] instead of hanging or exhausting memory.
-//! And an environment-dependent value becomes a controlled constant when a host
-//! supplies an [`EnvProvider`].
+//! And an environment-dependent value always reads as a constant: a fixed
+//! default, or whatever the host's [`EnvProvider`] reports.
 
 use hao::dotnet::il::{Emitter, Instruction, OpCode};
 use hao::prelude::well_known::{EnvironmentMethod, SystemType, WellKnownMethod};
@@ -146,7 +146,7 @@ impl EnvProvider for Cpus {
 }
 
 #[test]
-fn processor_count_folds_only_with_a_provider() {
+fn processor_count_reads_the_environment_host() {
     let mut module = Module::new("Env", ModuleKind::Dll, TargetRuntime::NetCore(9));
     let get_cpus = module
         .import_well_known_method(WellKnownMethod::Environment(
@@ -164,17 +164,17 @@ fn processor_count_folds_only_with_a_provider() {
         ),
     );
 
-    // No provider: the environment read is Unknown, so nothing folds.
-    assert!(matches!(
-        run_method_explained_with(&cpus, &[], &mut StaticStore::new(), VmOptions::default()),
-        Err(VmError::Unresolved(_))
-    ));
+    // The default environment reports one processor.
+    assert_eq!(
+        run_method_explained_with(&cpus, &[], &mut StaticStore::new(), VmOptions::default()).ok(),
+        Some(Value::I32(1))
+    );
 
-    // With a provider the predicate folds to the configured constant.
+    // A host's own environment reports its value.
     let provider = Cpus(8);
     let opts = VmOptions {
         host: Host {
-            env: Some(&provider),
+            env: &provider,
             ..Host::default()
         },
         ..VmOptions::default()
@@ -182,5 +182,38 @@ fn processor_count_folds_only_with_a_provider() {
     assert_eq!(
         run_method_explained_with(&cpus, &[], &mut StaticStore::new(), opts).ok(),
         Some(Value::I32(8))
+    );
+}
+
+#[test]
+fn a_branch_on_the_processor_count_runs_by_default() {
+    // The opaque-predicate shape: `if ((Environment.ProcessorCount | 1) != 0)`.
+    let mut module = Module::new("Env", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let get_cpus = module
+        .import_well_known_method(WellKnownMethod::Environment(
+            EnvironmentMethod::GetProcessorCount,
+        ))
+        .unwrap();
+    let holder = module.add_static_class("Env", "H").unwrap();
+    let guarded = holder.add_method(
+        Method::public_static("Guarded", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(move |e| {
+                let real = e.label();
+                e.emit(Instruction::call(get_cpus.clone()));
+                e.ldc_i4(1);
+                e.op(OpCode::Or);
+                e.branch(OpCode::Brtrue, real);
+                e.ldc_i4(-1);
+                e.ret();
+                e.mark(real);
+                e.ldc_i4(42);
+                e.ret();
+            }),
+        ),
+    );
+    assert_eq!(
+        run_method_explained_with(&guarded, &[], &mut StaticStore::new(), VmOptions::default())
+            .ok(),
+        Some(Value::I32(42))
     );
 }

@@ -49,16 +49,24 @@ pub trait ResourceProvider {
     fn resource(&self, name: &str) -> Option<Vec<u8>>;
 }
 
-/// A host for environment-dependent BCL values the interpreter would otherwise
-/// have to guess (e.g. `Environment.ProcessorCount`). Like [`FileIo`], the
-/// interpreter calls through this only when one is supplied in
-/// [`VmOptions::env`]; with none, those reads degrade to `Unknown`. Supplying one
-/// lets a deobfuscator fold an environment predicate to a concrete, controlled
-/// value — a decrypter keyed on `ProcessorCount` collapses to a constant.
+/// The environment a run sees: the values of environment-dependent BCL members
+/// such as `Environment.ProcessorCount`. A run always has one ([`Host::env`]);
+/// every method has a fixed default, so an embedder overrides only the values
+/// it wants to control.
 pub trait EnvProvider {
-    /// The value to report for `System.Environment.ProcessorCount`.
-    fn processor_count(&self) -> i32;
+    /// The value of `System.Environment.ProcessorCount`.
+    fn processor_count(&self) -> i32 {
+        1
+    }
 }
+
+/// The environment [`Host::default`] uses: every [`EnvProvider`] default.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DefaultEnv;
+
+impl EnvProvider for DefaultEnv {}
+
+static DEFAULT_ENV: DefaultEnv = DefaultEnv;
 
 /// A resource limit the interpreter stopped on (see [`VmError::LimitExceeded`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +116,7 @@ impl Default for VmLimits {
 /// touching the outside world. Bundle them here and hand the whole `Host` to the
 /// parts of the VM that model effectful calls, instead of threading four
 /// separate options.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Host<'a> {
     /// The file-read host, or `None` (the default) to keep the run fully
     /// sandboxed. When `None`, `File.ReadAllBytes`/`ReadAllText` degrade to
@@ -121,10 +129,9 @@ pub struct Host<'a> {
     /// interpret a decrypter that reads a key/blob from a manifest resource (a
     /// deobfuscator backs it with the module's own resources).
     pub resources: Option<&'a dyn ResourceProvider>,
-    /// The environment-value host, or `None` (the default). When `None`,
-    /// `Environment.ProcessorCount` and friends degrade to `Unknown`; set it to
-    /// fold an environment-keyed predicate to a concrete, controlled value.
-    pub env: Option<&'a dyn EnvProvider>,
+    /// The environment the run sees. The default, [`DefaultEnv`], reports fixed
+    /// values (one processor); supply another to control them.
+    pub env: &'a dyn EnvProvider,
     /// A debugger, or `None` (the default): sees every instruction before it
     /// executes and can change the frame, jump, or stop (see [`DebugHook`]).
     pub debug: Option<&'a dyn DebugHook>,
@@ -135,12 +142,23 @@ pub struct Host<'a> {
     pub pinvoke: Option<&'a dyn ExternHandler>,
 }
 
+impl Default for Host<'_> {
+    fn default() -> Self {
+        Self {
+            io: None,
+            resources: None,
+            env: &DEFAULT_ENV,
+            debug: None,
+            pinvoke: None,
+        }
+    }
+}
+
 impl std::fmt::Debug for Host<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Host")
             .field("io", &self.io.is_some())
             .field("resources", &self.resources.is_some())
-            .field("env", &self.env.is_some())
             .field("debug", &self.debug.is_some())
             .field("pinvoke", &self.pinvoke.is_some())
             .finish()

@@ -1,9 +1,6 @@
-//! `System.Environment` intrinsics, backed by a host-supplied [`EnvProvider`].
-//!
-//! These are the environment-dependent values the interpreter cannot know on
-//! its own (how many CPUs the target would see, …). With no provider they
-//! degrade to `Unknown` like any unmodeled BCL call; with one, a deobfuscator
-//! folds an environment-keyed predicate to a concrete, controlled value.
+//! `System.Environment` intrinsics, read from the run's [`EnvProvider`]: the
+//! environment-dependent values (how many CPUs the target sees, …) come from
+//! the host, which reports fixed defaults unless the embedder supplies its own.
 
 use hao::prelude::well_known::EnvironmentMethod;
 
@@ -24,13 +21,10 @@ pub(crate) fn recognize(m: EnvironmentMethod) -> Option<Op> {
     }
 }
 
-/// `ProcessorCount` is a no-argument static getter: push the configured value,
-/// or `Unknown` when no [`EnvProvider`] is set (so it degrades gracefully).
-pub(crate) fn apply(op: Op, emu: &mut Emulator, env: Option<&dyn EnvProvider>) -> Option<()> {
+/// `ProcessorCount` is a no-argument static getter.
+pub(crate) fn apply(op: Op, emu: &mut Emulator, env: &dyn EnvProvider) -> Option<()> {
     match op {
-        Op::ProcessorCount => {
-            emu.push(env.map_or(Value::Unknown, |e| Value::I32(e.processor_count())));
-        }
+        Op::ProcessorCount => emu.push(Value::I32(env.processor_count())),
     }
     Some(())
 }
