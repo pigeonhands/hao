@@ -14,14 +14,19 @@
 
 use crate::{
     dotnet::{
-        il::{Document, DocumentHash, DocumentLanguage, HashAlgorithm, SourceSpan},
+        il::{
+            CustomDebugInformationKind, Document, DocumentHash, DocumentLanguage, HashAlgorithm,
+            SourceSpan,
+        },
         md::{
             metadata_header::MetadataHeader,
             streams::{
                 tables_stream::{
+                    coded_tokens::{CodedToken, HasCustomDebugInformationToken},
                     metadata::{TableExistsFlags, TableRows},
-                    DocumentTableRow, LocalScopeTableRow, LocalVariableTableRow,
-                    MethodDebugInformationTableRow, TablesStreams,
+                    CustomDebugInformationTableRow, DocumentTableRow, ImportScopeTableRow,
+                    LocalConstantTableRow, LocalScopeTableRow, LocalVariableTableRow,
+                    MethodDebugInformationTableRow, StateMachineMethodTableRow, TablesStreams,
                 },
                 BlobStream, GuidStream, StringsStream,
             },
@@ -84,6 +89,10 @@ pub struct PortablePdb<'a> {
     method_debug: Vec<MethodDebugInformationTableRow>,
     local_scopes: Vec<LocalScopeTableRow>,
     local_variables: Vec<LocalVariableTableRow>,
+    local_constants: Vec<LocalConstantTableRow>,
+    import_scopes: Vec<ImportScopeTableRow>,
+    state_machine_methods: Vec<StateMachineMethodTableRow>,
+    custom_debug_information: Vec<CustomDebugInformationTableRow>,
     strings: StringsStream<'a>,
     blobs: BlobStream<'a>,
     guids: GuidStream<'a>,
@@ -134,6 +143,18 @@ impl<'a> PortablePdb<'a> {
         let local_variables = tables
             .row_iter(locations.local_variable)?
             .collect::<Result<_>>()?;
+        let local_constants = tables
+            .row_iter(locations.local_constant)?
+            .collect::<Result<_>>()?;
+        let import_scopes = tables
+            .row_iter(locations.import_scope)?
+            .collect::<Result<_>>()?;
+        let state_machine_methods = tables
+            .row_iter(locations.state_machine_method)?
+            .collect::<Result<_>>()?;
+        let custom_debug_information = tables
+            .row_iter(locations.custom_debug_information)?
+            .collect::<Result<_>>()?;
 
         // Heaps are optional; an absent one reads as empty, matching the runtime.
         let strings = match stream("#Strings") {
@@ -156,6 +177,10 @@ impl<'a> PortablePdb<'a> {
             method_debug,
             local_scopes,
             local_variables,
+            local_constants,
+            import_scopes,
+            state_machine_methods,
+            custom_debug_information,
             strings,
             blobs,
             guids,
@@ -191,6 +216,32 @@ impl<'a> PortablePdb<'a> {
     /// The LocalVariable table rows.
     pub fn local_variables(&self) -> &[LocalVariableTableRow] {
         &self.local_variables
+    }
+
+    /// The LocalConstant table rows (named constant locals). The constant's
+    /// value signature in `#Blob` is not decoded.
+    pub fn local_constants(&self) -> &[LocalConstantTableRow] {
+        &self.local_constants
+    }
+
+    /// The ImportScope table rows (`using`/`import` directives). The imports
+    /// blob is not decoded.
+    pub fn import_scopes(&self) -> &[ImportScopeTableRow] {
+        &self.import_scopes
+    }
+
+    /// The StateMachineMethod table rows: each ties an async/iterator `MoveNext`
+    /// method to the user-written method that starts it (both MethodDef RIDs in
+    /// the matching PE).
+    pub fn state_machine_methods(&self) -> &[StateMachineMethodTableRow] {
+        &self.state_machine_methods
+    }
+
+    /// The CustomDebugInformation table rows (the compiler's catch-all debug
+    /// channel). Use [`custom_debug_info`](Self::custom_debug_info) to decode a
+    /// row's kind and payload.
+    pub fn custom_debug_information(&self) -> &[CustomDebugInformationTableRow] {
+        &self.custom_debug_information
     }
 
     /// The `#Strings` heap (variable, constant and document-part names).
@@ -268,6 +319,34 @@ impl<'a> PortablePdb<'a> {
         }
         decode_sequence_points(self.blobs.read_blob(row.sequence_points.0)?)
     }
+
+    /// Decodes a CustomDebugInformation row: what it is attached to, its
+    /// well-known [`kind`](CustomDebugInformationKind), and the raw payload
+    /// bytes (the kind-specific blob layout is not decoded).
+    pub fn custom_debug_info(
+        &self,
+        row: &CustomDebugInformationTableRow,
+    ) -> Result<CustomDebugInfo<'a>> {
+        Ok(CustomDebugInfo {
+            parent: row.parent,
+            kind: CustomDebugInformationKind::from_guid(
+                self.guids.read_guid(row.kind.0)?.to_bytes_le(),
+            ),
+            value: self.blobs.read_blob(row.value.0)?,
+        })
+    }
+}
+
+/// A decoded CustomDebugInformation record: what the debug data is attached to,
+/// its kind, and the raw payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomDebugInfo<'a> {
+    /// What the debug data is attached to.
+    pub parent: CodedToken<HasCustomDebugInformationToken>,
+    /// The kind of data in `value`.
+    pub kind: CustomDebugInformationKind,
+    /// The kind-specific payload bytes (undecoded).
+    pub value: &'a [u8],
 }
 
 /// One decoded sequence point: where it sits in the IL and the source it maps

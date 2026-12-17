@@ -206,6 +206,9 @@ impl<'a> TablesStreams<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dotnet::md::streams::tables_stream::coded_tokens::{
+        CodedToken, HasCustomDebugInformationToken,
+    };
 
     /// A tables stream: the header for `valid` with these row counts, then `rows`.
     fn stream(valid: TableExistsFlags, counts: &[u32], rows: &[u8]) -> Vec<u8> {
@@ -307,5 +310,75 @@ mod tests {
         assert_eq!(constants.len(), 1);
         assert_eq!(constants[0].name, StringsStreamOffset(30));
         assert_eq!(constants[0].signature, BlobStreamOffset(40));
+    }
+
+    /// The last two debug tables were zero-byte stubs. StateMachineMethod (0x36)
+    /// now carries two MethodDef refs (4 bytes with small tables) and
+    /// CustomDebugInformation (0x37, the next table) a HasCustomDebugInformation
+    /// coded index + two heap offsets (6 bytes). Reading the CustomDebugInformation
+    /// row back correctly proves StateMachineMethod consumed its bytes — the old
+    /// 0-byte stub would have desynced it (reading from inside the previous table).
+    #[test]
+    fn state_machine_and_custom_debug_info_rows_are_sized_without_desync() {
+        let mut rows = Vec::new();
+        // Two StateMachineMethod rows: (MoveNext, Kickoff) MethodDef RIDs.
+        for (move_next, kickoff) in [(1u16, 2u16), (3, 4)] {
+            rows.extend_from_slice(&move_next.to_le_bytes());
+            rows.extend_from_slice(&kickoff.to_le_bytes());
+        }
+        // One CustomDebugInformation row: parent = Method RID 2 (coded),
+        // kind #GUID=7, value #Blob=9.
+        let parent = CodedToken::new(HasCustomDebugInformationToken::Method, 2).encode() as u16;
+        rows.extend_from_slice(&parent.to_le_bytes());
+        rows.extend_from_slice(&7u16.to_le_bytes());
+        rows.extend_from_slice(&9u16.to_le_bytes());
+
+        let data = stream(
+            TableExistsFlags::StateMachineMethod | TableExistsFlags::CustomDebugInformation,
+            &[2, 1],
+            &rows,
+        );
+        let tables = TablesStreams::from_reader(DataReader::new(&data)).unwrap();
+        assert_eq!(
+            tables.header.table_locations.state_machine_method.row_size,
+            4
+        );
+        assert_eq!(
+            tables
+                .header
+                .table_locations
+                .custom_debug_information
+                .row_size,
+            6
+        );
+
+        let machines: Vec<StateMachineMethodTableRow> = tables
+            .row_iter(tables.header.table_locations.state_machine_method)
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(machines.len(), 2);
+        assert_eq!(
+            (machines[0].move_next_method, machines[0].kickoff_method),
+            (MethodTableOffset(1), MethodTableOffset(2))
+        );
+        assert_eq!(
+            (machines[1].move_next_method, machines[1].kickoff_method),
+            (MethodTableOffset(3), MethodTableOffset(4))
+        );
+
+        // Reads at the right offset only if StateMachineMethod consumed 4 bytes/row.
+        let infos: Vec<CustomDebugInformationTableRow> = tables
+            .row_iter(tables.header.table_locations.custom_debug_information)
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(
+            infos[0].parent,
+            CodedToken::new(HasCustomDebugInformationToken::Method, 2)
+        );
+        assert_eq!(infos[0].kind, GuidStreamOffset(7));
+        assert_eq!(infos[0].value, BlobStreamOffset(9));
     }
 }

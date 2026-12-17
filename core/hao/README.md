@@ -343,6 +343,10 @@ for method in module.all_methods() {
 ```
 
 For the raw tables and heaps without a module, `PortablePdb::from_bytes` parses the `.pdb` directly.
+Beyond documents, sequence points and local scopes, it surfaces every debug table a real compiler
+emits — `local_constants()`, `import_scopes()`, `state_machine_methods()` (async/iterator methods),
+and `custom_debug_information()`. `custom_debug_info(row)` decodes a CustomDebugInformation record's
+well-known `kind` (source link, async stepping info, compilation options, …) and its raw payload.
 
 ## Strong-name signing
 

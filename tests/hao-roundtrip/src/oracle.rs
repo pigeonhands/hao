@@ -267,6 +267,31 @@ pub struct PdbDump {
     pub documents: Vec<String>,
     /// Every method with sequence points, sorted by MethodDef RID.
     pub methods: Vec<PdbMethod>,
+    /// StateMachineMethod rows (async/iterator methods), sorted.
+    #[serde(default)]
+    pub state_machine_methods: Vec<PdbStateMachineMethod>,
+    /// CustomDebugInformation rows, sorted by kind then length.
+    #[serde(default)]
+    pub custom_debug_info: Vec<PdbCustomDebugInfo>,
+}
+
+/// One StateMachineMethod row: a MoveNext method tied to its kickoff, by RID.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PdbStateMachineMethod {
+    /// MethodDef RID of the compiler-generated `MoveNext` method.
+    pub move_next: u32,
+    /// MethodDef RID of the user-written method that starts the state machine.
+    pub kickoff: u32,
+}
+
+/// One CustomDebugInformation row: its kind GUID (hex of the on-disk bytes) and
+/// the length of its payload blob.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct PdbCustomDebugInfo {
+    /// The kind GUID, as lowercase hex of its 16 on-disk (little-endian) bytes.
+    pub kind: String,
+    /// Length of the payload blob in bytes.
+    pub value_length: u32,
 }
 
 /// One method's debug info in a [`PdbDump`].
@@ -345,6 +370,47 @@ pub fn pdbdump(pdb: &[u8], scratch: &Path) -> Option<PdbDump> {
     }
     let text = std::fs::read_to_string(&output).ok()?;
     serde_json::from_str(&text).ok()
+}
+
+/// The project file [`compile_csharp`] writes: a net9.0 class library with a
+/// portable PDB, built Debug so Roslyn emits the full set of debug tables.
+const SAMPLE_CSPROJ: &str = r#"<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>Sample</AssemblyName>
+    <DebugType>portable</DebugType>
+    <Deterministic>true</Deterministic>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+  </PropertyGroup>
+</Project>
+"#;
+
+/// Compiles a C# source into a real `.dll` + portable `.pdb` with the dotnet
+/// SDK, returning `(pe, pdb)` — or `None` when the SDK is unavailable (so
+/// callers can skip rather than fail). The source becomes a class library, so
+/// its debug info is exactly what a C# compiler emits (sequence points, scopes,
+/// and — for async/iterator methods — StateMachineMethod + CustomDebugInformation).
+pub fn compile_csharp(source: &str, scratch: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
+    let project = scratch.join("sample");
+    std::fs::create_dir_all(&project).ok()?;
+    std::fs::write(project.join("Sample.csproj"), SAMPLE_CSPROJ).ok()?;
+    std::fs::write(project.join("Program.cs"), source).ok()?;
+
+    let status = Command::new("dotnet")
+        .args(["build", "-c", "Debug", "--verbosity", "quiet"])
+        .arg(&project)
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+
+    let out = project.join("bin/Debug/net9.0");
+    let pe = std::fs::read(out.join("Sample.dll")).ok()?;
+    let pdb = std::fs::read(out.join("Sample.pdb")).ok()?;
+    Some((pe, pdb))
 }
 
 /// How SRM pairs a PE's CodeView debug entry to a standalone PDB. See [`pelink`].
