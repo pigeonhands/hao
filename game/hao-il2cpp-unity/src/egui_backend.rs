@@ -388,10 +388,10 @@ impl EguiState {
 
     /// Patches the CPU atlas with a texture delta and re-uploads it.
     fn update_texture(&mut self, delta: &egui::epaint::ImageDelta) -> Result<()> {
-        let [dw, dh] = delta.image.size();
+        let [dw, dh] = delta.image.resolution();
         let pixels: Vec<u8> = match &delta.image {
             egui::epaint::ImageData::Color(image) => {
-                image.pixels.iter().flat_map(|p| p.to_array()).collect()
+                image.pixels().iter().flat_map(|p| p.to_array()).collect()
             }
         };
 
