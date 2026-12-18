@@ -95,18 +95,18 @@ pub fn queue(f: impl FnOnce() + Send + 'static) -> Result<()> {
 pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R> {
     ensure_pump()?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    tracing::debug!("dispatch::call: queuing job");
+    tracing::trace!("dispatch::call: queuing job");
     QUEUE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(Box::new(move || {
-            tracing::debug!("dispatch: running job on main thread");
+            tracing::trace!("dispatch: running job on main thread");
             let _ = tx.send(f());
         }));
     wake();
     let result = rx
         .recv()
         .map_err(|_| Error::Exception("main-thread dispatch: channel closed".into()));
-    tracing::debug!("dispatch::call: job completed");
+    tracing::trace!("dispatch::call: job completed");
     result
 }
