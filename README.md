@@ -59,6 +59,7 @@ The crates are grouped by workspace folder.
 | [`hao-il2cpp-runtime`](game/hao-il2cpp-runtime) | [![](https://img.shields.io/crates/v/hao-il2cpp-runtime.svg?label=)](https://crates.io/crates/hao-il2cpp-runtime) | [docs.rs](https://docs.rs/hao-il2cpp-runtime) | hook and call into Il2Cpp games from inside the game, like MelonLoader |
 | [`hao-il2cpp-unity`](game/hao-il2cpp-unity) | [![](https://img.shields.io/crates/v/hao-il2cpp-unity.svg?label=)](https://crates.io/crates/hao-il2cpp-unity) | [docs.rs](https://docs.rs/hao-il2cpp-unity) | typed Unity wrappers (game objects, UI, scenes) for Il2Cpp mods, and example mods |
 | [`hao-godot`](game/hao-godot) | [![](https://img.shields.io/crates/v/hao-godot.svg?label=)](https://crates.io/crates/hao-godot) | [docs.rs](https://docs.rs/hao-godot) | typed Godot/.NET (CoreCLR) interop and texture extraction for game mods |
+| [`hao-mono-unity`](game/hao-mono-unity) | [![](https://img.shields.io/crates/v/hao-mono-unity.svg?label=)](https://crates.io/crates/hao-mono-unity) | [docs.rs](https://docs.rs/hao-mono-unity) | typed Mono/Unity wrappers (transforms, components, textures) for native mods, the Mono counterpart to hao-godot |
 
 ### `tests/` — cross-crate test crates (not published)
 
