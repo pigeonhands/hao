@@ -59,7 +59,6 @@ The crates are grouped by workspace folder.
 | [`hao-il2cpp-runtime`](game/hao-il2cpp-runtime) | [![](https://img.shields.io/crates/v/hao-il2cpp-runtime.svg?label=)](https://crates.io/crates/hao-il2cpp-runtime) | [docs.rs](https://docs.rs/hao-il2cpp-runtime) | hook and call into Il2Cpp games from inside the game, like MelonLoader |
 | [`hao-il2cpp-unity`](game/hao-il2cpp-unity) | [![](https://img.shields.io/crates/v/hao-il2cpp-unity.svg?label=)](https://crates.io/crates/hao-il2cpp-unity) | [docs.rs](https://docs.rs/hao-il2cpp-unity) | typed Unity wrappers (game objects, UI, scenes) for Il2Cpp mods, and example mods |
 | [`hao-godot`](game/hao-godot) | [![](https://img.shields.io/crates/v/hao-godot.svg?label=)](https://crates.io/crates/hao-godot) | [docs.rs](https://docs.rs/hao-godot) | typed Godot/.NET (CoreCLR) interop and texture extraction for game mods |
-| [`hao-egui-overlay`](game/hao-egui-overlay) | [![](https://img.shields.io/crates/v/hao-egui-overlay.svg?label=)](https://crates.io/crates/hao-egui-overlay) | [docs.rs](https://docs.rs/hao-egui-overlay) | engine-agnostic egui overlay via OpenGL/Vulkan swapchain hooks |
 
 ### `tests/` — cross-crate test crates (not published)
 
