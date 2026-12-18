@@ -9,6 +9,12 @@
 //! also be drained explicitly with [`drain_pending`] from any code that
 //! holds the main thread (e.g. the egui bridge's wait loop).
 //!
+//! [`call`] made on the main thread itself (from a queued job, or a hook the
+//! game runs there) runs its closure inline: queuing it would wait for a drain
+//! that can't start until the caller returns. A caller can therefore batch many
+//! main-thread operations into one round trip by `call`ing a closure that makes
+//! them, even when each operation goes through `call` on its own.
+//!
 //! A waker ([`set_waker`]) lets the dispatch module notify sleeping main-
 //! thread code (like a condvar wait) that work has been queued, so it can
 //! wake up and call [`drain_pending`] without polling.
@@ -30,6 +36,7 @@
 //! ```
 
 use std::sync::{Mutex, OnceLock};
+use std::thread::ThreadId;
 
 use hao_il2cpp_runtime::{Error, Result};
 
@@ -39,9 +46,24 @@ type Waker = Box<dyn Fn() + Send + Sync>;
 static QUEUE: Mutex<Vec<Job>> = Mutex::new(Vec::new());
 static PUMP_ERR: OnceLock<Option<String>> = OnceLock::new();
 static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
+/// Unity's main thread, recorded by the first per-frame pump.
+static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
+/// Whether the calling thread is Unity's main thread. Known once the per-frame
+/// pump has run (it is installed by the first [`queue`] or [`call`]); `false`
+/// before then.
+pub fn is_main_thread() -> bool {
+    MAIN_THREAD.get() == Some(&std::thread::current().id())
+}
+
+/// The per-frame pump: runs on Unity's main thread, which it records.
+fn pump() {
+    MAIN_THREAD.get_or_init(|| std::thread::current().id());
+    drain();
+}
 
 fn ensure_pump() -> Result<()> {
-    let err = PUMP_ERR.get_or_init(|| match super::lifecycle::on_update(drain) {
+    let err = PUMP_ERR.get_or_init(|| match super::lifecycle::on_update(pump) {
         Ok(()) => None,
         Err(e) => Some(e.to_string()),
     });
@@ -91,8 +113,11 @@ pub fn queue(f: impl FnOnce() + Send + 'static) -> Result<()> {
 }
 
 /// Runs `f` on Unity's main thread and blocks the caller until the result
-/// is ready.
+/// is ready. On the main thread itself, runs `f` right away.
 pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R> {
+    if is_main_thread() {
+        return Ok(f());
+    }
     ensure_pump()?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     tracing::trace!("dispatch::call: queuing job");
