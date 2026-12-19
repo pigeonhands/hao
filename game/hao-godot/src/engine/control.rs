@@ -1,6 +1,7 @@
-//! `Godot.Control` — UI position, size, visibility, focus.
+//! `Godot.Control` — UI position (local and global), size, visibility, focus,
+//! and tooltip text.
 
-use hao_runtime::{Result, Runtime};
+use hao_runtime::{math::Vector2, ClrObject, Result, Runtime};
 
 use super::GodotType;
 
@@ -8,6 +9,7 @@ crate::binding::binding_class! {
     ControlMethod on GodotType::Control;
     instance get_position         = "get_Position"          () -> { GodotType::Vector2 };
     instance set_position         = "set_Position"          ({ GodotType::Vector2 }) -> void;
+    instance get_global_position  = "get_GlobalPosition"    () -> { GodotType::Vector2 };
     instance get_size             = "get_Size"              () -> { GodotType::Vector2 };
     instance set_size             = "set_Size"              ({ GodotType::Vector2 }) -> void;
     instance get_visible          = "get_Visible"           () -> bool;
@@ -19,6 +21,23 @@ crate::binding::binding_class! {
     instance is_visible_in_tree   = "IsVisibleInTree"       () -> bool;
     instance grab_focus           = "GrabFocus"             () -> void;
     instance has_focus            = "HasFocus"              () -> bool;
+}
+
+/// The control's top-left in the viewport's coordinate space (pixels,
+/// top-left origin) — where the overlay should place something tracking it.
+pub fn get_global_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
+    GET_GLOBAL_POSITION.call_vector2(rt, instance as u64)
+}
+
+/// The control's tooltip text — the game's own label for the control —
+/// marshalled to a Rust `String`, or `None` when no tooltip is set.
+pub fn get_tooltip_text(rt: &Runtime, instance: usize) -> Result<Option<String>> {
+    let text = GET_TOOLTIP_TEXT.call_ptr(rt, &[instance as u64])?;
+    if text.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: a non-null managed-string pointer the CLR just returned.
+    rt.read_managed_string(unsafe { ClrObject::from_addr(text as usize) })
 }
 
 /// Whether the control is set visible (its own flag, ignoring parents).

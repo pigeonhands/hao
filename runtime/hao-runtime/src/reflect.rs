@@ -13,6 +13,7 @@ pub fn roots() -> Vec<&'static Shape> {
     let mut roots: Vec<&'static Shape> = vec![
         <crate::Backend as Facet>::SHAPE,
         <crate::BoundAssembly as Facet>::SHAPE,
+        <crate::math::Vector2 as Facet>::SHAPE,
     ];
     #[cfg(feature = "coreclr")]
     roots.extend([

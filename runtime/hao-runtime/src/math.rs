@@ -12,6 +12,7 @@
 /// (`Godot.Vector2`, `UnityEngine.Vector2`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Vector2 {
     /// The X component.
     pub x: f32,
