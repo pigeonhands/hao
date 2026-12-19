@@ -7,6 +7,7 @@ macro_rules! value_type {
         $(#[$doc])*
         #[repr(C)]
         #[derive(Debug, Clone, Copy, PartialEq, Default)]
+        #[cfg_attr(feature = "reflect", derive(facet::Facet))]
         pub struct $name {
             $($(#[$field_doc])* pub $field: $t,)*
         }
