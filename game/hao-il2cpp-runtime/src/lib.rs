@@ -59,7 +59,7 @@ use std::{
     sync::OnceLock,
 };
 
-use libloading::Library;
+use native::Library;
 
 pub use api::{Api, Ptr};
 pub use error::{Error, Result};
@@ -89,28 +89,13 @@ pub fn find_game_assembly(dir: impl AsRef<Path>) -> Option<PathBuf> {
         .find(|p| p.is_file() && is_game_assembly(p))
 }
 
-/// The game binary mapped into this process, if any.
-#[cfg(unix)]
+/// The game binary mapped into this process, if any, by its full path. On
+/// Linux this includes a Windows `GameAssembly.dll` that Wine/Proton mapped,
+/// which the dynamic loader doesn't know about.
 pub fn loaded_game_assembly() -> Option<PathBuf> {
-    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-    game_assembly_in_maps(&maps)
-}
-
-#[cfg(unix)]
-fn game_assembly_in_maps(maps: &str) -> Option<PathBuf> {
-    maps.lines()
-        // /proc maps preserves whitespace inside absolute paths.
-        .filter_map(|line| line.find('/').map(|start| &line[start..]))
-        .map(PathBuf::from)
-        .find(|p| is_game_assembly(p))
-}
-
-/// The game binary mapped into this process, if any.
-#[cfg(windows)]
-pub fn loaded_game_assembly() -> Option<PathBuf> {
-    libloading::os::windows::Library::open_already_loaded("GameAssembly.dll")
+    Library::find_mapped("GameAssembly")
         .ok()
-        .map(|_| PathBuf::from("GameAssembly.dll"))
+        .map(|image| image.path)
 }
 
 /// Errors unless `path` is a binary this build can load: ELF on Unix, PE on Windows.
@@ -168,15 +153,7 @@ impl Il2Cpp {
             .ok_or_else(|| Error::NotFound("a loaded GameAssembly".into()))?;
         check_format(&path)?;
         tracing::debug!(path = %path.display(), "using the loaded game binary");
-        #[cfg(unix)]
-        let library = unsafe {
-            libloading::os::unix::Library::open(Some(&path), libc::RTLD_NOW | libc::RTLD_NOLOAD)
-                .map(Library::from)
-        };
-        #[cfg(windows)]
-        let library =
-            libloading::os::windows::Library::open_already_loaded(&path).map(Library::from);
-        Self::install(library.map_err(Error::Load)?)
+        Self::install(Library::loaded(&path).map_err(Error::Load)?)
     }
 
     /// Loads a game binary into this process, e.g. to run a game's code without Unity.
@@ -186,7 +163,7 @@ impl Il2Cpp {
         }
         check_format(path.as_ref())?;
         tracing::debug!(path = %path.as_ref().display(), "loading the game binary");
-        let library = unsafe { Library::new(path.as_ref()) }.map_err(Error::Load)?;
+        let library = unsafe { Library::open(path.as_ref()) }.map_err(Error::Load)?;
         Self::install(library)
     }
 
@@ -762,31 +739,6 @@ pub use hooking::original;
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn mapped_game_assembly_paths() {
-        for path in [
-            "/games/Example/GameAssembly.so",
-            "/games/Idle Slayer/GameAssembly.so",
-        ] {
-            let maps = format!(
-                "1000-2000 r-xp 00000000 08:01 1 /games/Idle Slayer/UnityPlayer.so\n\
-                 2000-3000 r-xp 00000000 08:01 2 {path}\n"
-            );
-            assert_eq!(game_assembly_in_maps(&maps), Some(PathBuf::from(path)));
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn maps_without_game_assembly() {
-        let maps = "1000-2000 r-xp 00000000 08:01 1 /games/Example/UnityPlayer.so\n\
-                    2000-3000 rw-p 00000000 00:00 0 [heap]\n\
-                    3000-4000 rw-p 00000000 00:00 0\n";
-        assert_eq!(game_assembly_in_maps(maps), None);
-        assert_eq!(game_assembly_in_maps(""), None);
-    }
-
     #[test]
     fn game_assembly_names() {
         assert!(is_game_assembly("/games/Example/GameAssembly.so"));
@@ -809,6 +761,44 @@ mod tests {
                 Err(Error::UnsupportedBinary(_))
             ));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Windows build under Wine/Proton: its `GameAssembly.dll` is mapped
+    /// by Wine, not the dynamic loader, and must still be found and reported.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn finds_a_game_binary_wine_mapped() {
+        use std::os::fd::AsRawFd;
+
+        let dir = std::env::temp_dir().join(format!("hao-wine-mapped-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("GameAssembly.dll");
+        let mut pe = vec![0u8; 4096];
+        pe[..2].copy_from_slice(b"MZ");
+        std::fs::write(&path, &pe).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let fd = file.as_raw_fd();
+        let mapped = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                4096,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE,
+                fd,
+                0,
+            )
+        };
+        assert_ne!(mapped, libc::MAP_FAILED);
+
+        let found = loaded_game_assembly().expect("the mapped GameAssembly.dll is found");
+        assert_eq!(found, path);
+        assert!(matches!(
+            check_format(&found),
+            Err(Error::UnsupportedBinary(_))
+        ));
+
+        unsafe { libc::munmap(mapped, 4096) };
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

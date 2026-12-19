@@ -2,7 +2,7 @@
 
 use std::ffi::{c_char, c_void};
 
-use libloading::Library;
+use native::Library;
 
 use crate::error::{Error, Result};
 
@@ -25,7 +25,7 @@ macro_rules! api {
                 unsafe {
                     Ok(Self {
                         $($name: *library
-                            .get(concat!(stringify!($name), "\0").as_bytes())
+                            .get(stringify!($name))
                             .map_err(|e| Error::MissingExport(stringify!($name), e))?,)*
                     })
                 }

@@ -9,11 +9,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     /// The game binary couldn't be opened, or isn't loaded in this process.
     #[error("could not load the game binary: {0}")]
-    Load(libloading::Error),
+    Load(native::Error),
     /// An `il2cpp_*` function this crate needs isn't exported by the game
     /// binary, e.g. the binary isn't an Il2Cpp `GameAssembly`.
     #[error("the game binary does not export {0}: {1}")]
-    MissingExport(&'static str, libloading::Error),
+    MissingExport(&'static str, native::Error),
     /// The game binary is for another platform, e.g. a Windows build running
     /// under Wine/Proton seen from a Linux mod.
     #[error("{0}")]
