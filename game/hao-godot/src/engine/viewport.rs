@@ -7,33 +7,14 @@ use hao_runtime::{Result, Runtime};
 use super::GodotType;
 use crate::Vector2;
 
-/// `Godot.Viewport`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::Viewport)]
-enum ViewportMethod {
-    #[sig(instance "GetMousePosition" () -> { GodotType::Vector2 })]
-    GetMousePosition,
-    #[sig(instance "GetVisibleRect" () -> { GodotType::Rect2 })]
-    GetVisibleRect,
-    #[sig(instance "GetCamera2D" () -> { GodotType::Camera2D })]
-    GetCamera2d,
-    #[sig(instance "GetCamera3D" () -> { GodotType::Camera3D })]
-    GetCamera3d,
-    #[sig(instance "get_World2D" () -> { GodotType::World2D })]
-    GetWorld2d,
-    #[sig(instance "get_World3D" () -> { GodotType::World3D })]
-    GetWorld3d,
-}
-
-crate::bindings! {
-    GET_MOUSE_POSITION: ViewportMethod::GetMousePosition;
-    GET_VISIBLE_RECT: ViewportMethod::GetVisibleRect;
-    GET_CAMERA_2D: ViewportMethod::GetCamera2d;
-    GET_CAMERA_3D: ViewportMethod::GetCamera3d;
-    GET_WORLD_2D: ViewportMethod::GetWorld2d;
-    GET_WORLD_3D: ViewportMethod::GetWorld3d;
+crate::binding::binding_class! {
+    ViewportMethod on GodotType::Viewport;
+    instance get_mouse_position = "GetMousePosition" () -> { GodotType::Vector2 };
+    instance get_visible_rect   = "GetVisibleRect"   () -> { GodotType::Rect2 };
+    instance get_camera_2d      = "GetCamera2D"      () -> { GodotType::Camera2D };
+    instance get_camera_3d      = "GetCamera3D"      () -> { GodotType::Camera3D };
+    instance get_world_2d       = "get_World2D"      () -> { GodotType::World2D };
+    instance get_world_3d       = "get_World3D"      () -> { GodotType::World3D };
 }
 
 /// The mouse position in this viewport's (window) coordinates.

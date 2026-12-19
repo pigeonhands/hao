@@ -4,36 +4,15 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
-/// `Godot.Input`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::Input)]
-enum InputMethod {
-    #[sig(static "IsActionPressed" ({ GodotType::StringName }, bool) -> bool)]
-    IsActionPressed,
-    #[sig(static "IsActionJustPressed" ({ GodotType::StringName }, bool) -> bool)]
-    IsActionJustPressed,
-    #[sig(static "IsActionJustReleased" ({ GodotType::StringName }, bool) -> bool)]
-    IsActionJustReleased,
-    #[sig(static "IsKeyPressed" ({ GodotType::Key }) -> bool)]
-    IsKeyPressed,
-    #[sig(static "IsMouseButtonPressed" ({ GodotType::MouseButton }) -> bool)]
-    IsMouseButtonPressed,
-    #[sig(static "set_MouseMode" ({ GodotType::InputMouseModeEnum }) -> void)]
-    SetMouseMode,
-    #[sig(static "get_MouseMode" () -> { GodotType::InputMouseModeEnum })]
-    GetMouseMode,
-}
-
-crate::bindings! {
-    IS_ACTION_PRESSED: InputMethod::IsActionPressed;
-    IS_ACTION_JUST_PRESSED: InputMethod::IsActionJustPressed;
-    IS_ACTION_JUST_RELEASED: InputMethod::IsActionJustReleased;
-    IS_KEY_PRESSED: InputMethod::IsKeyPressed;
-    IS_MOUSE_BUTTON_PRESSED: InputMethod::IsMouseButtonPressed;
-    SET_MOUSE_MODE: InputMethod::SetMouseMode;
-    GET_MOUSE_MODE: InputMethod::GetMouseMode;
+crate::binding::binding_class! {
+    InputMethod on GodotType::Input;
+    static is_action_pressed       = "IsActionPressed"      ({ GodotType::StringName }, bool) -> bool;
+    static is_action_just_pressed  = "IsActionJustPressed"  ({ GodotType::StringName }, bool) -> bool;
+    static is_action_just_released = "IsActionJustReleased" ({ GodotType::StringName }, bool) -> bool;
+    static is_key_pressed          = "IsKeyPressed"         ({ GodotType::Key }) -> bool;
+    static is_mouse_button_pressed = "IsMouseButtonPressed" ({ GodotType::MouseButton }) -> bool;
+    static set_mouse_mode          = "set_MouseMode"        ({ GodotType::InputMouseModeEnum }) -> void;
+    static get_mouse_mode          = "get_MouseMode"        () -> { GodotType::InputMouseModeEnum };
 }
 
 // Note: there is no mouse-position method on `Godot.Input`. Use the real ones:

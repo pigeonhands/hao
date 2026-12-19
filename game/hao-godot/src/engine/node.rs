@@ -6,72 +6,27 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
-/// `Godot.Node`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::Node)]
-enum NodeMethod {
-    #[sig(instance "get_Name" () -> { GodotType::StringName })]
-    GetName,
-    #[sig(instance "set_Name" ({ GodotType::StringName }) -> void)]
-    SetName,
-    #[sig(instance "GetParent" () -> { GodotType::Node })]
-    GetParent,
-    #[sig(instance "GetChild" (i32, bool) -> { GodotType::Node })]
-    GetChild,
-    #[sig(instance "GetChildCount" (bool) -> i32)]
-    GetChildCount,
-    #[sig(instance "AddChild" ({ GodotType::Node }, bool, { GodotType::NodeInternalMode }) -> void)]
-    AddChild,
-    #[sig(instance "RemoveChild" ({ GodotType::Node }) -> void)]
-    RemoveChild,
-    #[sig(instance "QueueFree" () -> void)]
-    QueueFree,
-    #[sig(instance "GetPath" () -> { GodotType::NodePath })]
-    GetPath,
-    #[sig(instance "GetTree" () -> { GodotType::SceneTree })]
-    GetTree,
-    #[sig(instance "IsInsideTree" () -> bool)]
-    IsInsideTree,
-    #[sig(instance "GetIndex" (bool) -> i32)]
-    GetIndex,
-    #[sig(instance "FindChild" (string, bool, bool) -> { GodotType::Node })]
-    FindChild,
-    #[sig(instance "GetNodeOrNull" ({ GodotType::NodePath }) -> { GodotType::Node })]
-    GetNodeOrNull,
-    #[sig(instance "SetProcess" (bool) -> void)]
-    SetProcess,
-    #[sig(instance "get_Owner" () -> { GodotType::Node })]
-    GetOwner,
-    #[sig(instance "IsProcessing" () -> bool)]
-    IsProcessing,
-    #[sig(instance "PrintTree" () -> void)]
-    PrintTree,
-    #[sig(instance "PrintTreePretty" () -> void)]
-    PrintTreePretty,
-}
-
-crate::bindings! {
-    GET_NAME: NodeMethod::GetName;
-    SET_NAME: NodeMethod::SetName;
-    GET_PARENT: NodeMethod::GetParent;
-    GET_CHILD: NodeMethod::GetChild;
-    GET_CHILD_COUNT: NodeMethod::GetChildCount;
-    ADD_CHILD: NodeMethod::AddChild;
-    REMOVE_CHILD: NodeMethod::RemoveChild;
-    QUEUE_FREE: NodeMethod::QueueFree;
-    GET_PATH: NodeMethod::GetPath;
-    GET_TREE: NodeMethod::GetTree;
-    IS_INSIDE_TREE: NodeMethod::IsInsideTree;
-    GET_INDEX: NodeMethod::GetIndex;
-    FIND_CHILD: NodeMethod::FindChild;
-    GET_NODE_OR_NULL: NodeMethod::GetNodeOrNull;
-    SET_PROCESS: NodeMethod::SetProcess;
-    GET_OWNER: NodeMethod::GetOwner;
-    IS_PROCESSING: NodeMethod::IsProcessing;
-    PRINT_TREE: NodeMethod::PrintTree;
-    PRINT_TREE_PRETTY: NodeMethod::PrintTreePretty;
+crate::binding::binding_class! {
+    NodeMethod on GodotType::Node;
+    instance get_name          = "get_Name"        () -> { GodotType::StringName };
+    instance set_name          = "set_Name"        ({ GodotType::StringName }) -> void;
+    instance get_parent        = "GetParent"       () -> { GodotType::Node };
+    instance get_child         = "GetChild"        (i32, bool) -> { GodotType::Node };
+    instance get_child_count   = "GetChildCount"   (bool) -> i32;
+    instance add_child         = "AddChild"        ({ GodotType::Node }, bool, { GodotType::NodeInternalMode }) -> void;
+    instance remove_child      = "RemoveChild"     ({ GodotType::Node }) -> void;
+    instance queue_free        = "QueueFree"       () -> void;
+    instance get_path          = "GetPath"         () -> { GodotType::NodePath };
+    instance get_tree          = "GetTree"         () -> { GodotType::SceneTree };
+    instance is_inside_tree    = "IsInsideTree"    () -> bool;
+    instance get_index         = "GetIndex"        (bool) -> i32;
+    instance find_child        = "FindChild"       (string, bool, bool) -> { GodotType::Node };
+    instance get_node_or_null  = "GetNodeOrNull"   ({ GodotType::NodePath }) -> { GodotType::Node };
+    instance set_process       = "SetProcess"      (bool) -> void;
+    instance get_owner         = "get_Owner"       () -> { GodotType::Node };
+    instance is_processing     = "IsProcessing"    () -> bool;
+    instance print_tree        = "PrintTree"       () -> void;
+    instance print_tree_pretty = "PrintTreePretty" () -> void;
 }
 
 /// The node's name, as a managed `StringName` object.

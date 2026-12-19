@@ -3,9 +3,13 @@
 //! The binding machinery — [`Binding`], its typed call surface, and
 //! [`FromReturnRegister`] — lives in [`hao_runtime::binding`] so the CoreCLR
 //! (`hao-godot`) and Mono (`hao-mono-unity`) crates share one copy. This module
-//! re-exports it and keeps the [`bindings!`](crate::bindings) macro, which fills
-//! each binding's declaring type from a [`GodotType`](crate::engine::GodotType)
-//! (or any [`TypeRegistry`](hao::TypeRegistry)) rather than a raw string.
+//! re-exports it and provides two declaration macros that fill each binding's
+//! declaring type from a [`GodotType`](crate::engine::GodotType) (or any
+//! [`TypeRegistry`](hao::TypeRegistry)) rather than a raw string:
+//! [`binding_class!`](crate::binding::binding_class) for the common case — a
+//! method whose full signature is known, generating a `MethodRegistry` enum so
+//! the binding is validated against parsed metadata — and [`bindings!`](crate::bindings)
+//! for the sig-free escape hatch (name + arity only).
 //!
 //! ```no_run
 //! mod player {
@@ -21,10 +25,16 @@
 //!         Player,
 //!     }
 //!
-//!     hao_godot::bindings! {
-//!         GET_POSITION: GodotType::Node2D, "get_Position" 0;
-//!         SET_POSITION: GodotType::Node2D, "set_Position" 1;
-//!         GET_HEALTH:   GameType::Player,  "get_Health"   0;
+//!     // One block per declaring type generates the registry enum + a `Binding`
+//!     // static per method; the wrappers pick the `call_*` variant and add logic.
+//!     hao_godot::binding::binding_class! {
+//!         Node2DBinding on GodotType::Node2D;
+//!         instance get_position = "get_Position" () -> { GodotType::Vector2 };
+//!         instance set_position = "set_Position" ({ GodotType::Vector2 }) -> void;
+//!     }
+//!     hao_godot::binding::binding_class! {
+//!         PlayerBinding on GameType::Player;
+//!         instance get_health = "get_Health" () -> f32;
 //!     }
 //!
 //!     pub fn get_position(rt: &Runtime, node: usize) -> Result<Vector2> {
@@ -55,10 +65,17 @@ pub use hao_runtime::binding::{Binding, FromReturnRegister};
 /// own docs for the grammar.
 pub use hao_macros::binding_class;
 
-/// Declares bindings with lazy runtime resolution, naming each declaring type by a
-/// [`TypeRegistry`](hao::TypeRegistry) variant (checked at compile time) rather than
-/// a raw string. Engine types come from [`GodotType`](crate::engine::GodotType); a
-/// game's own types come from a registry it declares for its assembly.
+/// Declares sig-free bindings with lazy runtime resolution, naming each declaring
+/// type by a [`TypeRegistry`](hao::TypeRegistry) variant (checked at compile time)
+/// rather than a raw string, and the method by name + arity. Engine types come from
+/// [`GodotType`](crate::engine::GodotType); a game's own types come from a registry it
+/// declares for its assembly.
+///
+/// For the common case — a method whose full signature is known — prefer
+/// [`binding_class!`](crate::binding::binding_class), which also generates the
+/// `MethodRegistry` enum so the binding is validated against parsed metadata. This
+/// macro is the escape hatch for methods bound by name + arity alone, where pinning an
+/// exact signature is fragile (e.g. an internal engine method).
 ///
 /// ```no_run
 /// use hao_godot::engine::GodotType;
@@ -89,32 +106,6 @@ macro_rules! bindings {
             const TYPE_NAME: &str = $ty.full_name();
             const METHOD: &str = $method;
             const PARAM_COUNT: i32 = $param_count;
-            // SAFETY: the binding names its method by declaring type, name
-            // and arity (and parameter types where given); the code calling
-            // it picks the `call*` that matches that signature.
-            let binding =
-                unsafe { $crate::binding::Binding::new(ASSEMBLY, TYPE_NAME, METHOD, PARAM_COUNT) };
-            $(
-                const FIRST_PARAM: &str = $first;
-                let binding = unsafe { binding.with_first_param(FIRST_PARAM) };
-            )?
-            binding
-        };)*
-    };
-    // Method-registry form: assembly, type full name, method name and arity all come
-    // from a `MethodRegistry` variant (the same declaration that resolves against
-    // parsed metadata). An optional first-parameter type disambiguates overloads, as
-    // in the type form.
-    ($($name:ident: $m:path $(, $first:literal)?;)*) => {
-        $(#[doc = concat!(
-            "`", stringify!($m), "` (declaring type, name and arity from its registry)",
-            $(", the first parameter a `", $first, "`",)? "."
-        )]
-        pub static $name: $crate::binding::Binding = {
-            const ASSEMBLY: &str = $m.declaring().module();
-            const TYPE_NAME: &str = $m.declaring().full_name();
-            const METHOD: &str = $m.method_name();
-            const PARAM_COUNT: i32 = $m.param_count();
             // SAFETY: the binding names its method by declaring type, name
             // and arity (and parameter types where given); the code calling
             // it picks the `call*` that matches that signature.

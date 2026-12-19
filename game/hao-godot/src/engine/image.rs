@@ -6,36 +6,15 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
-/// `Godot.Image`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::Image)]
-enum ImageMethod {
-    #[sig(instance "Decompress" () -> { GodotType::Error })]
-    Decompress,
-    #[sig(instance "Convert" ({ GodotType::ImageFormat }) -> void)]
-    Convert,
-    #[sig(instance "GetData" () -> [u8])]
-    GetData,
-    #[sig(instance "GetFormat" () -> { GodotType::ImageFormat })]
-    GetFormat,
-    #[sig(instance "GetWidth" () -> i32)]
-    GetWidth,
-    #[sig(instance "GetHeight" () -> i32)]
-    GetHeight,
-    #[sig(instance "IsEmpty" () -> bool)]
-    IsEmpty,
-}
-
-crate::bindings! {
-    DECOMPRESS: ImageMethod::Decompress;
-    CONVERT: ImageMethod::Convert;
-    GET_DATA: ImageMethod::GetData;
-    GET_FORMAT: ImageMethod::GetFormat;
-    GET_WIDTH: ImageMethod::GetWidth;
-    GET_HEIGHT: ImageMethod::GetHeight;
-    IS_EMPTY: ImageMethod::IsEmpty;
+crate::binding::binding_class! {
+    ImageMethod on GodotType::Image;
+    instance decompress = "Decompress" () -> { GodotType::Error };
+    instance convert    = "Convert"    ({ GodotType::ImageFormat }) -> void;
+    instance get_data   = "GetData"    () -> [u8];
+    instance get_format = "GetFormat"  () -> { GodotType::ImageFormat };
+    instance get_width  = "GetWidth"   () -> i32;
+    instance get_height = "GetHeight"  () -> i32;
+    instance is_empty   = "IsEmpty"    () -> bool;
 }
 
 /// Godot Image.Format enum values.

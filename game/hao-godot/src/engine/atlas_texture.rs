@@ -6,21 +6,10 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
-/// `Godot.AtlasTexture`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::AtlasTexture)]
-enum AtlasTextureMethod {
-    #[sig(instance "get_Atlas" () -> { GodotType::Texture2D })]
-    GetAtlas,
-    #[sig(instance "get_Region" () -> { GodotType::Rect2 })]
-    GetRegion,
-}
-
-crate::bindings! {
-    GET_ATLAS: AtlasTextureMethod::GetAtlas;
-    GET_REGION: AtlasTextureMethod::GetRegion;
+crate::binding::binding_class! {
+    AtlasTextureMethod on GodotType::AtlasTexture;
+    instance get_atlas  = "get_Atlas"  () -> { GodotType::Texture2D };
+    instance get_region = "get_Region" () -> { GodotType::Rect2 };
 }
 
 /// Resolve this module's bindings now, so later calls don't do the lookup

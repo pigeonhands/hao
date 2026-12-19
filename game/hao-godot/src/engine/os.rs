@@ -6,21 +6,10 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
-/// `Godot.OS`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::OS)]
-enum OSMethod {
-    #[sig(static "GetName" () -> string)]
-    GetName,
-    #[sig(static "GetProcessId" () -> i32)]
-    GetProcessId,
-}
-
-crate::bindings! {
-    GET_NAME: OSMethod::GetName;
-    GET_PROCESS_ID: OSMethod::GetProcessId;
+crate::binding::binding_class! {
+    OSMethod on GodotType::OS;
+    static get_name       = "GetName"      () -> string;
+    static get_process_id = "GetProcessId" () -> i32;
 }
 
 /// The OS name (e.g. `"Linux"`, `"Windows"`), as a managed `string`.

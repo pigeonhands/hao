@@ -6,36 +6,15 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
-/// `Godot.AnimationPlayer`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::AnimationPlayer)]
-enum AnimationPlayerMethod {
-    #[sig(instance "Play" ({ GodotType::StringName }, f64, f32, bool) -> void)]
-    Play,
-    #[sig(instance "Stop" (bool) -> void)]
-    Stop,
-    #[sig(instance "IsPlaying" () -> bool)]
-    IsPlaying,
-    #[sig(instance "get_CurrentAnimation" () -> string)]
-    GetCurrent,
-    #[sig(instance "set_CurrentAnimation" (string) -> void)]
-    SetCurrent,
-    #[sig(instance "get_SpeedScale" () -> f32)]
-    GetSpeedScale,
-    #[sig(instance "set_SpeedScale" (f32) -> void)]
-    SetSpeedScale,
-}
-
-crate::bindings! {
-    PLAY: AnimationPlayerMethod::Play;
-    STOP: AnimationPlayerMethod::Stop;
-    IS_PLAYING: AnimationPlayerMethod::IsPlaying;
-    GET_CURRENT: AnimationPlayerMethod::GetCurrent;
-    SET_CURRENT: AnimationPlayerMethod::SetCurrent;
-    GET_SPEED_SCALE: AnimationPlayerMethod::GetSpeedScale;
-    SET_SPEED_SCALE: AnimationPlayerMethod::SetSpeedScale;
+crate::binding::binding_class! {
+    AnimationPlayerMethod on GodotType::AnimationPlayer;
+    instance play            = "Play"                 ({ GodotType::StringName }, f64, f32, bool) -> void;
+    instance stop            = "Stop"                 (bool) -> void;
+    instance is_playing      = "IsPlaying"            () -> bool;
+    instance get_current     = "get_CurrentAnimation" () -> string;
+    instance set_current     = "set_CurrentAnimation" (string) -> void;
+    instance get_speed_scale = "get_SpeedScale"       () -> f32;
+    instance set_speed_scale = "set_SpeedScale"       (f32) -> void;
 }
 
 /// Play the current animation from where it stopped (or the autoplay one).

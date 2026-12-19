@@ -6,45 +6,18 @@ use crate::math::Vector3;
 
 use super::GodotType;
 
-/// `Godot.Node3D`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::Node3D)]
-enum Node3DMethod {
-    #[sig(instance "get_Position" () -> { GodotType::Vector3 })]
-    GetPosition,
-    #[sig(instance "set_Position" ({ GodotType::Vector3 }) -> void)]
-    SetPosition,
-    #[sig(instance "get_Rotation" () -> { GodotType::Vector3 })]
-    GetRotation,
-    #[sig(instance "set_Rotation" ({ GodotType::Vector3 }) -> void)]
-    SetRotation,
-    #[sig(instance "get_Scale" () -> { GodotType::Vector3 })]
-    GetScale,
-    #[sig(instance "set_Scale" ({ GodotType::Vector3 }) -> void)]
-    SetScale,
-    #[sig(instance "get_GlobalPosition" () -> { GodotType::Vector3 })]
-    GetGlobalPosition,
-    #[sig(instance "set_GlobalPosition" ({ GodotType::Vector3 }) -> void)]
-    SetGlobalPosition,
-    #[sig(instance "get_Visible" () -> bool)]
-    GetVisible,
-    #[sig(instance "set_Visible" (bool) -> void)]
-    SetVisible,
-}
-
-crate::bindings! {
-    GET_POSITION: Node3DMethod::GetPosition;
-    SET_POSITION: Node3DMethod::SetPosition;
-    GET_ROTATION: Node3DMethod::GetRotation;
-    SET_ROTATION: Node3DMethod::SetRotation;
-    GET_SCALE: Node3DMethod::GetScale;
-    SET_SCALE: Node3DMethod::SetScale;
-    GET_GLOBAL_POSITION: Node3DMethod::GetGlobalPosition;
-    SET_GLOBAL_POSITION: Node3DMethod::SetGlobalPosition;
-    GET_VISIBLE: Node3DMethod::GetVisible;
-    SET_VISIBLE: Node3DMethod::SetVisible;
+crate::binding::binding_class! {
+    Node3DMethod on GodotType::Node3D;
+    instance get_position        = "get_Position"       () -> { GodotType::Vector3 };
+    instance set_position        = "set_Position"       ({ GodotType::Vector3 }) -> void;
+    instance get_rotation        = "get_Rotation"       () -> { GodotType::Vector3 };
+    instance set_rotation        = "set_Rotation"       ({ GodotType::Vector3 }) -> void;
+    instance get_scale           = "get_Scale"          () -> { GodotType::Vector3 };
+    instance set_scale           = "set_Scale"          ({ GodotType::Vector3 }) -> void;
+    instance get_global_position = "get_GlobalPosition" () -> { GodotType::Vector3 };
+    instance set_global_position = "set_GlobalPosition" ({ GodotType::Vector3 }) -> void;
+    instance get_visible         = "get_Visible"        () -> bool;
+    instance set_visible         = "set_Visible"        (bool) -> void;
 }
 
 /// Position relative to the parent.

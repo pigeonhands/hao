@@ -1,9 +1,11 @@
 //! [`GodotType`] — a [`TypeRegistry`](hao::TypeRegistry) for the `GodotSharp`
 //! assembly's engine types.
 //!
-//! Every [`bindings!`](crate::bindings) entry names its declaring type as a variant
-//! of this enum instead of a raw `"Godot.Node"` string. The derive gives each variant
-//! a `const fn full_name()` (`"Godot.Node"`) and `const fn module()` (`"GodotSharp"`),
+//! Every binding names its declaring type as a variant of this enum instead of a raw
+//! `"Godot.Node"` string — whether declared with
+//! [`binding_class!`](crate::binding::binding_class) (the `on` type) or
+//! [`bindings!`](crate::bindings). The derive gives each variant a
+//! `const fn full_name()` (`"Godot.Node"`) and `const fn module()` (`"GodotSharp"`),
 //! which is exactly what a [`Binding`](crate::binding::Binding) — a `static` resolved
 //! at first call — needs: the full type name and the assembly to look it up in, both
 //! checked at compile time (a typo is now a build error, not a runtime failure).

@@ -4,34 +4,12 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
-/// `Godot.GD`'s static methods as a [`MethodRegistry`](hao::MethodRegistry). The one
-/// declaration serves both consumers: it names the native bindings below (runtime,
-/// via `method_name()`/`param_count()`/`declaring()`) and resolves/imports against
-/// parsed GodotSharp metadata (static analysis, via `RegistryImport` — the full
-/// `MethodSig` is built from these signatures). `param_count` is derived from the
-/// signature rather than hand-written.
-///
-/// Each method has `(string)` and `(params object[])` overloads; the binding's
-/// first-parameter hint (below) picks the `(string)` one at resolution time.
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::GD)]
-enum GdMethod {
-    #[sig(static "Print" (string) -> void)]
-    Print,
-    #[sig(static "PrintErr" (string) -> void)]
-    PrintErr,
-    #[sig(static "PushError" (string) -> void)]
-    PushError,
-    #[sig(static "PushWarning" (string) -> void)]
-    PushWarning,
-}
-
-crate::bindings! {
-    PRINT:        GdMethod::Print,       "System.String";
-    PRINT_ERR:    GdMethod::PrintErr,    "System.String";
-    PUSH_ERROR:   GdMethod::PushError,   "System.String";
-    PUSH_WARNING: GdMethod::PushWarning, "System.String";
+crate::binding::binding_class! {
+    GdMethod on GodotType::GD;
+    static print        = "Print"       (string) -> void first "System.String";
+    static print_err    = "PrintErr"    (string) -> void first "System.String";
+    static push_error   = "PushError"   (string) -> void first "System.String";
+    static push_warning = "PushWarning" (string) -> void first "System.String";
 }
 
 /// Print a line to Godot's output; `msg` is a managed `string`.

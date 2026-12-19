@@ -5,42 +5,17 @@ use hao_runtime::{Result, Runtime};
 use super::GodotType;
 use crate::Vector2;
 
-/// `Godot.CanvasItem`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::CanvasItem)]
-enum CanvasItemMethod {
-    #[sig(instance "get_Visible" () -> bool)]
-    GetVisible,
-    #[sig(instance "set_Visible" (bool) -> void)]
-    SetVisible,
-    #[sig(instance "Show" () -> void)]
-    Show,
-    #[sig(instance "Hide" () -> void)]
-    Hide,
-    #[sig(instance "get_Modulate" () -> { GodotType::Color })]
-    GetModulate,
-    #[sig(instance "set_Modulate" ({ GodotType::Color }) -> void)]
-    SetModulate,
-    #[sig(instance "IsVisibleInTree" () -> bool)]
-    IsVisibleInTree,
-    #[sig(instance "GetGlobalMousePosition" () -> { GodotType::Vector2 })]
-    GetGlobalMousePosition,
-    #[sig(instance "GetLocalMousePosition" () -> { GodotType::Vector2 })]
-    GetLocalMousePosition,
-}
-
-crate::bindings! {
-    GET_VISIBLE: CanvasItemMethod::GetVisible;
-    SET_VISIBLE: CanvasItemMethod::SetVisible;
-    SHOW: CanvasItemMethod::Show;
-    HIDE: CanvasItemMethod::Hide;
-    GET_MODULATE: CanvasItemMethod::GetModulate;
-    SET_MODULATE: CanvasItemMethod::SetModulate;
-    IS_VISIBLE_IN_TREE: CanvasItemMethod::IsVisibleInTree;
-    GET_GLOBAL_MOUSE_POSITION: CanvasItemMethod::GetGlobalMousePosition;
-    GET_LOCAL_MOUSE_POSITION: CanvasItemMethod::GetLocalMousePosition;
+crate::binding::binding_class! {
+    CanvasItemMethod on GodotType::CanvasItem;
+    instance get_visible               = "get_Visible"            () -> bool;
+    instance set_visible               = "set_Visible"            (bool) -> void;
+    instance show                      = "Show"                   () -> void;
+    instance hide                      = "Hide"                   () -> void;
+    instance get_modulate              = "get_Modulate"           () -> { GodotType::Color };
+    instance set_modulate              = "set_Modulate"           ({ GodotType::Color }) -> void;
+    instance is_visible_in_tree        = "IsVisibleInTree"        () -> bool;
+    instance get_global_mouse_position = "GetGlobalMousePosition" () -> { GodotType::Vector2 };
+    instance get_local_mouse_position  = "GetLocalMousePosition"  () -> { GodotType::Vector2 };
 }
 
 /// Whether the item is set visible (its own flag, ignoring parents).

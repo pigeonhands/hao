@@ -6,18 +6,9 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
-/// `Godot.RenderingServer`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::RenderingServer)]
-enum RenderingServerMethod {
-    #[sig(static "Texture2DGet" ({ GodotType::Rid }) -> { GodotType::Image })]
-    Texture2dGet,
-}
-
-crate::bindings! {
-    TEXTURE_2D_GET: RenderingServerMethod::Texture2dGet;
+crate::binding::binding_class! {
+    RenderingServerMethod on GodotType::RenderingServer;
+    static texture_2d_get = "Texture2DGet" ({ GodotType::Rid }) -> { GodotType::Image };
 }
 
 /// Resolve this module's bindings now, so later calls don't do the lookup

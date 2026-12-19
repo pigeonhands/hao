@@ -6,21 +6,10 @@ use hao_runtime::{Result, Runtime};
 
 use super::GodotType;
 
-/// `Godot.ResourceLoader`'s bound methods, with signatures from GodotSharp's
-/// metadata (see [`GodotType`](super::GodotType)).
-#[allow(clippy::enum_variant_names)]
-#[derive(hao::MethodRegistry)]
-#[registry(on = GodotType::ResourceLoader)]
-enum ResourceLoaderMethod {
-    #[sig(static "Load" (string, string, { GodotType::ResourceLoaderCacheMode }) -> { GodotType::Resource })]
-    Load,
-    #[sig(static "Exists" (string, string) -> bool)]
-    Exists,
-}
-
-crate::bindings! {
-    LOAD: ResourceLoaderMethod::Load;
-    EXISTS: ResourceLoaderMethod::Exists;
+crate::binding::binding_class! {
+    ResourceLoaderMethod on GodotType::ResourceLoader;
+    static load   = "Load"   (string, string, { GodotType::ResourceLoaderCacheMode }) -> { GodotType::Resource };
+    static exists = "Exists" (string, string) -> bool;
 }
 
 /// `ResourceLoader.CacheMode.Reuse`, `Load`'s default.
