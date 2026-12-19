@@ -7,7 +7,7 @@ use std::sync::{
 
 use hao_il2cpp_runtime::{Original, Result};
 
-use crate::{bindings::CAMERA_FIRE_ON_POST_RENDER, Camera};
+use crate::Camera;
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
 type RenderCallback = Arc<dyn Fn(Camera) + Send + Sync>;
@@ -84,21 +84,19 @@ pub fn on_render(callback: impl Fn(Camera) + Send + Sync + 'static) -> Result<()
         .push(Arc::new(callback));
     let mut hooked = RENDER_HOOKED.lock().unwrap_or_else(|e| e.into_inner());
     if !*hooked {
-        CAMERA_FIRE_ON_POST_RENDER.method()?.hook(
-            |camera: Camera, original: Original<_, ()>| {
-                original.call((camera,));
-                if SHUTTING_DOWN.load(Ordering::Relaxed) {
-                    return;
-                }
-                let callbacks = RENDER_CALLBACKS
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                for callback in callbacks {
-                    callback(camera);
-                }
-            },
-        )?;
+        Camera::fire_on_post_render()?.hook(|camera: Camera, original: Original<_, ()>| {
+            original.call((camera,));
+            if SHUTTING_DOWN.load(Ordering::Relaxed) {
+                return;
+            }
+            let callbacks = RENDER_CALLBACKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            for callback in callbacks {
+                callback(camera);
+            }
+        })?;
         *hooked = true;
         tracing::debug!("watching for camera renders");
     }

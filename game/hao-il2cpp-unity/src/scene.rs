@@ -5,9 +5,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use hao_il2cpp_runtime::{Il2CppValue, Original, Result, TypeInfo};
+use hao_il2cpp_runtime::{Il2CppString, Il2CppValue, Original, Result, TypeInfo};
 
-use crate::{bindings::*, values::LoadSceneMode};
+use crate::{binding::unity_class, values::LoadSceneMode};
 
 /// `UnityEngine.SceneManagement.Scene`.
 #[repr(C)]
@@ -24,17 +24,29 @@ unsafe impl Il2CppValue for Scene {
     }
 }
 
+unity_class! {
+    Scene => "UnityEngine.CoreModule" "UnityEngine.SceneManagement" "Scene"; check scene_bindings_check;
+    // An instance method of a struct takes a pointer to the struct as `this`.
+    pub(crate) static fn get_name(scene: *mut c_void) -> Il2CppString = "get_name";
+}
+unity_class! {
+    Scene => "UnityEngine.CoreModule" "UnityEngine.SceneManagement" "SceneManager"; check scene_manager_bindings_check;
+    pub(crate) static fn get_active_scene() -> Scene = "GetActiveScene";
+    // Unity calls this to raise `SceneManager.sceneLoaded`.
+    pub(crate) hook fn scene_loaded(Scene, LoadSceneMode) -> () = "Internal_SceneLoaded";
+}
+
 impl Scene {
     /// The scene being played.
     pub fn active() -> Result<Self> {
-        SCENE_MANAGER_ACTIVE.call(())
+        Scene::get_active_scene()
     }
 
     /// The scene's name, as listed in the game's build settings.
     pub fn name(&self) -> Result<String> {
         // Instance methods of structs take a pointer to the struct.
         let mut scene = *self;
-        let name = SCENE_GET_NAME.call((&mut scene as *mut Scene as *mut c_void,))?;
+        let name = Scene::get_name(&mut scene as *mut Scene as *mut c_void)?;
         Ok(name.to_rust().unwrap_or_default())
     }
 }
@@ -55,8 +67,7 @@ pub fn on_scene_loaded(
         .push(Arc::new(callback));
     let mut hooked = HOOKED.lock().unwrap_or_else(|e| e.into_inner());
     if !*hooked {
-        // Unity calls this to raise `SceneManager.sceneLoaded`.
-        SCENE_LOADED.method()?.hook(
+        Scene::scene_loaded()?.hook(
             |scene: Scene, mode: LoadSceneMode, original: Original<_, ()>| {
                 original.call((scene, mode));
                 tracing::debug!(scene = scene.handle, mode = mode.0, "scene loaded");
@@ -72,4 +83,10 @@ pub fn on_scene_loaded(
         tracing::debug!("watching for scene loads");
     }
     Ok(())
+}
+
+/// Resolves every scene binding, for [`check_bindings`](crate::check_bindings).
+pub(crate) fn check(out: &mut Vec<(String, hao_il2cpp_runtime::Error)>) {
+    scene_bindings_check(out);
+    scene_manager_bindings_check(out);
 }

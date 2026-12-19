@@ -1,9 +1,9 @@
-//! Typed handles to Unity objects.
+//! Typed handles to Unity objects, and their methods.
 
-use hao_il2cpp_runtime::{Il2CppValue, Object, Result, TypeInfo};
+use hao_il2cpp_runtime::{Il2CppString, Il2CppValue, Object, Result, TypeInfo};
 
 use crate::{
-    bindings::*,
+    binding::unity_class,
     il2cpp,
     values::{Color, Quaternion, RenderMode, Vector2, Vector3},
 };
@@ -46,39 +46,53 @@ macro_rules! object_type {
 
             /// `Object.name`: the name shown in Unity's hierarchy.
             pub fn name(&self) -> Result<String> {
-                let name = OBJECT_GET_NAME.call((UnityObject(self.0),))?;
+                let name = object_get_name(UnityObject(self.0))?;
                 Ok(name.to_rust().unwrap_or_default())
             }
 
             /// Sets `Object.name`.
             pub fn set_name(&self, name: &str) -> Result<()> {
-                OBJECT_SET_NAME.call((UnityObject(self.0), il2cpp()?.string(name)?))
+                object_set_name(UnityObject(self.0), il2cpp()?.string(name)?)
             }
 
             /// Keeps the object when a new scene loads. Only works for GameObjects;
             /// for assets (`Material`, `Texture2D`) use [`set_hide_flags`](Self::set_hide_flags).
             pub fn dont_destroy_on_load(&self) -> Result<()> {
-                OBJECT_DONT_DESTROY_ON_LOAD.call((UnityObject(self.0),))
+                object_dont_destroy_on_load(UnityObject(self.0))
             }
 
             /// Sets the object's `HideFlags`. `HideFlags::HIDE_AND_DONT_SAVE` keeps a
             /// runtime-created asset from being unloaded on scene load.
             pub fn set_hide_flags(&self, flags: crate::HideFlags) -> Result<()> {
-                OBJECT_SET_HIDE_FLAGS.call((UnityObject(self.0), flags))
+                object_set_hide_flags(UnityObject(self.0), flags)
             }
 
             /// Whether the object is still alive (Unity's `(bool)obj`): `false` once
             /// it has been destroyed, even though the managed wrapper still exists.
             pub fn is_alive(&self) -> Result<bool> {
-                OBJECT_IS_ALIVE.call((UnityObject(self.0),))
+                object_is_alive(UnityObject(self.0))
             }
 
             /// Destroys the object at the end of the frame.
             pub fn destroy(&self) -> Result<()> {
-                OBJECT_DESTROY.call((UnityObject(self.0),))
+                object_destroy(UnityObject(self.0))
             }
         }
     };
+}
+
+// `UnityEngine.Object`, the base of everything Unity manages. These are called
+// with the object as the managed `this`, from the `object_type!` methods.
+unity_class! {
+    fns "UnityEngine.CoreModule" "UnityEngine" "Object"; check object_bindings_check;
+    pub(crate) fn object_get_name(object: UnityObject) -> Il2CppString = "get_name";
+    pub(crate) fn object_set_name(object: UnityObject, name: Il2CppString) -> () = "set_name";
+    pub(crate) fn object_dont_destroy_on_load(object: UnityObject) -> () = "DontDestroyOnLoad";
+    pub(crate) fn object_destroy(object: UnityObject) -> () = "Destroy";
+    pub(crate) fn object_find_objects_of_type(ty: Object) -> Object = "FindObjectsOfType";
+    pub(crate) fn object_set_hide_flags(object: UnityObject, flags: crate::HideFlags) -> () = "set_hideFlags";
+    // Unity's `(bool)obj`: false once the object has been destroyed.
+    pub(crate) fn object_is_alive(object: UnityObject) -> bool = "op_Implicit";
 }
 
 /// A component type, for [`GameObject::add_component`].
@@ -100,32 +114,45 @@ pub trait ComponentType: Il2CppValue {
 
     /// `Component.gameObject`: the game object this component is attached to.
     fn game_object(&self) -> Result<GameObject> {
-        COMPONENT_GAME_OBJECT.call((Component(self.object()),))
+        component_game_object(Component(self.object()))
     }
 
     /// `Component.transform`: the transform of this component's game object.
     fn transform(&self) -> Result<Transform> {
-        COMPONENT_TRANSFORM.call((Component(self.object()),))
+        component_transform(Component(self.object()))
     }
 
     /// `GetComponent<U>()` on this component's game object, or `None` if absent.
     fn get_component<U: ComponentType>(&self) -> Result<Option<U>> {
-        let found =
-            COMPONENT_GET_COMPONENT.call((Component(self.object()), component_type::<U>()?))?;
+        let found = component_get_component(Component(self.object()), component_type::<U>()?)?;
         Ok((!found.is_null()).then(|| U::from_object(found.0)))
     }
 
     /// Whether the component is enabled. For `Behaviour`-derived components
     /// (`MonoBehaviour`, `Canvas`, …); meaningless on a plain `Transform`.
     fn is_enabled(&self) -> Result<bool> {
-        BEHAVIOUR_GET_ENABLED.call((Component(self.object()),))
+        behaviour_get_enabled(Component(self.object()))
     }
 
     /// Enables or disables the component (`Behaviour.enabled`); a disabled
     /// `MonoBehaviour` gets no `Update` calls.
     fn set_enabled(&self, enabled: bool) -> Result<()> {
-        BEHAVIOUR_SET_ENABLED.call((Component(self.object()), enabled))
+        behaviour_set_enabled(Component(self.object()), enabled)
     }
+}
+
+// `UnityEngine.Component` and `UnityEngine.Behaviour` methods, called with the
+// component as `this` from the `ComponentType` trait.
+unity_class! {
+    fns "UnityEngine.CoreModule" "UnityEngine" "Component"; check component_bindings_check;
+    pub(crate) fn component_game_object(component: Component) -> GameObject = "get_gameObject";
+    pub(crate) fn component_transform(component: Component) -> Transform = "get_transform";
+    pub(crate) fn component_get_component(component: Component, ty: Object) -> Component = "GetComponent";
+}
+unity_class! {
+    fns "UnityEngine.CoreModule" "UnityEngine" "Behaviour"; check behaviour_bindings_check;
+    pub(crate) fn behaviour_get_enabled(component: Component) -> bool = "get_enabled";
+    pub(crate) fn behaviour_set_enabled(component: Component, enabled: bool) -> () = "set_enabled";
 }
 
 /// The `System.Type` of a component type `T`, for the Unity query methods.
@@ -160,7 +187,7 @@ fn read_object_array<T: ComponentType>(array: Object) -> Vec<T> {
 /// Call this on Unity's main thread (e.g. in [`on_update`](crate::on_update) or
 /// [`on_scene_loaded`](crate::on_scene_loaded)).
 pub fn find_objects_of_type<T: ComponentType>() -> Result<Vec<T>> {
-    let array = OBJECT_FIND_OBJECTS_OF_TYPE.call((component_type::<T>()?,))?;
+    let array = object_find_objects_of_type(component_type::<T>()?)?;
     Ok(read_object_array(array))
 }
 
@@ -244,12 +271,28 @@ object_type!(
     Material = "UnityEngine.CoreModule" "UnityEngine" "Material"
 );
 
+unity_class! {
+    Shader => "UnityEngine.CoreModule" "UnityEngine" "Shader"; check shader_bindings_check;
+    pub(crate) static fn find_raw(name: Il2CppString) -> Shader = "Find";
+}
+
 impl Shader {
     /// `Shader.Find(name)`, or `None` if the shader isn't present.
     pub fn find(name: &str) -> Result<Option<Shader>> {
-        let shader = SHADER_FIND.call((il2cpp()?.string(name)?,))?;
+        let shader = Shader::find_raw(il2cpp()?.string(name)?)?;
         Ok((!shader.is_null()).then_some(shader))
     }
+}
+
+unity_class! {
+    Material => "UnityEngine.CoreModule" "UnityEngine" "Material"; check material_bindings_check;
+    pub(crate) fn ctor(&self, shader: Shader) -> () = ".ctor";
+    /// Activates pass `pass` for drawing (returns whether it can be rendered).
+    /// Call this before a [`gl`](crate::gl) primitive so it has a material.
+    pub fn set_pass(&self, pass: i32) -> bool = "SetPass";
+    /// `Material.color`: the shader's main colour (`_Color`), which tints what it draws.
+    pub fn set_color(&self, color: Color) -> () = "set_color";
+    pub(crate) fn set_main_texture_raw(&self, texture: Object) -> () = "set_mainTexture";
 }
 
 impl Material {
@@ -260,24 +303,13 @@ impl Material {
                 .class(Self::ASSEMBLY, Self::NAMESPACE, Self::NAME)?
                 .new_object(),
         );
-        MATERIAL_CTOR.call((object, shader))?;
+        object.ctor(shader)?;
         Ok(object)
-    }
-
-    /// Activates pass `pass` for drawing (returns whether it can be rendered).
-    /// Call this before a [`gl`](crate::gl) primitive so it has a material.
-    pub fn set_pass(&self, pass: i32) -> Result<bool> {
-        MATERIAL_SET_PASS.call((*self, pass))
-    }
-
-    /// `Material.color`: the shader's main colour (`_Color`), which tints what it draws.
-    pub fn set_color(&self, color: Color) -> Result<()> {
-        MATERIAL_SET_COLOR.call((*self, color))
     }
 
     /// `Material.mainTexture`: the shader's main texture (`_MainTex`).
     pub fn set_main_texture(&self, texture: Texture2D) -> Result<()> {
-        MATERIAL_SET_MAIN_TEXTURE.call((*self, texture.0))
+        self.set_main_texture_raw(texture.0)
     }
 }
 
@@ -285,6 +317,19 @@ object_type!(
     /// `UnityEngine.Texture2D`.
     Texture2D = "UnityEngine.CoreModule" "UnityEngine" "Texture2D"
 );
+
+unity_class! {
+    Texture2D => "UnityEngine.CoreModule" "UnityEngine" "Texture2D"; check texture2d_bindings_check;
+    pub(crate) fn ctor(&self, width: i32, height: i32, format: crate::TextureFormat, mip_chain: bool) -> () = ".ctor";
+    pub(crate) fn load_raw_data(&self, data: Object) -> () = "LoadRawTextureData";
+    pub(crate) fn apply(&self) -> () = "Apply";
+}
+// set_filterMode is declared on the Texture base class.
+unity_class! {
+    Texture2D => "UnityEngine.CoreModule" "UnityEngine" "Texture"; check texture_bindings_check;
+    /// How the texture is sampled (`Point` avoids blending neighbouring texels).
+    pub fn set_filter_mode(&self, mode: crate::FilterMode) -> () = "set_filterMode";
+}
 
 impl Texture2D {
     /// `new Texture2D(width, height, format, mipChain: false)`.
@@ -294,19 +339,14 @@ impl Texture2D {
                 .class(Self::ASSEMBLY, Self::NAMESPACE, Self::NAME)?
                 .new_object(),
         );
-        TEXTURE2D_CTOR.call((object, width, height, format, false))?;
+        object.ctor(width, height, format, false)?;
         Ok(object)
     }
 
     /// Uploads raw pixel bytes (matching the texture's format), then applies them.
     pub fn load_raw(&self, bytes: &[u8]) -> Result<()> {
-        TEXTURE2D_LOAD_RAW.call((*self, il2cpp()?.byte_array(bytes)?))?;
-        TEXTURE2D_APPLY.call((*self,))
-    }
-
-    /// How the texture is sampled (`Point` avoids blending neighbouring texels).
-    pub fn set_filter_mode(&self, mode: crate::FilterMode) -> Result<()> {
-        TEXTURE_SET_FILTER_MODE.call((*self, mode))
+        self.load_raw_data(il2cpp()?.byte_array(bytes)?)?;
+        self.apply()
     }
 }
 
@@ -314,6 +354,13 @@ object_type!(
     /// `UnityEngine.RenderTexture`, an off-screen render target.
     RenderTexture = "UnityEngine.CoreModule" "UnityEngine" "RenderTexture"
 );
+
+unity_class! {
+    RenderTexture => "UnityEngine.CoreModule" "UnityEngine" "RenderTexture"; check render_texture_bindings_check;
+    pub(crate) fn ctor(&self, width: i32, height: i32, depth: i32) -> () = ".ctor";
+    pub(crate) static fn get_active() -> RenderTexture = "get_active";
+    pub(crate) static fn set_active_raw(target: RenderTexture) -> () = "set_active";
+}
 
 impl RenderTexture {
     /// `new RenderTexture(width, height, depth)` (depth is the depth-buffer bits,
@@ -324,24 +371,24 @@ impl RenderTexture {
                 .class(Self::ASSEMBLY, Self::NAMESPACE, Self::NAME)?
                 .new_object(),
         );
-        RENDER_TEXTURE_CTOR.call((object, width, height, depth))?;
+        object.ctor(width, height, depth)?;
         Ok(object)
     }
 
     /// `RenderTexture.active`, the target GL and camera drawing goes to.
     pub fn active() -> Result<Option<RenderTexture>> {
-        let rt = RENDER_TEXTURE_GET_ACTIVE.call(())?;
+        let rt = RenderTexture::get_active()?;
         Ok((!rt.is_null()).then_some(rt))
     }
 
     /// Sets `RenderTexture.active`. Pass `None` to restore the back buffer.
     pub fn set_active(target: Option<RenderTexture>) -> Result<()> {
-        RENDER_TEXTURE_SET_ACTIVE.call((target.unwrap_or(RenderTexture(Object::NULL)),))
+        RenderTexture::set_active_raw(target.unwrap_or(RenderTexture(Object::NULL)))
     }
 
     /// How the texture is sampled (inherited from `Texture`).
     pub fn set_filter_mode(&self, mode: crate::FilterMode) -> Result<()> {
-        TEXTURE_SET_FILTER_MODE.call((Texture2D(self.0), mode))
+        Texture2D(self.0).set_filter_mode(mode)
     }
 }
 
@@ -351,11 +398,34 @@ component_type!(
     RawImage = "UnityEngine.UI" "UnityEngine.UI" "RawImage"
 );
 
-impl RawImage {
+unity_class! {
+    RawImage => "UnityEngine.UI" "UnityEngine.UI" "RawImage"; check raw_image_bindings_check;
     /// The texture the image displays.
-    pub fn set_texture(&self, texture: Object) -> Result<()> {
-        RAW_IMAGE_SET_TEXTURE.call((*self, texture))
-    }
+    pub fn set_texture(&self, texture: Object) -> () = "set_texture";
+}
+
+unity_class! {
+    GameObject => "UnityEngine.CoreModule" "UnityEngine" "GameObject"; check game_object_bindings_check;
+    pub(crate) fn ctor(&self, name: Il2CppString) -> () = ".ctor";
+    pub(crate) static fn find_raw(name: Il2CppString) -> GameObject = "Find";
+    pub(crate) fn add_component_raw(&self, ty: Object) -> Component = "AddComponent";
+    pub(crate) fn get_component_raw(&self, ty: Object) -> Component = "GetComponent";
+    /// The object's transform, which every game object has.
+    pub fn transform(&self) -> Transform = "get_transform";
+    /// `SetActive`: shows or hides the object and its children; inactive
+    /// objects aren't updated or drawn.
+    pub fn set_active(&self, active: bool) -> () = "SetActive";
+    /// Whether the object itself is active (its own flag, ignoring parents).
+    pub fn is_active(&self) -> bool = "get_activeSelf";
+    /// Whether the object is active, taking its parents into account.
+    pub fn is_active_in_hierarchy(&self) -> bool = "get_activeInHierarchy";
+    pub(crate) fn get_tag(&self) -> Il2CppString = "get_tag";
+    pub(crate) fn set_tag_raw(&self, tag: Il2CppString) -> () = "set_tag";
+    pub(crate) fn compare_tag_raw(&self, tag: Il2CppString) -> bool = "CompareTag";
+    /// The object's layer (0 to 31), which cameras and physics filter on.
+    pub fn layer(&self) -> i32 = "get_layer";
+    /// Moves the object to layer `layer` (0 to 31).
+    pub fn set_layer(&self, layer: i32) -> () = "set_layer";
 }
 
 impl GameObject {
@@ -367,32 +437,27 @@ impl GameObject {
                 .class(Self::ASSEMBLY, Self::NAMESPACE, Self::NAME)?
                 .new_object(),
         );
-        GAME_OBJECT_CTOR.call((object, il2cpp.string(name)?))?;
+        object.ctor(il2cpp.string(name)?)?;
         Ok(object)
     }
 
     /// `GameObject.Find(name)`: an active object by name or path, such as `Canvas/Menu`.
     pub fn find(name: &str) -> Result<Option<Self>> {
-        let found = GAME_OBJECT_FIND.call((il2cpp()?.string(name)?,))?;
+        let found = GameObject::find_raw(il2cpp()?.string(name)?)?;
         Ok((!found.is_null()).then_some(found))
     }
 
     /// `AddComponent(typeof(T))`.
     pub fn add_component<T: ComponentType>(&self) -> Result<T> {
         let class = il2cpp()?.class(T::ASSEMBLY, T::NAMESPACE, T::NAME)?;
-        let component = GAME_OBJECT_ADD_COMPONENT.call((*self, class.type_object()))?;
+        let component = self.add_component_raw(class.type_object())?;
         Ok(T::from_object(component.0))
     }
 
     /// `GetComponent<T>()`, or `None` if the object has no such component.
     pub fn get_component<T: ComponentType>(&self) -> Result<Option<T>> {
-        let found = GAME_OBJECT_GET_COMPONENT.call((*self, component_type::<T>()?))?;
+        let found = self.get_component_raw(component_type::<T>()?)?;
         Ok((!found.is_null()).then(|| T::from_object(found.0)))
-    }
-
-    /// The object's transform, which every game object has.
-    pub fn transform(&self) -> Result<Transform> {
-        GAME_OBJECT_TRANSFORM.call((*self,))
     }
 
     /// The transform as a [`RectTransform`], which objects with UI components have.
@@ -402,119 +467,85 @@ impl GameObject {
         Ok((class.name() == RectTransform::NAME).then_some(RectTransform(transform.0)))
     }
 
-    /// `SetActive`: shows or hides the object and its children; inactive
-    /// objects aren't updated or drawn.
-    pub fn set_active(&self, active: bool) -> Result<()> {
-        GAME_OBJECT_SET_ACTIVE.call((*self, active))
-    }
-
-    /// Whether the object itself is active (its own flag, ignoring parents).
-    pub fn is_active(&self) -> Result<bool> {
-        GAME_OBJECT_ACTIVE_SELF.call((*self,))
-    }
-
-    /// Whether the object is active, taking its parents into account.
-    pub fn is_active_in_hierarchy(&self) -> Result<bool> {
-        GAME_OBJECT_ACTIVE_IN_HIERARCHY.call((*self,))
-    }
-
     /// The object's tag, which games use to label kinds of objects (`"Player"`).
     pub fn tag(&self) -> Result<String> {
-        Ok(GAME_OBJECT_GET_TAG
-            .call((*self,))?
-            .to_rust()
-            .unwrap_or_default())
+        Ok(self.get_tag()?.to_rust().unwrap_or_default())
     }
 
     /// Sets the tag; it must be one defined in the game's tag manager.
     pub fn set_tag(&self, tag: &str) -> Result<()> {
-        GAME_OBJECT_SET_TAG.call((*self, il2cpp()?.string(tag)?))
+        self.set_tag_raw(il2cpp()?.string(tag)?)
     }
 
     /// Whether the object has tag `tag` (`CompareTag`).
     pub fn compare_tag(&self, tag: &str) -> Result<bool> {
-        GAME_OBJECT_COMPARE_TAG.call((*self, il2cpp()?.string(tag)?))
-    }
-
-    /// The object's layer (0 to 31), which cameras and physics filter on.
-    pub fn layer(&self) -> Result<i32> {
-        GAME_OBJECT_GET_LAYER.call((*self,))
-    }
-
-    /// Moves the object to layer `layer` (0 to 31).
-    pub fn set_layer(&self, layer: i32) -> Result<()> {
-        GAME_OBJECT_SET_LAYER.call((*self, layer))
+        self.compare_tag_raw(il2cpp()?.string(tag)?)
     }
 }
 
-impl Transform {
+unity_class! {
+    Transform => "UnityEngine.CoreModule" "UnityEngine" "Transform"; check transform_bindings_check;
     /// Re-parents this transform under `parent`. With `world_position_stays`
     /// the object keeps its place in the world; without, its local position,
     /// rotation and scale are kept relative to the new parent.
-    pub fn set_parent(&self, parent: Transform, world_position_stays: bool) -> Result<()> {
-        TRANSFORM_SET_PARENT.call((*self, parent, world_position_stays))
-    }
-
+    pub fn set_parent(&self, parent: Transform, world_position_stays: bool) -> () = "SetParent";
     /// Scale relative to the parent.
-    pub fn set_local_scale(&self, scale: Vector3) -> Result<()> {
-        TRANSFORM_SET_LOCAL_SCALE.call((*self, scale))
-    }
-
+    pub fn set_local_scale(&self, scale: Vector3) -> () = "set_localScale";
     /// World-space position.
-    pub fn position(&self) -> Result<Vector3> {
-        TRANSFORM_GET_POSITION.call((*self,))
-    }
-
+    pub fn position(&self) -> Vector3 = "get_position";
     /// Moves the transform to a world-space position.
-    pub fn set_position(&self, position: Vector3) -> Result<()> {
-        TRANSFORM_SET_POSITION.call((*self, position))
-    }
-
+    pub fn set_position(&self, position: Vector3) -> () = "set_position";
     /// Position relative to the parent.
-    pub fn local_position(&self) -> Result<Vector3> {
-        TRANSFORM_GET_LOCAL_POSITION.call((*self,))
-    }
-
+    pub fn local_position(&self) -> Vector3 = "get_localPosition";
     /// Moves the transform to a position relative to its parent.
-    pub fn set_local_position(&self, position: Vector3) -> Result<()> {
-        TRANSFORM_SET_LOCAL_POSITION.call((*self, position))
-    }
-
+    pub fn set_local_position(&self, position: Vector3) -> () = "set_localPosition";
     /// World-space rotation as Euler angles in degrees.
-    pub fn euler_angles(&self) -> Result<Vector3> {
-        TRANSFORM_GET_EULER_ANGLES.call((*self,))
-    }
-
+    pub fn euler_angles(&self) -> Vector3 = "get_eulerAngles";
     /// World-space rotation.
-    pub fn rotation(&self) -> Result<Quaternion> {
-        TRANSFORM_GET_ROTATION.call((*self,))
-    }
-
+    pub fn rotation(&self) -> Quaternion = "get_rotation";
     /// Sets the world-space rotation; see [`Quaternion::euler`].
-    pub fn set_rotation(&self, rotation: Quaternion) -> Result<()> {
-        TRANSFORM_SET_ROTATION.call((*self, rotation))
-    }
+    pub fn set_rotation(&self, rotation: Quaternion) -> () = "set_rotation";
+    pub(crate) fn get_parent(&self) -> Transform = "get_parent";
+    /// The number of direct children.
+    pub fn child_count(&self) -> i32 = "get_childCount";
+    /// The direct child at `index`, from 0 to [`child_count`](Self::child_count).
+    pub fn child(&self, index: i32) -> Transform = "GetChild";
+    pub(crate) fn find_child(&self, path: Il2CppString) -> Transform = "Find";
+}
 
+impl Transform {
     /// The parent transform, or `None` at the scene root.
     pub fn parent(&self) -> Result<Option<Transform>> {
-        let parent = TRANSFORM_GET_PARENT.call((*self,))?;
+        let parent = self.get_parent()?;
         Ok((!parent.is_null()).then_some(parent))
-    }
-
-    /// The number of direct children.
-    pub fn child_count(&self) -> Result<i32> {
-        TRANSFORM_GET_CHILD_COUNT.call((*self,))
-    }
-
-    /// The direct child at `index`, from 0 to [`child_count`](Self::child_count).
-    pub fn child(&self, index: i32) -> Result<Transform> {
-        TRANSFORM_GET_CHILD.call((*self, index))
     }
 
     /// A descendant by name or path (e.g. `"HUD/Health"`), or `None`.
     pub fn find(&self, path: &str) -> Result<Option<Transform>> {
-        let found = TRANSFORM_FIND.call((*self, il2cpp()?.string(path)?))?;
+        let found = self.find_child(il2cpp()?.string(path)?)?;
         Ok((!found.is_null()).then_some(found))
+    }
+}
+
+unity_class! {
+    Camera => "UnityEngine.CoreModule" "UnityEngine" "Camera"; check camera_bindings_check;
+    pub(crate) static fn get_main() -> Camera = "get_main";
+    /// Projects a world-space point to screen pixels (origin bottom-left; `z` is
+    /// the distance in front of the camera, negative when behind it).
+    pub fn world_to_screen_point(&self, position: Vector3) -> Vector3 = "WorldToScreenPoint";
+    /// The camera's viewport width in pixels.
+    pub fn pixel_width(&self) -> i32 = "get_pixelWidth";
+    /// The camera's viewport height in pixels.
+    pub fn pixel_height(&self) -> i32 = "get_pixelHeight";
+    // Unity calls FireOnPostRender from native after each camera renders.
+    pub(crate) hook fn fire_on_post_render(Camera) -> () = "FireOnPostRender";
+}
+
+impl Camera {
+    /// `Camera.main`: the first enabled camera tagged `MainCamera`, or `None`.
+    pub fn main() -> Result<Option<Camera>> {
+        let camera = Camera::get_main()?;
+        Ok((!camera.0.is_null()).then_some(camera))
     }
 }
 
@@ -527,48 +558,63 @@ impl RectTransform {
 
     /// Anchors and pivot, each from (0, 0) at the bottom left of the parent to (1, 1) at the top right.
     pub fn set_anchors(&self, min: Vector2, max: Vector2, pivot: Vector2) -> Result<()> {
-        RECT_SET_ANCHOR_MIN.call((*self, min))?;
-        RECT_SET_ANCHOR_MAX.call((*self, max))?;
-        RECT_SET_PIVOT.call((*self, pivot))
-    }
-
-    /// The pivot's position relative to the anchors, in pixels with y up.
-    pub fn set_anchored_position(&self, position: Vector2) -> Result<()> {
-        RECT_SET_ANCHORED_POSITION.call((*self, position))
-    }
-
-    /// Sets `sizeDelta`: the element's size in pixels when its anchors meet,
-    /// otherwise how much bigger it is than the area between them.
-    pub fn set_size(&self, size: Vector2) -> Result<()> {
-        RECT_SET_SIZE_DELTA.call((*self, size))
+        self.set_anchor_min(min)?;
+        self.set_anchor_max(max)?;
+        self.set_pivot(pivot)
     }
 }
 
-impl Canvas {
-    /// Whether the canvas draws over the screen, through a camera, or in the world.
-    pub fn set_render_mode(&self, mode: RenderMode) -> Result<()> {
-        CANVAS_SET_RENDER_MODE.call((*self, mode))
-    }
+unity_class! {
+    RectTransform => "UnityEngine.CoreModule" "UnityEngine" "RectTransform"; check rect_transform_bindings_check;
+    pub(crate) fn set_anchor_min(&self, anchor: Vector2) -> () = "set_anchorMin";
+    pub(crate) fn set_anchor_max(&self, anchor: Vector2) -> () = "set_anchorMax";
+    pub(crate) fn set_pivot(&self, pivot: Vector2) -> () = "set_pivot";
+    /// The pivot's position relative to the anchors, in pixels with y up.
+    pub fn set_anchored_position(&self, position: Vector2) -> () = "set_anchoredPosition";
+    /// Sets `sizeDelta`: the element's size in pixels when its anchors meet,
+    /// otherwise how much bigger it is than the area between them.
+    pub fn set_size(&self, size: Vector2) -> () = "set_sizeDelta";
+}
 
+unity_class! {
+    Canvas => "UnityEngine.UIModule" "UnityEngine" "Canvas"; check canvas_bindings_check;
+    /// Whether the canvas draws over the screen, through a camera, or in the world.
+    pub fn set_render_mode(&self, mode: RenderMode) -> () = "set_renderMode";
     /// Canvases with a higher order draw on top.
-    pub fn set_sorting_order(&self, order: i32) -> Result<()> {
-        CANVAS_SET_SORTING_ORDER.call((*self, order))
-    }
+    pub fn set_sorting_order(&self, order: i32) -> () = "set_sortingOrder";
+}
+
+unity_class! {
+    TextMeshPro => "Unity.TextMeshPro" "TMPro" "TMP_Text"; check text_mesh_pro_bindings_check;
+    pub(crate) fn set_text_raw(&self, text: Il2CppString) -> () = "set_text";
+    /// The font size in points.
+    pub fn set_font_size(&self, size: f32) -> () = "set_fontSize";
+    /// The text's colour.
+    pub fn set_color(&self, color: Color) -> () = "set_color";
 }
 
 impl TextMeshPro {
     /// Replaces the displayed text (TextMeshPro rich-text tags are honoured).
     pub fn set_text(&self, text: &str) -> Result<()> {
-        TMP_SET_TEXT.call((*self, il2cpp()?.string(text)?))
+        self.set_text_raw(il2cpp()?.string(text)?)
     }
+}
 
-    /// The font size in points.
-    pub fn set_font_size(&self, size: f32) -> Result<()> {
-        TMP_SET_FONT_SIZE.call((*self, size))
-    }
-
-    /// The text's colour.
-    pub fn set_color(&self, color: Color) -> Result<()> {
-        TMP_SET_COLOR.call((*self, color))
-    }
+/// Resolves every object/component binding, for [`check_bindings`](crate::check_bindings).
+pub(crate) fn check(out: &mut Vec<(String, hao_il2cpp_runtime::Error)>) {
+    object_bindings_check(out);
+    component_bindings_check(out);
+    behaviour_bindings_check(out);
+    game_object_bindings_check(out);
+    transform_bindings_check(out);
+    camera_bindings_check(out);
+    shader_bindings_check(out);
+    material_bindings_check(out);
+    texture2d_bindings_check(out);
+    texture_bindings_check(out);
+    render_texture_bindings_check(out);
+    raw_image_bindings_check(out);
+    rect_transform_bindings_check(out);
+    canvas_bindings_check(out);
+    text_mesh_pro_bindings_check(out);
 }

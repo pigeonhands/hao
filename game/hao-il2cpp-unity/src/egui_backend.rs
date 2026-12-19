@@ -31,7 +31,9 @@ pub fn set_ui_scale(scale: f32) {
     }
 }
 
-fn ui_scale() -> f32 {
+/// The current egui overlay scale (see [`set_ui_scale`]); 1.0 by default. The
+/// overlay's point space is screen pixels divided by this.
+pub fn ui_scale() -> f32 {
     let bits = UI_SCALE.load(Ordering::Relaxed);
     if bits == 0 {
         1.0

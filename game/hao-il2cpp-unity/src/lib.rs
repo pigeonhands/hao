@@ -29,7 +29,6 @@
 #![warn(missing_docs)]
 
 mod binding;
-mod bindings;
 pub mod dispatch;
 #[cfg(feature = "egui")]
 pub mod egui {
@@ -46,7 +45,7 @@ pub mod egui {
     //! # Ok::<(), hao_il2cpp_unity::runtime::Error>(())
     //! ```
     pub use crate::egui_backend::{
-        on_egui, register_user_texture, set_ui_scale, unregister_user_texture,
+        on_egui, register_user_texture, set_ui_scale, ui_scale, unregister_user_texture,
     };
     pub use ::egui::*;
 }
@@ -63,7 +62,7 @@ mod values;
 
 pub use hao_il2cpp_runtime as runtime;
 pub use hao_il2cpp_runtime::on_init;
-use hao_il2cpp_runtime::{Error, Il2Cpp, Result};
+use hao_il2cpp_runtime::{Error, Il2Cpp, Il2CppString, Object, Result};
 pub use lifecycle::{is_shutting_down, on_render, on_update, shutdown};
 pub use objects::{
     find_object_of_type, find_objects_of_type, Camera, Canvas, Component, ComponentType,
@@ -77,66 +76,58 @@ pub use values::{
     Vector2, Vector3,
 };
 
-impl Quaternion {
-    /// A rotation from Euler angles in degrees (`Quaternion.Euler`).
-    pub fn euler(x: f32, y: f32, z: f32) -> Result<Self> {
-        bindings::QUATERNION_EULER.call((x, y, z))
-    }
-}
+use binding::unity_class;
 
-use bindings::*;
+unity_class! {
+    Quaternion => "UnityEngine.CoreModule" "UnityEngine" "Quaternion"; check quaternion_bindings_check;
+    /// A rotation from Euler angles in degrees (`Quaternion.Euler`).
+    pub static fn euler(x: f32, y: f32, z: f32) -> Quaternion = "Euler";
+}
 
 fn il2cpp() -> Result<&'static Il2Cpp> {
     Il2Cpp::get().ok_or_else(|| Error::NotFound("the Il2Cpp runtime".into()))
 }
 
+unity_class! {
+    fns "UnityEngine.CoreModule" "UnityEngine" "Debug"; check debug_bindings_check;
+    pub(crate) fn debug_log(message: Object) -> () = "Log";
+    pub(crate) fn debug_log_warning(message: Object) -> () = "LogWarning";
+    pub(crate) fn debug_log_error(message: Object) -> () = "LogError";
+}
+
 /// `Debug.Log`: writes to the game's log (`Player.log`).
 pub fn log(message: &str) -> Result<()> {
-    DEBUG_LOG.call((il2cpp()?.string(message)?.0,))
+    debug_log(il2cpp()?.string(message)?.0)
 }
 
 /// `Debug.LogWarning`.
 pub fn log_warning(message: &str) -> Result<()> {
-    DEBUG_LOG_WARNING.call((il2cpp()?.string(message)?.0,))
+    debug_log_warning(il2cpp()?.string(message)?.0)
 }
 
 /// `Debug.LogError`.
 pub fn log_error(message: &str) -> Result<()> {
-    DEBUG_LOG_ERROR.call((il2cpp()?.string(message)?.0,))
+    debug_log_error(il2cpp()?.string(message)?.0)
 }
 
 /// `Time`.
 pub mod time {
     use super::*;
 
-    /// Seconds since the last frame.
-    pub fn delta() -> Result<f32> {
-        TIME_DELTA.call(())
-    }
-
-    /// The total number of frames rendered since startup.
-    pub fn frame_count() -> Result<i32> {
-        TIME_FRAME_COUNT.call(())
-    }
-
-    /// How fast game time passes; 0 pauses most games.
-    pub fn scale() -> Result<f32> {
-        TIME_GET_SCALE.call(())
-    }
-
-    /// Sets [`scale`]: 1 is normal speed, 0.5 half speed, 0 pauses.
-    pub fn set_scale(scale: f32) -> Result<()> {
-        TIME_SET_SCALE.call((scale,))
-    }
-
-    /// Seconds since the game started (scaled by [`scale`]).
-    pub fn time() -> Result<f32> {
-        TIME_GET_TIME.call(())
-    }
-
-    /// Real seconds since startup, unaffected by [`scale`].
-    pub fn realtime_since_startup() -> Result<f32> {
-        TIME_REALTIME.call(())
+    unity_class! {
+        fns "UnityEngine.CoreModule" "UnityEngine" "Time"; check time_bindings_check;
+        /// Seconds since the last frame.
+        pub fn delta() -> f32 = "get_deltaTime";
+        /// The total number of frames rendered since startup.
+        pub fn frame_count() -> i32 = "get_frameCount";
+        /// How fast game time passes; 0 pauses most games.
+        pub fn scale() -> f32 = "get_timeScale";
+        /// Sets [`scale`]: 1 is normal speed, 0.5 half speed, 0 pauses.
+        pub fn set_scale(scale: f32) -> () = "set_timeScale";
+        /// Seconds since the game started (scaled by [`scale`]).
+        pub fn time() -> f32 = "get_time";
+        /// Real seconds since startup, unaffected by [`scale`].
+        pub fn realtime_since_startup() -> f32 = "get_realtimeSinceStartup";
     }
 }
 
@@ -144,14 +135,12 @@ pub mod time {
 pub mod screen {
     use super::*;
 
-    /// The window's width in pixels.
-    pub fn width() -> Result<i32> {
-        SCREEN_WIDTH.call(())
-    }
-
-    /// The window's height in pixels.
-    pub fn height() -> Result<i32> {
-        SCREEN_HEIGHT.call(())
+    unity_class! {
+        fns "UnityEngine.CoreModule" "UnityEngine" "Screen"; check screen_bindings_check;
+        /// The window's width in pixels.
+        pub fn width() -> i32 = "get_width";
+        /// The window's height in pixels.
+        pub fn height() -> i32 = "get_height";
     }
 
     /// `(width, height)` in pixels.
@@ -179,40 +168,27 @@ pub mod screen {
 pub mod input {
     use super::*;
 
-    /// Whether `key` is held this frame.
-    pub fn key(key: KeyCode) -> Result<bool> {
-        INPUT_GET_KEY.call((key,))
-    }
-
-    /// Whether `key` was pressed this frame.
-    pub fn key_down(key: KeyCode) -> Result<bool> {
-        INPUT_GET_KEY_DOWN.call((key,))
-    }
-
-    /// Whether `key` was released this frame.
-    pub fn key_up(key: KeyCode) -> Result<bool> {
-        INPUT_GET_KEY_UP.call((key,))
-    }
-
-    /// Whether mouse `button` (0 left, 1 right, 2 middle) is held.
-    pub fn mouse_button(button: i32) -> Result<bool> {
-        INPUT_GET_MOUSE_BUTTON.call((button,))
-    }
-
-    /// The cursor position in pixels, origin at the bottom left.
-    pub fn mouse_position() -> Result<Vector3> {
-        INPUT_MOUSE_POSITION.call(())
-    }
-
-    /// The scroll wheel movement this frame (`x` horizontal, `y` vertical).
-    pub fn scroll_delta() -> Result<Vector2> {
-        INPUT_SCROLL_DELTA.call(())
+    unity_class! {
+        fns "UnityEngine.InputLegacyModule" "UnityEngine" "Input"; check input_bindings_check;
+        /// Whether `key` is held this frame.
+        pub fn key(key: KeyCode) -> bool = "GetKey";
+        /// Whether `key` was pressed this frame.
+        pub fn key_down(key: KeyCode) -> bool = "GetKeyDown";
+        /// Whether `key` was released this frame.
+        pub fn key_up(key: KeyCode) -> bool = "GetKeyUp";
+        /// Whether mouse `button` (0 left, 1 right, 2 middle) is held.
+        pub fn mouse_button(button: i32) -> bool = "GetMouseButton";
+        /// The cursor position in pixels, origin at the bottom left.
+        pub fn mouse_position() -> Vector3 = "get_mousePosition";
+        /// The scroll wheel movement this frame (`x` horizontal, `y` vertical).
+        pub fn scroll_delta() -> Vector2 = "get_mouseScrollDelta";
+        pub(crate) fn get_input_string() -> Il2CppString = "get_inputString";
     }
 
     /// The characters typed this frame (including `\b` for backspace and `\r`
     /// for return), for driving a text field.
     pub fn input_string() -> Result<String> {
-        Ok(INPUT_STRING.call(())?.to_rust().unwrap_or_default())
+        Ok(get_input_string()?.to_rust().unwrap_or_default())
     }
 }
 
@@ -220,23 +196,28 @@ pub mod input {
 pub mod application {
     use super::*;
 
-    /// Whether the game is running (always true in a built game; false in
-    /// the editor outside play mode).
-    pub fn is_playing() -> Result<bool> {
-        APPLICATION_IS_PLAYING.call(())
-    }
-
-    /// Quits the game with an exit code.
-    pub fn quit(exit_code: i32) -> Result<()> {
-        APPLICATION_QUIT.call((exit_code,))
+    unity_class! {
+        fns "UnityEngine.CoreModule" "UnityEngine" "Application"; check application_bindings_check;
+        /// Whether the game is running (always true in a built game; false in
+        /// the editor outside play mode).
+        pub fn is_playing() -> bool = "get_isPlaying";
+        /// Quits the game with an exit code.
+        pub fn quit(exit_code: i32) -> () = "Quit";
     }
 }
 
 /// Resolves every wrapped Unity method against the running game, returning
 /// the ones that are missing or have a different signature.
 pub fn check_bindings() -> Vec<(String, Error)> {
-    bindings::all()
-        .into_iter()
-        .filter_map(|b| b.check().err().map(|e| (b.describe(), e)))
-        .collect()
+    let mut out = Vec::new();
+    objects::check(&mut out);
+    gl::check(&mut out);
+    scene::check(&mut out);
+    quaternion_bindings_check(&mut out);
+    debug_bindings_check(&mut out);
+    time::time_bindings_check(&mut out);
+    screen::screen_bindings_check(&mut out);
+    input::input_bindings_check(&mut out);
+    application::application_bindings_check(&mut out);
+    out
 }
