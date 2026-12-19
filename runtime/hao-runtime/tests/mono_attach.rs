@@ -61,11 +61,11 @@ fn attaches_to_a_running_mono() {
 
     // Stand in for the game: start Mono ourselves, without going through hao's
     // Runtime. Keep the handle alive for the whole test so Mono stays loaded.
-    let _mono = unsafe { libloading::Library::new(library).unwrap() };
+    let _mono = unsafe { native::Library::open(library).unwrap() };
     unsafe {
-        let jit_init: libloading::Symbol<
+        let jit_init: native::Symbol<
             unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void,
-        > = _mono.get(b"mono_jit_init_version\0").unwrap();
+        > = _mono.get(c"mono_jit_init_version").unwrap();
         let name = CString::new("game").unwrap();
         let version = CString::new("v4.0.30319").unwrap();
         assert!(

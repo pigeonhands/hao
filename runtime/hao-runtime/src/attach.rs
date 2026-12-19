@@ -134,7 +134,7 @@ static CALLBACKS: Mutex<Vec<Callback>> = Mutex::new(Vec::new());
 /// The game's CoreCLR, opened once it is loaded. Holding it here keeps the
 /// library (and the function pointers taken from it) alive: the runtime is
 /// never unloaded, so it is never closed.
-static CORECLR_LIBRARY: OnceLock<libloading::Library> = OnceLock::new();
+static CORECLR_LIBRARY: OnceLock<native::Library> = OnceLock::new();
 static HOST: OnceLock<ClrHost> = OnceLock::new();
 static CREATE_DELEGATE: AtomicUsize = AtomicUsize::new(0);
 static LOADER_HOOKED: AtomicBool = AtomicBool::new(false);
@@ -201,8 +201,8 @@ fn try_capture_running_host() -> Option<ClrHost> {
     type GetClrRuntimeHost = unsafe extern "C" fn(*const u8, *mut *mut c_void) -> c_int;
 
     let lib = loaded_coreclr()?;
-    let get_host = unsafe { lib.get::<GetClrRuntimeHost>(b"GetCLRRuntimeHost\0") }.ok()?;
-    let create = unsafe { lib.get::<CoreclrCreateDelegate>(b"coreclr_create_delegate\0") }.ok()?;
+    let get_host = unsafe { lib.get::<GetClrRuntimeHost>(c"GetCLRRuntimeHost") }.ok()?;
+    let create = unsafe { lib.get::<CoreclrCreateDelegate>(c"coreclr_create_delegate") }.ok()?;
     let create_delegate: CoreclrCreateDelegate = *create;
 
     let mut host: *mut c_void = std::ptr::null_mut();
@@ -221,14 +221,14 @@ fn try_capture_running_host() -> Option<ClrHost> {
 /// The game's CoreCLR if it is already loaded, kept open for the life of the
 /// process. Never loads it: opening `libcoreclr.so` / `coreclr.dll` by name
 /// could otherwise load a different (system) copy before the game loads its own.
-fn loaded_coreclr() -> Option<&'static libloading::Library> {
+fn loaded_coreclr() -> Option<&'static native::Library> {
     if let Some(lib) = CORECLR_LIBRARY.get() {
         return Some(lib);
     }
     // Opened outside `get_or_init`: on Unix the open goes through the `dlopen`
     // hook, which may re-enter here. If both set it, the spare handle is closed
     // and the library stays loaded through the other.
-    let lib = match open_already_loaded(CORECLR) {
+    let lib = match native::Library::loaded(CORECLR) {
         Ok(lib) => lib,
         Err(e) => {
             tracing::debug!("{CORECLR} is not loaded yet: {e}");
@@ -237,28 +237,6 @@ fn loaded_coreclr() -> Option<&'static libloading::Library> {
     };
     let _ = CORECLR_LIBRARY.set(lib);
     CORECLR_LIBRARY.get()
-}
-
-/// Opens the library `name` only if it is already loaded in the process
-/// (`dlopen` with `RTLD_NOLOAD` / `GetModuleHandleExW`).
-#[cfg(unix)]
-fn open_already_loaded(name: &str) -> std::result::Result<libloading::Library, libloading::Error> {
-    use libloading::os::unix::{Library, RTLD_NOW};
-    // Not exported by libloading.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    const RTLD_NOLOAD: c_int = 0x4;
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    const RTLD_NOLOAD: c_int = 0x10;
-    #[cfg(target_os = "freebsd")]
-    const RTLD_NOLOAD: c_int = 0x2000;
-    unsafe { Library::open(Some(name), RTLD_NOLOAD | RTLD_NOW) }.map(Into::into)
-}
-
-/// Opens the library `name` only if it is already loaded in the process
-/// (`dlopen` with `RTLD_NOLOAD` / `GetModuleHandleExW`).
-#[cfg(windows)]
-fn open_already_loaded(name: &str) -> std::result::Result<libloading::Library, libloading::Error> {
-    libloading::os::windows::Library::open_already_loaded(name).map(Into::into)
 }
 
 /// Runs the queued callbacks on a background thread, off the init thread.
@@ -280,8 +258,8 @@ fn hook_coreclr_init() {
         INIT_HOOKED.store(false, Ordering::SeqCst);
         return;
     };
-    let init = unsafe { lib.get::<CoreclrInitialize>(b"coreclr_initialize\0") };
-    let create = unsafe { lib.get::<CoreclrCreateDelegate>(b"coreclr_create_delegate\0") };
+    let init = unsafe { lib.get::<CoreclrInitialize>(c"coreclr_initialize") };
+    let create = unsafe { lib.get::<CoreclrCreateDelegate>(c"coreclr_create_delegate") };
     let (Ok(init), Ok(create)) = (init, create) else {
         tracing::error!("coreclr_initialize or coreclr_create_delegate not found in {CORECLR}");
         return;
@@ -473,7 +451,7 @@ extern "C" fn loadlibrary_detour(
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::open_already_loaded;
+    use native::Library;
 
     fn mapped(name: &str) -> bool {
         std::fs::read_to_string("/proc/self/maps").is_ok_and(|maps| maps.contains(name))
@@ -488,14 +466,14 @@ mod tests {
             eprintln!("skipping: {NAME} is already loaded");
             return;
         }
-        assert!(open_already_loaded(NAME).is_err(), "must not load {NAME}");
+        assert!(Library::loaded(NAME).is_err(), "must not load {NAME}");
         assert!(!mapped("libbz2"), "opening {NAME} loaded it");
 
-        let Ok(loaded) = (unsafe { libloading::Library::new(NAME) }) else {
+        let Ok(loaded) = (unsafe { Library::open(NAME) }) else {
             eprintln!("skipping: {NAME} is not installed");
             return;
         };
-        assert!(open_already_loaded(NAME).is_ok(), "{NAME} is loaded");
+        assert!(Library::loaded(NAME).is_ok(), "{NAME} is loaded");
         drop(loaded);
     }
 }

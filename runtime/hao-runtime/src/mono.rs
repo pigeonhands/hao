@@ -7,7 +7,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use libloading::Library;
+use native::Library;
 
 use crate::error::{cstring, Error, Result};
 use crate::invoke::{pack_args, InvokeArg};
@@ -138,13 +138,12 @@ impl Mono {
             .clone()
             .or_else(default_library)
             .ok_or_else(|| Error::NotFound("the Mono runtime library".into()))?;
-        let library = unsafe { Library::new(&path) }
+        let library = unsafe { Library::open(&path) }
             .map_err(|e| Error::Library(path.display().to_string(), e))?;
 
         macro_rules! symbol {
             ($name:literal) => {
-                *unsafe { library.get(concat!($name, "\0").as_bytes()) }
-                    .map_err(|e| Error::Library($name.into(), e))?
+                *unsafe { library.get($name) }.map_err(|e| Error::Library($name.into(), e))?
             };
         }
         let api = Api {

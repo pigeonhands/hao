@@ -11,7 +11,7 @@ use std::{
     sync::OnceLock,
 };
 
-use libloading::Library;
+use native::Library;
 
 use crate::error::{cstring, Error, Result};
 
@@ -244,10 +244,10 @@ impl Host {
 
         unsafe {
             let initialize: Initialize = *library
-                .get(b"coreclr_initialize\0")
+                .get(c"coreclr_initialize")
                 .map_err(|e| Error::Library("coreclr_initialize".into(), e))?;
             let create_delegate: CreateDelegate = *library
-                .get(b"coreclr_create_delegate\0")
+                .get(c"coreclr_create_delegate")
                 .map_err(|e| Error::Library("coreclr_create_delegate".into(), e))?;
             let (mut handle, mut domain) = (ptr::null_mut(), 0);
             let code = initialize(
@@ -329,7 +329,7 @@ impl CoreClr {
     pub fn new(options: &CoreClrOptions) -> Result<Self> {
         let framework = Framework::find(options)?;
         let path = framework.dir.join(coreclr_name());
-        let coreclr = unsafe { Library::new(&path) }
+        let coreclr = unsafe { Library::open(&path) }
             .map_err(|e| Error::Library(path.display().to_string(), e))?;
         let host = Host::start(&coreclr, &framework)?;
         Ok(Self {

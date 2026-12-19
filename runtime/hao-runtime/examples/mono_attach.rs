@@ -61,11 +61,11 @@ fn main() {
     };
 
     // Stand in for the game: start Mono. Keep the handle alive so it stays loaded.
-    let host = unsafe { libloading::Library::new(library).unwrap() };
+    let host = unsafe { native::Library::open(library).unwrap() };
     unsafe {
-        let jit_init: libloading::Symbol<
+        let jit_init: native::Symbol<
             unsafe extern "C" fn(*const c_char, *const c_char) -> *mut c_void,
-        > = host.get(b"mono_jit_init_version\0").unwrap();
+        > = host.get(c"mono_jit_init_version").unwrap();
         let (name, version) = (
             CString::new("game").unwrap(),
             CString::new("v4.0.30319").unwrap(),

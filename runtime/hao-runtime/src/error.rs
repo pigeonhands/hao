@@ -20,7 +20,7 @@ pub enum Error {
     /// A runtime library (`libcoreclr`, Mono) or one of its exports couldn't be
     /// loaded; holds the library or export name and the loader's error.
     #[error("could not load {0}: {1}")]
-    Library(String, libloading::Error),
+    Library(String, native::Error),
     /// A CoreCLR hosting call returned a failure `HRESULT`.
     #[error("{function} failed with {code:#010x}")]
     Host {
