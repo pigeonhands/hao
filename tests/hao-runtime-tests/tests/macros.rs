@@ -2,10 +2,10 @@
 //! `dotnet_class!` in a live CoreCLR — behavioral coverage beyond the
 //! structural expansion tests in the hao crate.
 
-use hao_runtime::hao::prelude::well_known::{
+use hao::prelude::well_known::{
     AppDomainMethod, MarshalMethod, StringMethod, SystemReflectionType, SystemType,
 };
-use hao_runtime::hao::prelude::*;
+use hao::prelude::*;
 use hao_runtime::Runtime;
 
 fn runtime() -> Option<Runtime> {
@@ -49,7 +49,7 @@ fn callchain_executes() {
     let mut module = new_module("MacroChainTest");
     let imports = ChainImports::resolve(&mut module).unwrap();
 
-    hao_runtime::hao::dotnet_class! { &mut module =>
+    hao::dotnet_class! { &mut module =>
         static class "Macro.Test".Chain {
             #[unmanaged_callers_only]
             fn Run(x: i64, out_ptr: nint) -> i64 = chain {
@@ -120,7 +120,7 @@ fn managed_body_executes() {
         .import_well_known_method(WellKnownMethod::String(StringMethod::GetLength))
         .unwrap();
 
-    hao_runtime::hao::dotnet_class! { &mut module =>
+    hao::dotnet_class! { &mut module =>
         static class "Macro.Test".Managed {
             #[unmanaged_callers_only]
             fn StrLen(text: nint) -> i32 = managed {
@@ -176,14 +176,12 @@ fn managed_body_control_flow_executes() {
     );
     let get_asm_name = wk(
         &mut module,
-        WellKnownMethod::Assembly(
-            hao_runtime::hao::dotnet::entries::well_known::AssemblyMethod::GetName,
-        ),
+        WellKnownMethod::Assembly(hao::dotnet::entries::well_known::AssemblyMethod::GetName),
     );
     let get_name_prop = wk(
         &mut module,
         WellKnownMethod::AssemblyName(
-            hao_runtime::hao::dotnet::entries::well_known::AssemblyNameMethod::GetName,
+            hao::dotnet::entries::well_known::AssemblyNameMethod::GetName,
         ),
     );
     let string_equals = wk(
@@ -191,7 +189,7 @@ fn managed_body_control_flow_executes() {
         WellKnownMethod::String(StringMethod::OpEquality),
     );
 
-    hao_runtime::hao::dotnet_class! { &mut module =>
+    hao::dotnet_class! { &mut module =>
         static class "Macro.Test".Scan {
             #[unmanaged_callers_only]
             fn IsLoaded(name: nint) -> i32 = managed {

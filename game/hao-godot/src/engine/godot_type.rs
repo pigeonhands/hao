@@ -12,11 +12,13 @@
 //! real assembly: a game binding its own types declares the same kind of enum for its
 //! assembly and uses it the same way.
 
+use hao::TypeRegistry;
+
 /// The `GodotSharp` engine types referenced by hao-godot's bindings.
 ///
 /// `GodotType::Node.full_name() == "Godot.Node"` and
 /// `GodotType::Node.module() == "GodotSharp"`, both usable in a `const`.
-#[derive(hao::TypeRegistry, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(TypeRegistry, Debug, Clone, Copy, PartialEq, Eq)]
 #[registry(namespace = "Godot", assembly = "GodotSharp")]
 pub enum GodotType {
     /// `Godot.GodotObject` — the base class of every engine object.

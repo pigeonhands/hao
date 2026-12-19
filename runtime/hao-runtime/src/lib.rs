@@ -72,11 +72,11 @@ pub use invoke::{InvokeArg, MethodHandle};
 pub use math::{Vector2, Vector2I, Vector3};
 pub use memory::Field;
 
-/// The `hao` assembly-editing crate, re-exported so downstream crates can
-/// build modules to load with [`Runtime::load_module`] without pinning
-/// their own (possibly mismatched) `hao` version.
+// hao's types appear in this crate's own public API (`load_module`,
+// `corlib_method_pointer`); a consumer that calls those depends on `hao`
+// directly. The crate is not re-exported — using it is spelled `use hao::…`.
 #[cfg(feature = "hao")]
-pub use hao;
+use hao::{dotnet::entries::well_known::WellKnownMethod, Module};
 
 #[cfg(feature = "coreclr")]
 pub use coreclr::{find_dotnet_root, CoreClrOptions};
@@ -245,7 +245,7 @@ impl Runtime {
 
     /// Loads a module built or edited with hao, without writing it to disk.
     #[cfg(feature = "hao")]
-    pub fn load_module(&self, module: &hao::Module) -> Result<()> {
+    pub fn load_module(&self, module: &Module) -> Result<()> {
         let bytes = module
             .write()
             .map_err(|e| Error::Other(format!("could not write {}: {}", module.name(), e)))?;
@@ -326,10 +326,7 @@ impl Runtime {
     /// On CoreCLR the method is found in the loaded `System.Private.CoreLib`;
     /// on Mono it is found in `mono_get_corlib` (`mscorlib`).
     #[cfg(feature = "hao")]
-    pub fn corlib_method_pointer(
-        &self,
-        method: hao::dotnet::entries::well_known::WellKnownMethod,
-    ) -> Result<*const c_void> {
+    pub fn corlib_method_pointer(&self, method: WellKnownMethod) -> Result<*const c_void> {
         let (namespace, name) = method.declaring().full_name();
         match &*self.0 {
             #[cfg(feature = "coreclr")]

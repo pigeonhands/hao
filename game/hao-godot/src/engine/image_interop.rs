@@ -7,7 +7,7 @@
 //! stale pointer then corrupts the next call.  `ExtractImageRgba` instead
 //! wraps the whole sequence (Texture2DGet → Decompress → Convert → GetWidth
 //! → GetHeight → GetData → copy-out) inside a single `[UnmanagedCallersOnly]`
-//! method emitted with [`callchain!`](hao_runtime::hao::callchain): the
+//! method emitted with [`callchain!`](hao::callchain): the
 //! resolved GodotSharp method pointers are baked into the IL, every internal
 //! `calli` uses `SuppressGCTransition`, and the thread stays cooperative from
 //! entry to exit, so the GC cannot relocate anything while the managed
@@ -15,12 +15,12 @@
 
 use std::sync::OnceLock;
 
-use hao_runtime::hao::{
+use hao::{
     dotnet::{
         il::ChainImports,
         module::{ModuleKind, TargetRuntime},
     },
-    Module,
+    dotnet_class, Module,
 };
 use hao_runtime::{Error, Result, Runtime};
 
@@ -100,7 +100,7 @@ fn build_assembly(rt: &Runtime, major: u16) -> Result<Module> {
 
     let imports = ChainImports::resolve(&mut module).map_err(hao_err)?;
 
-    hao_runtime::hao::dotnet_class! { &mut module =>
+    dotnet_class! { &mut module =>
         static class "Hao.Godot".Interop {
             // Not [UnmanagedCallersOnly]: reached via method_pointer + raw
             // call_native from the cooperative-mode game thread, where a UCO
