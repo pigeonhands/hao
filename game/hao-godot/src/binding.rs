@@ -47,6 +47,14 @@
 
 pub use hao_runtime::binding::{Binding, FromReturnRegister};
 
+/// Declare one managed class's bindings in a single block — a `MethodRegistry`
+/// enum (static-analysis / import path) plus a [`Binding`] static per method.
+/// It supersedes the paired [`bindings!`](crate::bindings) registry form and a
+/// hand-written `#[derive(hao::MethodRegistry)]` enum; the well-named wrapper
+/// functions stay hand-written and call the generated statics. See the macro's
+/// own docs for the grammar.
+pub use hao_macros::binding_class;
+
 /// Declares bindings with lazy runtime resolution, naming each declaring type by a
 /// [`TypeRegistry`](hao::TypeRegistry) variant (checked at compile time) rather than
 /// a raw string. Engine types come from [`GodotType`](crate::engine::GodotType); a

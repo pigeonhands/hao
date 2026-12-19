@@ -17,6 +17,7 @@
 
 use proc_macro::TokenStream;
 
+mod binding_class;
 mod callchain;
 mod dotnet_class;
 mod dotnet_object;
@@ -117,6 +118,25 @@ pub fn callchain(input: TokenStream) -> TokenStream {
 pub fn managed_body(input: TokenStream) -> TokenStream {
     let body = syn::parse_macro_input!(input as managed_body::ManagedBody);
     managed_body::expand(&body).into()
+}
+
+/// `binding_class!` — declare one managed class's runtime bindings in a single
+/// block, generating a `MethodRegistry` enum (static-analysis / import path) and
+/// a `hao_runtime::binding::Binding` static per method (lazy runtime resolution).
+/// See the `binding_class` module docs for the grammar.
+///
+/// ```ignore
+/// binding_class! {
+///     ControlMethod on GodotType::Control;
+///     instance get_global_position = "get_GlobalPosition" () -> { GodotType::Vector2 };
+///     instance is_visible_in_tree  = "IsVisibleInTree"    () -> bool;
+///     static   print               = "Print"              (object) -> void first "System.String";
+/// }
+/// ```
+#[proc_macro]
+pub fn binding_class(input: TokenStream) -> TokenStream {
+    let block = syn::parse_macro_input!(input as binding_class::BindingClass);
+    binding_class::expand(&block).into()
 }
 
 /// `dotnet_class!` — declare a .NET class (a `static class` of static methods,
