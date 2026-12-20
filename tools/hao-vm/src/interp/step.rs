@@ -232,17 +232,28 @@ pub(super) fn builtin_step_inner(
             emu.push(value);
             pc + 1
         }
-        // `isinst T`: the value when it is a `T`, else null. A boxed scalar
-        // that is a `T` pushes a non-null `I32(1)` instead of itself, since
-        // its own value may be 0 and the result usually feeds a `brtrue`.
+        // `isinst T`: the value when it is a `T`, else null. A bare scalar
+        // standing for a boxed one (an unmodeled call's `object` result)
+        // that is a `T` is boxed as the `T` it was found to be, so it is a
+        // non-null reference (its own value may be 0, and the result usually
+        // feeds a `brtrue`) that still unboxes to its value. Matched by
+        // `object` or `ValueType` alone, its exact type isn't known.
         OpCode::Isinst => {
             let value = emu.pop();
+            let target = casts::cast_target(insn)?;
             let result = match value {
                 Value::Null => Value::Null,
                 Value::Unknown => Value::Unknown,
-                _ => match casts::instance_of(&value, &casts::cast_target(insn)?) {
+                _ => match casts::instance_of(&value, &target) {
                     Some(true) => match value {
-                        Value::I32(_) | Value::I64(_) | Value::F64(..) => Value::I32(1),
+                        Value::I32(_) | Value::I64(_) | Value::F64(..) => {
+                            match boxing::boxed_type(&target) {
+                                Some(ty @ crate::value::BoxedType::Primitive(_)) => {
+                                    Value::boxed(ty, value)
+                                }
+                                _ => Value::Unknown,
+                            }
+                        }
                         _ => value,
                     },
                     Some(false) => Value::Null,

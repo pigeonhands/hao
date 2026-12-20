@@ -937,6 +937,10 @@ impl Value {
 pub(crate) fn element_default(ty: &TypeDefOrRef) -> Value {
     use hao::prelude::well_known::{SystemType as S, TypeName, WellKnown};
     match ty {
+        // An in-module enum is its underlying integer (`long`-backed: `I64`).
+        TypeDefOrRef::TypeDef(td) if td.get().is_enum() => crate::enums::underlying(ty)
+            .map(|p| zero_default(&TypeSig::Primitive(p)))
+            .unwrap_or(Value::Unknown),
         TypeDefOrRef::TypeDef(td) => {
             if td.get().is_value_type() {
                 Value::I32(0)

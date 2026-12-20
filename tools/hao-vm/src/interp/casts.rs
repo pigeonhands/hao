@@ -33,10 +33,23 @@ pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
             | Value::Array(_)
             | Value::Object(_)
             | Value::Native(_)
+            | Value::Boxed(_)
+            | Value::Encoding(_)
+            | Value::Bcl(_)
             | Value::I32(_)
             | Value::I64(_)
             | Value::F64(..) => Some(true),
-            _ => None,
+            // Not object references, or not known.
+            Value::Unknown
+            | Value::Null
+            | Value::ElemRef(..)
+            | Value::FieldRef(..)
+            | Value::LocalRef(_)
+            | Value::ArgRef(_)
+            | Value::BoxRef(_)
+            | Value::BytePtr(..)
+            | Value::TypedRef(_)
+            | Value::StaticRef(_) => None,
         };
     }
     match value {
