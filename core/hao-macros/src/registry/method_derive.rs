@@ -277,8 +277,10 @@ impl SigType {
                 quote!((#inner).map(::hao::dotnet::signature::TypeSig::sz_array))
             }
             SigType::Named(expr) => {
-                // A registry type → its TypeSig (class/valuetype derived).
-                quote!(::hao::dotnet::entries::well_known::RegistryImport::import_into(#expr, module))
+                // A registry type → its TypeSig (class/valuetype derived; a `System`
+                // primitive as its element type).
+                quote!(::hao::dotnet::entries::well_known::RegistryImport::import_into(#expr, module)
+                    .map(::hao::dotnet::entries::well_known::primitive_sig))
             }
             SigType::ByRef(inner) => {
                 let inner = inner.to_type_sig(method_g, type_g)?;
@@ -404,7 +406,15 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let kind = &sig.kind;
         let call_kind = match kind.to_string().as_str() {
             "static" => quote!(::hao::dotnet::il::CallKind::Static),
-            "instance" => quote!(::hao::dotnet::il::CallKind::Instance),
+            // `call` only on a value-type receiver; any other instance method takes
+            // `callvirt`, which an abstract or interface member requires.
+            "instance" => quote!(
+                if ::hao::dotnet::entries::well_known::TypeName::is_value_type(&#on) {
+                    ::hao::dotnet::il::CallKind::Instance
+                } else {
+                    ::hao::dotnet::il::CallKind::Virtual
+                }
+            ),
             "virtual" => quote!(::hao::dotnet::il::CallKind::Virtual),
             "ctor" => quote!(::hao::dotnet::il::CallKind::Ctor),
             _ => unreachable!("validated in Sig::parse"),
@@ -577,18 +587,21 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
 
-            /// The overload named `name` whose parameters are `params`; when none
-            /// matches exactly, the first method named `name` (as [`Self::from_name`]).
+            /// The overload named `name` whose parameters are `params`; `None` when
+            /// no overload's parameters match (see [`Self::from_name`] for a
+            /// name-only lookup).
             pub fn from_name_and_params(
                 name: &str,
                 params: &[::hao::dotnet::signature::TypeSig],
             ) -> ::core::option::Option<Self> {
                 #(#overload_arms)*
-                Self::from_name(name)
+                ::core::option::Option::None
             }
 
-            /// The method's call kind (`static`/`instance`/`virtual`/`ctor`).
-            pub const fn call_kind(&self) -> ::hao::dotnet::il::CallKind {
+            /// The method's call kind: `static` → `Static`, `virtual` → `Virtual`,
+            /// `ctor` → `Ctor`, and `instance` → `Instance` (`call`) on a value type
+            /// but `Virtual` (`callvirt`) on a reference type.
+            pub fn call_kind(&self) -> ::hao::dotnet::il::CallKind {
                 match self {
                     #(#callkind_arms)*
                 }

@@ -178,6 +178,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     }
 
+    let all_variants: Vec<_> = wrapped.iter().map(|(v, ..)| v).collect();
+    let all_types: Vec<_> = wrapped.iter().map(|(_, ty, ..)| ty).collect();
     let agg_variants = wrapped.iter().map(|(v, ty, n, nested)| {
         let doc = if *nested {
             format!("A type nested in a `{}` type.", n.name.value())
@@ -305,6 +307,12 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
 
         impl #agg {
+            /// Every type of every listed registry, nested ones included.
+            pub fn all() -> impl ::core::iter::Iterator<Item = Self> {
+                ::core::iter::empty()
+                    #( .chain(<#all_types>::ALL.iter().map(|t| #agg::#all_variants(*t))) )*
+            }
+
             /// The namespace the type is declared in; a nested type's is its
             /// enclosing type's.
             pub fn namespace(self) -> #ns {

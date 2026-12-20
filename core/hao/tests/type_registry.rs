@@ -143,6 +143,9 @@ enum NodeMethod {
     // Exercises the extended primitive grammar: f32/u8/u64 (not just f64/i32).
     #[sig(instance "Mix" (f32, u8, u64) -> f32)]
     Mix,
+    // BCL primitives named as registry types.
+    #[sig(instance "Wrap" ({ hao::prelude::well_known::SystemType::Int32 }, { hao::prelude::well_known::SystemType::String }) -> { hao::prelude::well_known::SystemType::Object })]
+    Wrap,
 }
 
 #[derive(hao::FieldRegistry)]
@@ -164,7 +167,7 @@ fn registry_emit_api() {
     let mut module = hao::Module::new("EmitTest", ModuleKind::Dll, TargetRuntime::NetCore(9));
     let mut e = Emitter::new();
     e.ldnull(); // stand-in receiver
-    NodeMethod::GetName.emit_call(&mut module, &mut e).unwrap(); // instance -> call
+    NodeMethod::GetName.emit_call(&mut module, &mut e).unwrap(); // instance on a class -> callvirt
     e.ldnull();
     NodeField::Name.emit_load(&mut module, &mut e).unwrap(); // instance field -> ldfld
     NodeField::Count.emit_load(&mut module, &mut e).unwrap(); // static field -> ldsfld
@@ -176,7 +179,7 @@ fn registry_emit_api() {
     let body = e.finish();
 
     let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
-    assert!(ops.contains(&OpCode::Call));
+    assert!(ops.contains(&OpCode::Callvirt));
     assert!(ops.contains(&OpCode::Ldfld));
     assert!(ops.contains(&OpCode::Ldsfld));
     assert!(ops.contains(&OpCode::Newarr));
@@ -276,4 +279,23 @@ fn registry_traits_look_tokens_and_types_up() {
     );
     assert!(is_on(&NodeMethod::GetName, CustomDllType::Node));
     assert!(!is_on(&NodeMethod::GetName, CustomDllType::Node2D));
+}
+
+/// A BCL primitive named as a registry type (`{ SystemType::Int32 }`) is encoded
+/// as its element type in the signature, and a call to it recognizes back.
+#[test]
+fn primitive_registry_types_encode_as_primitives() {
+    use hao::dotnet::entries::well_known::RegistryImport;
+    use hao::dotnet::module::{ModuleKind, TargetRuntime};
+    use hao::dotnet::signature::TypeSig;
+
+    let mut module = hao::Module::new("Prim", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let wrap = NodeMethod::Wrap.import_into(&mut module).unwrap();
+    let sig = wrap.token.method_sig().unwrap();
+    assert_eq!(sig.params, [TypeSig::INT32, TypeSig::STRING]);
+    assert_eq!(sig.ret, TypeSig::OBJECT);
+    assert!(matches!(
+        wrap.token.registry_method::<NodeMethod>(),
+        Some(NodeMethod::Wrap)
+    ));
 }

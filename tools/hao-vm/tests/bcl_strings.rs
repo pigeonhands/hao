@@ -309,3 +309,45 @@ fn interpolation_renders_each_hole_by_its_generic_type() {
     });
     assert_eq!(run(body), text("ATrue4294967295"));
 }
+
+#[test]
+fn interpolating_a_string_hole_folds() {
+    // $"[{s}]" with `string s = "hi"`: C# calls `AppendFormatted(string)` for a
+    // string hole. The reference is built as the compiler emits it, by name and
+    // signature, so recognizing it depends on the catalog listing that overload.
+    use hao::dotnet::il::Emitter;
+    use hao::dotnet::signature::MethodSig;
+    use hao::prelude::well_known::{
+        DefaultInterpolatedStringHandlerMethod as H, SystemRuntimeCompilerServicesType,
+    };
+
+    let mut module = module();
+    let ctor = module.import_well_known_method(H::New).unwrap();
+    let literal = module.import_well_known_method(H::AppendLiteral).unwrap();
+    let finish = module
+        .import_well_known_method(H::ToStringAndClear)
+        .unwrap();
+    let handler_type = module
+        .import_well_known_type(SystemRuntimeCompilerServicesType::DefaultInterpolatedStringHandler)
+        .unwrap();
+    let append_string = module
+        .import_method_on(
+            &handler_type,
+            "AppendFormatted",
+            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::STRING]),
+        )
+        .unwrap();
+    assert_eq!(
+        append_string.well_known_method(),
+        Some(H::AppendFormattedStr.into())
+    );
+    let body = Emitter::build(|e| {
+        let h = e.declare_local(TypeSig::value_type(handler_type));
+        e.ldloca(h).ldc_i4(2).ldc_i4(1).call(ctor);
+        e.ldloca(h).ldstr("[").call(literal.clone());
+        e.ldloca(h).ldstr("hi").call(append_string);
+        e.ldloca(h).ldstr("]").call(literal);
+        e.ldloca(h).call(finish).ret();
+    });
+    assert_eq!(run(body), text("[hi]"));
+}

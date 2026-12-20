@@ -1602,7 +1602,7 @@ fn iterates_a_generic_enumerable() {
     //   while (e.MoveNext()) s += e.Current;
     //   return s;
     use hao::dotnet::il::{Emitter, OpCode};
-    use hao::prelude::well_known::{IEnumerableTMethod, IEnumeratorTMethod};
+    use hao::prelude::well_known::{IEnumerableTMethod, IEnumeratorMethod, IEnumeratorTMethod};
     use hao::prelude::*;
 
     let mut module = Module::new("It", ModuleKind::Dll, TargetRuntime::NetCore(9));
@@ -1610,7 +1610,7 @@ fn iterates_a_generic_enumerable() {
         .import_well_known_method(IEnumerableTMethod::GetEnumerator)
         .unwrap();
     let move_next = module
-        .import_well_known_method(IEnumeratorTMethod::MoveNext)
+        .import_well_known_method(IEnumeratorMethod::MoveNext)
         .unwrap();
     let get_current = module
         .import_well_known_method(IEnumeratorTMethod::GetCurrent)
@@ -1661,7 +1661,7 @@ fn iterates_an_instantiated_generic_enumerable() {
     // (IEnumerable<int>/IEnumerator<int> — TypeSpec parents), the shape real
     // compiled IL emits, via `import_well_known_method_generic`.
     use hao::dotnet::il::{Emitter, OpCode};
-    use hao::prelude::well_known::{IEnumerableTMethod, IEnumeratorTMethod};
+    use hao::prelude::well_known::{IEnumerableTMethod, IEnumeratorMethod, IEnumeratorTMethod};
     use hao::prelude::*;
 
     let mut module = Module::new("It2", ModuleKind::Dll, TargetRuntime::NetCore(9));
@@ -1670,7 +1670,7 @@ fn iterates_an_instantiated_generic_enumerable() {
         .import_well_known_method_generic(IEnumerableTMethod::GetEnumerator, &int, &[])
         .unwrap();
     let move_next = module
-        .import_well_known_method_generic(IEnumeratorTMethod::MoveNext, &int, &[])
+        .import_well_known_method(IEnumeratorMethod::MoveNext)
         .unwrap();
     let get_current = module
         .import_well_known_method_generic(IEnumeratorTMethod::GetCurrent, &int, &[])

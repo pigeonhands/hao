@@ -3,7 +3,7 @@
 
 use hao::prelude::well_known::{
     MarshalMethod, MethodBaseMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
-    SystemReflectionType, SystemType, TypeExtMethod, TypeMethod,
+    SystemReflectionType, SystemType, TypeMethod,
 };
 use hao::prelude::*;
 
@@ -34,12 +34,9 @@ fn matches_hand_built_body() {
     );
     let get_type = wk(
         &mut module,
-        WellKnownMethod::TypeExt(TypeExtMethod::GetTypeStatic),
+        WellKnownMethod::Type(TypeMethod::GetTypeStatic),
     );
-    let get_method = wk(
-        &mut module,
-        WellKnownMethod::TypeExt(TypeExtMethod::GetMethodBF),
-    );
+    let get_method = wk(&mut module, WellKnownMethod::Type(TypeMethod::GetMethodBF));
     let get_full_name = wk(&mut module, WellKnownMethod::Type(TypeMethod::GetFullName));
     let method_handle = wk(
         &mut module,
@@ -236,7 +233,7 @@ fn import_block_matches_manual_imports() {
         import {
             type Ty = SystemType::Type;
             static to_string = MarshalMethod::PtrToStringAuto;
-            static get_type = TypeExtMethod::GetTypeStatic;
+            static get_type = TypeMethod::GetTypeStatic;
         },
         params(p: nint),
         result: nint = 0,
@@ -255,7 +252,7 @@ fn import_block_matches_manual_imports() {
         .import_well_known_method(WellKnownMethod::Marshal(MarshalMethod::PtrToStringAuto))
         .unwrap();
     let get_type = module
-        .import_well_known_method(WellKnownMethod::TypeExt(TypeExtMethod::GetTypeStatic))
+        .import_well_known_method(WellKnownMethod::Type(TypeMethod::GetTypeStatic))
         .unwrap();
     let expected = hao::managed_body! {
         types { Ty: class(type_ty.clone()) },
@@ -858,7 +855,7 @@ fn continue_in_a_while_loop() {
 
 #[test]
 fn control_flow_matches_hand_built_body() {
-    use hao::dotnet::entries::well_known::{AppDomainMethod, StringExtMethod};
+    use hao::dotnet::entries::well_known::{AppDomainMethod, StringMethod};
 
     let mut module = test_module();
     let exception = module.corlib_type(SystemType::Exception).unwrap();
@@ -873,7 +870,7 @@ fn control_flow_matches_hand_built_body() {
         .import_well_known_method(WellKnownMethod::AppDomain(AppDomainMethod::GetAssemblies))
         .unwrap();
     let string_equals = module
-        .import_well_known_method(WellKnownMethod::StringExt(StringExtMethod::OpEquality))
+        .import_well_known_method(WellKnownMethod::String(StringMethod::OpEquality))
         .unwrap();
     let get_length = module
         .import_well_known_method(WellKnownMethod::String(

@@ -167,17 +167,21 @@ fn rendered(method: WellKnownMethod) -> Option<Rendered> {
     };
     use WellKnownMethod as W;
     Some(match method {
-        W::String(StringMethod::ConcatObj | StringMethod::ConcatObj2)
+        W::String(
+            StringMethod::ConcatObj | StringMethod::ConcatObj2 | StringMethod::ConcatObj3,
+        )
         | W::StringBuilder(StringBuilderMethod::AppendObj) => {
             Rendered::Arguments { formatting: false }
         }
         W::Convert(ConvertMethod::ToStringObj)
         | W::DefaultInterpolatedStringHandler(
-            Interpolated::AppendFormatted | Interpolated::AppendFormattedT,
+            Interpolated::AppendFormatted
+            | Interpolated::AppendFormattedT
+            | Interpolated::AppendFormattedStr,
         )
-        | W::AppendInterpolatedStringHandler(Append::AppendFormatted | Append::AppendFormattedT) => {
-            Rendered::Arguments { formatting: true }
-        }
+        | W::AppendInterpolatedStringHandler(
+            Append::AppendFormatted | Append::AppendFormattedT | Append::AppendFormattedStr,
+        ) => Rendered::Arguments { formatting: true },
         W::String(StringMethod::ConcatObjects) => Rendered::Elements { array: 0 },
         W::String(StringMethod::JoinObjects) => Rendered::Elements { array: 1 },
         W::String(
@@ -189,9 +193,21 @@ fn rendered(method: WellKnownMethod) -> Option<Rendered> {
         | W::StringBuilder(
             StringBuilderMethod::AppendFormat
             | StringBuilderMethod::AppendFormat2
-            | StringBuilderMethod::AppendFormatObjects,
+            | StringBuilderMethod::AppendFormatObjects
+            | StringBuilderMethod::AppendFormat3,
         ) => Rendered::Placeholders { format: 0 },
-        W::String(StringMethod::FormatProviderObjects) => Rendered::Placeholders { format: 1 },
+        W::String(
+            StringMethod::FormatProviderObjects
+            | StringMethod::FormatProviderObj
+            | StringMethod::FormatProviderObj2
+            | StringMethod::FormatProviderObj3,
+        )
+        | W::StringBuilder(
+            StringBuilderMethod::AppendFormatProvider
+            | StringBuilderMethod::AppendFormatProvider2
+            | StringBuilderMethod::AppendFormatProvider3
+            | StringBuilderMethod::AppendFormatProviderObjects,
+        ) => Rendered::Placeholders { format: 1 },
         _ => return None,
     })
 }

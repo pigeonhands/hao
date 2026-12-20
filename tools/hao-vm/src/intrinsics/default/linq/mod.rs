@@ -197,8 +197,7 @@ pub(super) fn enumeration(
                 Err(stop) => stop.into(),
             }
         }
-        W::IEnumeratorT(IEnumeratorTMethod::MoveNext)
-        | W::IEnumerator(IEnumeratorMethod::MoveNext) => {
+        W::IEnumerator(IEnumeratorMethod::MoveNext) => {
             if !query::is_enumerator(&receiver) {
                 return None;
             }

@@ -117,8 +117,8 @@ pub trait MethodRegistry: Sized {
     /// The method's generic parameter count.
     fn generic_param_count(&self) -> u32;
 
-    /// The method `name` of `declaring`; among overloads the one whose
-    /// parameters match `params`.
+    /// The method `name` of `declaring` whose parameters are `params`; `None`
+    /// when no overload of that name matches.
     fn from_declaring_name_and_params(
         declaring: Self::Declaring,
         name: &str,

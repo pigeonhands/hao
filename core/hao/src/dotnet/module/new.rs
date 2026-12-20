@@ -256,18 +256,15 @@ impl Module {
         })
     }
 
-    /// Imports a [`WellKnown`] type, resolving its assembly from
-    /// [`WellKnown::module`] and adding the reference automatically — so no
-    /// assembly name is needed, e.g.
+    /// Imports a [`WellKnown`] type, resolving its assembly for this module's
+    /// runtime (see [`import_type_in`](Self::import_type_in)) and adding the reference automatically
+    /// — so no assembly name is needed, e.g.
     /// `import_well_known_type(WellKnown::System(SystemType::Uri))`.
     pub fn import_well_known_type(
         &mut self,
         ty: impl Into<WellKnown>,
     ) -> crate::error::Result<TypeDefOrRef> {
-        let ty = ty.into();
-        let module = ty.module();
-        self.add_assembly_ref(module);
-        self.import_type_from(module.assembly_name(), ty)
+        self.import_type_or_corlib(ty.into())
     }
 
     /// Adds a new top level type.

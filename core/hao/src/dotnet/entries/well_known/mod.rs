@@ -29,6 +29,8 @@ mod macros;
 mod field;
 pub use field::*;
 
+mod framework;
+
 mod method;
 pub use method::*;
 
@@ -39,13 +41,42 @@ pub use method::*;
 #[doc(hidden)]
 pub fn sig_names_type(sig: &crate::dotnet::signature::TypeSig, ty: impl TypeName) -> bool {
     use crate::dotnet::signature::TypeSig;
+    let (namespace, name) = ty.type_name();
+    // A primitive is encoded as its element type, not a named reference.
+    if let TypeSig::Primitive(primitive) = sig {
+        return namespace == "System"
+            && (primitive.clr_name() == Some(&*name)
+                || (*primitive == crate::dotnet::signature::PrimitiveType::Void
+                    && name == "Void"));
+    }
     let (TypeSig::Class(t) | TypeSig::ValueType(t)) = sig else {
         return false;
     };
-    let (namespace, name) = ty.type_name();
     // A generic type's arity suffix (`Func`2`) is on both names, or neither.
     let without_arity = |name: &str| name.split('`').next().unwrap_or_default().to_owned();
     t.namespace() == *namespace && without_arity(&t.name()) == without_arity(&name)
+}
+
+/// `sig` with a named `System` primitive (`System.Int32`, `System.String`,
+/// `System.TypedReference`, …) replaced by its primitive element type, as
+/// signatures encode them. The method and field registry derives run a named
+/// signature type through it.
+#[doc(hidden)]
+pub fn primitive_sig(sig: crate::dotnet::signature::TypeSig) -> crate::dotnet::signature::TypeSig {
+    use crate::dotnet::signature::{PrimitiveType, TypeSig};
+    let (TypeSig::Class(t) | TypeSig::ValueType(t)) = &sig else {
+        return sig;
+    };
+    if t.namespace() != "System" {
+        return sig;
+    }
+    let name = t.name();
+    let primitive = if name == "Void" {
+        Some(PrimitiveType::Void)
+    } else {
+        PrimitiveType::from_clr_name(&name).filter(|p| p.clr_name() == Some(name.as_str()))
+    };
+    primitive.map_or(sig, TypeSig::Primitive)
 }
 
 mod module;

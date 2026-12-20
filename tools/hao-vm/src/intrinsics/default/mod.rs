@@ -211,9 +211,14 @@ impl Intrinsics for DefaultIntrinsics<'_> {
                 hao::prelude::well_known::GZipStreamMethod::New
                 | hao::prelude::well_known::GZipStreamMethod::NewLeaveOpen,
             ) => io::newobj_decompress_stream(callee, emu, io::Codec::Gzip),
-            W::StringBuilder(StringBuilderMethod::New | StringBuilderMethod::NewStr) => {
-                text::newobj_stringbuilder(callee, emu)
-            }
+            W::StringBuilder(
+                StringBuilderMethod::New
+                | StringBuilderMethod::NewStr
+                | StringBuilderMethod::NewCapacity
+                | StringBuilderMethod::NewCapacityMax
+                | StringBuilderMethod::NewStrCapacity
+                | StringBuilderMethod::NewSubstring,
+            ) => text::newobj_stringbuilder(callee, emu),
             W::String(StringMethod::NewChars | StringMethod::NewCharsRange) => {
                 system::newobj_string(callee, emu)
             }

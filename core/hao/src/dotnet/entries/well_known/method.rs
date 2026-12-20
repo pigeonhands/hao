@@ -86,6 +86,12 @@ pub enum TypeMethod {
     GetTypeFromHandle,
     #[sig(instance "GetElementType" () -> { SystemType::Type })]
     GetElementType,
+    #[sig(static "GetType" (string) -> { SystemType::Type })]
+    GetTypeStatic,
+    #[sig(instance "GetMethod" (string, { SystemReflectionType::BindingFlags }) -> { SystemReflectionType::MethodInfo })]
+    GetMethodBF,
+    #[sig(instance "GetMethods" ({ SystemReflectionType::BindingFlags }) -> [{ SystemReflectionType::MethodInfo }])]
+    GetMethodsBF,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -243,6 +249,34 @@ pub enum StringMethod {
     RemoveRange,
     #[sig(instance "Insert" (i32, string) -> string)]
     Insert,
+    #[sig(instance "IndexOf" (char, i32, i32) -> i32)]
+    IndexOfCharRange,
+    #[sig(instance "IndexOf" (string, i32, i32) -> i32)]
+    IndexOfStrRange,
+    #[sig(instance "IndexOf" (string, i32, { SystemType::StringComparison }) -> i32)]
+    IndexOfStrFromComparison,
+    #[sig(instance "IndexOf" (string, i32, i32, { SystemType::StringComparison }) -> i32)]
+    IndexOfStrRangeComparison,
+    #[sig(instance "IndexOf" (char, { SystemType::StringComparison }) -> i32)]
+    IndexOfCharComparison,
+    #[sig(instance "LastIndexOf" (char, i32) -> i32)]
+    LastIndexOfCharFrom,
+    #[sig(instance "LastIndexOf" (string, { SystemType::StringComparison }) -> i32)]
+    LastIndexOfStrComparison,
+    #[sig(instance "Contains" (char, { SystemType::StringComparison }) -> bool)]
+    ContainsCharComparison,
+    #[sig(static "Equals" (string, string, { SystemType::StringComparison }) -> bool)]
+    EqualsStaticComparison,
+    #[sig(static "Concat" (object, object, object) -> string)]
+    ConcatObj3,
+    #[sig(static "Join" (char, [object]) -> string)]
+    JoinCharObjects,
+    #[sig(static "Format" ({ SystemType::IFormatProvider }, string, object) -> string)]
+    FormatProviderObj,
+    #[sig(static "Format" ({ SystemType::IFormatProvider }, string, object, object) -> string)]
+    FormatProviderObj2,
+    #[sig(static "Format" ({ SystemType::IFormatProvider }, string, object, object, object) -> string)]
+    FormatProviderObj3,
 }
 
 /// `Int32` formatting and parsing. Overloads share a name, so a caller reading a
@@ -418,15 +452,6 @@ pub enum EnumMethod {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[allow(non_camel_case_types, missing_docs)]
-#[registry(on = SystemType::Array, member_of = WellKnownMethod::ArrayType)]
-pub enum ArrayTypeMethod {
-    #[sig(static "CreateInstance" ({ SystemType::Type }, i32) -> { SystemType::Array })]
-    CreateInstance,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemIoType::Stream, member_of = WellKnownMethod::Stream)]
 pub enum StreamMethod {
     #[sig(instance "get_Length" () -> i64)]
@@ -505,6 +530,16 @@ pub enum BitConverterMethod {
     SingleToInt32Bits,
     #[sig(static "Int32BitsToSingle" (i32) -> f32)]
     Int32BitsToSingle,
+    #[sig(static "GetBytes" (u16) -> [u8])]
+    GetBytesU16,
+    #[sig(static "GetBytes" (u32) -> [u8])]
+    GetBytesU32,
+    #[sig(static "GetBytes" (u64) -> [u8])]
+    GetBytesU64,
+    #[sig(static "GetBytes" (f32) -> [u8])]
+    GetBytesF32,
+    #[sig(static "ToString" ([u8], i32) -> string)]
+    ToStringFrom,
 }
 
 /// `System.Numerics.BitOperations`.
@@ -539,6 +574,12 @@ pub enum BitOperationsMethod {
     RotateRightU64,
     #[sig(static "IsPow2" (i32) -> bool)]
     IsPow2,
+    #[sig(static "IsPow2" (u32) -> bool)]
+    IsPow2U32,
+    #[sig(static "IsPow2" (i64) -> bool)]
+    IsPow2I64,
+    #[sig(static "IsPow2" (u64) -> bool)]
+    IsPow2U64,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -602,6 +643,74 @@ pub enum StringBuilderMethod {
     Clear,
     #[sig(instance "ToString" () -> string)]
     ToString,
+    #[sig(ctor ".ctor" (i32) -> void)]
+    NewCapacity,
+    #[sig(ctor ".ctor" (i32, i32) -> void)]
+    NewCapacityMax,
+    #[sig(ctor ".ctor" (string, i32) -> void)]
+    NewStrCapacity,
+    #[sig(ctor ".ctor" (string, i32, i32, i32) -> void)]
+    NewSubstring,
+    #[sig(instance "Append" (i8) -> { SystemTextType::StringBuilder })]
+    AppendI8,
+    #[sig(instance "Append" (u8) -> { SystemTextType::StringBuilder })]
+    AppendU8,
+    #[sig(instance "Append" (i16) -> { SystemTextType::StringBuilder })]
+    AppendI16,
+    #[sig(instance "Append" (u16) -> { SystemTextType::StringBuilder })]
+    AppendU16,
+    #[sig(instance "Append" (u32) -> { SystemTextType::StringBuilder })]
+    AppendU32,
+    #[sig(instance "Append" (u64) -> { SystemTextType::StringBuilder })]
+    AppendU64,
+    #[sig(instance "Append" (f32) -> { SystemTextType::StringBuilder })]
+    AppendF32,
+    #[sig(instance "Append" (f64) -> { SystemTextType::StringBuilder })]
+    AppendF64,
+    #[sig(instance "Append" ({ SystemTextType::StringBuilder }) -> { SystemTextType::StringBuilder })]
+    AppendBuilder,
+    #[sig(instance "Append" ([char], i32, i32) -> { SystemTextType::StringBuilder })]
+    AppendCharsRange,
+    #[sig(instance "Append" ((byref { StringBuilderNestedType::AppendInterpolatedStringHandler })) -> { SystemTextType::StringBuilder })]
+    AppendInterpolated,
+    #[sig(instance "AppendLine" ((byref { StringBuilderNestedType::AppendInterpolatedStringHandler })) -> { SystemTextType::StringBuilder })]
+    AppendLineInterpolated,
+    #[sig(instance "AppendFormat" (string, object, object, object) -> { SystemTextType::StringBuilder })]
+    AppendFormat3,
+    #[sig(instance "AppendFormat" ({ SystemType::IFormatProvider }, string, object) -> { SystemTextType::StringBuilder })]
+    AppendFormatProvider,
+    #[sig(instance "AppendFormat" ({ SystemType::IFormatProvider }, string, object, object) -> { SystemTextType::StringBuilder })]
+    AppendFormatProvider2,
+    #[sig(instance "AppendFormat" ({ SystemType::IFormatProvider }, string, object, object, object) -> { SystemTextType::StringBuilder })]
+    AppendFormatProvider3,
+    #[sig(instance "AppendFormat" ({ SystemType::IFormatProvider }, string, [object]) -> { SystemTextType::StringBuilder })]
+    AppendFormatProviderObjects,
+    #[sig(instance "Insert" (i32, bool) -> { SystemTextType::StringBuilder })]
+    InsertBool,
+    #[sig(instance "Insert" (i32, i8) -> { SystemTextType::StringBuilder })]
+    InsertI8,
+    #[sig(instance "Insert" (i32, u8) -> { SystemTextType::StringBuilder })]
+    InsertU8,
+    #[sig(instance "Insert" (i32, i16) -> { SystemTextType::StringBuilder })]
+    InsertI16,
+    #[sig(instance "Insert" (i32, u16) -> { SystemTextType::StringBuilder })]
+    InsertU16,
+    #[sig(instance "Insert" (i32, i32) -> { SystemTextType::StringBuilder })]
+    InsertI32,
+    #[sig(instance "Insert" (i32, u32) -> { SystemTextType::StringBuilder })]
+    InsertU32,
+    #[sig(instance "Insert" (i32, i64) -> { SystemTextType::StringBuilder })]
+    InsertI64,
+    #[sig(instance "Insert" (i32, u64) -> { SystemTextType::StringBuilder })]
+    InsertU64,
+    #[sig(instance "Insert" (i32, f32) -> { SystemTextType::StringBuilder })]
+    InsertF32,
+    #[sig(instance "Insert" (i32, f64) -> { SystemTextType::StringBuilder })]
+    InsertF64,
+    #[sig(instance "Insert" (i32, object) -> { SystemTextType::StringBuilder })]
+    InsertObj,
+    #[sig(instance "Insert" (i32, [char]) -> { SystemTextType::StringBuilder })]
+    InsertChars,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -613,10 +722,12 @@ pub enum AppendInterpolatedStringHandlerMethod {
     New,
     #[sig(instance "AppendLiteral" (string) -> void)]
     AppendLiteral,
-    #[sig(instance "AppendFormatted" (object) -> void)]
+    #[sig(instance "AppendFormatted" (object, i32, string) -> void)]
     AppendFormatted,
     #[sig(instance <T> "AppendFormatted" ((generic T)) -> void)]
     AppendFormattedT,
+    #[sig(instance "AppendFormatted" (string) -> void)]
+    AppendFormattedStr,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -628,12 +739,18 @@ pub enum DefaultInterpolatedStringHandlerMethod {
     New,
     #[sig(instance "AppendLiteral" (string) -> void)]
     AppendLiteral,
-    #[sig(instance "AppendFormatted" (object) -> void)]
+    #[sig(instance "AppendFormatted" (object, i32, string) -> void)]
     AppendFormatted,
     #[sig(instance <T> "AppendFormatted" ((generic T)) -> void)]
     AppendFormattedT,
     #[sig(instance "ToStringAndClear" () -> string)]
     ToStringAndClear,
+    #[sig(ctor ".ctor" (i32, i32, { SystemType::IFormatProvider }) -> void)]
+    NewProvider,
+    #[sig(ctor ".ctor" (i32, i32, { SystemType::IFormatProvider }, (inst { SystemType::Span_1 } char)) -> void)]
+    NewProviderBuffer,
+    #[sig(instance "AppendFormatted" (string) -> void)]
+    AppendFormattedStr,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -652,8 +769,8 @@ pub enum IEnumerableTMethod {
 pub enum IEnumeratorTMethod {
     #[sig(instance "get_Current" () -> (typegeneric T))]
     GetCurrent,
-    #[sig(instance "MoveNext" () -> bool)]
-    MoveNext,
+    // `MoveNext` is inherited from the non-generic `IEnumerator`
+    // (`IEnumeratorMethod::MoveNext`); `IEnumerator<T>` doesn't declare it.
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -797,6 +914,8 @@ pub enum QueueTMethod {
     Clear,
     #[sig(instance "ToArray" () -> [(typegeneric T)])]
     ToArray,
+    #[sig(ctor ".ctor" (i32) -> void)]
+    NewCapacity,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -820,6 +939,8 @@ pub enum StackTMethod {
     Clear,
     #[sig(instance "ToArray" () -> [(typegeneric T)])]
     ToArray,
+    #[sig(ctor ".ctor" (i32) -> void)]
+    NewCapacity,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1023,6 +1144,60 @@ pub enum MathMethod {
     RoundMode,
     #[sig(static "Round" (f64, i32, { SystemType::MidpointRounding }) -> f64)]
     RoundDigitsMode,
+    #[sig(static "Abs" (i16) -> i16)]
+    AbsI16,
+    #[sig(static "Abs" (i8) -> i8)]
+    AbsI8,
+    #[sig(static "Abs" (f32) -> f32)]
+    AbsF32,
+    #[sig(static "Clamp" (u8, u8, u8) -> u8)]
+    ClampU8,
+    #[sig(static "Clamp" (i16, i16, i16) -> i16)]
+    ClampI16,
+    #[sig(static "Clamp" (i64, i64, i64) -> i64)]
+    ClampI64,
+    #[sig(static "Clamp" (i8, i8, i8) -> i8)]
+    ClampI8,
+    #[sig(static "Clamp" (f32, f32, f32) -> f32)]
+    ClampF32,
+    #[sig(static "Clamp" (u16, u16, u16) -> u16)]
+    ClampU16,
+    #[sig(static "Clamp" (u32, u32, u32) -> u32)]
+    ClampU32,
+    #[sig(static "Clamp" (u64, u64, u64) -> u64)]
+    ClampU64,
+    #[sig(static "Max" (u8, u8) -> u8)]
+    MaxU8,
+    #[sig(static "Max" (i16, i16) -> i16)]
+    MaxI16,
+    #[sig(static "Max" (i8, i8) -> i8)]
+    MaxI8,
+    #[sig(static "Max" (f32, f32) -> f32)]
+    MaxF32,
+    #[sig(static "Max" (u16, u16) -> u16)]
+    MaxU16,
+    #[sig(static "Max" (u64, u64) -> u64)]
+    MaxU64,
+    #[sig(static "Min" (u8, u8) -> u8)]
+    MinU8,
+    #[sig(static "Min" (i16, i16) -> i16)]
+    MinI16,
+    #[sig(static "Min" (i8, i8) -> i8)]
+    MinI8,
+    #[sig(static "Min" (f32, f32) -> f32)]
+    MinF32,
+    #[sig(static "Min" (u16, u16) -> u16)]
+    MinU16,
+    #[sig(static "Min" (u64, u64) -> u64)]
+    MinU64,
+    #[sig(static "Sign" (i16) -> i32)]
+    SignI16,
+    #[sig(static "Sign" (i64) -> i32)]
+    SignI64,
+    #[sig(static "Sign" (i8) -> i32)]
+    SignI8,
+    #[sig(static "Sign" (f32) -> i32)]
+    SignF32,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1076,6 +1251,396 @@ pub enum ConvertMethod {
     ToCharI32,
     #[sig(static "ToDouble" (i32) -> f64)]
     ToDoubleI32,
+    #[sig(static "ToBoolean" (bool) -> bool)]
+    ToBooleanBool,
+    #[sig(static "ToBoolean" (u8) -> bool)]
+    ToBooleanU8,
+    #[sig(static "ToBoolean" (char) -> bool)]
+    ToBooleanChar,
+    #[sig(static "ToBoolean" (f64) -> bool)]
+    ToBooleanF64,
+    #[sig(static "ToBoolean" (i16) -> bool)]
+    ToBooleanI16,
+    #[sig(static "ToBoolean" (i32) -> bool)]
+    ToBooleanI32,
+    #[sig(static "ToBoolean" (i64) -> bool)]
+    ToBooleanI64,
+    #[sig(static "ToBoolean" (object) -> bool)]
+    ToBooleanObj,
+    #[sig(static "ToBoolean" (object, { SystemType::IFormatProvider }) -> bool)]
+    ToBooleanObjProvider,
+    #[sig(static "ToBoolean" (i8) -> bool)]
+    ToBooleanI8,
+    #[sig(static "ToBoolean" (f32) -> bool)]
+    ToBooleanF32,
+    #[sig(static "ToBoolean" (string, { SystemType::IFormatProvider }) -> bool)]
+    ToBooleanStrProvider,
+    #[sig(static "ToBoolean" (u16) -> bool)]
+    ToBooleanU16,
+    #[sig(static "ToBoolean" (u32) -> bool)]
+    ToBooleanU32,
+    #[sig(static "ToBoolean" (u64) -> bool)]
+    ToBooleanU64,
+    #[sig(static "ToByte" (bool) -> u8)]
+    ToByteBool,
+    #[sig(static "ToByte" (u8) -> u8)]
+    ToByteU8,
+    #[sig(static "ToByte" (char) -> u8)]
+    ToByteChar,
+    #[sig(static "ToByte" (f64) -> u8)]
+    ToByteF64,
+    #[sig(static "ToByte" (i16) -> u8)]
+    ToByteI16,
+    #[sig(static "ToByte" (i64) -> u8)]
+    ToByteI64,
+    #[sig(static "ToByte" (object) -> u8)]
+    ToByteObj,
+    #[sig(static "ToByte" (object, { SystemType::IFormatProvider }) -> u8)]
+    ToByteObjProvider,
+    #[sig(static "ToByte" (i8) -> u8)]
+    ToByteI8,
+    #[sig(static "ToByte" (f32) -> u8)]
+    ToByteF32,
+    #[sig(static "ToByte" (string, { SystemType::IFormatProvider }) -> u8)]
+    ToByteStrProvider,
+    #[sig(static "ToByte" (string, i32) -> u8)]
+    ToByteStrBase,
+    #[sig(static "ToByte" (u16) -> u8)]
+    ToByteU16,
+    #[sig(static "ToByte" (u32) -> u8)]
+    ToByteU32,
+    #[sig(static "ToByte" (u64) -> u8)]
+    ToByteU64,
+    #[sig(static "ToChar" (bool) -> char)]
+    ToCharBool,
+    #[sig(static "ToChar" (u8) -> char)]
+    ToCharU8,
+    #[sig(static "ToChar" (char) -> char)]
+    ToCharChar,
+    #[sig(static "ToChar" (f64) -> char)]
+    ToCharF64,
+    #[sig(static "ToChar" (i16) -> char)]
+    ToCharI16,
+    #[sig(static "ToChar" (i64) -> char)]
+    ToCharI64,
+    #[sig(static "ToChar" (object) -> char)]
+    ToCharObj,
+    #[sig(static "ToChar" (object, { SystemType::IFormatProvider }) -> char)]
+    ToCharObjProvider,
+    #[sig(static "ToChar" (i8) -> char)]
+    ToCharI8,
+    #[sig(static "ToChar" (f32) -> char)]
+    ToCharF32,
+    #[sig(static "ToChar" (string) -> char)]
+    ToCharStr,
+    #[sig(static "ToChar" (string, { SystemType::IFormatProvider }) -> char)]
+    ToCharStrProvider,
+    #[sig(static "ToChar" (u16) -> char)]
+    ToCharU16,
+    #[sig(static "ToChar" (u32) -> char)]
+    ToCharU32,
+    #[sig(static "ToChar" (u64) -> char)]
+    ToCharU64,
+    #[sig(static "ToDouble" (bool) -> f64)]
+    ToDoubleBool,
+    #[sig(static "ToDouble" (u8) -> f64)]
+    ToDoubleU8,
+    #[sig(static "ToDouble" (char) -> f64)]
+    ToDoubleChar,
+    #[sig(static "ToDouble" (f64) -> f64)]
+    ToDoubleF64,
+    #[sig(static "ToDouble" (i16) -> f64)]
+    ToDoubleI16,
+    #[sig(static "ToDouble" (i64) -> f64)]
+    ToDoubleI64,
+    #[sig(static "ToDouble" (object) -> f64)]
+    ToDoubleObj,
+    #[sig(static "ToDouble" (object, { SystemType::IFormatProvider }) -> f64)]
+    ToDoubleObjProvider,
+    #[sig(static "ToDouble" (i8) -> f64)]
+    ToDoubleI8,
+    #[sig(static "ToDouble" (f32) -> f64)]
+    ToDoubleF32,
+    #[sig(static "ToDouble" (string) -> f64)]
+    ToDoubleStr,
+    #[sig(static "ToDouble" (string, { SystemType::IFormatProvider }) -> f64)]
+    ToDoubleStrProvider,
+    #[sig(static "ToDouble" (u16) -> f64)]
+    ToDoubleU16,
+    #[sig(static "ToDouble" (u32) -> f64)]
+    ToDoubleU32,
+    #[sig(static "ToDouble" (u64) -> f64)]
+    ToDoubleU64,
+    #[sig(static "ToInt16" (bool) -> i16)]
+    ToInt16Bool,
+    #[sig(static "ToInt16" (u8) -> i16)]
+    ToInt16U8,
+    #[sig(static "ToInt16" (char) -> i16)]
+    ToInt16Char,
+    #[sig(static "ToInt16" (f64) -> i16)]
+    ToInt16F64,
+    #[sig(static "ToInt16" (i16) -> i16)]
+    ToInt16I16,
+    #[sig(static "ToInt16" (i32) -> i16)]
+    ToInt16I32,
+    #[sig(static "ToInt16" (i64) -> i16)]
+    ToInt16I64,
+    #[sig(static "ToInt16" (object) -> i16)]
+    ToInt16Obj,
+    #[sig(static "ToInt16" (object, { SystemType::IFormatProvider }) -> i16)]
+    ToInt16ObjProvider,
+    #[sig(static "ToInt16" (i8) -> i16)]
+    ToInt16I8,
+    #[sig(static "ToInt16" (f32) -> i16)]
+    ToInt16F32,
+    #[sig(static "ToInt16" (string, { SystemType::IFormatProvider }) -> i16)]
+    ToInt16StrProvider,
+    #[sig(static "ToInt16" (string, i32) -> i16)]
+    ToInt16StrBase,
+    #[sig(static "ToInt16" (u16) -> i16)]
+    ToInt16U16,
+    #[sig(static "ToInt16" (u32) -> i16)]
+    ToInt16U32,
+    #[sig(static "ToInt16" (u64) -> i16)]
+    ToInt16U64,
+    #[sig(static "ToInt32" (bool) -> i32)]
+    ToInt32Bool,
+    #[sig(static "ToInt32" (u8) -> i32)]
+    ToInt32U8,
+    #[sig(static "ToInt32" (char) -> i32)]
+    ToInt32Char,
+    #[sig(static "ToInt32" (i16) -> i32)]
+    ToInt32I16,
+    #[sig(static "ToInt32" (i32) -> i32)]
+    ToInt32I32,
+    #[sig(static "ToInt32" (object, { SystemType::IFormatProvider }) -> i32)]
+    ToInt32ObjProvider,
+    #[sig(static "ToInt32" (i8) -> i32)]
+    ToInt32I8,
+    #[sig(static "ToInt32" (f32) -> i32)]
+    ToInt32F32,
+    #[sig(static "ToInt32" (string, { SystemType::IFormatProvider }) -> i32)]
+    ToInt32StrProvider,
+    #[sig(static "ToInt32" (u16) -> i32)]
+    ToInt32U16,
+    #[sig(static "ToInt32" (u32) -> i32)]
+    ToInt32U32,
+    #[sig(static "ToInt32" (u64) -> i32)]
+    ToInt32U64,
+    #[sig(static "ToInt64" (bool) -> i64)]
+    ToInt64Bool,
+    #[sig(static "ToInt64" (u8) -> i64)]
+    ToInt64U8,
+    #[sig(static "ToInt64" (char) -> i64)]
+    ToInt64Char,
+    #[sig(static "ToInt64" (f64) -> i64)]
+    ToInt64F64,
+    #[sig(static "ToInt64" (i16) -> i64)]
+    ToInt64I16,
+    #[sig(static "ToInt64" (i32) -> i64)]
+    ToInt64I32,
+    #[sig(static "ToInt64" (i64) -> i64)]
+    ToInt64I64,
+    #[sig(static "ToInt64" (object, { SystemType::IFormatProvider }) -> i64)]
+    ToInt64ObjProvider,
+    #[sig(static "ToInt64" (i8) -> i64)]
+    ToInt64I8,
+    #[sig(static "ToInt64" (f32) -> i64)]
+    ToInt64F32,
+    #[sig(static "ToInt64" (string, { SystemType::IFormatProvider }) -> i64)]
+    ToInt64StrProvider,
+    #[sig(static "ToInt64" (u16) -> i64)]
+    ToInt64U16,
+    #[sig(static "ToInt64" (u32) -> i64)]
+    ToInt64U32,
+    #[sig(static "ToInt64" (u64) -> i64)]
+    ToInt64U64,
+    #[sig(static "ToSByte" (bool) -> i8)]
+    ToSByteBool,
+    #[sig(static "ToSByte" (u8) -> i8)]
+    ToSByteU8,
+    #[sig(static "ToSByte" (char) -> i8)]
+    ToSByteChar,
+    #[sig(static "ToSByte" (f64) -> i8)]
+    ToSByteF64,
+    #[sig(static "ToSByte" (i16) -> i8)]
+    ToSByteI16,
+    #[sig(static "ToSByte" (i32) -> i8)]
+    ToSByteI32,
+    #[sig(static "ToSByte" (i64) -> i8)]
+    ToSByteI64,
+    #[sig(static "ToSByte" (object) -> i8)]
+    ToSByteObj,
+    #[sig(static "ToSByte" (object, { SystemType::IFormatProvider }) -> i8)]
+    ToSByteObjProvider,
+    #[sig(static "ToSByte" (i8) -> i8)]
+    ToSByteI8,
+    #[sig(static "ToSByte" (f32) -> i8)]
+    ToSByteF32,
+    #[sig(static "ToSByte" (string, { SystemType::IFormatProvider }) -> i8)]
+    ToSByteStrProvider,
+    #[sig(static "ToSByte" (string, i32) -> i8)]
+    ToSByteStrBase,
+    #[sig(static "ToSByte" (u16) -> i8)]
+    ToSByteU16,
+    #[sig(static "ToSByte" (u32) -> i8)]
+    ToSByteU32,
+    #[sig(static "ToSByte" (u64) -> i8)]
+    ToSByteU64,
+    #[sig(static "ToString" (bool) -> string)]
+    ToStringBool,
+    #[sig(static "ToString" (bool, { SystemType::IFormatProvider }) -> string)]
+    ToStringBoolProvider,
+    #[sig(static "ToString" (u8) -> string)]
+    ToStringU8,
+    #[sig(static "ToString" (u8, { SystemType::IFormatProvider }) -> string)]
+    ToStringU8Provider,
+    #[sig(static "ToString" (u8, i32) -> string)]
+    ToStringU8Base,
+    #[sig(static "ToString" (char) -> string)]
+    ToStringChar,
+    #[sig(static "ToString" (char, { SystemType::IFormatProvider }) -> string)]
+    ToStringCharProvider,
+    #[sig(static "ToString" (f64) -> string)]
+    ToStringF64,
+    #[sig(static "ToString" (f64, { SystemType::IFormatProvider }) -> string)]
+    ToStringF64Provider,
+    #[sig(static "ToString" (i16) -> string)]
+    ToStringI16,
+    #[sig(static "ToString" (i16, { SystemType::IFormatProvider }) -> string)]
+    ToStringI16Provider,
+    #[sig(static "ToString" (i16, i32) -> string)]
+    ToStringI16Base,
+    #[sig(static "ToString" (i32, { SystemType::IFormatProvider }) -> string)]
+    ToStringI32Provider,
+    #[sig(static "ToString" (i64) -> string)]
+    ToStringI64,
+    #[sig(static "ToString" (i64, { SystemType::IFormatProvider }) -> string)]
+    ToStringI64Provider,
+    #[sig(static "ToString" (i64, i32) -> string)]
+    ToStringI64Base,
+    #[sig(static "ToString" (object, { SystemType::IFormatProvider }) -> string)]
+    ToStringObjProvider,
+    #[sig(static "ToString" (i8) -> string)]
+    ToStringI8,
+    #[sig(static "ToString" (i8, { SystemType::IFormatProvider }) -> string)]
+    ToStringI8Provider,
+    #[sig(static "ToString" (f32) -> string)]
+    ToStringF32,
+    #[sig(static "ToString" (f32, { SystemType::IFormatProvider }) -> string)]
+    ToStringF32Provider,
+    #[sig(static "ToString" (string) -> string)]
+    ToStringStr,
+    #[sig(static "ToString" (string, { SystemType::IFormatProvider }) -> string)]
+    ToStringStrProvider,
+    #[sig(static "ToString" (u16) -> string)]
+    ToStringU16,
+    #[sig(static "ToString" (u16, { SystemType::IFormatProvider }) -> string)]
+    ToStringU16Provider,
+    #[sig(static "ToString" (u32) -> string)]
+    ToStringU32,
+    #[sig(static "ToString" (u32, { SystemType::IFormatProvider }) -> string)]
+    ToStringU32Provider,
+    #[sig(static "ToString" (u64) -> string)]
+    ToStringU64,
+    #[sig(static "ToString" (u64, { SystemType::IFormatProvider }) -> string)]
+    ToStringU64Provider,
+    #[sig(static "ToUInt16" (bool) -> u16)]
+    ToUInt16Bool,
+    #[sig(static "ToUInt16" (u8) -> u16)]
+    ToUInt16U8,
+    #[sig(static "ToUInt16" (char) -> u16)]
+    ToUInt16Char,
+    #[sig(static "ToUInt16" (f64) -> u16)]
+    ToUInt16F64,
+    #[sig(static "ToUInt16" (i16) -> u16)]
+    ToUInt16I16,
+    #[sig(static "ToUInt16" (i32) -> u16)]
+    ToUInt16I32,
+    #[sig(static "ToUInt16" (i64) -> u16)]
+    ToUInt16I64,
+    #[sig(static "ToUInt16" (object) -> u16)]
+    ToUInt16Obj,
+    #[sig(static "ToUInt16" (object, { SystemType::IFormatProvider }) -> u16)]
+    ToUInt16ObjProvider,
+    #[sig(static "ToUInt16" (i8) -> u16)]
+    ToUInt16I8,
+    #[sig(static "ToUInt16" (f32) -> u16)]
+    ToUInt16F32,
+    #[sig(static "ToUInt16" (string, { SystemType::IFormatProvider }) -> u16)]
+    ToUInt16StrProvider,
+    #[sig(static "ToUInt16" (string, i32) -> u16)]
+    ToUInt16StrBase,
+    #[sig(static "ToUInt16" (u16) -> u16)]
+    ToUInt16U16,
+    #[sig(static "ToUInt16" (u32) -> u16)]
+    ToUInt16U32,
+    #[sig(static "ToUInt16" (u64) -> u16)]
+    ToUInt16U64,
+    #[sig(static "ToUInt32" (bool) -> u32)]
+    ToUInt32Bool,
+    #[sig(static "ToUInt32" (u8) -> u32)]
+    ToUInt32U8,
+    #[sig(static "ToUInt32" (char) -> u32)]
+    ToUInt32Char,
+    #[sig(static "ToUInt32" (f64) -> u32)]
+    ToUInt32F64,
+    #[sig(static "ToUInt32" (i16) -> u32)]
+    ToUInt32I16,
+    #[sig(static "ToUInt32" (i32) -> u32)]
+    ToUInt32I32,
+    #[sig(static "ToUInt32" (i64) -> u32)]
+    ToUInt32I64,
+    #[sig(static "ToUInt32" (object) -> u32)]
+    ToUInt32Obj,
+    #[sig(static "ToUInt32" (object, { SystemType::IFormatProvider }) -> u32)]
+    ToUInt32ObjProvider,
+    #[sig(static "ToUInt32" (i8) -> u32)]
+    ToUInt32I8,
+    #[sig(static "ToUInt32" (f32) -> u32)]
+    ToUInt32F32,
+    #[sig(static "ToUInt32" (string, { SystemType::IFormatProvider }) -> u32)]
+    ToUInt32StrProvider,
+    #[sig(static "ToUInt32" (string, i32) -> u32)]
+    ToUInt32StrBase,
+    #[sig(static "ToUInt32" (u16) -> u32)]
+    ToUInt32U16,
+    #[sig(static "ToUInt32" (u32) -> u32)]
+    ToUInt32U32,
+    #[sig(static "ToUInt32" (u64) -> u32)]
+    ToUInt32U64,
+    #[sig(static "ToUInt64" (bool) -> u64)]
+    ToUInt64Bool,
+    #[sig(static "ToUInt64" (u8) -> u64)]
+    ToUInt64U8,
+    #[sig(static "ToUInt64" (char) -> u64)]
+    ToUInt64Char,
+    #[sig(static "ToUInt64" (f64) -> u64)]
+    ToUInt64F64,
+    #[sig(static "ToUInt64" (i16) -> u64)]
+    ToUInt64I16,
+    #[sig(static "ToUInt64" (i32) -> u64)]
+    ToUInt64I32,
+    #[sig(static "ToUInt64" (i64) -> u64)]
+    ToUInt64I64,
+    #[sig(static "ToUInt64" (object) -> u64)]
+    ToUInt64Obj,
+    #[sig(static "ToUInt64" (object, { SystemType::IFormatProvider }) -> u64)]
+    ToUInt64ObjProvider,
+    #[sig(static "ToUInt64" (i8) -> u64)]
+    ToUInt64I8,
+    #[sig(static "ToUInt64" (f32) -> u64)]
+    ToUInt64F32,
+    #[sig(static "ToUInt64" (string, { SystemType::IFormatProvider }) -> u64)]
+    ToUInt64StrProvider,
+    #[sig(static "ToUInt64" (string, i32) -> u64)]
+    ToUInt64StrBase,
+    #[sig(static "ToUInt64" (u16) -> u64)]
+    ToUInt64U16,
+    #[sig(static "ToUInt64" (u32) -> u64)]
+    ToUInt64U32,
+    #[sig(static "ToUInt64" (u64) -> u64)]
+    ToUInt64U64,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1180,6 +1745,12 @@ pub enum ArrayMethod {
     Sort,
     #[sig(static <T> "Sort" ([(generic T)], (inst { SystemType::Comparison_1 } (generic T))) -> void)]
     SortComparison,
+    #[sig(static "CreateInstance" ({ SystemType::Type }, i32) -> { SystemType::Array })]
+    CreateInstance,
+    #[sig(static "Reverse" ({ SystemType::Array }, i32, i32) -> void)]
+    ReverseRange,
+    #[sig(static "IndexOf" ({ SystemType::Array }, object) -> i32)]
+    IndexOfObject,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1383,19 +1954,6 @@ pub enum AssemblyMethod {
     GetTypes,
     #[sig(instance "GetManifestResourceStream" (string) -> { SystemIoType::Stream })]
     GetManifestResourceStream,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[allow(non_camel_case_types, missing_docs)]
-#[registry(on = SystemType::Type, member_of = WellKnownMethod::TypeExt)]
-pub enum TypeExtMethod {
-    #[sig(static "GetType" (string) -> { SystemType::Type })]
-    GetTypeStatic,
-    #[sig(instance "GetMethod" (string, { SystemReflectionType::BindingFlags }) -> { SystemReflectionType::MethodInfo })]
-    GetMethodBF,
-    #[sig(instance "GetMethods" ({ SystemReflectionType::BindingFlags }) -> [{ SystemReflectionType::MethodInfo }])]
-    GetMethodsBF,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1653,15 +2211,6 @@ pub enum MemberInfoMethod {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[allow(non_camel_case_types, missing_docs)]
-#[registry(on = SystemType::String, member_of = WellKnownMethod::StringExt)]
-pub enum StringExtMethod {
-    #[sig(static "op_Equality" (string, string) -> bool)]
-    OpEquality,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemCollectionsType::ArrayList, member_of = WellKnownMethod::ArrayList)]
 pub enum ArrayListMethod {
     #[sig(ctor ".ctor" () -> void)]
@@ -1716,7 +2265,6 @@ well_known_methods_aggregate! {
     Byte(ByteMethod) on SystemType::Byte,
     Char(CharMethod) on SystemType::Char,
     Enum(EnumMethod) on SystemType::Enum,
-    ArrayType(ArrayTypeMethod) on SystemType::Array,
     Stream(StreamMethod) on SystemIoType::Stream,
     MemoryStream(MemoryStreamMethod) on SystemIoType::MemoryStream,
     BitConverter(BitConverterMethod) on SystemType::BitConverter,
@@ -1767,7 +2315,6 @@ well_known_methods_aggregate! {
     TimeoutException(TimeoutExceptionMethod) on SystemType::TimeoutException,
     ObjectDisposedException(ObjectDisposedExceptionMethod) on SystemType::ObjectDisposedException,
     Assembly(AssemblyMethod) on SystemReflectionType::Assembly,
-    TypeExt(TypeExtMethod) on SystemType::Type,
     MethodBase(MethodBaseMethod) on SystemReflectionType::MethodBase,
     ConstructorInfo(ConstructorInfoMethod) on SystemReflectionType::ConstructorInfo,
     FieldInfo(FieldInfoMethod) on SystemReflectionType::FieldInfo,
@@ -1791,7 +2338,6 @@ well_known_methods_aggregate! {
     AppDomain(AppDomainMethod) on SystemType::AppDomain,
     AssemblyName(AssemblyNameMethod) on SystemReflectionType::AssemblyName,
     MemberInfo(MemberInfoMethod) on SystemReflectionType::MemberInfo,
-    StringExt(StringExtMethod) on SystemType::String,
     ArrayList(ArrayListMethod) on SystemCollectionsType::ArrayList,
     IEnumerable(IEnumerableMethod) on SystemCollectionsType::IEnumerable,
     IEnumerator(IEnumeratorMethod) on SystemCollectionsType::IEnumerator,
@@ -1955,10 +2501,10 @@ mod tests {
             // nint return.
             WellKnownMethod::RuntimeMethodHandle(RuntimeMethodHandleMethod::GetFunctionPointer),
             // Value-type parameter (BindingFlags), string.
-            WellKnownMethod::TypeExt(TypeExtMethod::GetMethodBF),
+            WellKnownMethod::Type(TypeMethod::GetMethodBF),
             // Array return.
             WellKnownMethod::AppDomain(AppDomainMethod::GetAssemblies),
-            WellKnownMethod::TypeExt(TypeExtMethod::GetMethodsBF),
+            WellKnownMethod::Type(TypeMethod::GetMethodsBF),
             WellKnownMethod::MethodBase(MethodBaseMethod::GetParameters),
             // Reflection invocation / handle resolution / field access.
             WellKnownMethod::MethodBase(MethodBaseMethod::Invoke),
@@ -1977,7 +2523,7 @@ mod tests {
             WellKnownMethod::AssemblyName(AssemblyNameMethod::GetName),
             WellKnownMethod::MemberInfo(MemberInfoMethod::GetName),
             WellKnownMethod::AppDomain(AppDomainMethod::GetCurrentDomain),
-            WellKnownMethod::StringExt(StringExtMethod::OpEquality),
+            WellKnownMethod::String(StringMethod::OpEquality),
             // Constructor, object param, array-of-object return.
             WellKnownMethod::ArrayList(ArrayListMethod::New),
             WellKnownMethod::ArrayList(ArrayListMethod::Add),
@@ -2067,6 +2613,19 @@ mod tests {
         // Interface members are `virtual` so they invoke with `callvirt`.
         assert_eq!(IDisposableMethod::Dispose.call_kind(), CallKind::Virtual);
         assert_eq!(IEnumeratorMethod::Reset.call_kind(), CallKind::Virtual);
+        // Any instance method of a reference type is called with `callvirt` (a
+        // plain `call` of an abstract or interface member is invalid IL); one of a
+        // value type with `call`.
+        assert_eq!(StreamMethod::Read.call_kind(), CallKind::Virtual);
+        assert_eq!(IEnumeratorMethod::MoveNext.call_kind(), CallKind::Virtual);
+        assert_eq!(Int32Method::ToString.call_kind(), CallKind::Instance);
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let read = crate::dotnet::entries::well_known::RegistryImport::import_into(
+            StreamMethod::Read,
+            &mut module,
+        )
+        .unwrap();
+        assert_eq!(read.kind, CallKind::Virtual);
 
         // The aggregate recognizes a new declaring type + name.
         assert_eq!(
@@ -2311,13 +2870,38 @@ mod tests {
     }
 
     #[test]
+    fn primitive_types_in_signatures_encode_as_primitives() {
+        use crate::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        // `ArgIterator.GetNextArg` returns a `typedref` (ELEMENT_TYPE_TYPEDBYREF),
+        // not a `valuetype System.TypedReference`.
+        let token = module
+            .import_well_known_method(ArgIteratorMethod::GetNextArg)
+            .unwrap();
+        let sig = token.method_sig().unwrap();
+        assert_eq!(sig.ret, TypeSig::Primitive(PrimitiveType::TypedByRef));
+        // A real `GetNextArg` reference (typedref return) recognizes as it.
+        let arg_iterator = module.corlib_type(SystemType::ArgIterator).unwrap();
+        let real = module
+            .import_method_on(
+                &arg_iterator,
+                "GetNextArg",
+                MethodSig::new_instance(TypeSig::Primitive(PrimitiveType::TypedByRef), vec![]),
+            )
+            .unwrap();
+        assert_eq!(
+            real.well_known_method(),
+            Some(ArgIteratorMethod::GetNextArg.into())
+        );
+    }
+
+    #[test]
     fn generic_type_methods_recognize() {
         // The imported generic-interface methods recognize back (by name, through
         // the open-generic TypeRef → corlib scope chain).
         let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
         for m in [
             WellKnownMethod::IEnumerableT(IEnumerableTMethod::GetEnumerator),
-            WellKnownMethod::IEnumeratorT(IEnumeratorTMethod::MoveNext),
             WellKnownMethod::IEnumeratorT(IEnumeratorTMethod::GetCurrent),
         ] {
             let token = module.import_well_known_method(m).unwrap();
@@ -2367,8 +2951,18 @@ mod tests {
                 Some(WellKnownMethod::DefaultInterpolatedStringHandler(m))
             );
         }
-        // The two `AppendFormatted` overloads share a name; the parameter types
-        // pick the generic one.
+        // `AppendFormatted(object, int alignment, string format)` is the real
+        // non-generic overload: its token recognizes back as it.
+        let formatted = module.import_well_known_method(M::AppendFormatted).unwrap();
+        assert_eq!(formatted.method_sig().map(|sig| sig.params.len()), Some(3));
+        assert_eq!(
+            formatted.well_known_method(),
+            Some(WellKnownMethod::DefaultInterpolatedStringHandler(
+                M::AppendFormatted
+            ))
+        );
+        // The `AppendFormatted` overloads share a name; the parameter types pick
+        // the generic one.
         let formatted_t = module
             .import_well_known_method(M::AppendFormattedT)
             .unwrap();

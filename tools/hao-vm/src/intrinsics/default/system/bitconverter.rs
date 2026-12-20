@@ -48,7 +48,11 @@ pub(super) fn call(
             | B::GetBytesBool
             | B::GetBytesChar
             | B::GetBytesI16
-            | B::GetBytesF64,
+            | B::GetBytesF64
+            | B::GetBytesU16
+            | B::GetBytesU32
+            | B::GetBytesU64
+            | B::GetBytesF32,
             [ty],
         ) => {
             let ty = Scalar::of(ty)?;
@@ -63,9 +67,10 @@ pub(super) fn call(
             // A start past the end, or too few bytes after it, throws.
             from_bytes(ty, bytes.get(start..start.checked_add(width(ty))?)?)?
         }
-        (B::ToStringBytes | B::ToStringRange, [TypeSig::SzArray(_), rest @ ..])
-            if rest.len() <= 2 && rest.iter().all(|p| *p == TypeSig::INT32) =>
-        {
+        (
+            B::ToStringBytes | B::ToStringRange | B::ToStringFrom,
+            [TypeSig::SzArray(_), rest @ ..],
+        ) if rest.len() <= 2 && rest.iter().all(|p| *p == TypeSig::INT32) => {
             let args = emu.pop_many(params.len());
             let bytes = args[0].as_bytes()?;
             let len = i64::try_from(bytes.len()).ok()?;

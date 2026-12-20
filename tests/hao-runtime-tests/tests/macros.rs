@@ -3,7 +3,7 @@
 //! structural expansion tests in the hao crate.
 
 use hao_runtime::hao::prelude::well_known::{
-    AppDomainMethod, MarshalMethod, StringExtMethod, StringMethod, SystemReflectionType, SystemType,
+    AppDomainMethod, MarshalMethod, StringMethod, SystemReflectionType, SystemType,
 };
 use hao_runtime::hao::prelude::*;
 use hao_runtime::Runtime;
@@ -188,7 +188,7 @@ fn managed_body_control_flow_executes() {
     );
     let string_equals = wk(
         &mut module,
-        WellKnownMethod::StringExt(StringExtMethod::OpEquality),
+        WellKnownMethod::String(StringMethod::OpEquality),
     );
 
     hao_runtime::hao::dotnet_class! { &mut module =>

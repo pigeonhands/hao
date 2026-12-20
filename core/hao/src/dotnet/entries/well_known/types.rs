@@ -308,7 +308,9 @@ pub enum SystemRuntimeCompilerServicesType {
     SuppressIldasmAttribute,
     DateTimeConstantAttribute,
     DecimalConstantAttribute,
+    #[registry(module = SystemRuntimeInteropServices)]
     IUnknownConstantAttribute,
+    #[registry(module = SystemRuntimeInteropServices)]
     IDispatchConstantAttribute,
     ExtensionAttribute,
     INotifyCompletion,
@@ -319,10 +321,14 @@ pub enum SystemRuntimeCompilerServicesType {
     RuntimeCompatibilityAttribute,
     UnsafeValueTypeAttribute,
     FixedBufferAttribute,
+    #[registry(module = SystemLinqExpressions)]
     DynamicAttribute,
+    #[registry(module = SystemLinqExpressions)]
     CallSiteBinder,
+    #[registry(module = SystemLinqExpressions)]
     CallSite,
     #[registry(name = "CallSite`1")]
+    #[registry(module = SystemLinqExpressions)]
     CallSite_1,
     ICriticalNotifyCompletion,
     IAsyncStateMachine,
@@ -375,12 +381,16 @@ pub enum SystemCollectionsGenericType {
     #[registry(name = "SortedSet`1")]
     SortedSet_1,
     #[registry(name = "ISet`1")]
+    #[registry(module = SystemRuntime)]
     ISet_1,
     #[registry(name = "IReadOnlySet`1")]
+    #[registry(module = SystemRuntime)]
     IReadOnlySet_1,
     #[registry(name = "IComparer`1")]
+    #[registry(module = SystemRuntime)]
     IComparer_1,
     #[registry(name = "IEqualityComparer`1")]
+    #[registry(module = SystemRuntime)]
     IEqualityComparer_1,
     #[registry(name = "Comparer`1")]
     Comparer_1,
@@ -388,32 +398,41 @@ pub enum SystemCollectionsGenericType {
     #[registry(module = SystemRuntime)]
     IEnumerable_1,
     #[registry(name = "IList`1")]
+    #[registry(module = SystemRuntime)]
     IList_1,
     #[registry(name = "ICollection`1")]
+    #[registry(module = SystemRuntime)]
     ICollection_1,
     #[registry(name = "IEnumerator`1")]
     #[registry(module = SystemRuntime)]
     IEnumerator_1,
     #[registry(name = "IReadOnlyList`1")]
+    #[registry(module = SystemRuntime)]
     IReadOnlyList_1,
     #[registry(name = "IReadOnlyCollection`1")]
+    #[registry(module = SystemRuntime)]
     IReadOnlyCollection_1,
     #[registry(name = "EqualityComparer`1")]
     EqualityComparer_1,
     #[registry(name = "List`1")]
     List_1,
     #[registry(name = "IDictionary`2")]
+    #[registry(module = SystemRuntime)]
     IDictionary_2,
     #[registry(name = "Dictionary`2")]
     Dictionary_2,
     #[registry(name = "IReadOnlyDictionary`2")]
+    #[registry(module = SystemRuntime)]
     IReadOnlyDictionary_2,
     #[registry(name = "KeyValuePair`2")]
     #[registry(value_type)]
+    #[registry(module = SystemRuntime)]
     KeyValuePair_2,
     #[registry(name = "IAsyncEnumerable`1")]
+    #[registry(module = SystemRuntime)]
     IAsyncEnumerable_1,
     #[registry(name = "IAsyncEnumerator`1")]
+    #[registry(module = SystemRuntime)]
     IAsyncEnumerator_1,
 }
 
@@ -422,22 +441,22 @@ pub enum SystemCollectionsGenericType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = WellKnownNamespace::SystemCollections, module = SystemCollections)]
+#[registry(namespace = WellKnownNamespace::SystemCollections, module = SystemRuntime)]
 pub enum SystemCollectionsType {
     Hashtable,
-    #[registry(module = SystemRuntime)]
     ArrayList,
     IDictionary,
     IComparer,
     IEqualityComparer,
+    #[registry(module = SystemCollectionsNonGeneric)]
     Queue,
+    #[registry(module = SystemCollectionsNonGeneric)]
     Stack,
+    #[registry(module = SystemCollections)]
     BitArray,
     #[registry(value_type)]
     DictionaryEntry,
-    #[registry(module = SystemRuntime)]
     IEnumerator,
-    #[registry(module = SystemRuntime)]
     IEnumerable,
     IList,
     ICollection,
@@ -448,7 +467,7 @@ pub enum SystemCollectionsType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = WellKnownNamespace::SystemCollectionsObjectModel, module = SystemObjectModel)]
+#[registry(namespace = WellKnownNamespace::SystemCollectionsObjectModel, module = SystemRuntime)]
 pub enum SystemCollectionsObjectModelType {
     #[registry(name = "Collection`1")]
     Collection_1,
@@ -461,7 +480,7 @@ pub enum SystemCollectionsObjectModelType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = WellKnownNamespace::SystemCollectionsSpecialized, module = SystemCollections)]
+#[registry(namespace = WellKnownNamespace::SystemCollectionsSpecialized, module = SystemObjectModel)]
 pub enum SystemCollectionsSpecializedType {
     INotifyCollectionChanged,
 }
@@ -518,11 +537,16 @@ pub enum SystemReflectionType {
 pub enum SystemDiagnosticsType {
     Stopwatch,
     Debug,
+    #[registry(module = SystemDiagnosticsTraceSource)]
     Trace,
     ConditionalAttribute,
+    #[registry(module = SystemDiagnosticsStackTrace)]
     StackTrace,
+    #[registry(module = SystemDiagnosticsStackTrace)]
     StackFrame,
+    #[registry(module = SystemDiagnosticsProcess)]
     Process,
+    #[registry(module = SystemDiagnosticsProcess)]
     ProcessStartInfo,
     DebuggerTypeProxyAttribute,
     Debugger,
@@ -553,6 +577,7 @@ pub enum SystemRuntimeExceptionServicesType {
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[registry(namespace = WellKnownNamespace::SystemRuntimeInteropServices, module = SystemRuntimeInteropServices)]
 pub enum SystemRuntimeInteropServicesType {
+    #[registry(module = SystemRuntime)]
     StructLayoutAttribute,
     UnknownWrapper,
     DispatchWrapper,
@@ -567,6 +592,7 @@ pub enum SystemRuntimeInteropServicesType {
     #[registry(value_type)]
     ComInterfaceType,
     ComSourceInterfacesAttribute,
+    #[registry(module = SystemRuntime)]
     ComVisibleAttribute,
     DispIdAttribute,
     GuidAttribute,
@@ -579,41 +605,49 @@ pub enum SystemRuntimeInteropServicesType {
     UnmanagedFunctionPointerAttribute,
     ComImportAttribute,
     DllImportAttribute,
+    #[registry(module = SystemRuntime)]
     FieldOffsetAttribute,
+    #[registry(module = SystemRuntime)]
     InAttribute,
     MarshalAsAttribute,
     OptionalAttribute,
+    #[registry(module = SystemRuntime)]
     OutAttribute,
     PreserveSigAttribute,
     #[registry(value_type)]
+    #[registry(module = SystemRuntime)]
     CharSet,
     #[registry(value_type)]
+    #[registry(module = SystemRuntime)]
     UnmanagedType,
     #[registry(value_type)]
     VarEnum,
     #[registry(value_type)]
+    #[registry(module = SystemRuntime)]
     GCHandle,
     #[registry(value_type)]
+    #[registry(module = SystemRuntime)]
     GCHandleType,
     UnmanagedCallersOnlyAttribute,
     #[registry(value_type)]
+    #[registry(module = SystemRuntime)]
     LayoutKind,
+    #[registry(module = SystemRuntime)]
     SafeHandle,
     #[registry(value_type)]
     HandleRef,
     NativeLibrary,
+    #[registry(module = SystemRuntime)]
     MemoryMarshal,
     CollectionsMarshal,
     NativeMemory,
-    // RuntimeInformation/OSPlatform physically live in System.Private.CoreLib on
-    // modern .NET (the System.Runtime.InteropServices facade only forwards them),
-    // so reference CoreLib directly — a ref to the facade fails to load at runtime.
-    #[registry(module = SystemPrivateCoreLib)]
+    #[registry(module = SystemRuntime)]
     RuntimeInformation,
     #[registry(value_type)]
-    #[registry(module = SystemPrivateCoreLib)]
+    #[registry(module = SystemRuntime)]
     OSPlatform,
     #[registry(value_type)]
+    #[registry(module = SystemRuntime)]
     Architecture,
     ComWrappers,
 }
@@ -623,12 +657,13 @@ pub enum SystemRuntimeInteropServicesType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = WellKnownNamespace::SystemThreadingTasks, module = SystemThreadingTasks)]
+#[registry(namespace = WellKnownNamespace::SystemThreadingTasks, module = SystemRuntime)]
 pub enum SystemThreadingTasksType {
     TaskCompletionSource,
     #[registry(name = "TaskCompletionSource`1")]
     TaskCompletionSource_1,
     TaskScheduler,
+    #[registry(module = SystemThreadingTasksParallel)]
     Parallel,
     TaskFactory,
     #[registry(value_type)]
@@ -656,9 +691,12 @@ pub enum SystemThreadingTasksType {
 pub enum SystemThreadingType {
     Interlocked,
     Monitor,
+    #[registry(module = SystemThreadingThread)]
     Thread,
     #[registry(value_type)]
+    #[registry(module = SystemRuntime)]
     CancellationToken,
+    #[registry(module = SystemRuntime)]
     CancellationTokenSource,
     SemaphoreSlim,
     ManualResetEventSlim,
@@ -666,10 +704,14 @@ pub enum SystemThreadingType {
     AutoResetEvent,
     Mutex,
     Volatile,
+    #[registry(module = SystemRuntime)]
     WaitHandle,
+    #[registry(module = SystemThreadingThreadPool)]
     ThreadPool,
     SynchronizationContext,
+    #[registry(module = SystemThreadingThread)]
     ThreadStart,
+    #[registry(module = SystemThreadingThread)]
     ParameterizedThreadStart,
     ReaderWriterLockSlim,
     EventWaitHandle,
@@ -782,9 +824,12 @@ pub enum WindowsFoundationType {
 #[registry(namespace = WellKnownNamespace::SystemComponentModel, module = SystemComponentModelPrimitives)]
 pub enum SystemComponentModelType {
     DesignerSerializationVisibilityAttribute,
+    #[registry(module = SystemObjectModel)]
     INotifyPropertyChanged,
+    #[registry(module = SystemRuntime)]
     EditorBrowsableAttribute,
     #[registry(value_type)]
+    #[registry(module = SystemRuntime)]
     EditorBrowsableState,
 }
 
@@ -798,8 +843,10 @@ pub enum SystemLinqType {
     Enumerable,
     #[registry(name = "IOrderedEnumerable`1")]
     IOrderedEnumerable_1,
+    #[registry(module = SystemLinqExpressions)]
     IQueryable,
     #[registry(name = "IQueryable`1")]
+    #[registry(module = SystemLinqExpressions)]
     IQueryable_1,
     SystemCore_EnumerableDebugView,
     #[registry(name = "SystemCore_EnumerableDebugView`1")]
@@ -911,8 +958,11 @@ pub enum SystemTextType {
     StringBuilder,
     #[registry(value_type)]
     Rune,
+    #[registry(module = SystemTextEncodingExtensions)]
     UTF8Encoding,
+    #[registry(module = SystemTextEncodingExtensions)]
     UnicodeEncoding,
+    #[registry(module = SystemTextEncodingExtensions)]
     ASCIIEncoding,
     #[registry(value_type)]
     NormalizationForm,
@@ -947,7 +997,7 @@ pub enum ListNestedType {
 #[allow(non_camel_case_types, missing_docs)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[registry(namespace = WellKnownNamespace::SystemThreadingTasksSources, module = SystemThreadingTasks)]
+#[registry(namespace = WellKnownNamespace::SystemThreadingTasksSources, module = SystemRuntime)]
 pub enum SystemThreadingTasksSourcesType {
     #[registry(name = "ManualResetValueTaskSourceCore`1")]
     #[registry(value_type)]

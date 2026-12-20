@@ -14,8 +14,8 @@ use hao::prelude::well_known::{
     AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionMethod, GcMethod,
     IEnumerableMethod, IEnumeratorMethod, ListTMethod, MarshalMethod, MemberInfoMethod,
     MethodBaseMethod, ParameterInfoMethod, RuntimeHelpersMethod, RuntimeMethodHandleMethod,
-    StringExtMethod, StringMethod, SystemCollectionsGenericType, SystemCollectionsType,
-    SystemReflectionType, SystemRuntimeInteropServicesType, SystemType, TypeExtMethod, TypeMethod,
+    StringMethod, SystemCollectionsGenericType, SystemCollectionsType, SystemReflectionType,
+    SystemRuntimeInteropServicesType, SystemType, TypeMethod,
 };
 use hao::prelude::*;
 
@@ -109,9 +109,9 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     SystemType::RuntimeMethodHandle;
 
                     class SystemType::Type {
-                        TypeExtMethod::GetTypeStatic,
-                        TypeExtMethod::GetMethodBF,
-                        TypeExtMethod::GetMethodsBF,
+                        TypeMethod::GetTypeStatic,
+                        TypeMethod::GetMethodBF,
+                        TypeMethod::GetMethodsBF,
                         TypeMethod::GetFullName,
                     }
                     class SystemReflectionType::Assembly {
@@ -167,7 +167,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     StringMethod::GetLength;
                     RuntimeMethodHandleMethod::GetFunctionPointer;
                     get_enumerator = IEnumerableMethod::GetEnumerator;
-                    string_equals = StringExtMethod::OpEquality;
+                    string_equals = StringMethod::OpEquality;
                     prepare = RuntimeHelpersMethod::PrepareMethod;
                     hresult = ExceptionMethod::GetHResult;
                 }

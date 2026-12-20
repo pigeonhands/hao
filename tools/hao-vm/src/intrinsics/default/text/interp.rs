@@ -56,8 +56,8 @@ pub(super) fn append_literal(emu: &mut Emulator) -> Option<()> {
 
 /// Either handler's `AppendFormatted(..)`.
 pub(super) fn append_formatted(emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
-    // Only the plain `AppendFormatted<T>(T)`/`(object)`/`(string)` fold; the
-    // alignment and format overloads (`$"{x,5}"`, `$"{x:N0}"`) bail.
+    // Only the one-value `AppendFormatted<T>(T)`/`(string)` fold; the alignment
+    // and format overloads (`$"{x,5}"`, `$"{x:N0}"`, `(object, int, string)`) bail.
     let params = callee.method_sig()?.params;
     let [param] = params.as_slice() else {
         return None;

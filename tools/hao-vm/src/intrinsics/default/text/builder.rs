@@ -109,17 +109,22 @@ pub(super) fn call(
     use StringBuilderMethod as S;
     // The constructors run through `newobj`; a `base(...)` call's receiver isn't
     // a modeled builder, so answer it before the receiver is taken.
-    if matches!(m, S::New | S::NewStr) {
+    if matches!(
+        m,
+        S::New
+            | S::NewStr
+            | S::NewCapacity
+            | S::NewCapacityMax
+            | S::NewStrCapacity
+            | S::NewSubstring
+    ) {
         return Some(Intrinsic::Unhandled);
     }
     let params = callee.method_sig()?.params;
     // `Append(ref handler)`/`AppendLine(ref handler)` end an interpolated
     // string the handler already wrote into this builder.
     let interpolated = matches!(params.as_slice(), [TypeSig::ByRef(_)]);
-    let (args, builder) = if matches!(
-        m,
-        S::AppendFormat | S::AppendFormat2 | S::AppendFormatObjects
-    ) {
+    let (args, builder) = if is_append_format(m) {
         let text = pop_format_call(emu, callee)?;
         (vec![Value::Str(text)], emu.pop().into_native()?)
     } else {
@@ -138,24 +143,56 @@ pub(super) fn call(
         | S::AppendSubstring
         | S::AppendLineStr
         | S::AppendLine
+        | S::AppendI8
+        | S::AppendU8
+        | S::AppendI16
+        | S::AppendU16
+        | S::AppendU32
+        | S::AppendU64
+        | S::AppendF32
+        | S::AppendF64
+        | S::AppendBuilder
+        | S::AppendCharsRange
+        | S::AppendInterpolated
+        | S::AppendLineInterpolated
         | S::AppendFormat
         | S::AppendFormat2
-        | S::AppendFormatObjects => {
+        | S::AppendFormat3
+        | S::AppendFormatObjects
+        | S::AppendFormatProvider
+        | S::AppendFormatProvider2
+        | S::AppendFormatProvider3
+        | S::AppendFormatProviderObjects => {
             let mut text = match m {
                 _ if interpolated => String::new(),
-                S::AppendFormat | S::AppendFormat2 | S::AppendFormatObjects => {
-                    args[0].as_str()?.to_owned()
-                }
+                _ if is_append_format(m) => args[0].as_str()?.to_owned(),
                 S::AppendLineStr | S::AppendLine if params.is_empty() => String::new(),
                 _ => value_text(&params, &args)?,
             };
-            if matches!(m, S::AppendLineStr | S::AppendLine) {
+            if matches!(
+                m,
+                S::AppendLineStr | S::AppendLine | S::AppendLineInterpolated
+            ) {
                 text.push_str(&intrinsics.env.new_line());
             }
             builder.with_mut::<StringBuilder, _>(|b| b.text.push_str(&text))?;
             Some(Value::Native(builder))
         }
-        S::InsertStr | S::InsertChar => {
+        S::InsertStr
+        | S::InsertChar
+        | S::InsertBool
+        | S::InsertI8
+        | S::InsertU8
+        | S::InsertI16
+        | S::InsertU16
+        | S::InsertI32
+        | S::InsertU32
+        | S::InsertI64
+        | S::InsertU64
+        | S::InsertF32
+        | S::InsertF64
+        | S::InsertObj
+        | S::InsertChars => {
             let [at, value_type] = params.as_slice() else {
                 return None;
             };
@@ -261,6 +298,23 @@ pub(super) fn call(
         emu.push(value);
     }
     Some(Intrinsic::Applied)
+}
+
+/// Whether `m` is an `AppendFormat` overload (an optional `IFormatProvider`, the
+/// format string, then its arguments).
+fn is_append_format(m: StringBuilderMethod) -> bool {
+    use StringBuilderMethod as S;
+    matches!(
+        m,
+        S::AppendFormat
+            | S::AppendFormat2
+            | S::AppendFormat3
+            | S::AppendFormatObjects
+            | S::AppendFormatProvider
+            | S::AppendFormatProvider2
+            | S::AppendFormatProvider3
+            | S::AppendFormatProviderObjects
+    )
 }
 
 /// Handles `newobj StringBuilder(..)`: no arguments or capacities give an empty
