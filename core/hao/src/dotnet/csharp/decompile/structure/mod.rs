@@ -212,9 +212,20 @@ pub(crate) fn structure(
         graphs: HashMap::new(),
     };
     let mut stmts = s.region(Region::Root, &Ctx::default());
-    let gotos: HashSet<u32> = s.labels.iter().map(|&b| s.offset(b)).collect();
+    let mut gotos = HashSet::new();
+    goto_targets(&stmts, &mut gotos);
     cleanup(&mut stmts, &gotos);
     Ok(stmts)
+}
+
+/// The offsets every `goto` left in `stmts` jumps to.
+fn goto_targets(stmts: &[Stmt], out: &mut HashSet<u32>) {
+    for s in stmts {
+        if let StmtKind::Goto(offset) = s.kind {
+            out.insert(offset);
+        }
+        s.blocks(&mut |b| goto_targets(b, out));
+    }
 }
 
 /// Drops unused labels, `else` after jumps and empty arms, and shapes loops.

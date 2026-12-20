@@ -123,3 +123,76 @@ fn cross_nested_handlers_are_an_error() {
     };
     assert!(try_decompile(vec![], TypeSig::VOID, body).is_err());
 }
+
+#[test]
+fn an_early_leave_from_a_loop_in_a_try_still_exits() {
+    // try { while (x < 10) { if (a) { x = 7; return; } x++; } x = 5; } finally { }
+    let body = MethodBody {
+        locals: vec![TypeSig::INT32],
+        instructions: vec![
+            Instruction::ldloc(0),   // 0
+            Instruction::ldc_i4(10), // 1
+            br(OpCode::Bge, 13),     // 2
+            Instruction::ldarg(0),   // 3
+            br(OpCode::Brfalse, 8),  // 4
+            Instruction::ldc_i4(7),  // 5
+            Instruction::stloc(0),   // 6
+            br(OpCode::Leave, 17),   // 7
+            Instruction::ldloc(0),   // 8
+            Instruction::ldc_i4(1),  // 9
+            op(OpCode::Add),         // 10
+            Instruction::stloc(0),   // 11
+            br(OpCode::Br, 0),       // 12
+            Instruction::ldc_i4(5),  // 13
+            Instruction::stloc(0),   // 14
+            br(OpCode::Leave, 17),   // 15
+            op(OpCode::Endfinally),  // 16
+            Instruction::ret(),      // 17
+        ],
+        exception_handlers: vec![ExceptionHandler {
+            kind: HandlerKind::Finally,
+            try_start: Label(0),
+            try_end: Label(16),
+            handler_start: Label(16),
+            handler_end: Label(17),
+        }],
+        ..Default::default()
+    };
+    let text = decompile(vec![TypeSig::BOOL], TypeSig::VOID, body);
+    // Both exits leave the try: neither runs into the other's code.
+    for store in ["num = 5;", "num = 7;"] {
+        let after = text.split(store).nth(1).unwrap_or_default();
+        let next = after.lines().map(str::trim).find(|l| !l.is_empty());
+        assert!(
+            next.is_some_and(|l| l == "}" || l.starts_with("goto") || l == "return;"),
+            "{store} falls into other code:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn an_inner_if_without_a_join_stops_at_the_outer_join() {
+    // if (a) { if (b) x = 1; else { x = 2; return; } } x = 3; return;
+    let body = MethodBody {
+        locals: vec![TypeSig::INT32],
+        instructions: vec![
+            Instruction::ldarg(0),   // 0
+            br(OpCode::Brfalse, 10), // 1
+            Instruction::ldarg(1),   // 2
+            br(OpCode::Brfalse, 7),  // 3
+            Instruction::ldc_i4(1),  // 4
+            Instruction::stloc(0),   // 5
+            br(OpCode::Br, 10),      // 6
+            Instruction::ldc_i4(2),  // 7
+            Instruction::stloc(0),   // 8
+            Instruction::ret(),      // 9
+            Instruction::ldc_i4(3),  // 10
+            Instruction::stloc(0),   // 11
+            Instruction::ret(),      // 12
+        ],
+        ..Default::default()
+    };
+    let text = decompile(vec![TypeSig::BOOL, TypeSig::BOOL], TypeSig::VOID, body);
+    // The join runs on both paths: it sits at the body's own indentation.
+    assert!(text.contains("\n    num = 3;"), "{text}");
+}

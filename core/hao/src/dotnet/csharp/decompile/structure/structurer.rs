@@ -19,8 +19,6 @@ use crate::dotnet::il::{HandlerKind, MemberToken};
 pub(super) struct Ctx {
     /// A node the walk must stop at: the join of an enclosing `if`/`switch`.
     stop: Option<usize>,
-    /// Leaving the region to this block just ends it (the statement after the `try`).
-    exit_follow: Option<usize>,
     /// The innermost loop of this region: header node and body.
     loop_header: Option<usize>,
     loop_body: Option<Rc<Vec<bool>>>,
@@ -191,9 +189,7 @@ impl Structurer<'_> {
     ) -> Option<usize> {
         let t = match to {
             Tgt::Exit(b) => {
-                if ctx.exit_follow != Some(b) {
-                    self.jump(b, ctx, out);
-                }
+                self.jump(b, ctx, out);
                 return None;
             }
             Tgt::Node(t) => t,
@@ -317,7 +313,6 @@ impl Structurer<'_> {
         });
         let inner = Ctx {
             stop: None,
-            exit_follow: ctx.exit_follow,
             loop_header: Some(h),
             loop_body: Some(body),
             continue_block: Some(g.entry_block[h]),
@@ -347,9 +342,7 @@ impl Structurer<'_> {
                 }
             }
             Tgt::Exit(b) => {
-                if ctx.exit_follow != Some(b) {
-                    self.jump(b, ctx, out);
-                }
+                self.jump(b, ctx, out);
                 None
             }
         }
@@ -419,7 +412,7 @@ impl Structurer<'_> {
             Term::Cond(cond, yes, no) => {
                 let follow = self.follow(g, n, ctx);
                 let inner = Ctx {
-                    stop: follow,
+                    stop: follow.or(ctx.stop),
                     ..ctx.clone()
                 };
                 // The arm earlier in the IL goes first.
@@ -437,7 +430,7 @@ impl Structurer<'_> {
                 let follow = self.follow(g, n, ctx);
                 let follow_block = follow.map(|f| g.entry_block[f]);
                 let inner = Ctx {
-                    stop: follow,
+                    stop: follow.or(ctx.stop),
                     break_block: follow_block,
                     ..ctx.clone()
                 };
@@ -515,13 +508,26 @@ impl Structurer<'_> {
         });
         let inner = Ctx {
             stop: None,
-            exit_follow: if returns { None } else { follow_block },
             loop_header: None,
             loop_body: None,
             continue_block: ctx.continue_block,
             break_block: ctx.break_block,
         };
-        let body = self.region(Region::Try(gid), &inner);
+        // Leaving to the statement after the `try` is a jump inside it;
+        // at the end of the body or a handler it's just falling out.
+        let exit_jump = follow_block
+            .filter(|_| !returns)
+            .map(|b| match self.trivial_exit(b) {
+                Some(stmt) => stmt.kind,
+                None => StmtKind::Goto(self.offset(b)),
+            });
+        let strip = |stmts: &mut Vec<Stmt>| {
+            if let Some(jump) = &exit_jump {
+                strip_tail_jumps(stmts, jump);
+            }
+        };
+        let mut body = self.region(Region::Try(gid), &inner);
+        strip(&mut body);
         let mut catches = Vec::new();
         let mut finally = None;
         let mut fault = None;
@@ -532,6 +538,7 @@ impl Structurer<'_> {
             .collect();
         for (c, (kind, has_filter)) in clauses.into_iter().enumerate() {
             let mut handler = self.region(Region::Handler(gid, c), &inner);
+            strip(&mut handler);
             match kind {
                 HandlerKind::Finally => finally = Some(handler),
                 HandlerKind::Fault => fault = Some(handler),
@@ -618,6 +625,44 @@ impl Structurer<'_> {
             self.chain(&g, n, &ctx, &mut out);
         }
         out
+    }
+}
+
+/// Drops `jump` where it ends `stmts`: control reaching the end goes to the
+/// same place.
+fn strip_tail_jumps(stmts: &mut Vec<Stmt>, jump: &StmtKind) {
+    while stmts.last().is_some_and(|s| s.kind == *jump) {
+        stmts.pop();
+    }
+    let Some(last) = stmts.last_mut() else {
+        return;
+    };
+    match &mut last.kind {
+        StmtKind::If(_, then, els) => {
+            strip_tail_jumps(then, jump);
+            strip_tail_jumps(els, jump);
+        }
+        StmtKind::Try { body, catches, .. } => {
+            strip_tail_jumps(body, jump);
+            for c in catches {
+                strip_tail_jumps(&mut c.body, jump);
+            }
+        }
+        StmtKind::Expr(_)
+        | StmtKind::Decl(..)
+        | StmtKind::Return(_)
+        | StmtKind::Throw(_)
+        | StmtKind::Goto(_)
+        | StmtKind::Label(_)
+        | StmtKind::Break
+        | StmtKind::Continue
+        | StmtKind::While(..)
+        | StmtKind::DoWhile(..)
+        | StmtKind::For { .. }
+        | StmtKind::Foreach { .. }
+        | StmtKind::Switch(..)
+        | StmtKind::Using(..)
+        | StmtKind::Comment(_) => {}
     }
 }
 
