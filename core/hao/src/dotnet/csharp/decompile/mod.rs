@@ -23,6 +23,8 @@ mod stack;
 mod structure;
 mod types;
 
+pub(crate) use emit::{char_literal, float as float_literal, string_literal};
+
 use std::{
     collections::HashMap,
     fmt::{self, Write},
@@ -88,13 +90,22 @@ pub(crate) fn decompile_body(method: &Method) -> Result<Body, DecompileError> {
     let insns = normalize::normalize(&body.instructions);
     let cfg = Cfg::build(&insns, &body.exception_handlers).map_err(err)?;
     let lifted = stack::lift(method, body, &insns, &cfg, &offsets).map_err(err)?;
-    let mut stmts = structure::structure(lifted.blocks, &cfg, &body.exception_handlers);
+    let mut stmts =
+        structure::structure(lifted.blocks, &cfg, &body.exception_handlers).map_err(err)?;
     let types = Types {
         method,
         locals: &body.locals,
         temps: lifted.temp_types,
     };
     inline::run(&mut stmts, &types);
+    let mut too_deep = false;
+    ast::walk_exprs(&stmts, &mut |e| too_deep |= !e.within_nesting_limit());
+    if too_deep {
+        return Err(err(ast::too_deep(
+            "expression",
+            ast::MAX_EXPRESSION_NESTING,
+        )));
+    }
     let initializer = if method.is_ctor() {
         take_initializer(&mut stmts)
     } else {
@@ -110,14 +121,18 @@ pub(crate) fn decompile_body(method: &Method) -> Result<Body, DecompileError> {
     })
 }
 
-/// Moves a constructor's `base(...)`/`this(...)` call out of its body; a
-/// plain `object()` call is dropped.
+/// Moves a constructor's `base(...)`/`this(...)` call out of its body when
+/// it runs first; a plain `object()` call is dropped wherever it is. A call
+/// after other statements (field initializers) stays where it runs.
 fn take_initializer(stmts: &mut Vec<Stmt>) -> Option<Expr> {
     let i = stmts.iter().position(|s| {
         matches!(&s.kind, StmtKind::Expr(Expr::Call { kind: CallKind::Call, method, this: Some(t), .. })
             if member_name(method) == ".ctor" && **t == Expr::Arg(0))
     })?;
-    let StmtKind::Expr(call) = stmts.remove(i).kind else {
+    let first = stmts[..i]
+        .iter()
+        .all(|s| matches!(s.kind, StmtKind::Label(_) | StmtKind::Comment(_)));
+    let StmtKind::Expr(call) = &stmts[i].kind else {
         return None;
     };
     let Expr::Call {
@@ -130,9 +145,15 @@ fn take_initializer(stmts: &mut Vec<Stmt>) -> Option<Expr> {
         t.full_name_is(("System", "Object")) || t.full_name_is(("System", "ValueType"))
     });
     if object && args.is_empty() {
+        stmts.remove(i);
         None
-    } else {
+    } else if first {
+        let StmtKind::Expr(call) = stmts.remove(i).kind else {
+            return None;
+        };
         Some(call)
+    } else {
+        None
     }
 }
 

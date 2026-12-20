@@ -27,6 +27,7 @@
 //! highlighting and navigation.
 
 mod decompile;
+mod identifiers;
 mod il;
 mod spans;
 
@@ -290,7 +291,7 @@ impl<'a, W: Write> CSharpWriter<'a, W> {
             if w.options.full_names && !namespace.is_empty() {
                 write!(w, "{}.", namespace)?;
             }
-            w.write_str(strip_arity(name))
+            w.write_str(&identifiers::identifier(strip_arity(name)))
         })
     }
 
@@ -353,6 +354,46 @@ impl<T: WriteCSharp> WriteCSharp for Entry<T> {
     fn write_csharp<W: Write>(&self, w: &mut CSharpWriter<'_, W>) -> fmt::Result {
         self.get().write_csharp(w)
     }
+}
+
+/// A nested generic type's enclosing types, outermost first, each with the
+/// number of type arguments it adds (from its `` `N `` suffix); `None` when
+/// it isn't nested or the counts don't add up to `arg_count`.
+fn nested_generic_chain(ty: &TypeDefOrRef, arg_count: usize) -> Option<Vec<(TypeDefOrRef, usize)>> {
+    let mut chain = vec![ty.clone()];
+    loop {
+        let outer = match chain.last()? {
+            TypeDefOrRef::TypeDef(t) => t.get().declaring_type.upgrade().map(TypeDefOrRef::TypeDef),
+            TypeDefOrRef::TypeRef(t) => match &t.get().scope {
+                Some(ResolutionScope::TypeRef(outer)) => Some(TypeDefOrRef::TypeRef(outer.clone())),
+                _ => None,
+            },
+            TypeDefOrRef::TypeSpec(_) => None,
+        };
+        // Malformed metadata can make nesting cycle.
+        match outer {
+            Some(outer) if chain.len() < 64 => chain.push(outer),
+            _ => break,
+        }
+    }
+    if chain.len() < 2 {
+        return None;
+    }
+    chain.reverse();
+    let arity = |t: &TypeDefOrRef| {
+        t.name()
+            .rsplit_once('`')
+            .and_then(|(_, n)| n.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let chain: Vec<(TypeDefOrRef, usize)> = chain
+        .into_iter()
+        .map(|t| {
+            let n = arity(&t);
+            (t, n)
+        })
+        .collect();
+    (chain.iter().map(|(_, n)| n).sum::<usize>() == arg_count).then_some(chain)
 }
 
 fn strip_arity(name: &str) -> &str {
@@ -436,6 +477,27 @@ impl WriteCSharp for TypeSig {
                 {
                     args[0].write_csharp(w)?;
                     return w.write_str("?");
+                }
+                if let Some(chain) = generic
+                    .type_def_or_ref()
+                    .and_then(|t| nested_generic_chain(t, args.len()))
+                {
+                    // `Outer<A>.Inner<B>`: each level takes its own arguments.
+                    let mut rest = args.as_slice();
+                    for (i, (level, arity)) in chain.iter().enumerate() {
+                        if i > 0 {
+                            w.write_str(".")?;
+                        }
+                        level.write_csharp(w)?;
+                        let (own, after) = rest.split_at(*arity);
+                        if !own.is_empty() {
+                            w.write_str("<")?;
+                            w.separated(own, ", ", |w, a| a.write_csharp(w))?;
+                            w.write_str(">")?;
+                        }
+                        rest = after;
+                    }
+                    return Ok(());
                 }
                 generic.write_csharp(w)?;
                 w.write_str("<")?;
@@ -558,10 +620,7 @@ fn write_attributes<W: Write>(
 fn write_attr_value<W: Write>(w: &mut CSharpWriter<'_, W>, value: &CAValue) -> fmt::Result {
     let (kind, text) = match value {
         CAValue::Bool(b) => (SpanKind::Keyword, b.to_string()),
-        CAValue::Char(c) => match char::from_u32(*c as u32) {
-            Some(c) => (SpanKind::String, format!("{c:?}")),
-            None => (SpanKind::String, "'\\0'".into()),
-        },
+        CAValue::Char(c) => (SpanKind::String, decompile::char_literal(*c)),
         CAValue::I1(v) => (SpanKind::Number, v.to_string()),
         CAValue::U1(v) => (SpanKind::Number, v.to_string()),
         CAValue::I2(v) => (SpanKind::Number, v.to_string()),
@@ -570,9 +629,9 @@ fn write_attr_value<W: Write>(w: &mut CSharpWriter<'_, W>, value: &CAValue) -> f
         CAValue::U4(v) => (SpanKind::Number, v.to_string()),
         CAValue::I8(v) => (SpanKind::Number, v.to_string()),
         CAValue::U8(v) => (SpanKind::Number, v.to_string()),
-        CAValue::R4(v) => (SpanKind::Number, format!("{v}f")),
-        CAValue::R8(v) => (SpanKind::Number, format!("{v}")),
-        CAValue::String(Some(s)) => (SpanKind::String, format!("{s:?}")),
+        CAValue::R4(v) => decompile::float_literal(*v as f64, false),
+        CAValue::R8(v) => decompile::float_literal(*v, true),
+        CAValue::String(Some(s)) => (SpanKind::String, decompile::string_literal(s)),
         CAValue::String(None) | CAValue::Type(None) => (SpanKind::Keyword, "null".into()),
         CAValue::Type(Some(name)) => {
             w.write_str("typeof(")?;
@@ -615,14 +674,11 @@ fn short_type_name(serialized: &str) -> &str {
 
 fn write_constant<W: Write>(w: &mut CSharpWriter<'_, W>, constant: &Constant) -> fmt::Result {
     let (kind, text) = match constant.decode() {
-        Some(ConstantValue::String(s)) => (SpanKind::String, format!("{:?}", s)),
+        Some(ConstantValue::String(s)) => (SpanKind::String, decompile::string_literal(&s)),
         Some(ConstantValue::Bool(b)) => (SpanKind::Keyword, b.to_string()),
-        Some(ConstantValue::Char(c)) => match char::from_u32(c as u32) {
-            Some(c) => (SpanKind::String, format!("{:?}", c)),
-            None => (SpanKind::String, "'\\0'".into()),
-        },
-        Some(ConstantValue::R4(v)) => (SpanKind::Number, format!("{v}f")),
-        Some(ConstantValue::R8(v)) => (SpanKind::Number, format!("{v}")),
+        Some(ConstantValue::Char(c)) => (SpanKind::String, decompile::char_literal(c)),
+        Some(ConstantValue::R4(v)) => decompile::float_literal(v as f64, false),
+        Some(ConstantValue::R8(v)) => decompile::float_literal(v, true),
         Some(ConstantValue::U8(v)) => (SpanKind::Number, format!("{v}")),
         Some(ConstantValue::Null) => (SpanKind::Keyword, "null".into()),
         Some(other) => (
@@ -752,7 +808,7 @@ impl WriteCSharp for Field {
         }
         self.signature.ty.write_csharp(w)?;
         w.write_str(" ")?;
-        w.decl_name(SpanKind::Field, &self.name)?;
+        w.decl_name(SpanKind::Field, &identifiers::identifier(&self.name))?;
         if let Some(constant) = &self.constant {
             w.write_str(" = ")?;
             write_constant(w, constant)?;
@@ -827,12 +883,13 @@ fn write_method<W: Write>(
     } else {
         m.signature.ret.write_csharp(w)?;
         w.write_str(" ")?;
-        w.decl_name(SpanKind::Method, &m.name)?;
+        w.decl_name(SpanKind::Method, &identifiers::identifier(&m.name))?;
         write_generic_params(w, &m.generic_params)?;
     }
     w.member = None;
 
     w.write_str("(")?;
+    let param_names = identifiers::param_names(m);
     w.separated(m.signature.params.iter().enumerate(), ", ", |w, (i, ty)| {
         let flags = m
             .param(i as u16 + 1)
@@ -855,7 +912,7 @@ fn write_method<W: Write>(
             ty => ty.write_csharp(w)?,
         }
         w.write_str(" ")?;
-        w.span(SpanKind::Param, None, &m.param_name(i))
+        w.span(SpanKind::Param, None, &param_names[i])
     })?;
     if !m.signature.varargs.is_empty() {
         w.write_str(", ")?;
@@ -912,7 +969,11 @@ impl WriteCSharp for Property {
             .or(self.setter.as_ref())
             .map(|m| SpanTarget::Member(MemberToken::Method(m.clone())));
         if self.signature.params.is_empty() {
-            w.span(SpanKind::Property, target, &self.name)?;
+            w.span(
+                SpanKind::Property,
+                target,
+                &identifiers::identifier(&self.name),
+            )?;
             w.write_str(" {")?;
         } else {
             w.span(SpanKind::Keyword, target, "this")?;

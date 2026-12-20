@@ -12,7 +12,7 @@
 use std::{collections::HashMap, ops::Range};
 
 use super::{
-    ast::{BinOp, CallKind, Const, Expr, Stmt, StmtKind, UnOp},
+    ast::{too_deep, BinOp, CallKind, Const, Expr, Stmt, StmtKind, UnOp, MAX_EXPRESSION_NESTING},
     blocks::Cfg,
     types::{field_type, method_sig, Types},
 };
@@ -333,6 +333,30 @@ impl Lifter<'_> {
         Ok(())
     }
 
+    /// An unsigned `div.un`/`rem.un`/`shr.un`: the operands that are read as
+    /// unsigned are cast (only the left one for a shift).
+    fn binary_unsigned(&mut self, op: BinOp, at: usize) -> Result<(), String> {
+        let b = self.pop(at)?;
+        let a = self.pop(at)?;
+        let a = self.types.as_unsigned(a);
+        let b = if op == BinOp::Shr {
+            b
+        } else {
+            self.types.as_unsigned(b)
+        };
+        self.stack.push(Expr::binary(op, a, b));
+        Ok(())
+    }
+
+    /// `cgt.un`/`clt.un`.
+    fn compare_unsigned_or_unordered(&mut self, op: BinOp, at: usize) -> Result<(), String> {
+        let b = self.pop(at)?;
+        let a = self.pop(at)?;
+        let e = self.types.compare_unsigned_or_unordered(op, a, b);
+        self.stack.push(e);
+        Ok(())
+    }
+
     fn conv(&mut self, p: PrimitiveType, at: usize) -> Result<(), String> {
         let e = self.pop(at)?;
         let same = self
@@ -435,7 +459,9 @@ impl Lifter<'_> {
             }
             Dup => {
                 let v = self.pop(at)?;
-                let v = if v.is_stable() {
+                // Only leaves are copied: copying a tree per `dup` grows it
+                // exponentially along a chain of them.
+                let v = if v.is_stable_leaf() {
                     v
                 } else {
                     let t = self.new_temp(&v);
@@ -447,7 +473,7 @@ impl Lifter<'_> {
             }
             Pop => {
                 let v = self.pop(at)?;
-                if v.has_side_effects() {
+                if !v.is_pure() {
                     self.emit(StmtKind::Expr(v), end);
                 }
             }
@@ -480,14 +506,14 @@ impl Lifter<'_> {
                 let Operand::Target(t) = insn.operand else {
                     return Err("br".into());
                 };
-                return Ok(Some(Term::Goto(target(t.0))));
+                return Ok(Some(Term::Goto(target(t.0)?)));
             }
             Leave => {
                 let Operand::Target(t) = insn.operand else {
                     return Err("leave".into());
                 };
                 self.stack.clear();
-                return Ok(Some(Term::Leave(target(t.0))));
+                return Ok(Some(Term::Leave(target(t.0)?)));
             }
             Brfalse | Brtrue => {
                 let Operand::Target(t) = insn.operand else {
@@ -496,7 +522,7 @@ impl Lifter<'_> {
                 let v = self.pop(at)?;
                 let c = self.types.truthy(v);
                 let c = if insn.opcode == Brfalse { c.not() } else { c };
-                return Ok(Some(Term::Cond(c, target(t.0), target(at + 1))));
+                return Ok(Some(Term::Cond(c, target(t.0)?, target(at + 1)?)));
             }
             Beq | Bne_Un | Bge | Bge_Un | Bgt | Bgt_Un | Ble | Ble_Un | Blt | Blt_Un => {
                 let Operand::Target(t) = insn.operand else {
@@ -512,16 +538,21 @@ impl Lifter<'_> {
                     Ble | Ble_Un => BinOp::Le,
                     _ => BinOp::Lt,
                 };
-                let c = self.types.compare(op, a, b);
-                return Ok(Some(Term::Cond(c, target(t.0), target(at + 1))));
+                let c = match insn.opcode {
+                    Bne_Un | Bge_Un | Bgt_Un | Ble_Un | Blt_Un => {
+                        self.types.compare_unsigned_or_unordered(op, a, b)
+                    }
+                    _ => self.types.compare(op, a, b),
+                };
+                return Ok(Some(Term::Cond(c, target(t.0)?, target(at + 1)?)));
             }
             Switch => {
                 let Operand::Switch(ts) = &insn.operand else {
                     return Err("switch".into());
                 };
                 let v = self.pop(at)?;
-                let ts = ts.iter().map(|t| target(t.0)).collect();
-                return Ok(Some(Term::Switch(v, ts, target(at + 1))));
+                let ts = ts.iter().map(|t| target(t.0)).collect::<Result<_, _>>()?;
+                return Ok(Some(Term::Switch(v, ts, target(at + 1)?)));
             }
             Ldind_I1 | Ldind_U1 | Ldind_I2 | Ldind_U2 | Ldind_I4 | Ldind_U4 | Ldind_I8
             | Ldind_I | Ldind_R4 | Ldind_R8 | Ldind_Ref | Ldobj => {
@@ -539,16 +570,21 @@ impl Lifter<'_> {
             Add | Add_Ovf | Add_Ovf_Un => self.binary(BinOp::Add, at)?,
             Sub | Sub_Ovf | Sub_Ovf_Un => self.binary(BinOp::Sub, at)?,
             Mul | Mul_Ovf | Mul_Ovf_Un => self.binary(BinOp::Mul, at)?,
-            Div | Div_Un => self.binary(BinOp::Div, at)?,
-            Rem | Rem_Un => self.binary(BinOp::Rem, at)?,
+            Div => self.binary(BinOp::Div, at)?,
+            Div_Un => self.binary_unsigned(BinOp::Div, at)?,
+            Rem => self.binary(BinOp::Rem, at)?,
+            Rem_Un => self.binary_unsigned(BinOp::Rem, at)?,
             And => self.binary(BinOp::And, at)?,
             Or => self.binary(BinOp::Or, at)?,
             Xor => self.binary(BinOp::Xor, at)?,
             Shl => self.binary(BinOp::Shl, at)?,
-            Shr | Shr_Un => self.binary(BinOp::Shr, at)?,
+            Shr => self.binary(BinOp::Shr, at)?,
+            Shr_Un => self.binary_unsigned(BinOp::Shr, at)?,
             Ceq => self.binary(BinOp::Eq, at)?,
-            Cgt | Cgt_Un => self.binary(BinOp::Gt, at)?,
-            Clt | Clt_Un => self.binary(BinOp::Lt, at)?,
+            Cgt => self.binary(BinOp::Gt, at)?,
+            Cgt_Un => self.compare_unsigned_or_unordered(BinOp::Gt, at)?,
+            Clt => self.binary(BinOp::Lt, at)?,
+            Clt_Un => self.compare_unsigned_or_unordered(BinOp::Lt, at)?,
             Neg => {
                 let a = self.pop(at)?;
                 self.stack.push(Expr::Unary(UnOp::Neg, Box::new(a)));
@@ -566,7 +602,13 @@ impl Lifter<'_> {
             Conv_U4 | Conv_Ovf_U4 | Conv_Ovf_U4_Un => self.conv(PrimitiveType::U4, at)?,
             Conv_U8 | Conv_Ovf_U8 | Conv_Ovf_U8_Un => self.conv(PrimitiveType::U8, at)?,
             Conv_R4 => self.conv(PrimitiveType::R4, at)?,
-            Conv_R8 | Conv_R_Un => self.conv(PrimitiveType::R8, at)?,
+            Conv_R8 => self.conv(PrimitiveType::R8, at)?,
+            Conv_R_Un => {
+                let e = self.pop(at)?;
+                let e = self.types.as_unsigned(e);
+                self.stack.push(e);
+                self.conv(PrimitiveType::R8, at)?;
+            }
             Conv_I | Conv_Ovf_I | Conv_Ovf_I_Un => self.conv(PrimitiveType::I, at)?,
             Conv_U | Conv_Ovf_U | Conv_Ovf_U_Un => self.conv(PrimitiveType::U, at)?,
             Castclass | Unbox_Any => {
@@ -676,7 +718,10 @@ impl Lifter<'_> {
             }
             Ldftn => self.stack.push(Expr::FnPtr(Self::token(insn)?)),
             Ldvirtftn => {
-                self.pop(at)?;
+                let object = self.pop(at)?;
+                if !object.is_pure() {
+                    self.emit(StmtKind::Expr(object), end);
+                }
                 self.stack.push(Expr::FnPtr(Self::token(insn)?));
             }
             Endfinally => return Ok(Some(Term::EndFinally)),
@@ -734,8 +779,14 @@ struct BlockMap<'a> {
 }
 
 impl BlockMap<'_> {
-    fn block_of(&self, insn: usize) -> usize {
-        self.cfg.block_of[insn]
+    /// The block starting at instruction `insn`; an error past the end,
+    /// where a conditional branch or `switch` ending the body falls through to.
+    fn block_of(&self, insn: usize) -> Result<usize, String> {
+        self.cfg
+            .block_of
+            .get(insn)
+            .copied()
+            .ok_or_else(|| format!("control falls off the end of the body at {insn}"))
     }
 }
 
@@ -811,6 +862,15 @@ pub(crate) fn lift(
         for (at, insn) in insns.iter().enumerate().take(block.end).skip(block.start) {
             if let Some(t) = lifter.step(insn, at, &map)? {
                 term = Some(t);
+            }
+            let pushes = stack_effect(insn, returns_value).1 > 0;
+            if pushes
+                && lifter
+                    .stack
+                    .last()
+                    .is_some_and(|e| !e.within_nesting_limit())
+            {
+                return Err(too_deep("expression", MAX_EXPRESSION_NESTING));
             }
         }
         let term = match term {

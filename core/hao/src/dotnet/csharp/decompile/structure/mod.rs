@@ -24,6 +24,25 @@ use crate::dotnet::il::ExceptionHandler;
 
 use regions::{Region, Regions};
 use structurer::{Ctx, Structurer};
+/// Whether following empty `goto` blocks from `from` comes back to `back_to`
+/// (or loops anywhere), so threading through them would never end.
+fn empty_goto_cycle(code: &[Option<BlockCode>], from: usize, back_to: usize) -> bool {
+    let mut seen = HashSet::new();
+    let mut at = from;
+    loop {
+        if at == back_to || !seen.insert(at) {
+            return true;
+        }
+        match code.get(at) {
+            Some(Some(block)) if block.stmts.is_empty() => match block.term {
+                Term::Goto(next) => at = next,
+                _ => return false,
+            },
+            _ => return false,
+        }
+    }
+}
+
 /// Threads empty `goto` blocks and collapses `&&`, `||` and `?:` in the
 /// block graph.
 fn simplify_blocks(code: &mut [Option<BlockCode>], regions: &Regions, entries: &HashSet<usize>) {
@@ -54,7 +73,7 @@ fn simplify_blocks(code: &mut [Option<BlockCode>], regions: &Regions, entries: &
                 };
                 if let (true, Term::Goto(u)) = (target.stmts.is_empty(), &target.term) {
                     let u = *u;
-                    if u != t && same(t, u) {
+                    if u != t && same(t, u) && !empty_goto_cycle(code, u, t) {
                         if let Some(c) = code[b].as_mut() {
                             c.term.retarget(t, u);
                         }
@@ -89,8 +108,12 @@ fn simplify_blocks(code: &mut [Option<BlockCode>], regions: &Regions, entries: &
                         Term::Goto(jy),
                     ) = (bx.stmts.as_slice(), by.stmts.as_slice(), &bx.term, &by.term)
                     {
-                        if tx == ty && jx == jy && matches!(**tx, Expr::Temp(_)) {
-                            let value = Expr::Ternary(Box::new(c1), vx.clone(), vy.clone());
+                        let value = Expr::Ternary(Box::new(c1.clone()), vx.clone(), vy.clone());
+                        if tx == ty
+                            && jx == jy
+                            && matches!(**tx, Expr::Temp(_))
+                            && value.within_nesting_limit()
+                        {
                             let target = (**tx).clone();
                             let j = *jx;
                             let c = code[b].as_mut().unwrap();
@@ -136,6 +159,10 @@ fn simplify_blocks(code: &mut [Option<BlockCode>], regions: &Regions, entries: &
                     }
                 }
             }
+            let merged = merged.filter(|(_, term)| match term {
+                Term::Cond(c, ..) => c.within_nesting_limit(),
+                _ => true,
+            });
             if let Some((gone, term)) = merged {
                 let c = code[b].as_mut().unwrap();
                 c.term = term;
@@ -160,8 +187,8 @@ pub(crate) fn structure(
     blocks: Vec<Option<BlockCode>>,
     cfg: &Cfg,
     handlers: &[ExceptionHandler],
-) -> Vec<Stmt> {
-    let regions = Regions::build(handlers, cfg);
+) -> Result<Vec<Stmt>, String> {
+    let regions = Regions::build(handlers, cfg)?;
     let mut entries: HashSet<usize> = HashSet::new();
     entries.insert(0);
     for g in &regions.groups {
@@ -191,11 +218,30 @@ pub(crate) fn structure(
         try_entries,
         labels: HashSet::new(),
         graphs: HashMap::new(),
+        nesting: 0,
+        too_deep: false,
     };
     let mut stmts = s.region(Region::Root, &Ctx::default());
-    let gotos: HashSet<u32> = s.labels.iter().map(|&b| s.offset(b)).collect();
+    if s.too_deep {
+        return Err(super::ast::too_deep(
+            "statement",
+            super::ast::MAX_STATEMENT_NESTING,
+        ));
+    }
+    let mut gotos = HashSet::new();
+    goto_targets(&stmts, &mut gotos);
     cleanup(&mut stmts, &gotos);
-    stmts
+    Ok(stmts)
+}
+
+/// The offsets every `goto` left in `stmts` jumps to.
+fn goto_targets(stmts: &[Stmt], out: &mut HashSet<u32>) {
+    for s in stmts {
+        if let StmtKind::Goto(offset) = s.kind {
+            out.insert(offset);
+        }
+        s.blocks(&mut |b| goto_targets(b, out));
+    }
 }
 
 /// Drops unused labels, `else` after jumps and empty arms, and shapes loops.
@@ -231,7 +277,7 @@ fn tidy_if(list: &mut Vec<Stmt>, i: usize) {
         unreachable!()
     };
     if then.is_empty() && els.is_empty() {
-        if cond.has_side_effects() {
+        if !cond.is_pure() {
             list[i].kind = StmtKind::Expr(cond);
         } else {
             list.remove(i);
@@ -371,7 +417,7 @@ pub(crate) mod tests {
         let cfg = Cfg::build(&insns, &body.exception_handlers).unwrap();
         let offsets = instruction_offsets(&body.instructions);
         let lifted = lift(&m, body, &insns, &cfg, &offsets).unwrap();
-        structure(lifted.blocks, &cfg, &body.exception_handlers)
+        structure(lifted.blocks, &cfg, &body.exception_handlers).unwrap()
     }
 
     fn br(op: OpCode, to: usize) -> Instruction {

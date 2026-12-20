@@ -5,6 +5,21 @@ use std::ops::Range;
 
 use crate::dotnet::{il::MemberToken, signature::PrimitiveType};
 
+/// How deeply expressions may nest. The stages walk trees recursively;
+/// past this a body is refused instead of overflowing the stack (a 2 MB
+/// thread in a debug build overflows near 750).
+pub(crate) const MAX_EXPRESSION_NESTING: usize = 400;
+
+/// How deeply statements may nest (`if` in `if`, `try` in `try`). Each
+/// level costs the structurer more stack than an expression level: a 2 MB
+/// debug thread overflows near 550.
+pub(crate) const MAX_STATEMENT_NESTING: usize = 320;
+
+/// The error for a tree nested deeper than `limit`.
+pub(crate) fn too_deep(what: &str, limit: usize) -> String {
+    format!("{what} nesting is deeper than {limit}")
+}
+
 // The literal type now lives in `il` as public API; the decompiler reuses it.
 pub(crate) use crate::dotnet::il::Const;
 
@@ -27,6 +42,12 @@ pub(crate) enum BinOp {
     Le,
     Gt,
     Ge,
+    /// `<`, `<=`, `>`, `>=` on floating-point operands: false when either is
+    /// NaN, so the negation isn't the opposite comparison.
+    FloatLt,
+    FloatLe,
+    FloatGt,
+    FloatGe,
     AndAlso,
     OrElse,
 }
@@ -47,10 +68,10 @@ impl BinOp {
             Self::Shr => ">>",
             Self::Eq => "==",
             Self::Ne => "!=",
-            Self::Lt => "<",
-            Self::Le => "<=",
-            Self::Gt => ">",
-            Self::Ge => ">=",
+            Self::Lt | Self::FloatLt => "<",
+            Self::Le | Self::FloatLe => "<=",
+            Self::Gt | Self::FloatGt => ">",
+            Self::Ge | Self::FloatGe => ">=",
             Self::AndAlso => "&&",
             Self::OrElse => "||",
         }
@@ -62,7 +83,14 @@ impl BinOp {
             Self::Mul | Self::Div | Self::Rem => 13,
             Self::Add | Self::Sub => 12,
             Self::Shl | Self::Shr => 11,
-            Self::Lt | Self::Le | Self::Gt | Self::Ge => 10,
+            Self::Lt
+            | Self::Le
+            | Self::Gt
+            | Self::Ge
+            | Self::FloatLt
+            | Self::FloatLe
+            | Self::FloatGt
+            | Self::FloatGe => 10,
             Self::Eq | Self::Ne => 9,
             Self::And => 8,
             Self::Xor => 7,
@@ -75,8 +103,28 @@ impl BinOp {
     pub fn is_comparison(self) -> bool {
         matches!(
             self,
-            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+            Self::Eq
+                | Self::Ne
+                | Self::Lt
+                | Self::Le
+                | Self::Gt
+                | Self::Ge
+                | Self::FloatLt
+                | Self::FloatLe
+                | Self::FloatGt
+                | Self::FloatGe
         )
+    }
+
+    /// The floating-point form of a relational comparison.
+    pub fn on_floats(self) -> Self {
+        match self {
+            Self::Lt => Self::FloatLt,
+            Self::Le => Self::FloatLe,
+            Self::Gt => Self::FloatGt,
+            Self::Ge => Self::FloatGe,
+            other => other,
+        }
     }
 
     /// The comparison that is true exactly when this one is false.
@@ -88,7 +136,22 @@ impl BinOp {
             Self::Le => Self::Gt,
             Self::Gt => Self::Le,
             Self::Ge => Self::Lt,
-            _ => return None,
+            Self::Add
+            | Self::Sub
+            | Self::Mul
+            | Self::Div
+            | Self::Rem
+            | Self::And
+            | Self::Or
+            | Self::Xor
+            | Self::Shl
+            | Self::Shr
+            | Self::FloatLt
+            | Self::FloatLe
+            | Self::FloatGt
+            | Self::FloatGe
+            | Self::AndAlso
+            | Self::OrElse => return None,
         })
     }
 }
@@ -124,6 +187,9 @@ pub(crate) enum Expr {
     /// The exception a handler starts with.
     Exception,
     Const(Const),
+    /// An unsigned literal of type `uint` or `ulong`, which [`Const`] can't
+    /// hold: `4294967295u`.
+    Unsigned(u64, PrimitiveType),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// A numeric conversion, `(int)x`.
@@ -224,13 +290,14 @@ impl Expr {
     }
 
     /// Calls `f` on every direct child expression.
-    pub fn children(&self, f: &mut impl FnMut(&Expr)) {
+    pub fn children<'a>(&'a self, f: &mut impl FnMut(&'a Expr)) {
         match self {
             Self::Arg(_)
             | Self::Local(_)
             | Self::Temp(_)
             | Self::Exception
             | Self::Const(_)
+            | Self::Unsigned(..)
             | Self::Token(_)
             | Self::SizeOf(_)
             | Self::Default(_)
@@ -290,6 +357,7 @@ impl Expr {
             | Self::Temp(_)
             | Self::Exception
             | Self::Const(_)
+            | Self::Unsigned(..)
             | Self::Token(_)
             | Self::SizeOf(_)
             | Self::Default(_)
@@ -341,6 +409,24 @@ impl Expr {
         }
     }
 
+    /// How deeply nested the tree is (a leaf is 1), found without recursion
+    /// so it's safe on any tree.
+    pub fn depth(&self) -> usize {
+        let mut deepest = 0;
+        let mut work = vec![(self, 1)];
+        while let Some((e, d)) = work.pop() {
+            deepest = deepest.max(d);
+            e.children(&mut |c| work.push((c, d + 1)));
+        }
+        deepest
+    }
+
+    /// Whether the tree is nested no deeper than [`MAX_EXPRESSION_NESTING`]: the
+    /// recursive passes stay well within a thread's stack.
+    pub fn within_nesting_limit(&self) -> bool {
+        self.depth() <= MAX_EXPRESSION_NESTING
+    }
+
     /// Whether `pred` holds for this expression or any inside it.
     pub fn any(&self, pred: &mut impl FnMut(&Expr) -> bool) -> bool {
         if pred(self) {
@@ -366,6 +452,7 @@ impl Expr {
             | Self::Temp(_)
             | Self::Exception
             | Self::Const(_)
+            | Self::Unsigned(..)
             | Self::Token(_)
             | Self::SizeOf(_)
             | Self::Default(_)
@@ -377,6 +464,73 @@ impl Expr {
             }
             _ => false,
         }
+    }
+
+    /// A stable expression with nothing inside it worth evaluating twice:
+    /// a variable, a constant, or the address of a local or argument.
+    pub fn is_stable_leaf(&self) -> bool {
+        match self {
+            Self::Arg(_)
+            | Self::Local(_)
+            | Self::Temp(_)
+            | Self::Exception
+            | Self::Const(_)
+            | Self::Unsigned(..)
+            | Self::Token(_)
+            | Self::SizeOf(_)
+            | Self::Default(_)
+            | Self::FnPtr(_) => true,
+            Self::AddrOf(e) => matches!(**e, Self::Local(_) | Self::Arg(_)),
+            _ => false,
+        }
+    }
+
+    /// Whether evaluating it can throw: casts, member and element access
+    /// through a reference, division.
+    pub fn may_throw(&self) -> bool {
+        self.any(&mut |e| match e {
+            Self::Cast(..)
+            | Self::Field {
+                target: Some(_), ..
+            }
+            | Self::Elem(..)
+            | Self::Len(_)
+            | Self::Deref(_)
+            | Self::NewArr(..)
+            | Self::Binary(BinOp::Div | BinOp::Rem, ..) => true,
+            Self::Call { .. }
+            | Self::Property { .. }
+            | Self::Event { .. }
+            | Self::Unknown(..)
+            | Self::ArrayInit(..)
+            | Self::Delegate { .. } => true,
+            Self::Arg(_)
+            | Self::Local(_)
+            | Self::Temp(_)
+            | Self::Exception
+            | Self::Const(_)
+            | Self::Unsigned(..)
+            | Self::Unary(..)
+            | Self::Binary(..)
+            | Self::Conv(..)
+            | Self::As(..)
+            | Self::Field { target: None, .. }
+            | Self::AddrOf(_)
+            | Self::Token(_)
+            | Self::SizeOf(_)
+            | Self::Default(_)
+            | Self::FnPtr(_)
+            | Self::Ternary(..)
+            | Self::Assign(..)
+            | Self::Compound(..)
+            | Self::IncDec { .. } => false,
+        })
+    }
+
+    /// Whether dropping it unevaluated changes nothing: no side effects and
+    /// nothing that can throw.
+    pub fn is_pure(&self) -> bool {
+        !self.has_side_effects() && !self.may_throw()
     }
 
     /// Whether it reads `var` (a local, argument or temp).

@@ -16,6 +16,7 @@ use super::{
     types::{member_name, Types},
 };
 use crate::dotnet::{
+    csharp::identifiers::{self, is_keyword, KEYWORDS},
     entries::TypeDefOrRef,
     signature::{PrimitiveType, TypeSig},
 };
@@ -63,86 +64,6 @@ impl Names {
         self.vars.get(&v).map_or("v", |s| s.as_str())
     }
 }
-
-const KEYWORDS: &[&str] = &[
-    "abstract",
-    "as",
-    "base",
-    "bool",
-    "break",
-    "byte",
-    "case",
-    "catch",
-    "char",
-    "checked",
-    "class",
-    "const",
-    "continue",
-    "decimal",
-    "default",
-    "delegate",
-    "do",
-    "double",
-    "else",
-    "enum",
-    "event",
-    "explicit",
-    "extern",
-    "false",
-    "finally",
-    "fixed",
-    "float",
-    "for",
-    "foreach",
-    "goto",
-    "if",
-    "implicit",
-    "in",
-    "int",
-    "interface",
-    "internal",
-    "is",
-    "lock",
-    "long",
-    "namespace",
-    "new",
-    "null",
-    "object",
-    "operator",
-    "out",
-    "override",
-    "params",
-    "private",
-    "protected",
-    "public",
-    "readonly",
-    "ref",
-    "return",
-    "sbyte",
-    "sealed",
-    "short",
-    "sizeof",
-    "stackalloc",
-    "static",
-    "string",
-    "struct",
-    "switch",
-    "this",
-    "throw",
-    "true",
-    "try",
-    "typeof",
-    "uint",
-    "ulong",
-    "unchecked",
-    "unsafe",
-    "ushort",
-    "using",
-    "virtual",
-    "void",
-    "volatile",
-    "while",
-];
 
 /// `StringBuilder` → `stringBuilder`, ``List`1`` → `list`, `IShape` → `shape`.
 fn camel(name: &str) -> String {
@@ -307,12 +228,12 @@ pub(crate) fn name(stmts: &mut Vec<Stmt>, types: &Types) -> Names {
     let mut names = Names::default();
     let m = types.method;
     let mut taken: HashSet<String> = KEYWORDS.iter().map(|s| s.to_string()).collect();
+    let param_names = identifiers::param_names(m);
     let first = (!m.is_static()) as u16;
     if !m.is_static() {
         names.args.insert(0, "this".into());
     }
-    for i in 0..m.signature.params.len() {
-        let name = m.param_name(i);
+    for (i, name) in param_names.into_iter().enumerate() {
         taken.insert(name.clone());
         names.args.insert(i as u16 + first, name);
     }
@@ -357,7 +278,7 @@ pub(crate) fn name(stmts: &mut Vec<Stmt>, types: &Types) -> Names {
         } else {
             "v".into()
         };
-        let base = if KEYWORDS.contains(&base.as_str()) {
+        let base = if is_keyword(&base) {
             format!("{base}Value")
         } else {
             base

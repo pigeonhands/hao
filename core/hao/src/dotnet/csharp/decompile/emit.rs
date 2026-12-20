@@ -10,10 +10,10 @@ use super::{
     types::{declaring_type, member_name, Types},
 };
 use crate::dotnet::{
-    csharp::{CSharpWriter, SpanKind, SpanTarget, WriteCSharp},
+    csharp::{identifiers::identifier, CSharpWriter, SpanKind, SpanTarget, WriteCSharp},
     entries::{Entry, TypeDef, TypeDefOrRef},
     il::MemberToken,
-    signature::TypeSig,
+    signature::{PrimitiveType, TypeSig},
 };
 
 const ASSIGN: u8 = 1;
@@ -31,7 +31,7 @@ pub(crate) struct Emitter<'a, 'w, 'm, W: Write> {
 }
 
 /// `"a\n"` as a C# literal.
-fn string_literal(s: &str) -> String {
+pub(crate) fn string_literal(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {
@@ -52,14 +52,42 @@ fn escape(c: char, quote: char, out: &mut String) {
             out.push('\\');
             out.push(c);
         }
-        c if c.is_control() => {
+        c if c.is_control() || is_invisible(c) => {
             let _ = write!(out, "\\u{:04x}", c as u32);
         }
         c => out.push(c),
     }
 }
 
-fn float(v: f64, double: bool) -> (SpanKind, String) {
+/// Characters a C# literal can't hold raw (line separators end the line) or
+/// that don't show: zero-width and direction marks, the byte-order mark.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2028}'
+            | '\u{2029}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{feff}'
+    )
+}
+
+/// A UTF-16 code unit as a C# `char` literal.
+pub(crate) fn char_literal(c: u16) -> String {
+    let mut s = String::from("'");
+    match char::from_u32(c as u32) {
+        Some(ch) => escape(ch, '\'', &mut s),
+        None => {
+            let _ = write!(s, "\\u{:04x}", c);
+        }
+    }
+    s.push('\'');
+    s
+}
+
+/// A `double` (or `float` when not `double`) as a C# literal.
+pub(crate) fn float(v: f64, double: bool) -> (SpanKind, String) {
     let ty = if double { "double" } else { "float" };
     if v.is_nan() {
         return (SpanKind::Number, format!("{ty}.NaN"));
@@ -98,8 +126,35 @@ fn precedence(e: &Expr) -> u8 {
         Expr::IncDec { pre: true, .. } => UNARY,
         Expr::Const(Const::I4(v)) if *v < 0 => UNARY,
         Expr::Const(Const::I8(v)) if *v < 0 => UNARY,
+        Expr::Const(Const::R4(v)) if v.is_sign_negative() && v.is_finite() => UNARY,
+        Expr::Const(Const::R8(v)) if v.is_sign_negative() && v.is_finite() => UNARY,
         _ => PRIMARY,
     }
+}
+
+/// Whether `e` is written starting with `-`, which can't follow another
+/// `-` without a space.
+fn starts_with_minus(e: &Expr) -> bool {
+    match e {
+        Expr::Unary(UnOp::Neg, _)
+        | Expr::IncDec {
+            pre: true,
+            inc: false,
+            ..
+        } => true,
+        Expr::Const(c) => precedence(e) == UNARY && !matches!(c, Const::Str(_)),
+        _ => false,
+    }
+}
+
+/// Whether `e` is written starting with a sign or `&`/`*`, after which a
+/// `(T)` reads as a parenthesized operand instead of a cast.
+fn starts_with_operator(e: &Expr) -> bool {
+    starts_with_minus(e)
+        || matches!(
+            e,
+            Expr::AddrOf(_) | Expr::Deref(_) | Expr::IncDec { pre: true, .. }
+        )
 }
 
 impl<W: Write> Emitter<'_, '_, '_, W> {
@@ -112,8 +167,11 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
     }
 
     fn member(&mut self, kind: SpanKind, token: &MemberToken, name: &str) -> fmt::Result {
-        self.w
-            .span(kind, Some(SpanTarget::Member(token.clone())), name)
+        self.w.span(
+            kind,
+            Some(SpanTarget::Member(token.clone())),
+            &identifier(name),
+        )
     }
 
     fn is_this_type(&self, t: &TypeDefOrRef) -> bool {
@@ -160,6 +218,12 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
         Ok(())
     }
 
+    /// Whether a local or parameter is called `name`.
+    fn is_variable_name(&self, name: &str) -> bool {
+        let name = identifier(name);
+        self.names.vars.values().any(|v| *v == name) || self.names.args.values().any(|v| *v == name)
+    }
+
     /// `target.` or `Type.` before a member, or nothing for this type's
     /// members and `this`.
     fn qualifier(
@@ -170,9 +234,7 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
     ) -> fmt::Result {
         match target {
             Some(t) if self.is_this(t) => {
-                let clash = self.names.vars.values().any(|v| v == name)
-                    || self.names.args.values().any(|v| v == name);
-                if clash {
+                if self.is_variable_name(name) {
                     self.kw("this")?;
                     self.text(".")?;
                 }
@@ -183,7 +245,8 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
                 self.text(".")
             }
             None => match declaring_type(member) {
-                Some(t) if !self.is_this_type(&t) => {
+                // A variable of the same name hides this type's static member.
+                Some(t) if !self.is_this_type(&t) || self.is_variable_name(name) => {
                     self.ty(&t)?;
                     self.text(".")
                 }
@@ -218,17 +281,7 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
             Const::Str(s) => (SpanKind::String, string_literal(s)),
             Const::Null => (SpanKind::Keyword, "null".into()),
             Const::Bool(b) => (SpanKind::Keyword, b.to_string()),
-            Const::Char(c) => {
-                let mut s = String::from("'");
-                match char::from_u32(*c as u32) {
-                    Some(ch) => escape(ch, '\'', &mut s),
-                    None => {
-                        let _ = write!(s, "\\u{:04x}", c);
-                    }
-                }
-                s.push('\'');
-                (SpanKind::String, s)
-            }
+            Const::Char(c) => (SpanKind::String, char_literal(*c)),
         };
         self.w.span(kind, None, &text)
     }
@@ -265,13 +318,22 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
                 None => Ok(()),
             },
             Expr::Const(c) => self.constant(c),
+            Expr::Unsigned(v, p) => {
+                let suffix = if *p == PrimitiveType::U8 { "uL" } else { "u" };
+                self.w.span(SpanKind::Number, None, &format!("{v}{suffix}"))
+            }
             Expr::Unary(op, a) => {
                 self.text(match op {
                     UnOp::Neg => "-",
                     UnOp::BitNot => "~",
                     UnOp::Not => "!",
                 })?;
-                self.expr(a, UNARY)
+                let min = if *op == UnOp::Neg && starts_with_minus(a) {
+                    PRIMARY
+                } else {
+                    UNARY
+                };
+                self.expr(a, min)
             }
             Expr::Binary(op, a, b) => {
                 let p = op.precedence();
@@ -289,7 +351,12 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
                 self.text("(")?;
                 self.type_token(t)?;
                 self.text(")")?;
-                self.expr(a, UNARY)
+                let min = if starts_with_operator(a) {
+                    PRIMARY
+                } else {
+                    UNARY
+                };
+                self.expr(a, min)
             }
             Expr::As(t, a) => {
                 self.expr(a, RELATIONAL + 1)?;

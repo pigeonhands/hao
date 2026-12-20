@@ -133,6 +133,7 @@ impl Types<'_> {
                 Const::Char(_) => TypeSig::CHAR,
                 Const::Null => return None,
             },
+            Expr::Unsigned(_, p) => TypeSig::Primitive(*p),
             Expr::Unary(UnOp::Not, _) => TypeSig::BOOL,
             Expr::Unary(_, a) => self.of(a)?,
             Expr::Binary(op, a, b) => {
@@ -243,6 +244,21 @@ impl Types<'_> {
             {
                 Expr::Const(Const::Char(v as u16))
             }
+            (Expr::Const(Const::I4(v)), TypeSig::Primitive(PrimitiveType::U4)) if v < 0 => {
+                Expr::Unsigned(v as u32 as u64, PrimitiveType::U4)
+            }
+            (Expr::Const(Const::I8(v)), TypeSig::Primitive(PrimitiveType::U8)) if v < 0 => {
+                Expr::Unsigned(v as u64, PrimitiveType::U8)
+            }
+            (
+                Expr::Conv(PrimitiveType::I8 | PrimitiveType::U8, inner),
+                TypeSig::Primitive(PrimitiveType::U8),
+            ) if matches!(*inner, Expr::Const(Const::I4(v)) if v < 0) => {
+                let Expr::Const(Const::I4(v)) = *inner else {
+                    unreachable!()
+                };
+                Expr::Unsigned(v as i64 as u64, PrimitiveType::U8)
+            }
             (Expr::Ternary(c, a, b), t) => {
                 let t = t.clone();
                 Expr::Ternary(
@@ -278,7 +294,77 @@ impl Types<'_> {
         let b = self.coerce(b, ty.as_ref());
         let ty = self.of(&b);
         let a = self.coerce(a, ty.as_ref());
+        let op = if self.is_float(&a) || self.is_float(&b) {
+            op.on_floats()
+        } else {
+            op
+        };
         Expr::binary(op, a, b)
+    }
+
+    /// Whether `e` is a `float` or `double`.
+    pub fn is_float(&self, e: &Expr) -> bool {
+        self.of(e).is_some_and(|t| {
+            matches!(
+                t.unmodified(),
+                TypeSig::Primitive(PrimitiveType::R4 | PrimitiveType::R8)
+            )
+        })
+    }
+
+    /// A `.un` comparison: unordered on floats (true when either is NaN),
+    /// unsigned on integers.
+    pub fn compare_unsigned_or_unordered(&self, op: BinOp, a: Expr, b: Expr) -> Expr {
+        if self.is_float(&a) || self.is_float(&b) {
+            return match op.inverse() {
+                Some(ordered) if !matches!(op, BinOp::Eq | BinOp::Ne) => {
+                    self.compare(ordered, a, b).not()
+                }
+                _ => self.compare(op, a, b),
+            };
+        }
+        let a_ref = self.of(&a).is_some_and(|t| is_reference(&t)) || matches!(a, Expr::As(..));
+        let null = matches!(b, Expr::Const(Const::Null));
+        if matches!(op, BinOp::Eq | BinOp::Ne) || a_ref || null || self.is_bool(&a) {
+            return self.compare(op, a, b);
+        }
+        let (a, b) = (self.as_unsigned(a), self.as_unsigned(b));
+        self.compare(op, a, b)
+    }
+
+    /// `e` read as an unsigned integer: cast unless it already is one; a
+    /// negative literal becomes an unsigned literal.
+    pub fn as_unsigned(&self, e: Expr) -> Expr {
+        match e {
+            Expr::Const(Const::I4(v)) if v >= 0 => return e,
+            Expr::Const(Const::I8(v)) if v >= 0 => return e,
+            Expr::Const(Const::I4(v)) => return Expr::Unsigned(v as u32 as u64, PrimitiveType::U4),
+            Expr::Const(Const::I8(v)) => return Expr::Unsigned(v as u64, PrimitiveType::U8),
+            _ => {}
+        }
+        let target = match self.of(&e).as_ref().map(TypeSig::unmodified) {
+            Some(TypeSig::Primitive(p)) => match p {
+                PrimitiveType::U1
+                | PrimitiveType::U2
+                | PrimitiveType::U4
+                | PrimitiveType::U8
+                | PrimitiveType::U
+                | PrimitiveType::Char
+                | PrimitiveType::Boolean
+                | PrimitiveType::R4
+                | PrimitiveType::R8 => return e,
+                PrimitiveType::I8 => PrimitiveType::U8,
+                PrimitiveType::I => PrimitiveType::U,
+                PrimitiveType::I1 | PrimitiveType::I2 | PrimitiveType::I4 => PrimitiveType::U4,
+                PrimitiveType::Void
+                | PrimitiveType::String
+                | PrimitiveType::Object
+                | PrimitiveType::TypedByRef => return e,
+            },
+            Some(TypeSig::Ptr(_) | TypeSig::FnPtr(_)) => return e,
+            _ => PrimitiveType::U4,
+        };
+        Expr::Conv(target, Box::new(e))
     }
 }
 
