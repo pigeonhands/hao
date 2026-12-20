@@ -32,15 +32,23 @@ impl Loader<'_> {
     }
 
     /// NestedClass: `declaring_type`/`nested_types` links, and the top-level set.
+    ///
+    /// The links always form a forest: a row that would nest a type a second
+    /// time, or close a cycle (a type enclosing itself, directly or through
+    /// its enclosing types), is skipped and the type stays where it was.
     fn link_nested_classes(&mut self) -> Result<()> {
         let l = self.locations;
         let mut is_nested = vec![false; self.t.type_defs.len()];
         for row in self.rows::<NestedClassTableRow>(l.nested_class)? {
             let nested = get(&self.t.type_defs, row.nested_class.0, "TypeDef")?;
             let enclosing = get(&self.t.type_defs, row.enclosing_class.0, "TypeDef")?;
+            let nested_index = row.nested_class.0 as usize - 1;
+            if is_nested[nested_index] || encloses(&nested, &enclosing) {
+                continue;
+            }
             nested.get_mut().declaring_type = enclosing.downgrade();
             enclosing.get_mut().nested_types.push(nested);
-            is_nested[row.nested_class.0 as usize - 1] = true;
+            is_nested[nested_index] = true;
         }
         self.t.top_level_types = self
             .t
@@ -316,25 +324,18 @@ impl Loader<'_> {
                     .push(entry.clone()),
             }
         }
-        // The clones below exist only to feed the debug_assert, so skip the whole
-        // loop in release builds where the assert is compiled out.
-        if cfg!(debug_assertions) {
-            for owner in self
-                .t
-                .type_defs
-                .iter()
-                .map(|t| t.get().generic_params.clone())
-                .chain(
-                    self.t
-                        .methods
-                        .iter()
-                        .map(|m| m.get().generic_params.clone()),
-                )
-            {
-                debug_assert!(owner
-                    .windows(2)
-                    .all(|w| w[0].get().number <= w[1].get().number));
+        // The table is meant to be sorted by owner then number, but nothing
+        // enforces the number order, so order each owner's list explicitly.
+        let by_number = |params: &mut Vec<Entry<GenericParam>>| {
+            if params.len() > 1 {
+                params.sort_by_key(|p| p.get().number);
             }
+        };
+        for ty in &self.t.type_defs {
+            by_number(&mut ty.get_mut().generic_params);
+        }
+        for method in &self.t.methods {
+            by_number(&mut method.get_mut().generic_params);
         }
         Ok(())
     }
@@ -445,4 +446,17 @@ impl Loader<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether `outer` is `ty` or one of its enclosing types. The links made so
+/// far form a forest, so the walk up the declaring types ends.
+fn encloses(outer: &Entry<TypeDef>, ty: &Entry<TypeDef>) -> bool {
+    let mut current = Some(ty.clone());
+    while let Some(t) = current {
+        if t.ptr_eq(outer) {
+            return true;
+        }
+        current = t.get().declaring_type.upgrade();
+    }
+    false
 }

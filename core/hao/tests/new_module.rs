@@ -585,3 +585,21 @@ fn find_type_accepts_any_type_name() {
         .is_none());
     assert!(module.find_type(("Game.Scripts", "Enemy")).is_none());
 }
+
+#[test]
+fn executables_keep_their_kind_and_extension() {
+    for kind in [ModuleKind::Console, ModuleKind::Windows, ModuleKind::Dll] {
+        let mut module = Module::new("App", kind, TargetRuntime::NetCore(9));
+        let extension = if kind == ModuleKind::Dll {
+            "dll"
+        } else {
+            "exe"
+        };
+        module.set_assembly_name("Renamed");
+        assert_eq!(module.name(), format!("Renamed.{extension}"));
+
+        let loaded = Module::from_bytes(&module.write().unwrap()).unwrap();
+        assert_eq!(loaded.kind(), kind);
+        assert_eq!(loaded.name(), format!("Renamed.{extension}"));
+    }
+}

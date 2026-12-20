@@ -1,4 +1,5 @@
 use super::{
+    type_sig_name::type_sig_full_name,
     well_known::{SystemType, TypeName, WellKnown, WellKnownModule},
     AssemblyRef, CustomAttribute, Entry, EntryName, Method, ModuleDef, TypeDef,
 };
@@ -23,39 +24,82 @@ pub enum TypeDefOrRef {
 }
 
 impl TypeDefOrRef {
-    /// `Namespace.Name` (or the signature for type specs).
+    /// `Namespace.Name`, `Namespace.Outer/Inner` for nested types, or the
+    /// constructed type for type specs: ``Ns.List`1<System.Int32>``,
+    /// `System.Byte[]`, `!0&`.
     pub fn full_name(&self) -> String {
         match self {
             Self::TypeDef(t) => t.get().full_name(),
             Self::TypeRef(t) => t.get().full_name(),
-            Self::TypeSpec(t) => format!("{:?}", t.get().signature),
+            Self::TypeSpec(t) => t.get().full_name(),
         }
     }
 
-    /// The type's name without namespace (the signature for type specs).
+    /// [`full_name`](Self::full_name) for diagnostics, showing an entry that
+    /// is mutably borrowed right now as `<borrowed>` instead of panicking.
+    pub(crate) fn lenient_full_name(&self) -> String {
+        let borrowed = || "<borrowed>".to_string();
+        match self {
+            Self::TypeDef(t) => t.try_with(TypeDef::lenient_full_name),
+            Self::TypeRef(t) => t.try_with(TypeRef::lenient_full_name),
+            Self::TypeSpec(t) => t.try_with(TypeSpec::lenient_full_name),
+        }
+        .unwrap_or_else(borrowed)
+    }
+
+    /// The generic type a generic-instance type spec instantiates.
+    fn generic_type(&self) -> Option<TypeDefOrRef> {
+        match self {
+            Self::TypeSpec(t) => match &t.get().signature {
+                TypeSig::GenericInst { generic, .. } => generic.type_def_or_ref().cloned(),
+                _ => None,
+            },
+            Self::TypeDef(_) | Self::TypeRef(_) => None,
+        }
+    }
+
+    /// The type's name without namespace. For a generic instance that is its
+    /// generic type's name with the arguments, ``List`1<System.Int32>``; for
+    /// any other type spec the whole [`full_name`](Self::full_name).
     pub fn name(&self) -> String {
         match self {
             Self::TypeDef(t) => t.get().name.clone(),
             Self::TypeRef(t) => t.get().name.clone(),
-            Self::TypeSpec(_) => self.full_name(),
+            Self::TypeSpec(_) => {
+                let full_name = self.full_name();
+                match self.generic_type().map(|g| g.namespace()) {
+                    Some(namespace) if !namespace.is_empty() => full_name
+                        .strip_prefix(&format!("{namespace}."))
+                        .map(str::to_string)
+                        .unwrap_or(full_name),
+                    _ => full_name,
+                }
+            }
         }
     }
 
-    /// The type's namespace; empty for type specs and nested types.
+    /// The type's namespace; empty for nested types. A generic instance has
+    /// its generic type's namespace, other type specs none.
     pub fn namespace(&self) -> String {
         match self {
             Self::TypeDef(t) => t.get().namespace.clone(),
             Self::TypeRef(t) => t.get().namespace.clone(),
-            Self::TypeSpec(_) => String::new(),
+            Self::TypeSpec(_) => self
+                .generic_type()
+                .map(|g| g.namespace())
+                .unwrap_or_default(),
         }
     }
 
-    /// Whether this is the type `ty`, by namespace and name. Always `false` for type specs.
+    /// Whether this is the type `ty`, by namespace and name. A generic
+    /// instance matches its generic type (``List`1<int>`` is ``List`1``), so
+    /// a generic attribute `[Foo<int>]` is recognized as ``Foo`1``; other type
+    /// specs never match.
     pub fn full_name_is(&self, ty: impl TypeName) -> bool {
         match self {
             Self::TypeDef(t) => t.get().full_name_is(ty),
             Self::TypeRef(t) => t.get().full_name_is(ty),
-            Self::TypeSpec(_) => false,
+            Self::TypeSpec(_) => self.generic_type().is_some_and(|g| g.full_name_is(ty)),
         }
     }
 
@@ -86,6 +130,11 @@ impl TypeDefOrRef {
         T::from_type(self)
     }
 }
+
+/// How many enclosing types a nested [`TypeRef`]'s scope chain is followed
+/// through. Real nesting is a handful deep; a chain this long is a forged
+/// cycle (a reference scoped to itself, or two scoped to each other).
+const MAX_SCOPE_DEPTH: usize = 64;
 
 /// Where a [`TypeRef`] is defined.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,9 +182,17 @@ impl TypeRef {
 
     /// `Namespace.Name`, or `Outer/Inner` for nested types.
     pub fn full_name(&self) -> String {
+        self.full_name_at_depth(0)
+    }
+
+    fn full_name_at_depth(&self, depth: usize) -> String {
         match &self.scope {
-            Some(ResolutionScope::TypeRef(parent)) => {
-                format!("{}/{}", parent.get().full_name(), self.name)
+            Some(ResolutionScope::TypeRef(parent)) if depth < MAX_SCOPE_DEPTH => {
+                format!(
+                    "{}/{}",
+                    parent.get().full_name_at_depth(depth + 1),
+                    self.name
+                )
             }
             _ if self.namespace.is_empty() => self.name.clone(),
             _ => format!("{}.{}", self.namespace, self.name),
@@ -171,11 +228,16 @@ impl TypeRef {
     /// well-known module: the core library or a satellite BCL assembly such as
     /// `System.IO.Compression`).
     pub fn well_known(&self) -> Option<WellKnown> {
+        self.well_known_at_depth(0)
+    }
+
+    fn well_known_at_depth(&self, depth: usize) -> Option<WellKnown> {
         match &self.scope {
+            Some(ResolutionScope::TypeRef(_)) if depth >= MAX_SCOPE_DEPTH => None,
             // Nested: resolve the enclosing type's `WellKnown` (recursing up the
             // scope chain), then the nested name within it.
             Some(ResolutionScope::TypeRef(parent)) => {
-                WellKnown::from_nested(parent.get().well_known()?, &self.name)
+                WellKnown::from_nested(parent.get().well_known_at_depth(depth + 1)?, &self.name)
             }
             // Top-level type from a well-known assembly (corlib or satellite BCL).
             _ if self.is_corlib() || self.scope_is_well_known_module() => {
@@ -186,11 +248,22 @@ impl TypeRef {
     }
 
     /// Finds the matching [`TypeDef`] in the referenced module, if it was loaded.
+    ///
+    /// A reference scoped to its own module, to another module of the
+    /// assembly, or with no scope (found through the exported types) can't be
+    /// resolved from the reference alone; use
+    /// [`Module::resolve_type_ref`](crate::Module::resolve_type_ref) on the
+    /// module that owns it.
     pub fn resolve(&self) -> Option<Entry<TypeDef>> {
+        self.resolve_at_depth(0)
+    }
+
+    fn resolve_at_depth(&self, depth: usize) -> Option<Entry<TypeDef>> {
         let module: Shared<Module> = match &self.scope {
-            Some(ResolutionScope::AssemblyRef(asm)) => asm.get().resolved.clone()?,
+            Some(ResolutionScope::AssemblyRef(asm)) => asm.get().resolved_module()?,
+            Some(ResolutionScope::TypeRef(_)) if depth >= MAX_SCOPE_DEPTH => return None,
             Some(ResolutionScope::TypeRef(parent)) => {
-                let parent = parent.get().resolve()?;
+                let parent = parent.get().resolve_at_depth(depth + 1)?;
                 let parent = parent.get();
                 return parent
                     .nested_types
@@ -198,15 +271,40 @@ impl TypeRef {
                     .find(|t| t.get().name == self.name)
                     .cloned();
             }
-            _ => return None,
+            Some(ResolutionScope::Module(_) | ResolutionScope::ModuleRef(_)) | None => return None,
         };
         module.resolve_type(&self.namespace, &self.name)
     }
 }
 
+impl TypeRef {
+    /// [`full_name`](Self::full_name) for diagnostics: an enclosing reference
+    /// that is mutably borrowed right now shows as `<borrowed>`.
+    pub(crate) fn lenient_full_name(&self) -> String {
+        self.lenient_full_name_at_depth(0)
+    }
+
+    fn lenient_full_name_at_depth(&self, depth: usize) -> String {
+        match &self.scope {
+            Some(ResolutionScope::TypeRef(parent)) if depth < MAX_SCOPE_DEPTH => {
+                match parent.try_get() {
+                    Some(parent) => format!(
+                        "{}/{}",
+                        parent.lenient_full_name_at_depth(depth + 1),
+                        self.name
+                    ),
+                    None => format!("<borrowed>/{}", self.name),
+                }
+            }
+            _ if self.namespace.is_empty() => self.name.clone(),
+            _ => format!("{}.{}", self.namespace, self.name),
+        }
+    }
+}
+
 impl EntryName for TypeRef {
     fn entry_name(&self) -> String {
-        self.full_name()
+        self.lenient_full_name()
     }
 }
 
@@ -220,9 +318,20 @@ pub struct TypeSpec {
     pub custom_attributes: Vec<CustomAttribute>,
 }
 
+impl TypeSpec {
+    /// The constructed type's display name, e.g. ``Ns.List`1<System.Int32>``.
+    pub fn full_name(&self) -> String {
+        type_sig_full_name(&self.signature, &TypeDefOrRef::full_name)
+    }
+
+    fn lenient_full_name(&self) -> String {
+        type_sig_full_name(&self.signature, &TypeDefOrRef::lenient_full_name)
+    }
+}
+
 impl EntryName for TypeSpec {
     fn entry_name(&self) -> String {
-        format!("{:?}", self.signature)
+        self.lenient_full_name()
     }
 }
 
@@ -280,7 +389,7 @@ impl EntryName for MemberRef {
         let parent = self
             .parent
             .as_type()
-            .map(|t| t.full_name())
+            .map(|t| t.lenient_full_name())
             .unwrap_or_default();
         format!("{}::{}", parent, self.name)
     }
@@ -327,7 +436,11 @@ pub struct MethodSpec {
 
 impl EntryName for MethodSpec {
     fn entry_name(&self) -> String {
-        self.method.name()
+        match &self.method {
+            MethodDefOrRef::Method(m) => m.try_with(|m| m.name.clone()),
+            MethodDefOrRef::MemberRef(m) => m.try_with(|m| m.name.clone()),
+        }
+        .unwrap_or_else(|| "<borrowed>".to_string())
     }
 }
 

@@ -10,6 +10,7 @@ use crate::{
         metadata::MetadataLoadOptions,
     },
     error::{HaoError, Result},
+    sync::Shared,
 };
 
 /// A loaded .net module.
@@ -65,9 +66,27 @@ pub struct Module {
     /// The image's CLI header, which writing updates.
     #[cfg_attr(feature = "reflect", facet(skip))]
     pub(crate) cor20: ImageCor20Header,
+    /// Every module [`load_dependencies`](Self::load_dependencies) loaded,
+    /// directly or transitively, kept alive here as assembly references only
+    /// hold them weakly.
+    #[cfg_attr(feature = "reflect", facet(skip))]
+    pub(crate) dependencies: Dependencies,
     /// Used when writing a module that wasn't loaded from an image.
     #[cfg_attr(feature = "reflect", facet(skip))]
     pub(crate) kind: super::ModuleKind,
+}
+
+/// The modules a [`Module`] owns through
+/// [`load_dependencies`](Module::load_dependencies).
+#[derive(Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
+pub(crate) struct Dependencies(crate::sync::Lock<Vec<Shared<Module>>>);
+
+impl std::fmt::Debug for Dependencies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let count = crate::sync::try_read(&self.0).map(|d| d.len());
+        f.debug_tuple("Dependencies").field(&count).finish()
+    }
 }
 
 /// A lazy depth-first (pre-order) walk of a module's types, nested ones
@@ -300,7 +319,8 @@ impl Module {
             runtime_version: metadata.version.clone(),
             image: metadata.data.to_vec(),
             cor20: metadata.cor20_header.clone(),
-            kind: super::ModuleKind::Dll,
+            dependencies: Dependencies::default(),
+            kind: super::ModuleKind::of_image(&metadata.pe_image.pe),
         })
     }
 
@@ -380,19 +400,73 @@ impl Module {
         f(&loader)
     }
 
-    /// Loads referenced assemblies with `resolver`.
+    /// Loads referenced assemblies with `resolver`, and their dependencies in
+    /// turn as the resolver links them, and keeps every module reached alive
+    /// for as long as this one: assembly references hold their module weakly,
+    /// so dependencies referencing each other (`System` and `System.Xml`) are
+    /// freed with this module instead of keeping each other alive.
+    ///
+    /// A module taken out through
+    /// [`AssemblyRef::resolved_module`](crate::dotnet::entries::AssemblyRef::resolved_module)
+    /// stays alive on its own, but its references to other dependencies
+    /// lapse once this module is dropped.
     pub fn load_dependencies(&self, resolver: &mut impl AssemblyResolver) -> Result<()> {
+        let mut reached = self.link_dependencies_returning(resolver)?;
+        // Walk the weak links the resolver made while loading, keeping each
+        // module found.
+        let mut index = 0;
+        while let Some(module) = reached.get(index).cloned() {
+            index += 1;
+            for asm in &module.assembly_refs {
+                if let Some(dependency) = asm.get().resolved_module() {
+                    if !reached.iter().any(|m| Shared::ptr_eq(m, &dependency)) {
+                        reached.push(dependency);
+                    }
+                }
+            }
+        }
+        let mut owned = crate::sync::write(&self.dependencies.0);
+        for module in reached {
+            if !owned.iter().any(|m| Shared::ptr_eq(m, &module)) {
+                owned.push(module);
+            }
+        }
+        Ok(())
+    }
+
+    /// Points this module's unresolved assembly references at the modules
+    /// `resolver` loads, without keeping them alive — the step an
+    /// [`AssemblyResolver`] takes for a dependency's own dependencies while
+    /// [`load_dependencies`](Self::load_dependencies) runs. The resolver must
+    /// keep those modules alive until then (e.g. in a cache, as
+    /// [`PathAssemblyResolver`] does); `load_dependencies` then takes them over.
+    pub fn link_dependencies(&self, resolver: &mut impl AssemblyResolver) -> Result<()> {
+        self.link_dependencies_returning(resolver).map(drop)
+    }
+
+    /// [`link_dependencies`](Self::link_dependencies), returning the modules
+    /// the resolver handed over.
+    fn link_dependencies_returning(
+        &self,
+        resolver: &mut impl AssemblyResolver,
+    ) -> Result<Vec<Shared<Module>>> {
+        let mut loaded = Vec::new();
         for asm in &self.assembly_refs {
-            if asm.get().resolved.is_some() {
+            if let Some(module) = asm.get().resolved_module() {
+                loaded.push(module);
                 continue;
             }
             let name = asm.get().name.clone();
             asm.get_mut().resolved = match resolver.load(&name)? {
                 AssemblyLoadResult::Ignore => None,
-                AssemblyLoadResult::Loaded(module) => Some(module),
+                AssemblyLoadResult::Loaded(module) => {
+                    let weak = Shared::downgrade(&module);
+                    loaded.push(module);
+                    Some(weak)
+                }
             };
         }
-        Ok(())
+        Ok(loaded)
     }
 
     /// The module's file name, e.g. `Example.dll`.
@@ -522,10 +596,45 @@ impl Module {
             .find(|e| e.get().namespace == namespace && e.get().name == name)?;
         match &exported.get().implementation {
             Some(Implementation::AssemblyRef(asm)) => {
-                let module = asm.get().resolved.clone()?;
+                let module = asm.get().resolved_module()?;
                 module.resolve_type_depth(namespace, name, depth + 1)
             }
-            _ => None,
+            // Another file of this assembly: netmodules are not loaded.
+            Some(Implementation::File(_)) => None,
+            // A nested exported type isn't a top-level name; a missing
+            // implementation is malformed.
+            Some(Implementation::ExportedType(_)) | None => None,
+        }
+    }
+
+    /// The definition a type reference of this module points at. Unlike
+    /// [`TypeRef::resolve`], which only sees the reference, this also follows
+    /// references scoped to this module itself and ones found through this
+    /// module's exported types (no scope). A reference into another module of
+    /// this assembly (a module ref) doesn't resolve, as netmodules aren't loaded.
+    pub fn resolve_type_ref(&self, type_ref: &TypeRef) -> Option<Entry<TypeDef>> {
+        self.resolve_type_ref_depth(type_ref, 0)
+    }
+
+    fn resolve_type_ref_depth(&self, type_ref: &TypeRef, depth: usize) -> Option<Entry<TypeDef>> {
+        match &type_ref.scope {
+            Some(ResolutionScope::Module(_)) | None => {
+                self.resolve_type(&type_ref.namespace, &type_ref.name)
+            }
+            Some(ResolutionScope::TypeRef(parent)) => {
+                if depth > 64 {
+                    return None;
+                }
+                let parent = self.resolve_type_ref_depth(&parent.get(), depth + 1)?;
+                let parent = parent.get();
+                parent
+                    .nested_types
+                    .iter()
+                    .find(|t| t.get().name == type_ref.name)
+                    .cloned()
+            }
+            Some(ResolutionScope::AssemblyRef(_)) => type_ref.resolve(),
+            Some(ResolutionScope::ModuleRef(_)) => None,
         }
     }
 

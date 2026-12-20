@@ -402,10 +402,19 @@ impl Entry<TypeDef> {
     }
 
     /// This type and all nested types, depth first.
+    ///
+    /// Each type is listed once, so a nested-type list edited into a cycle
+    /// still yields a finite result.
     pub fn with_nested(&self) -> Vec<Entry<TypeDef>> {
-        let mut out = vec![self.clone()];
-        for nested in &self.get().nested_types {
-            out.extend(nested.with_nested());
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let mut stack = vec![self.clone()];
+        while let Some(ty) = stack.pop() {
+            if !seen.insert(ty.key()) {
+                continue;
+            }
+            stack.extend(ty.get().nested_types.iter().rev().cloned());
+            out.push(ty);
         }
         out
     }
@@ -438,9 +447,37 @@ impl Entry<TypeDef> {
     }
 }
 
+/// How many declaring types a diagnostic name walks up before stopping, so a
+/// nesting cycle edited in by hand still prints.
+const MAX_LENIENT_NAME_DEPTH: usize = 64;
+
+impl TypeDef {
+    /// [`full_name`](Self::full_name) for diagnostics: a declaring type that is
+    /// mutably borrowed right now shows as `<borrowed>` instead of panicking.
+    pub(crate) fn lenient_full_name(&self) -> String {
+        self.lenient_full_name_at_depth(0)
+    }
+
+    fn lenient_full_name_at_depth(&self, depth: usize) -> String {
+        match self.declaring_type.upgrade() {
+            Some(parent) if depth < MAX_LENIENT_NAME_DEPTH => match parent.try_get() {
+                Some(parent) => format!(
+                    "{}/{}",
+                    parent.lenient_full_name_at_depth(depth + 1),
+                    self.name
+                ),
+                None => format!("<borrowed>/{}", self.name),
+            },
+            Some(_) => self.name.clone(),
+            None if self.namespace.is_empty() => self.name.clone(),
+            None => format!("{}.{}", self.namespace, self.name),
+        }
+    }
+}
+
 impl EntryName for TypeDef {
     fn entry_name(&self) -> String {
-        self.full_name()
+        self.lenient_full_name()
     }
 }
 

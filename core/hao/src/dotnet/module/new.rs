@@ -23,6 +23,37 @@ pub enum ModuleKind {
     Windows,
 }
 
+impl ModuleKind {
+    /// The file extension, without the dot: `dll` or `exe`.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Dll => "dll",
+            Self::Console | Self::Windows => "exe",
+        }
+    }
+
+    /// The kind a PE image is: a DLL by its `FILE_DLL` characteristic,
+    /// otherwise an executable whose subsystem says console or GUI.
+    pub(crate) fn of_image(pe: &crate::io::PEFile) -> Self {
+        use pewter::pe::{coff::ImageFileCharacteristics, optional_header::ImageSubsystem};
+        if pe
+            .coff_header
+            .characteristics
+            .contains(ImageFileCharacteristics::FILE_DLL)
+        {
+            return Self::Dll;
+        }
+        match pe
+            .optional_header
+            .as_ref()
+            .map(|h| h.windows_specific_fields.subsystem())
+        {
+            Some(ImageSubsystem::WindowsGui) => Self::Windows,
+            _ => Self::Console,
+        }
+    }
+}
+
 /// The core library new modules reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TargetRuntime {
@@ -110,11 +141,7 @@ impl Module {
     /// assert_eq!(module.name(), "Generated.dll");
     /// ```
     pub fn new(name: &str, kind: ModuleKind, runtime: TargetRuntime) -> Self {
-        let extension = if kind == ModuleKind::Dll {
-            "dll"
-        } else {
-            "exe"
-        };
+        let extension = kind.extension();
         let global_type = TypeDef {
             flags: TypeAttributes::empty(),
             name: "<Module>".into(),
@@ -305,10 +332,16 @@ impl Module {
     }
 
     /// Renames the assembly, e.g. to load an edited copy next to the original.
+    /// The module file keeps its extension (`.exe` for an executable).
     pub fn set_assembly_name(&mut self, name: &str) {
         if let Some(assembly) = &self.assembly {
             assembly.get_mut().name = name.to_string();
         }
-        self.module.get_mut().name = format!("{}.dll", name);
+        let extension = self
+            .name()
+            .rsplit_once('.')
+            .map(|(_, extension)| extension.to_string())
+            .unwrap_or_else(|| self.kind.extension().to_string());
+        self.module.get_mut().name = format!("{name}.{extension}");
     }
 }

@@ -15,6 +15,10 @@ pub struct Constant {
 impl Constant {
     /// Decodes the blob into a typed value, or `None` if the element type has no
     /// constant form or the blob is too short.
+    ///
+    /// A string holding an unpaired UTF-16 surrogate (valid in .NET, not in a
+    /// Rust `String`) decodes with U+FFFD in its place; the exact code units
+    /// stay in [`value`](Self::value).
     pub fn decode(&self) -> Option<ConstantValue> {
         let v = &self.value;
         let le = |n: usize| v.get(..n);
@@ -38,7 +42,7 @@ impl Constant {
                     .iter()
                     .map(|c| u16::from_le_bytes(*c))
                     .collect();
-                ConstantValue::String(String::from_utf16(&units).ok()?)
+                ConstantValue::String(String::from_utf16_lossy(&units))
             }
             ElementType::Class => ConstantValue::Null,
             _ => return None,
@@ -189,5 +193,16 @@ mod tests {
         // Too-short blobs and non-constant element types decode to None.
         assert_eq!(constant(ElementType::I4, vec![1, 2]).decode(), None);
         assert_eq!(constant(ElementType::Void, vec![]).decode(), None);
+    }
+
+    #[test]
+    fn unpaired_surrogates_still_decode() {
+        // "a", a lone high surrogate, "b": valid in .NET, not in UTF-8.
+        let units = [0x61u16, 0xD800, 0x62];
+        let blob = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+        assert_eq!(
+            constant(ElementType::String, blob).decode(),
+            Some(ConstantValue::String("a\u{FFFD}b".into()))
+        );
     }
 }

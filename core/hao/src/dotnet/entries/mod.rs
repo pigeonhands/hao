@@ -36,7 +36,9 @@ mod constant;
 mod handle;
 mod members;
 mod refs;
+pub(crate) mod serialized_type_name;
 mod type_def;
+mod type_sig_name;
 pub mod well_known;
 
 pub use assembly::*;

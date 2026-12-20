@@ -18,6 +18,7 @@ use crate::{
 /// What an [`AssemblyResolver`] did with a requested assembly.
 pub enum AssemblyLoadResult {
     /// Found and loaded it; the reference's `resolved` is set to this module.
+    /// [`Module::load_dependencies`] keeps it alive from then on.
     Loaded(Shared<Module>),
     /// Skipped it; the reference stays unresolved and loading carries on.
     Ignore,
@@ -26,6 +27,11 @@ pub enum AssemblyLoadResult {
 /// Finds and loads referenced assemblies for [`Module::load_dependencies`].
 /// Implement it to load from somewhere other than disk, or to cache modules
 /// across loads.
+///
+/// To resolve a loaded module's own dependencies, call
+/// [`Module::link_dependencies`] on it (not `load_dependencies`, which would
+/// make dependencies in a cycle own each other) and keep the modules alive
+/// until the outer `load_dependencies` returns.
 pub trait AssemblyResolver: Debug {
     /// Loads the assembly with simple name `assembly_name` (e.g. `System.Runtime`).
     /// Return an error to abort loading the dependencies.
@@ -165,7 +171,7 @@ impl AssemblyResolver for PathAssemblyResolver {
             Some(path) => {
                 let module = Shared::new(Module::from_path_no_resolve(path)?);
                 self.loaded.push((assembly_name.into(), module.clone()));
-                module.load_dependencies(self)?;
+                module.link_dependencies(self)?;
                 Ok(AssemblyLoadResult::Loaded(module))
             }
             None if self.ignore_missing => Ok(AssemblyLoadResult::Ignore),

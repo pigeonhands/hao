@@ -12,7 +12,15 @@ use crate::sync::Lock;
 /// attributes compare equal and clone regardless of what each has decoded.
 #[derive(Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
-pub(crate) struct DecodeCache(pub(crate) Lock<Option<CustomAttributeValue>>);
+pub(crate) struct DecodeCache(pub(crate) Lock<Option<DecodedValue>>);
+
+/// A decoded value with what it was decoded from. The attribute's fields are
+/// public, so the entry only counts while both still match.
+pub(crate) struct DecodedValue {
+    pub(crate) blob: Vec<u8>,
+    pub(crate) constructor: CustomAttributeCtor,
+    pub(crate) value: CustomAttributeValue,
+}
 
 impl std::fmt::Debug for DecodeCache {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

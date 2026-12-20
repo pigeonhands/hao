@@ -3,7 +3,7 @@ use crate::{
     dotnet::md::streams::tables_stream::{
         AssemblyFlags, FileFlags, ManifestResourceFlags, TypeAttributes,
     },
-    sync::Shared,
+    sync::{Shared, WeakShared},
     Module,
 };
 
@@ -101,8 +101,11 @@ pub struct AssemblyRef {
     pub hash_value: Vec<u8>,
     /// Attributes applied to this reference.
     pub custom_attributes: Vec<CustomAttribute>,
-    /// Set by [`Module::load_dependencies`].
-    pub resolved: Option<Shared<Module>>,
+    /// The loaded assembly, set by [`Module::load_dependencies`]. A weak
+    /// handle, so dependencies that reference each other don't keep each other
+    /// alive: the module `load_dependencies` was called on owns them. Read it
+    /// with [`resolved_module`](Self::resolved_module).
+    pub resolved: Option<WeakShared<Module>>,
 }
 
 impl AssemblyRef {
@@ -113,6 +116,12 @@ impl AssemblyRef {
         "corefx",
         "System.Runtime",
     ];
+
+    /// The loaded assembly this references, while the module that loaded it
+    /// (or anything else holding it) is alive.
+    pub fn resolved_module(&self) -> Option<Shared<Module>> {
+        self.resolved.as_ref()?.upgrade()
+    }
 
     /// Whether this references the core library (`System.Private.CoreLib`,
     /// `mscorlib`, `netstandard`, `System.Runtime`, ...), where `System.Object` lives.

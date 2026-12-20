@@ -1,7 +1,8 @@
 //! Decoding and encoding of custom attribute values (ECMA-335 II.23.3).
 
 use super::{
-    well_known::SystemType, CustomAttribute, CustomAttributeCtor, Entry, TypeDef, TypeDefOrRef,
+    serialized_type_name::SerializedTypeName, well_known::SystemType, CustomAttribute,
+    CustomAttributeCtor, Entry, TypeDef, TypeDefOrRef,
 };
 use crate::{
     dotnet::signature::{
@@ -279,35 +280,46 @@ fn underlying_type(ty: &Entry<TypeDef>) -> Result<PrimitiveType> {
     }
 }
 
-/// `Ns.Outer+Inner, Assembly, Version=...` without the assembly qualification.
-fn strip_assembly(type_name: &str) -> &str {
-    type_name.split(',').next().unwrap_or(type_name).trim()
-}
-
 impl Module {
-    /// Finds a type by its serialized (reflection) name, e.g. `Ns.Outer+Inner, Assembly`,
-    /// in this module or a loaded dependency.
+    /// Finds a type by its serialized (reflection) name, e.g.
+    /// `Ns.Outer+Inner, Assembly` or ``Ns.Box`1[[System.Int32, mscorlib]]``,
+    /// in this module or a loaded dependency. A generic instance resolves to
+    /// its generic type definition.
+    ///
+    /// An assembly-qualified name is looked up only in that assembly: this
+    /// module when it names this assembly, otherwise the loaded dependency of
+    /// that name (`None` if it isn't loaded). An unqualified name is looked up
+    /// here first, then in every loaded dependency.
     pub fn resolve_serialized_type(&self, type_name: &str) -> Option<Entry<TypeDef>> {
-        let full_name = strip_assembly(type_name).replace('+', "/");
-        if let Some(t) = self.find_type_by_full_name(&full_name) {
-            return Some(t);
+        let parsed = SerializedTypeName::parse(type_name)?;
+        let (namespace, name) = parsed.namespace_and_name();
+        let nested = parsed.nested_names();
+        let find = |module: &Module| {
+            let mut ty = module.resolve_type(namespace, name)?;
+            for part in nested {
+                let next = ty
+                    .get()
+                    .nested_types
+                    .iter()
+                    .find(|t| t.get().name == *part)
+                    .cloned()?;
+                ty = next;
+            }
+            Some(ty)
+        };
+        match parsed.assembly_simple_name() {
+            Some(assembly) if assembly.eq_ignore_ascii_case(&self.assembly_name()) => find(self),
+            Some(assembly) => {
+                let module = self.find_assembly_ref(assembly)?.get().resolved_module()?;
+                find(&module)
+            }
+            None => find(self).or_else(|| {
+                self.assembly_refs.iter().find_map(|a| {
+                    let module = a.get().resolved_module()?;
+                    find(&module)
+                })
+            }),
         }
-        let (outer, nested) = full_name.split_once('/').unwrap_or((&full_name, ""));
-        let (namespace, name) = outer.rsplit_once('.').unwrap_or(("", outer));
-        let mut ty = self.assembly_refs.iter().find_map(|a| {
-            let module = a.get().resolved.clone()?;
-            module.resolve_type(namespace, name)
-        })?;
-        for part in nested.split('/').filter(|p| !p.is_empty()) {
-            let next = ty
-                .get()
-                .nested_types
-                .iter()
-                .find(|t| t.get().name == part)
-                .cloned()?;
-            ty = next;
-        }
-        Some(ty)
     }
 }
 
@@ -315,10 +327,16 @@ fn serialized_name(ty: &TypeDefOrRef) -> String {
     ty.full_name().replace('/', "+")
 }
 
+/// How deeply array element types and boxed values may nest in one argument.
+/// C# can't express more than a couple of levels; deeper input is forged.
+const MAX_ARGUMENT_NESTING: usize = 32;
+
 struct Reader<'a> {
     data: &'a [u8],
     position: usize,
     module: &'a Module,
+    /// Current array/boxed nesting level, bounded by [`MAX_ARGUMENT_NESTING`].
+    nesting: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -380,10 +398,21 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// Runs `read` one nesting level deeper, failing past the limit.
+    fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.nesting >= MAX_ARGUMENT_NESTING {
+            return Err(error("argument types nest too deeply"));
+        }
+        self.nesting += 1;
+        let result = read(self);
+        self.nesting -= 1;
+        result
+    }
+
     fn tagged_type(&mut self) -> Result<CAType> {
         let tag = self.u8()?;
         Ok(match tag {
-            TAG_SZARRAY => CAType::SzArray(Box::new(self.tagged_type()?)),
+            TAG_SZARRAY => CAType::SzArray(Box::new(self.nested(Self::tagged_type)?)),
             TAG_TYPE => CAType::Type,
             TAG_BOXED => CAType::Object,
             TAG_ENUM => {
@@ -436,10 +465,10 @@ impl<'a> Reader<'a> {
                 }
             },
             CAType::Type => CAValue::Type(self.ser_string()?),
-            CAType::Object => {
-                let ty = self.tagged_type()?;
-                CAValue::Boxed(Box::new(self.value(&ty)?))
-            }
+            CAType::Object => self.nested(|r| {
+                let ty = r.tagged_type()?;
+                Ok(CAValue::Boxed(Box::new(r.value(&ty)?)))
+            })?,
             CAType::Enum {
                 type_name,
                 underlying,
@@ -449,18 +478,17 @@ impl<'a> Reader<'a> {
             },
             CAType::SzArray(element) => {
                 let count = u32::from_le_bytes(self.bytes()?);
-                let values = if count == u32::MAX {
-                    None
-                } else {
-                    if count as usize > self.data.len() {
-                        return Err(error("array is larger than the blob"));
-                    }
-                    Some(
-                        (0..count)
-                            .map(|_| self.value(element))
-                            .collect::<Result<_>>()?,
-                    )
-                };
+                let values =
+                    if count == u32::MAX {
+                        None
+                    } else {
+                        if count as usize > self.data.len() {
+                            return Err(error("array is larger than the blob"));
+                        }
+                        Some(self.nested(|r| {
+                            (0..count).map(|_| r.value(element)).collect::<Result<_>>()
+                        })?)
+                    };
                 CAValue::Array {
                     element: (**element).clone(),
                     values,
@@ -574,14 +602,23 @@ impl CustomAttribute {
     /// dependencies first if attributes use enums from other assemblies.
     ///
     /// The result is memoized on the attribute, so repeated calls return the
-    /// cached value instead of re-parsing the blob. A failed decode is not
-    /// cached, so it can be retried (e.g. after loading dependencies).
+    /// cached value instead of re-parsing the blob, until
+    /// [`value`](Self::value) or [`constructor`](Self::constructor) is changed.
+    /// A failed decode is not cached, so it can be retried (e.g. after loading
+    /// dependencies).
     pub fn decode(&self, module: &Module) -> Result<CustomAttributeValue> {
-        if let Some(cached) = crate::sync::read(&self.decoded.0).as_ref() {
-            return Ok(cached.clone());
+        if let Some(cached) = crate::sync::read(&self.decoded.0)
+            .as_ref()
+            .filter(|c| c.blob == self.value && c.constructor == self.constructor)
+        {
+            return Ok(cached.value.clone());
         }
         let value = self.decode_uncached(module)?;
-        *crate::sync::write(&self.decoded.0) = Some(value.clone());
+        *crate::sync::write(&self.decoded.0) = Some(super::attributes::DecodedValue {
+            blob: self.value.clone(),
+            constructor: self.constructor.clone(),
+            value: value.clone(),
+        });
         Ok(value)
     }
 
@@ -591,6 +628,7 @@ impl CustomAttribute {
             data: &self.value,
             position: 0,
             module,
+            nesting: 0,
         };
         if self.value.is_empty() {
             return Ok(CustomAttributeValue::default());
@@ -706,8 +744,41 @@ mod tests {
 
         assert_eq!(first, second);
         assert_eq!(
-            *crate::sync::read(&attribute.decoded.0),
-            Some(first.clone())
+            crate::sync::read(&attribute.decoded.0)
+                .as_ref()
+                .map(|c| &c.value),
+            Some(&first)
+        );
+    }
+
+    #[test]
+    fn decode_follows_edits_to_the_blob_and_constructor() {
+        let mut module = Module::new("Attr", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let attribute_base = module.corlib_type(("System", "Attribute")).unwrap();
+        let foo = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Attr",
+            "FooAttribute",
+            Some(attribute_base),
+        ));
+        let by_int = foo.add_method(Method::new_ctor(vec![TypeSig::INT32]));
+        let by_string = foo.add_method(Method::new_ctor(vec![TypeSig::STRING]));
+
+        let mut attribute = CustomAttribute::new(
+            CustomAttributeCtor::Method(by_int),
+            &CustomAttributeValue::default().arg(1),
+        )
+        .unwrap();
+        assert_eq!(attribute.decode(&module).unwrap().fixed, [CAValue::I4(1)]);
+
+        attribute.value = CustomAttributeValue::default().arg(2).encode().unwrap();
+        assert_eq!(attribute.decode(&module).unwrap().fixed, [CAValue::I4(2)]);
+
+        attribute.constructor = CustomAttributeCtor::Method(by_string);
+        attribute.value = CustomAttributeValue::default().arg("x").encode().unwrap();
+        assert_eq!(
+            attribute.decode(&module).unwrap().fixed,
+            [CAValue::String(Some("x".into()))]
         );
     }
 }
