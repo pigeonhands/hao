@@ -166,9 +166,11 @@ impl Runtime {
     }
 
     /// Attaches to a Mono runtime already running in this process, for a mod
-    /// loaded into a Unity Mono game. `options.library` should point at the
-    /// game's own Mono. After this, assemblies can be loaded and methods called
-    /// as usual. Returns the existing handle if hao already has one.
+    /// loaded into a Unity Mono game. `options.library` names the game's own
+    /// Mono; unset, a loaded Mono is found by its usual library names. A Mono
+    /// is never loaded here, so this fails if none is running. After this,
+    /// assemblies can be loaded and methods called as usual. Returns the
+    /// existing handle if hao already has one.
     #[cfg(feature = "mono")]
     pub fn mono_attach(options: &MonoOptions) -> Result<Self> {
         Self::mono_with(|| mono::Mono::attach(options))
@@ -552,25 +554,34 @@ impl Runtime {
     /// Calls a managed method pointer through a P/Invoke wrapper that
     /// ensures the calling thread is registered with the CLR's GC.
     /// Falls back to `jit::call_native` on Mono (which handles thread
-    /// attach separately).
+    /// attach separately). More than six arguments is
+    /// [`Error::TooManyArguments`].
+    ///
+    /// # Safety
+    /// `ptr` must be a native-callable managed method taking `args.len()`
+    /// integer or pointer arguments, and `args` must be valid for it (object
+    /// arguments live objects of the right type).
     #[cfg(target_arch = "x86_64")]
-    pub fn invoke(&self, ptr: usize, args: &[u64]) -> Result<u64> {
+    pub unsafe fn invoke(&self, ptr: usize, args: &[u64]) -> Result<u64> {
         match &*self.0 {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => clr.invoke(ptr, args),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Ok(unsafe { jit::call_native(ptr, args) }),
+            Inner::Mono(_) => Ok(unsafe { jit::call_native(ptr, args) }?),
         }
     }
 
     /// Like [`invoke`](Self::invoke) but returns `f64`.
+    ///
+    /// # Safety
+    /// As for [`invoke`](Self::invoke), for a method returning a float.
     #[cfg(target_arch = "x86_64")]
-    pub fn invoke_float(&self, ptr: usize, args: &[u64]) -> Result<f64> {
+    pub unsafe fn invoke_float(&self, ptr: usize, args: &[u64]) -> Result<f64> {
         match &*self.0 {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => clr.invoke_float(ptr, args),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Ok(unsafe { jit::call_native_float(ptr, args) }),
+            Inner::Mono(_) => Ok(unsafe { jit::call_native_float(ptr, args) }?),
         }
     }
 
@@ -587,17 +598,18 @@ impl Runtime {
     /// ```no_run
     /// # use hao_runtime::{Runtime, ClrObject};
     /// # fn f(runtime: &Runtime, method: usize) -> hao_runtime::Result<()> {
-    /// let sum: f64 = runtime.call(method, (2i32, 3.5f64, 1.25f32))?;
+    /// // `method` is `static double Sum(int, double, float)`.
+    /// let sum: f64 = unsafe { runtime.call(method, (2i32, 3.5f64, 1.25f32)) }?;
     /// # let _ = sum;
     /// # Ok(()) }
     /// ```
     ///
-    /// # Safety note
-    /// The argument and return types are not checked against the method's real
-    /// signature (hao-runtime does not reflect it here); a mismatch is undefined
-    /// behaviour, exactly like calling a wrongly transmuted
+    /// # Safety
+    /// `method` must be a native-callable pointer to a managed method whose
+    /// parameters and return pass exactly like `Args` and `R` (hao-runtime does
+    /// not reflect the real signature here), exactly as for a transmuted
     /// [`method_pointer`](Self::method_pointer).
-    pub fn call<Args: CallArgs, R: ClrAbi>(&self, method: usize, args: Args) -> Result<R> {
+    pub unsafe fn call<Args: CallArgs, R: ClrAbi>(&self, method: usize, args: Args) -> Result<R> {
         // A no-op on CoreCLR; registers the thread with the GC on Mono.
         self.attach_thread();
         Ok(unsafe { args.call::<R>(method) })

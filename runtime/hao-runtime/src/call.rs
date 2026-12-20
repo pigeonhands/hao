@@ -32,13 +32,29 @@ use std::ffi::c_void;
 /// the next managed allocation or garbage collection may move the object, the
 /// same raw-pointer contract as
 /// [`Runtime::enumerate`](crate::Runtime::enumerate). Use it promptly.
+///
+/// Safe APIs read the object a `ClrObject` names (e.g.
+/// [`Runtime::read_managed_string`](crate::Runtime::read_managed_string)), so
+/// one is only made from an arbitrary address through the `unsafe`
+/// [`from_addr`](Self::from_addr); managed calls and
+/// [`Runtime::new_managed_string`](crate::Runtime::new_managed_string) hand out
+/// real ones.
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ClrObject(pub usize);
+pub struct ClrObject(pub(crate) usize);
 
 impl ClrObject {
     /// The null reference.
     pub const NULL: ClrObject = ClrObject(0);
+
+    /// The object reference at `addr`.
+    ///
+    /// # Safety
+    /// `addr` must be 0 or the address of a live managed object of the type the
+    /// reference is used as, and stay so (unmoved by the GC) while it is used.
+    pub const unsafe fn from_addr(addr: usize) -> Self {
+        ClrObject(addr)
+    }
 
     /// Whether this is the null reference.
     pub fn is_null(self) -> bool {
@@ -149,8 +165,9 @@ mod tests {
 
     #[test]
     fn round_trips_an_object_reference() {
-        let r: ClrObject = unsafe { (ClrObject(0xABCD),).call(identity_obj as *const () as usize) };
-        assert_eq!(r, ClrObject(0xABCD));
+        let r: ClrObject =
+            unsafe { (ClrObject::from_addr(0xABCD),).call(identity_obj as *const () as usize) };
+        assert_eq!(r.addr(), 0xABCD);
     }
 
     #[test]

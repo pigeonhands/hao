@@ -16,7 +16,6 @@
 #![allow(clippy::missing_safety_doc)]
 
 use std::{
-    collections::HashMap,
     ffi::c_void,
     sync::{
         atomic::{AtomicPtr, Ordering},
@@ -51,8 +50,37 @@ struct CodeInfo {
     size: usize,
 }
 
-/// Loaded modules by id, for naming JIT events and resolving `native_code`.
-static MODULES: Mutex<Option<HashMap<usize, String>>> = Mutex::new(None);
+/// A module the runtime reported loaded and has not unloaded.
+struct LoadedModule {
+    id: usize,
+    name: String,
+}
+
+/// Loaded modules in load order, for naming JIT events and resolving
+/// `native_code`.
+static MODULES: Mutex<Vec<LoadedModule>> = Mutex::new(Vec::new());
+
+/// The module `native_code` means by `module_substring`: one whose file name
+/// (with or without its extension) is exactly `module_substring`, else the
+/// earliest-loaded one whose name contains it — the same answer every time,
+/// whatever else is loaded.
+fn pick_module(modules: &[LoadedModule], module_substring: &str) -> Option<usize> {
+    let file_name = |name: &str| name.rsplit(['/', '\\']).next().unwrap_or(name).to_owned();
+    let exact = modules.iter().find(|module| {
+        let file = file_name(&module.name);
+        file == module_substring
+            || file
+                .rsplit_once('.')
+                .is_some_and(|(stem, _)| stem == module_substring)
+    });
+    exact
+        .or_else(|| {
+            modules
+                .iter()
+                .find(|module| module.name.contains(module_substring))
+        })
+        .map(|module| module.id)
+}
 /// A substring: JIT events are logged only for modules whose name contains it.
 static WATCH: Mutex<Option<String>> = Mutex::new(None);
 
@@ -146,9 +174,10 @@ unsafe impl Sync for CallbackVtbl {}
 unsafe impl Sync for FactoryVtbl {}
 
 // ICorProfilerCallback(1..4) has 95 methods after IUnknown's 3, so the vtable
-// is 98 slots. We implement Initialize (slot 3), ModuleLoadFinished (14) and
-// JITCompilationFinished (24); the gaps between them are filled with one S_OK
-// stub. Slot positions are from the method order in corprof.idl.
+// is 98 slots. We implement Initialize (slot 3), ModuleLoadFinished (14),
+// ModuleUnloadFinished (16) and JITCompilationFinished (24); the gaps between
+// them are filled with one S_OK stub. Slot positions are from the method order
+// in corprof.idl.
 #[repr(C)]
 struct CallbackVtbl {
     query_interface: unsafe extern "C" fn(*mut Callback, *const Guid, *mut *mut c_void) -> Hresult,
@@ -157,9 +186,11 @@ struct CallbackVtbl {
     initialize: unsafe extern "C" fn(*mut Callback, *mut c_void) -> Hresult,
     gap_a: [*const c_void; 10], // slots 4..=13
     module_load_finished: unsafe extern "C" fn(*mut Callback, usize, Hresult) -> Hresult, // 14
-    gap_b: [*const c_void; 9],  // slots 15..=23
+    gap_b: [*const c_void; 1],  // slot 15
+    module_unload_finished: unsafe extern "C" fn(*mut Callback, usize, Hresult) -> Hresult, // 16
+    gap_c: [*const c_void; 7],  // slots 17..=23
     jit_compilation_finished: unsafe extern "C" fn(*mut Callback, usize, Hresult, i32) -> Hresult, // 24
-    gap_c: [*const c_void; 73], // slots 25..=97
+    gap_d: [*const c_void; 73], // slots 25..=97
 }
 
 unsafe extern "C" fn cb_query_interface(
@@ -210,14 +241,26 @@ unsafe extern "C" fn cb_initialize(_this: *mut Callback, unk: *mut c_void) -> Hr
         tracing::error!("Initialize: ICorProfilerInfo not available");
         return E_NOINTERFACE;
     };
-    INFO.store(info, Ordering::SeqCst);
-    *MODULES.lock().unwrap_or_else(|e| e.into_inner()) = Some(HashMap::new());
+    MODULES.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
-    // Monitor module loads and JIT, and enable ReJIT.
-    let mask =
-        COR_PRF_MONITOR_MODULE_LOADS | COR_PRF_MONITOR_JIT_COMPILATION | COR_PRF_ENABLE_REJIT;
-    let hr = unsafe { call_slot_u32(info, SLOT_SET_EVENT_MASK, mask) };
-    info!("profiler initialized: ICorProfilerInfo={info:?}, SetEventMask(0x{mask:x})=0x{hr:x}");
+    // Monitor module loads and JIT, and enable ReJIT. ReJIT can be refused
+    // (it must be requested at startup, and some runtimes disallow it), so
+    // fall back to monitoring alone; if even that fails, the profiler can't
+    // work and tells the runtime so, which detaches it.
+    let monitor = COR_PRF_MONITOR_MODULE_LOADS | COR_PRF_MONITOR_JIT_COMPILATION;
+    let mut mask = monitor | COR_PRF_ENABLE_REJIT;
+    let mut hr = unsafe { call_slot_u32(info, SLOT_SET_EVENT_MASK, mask) };
+    if hr < 0 {
+        tracing::warn!("SetEventMask(0x{mask:x}) failed with 0x{hr:x}; retrying without ReJIT");
+        mask = monitor;
+        hr = unsafe { call_slot_u32(info, SLOT_SET_EVENT_MASK, mask) };
+    }
+    if hr < 0 {
+        tracing::error!("SetEventMask(0x{mask:x}) failed with 0x{hr:x}; profiler disabled");
+        return hr;
+    }
+    INFO.store(info, Ordering::SeqCst);
+    info!("profiler initialized: ICorProfilerInfo={info:?}, event mask 0x{mask:x}");
     S_OK
 }
 
@@ -229,10 +272,28 @@ unsafe extern "C" fn cb_module_load_finished(
     let info = INFO.load(Ordering::SeqCst);
     if let Some(name) = unsafe { get_module_name(info, module_id) } {
         info!("module loaded: {name} (id={module_id:#x})");
-        if let Some(map) = MODULES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-            map.insert(module_id, name);
-        }
+        let mut modules = MODULES.lock().unwrap_or_else(|e| e.into_inner());
+        // A reused id belongs to the new module.
+        modules.retain(|module| module.id != module_id);
+        modules.push(LoadedModule {
+            id: module_id,
+            name,
+        });
     }
+    S_OK
+}
+
+/// Forgets an unloaded module, so `native_code` can't resolve through its id
+/// (which the runtime may hand to a later module).
+unsafe extern "C" fn cb_module_unload_finished(
+    _this: *mut Callback,
+    module_id: usize,
+    _hr_status: Hresult,
+) -> Hresult {
+    MODULES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|module| module.id != module_id);
     S_OK
 }
 
@@ -251,8 +312,9 @@ unsafe extern "C" fn cb_jit_compilation_finished(
     let name = MODULES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .and_then(|m| m.get(&module_id).cloned());
+        .iter()
+        .find(|module| module.id == module_id)
+        .map(|module| module.name.clone());
     let Some(name) = name else { return S_OK };
     if !name.contains(&watch) {
         return S_OK;
@@ -274,9 +336,11 @@ static CALLBACK_VTBL: CallbackVtbl = CallbackVtbl {
     initialize: cb_initialize,
     gap_a: [cb_stub as *const c_void; 10],
     module_load_finished: cb_module_load_finished,
-    gap_b: [cb_stub as *const c_void; 9],
+    gap_b: [cb_stub as *const c_void; 1],
+    module_unload_finished: cb_module_unload_finished,
+    gap_c: [cb_stub as *const c_void; 7],
     jit_compilation_finished: cb_jit_compilation_finished,
-    gap_c: [cb_stub as *const c_void; 73],
+    gap_d: [cb_stub as *const c_void; 73],
 };
 
 static mut CALLBACK: Callback = Callback {
@@ -513,9 +577,11 @@ unsafe fn get_code_info(info: *mut c_void, function_id: usize) -> Option<CodeInf
 }
 
 /// The native code address and size of a method, for patching it in place (for
-/// example with `iced`). `module_substring` matches a loaded module's name, and
-/// `token` is the method's metadata token (`mdMethodDef`). Returns `None` until
-/// the method has been JIT-compiled.
+/// example with `iced`). `module_substring` picks a loaded module: one whose
+/// file name, with or without extension, is exactly `module_substring`, else
+/// the earliest-loaded module whose name contains it. `token` is the method's
+/// metadata token (`mdMethodDef`). Returns `None` until the method has been
+/// JIT-compiled.
 ///
 /// Available once the profiler is initialised; the method must belong to an
 /// already-loaded module.
@@ -524,14 +590,147 @@ pub fn native_code(module_substring: &str, token: u32) -> Option<(usize, usize)>
     if info.is_null() {
         return None;
     }
-    let module_id = *MODULES
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .as_ref()?
-        .iter()
-        .find(|(_, name)| name.contains(module_substring))
-        .map(|(id, _)| id)?;
+    let module_id = pick_module(
+        &MODULES.lock().unwrap_or_else(|e| e.into_inner()),
+        module_substring,
+    )?;
     let function_id = unsafe { get_function_from_token(info, module_id, token) }?;
     let code = unsafe { get_code_info(info, function_id) }?;
     Some((code.start, code.size))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use super::*;
+
+    fn modules(names: &[(usize, &str)]) -> Vec<LoadedModule> {
+        names
+            .iter()
+            .map(|&(id, name)| LoadedModule {
+                id,
+                name: name.to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn native_code_module_matching_is_deterministic() {
+        let loaded = modules(&[
+            (1, "/game/GameTools.dll"),
+            (2, "/game/Game.dll"),
+            (3, "/game/MoreGameTools.dll"),
+        ]);
+        // An exact file name (or stem) beats an earlier substring match.
+        assert_eq!(pick_module(&loaded, "Game"), Some(2));
+        assert_eq!(pick_module(&loaded, "Game.dll"), Some(2));
+        // Otherwise the earliest-loaded match wins.
+        assert_eq!(pick_module(&loaded, "Tools"), Some(1));
+        assert_eq!(pick_module(&loaded, "Missing"), None);
+        // Windows paths split too.
+        let windows = modules(&[(4, r"C:\game\GameTools.dll"), (5, r"C:\game\Game.dll")]);
+        assert_eq!(pick_module(&windows, "Game"), Some(5));
+    }
+
+    // A stand-in `ICorProfilerInfo`: QueryInterface hands back itself,
+    // SetEventMask records the mask and refuses the masks `REFUSED` names, and
+    // GetModuleInfo names every module `/game/Module<id>.dll`.
+    static REFUSED: AtomicU32 = AtomicU32::new(0);
+    static LAST_MASK: AtomicU32 = AtomicU32::new(0);
+    const E_FAIL: Hresult = 0x8000_4005u32 as Hresult;
+
+    unsafe extern "C" fn fake_query_interface(
+        this: *mut c_void,
+        _riid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> Hresult {
+        unsafe { *out = this };
+        S_OK
+    }
+
+    unsafe extern "C" fn fake_set_event_mask(_this: *mut c_void, mask: u32) -> Hresult {
+        LAST_MASK.store(mask, Ordering::SeqCst);
+        let refused = REFUSED.load(Ordering::SeqCst);
+        if refused != 0 && mask & refused == refused {
+            E_FAIL
+        } else {
+            S_OK
+        }
+    }
+
+    unsafe extern "C" fn fake_get_module_info(
+        _this: *mut c_void,
+        module_id: usize,
+        _base: *mut *const u8,
+        capacity: u32,
+        needed: *mut u32,
+        name: *mut u16,
+        _assembly: *mut usize,
+    ) -> Hresult {
+        let text: Vec<u16> = format!("/game/Module{module_id}.dll\0")
+            .encode_utf16()
+            .collect();
+        unsafe { *needed = text.len() as u32 };
+        if !name.is_null() && capacity as usize >= text.len() {
+            unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), name, text.len()) };
+        }
+        S_OK
+    }
+
+    fn fake_info() -> *mut c_void {
+        let mut vtable = vec![std::ptr::null::<c_void>(); 64];
+        vtable[0] = fake_query_interface as *const c_void;
+        vtable[SLOT_SET_EVENT_MASK] = fake_set_event_mask as *const c_void;
+        vtable[SLOT_GET_MODULE_INFO] = fake_get_module_info as *const c_void;
+        let vtable: &'static [*const c_void] = Vec::leak(vtable);
+        Box::leak(Box::new(vtable.as_ptr())) as *mut *const *const c_void as *mut c_void
+    }
+
+    /// The profiler's state is process-global; these tests take turns.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    fn initialize(refused_mask: u32) -> Hresult {
+        REFUSED.store(refused_mask, Ordering::SeqCst);
+        INFO.store(std::ptr::null_mut(), Ordering::SeqCst);
+        unsafe { cb_initialize(std::ptr::null_mut(), fake_info()) }
+    }
+
+    #[test]
+    fn initialize_falls_back_when_rejit_is_refused() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(initialize(COR_PRF_ENABLE_REJIT), S_OK);
+        assert_eq!(LAST_MASK.load(Ordering::SeqCst) & COR_PRF_ENABLE_REJIT, 0);
+        assert!(!INFO.load(Ordering::SeqCst).is_null());
+    }
+
+    #[test]
+    fn initialize_fails_when_the_event_mask_is_refused() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(initialize(COR_PRF_MONITOR_MODULE_LOADS), E_FAIL);
+        assert!(INFO.load(Ordering::SeqCst).is_null());
+    }
+
+    #[test]
+    fn unloaded_modules_are_forgotten() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(initialize(0), S_OK);
+        unsafe {
+            cb_module_load_finished(std::ptr::null_mut(), 7, S_OK);
+            cb_module_load_finished(std::ptr::null_mut(), 8, S_OK);
+        }
+        let ids = || {
+            MODULES
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|module| module.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(), [7, 8]);
+        assert_eq!(pick_module(&MODULES.lock().unwrap(), "Module7"), Some(7));
+        unsafe { cb_module_unload_finished(std::ptr::null_mut(), 7, S_OK) };
+        assert_eq!(ids(), [8]);
+        assert_eq!(pick_module(&MODULES.lock().unwrap(), "Module7"), None);
+    }
 }

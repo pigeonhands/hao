@@ -132,3 +132,36 @@ fn warm_enumerate_resolves_corlib_methods() {
     // Idempotent.
     runtime.warm_enumerate().unwrap();
 }
+
+/// Whether the calling thread is attached to Mono: `mono_domain_get` is null
+/// on a thread Mono doesn't know.
+fn thread_is_attached() -> bool {
+    let mono = native::Library::loaded("libmonosgen-2.0.so.1")
+        .or_else(|_| native::Library::loaded("libmonosgen-2.0.so"))
+        .expect("Mono is loaded");
+    let domain_get: native::Symbol<unsafe extern "C" fn() -> *mut c_void> =
+        unsafe { mono.get(c"mono_domain_get") }.unwrap();
+    !unsafe { domain_get() }.is_null()
+}
+
+#[test]
+fn binding_calls_attach_the_calling_thread() {
+    let Some(runtime) = mono() else { return };
+    runtime
+        .load_assembly_bytes("MonoBindingAttach", &exports_assembly("MonoBindingAttach"))
+        .unwrap();
+    // SAFETY: `Native.Exports::Add(int, int) -> int`, called with two integers.
+    static ADD: hao_runtime::Binding =
+        unsafe { hao_runtime::Binding::new("MonoBindingAttach", "Native.Exports", "Add", 2) };
+    // Resolved (and cached) here, so the call below does no lookup of its own.
+    ADD.resolve(&runtime).unwrap();
+
+    let on_thread = std::thread::spawn(move || {
+        let attached_before = thread_is_attached();
+        let sum = ADD.call2(&runtime, 40, 2).unwrap();
+        (attached_before, sum, thread_is_attached())
+    })
+    .join()
+    .unwrap();
+    assert_eq!(on_thread, (false, 42, true));
+}

@@ -33,7 +33,11 @@
 //!   wrong register.
 //!
 //! For any other shape, transmute [`resolve`](Binding::resolve)'s address to
-//! an `extern "C" fn` with the real Rust types.
+//! an `extern "C" fn` with the real Rust types (and call
+//! [`Runtime::attach_thread`] first on a thread Mono didn't start).
+//!
+//! Every `call*` attaches the calling thread to the runtime before calling
+//! (once per thread on Mono; nothing on CoreCLR).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -43,25 +47,19 @@ use crate::{InvokeArg, MethodHandle, Result, Runtime};
 
 /// One managed method, found by type, name and parameter count the first time
 /// it is called and cached after that. Declare these with a `bindings!` macro.
+///
+/// The `call*` methods are safe to call because constructing a binding is not:
+/// [`new`](Self::new) (and the overload-narrowing
+/// [`with_first_param`](Self::with_first_param)/[`with_params`](Self::with_params))
+/// carry the promise that the named method has the signature its calls use.
+/// The fields are private so a binding can't be retargeted afterwards.
 pub struct Binding {
-    /// The assembly the declaring type lives in, e.g. `"GodotSharp"` or
-    /// `"UnityEngine.CoreModule"`.
-    pub assembly: &'static str,
-    /// Full name of the declaring managed type, e.g. `"Godot.Node2D"` or
-    /// `"UnityEngine.Transform"`.
-    pub type_name: &'static str,
-    /// Method name; property accessors are `get_X`/`set_X`.
-    pub method: &'static str,
-    /// Number of parameters, not counting `this` and including optional
-    /// ones; picks the overload.
-    pub param_count: i32,
-    /// The first parameter's type full name, e.g. `"System.String"`, for
-    /// overloads with the same count; `None` matches any.
-    pub first_param: Option<&'static str>,
-    /// Every parameter's type full name, for overloads that differ past the
-    /// first parameter; `None` matches by count (and `first_param`) alone.
-    /// Takes precedence over `first_param` when set.
-    pub params: Option<&'static [&'static str]>,
+    assembly: &'static str,
+    type_name: &'static str,
+    method: &'static str,
+    param_count: i32,
+    first_param: Option<&'static str>,
+    params: Option<&'static [&'static str]>,
     cache: OnceLock<usize>,
     // The resolved method itself, for the reflective `invoke` path; separate
     // from `cache` (the native code pointer) since each is resolved on demand.
@@ -72,7 +70,19 @@ impl Binding {
     /// A binding that isn't resolved yet; usable in a `static`. Prefer a
     /// `bindings!` macro, which fills `assembly` and `type_name` from a
     /// `hao::TypeRegistry` type.
-    pub const fn new(
+    ///
+    /// `assembly` is the declaring type's assembly (e.g. `"GodotSharp"`),
+    /// `type_name` its full name (e.g. `"Godot.Node2D"`), `method` the method
+    /// name (property accessors are `get_X`/`set_X`), and `param_count` the
+    /// number of parameters, not counting `this` and including optional ones.
+    ///
+    /// # Safety
+    /// Every overload the binding can resolve to (see
+    /// [`with_first_param`](Self::with_first_param)/[`with_params`](Self::with_params))
+    /// must have the signature its `call*` calls assume — argument and return
+    /// kinds, and `this` first for an instance method — and the arguments
+    /// passed to those calls (object addresses included) must be valid for it.
+    pub const unsafe fn new(
         assembly: &'static str,
         type_name: &'static str,
         method: &'static str,
@@ -93,7 +103,10 @@ impl Binding {
     /// A binding that also requires the first parameter's type (a full name
     /// such as `"System.String"`), to pick between overloads with the same
     /// parameter count.
-    pub const fn with_first_param(mut self, first_param: &'static str) -> Self {
+    ///
+    /// # Safety
+    /// As for [`new`](Self::new), for the overload this selects.
+    pub const unsafe fn with_first_param(mut self, first_param: &'static str) -> Self {
         self.first_param = Some(first_param);
         self
     }
@@ -103,9 +116,43 @@ impl Binding {
     /// between overloads that differ in any parameter. `param_count` must equal
     /// `params.len()`. Mono only past the first parameter (see
     /// [`Runtime::find_method_from_loaded_sig`]).
-    pub const fn with_params(mut self, params: &'static [&'static str]) -> Self {
+    ///
+    /// # Safety
+    /// As for [`new`](Self::new), for the overload this selects.
+    pub const unsafe fn with_params(mut self, params: &'static [&'static str]) -> Self {
         self.params = Some(params);
         self
+    }
+
+    /// The assembly the declaring type lives in, e.g. `"GodotSharp"` or
+    /// `"UnityEngine.CoreModule"`.
+    pub fn assembly(&self) -> &'static str {
+        self.assembly
+    }
+
+    /// Full name of the declaring managed type, e.g. `"Godot.Node2D"`.
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
+    /// The method name; property accessors are `get_X`/`set_X`.
+    pub fn method_name(&self) -> &'static str {
+        self.method
+    }
+
+    /// The number of parameters, not counting `this`; picks the overload.
+    pub fn param_count(&self) -> i32 {
+        self.param_count
+    }
+
+    /// The first parameter's type full name, if the overload is picked by it.
+    pub fn first_param(&self) -> Option<&'static str> {
+        self.first_param
+    }
+
+    /// Every parameter's type full name, if the overload is picked by them.
+    pub fn params(&self) -> Option<&'static [&'static str]> {
+        self.params
     }
 
     /// The method's native entry point, looked up in the loaded assembly on the
@@ -149,6 +196,14 @@ impl Binding {
         Ok(ptr)
     }
 
+    /// The native entry point to call on this thread: attaches the thread to
+    /// the runtime first (needed on Mono for threads it didn't start, a no-op
+    /// on CoreCLR), then [`resolve`](Self::resolve)s.
+    fn entry(&self, rt: &Runtime) -> Result<usize> {
+        rt.attach_thread();
+        self.resolve(rt)
+    }
+
     /// The method as a [`MethodHandle`] for the reflective invoke path, looked
     /// up on the first call and cached after that. Overload selection follows
     /// the same `param_count` / `first_param` / `params` rules as
@@ -186,27 +241,27 @@ impl Binding {
     /// Call a method with no arguments (a static method) and return the raw
     /// integer return register.
     pub fn call0(&self, rt: &Runtime) -> Result<u64> {
-        let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[]) })
+        let ptr = self.entry(rt)?;
+        Ok(unsafe { crate::jit::call_native(ptr, &[]) }?)
     }
 
     /// Call with one argument, usually `this` for an instance method, and
     /// return the raw integer return register.
     pub fn call1(&self, rt: &Runtime, a: u64) -> Result<u64> {
-        let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[a]) })
+        let ptr = self.entry(rt)?;
+        Ok(unsafe { crate::jit::call_native(ptr, &[a]) }?)
     }
 
     /// Call with two arguments, usually `this` and one parameter.
     pub fn call2(&self, rt: &Runtime, a: u64, b: u64) -> Result<u64> {
-        let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[a, b]) })
+        let ptr = self.entry(rt)?;
+        Ok(unsafe { crate::jit::call_native(ptr, &[a, b]) }?)
     }
 
     /// Call with three arguments, usually `this` and two parameters.
     pub fn call3(&self, rt: &Runtime, a: u64, b: u64, c: u64) -> Result<u64> {
-        let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[a, b, c]) })
+        let ptr = self.entry(rt)?;
+        Ok(unsafe { crate::jit::call_native(ptr, &[a, b, c]) }?)
     }
 
     /// Call with four arguments (`this` and three parameters, usually).
@@ -237,10 +292,10 @@ impl Binding {
     /// For a `float`/`double`/`Vector*` return use the `call_f32`/`call_f64`/
     /// `call_vector*` calls instead — those travel in vector registers.
     pub fn call_as<R: FromReturnRegister>(&self, rt: &Runtime, args: &[u64]) -> Result<R> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(R::from_return_register(unsafe {
             crate::jit::call_native(ptr, args)
-        }))
+        }?))
     }
 
     /// Call with up to six integer/pointer arguments and return the result as
@@ -253,8 +308,8 @@ impl Binding {
     /// from xmm0+xmm1, as x86-64 SysV returns it. Not correct on Windows,
     /// where a 16-byte struct comes back through a hidden buffer.
     pub fn call_f32x4(&self, rt: &Runtime, args: &[u64]) -> Result<[f32; 4]> {
-        let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native_f32x4(ptr, args) })
+        let ptr = self.entry(rt)?;
+        Ok(unsafe { crate::jit::call_native_f32x4(ptr, args) }?)
     }
 
     // --- float / double / Vector2 / Vector3 calls -------------------------
@@ -268,7 +323,7 @@ impl Binding {
     /// Call an instance method that takes no parameters and returns a
     /// `float` (`f32`), such as `Node2D.get_Rotation`.
     pub fn call_f32(&self, rt: &Runtime, instance: u64) -> Result<f32> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { get_f32(ptr, instance) })
     }
 
@@ -276,28 +331,28 @@ impl Binding {
     /// three, including `this`) and that returns a `double` (`f64`), such as
     /// `Timer.get_TimeLeft` or the static `Performance.GetMonitor`.
     pub fn call_f64(&self, rt: &Runtime, args: &[u64]) -> Result<f64> {
-        let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native_float(ptr, args) })
+        let ptr = self.entry(rt)?;
+        Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
     }
 
     /// Call an instance method that takes no parameters and returns a
     /// `Vector2`, such as `Node2D.get_Position`.
     pub fn call_vector2(&self, rt: &Runtime, instance: u64) -> Result<Vector2> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { get_vector2(ptr, instance) })
     }
 
     /// Call an instance method that takes no parameters and returns a
     /// `Vector3`, such as `Node3D.get_Position` or `Transform.get_position`.
     pub fn call_vector3(&self, rt: &Runtime, instance: u64) -> Result<Vector3> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { get_vector3(ptr, instance) })
     }
 
     /// Call an instance method that takes one `float` (`f32`) and returns
     /// nothing, such as `Node2D.set_Rotation`.
     pub fn call_with_f32(&self, rt: &Runtime, instance: u64, value: f32) -> Result<()> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         unsafe { with_f32(ptr, instance, value) };
         Ok(())
     }
@@ -305,7 +360,7 @@ impl Binding {
     /// Call an instance method that takes one `double` (`f64`) and returns
     /// nothing, such as `Timer.set_WaitTime`.
     pub fn call_with_f64(&self, rt: &Runtime, instance: u64, value: f64) -> Result<()> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         unsafe { with_f64(ptr, instance, value) };
         Ok(())
     }
@@ -313,7 +368,7 @@ impl Binding {
     /// Call an instance method that takes one `Vector2` and returns nothing,
     /// such as `Node2D.set_Position`.
     pub fn call_with_vector2(&self, rt: &Runtime, instance: u64, value: Vector2) -> Result<()> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         unsafe { with_vector2(ptr, instance, value) };
         Ok(())
     }
@@ -321,7 +376,7 @@ impl Binding {
     /// Call an instance method that takes one `Vector3` and returns nothing,
     /// such as `Node3D.set_Position` or `Transform.set_position`.
     pub fn call_with_vector3(&self, rt: &Runtime, instance: u64, value: Vector3) -> Result<()> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         unsafe { with_vector3(ptr, instance, value) };
         Ok(())
     }
@@ -492,11 +547,13 @@ mod tests {
                 .wrapping_sub(e)
         }
 
-        let raw4 = unsafe { crate::jit::call_native(sum4 as *const () as usize, &[1, 2, 3, 4]) };
+        let raw4 =
+            unsafe { crate::jit::call_native(sum4 as *const () as usize, &[1, 2, 3, 4]) }.unwrap();
         assert_eq!(u64::from_return_register(raw4), 10);
 
         let raw5 =
-            unsafe { crate::jit::call_native(sub5 as *const () as usize, &[10, 1, 2, 3, 4]) };
+            unsafe { crate::jit::call_native(sub5 as *const () as usize, &[10, 1, 2, 3, 4]) }
+                .unwrap();
         assert_eq!(i64::from_return_register(raw5), 0);
     }
 

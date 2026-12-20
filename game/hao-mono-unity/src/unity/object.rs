@@ -31,7 +31,10 @@ impl UnityObject {
         if string == 0 {
             return Ok(None);
         }
-        Ok(Some(memory::read_managed_string(string, rt.backend())?))
+        // SAFETY: `get_name` returned a live `System.String`.
+        Ok(Some(unsafe {
+            memory::read_managed_string(string, rt.backend())
+        }?))
     }
 
     /// Destroys the object at the end of the frame (`Object.Destroy`). Native

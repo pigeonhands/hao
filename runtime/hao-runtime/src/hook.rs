@@ -56,6 +56,11 @@ impl<Args: CallArgs, R: ClrAbi> Original<Args, R> {
 /// A Rust closure usable as a hook for a method with arguments `Args` returning
 /// `R`. Implemented for `Fn(args..., Original<(args...,), R>) -> R`, for 0 to 6
 /// arguments.
+///
+/// A callback that panics is caught at the hook (unwinding into the managed
+/// caller is undefined); the panic is logged and the original method runs with
+/// the same arguments, so its result is returned instead — even if the callback
+/// had already called the original before panicking.
 pub trait HookCallback<Args, R>: Any + Send + Sync + 'static {
     #[doc(hidden)]
     fn trampoline() -> *mut u8;
@@ -106,7 +111,22 @@ macro_rules! arity {
             // Must be read first: the hook leaves the original call stub here.
             let code = hooking::original_function_ptr().map_or(0, |p| p.as_ptr() as usize);
             match callback::<F>(code) {
-                Some(callback) => callback($($v,)* Original { code, _marker: PhantomData }),
+                Some(callback) => {
+                    let hooked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        callback($($v,)* Original { code, _marker: PhantomData })
+                    }));
+                    match hooked {
+                        Ok(result) => result,
+                        // Unwinding into the managed caller is undefined: log
+                        // and fall back to the original method instead.
+                        Err(_) => {
+                            tracing::error!(
+                                "hao-runtime: hook callback for {code:#x} panicked; running the original"
+                            );
+                            unsafe { ($($v,)*).call::<R>(code) }
+                        }
+                    }
+                }
                 // The hook fired before its callback registered: run the original
                 // rather than take down the whole process.
                 None if code != 0 => unsafe {

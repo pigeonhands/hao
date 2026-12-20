@@ -76,14 +76,22 @@ macro_rules! bindings {
             "`", stringify!($ty), "::", $method, "`, taking ", stringify!($param_count),
             " parameter(s)", $(", the first a `", $first, "`",)? "."
         )]
-        pub static $name: $crate::binding::Binding =
-            $crate::binding::Binding::new(
-                $ty.module(),
-                $ty.full_name(),
-                $method,
-                $param_count,
-            )
-            $(.with_first_param($first))?;)*
+        pub static $name: $crate::binding::Binding = {
+            const ASSEMBLY: &str = $ty.module();
+            const TYPE_NAME: &str = $ty.full_name();
+            const METHOD: &str = $method;
+            const PARAM_COUNT: i32 = $param_count;
+            // SAFETY: the binding names its method by declaring type, name
+            // and arity (and parameter types where given); the code calling
+            // it picks the `call*` that matches that signature.
+            let binding =
+                unsafe { $crate::binding::Binding::new(ASSEMBLY, TYPE_NAME, METHOD, PARAM_COUNT) };
+            $(
+                const FIRST_PARAM: &str = $first;
+                let binding = unsafe { binding.with_first_param(FIRST_PARAM) };
+            )?
+            binding
+        };)*
     };
     // Method-registry form: assembly, type full name, method name and arity all come
     // from a `MethodRegistry` variant (the same declaration that resolves against
@@ -94,13 +102,21 @@ macro_rules! bindings {
             "`", stringify!($m), "` (declaring type, name and arity from its registry)",
             $(", the first parameter a `", $first, "`",)? "."
         )]
-        pub static $name: $crate::binding::Binding =
-            $crate::binding::Binding::new(
-                $m.declaring().module(),
-                $m.declaring().full_name(),
-                $m.method_name(),
-                $m.param_count(),
-            )
-            $(.with_first_param($first))?;)*
+        pub static $name: $crate::binding::Binding = {
+            const ASSEMBLY: &str = $m.declaring().module();
+            const TYPE_NAME: &str = $m.declaring().full_name();
+            const METHOD: &str = $m.method_name();
+            const PARAM_COUNT: i32 = $m.param_count();
+            // SAFETY: the binding names its method by declaring type, name
+            // and arity (and parameter types where given); the code calling
+            // it picks the `call*` that matches that signature.
+            let binding =
+                unsafe { $crate::binding::Binding::new(ASSEMBLY, TYPE_NAME, METHOD, PARAM_COUNT) };
+            $(
+                const FIRST_PARAM: &str = $first;
+                let binding = unsafe { binding.with_first_param(FIRST_PARAM) };
+            )?
+            binding
+        };)*
     };
 }

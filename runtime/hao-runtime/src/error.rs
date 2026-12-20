@@ -50,8 +50,28 @@ pub enum Error {
         /// A short, stable name for the operation that is unavailable.
         op: &'static str,
     },
+    /// A raw native call was given more arguments than it can pass.
+    #[error("{given} arguments given, but at most {max} can be passed")]
+    TooManyArguments {
+        /// How many arguments the call was given.
+        given: usize,
+        /// The most the call can pass.
+        max: usize,
+    },
     /// Anything else the runtime reported, e.g. a failed Mono call or an
     /// assembly hao couldn't read or write.
     #[error("{0}")]
     Other(String),
+}
+
+#[cfg(target_arch = "x86_64")]
+impl From<crate::jit::JitError> for Error {
+    fn from(error: crate::jit::JitError) -> Self {
+        match error {
+            crate::jit::JitError::TooManyArguments { given, max } => {
+                Error::TooManyArguments { given, max }
+            }
+            crate::jit::JitError::NotAPrecode => Error::Other(error.to_string()),
+        }
+    }
 }

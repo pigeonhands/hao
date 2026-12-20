@@ -60,7 +60,7 @@ pub(crate) fn extract_image_rgba(rt: &Runtime, rid: u64, result: &mut [u8]) -> R
     // SuppressGCTransition calls keep the body cooperative throughout.
     let rc = unsafe {
         hao_runtime::jit::call_native(ptr, &[rid, result.as_mut_ptr() as u64, result.len() as u64])
-    } as i64;
+    }? as i64;
     match rc {
         0 => Ok(()),
         1 => Err(Error::Other("Texture2DGet returned null".into())),

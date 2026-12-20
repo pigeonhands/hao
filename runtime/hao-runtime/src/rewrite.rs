@@ -84,10 +84,11 @@ pub use intercept::{arm as arm_interception, intercept_assembly};
 mod intercept {
     use std::{
         cell::Cell,
-        ffi::{c_char, c_int, c_void, CStr, CString},
+        ffi::{c_char, c_int, c_void, CStr, CString, OsStr},
+        os::unix::ffi::OsStrExt,
         sync::{
             atomic::{AtomicBool, Ordering},
-            Mutex,
+            Arc, OnceLock, RwLock,
         },
     };
 
@@ -106,17 +107,37 @@ mod intercept {
         /// The file name (not path) to match, e.g. `sts2.dll`.
         basename: String,
         patch: PatchFn,
-        /// A `/proc/self/fd/{fd}` path to the rewritten copy, built on first open.
-        patched: Mutex<Option<CString>>,
+        /// A `/proc/self/fd/{fd}` path to the rewritten copy, built on first
+        /// open (`None` if the rewrite failed: the original is served).
+        patched: OnceLock<Option<CString>>,
     }
 
-    static TARGETS: Mutex<Vec<Target>> = Mutex::new(Vec::new());
+    /// Registered targets. Held only to find a target, never while building,
+    /// so file I/O from the patch can't deadlock against it.
+    static TARGETS: RwLock<Vec<Arc<Target>>> = RwLock::new(Vec::new());
     static HOOKED: AtomicBool = AtomicBool::new(false);
 
     thread_local! {
-        // Set while we read/write the rewritten copy, so our own file I/O isn't
-        // itself intercepted.
+        // Set for the whole of a rewrite (reading the original, running the
+        // patch, writing the copy), so file opens it makes on this thread pass
+        // straight through instead of re-entering the build.
         static BUILDING: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Marks this thread as building until dropped (even by a panic).
+    struct BuildingGuard;
+
+    impl BuildingGuard {
+        fn enter() -> Self {
+            BUILDING.with(|building| building.set(true));
+            Self
+        }
+    }
+
+    impl Drop for BuildingGuard {
+        fn drop(&mut self) {
+            BUILDING.with(|building| building.set(false));
+        }
     }
 
     /// Serves a rewritten copy of `basename` (matched by file name) whenever the
@@ -133,20 +154,20 @@ mod intercept {
         patch: impl Fn(&[u8]) -> Result<Vec<u8>> + Send + Sync + 'static,
     ) {
         TARGETS
-            .lock()
+            .write()
             .unwrap_or_else(|e| e.into_inner())
-            .push(Target {
+            .push(Arc::new(Target {
                 basename: basename.to_string(),
                 patch: Box::new(patch),
-                patched: Mutex::new(None),
-            });
+                patched: OnceLock::new(),
+            }));
     }
 
     /// Installs the open/openat hooks so registered targets are intercepted.
     /// Called automatically after `coreclr_initialize` returns — the CLR is
     /// loaded but managed assemblies haven't been opened yet.
     pub fn arm() {
-        if TARGETS.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        if TARGETS.read().unwrap_or_else(|e| e.into_inner()).is_empty() {
             return;
         }
         install();
@@ -189,61 +210,62 @@ mod intercept {
     }
 
     /// If `path` names a target assembly, the path of its rewritten copy.
+    ///
+    /// The common case (a file that isn't a target) allocates nothing and only
+    /// takes the targets lock for reading. A target is built once; other
+    /// threads opening it meanwhile wait for that build.
     fn redirect(path: *const c_char) -> Option<CString> {
         if path.is_null() || BUILDING.with(Cell::get) {
             return None;
         }
-        let path = unsafe { CStr::from_ptr(path) }
-            .to_string_lossy()
-            .into_owned();
-        let name = path.rsplit('/').next().unwrap_or(&path);
-        // Lock scope: find target and get/build cached result, then drop lock
-        // before any I/O (a log write opens files → open_detour → redirect →
-        // deadlock if the lock is still held).
-        let result = {
-            let targets = TARGETS.lock().unwrap_or_else(|e| e.into_inner());
-            let target = targets.iter().find(|t| t.basename == name)?;
-            let mut cache = target.patched.lock().unwrap_or_else(|e| e.into_inner());
-            if cache.is_none() {
-                *cache = build(&path, &target.patch);
-            }
-            cache.clone()
-        };
-        result
+        let path = unsafe { CStr::from_ptr(path) };
+        let bytes = path.to_bytes();
+        let name = bytes.rsplit(|&b| b == b'/').next().unwrap_or(bytes);
+        let target = TARGETS
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|target| target.basename.as_bytes() == name)?
+            .clone();
+        target
+            .patched
+            .get_or_init(|| build(path, &target.patch))
+            .clone()
     }
 
     /// Reads the original assembly, rewrites it, and serves the copy from an
     /// anonymous in-memory file (`memfd_create`), returning a
-    /// `/proc/self/fd/{fd}` path that the CLR can open.
-    fn build(path: &str, patch: &PatchFn) -> Option<CString> {
-        BUILDING.with(|b| b.set(true));
-        let result = (|| {
-            let original = std::fs::read(path).ok()?;
-            BUILDING.with(|b| b.set(false));
-            let patched = match patch(&original) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    tracing::error!("rewriting {path} failed: {e}");
+    /// `/proc/self/fd/{fd}` path that the CLR can open. A failed or panicking
+    /// rewrite is logged and yields `None`, so the original is served.
+    fn build(path: &CStr, patch: &PatchFn) -> Option<CString> {
+        let _building = BuildingGuard::enter();
+        let shown_path = path.to_string_lossy();
+        let original = std::fs::read(OsStr::from_bytes(path.to_bytes())).ok()?;
+        let patched =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| patch(&original))) {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(e)) => {
+                    tracing::error!("rewriting {shown_path} failed: {e}");
+                    return None;
+                }
+                Err(_) => {
+                    tracing::error!("rewriting {shown_path} panicked");
                     return None;
                 }
             };
-            let fd = unsafe { memfd_create(c"hao-rewrite".as_ptr(), 0) };
-            if fd < 0 {
-                tracing::error!("memfd_create failed for {path}");
-                return None;
-            }
-            let written =
-                unsafe { libc_write(fd, patched.as_ptr() as *const c_void, patched.len()) };
-            if written < 0 || written as usize != patched.len() {
-                unsafe { libc_close(fd) };
-                tracing::error!("write to memfd failed for {path}");
-                return None;
-            }
-            tracing::info!("serving a rewritten {path} from memfd (fd {fd})");
-            CString::new(format!("/proc/self/fd/{fd}")).ok()
-        })();
-        BUILDING.with(|b| b.set(false));
-        result
+        let fd = unsafe { memfd_create(c"hao-rewrite".as_ptr(), 0) };
+        if fd < 0 {
+            tracing::error!("memfd_create failed for {shown_path}");
+            return None;
+        }
+        let written = unsafe { libc_write(fd, patched.as_ptr() as *const c_void, patched.len()) };
+        if written < 0 || written as usize != patched.len() {
+            unsafe { libc_close(fd) };
+            tracing::error!("write to memfd failed for {shown_path}");
+            return None;
+        }
+        tracing::info!("serving a rewritten {shown_path} from memfd (fd {fd})");
+        CString::new(format!("/proc/self/fd/{fd}")).ok()
     }
 
     unsafe fn libc_write(fd: c_int, buf: *const c_void, count: usize) -> isize {
@@ -289,6 +311,73 @@ mod intercept {
         match redirect(path) {
             Some(temp) => unsafe { original(dirfd, temp.as_ptr(), flags, mode) },
             None => unsafe { original(dirfd, path, flags, mode) },
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::{
+            ffi::CString,
+            sync::{atomic::AtomicUsize, mpsc},
+            time::Duration,
+        };
+
+        use super::*;
+
+        /// A file under the temp dir with a name no other test registers.
+        fn temp_assembly(tag: &str, contents: &[u8]) -> (String, CString) {
+            let name = format!("hao-rewrite-{tag}-{}.dll", std::process::id());
+            let path = std::env::temp_dir().join(&name);
+            std::fs::write(&path, contents).unwrap();
+            let path = CString::new(path.to_string_lossy().into_owned()).unwrap();
+            (name, path)
+        }
+
+        #[test]
+        fn an_open_from_inside_the_patch_does_not_deadlock() {
+            let (name, path) = temp_assembly("reentrant", b"original");
+            let reentrant_path = path.clone();
+            let builds = std::sync::Arc::new(AtomicUsize::new(0));
+            let counted = builds.clone();
+            intercept_assembly(&name, move |original| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                // Anything the patch does that opens a file (a log write, a
+                // read of a sibling assembly) re-enters the open hook.
+                assert!(redirect(reentrant_path.as_ptr()).is_none());
+                Ok([original, b" patched"].concat())
+            });
+
+            let (sender, receiver) = mpsc::channel();
+            let opened = path.clone();
+            std::thread::spawn(move || {
+                let _ = sender.send(redirect(opened.as_ptr()));
+            });
+            let served = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .expect("redirect deadlocked")
+                .expect("the target is redirected");
+            let bytes = std::fs::read(served.to_str().unwrap()).unwrap();
+            assert_eq!(bytes, b"original patched");
+
+            // Later opens reuse the rewritten copy.
+            assert_eq!(redirect(path.as_ptr()), Some(served));
+            assert_eq!(builds.load(Ordering::SeqCst), 1);
+            let _ = std::fs::remove_file(path.to_str().unwrap());
+        }
+
+        #[test]
+        fn a_panicking_patch_serves_the_original() {
+            let (name, path) = temp_assembly("panics", b"original");
+            intercept_assembly(&name, |_| panic!("patch failure"));
+            assert!(redirect(path.as_ptr()).is_none());
+            let _ = std::fs::remove_file(path.to_str().unwrap());
+        }
+
+        #[test]
+        fn other_files_are_not_redirected() {
+            let path = CString::new("/nonexistent/hao-rewrite-unregistered.dll").unwrap();
+            assert!(redirect(path.as_ptr()).is_none());
+            assert!(redirect(std::ptr::null()).is_none());
         }
     }
 }
@@ -354,11 +443,19 @@ mod tests {
         assert_eq!(body.instructions.last().unwrap().opcode, OpCode::Ret);
     }
 
+    /// A real `GodotSharp.dll` named by `HAO_GODOTSHARP`, or `None` (and a skip
+    /// notice) when the variable is unset.
+    fn godotsharp() -> Option<Vec<u8>> {
+        let Some(path) = std::env::var_os("HAO_GODOTSHARP") else {
+            eprintln!("skipping: set HAO_GODOTSHARP to a GodotSharp.dll to run");
+            return None;
+        };
+        Some(std::fs::read(&path).unwrap_or_else(|e| panic!("reading {path:?}: {e}")))
+    }
+
     #[test]
     fn roundtrip_size() {
-        let path = "/games/SteamLibrary/steamapps/common/Slay the Spire 2/data_sts2_linuxbsd_x86_64/GodotSharp.dll";
-        let Ok(original) = std::fs::read(path) else {
-            eprintln!("skipping: {path} not found");
+        let Some(original) = godotsharp() else {
             return;
         };
         let module = Module::from_bytes(&original).unwrap();
@@ -379,16 +476,15 @@ mod tests {
 
     #[test]
     fn patches_real_godotsharp() {
-        let path = "/games/SteamLibrary/steamapps/common/Slay the Spire 2/data_sts2_linuxbsd_x86_64/GodotSharp.dll";
-        let Ok(original) = std::fs::read(path) else {
-            eprintln!("skipping: {path} not found");
+        let Some(original) = godotsharp() else {
             return;
         };
+        // The library is only named in the P/Invoke, never loaded here.
         let patched = patch_call(
             &original,
             "Godot.SceneTree",
             "InvokeGodotClassMethod",
-            "/home/samm/src/projects/xur/target/release/libxur_stub.so",
+            "libhao_test_stub.so",
             "hao_godot_tick",
         )
         .expect("patch_call failed");
@@ -407,8 +503,8 @@ mod tests {
         );
         assert_eq!(impl_map.import_name, "hao_godot_tick");
         assert!(
-            impl_map.scope.get().name.contains("libxur_stub"),
-            "scope should reference libxur_stub.so, got: {}",
+            impl_map.scope.get().name.contains("libhao_test_stub"),
+            "scope should reference libhao_test_stub.so, got: {}",
             impl_map.scope.get().name
         );
 
