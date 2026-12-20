@@ -448,11 +448,18 @@ impl Blocks {
             });
         }
 
+        // A region end is half-open: when its block is dropped, the region now
+        // ends where the next surviving block starts.
+        let remap_end = |b: BlockId| -> BlockId {
+            (b..n)
+                .find(|&old| reachable[old])
+                .map_or(new_n, |old| new_id[old])
+        };
         for h in &mut self.handlers {
             h.try_start = remap(h.try_start);
-            h.try_end = remap(h.try_end);
+            h.try_end = remap_end(h.try_end);
             h.handler_start = remap(h.handler_start);
-            h.handler_end = remap(h.handler_end);
+            h.handler_end = remap_end(h.handler_end);
             if let HandlerClause::Filter(f) = &mut h.clause {
                 *f = remap(*f);
             }
@@ -588,5 +595,39 @@ mod tests {
 
         let round = blocks.to_body();
         assert_eq!(round.instructions, body.instructions);
+    }
+
+    /// A handler whose end boundary block is dropped ends where the next
+    /// surviving block starts, not at the end of the method (which would pull
+    /// the code after it into the handler).
+    #[test]
+    fn dropped_region_end_moves_to_the_next_survivor() {
+        let body = Emitter::build(|e| {
+            let (try_start, handler_start, dead, after) =
+                (e.label(), e.label(), e.label(), e.label());
+            e.mark(try_start);
+            e.op(OpCode::Nop);
+            e.branch(OpCode::Leave, after);
+            e.mark(handler_start);
+            e.op(OpCode::Pop);
+            e.branch(OpCode::Leave, after);
+            e.mark(dead);
+            e.ldc_i4(1);
+            e.op(OpCode::Pop);
+            e.branch(OpCode::Br, after);
+            e.mark(after);
+            e.ret();
+            e.exception_handler(None, try_start, handler_start, handler_start, dead);
+        });
+        let mut blocks = Blocks::from_body(&body);
+        assert!(blocks.remove_unreachable());
+        let out = blocks.to_body();
+        let handler = &out.exception_handlers[0];
+        let ret = out
+            .instructions
+            .iter()
+            .position(|i| i.opcode == OpCode::Ret)
+            .unwrap();
+        assert_eq!(handler.handler_end.0, ret, "the handler ends before `ret`");
     }
 }
