@@ -73,6 +73,35 @@ impl TypeDefOrRef {
         }
     }
 
+    /// The type definition behind this type, as [`resolve`](Self::resolve)
+    /// finds it, looking also through a generic instance (`Base<int>`) to its
+    /// generic type (`Base<T>`): what a walk up base types needs, where a
+    /// base is often a generic instance.
+    ///
+    /// ```
+    /// use hao::dotnet::entries::{TypeDefOrRef, TypeSpec};
+    /// use hao::dotnet::signature::TypeSig;
+    /// use hao::prelude::*;
+    ///
+    /// let mut module = Module::new("Bases", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let base = module.add_static_class("Bases", "Base`1").unwrap();
+    /// let instance = TypeDefOrRef::TypeSpec(Entry::new(TypeSpec {
+    ///     signature: TypeSig::GenericInst {
+    ///         generic: Box::new(TypeSig::Class(TypeDefOrRef::TypeDef(base.clone()))),
+    ///         args: vec![TypeSig::INT32],
+    ///     },
+    ///     custom_attributes: Vec::new(),
+    /// }));
+    /// assert_eq!(instance.resolve(), None);
+    /// assert_eq!(instance.resolve_definition(), Some(base));
+    /// ```
+    pub fn resolve_definition(&self) -> Option<Entry<TypeDef>> {
+        match self {
+            Self::TypeSpec(spec) => spec.get().signature.type_def_or_ref()?.resolve(),
+            other => other.resolve(),
+        }
+    }
+
     /// The matching [`WellKnown`] type, if hao knows it — resolving a constructed
     /// type (a `TypeSpec`, e.g. `IEnumerable<int>`) to its open generic type, so a
     /// member of an instantiated generic recognizes like one of the open type.
