@@ -87,6 +87,19 @@ impl<T> Rids<T> {
         self.map.insert(entry.key(), rid);
         rid
     }
+
+    /// Registers an entry owned through a list column (fields, methods,
+    /// params, ...), whose owner's run counts it once per listing. Listing one
+    /// entry twice would give it one row but shift every later run, so that
+    /// is an error rather than a silent reuse.
+    fn add_owned(&mut self, entry: &Entry<T>, table: &'static str) -> Result<u32> {
+        if self.get(entry).is_some() {
+            return Err(err(format!(
+                "a {table} entry is listed more than once (in one owner or in several)"
+            )));
+        }
+        Ok(self.add(entry))
+    }
 }
 
 #[derive(Default)]
@@ -223,12 +236,12 @@ impl<'m> ModuleWriter<'m> {
         }
     }
 
-    fn string(&mut self, value: &str) -> StringsStreamOffset {
-        StringsStreamOffset(self.strings.add(value))
+    fn string(&mut self, value: &str) -> Result<StringsStreamOffset> {
+        Ok(StringsStreamOffset(self.strings.add(value)?))
     }
 
-    fn blob(&mut self, value: &[u8]) -> BlobStreamOffset {
-        BlobStreamOffset(self.blobs.add(value))
+    fn blob(&mut self, value: &[u8]) -> Result<BlobStreamOffset> {
+        Ok(BlobStreamOffset(self.blobs.add(value)?))
     }
 
     fn sig_blob(
@@ -238,7 +251,7 @@ impl<'m> ModuleWriter<'m> {
         let mut w = SignatureWriter::new(self);
         f(&mut w)?;
         let bytes = w.finish();
-        Ok(self.blob(&bytes))
+        self.blob(&bytes)
     }
 
     fn type_def_rid(&self, ty: &Entry<TypeDef>) -> Result<u32> {
@@ -315,7 +328,7 @@ impl<'m> ModuleWriter<'m> {
                     CodedToken::new(CustomAttributeTypeToken::MemberRef, self.member_refs.add(m))
                 }
             };
-            let value = self.blob(&attribute.value);
+            let value = self.blob(&attribute.value)?;
             self.rows.custom_attribute.push(CustomAttributeTableRow {
                 parent: CodedToken::new(parent, rid),
                 ty,
@@ -325,9 +338,14 @@ impl<'m> ModuleWriter<'m> {
         Ok(())
     }
 
-    fn constant(&mut self, parent: HasConstantToken, rid: u32, constant: &Option<Constant>) {
+    fn constant(
+        &mut self,
+        parent: HasConstantToken,
+        rid: u32,
+        constant: &Option<Constant>,
+    ) -> Result<()> {
         if let Some(c) = constant {
-            let value = self.blob(&c.value);
+            let value = self.blob(&c.value)?;
             self.rows.constant.push(ConstantTableRow {
                 ty: c.element_type as u8,
                 padding: 0,
@@ -335,21 +353,33 @@ impl<'m> ModuleWriter<'m> {
                 value,
             });
         }
+        Ok(())
     }
 
-    fn marshal(&mut self, parent: HasFieldMarshalToken, rid: u32, marshal: &Option<Vec<u8>>) {
+    fn marshal(
+        &mut self,
+        parent: HasFieldMarshalToken,
+        rid: u32,
+        marshal: &Option<Vec<u8>>,
+    ) -> Result<()> {
         if let Some(m) = marshal {
-            let native_type = self.blob(m);
+            let native_type = self.blob(m)?;
             self.rows.field_marshal.push(FieldMarshalTableRow {
                 parent: CodedToken::new(parent, rid),
                 native_type,
             });
         }
+        Ok(())
     }
 
-    fn impl_map(&mut self, target: MemberForwardedToken, rid: u32, impl_map: &Option<ImplMap>) {
+    fn impl_map(
+        &mut self,
+        target: MemberForwardedToken,
+        rid: u32,
+        impl_map: &Option<ImplMap>,
+    ) -> Result<()> {
         if let Some(m) = impl_map {
-            let import_name = self.string(&m.import_name);
+            let import_name = self.string(&m.import_name)?;
             let import_scope = ModuleRefTableOffset(self.module_refs.add(&m.scope));
             self.rows.impl_map.push(ImplMapTableRow {
                 mapping_flags: m.flags,
@@ -358,6 +388,7 @@ impl<'m> ModuleWriter<'m> {
                 import_scope,
             });
         }
+        Ok(())
     }
 
     fn stand_alone_sig(&mut self, signature: BlobStreamOffset) -> u32 {
@@ -383,25 +414,25 @@ impl<'m> ModuleWriter<'m> {
         };
 
         for ty in &types {
-            self.type_defs.add(ty);
+            self.type_defs.add_owned(ty, "TypeDef")?;
             let ty = ty.get();
             for f in &ty.fields {
-                self.fields.add(f);
+                self.fields.add_owned(f, "Field")?;
             }
             for m in &ty.methods {
-                self.methods.add(m);
+                self.methods.add_owned(m, "Method")?;
                 let method = m.get();
                 let mut params: Vec<&Entry<Param>> = method.params.iter().collect();
                 params.sort_by_key(|p| p.get().sequence);
                 for p in params {
-                    self.params.add(p);
+                    self.params.add_owned(p, "Param")?;
                 }
             }
             for p in &ty.properties {
-                self.properties.add(p);
+                self.properties.add_owned(p, "Property")?;
             }
             for e in &ty.events {
-                self.events.add(e);
+                self.events.add_owned(e, "Event")?;
             }
         }
         for e in preserve::order(&module.assembly_refs, preserve) {
@@ -433,7 +464,7 @@ impl<'m> ModuleWriter<'m> {
             let m = module.module.get();
             let row = ModulesTableRow {
                 generation: m.generation,
-                name: self.string(&m.name),
+                name: self.string(&m.name)?,
                 mvid: GuidStreamOffset(self.guids.add(&m.mvid)),
                 enc_id: GuidStreamOffset(self.guids.add(&m.enc_id)),
                 enc_base_id: GuidStreamOffset(self.guids.add(&m.enc_base_id)),
@@ -452,8 +483,8 @@ impl<'m> ModuleWriter<'m> {
             };
             let row = TypeDefTableRow {
                 flags: ty.flags,
-                name: self.string(&ty.name),
-                namespace: self.string(&ty.namespace),
+                name: self.string(&ty.name)?,
+                namespace: self.string(&ty.namespace)?,
                 extends,
                 field_list: FieldTableOffset(field_cursor),
                 method_list: MethodTableOffset(method_cursor),
@@ -469,7 +500,7 @@ impl<'m> ModuleWriter<'m> {
             let signature = self.sig_blob(|w| w.write_field_sig(&f.signature))?;
             let row = FieldTableRow {
                 flags: f.flags,
-                name: self.string(&f.name),
+                name: self.string(&f.name)?,
                 signature,
             };
             self.rows.field.push(row);
@@ -499,7 +530,7 @@ impl<'m> ModuleWriter<'m> {
                 rva,
                 impl_flags: m.impl_flags,
                 flags: m.flags,
-                name: self.string(&m.name),
+                name: self.string(&m.name)?,
                 signature,
                 param_list: ParamTableOffset(param_cursor),
             };
@@ -513,7 +544,7 @@ impl<'m> ModuleWriter<'m> {
             let row = ParamTableRow {
                 flags: p.flags,
                 sequence: p.sequence,
-                name: self.string(&p.name),
+                name: self.string(&p.name)?,
             };
             self.rows.param.push(row);
         }
@@ -543,7 +574,7 @@ impl<'m> ModuleWriter<'m> {
                 number: g.number,
                 flags: g.flags,
                 owner: *owner,
-                name: self.string(&g.name),
+                name: self.string(&g.name)?,
                 kind: None,
             };
             self.rows.generic_param.push(row);
@@ -612,9 +643,9 @@ impl<'m> ModuleWriter<'m> {
             let field = self.fields.list[i].clone();
             let rid = i as u32 + 1;
             let f = field.get();
-            self.constant(HasConstantToken::Field, rid, &f.constant);
-            self.marshal(HasFieldMarshalToken::Field, rid, &f.marshal);
-            self.impl_map(MemberForwardedToken::Field, rid, &f.impl_map);
+            self.constant(HasConstantToken::Field, rid, &f.constant)?;
+            self.marshal(HasFieldMarshalToken::Field, rid, &f.marshal)?;
+            self.impl_map(MemberForwardedToken::Field, rid, &f.impl_map)?;
             if let Some(offset) = f.offset {
                 self.rows.field_layout.push(FieldLayoutTableRow {
                     offset,
@@ -631,7 +662,7 @@ impl<'m> ModuleWriter<'m> {
             let method = self.methods.list[i].clone();
             let rid = i as u32 + 1;
             let m = method.get();
-            self.impl_map(MemberForwardedToken::Method, rid, &m.impl_map);
+            self.impl_map(MemberForwardedToken::Method, rid, &m.impl_map)?;
             for s in &m.security {
                 security.push((HasDeclSecurityToken::Method, rid, s.clone()));
             }
@@ -642,8 +673,8 @@ impl<'m> ModuleWriter<'m> {
             let param = self.params.list[i].clone();
             let rid = i as u32 + 1;
             let p = param.get();
-            self.constant(HasConstantToken::Param, rid, &p.constant);
-            self.marshal(HasFieldMarshalToken::Param, rid, &p.marshal);
+            self.constant(HasConstantToken::Param, rid, &p.constant)?;
+            self.marshal(HasFieldMarshalToken::Param, rid, &p.marshal)?;
             self.custom_attributes(HasCustomAttributeToken::Param, rid, &p.custom_attributes)?;
         }
 
@@ -654,11 +685,11 @@ impl<'m> ModuleWriter<'m> {
             let signature = self.sig_blob(|w| w.write_property_sig(&p.signature))?;
             let row = PropertyTableRow {
                 prop_flags: p.flags,
-                name: self.string(&p.name),
+                name: self.string(&p.name)?,
                 ty: signature,
             };
             self.rows.property.push(row);
-            self.constant(HasConstantToken::Property, rid, &p.constant);
+            self.constant(HasConstantToken::Property, rid, &p.constant)?;
             let association = CodedToken::new(HasSemanticToken::Property, rid);
             let semantics = p
                 .setter
@@ -690,7 +721,7 @@ impl<'m> ModuleWriter<'m> {
             };
             let row = EventTableRow {
                 event_flags: e.flags,
-                name: self.string(&e.name),
+                name: self.string(&e.name)?,
                 event_type,
             };
             self.rows.event.push(row);
@@ -751,9 +782,9 @@ impl<'m> ModuleWriter<'m> {
                 build_number: a.version.build,
                 revision_number: a.version.revision,
                 flags: a.flags,
-                public_key: self.blob(&a.public_key),
-                name: self.string(&a.name),
-                locale: self.string(&a.culture),
+                public_key: self.blob(&a.public_key)?,
+                name: self.string(&a.name)?,
+                locale: self.string(&a.culture)?,
             };
             self.rows.assembly.push(row);
             for s in &a.security {
@@ -781,7 +812,7 @@ impl<'m> ModuleWriter<'m> {
             let row = ManifestResourceTableRow {
                 offset,
                 flags: r.flags,
-                name: self.string(&r.name),
+                name: self.string(&r.name)?,
                 implementation,
             };
             self.rows.manifest_resource.push(row);
@@ -811,10 +842,10 @@ impl<'m> ModuleWriter<'m> {
                     build_number: a.version.build,
                     revision_number: a.version.revision,
                     flags: a.flags,
-                    public_key_or_token: self.blob(&a.public_key_or_token),
-                    name: self.string(&a.name),
-                    locale: self.string(&a.culture),
-                    hash_value: self.blob(&a.hash_value),
+                    public_key_or_token: self.blob(&a.public_key_or_token)?,
+                    name: self.string(&a.name)?,
+                    locale: self.string(&a.culture)?,
+                    hash_value: self.blob(&a.hash_value)?,
                 };
                 self.rows.assembly_ref.push(row);
                 self.custom_attributes(
@@ -830,7 +861,7 @@ impl<'m> ModuleWriter<'m> {
                 let entry = self.module_refs.list[rid as usize - 1].clone();
                 let m = entry.get();
                 let row = ModuleRefTableRow {
-                    name: self.string(&m.name),
+                    name: self.string(&m.name)?,
                 };
                 self.rows.module_ref.push(row);
                 self.custom_attributes(
@@ -863,8 +894,8 @@ impl<'m> ModuleWriter<'m> {
                 };
                 let row = TypeRefTableRow {
                     resolution_scope,
-                    name: self.string(&t.name),
-                    namespace: self.string(&t.namespace),
+                    name: self.string(&t.name)?,
+                    namespace: self.string(&t.namespace)?,
                 };
                 self.rows.type_ref.push(row);
                 self.custom_attributes(
@@ -915,7 +946,7 @@ impl<'m> ModuleWriter<'m> {
                 let signature = self.sig_blob(|w| w.write_member_ref_sig(&m.signature))?;
                 let row = MemberRefTableRow {
                     class,
-                    name: self.string(&m.name),
+                    name: self.string(&m.name)?,
                     signature,
                 };
                 self.rows.member_ref.push(row);
@@ -951,8 +982,8 @@ impl<'m> ModuleWriter<'m> {
                 let f = entry.get();
                 let row = FileTableRow {
                     flags: f.flags,
-                    name: self.string(&f.name),
-                    hash_value: self.blob(&f.hash_value),
+                    name: self.string(&f.name)?,
+                    hash_value: self.blob(&f.hash_value)?,
                 };
                 self.rows.file.push(row);
                 self.custom_attributes(HasCustomAttributeToken::File, rid, &f.custom_attributes)?;
@@ -967,8 +998,8 @@ impl<'m> ModuleWriter<'m> {
                 let row = ExportedTypeTableRow {
                     flags: e.flags,
                     type_def_id: e.type_def_id,
-                    type_name: self.string(&e.name),
-                    type_namespace: self.string(&e.namespace),
+                    type_name: self.string(&e.name)?,
+                    type_namespace: self.string(&e.namespace)?,
                     implementation,
                 };
                 self.rows.exported_type.push(row);
@@ -992,7 +1023,7 @@ impl<'m> ModuleWriter<'m> {
     ) -> Result<()> {
         security.sort_by_key(|(target, rid, _)| CodedToken::new(*target, *rid).encode());
         for (target, rid, s) in security {
-            let permission_set = self.blob(&s.permission_set);
+            let permission_set = self.blob(&s.permission_set)?;
             self.rows.decl_security.push(DeclSecurityTableRow {
                 action: s.action,
                 parent: CodedToken::new(target, rid),
@@ -1345,12 +1376,12 @@ impl BodyEncoder for ModuleWriter<'_> {
     }
 
     fn user_string(&mut self, value: &str) -> Result<u32> {
-        let offset = self.user_strings.add(value);
+        let offset = self.user_strings.add(value)?;
         self.user_string_token(offset)
     }
 
     fn user_string_utf16(&mut self, units: &[u16]) -> Result<u32> {
-        let offset = self.user_strings.add_utf16(units);
+        let offset = self.user_strings.add_utf16(units)?;
         self.user_string_token(offset)
     }
 

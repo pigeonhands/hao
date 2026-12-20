@@ -386,7 +386,7 @@ impl Rows {
 ///     fn on_metadata(&mut self, md: &mut MetadataEdit) -> hao::error::Result<()> {
 ///         // Append an un-deduplicated blob (a real heap entry, but stored even
 ///         // if identical bytes already exist) and a decoy TypeRef row.
-///         let _offset = md.add_blob_no_dedup(b"decoy");
+///         let _offset = md.add_blob_no_dedup(b"decoy")?;
 ///         md.duplicate_last_row(MetadataTable::TypeRef);
 ///         Ok(())
 ///     }
@@ -531,14 +531,18 @@ impl MetadataEdit<'_> {
 
     /// Appends a length-prefixed blob to the `#Blob` heap **without** going
     /// through deduplication, so identical bytes already present are stored a
-    /// second time. Returns the blob's heap offset.
-    pub fn add_blob_no_dedup(&mut self, bytes: &[u8]) -> u32 {
+    /// second time. Returns the blob's heap offset; errors if the blob is too
+    /// long for a compressed length prefix.
+    pub fn add_blob_no_dedup(&mut self, bytes: &[u8]) -> Result<u32> {
         self.blobs.add_no_dedup(bytes)
     }
 
     /// Appends a NUL-terminated string to the `#Strings` heap **without**
-    /// deduplication. Returns the string's heap offset.
-    pub fn add_string_no_dedup(&mut self, value: &str) -> u32 {
+    /// deduplication. Returns the string's heap offset; errors if `value`
+    /// contains a NUL, which would end the entry early (use
+    /// [`push_raw_string_bytes`](Self::push_raw_string_bytes) to place one
+    /// deliberately).
+    pub fn add_string_no_dedup(&mut self, value: &str) -> Result<u32> {
         self.strings.add_no_dedup(value)
     }
 
