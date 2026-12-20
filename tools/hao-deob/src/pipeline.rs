@@ -2,9 +2,8 @@
 //! outcome, the [`Pipeline`] that selects which deobfuscators run, and the
 //! [`deobfuscate`] convenience entry point.
 //!
-//! This mirrors de4dot's `IDeobfuscator` lifecycle: each protector contributes a
-//! [`Deobfuscator`] that first *detects* whether a module is its output and then
-//! *deobfuscates* it. A [`Pipeline`] runs each deobfuscator that detects the
+//! Each protector contributes a [`Deobfuscator`] that first *detects* whether a
+//! module is its output and then *deobfuscates* it. A [`Pipeline`] runs each deobfuscator that detects the
 //! module, then protector-agnostic cleanup over every method.
 //!
 //! ```no_run

@@ -4,8 +4,7 @@
 //! When every argument to a call is known ([`crate::engine::emul`]) and a [`CallResolver`]
 //! recognizes the callee as a pure function, the call is replaced in place by
 //! `pop`s that discard the (now dead) arguments followed by a load of the result.
-//! This is de4dot's `MethodReturnValueInliner`/`StringInliner` mechanism, and the
-//! seam the ConfuserEx constant/string decrypters plug into: a protector-specific
+//! This is the seam the constant/string decrypters plug into: a protector-specific
 //! resolver reproduces the decryption, and this pass does the rewriting.
 
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};

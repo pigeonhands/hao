@@ -4,7 +4,7 @@
 //! cleaned module that can be written back out. Everything is static (abstract
 //! interpretation + algorithm reimplementation); it never executes the target.
 //!
-//! The crate is split into layers, mirroring de4dot's proven architecture:
+//! The crate is split into layers:
 //!
 //! - [`engine`] — the protector-agnostic machinery: a mutable basic-block graph
 //!   ([`engine::blocks`]) that round-trips to IL, the emulator, and the

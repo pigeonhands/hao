@@ -4,7 +4,7 @@
 //! is far easier on a block graph than on a flat instruction list, so the engine
 //! converts each [`MethodBody`] into [`Blocks`], rewrites it, and converts back.
 //!
-//! The model follows de4dot's `de4dot.blocks`: a method is a list of [`Block`]s,
+//! A method is a list of [`Block`]s,
 //! each ending in at most one control-flow instruction, with explicit `targets`
 //! and `fall_through` edges (and `sources` for predecessors). Branch *operands*
 //! are recomputed from the edges on [`Blocks::to_body`], so moving, merging or

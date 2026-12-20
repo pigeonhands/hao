@@ -1,6 +1,6 @@
 //! Local-variable and `nop` pruning over the [`blocks`](crate::engine::blocks)
 //! graph — the final cosmetic cleanup, run after the value/control-flow passes
-//! reach their fixpoint (de4dot does the same before writing a method back).
+//! reach their fixpoint, just before a method is written back.
 //!
 //! Once dead stores are demoted and dead blocks removed, a flattened method is
 //! typically left with locals nothing references any more (the dispatcher's state

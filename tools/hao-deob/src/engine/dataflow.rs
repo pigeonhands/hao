@@ -26,8 +26,8 @@
 //!
 //! The analysis is parametric over the lattice only through [`Lattice::merge`] and
 //! the emulator transfer function; the worklist, the state threading and the
-//! join-at-edges logic are value-agnostic. A later precision upgrade — de4dot's
-//! per-bit "valid mask", or full symbolic expressions — slots in by enriching the
+//! join-at-edges logic are value-agnostic. A later precision upgrade — a per-bit
+//! "valid mask", or full symbolic expressions — slots in by enriching the
 //! value domain and its join *without touching the fixpoint*:
 //!
 //! - today a slot is concrete-or-`Unknown` ([`Value`]), and two differing
