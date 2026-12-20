@@ -39,8 +39,10 @@ impl Module {
     /// The PDB's MethodDebugInformation table is indexed 1:1 with the PE's
     /// MethodDef table, so a row is matched to the method with the same RID.
     /// Methods with no debug info, or with no loaded body to resolve offsets
-    /// against, are left untouched. Errors if a sequence point or scope bound
-    /// does not land on an instruction boundary.
+    /// against, are left untouched. A method whose points span several source
+    /// documents keeps the one its points start in; points in the others stay
+    /// as hidden points. Errors if a sequence point or scope bound does not land
+    /// on an instruction boundary.
     pub fn attach_pdb(&mut self, pdb: &[u8]) -> Result<()> {
         let pdb = PortablePdb::from_bytes(pdb)?;
         let documents = pdb.documents();
@@ -90,13 +92,18 @@ impl Module {
                 continue;
             }
 
-            let document = if method_debug.document.0 != 0 {
-                documents
-                    .get(method_debug.document.0 as usize - 1)
+            // The model keeps one document per method: the row's, or for a
+            // method spanning several, the one its points start in.
+            let document_rid = match method_debug.document.0 {
+                0 => sequence_points.first().map_or(0, |p| p.document),
+                rid => rid,
+            };
+            let document = match document_rid {
+                0 => None,
+                rid => documents
+                    .get(rid as usize - 1)
                     .map(|d| pdb.document(d))
-                    .transpose()?
-            } else {
-                None
+                    .transpose()?,
             };
 
             let mut guard = method.get_mut();
@@ -116,9 +123,11 @@ impl Module {
             let points = sequence_points
                 .iter()
                 .map(|p| {
+                    // A point in another document would be read against the
+                    // method's one, so it keeps its IL boundary but no source.
                     Ok(SequencePoint {
                         instruction: index_of(p.il_offset)?,
-                        span: p.span,
+                        span: p.span.filter(|_| p.document == document_rid),
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;

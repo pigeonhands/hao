@@ -306,10 +306,11 @@ impl<'a> PortablePdb<'a> {
         })
     }
 
-    /// Decodes a method's sequence points: the IL byte offset of each point and
-    /// its source span (`None` for a hidden point). A method with no points
-    /// (blob offset 0) yields an empty list. A single source document is assumed
-    /// (as hao's writer emits); document-change records are not handled.
+    /// Decodes a method's sequence points: the IL byte offset of each point, the
+    /// Document row it is in, and its source span (`None` for a hidden point).
+    /// A method with no points (blob offset 0) yields an empty list. A method
+    /// spanning several documents has a nil `row.document`; its blob then names
+    /// the initial document and carries document-change records.
     pub fn sequence_points(
         &self,
         row: &MethodDebugInformationTableRow,
@@ -317,7 +318,7 @@ impl<'a> PortablePdb<'a> {
         if row.sequence_points.0 == 0 {
             return Ok(Vec::new());
         }
-        decode_sequence_points(self.blobs.read_blob(row.sequence_points.0)?)
+        decode_sequence_points(self.blobs.read_blob(row.sequence_points.0)?, row.document.0)
     }
 
     /// Decodes a CustomDebugInformation row: what it is attached to, its
@@ -356,6 +357,8 @@ pub struct CustomDebugInfo<'a> {
 pub struct SequencePointInfo {
     /// IL byte offset of the point.
     pub il_offset: u32,
+    /// 1-based Document table row the point's source is in.
+    pub document: u32,
     /// Source span, or `None` for a hidden point.
     pub span: Option<SourceSpan>,
 }
@@ -400,21 +403,32 @@ impl<'a> BlobCursor<'a> {
 }
 
 /// Decodes a sequence-points blob, the inverse of the writer's
-/// `encode_sequence_points`. Single-document: the LocalSignature header is read
-/// and discarded, and document-change records are not handled.
-fn decode_sequence_points(blob: &[u8]) -> Result<Vec<SequencePointInfo>> {
+/// `encode_sequence_points`. `method_document` is the MethodDebugInformation
+/// row's Document column; when it is nil the blob header names the initial
+/// document. A record with ΔIL 0 after the first switches the document.
+fn decode_sequence_points(blob: &[u8], method_document: u32) -> Result<Vec<SequencePointInfo>> {
+    let malformed = || HaoError::BadImageFormat("sequence point out of range in a PDB blob");
     let mut cursor = BlobCursor::new(blob);
-    let _local_signature = cursor.read_u32()?; // header
+    let _local_signature = cursor.read_u32()?;
+    let mut document = if method_document == 0 {
+        cursor.read_u32()?
+    } else {
+        method_document
+    };
     let mut points = Vec::new();
     let mut il_offset = 0u32;
     let mut prev_start: Option<(u32, u16)> = None;
     let mut first = true;
     while !cursor.at_end() {
         let delta_il = cursor.read_u32()?;
+        if !first && delta_il == 0 {
+            document = cursor.read_u32()?;
+            continue;
+        }
         il_offset = if first {
             delta_il
         } else {
-            il_offset.saturating_add(delta_il)
+            il_offset.checked_add(delta_il).ok_or_else(malformed)?
         };
         first = false;
 
@@ -422,38 +436,109 @@ fn decode_sequence_points(blob: &[u8]) -> Result<Vec<SequencePointInfo>> {
         // ΔColumns is unsigned when ΔLines is 0 (a single-line span), signed
         // otherwise — exactly how the writer chose to encode it.
         let delta_columns = if delta_lines == 0 {
-            cursor.read_u32()? as i32
+            i64::from(cursor.read_u32()?)
         } else {
-            cursor.read_i32()?
+            i64::from(cursor.read_i32()?)
         };
 
         // A hidden point is ΔLines = 0 and ΔColumns = 0, with no line/column.
         if delta_lines == 0 && delta_columns == 0 {
             points.push(SequencePointInfo {
                 il_offset,
+                document,
                 span: None,
             });
             continue;
         }
 
         let (start_line, start_column) = match prev_start {
-            None => (cursor.read_u32()?, cursor.read_u32()? as u16),
+            None => (i64::from(cursor.read_u32()?), i64::from(cursor.read_u32()?)),
             Some((line, column)) => (
-                (line as i32 + cursor.read_i32()?) as u32,
-                (column as i32 + cursor.read_i32()?) as u16,
+                i64::from(line) + i64::from(cursor.read_i32()?),
+                i64::from(column) + i64::from(cursor.read_i32()?),
             ),
         };
+        let start_line = u32::try_from(start_line).map_err(|_| malformed())?;
+        let start_column = u16::try_from(start_column).map_err(|_| malformed())?;
         prev_start = Some((start_line, start_column));
 
         points.push(SequencePointInfo {
             il_offset,
+            document,
             span: Some(SourceSpan {
                 start_line,
                 start_column,
-                end_line: (start_line as i32 + delta_lines as i32) as u32,
-                end_column: (start_column as i32 + delta_columns) as u16,
+                end_line: u32::try_from(i64::from(start_line) + i64::from(delta_lines))
+                    .map_err(|_| malformed())?,
+                end_column: u16::try_from(i64::from(start_column) + delta_columns)
+                    .map_err(|_| malformed())?,
             }),
         });
     }
     Ok(points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compressed(values: &[u32]) -> Vec<u8> {
+        let mut blob = Vec::new();
+        for &value in values {
+            crate::dotnet::signature::encode_compressed_u32(&mut blob, value).unwrap();
+        }
+        blob
+    }
+
+    #[test]
+    fn nil_document_column_reads_the_initial_document() {
+        // LocalSignature 0, InitialDocument 2, then one point at IL 0: line 5,
+        // columns 1..3.
+        let blob = compressed(&[0, 2, 0, 0, 2, 5, 1]);
+        let points = decode_sequence_points(&blob, 0).unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0].document, 2);
+        let span = points[0].span.unwrap();
+        assert_eq!(
+            (span.start_line, span.start_column, span.end_column),
+            (5, 1, 3)
+        );
+    }
+
+    #[test]
+    fn document_record_switches_the_document() {
+        // Document 1: point at IL 0 (line 5). Document record → 3. Point at
+        // IL 4 (ΔLines 0, ΔColumns 2, start Δline +1 → line 6, Δcol 0).
+        let mut blob = compressed(&[0, 1, 0, 0, 2, 5, 1]);
+        blob.extend(compressed(&[0, 3, 4, 0, 2]));
+        blob.extend([2, 0]); // signed +1, signed 0
+        let points = decode_sequence_points(&blob, 0).unwrap();
+        let summary: Vec<(u32, u32, u32)> = points
+            .iter()
+            .map(|p| (p.il_offset, p.document, p.span.unwrap().start_line))
+            .collect();
+        assert_eq!(summary, [(0, 1, 5), (4, 3, 6)]);
+    }
+
+    #[test]
+    fn out_of_range_lines_are_an_error_not_a_wrap() {
+        // Line 1, then a point whose start line moves by -5 (signed 0x77).
+        let mut blob = compressed(&[0, 0, 0, 1, 1, 1]);
+        blob.extend(compressed(&[1, 0, 1]));
+        blob.extend([0x77, 0x00]);
+        assert!(decode_sequence_points(&blob, 1).is_err());
+
+        // Start lines that keep climbing by the largest signed delta pass the
+        // u32 range (and the i32 one before it).
+        let mut blob = compressed(&[0, 0, 0, 1, 0x1FFF_FFFF, 1]);
+        for _ in 0..20 {
+            blob.extend(compressed(&[1, 0, 1]));
+            blob.extend([0xDF, 0xFF, 0xFF, 0xFE, 0x00]); // signed +0x0FFF_FFFF, then 0
+        }
+        assert!(decode_sequence_points(&blob, 1).is_err());
+
+        // End column past u16.
+        let blob = compressed(&[0, 0, 0, 0xFFFF, 1, 0xFFFF]);
+        assert!(decode_sequence_points(&blob, 1).is_err());
+    }
 }

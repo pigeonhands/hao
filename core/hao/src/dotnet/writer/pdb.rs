@@ -18,7 +18,7 @@ use super::heaps::{BlobHeap, GuidHeap, StringsHeap, UserStringHeap};
 use super::{pad4, serialize_metadata_root, ModuleWriter};
 use crate::dotnet::il::{body_il_offsets, Document, SequencePoint, SourceSpan};
 use crate::dotnet::signature::encode_compressed_u32;
-use crate::error::Result;
+use crate::error::{HaoError, Result};
 
 /// Portable-PDB table numbers (ECMA-335 Portable PDB, bits in the tables-stream
 /// `Valid` mask).
@@ -134,8 +134,15 @@ impl ModuleWriter<'_> {
             };
             let sequence_points = if debug.sequence_points.is_empty() {
                 0
+            } else if document == 0 {
+                // A nil Document column would make the blob open with an
+                // InitialDocument, and there is no document to name.
+                return Err(HaoError::WriteError(format!(
+                    "method {} has sequence points but no source document",
+                    method.name
+                )));
             } else {
-                let blob = encode_sequence_points(&debug.sequence_points, &offsets);
+                let blob = encode_sequence_points(&debug.sequence_points, &offsets)?;
                 blobs.add(&blob)
             };
             method_debug.push(MethodDebugRow {
@@ -349,63 +356,76 @@ fn build_tables_stream(
 }
 
 /// Encodes a method's sequence points blob (ECMA-335 Portable PDB). `offsets`
-/// maps instruction index to IL byte offset. A single document per method is
-/// assumed (MethodDebugInformation.Document is set), so no document records or
-/// initial-document header field are emitted.
-fn encode_sequence_points(points: &[SequencePoint], offsets: &[u32]) -> Vec<u8> {
+/// maps instruction index to IL byte offset. The method's one document is set
+/// in MethodDebugInformation.Document, so the blob has no InitialDocument and
+/// no document records. Points sharing an IL offset collapse to the last one,
+/// since a second record at the same offset would read as a document record.
+fn encode_sequence_points(points: &[SequencePoint], offsets: &[u32]) -> Result<Vec<u8>> {
     let mut resolved: Vec<(u32, Option<SourceSpan>)> = points
         .iter()
         .map(|p| (offsets.get(p.instruction).copied().unwrap_or(0), p.span))
         .collect();
+    // Stable, so of the points at one offset the last added stays last.
     resolved.sort_by_key(|(il, _)| *il);
+    let mut deduped: Vec<(u32, Option<SourceSpan>)> = Vec::with_capacity(resolved.len());
+    for point in resolved {
+        match deduped.last_mut() {
+            Some(last) if last.0 == point.0 => *last = point,
+            Some(_) | None => deduped.push(point),
+        }
+    }
 
     let mut buf = Vec::new();
     // Header: LocalSignature RID. Left 0 (the field is informational — local
     // names come from the LocalVariable table, which the writer emits directly).
-    encode_compressed_u32(&mut buf, 0).unwrap();
+    encode_compressed_u32(&mut buf, 0)?;
 
     let mut first = true;
     let mut prev_il = 0u32;
     let mut prev_start: Option<(u32, u16)> = None;
-    for (il, span) in resolved {
-        if first {
-            encode_compressed_u32(&mut buf, il).unwrap();
-        } else {
-            encode_compressed_u32(&mut buf, il.saturating_sub(prev_il)).unwrap();
-        }
+    for (il, span) in deduped {
+        encode_compressed_u32(&mut buf, if first { il } else { il - prev_il })?;
         prev_il = il;
         first = false;
 
         match span {
             // A hidden point is ΔLines = 0, ΔColumns = 0 and nothing else.
             None => {
-                encode_compressed_u32(&mut buf, 0).unwrap();
-                encode_compressed_u32(&mut buf, 0).unwrap();
+                encode_compressed_u32(&mut buf, 0)?;
+                encode_compressed_u32(&mut buf, 0)?;
             }
             Some(s) => {
-                let delta_lines = s.end_line - s.start_line;
+                let delta_lines = s.end_line.checked_sub(s.start_line).ok_or_else(|| {
+                    HaoError::WriteError(format!("sequence point ends before it starts: {s:?}"))
+                })?;
                 let delta_columns = s.end_column as i32 - s.start_column as i32;
-                encode_compressed_u32(&mut buf, delta_lines).unwrap();
+                if delta_lines == 0 && delta_columns <= 0 {
+                    // Zero would read as a hidden point, negative can't be stored.
+                    return Err(HaoError::WriteError(format!(
+                        "single-line sequence point must end after its start column: {s:?}"
+                    )));
+                }
+                encode_compressed_u32(&mut buf, delta_lines)?;
                 if delta_lines == 0 {
-                    encode_compressed_u32(&mut buf, delta_columns as u32).unwrap();
+                    encode_compressed_u32(&mut buf, delta_columns as u32)?;
                 } else {
-                    encode_compressed_i32(&mut buf, delta_columns);
+                    encode_compressed_i32(&mut buf, delta_columns)?;
                 }
                 match prev_start {
                     None => {
-                        encode_compressed_u32(&mut buf, s.start_line).unwrap();
-                        encode_compressed_u32(&mut buf, s.start_column as u32).unwrap();
+                        encode_compressed_u32(&mut buf, s.start_line)?;
+                        encode_compressed_u32(&mut buf, s.start_column as u32)?;
                     }
                     Some((pl, pc)) => {
-                        encode_compressed_i32(&mut buf, s.start_line as i32 - pl as i32);
-                        encode_compressed_i32(&mut buf, s.start_column as i32 - pc as i32);
+                        encode_compressed_i32(&mut buf, s.start_line as i32 - pl as i32)?;
+                        encode_compressed_i32(&mut buf, s.start_column as i32 - pc as i32)?;
                     }
                 }
                 prev_start = Some((s.start_line, s.start_column));
             }
         }
     }
-    buf
+    Ok(buf)
 }
 
 /// Writes `value` as a 2- or 4-byte little-endian column.
@@ -418,12 +438,13 @@ fn push_sized(buf: &mut Vec<u8>, value: u32, big: bool) {
 }
 
 /// ECMA-335 compressed *signed* integer (II.23.2), matching the signature
-/// writer's encoding.
-fn encode_compressed_i32(buf: &mut Vec<u8>, value: i32) {
+/// writer's encoding. Errors past the 29-bit range.
+fn encode_compressed_i32(buf: &mut Vec<u8>, value: i32) -> Result<()> {
     let (raw, bits) = match value {
         -0x40..=0x3F => ((value as u32) & 0x7F, 7),
         -0x2000..=0x1FFF => ((value as u32) & 0x3FFF, 14),
-        _ => ((value as u32) & 0x1FFF_FFFF, 29),
+        -0x1000_0000..=0x0FFF_FFFF => ((value as u32) & 0x1FFF_FFFF, 29),
+        _ => return Err(HaoError::ValueTooLarge("compressed signed integer")),
     };
     let mask = (1u32 << bits) - 1;
     let rotated = ((raw << 1) & mask) | (raw >> (bits - 1));
@@ -432,6 +453,7 @@ fn encode_compressed_i32(buf: &mut Vec<u8>, value: i32) {
         14 => buf.extend_from_slice(&((rotated as u16) | 0x8000).to_be_bytes()),
         _ => buf.extend_from_slice(&(rotated | 0xC000_0000).to_be_bytes()),
     }
+    Ok(())
 }
 
 /// A deterministic (non-cryptographic) 20-byte PDB id folded from `bytes`, so
@@ -759,5 +781,87 @@ mod tests {
             strings.windows(6).any(|w| w == b"answer"),
             "the local's name is in #Strings"
         );
+    }
+    /// A module with one static method `M` whose body `build_body` emits.
+    fn module_with_body(build_body: impl FnOnce(&mut Emitter)) -> Module {
+        let mut module = Module::new("Points", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let program = module.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "Points",
+            "Program",
+            Some(object),
+        ));
+        program.add_method(
+            Method::public_static("M", MethodSig::new_static(TypeSig::VOID, vec![]))
+                .with_body(Emitter::build(build_body)),
+        );
+        module
+    }
+
+    fn line(number: u32) -> SourceSpan {
+        SourceSpan {
+            start_line: number,
+            start_column: 1,
+            end_line: number,
+            end_column: 2,
+        }
+    }
+
+    #[test]
+    fn points_at_one_il_offset_collapse_to_the_last() {
+        let module = module_with_body(|e| {
+            e.set_document(Document::new("Program.cs"));
+            e.sequence_point(line(10));
+            e.sequence_point(line(11)).ldc_i4(1); // both at IL 0
+            e.pop();
+            e.sequence_point(line(12)).ret();
+        });
+        let out = module
+            .write_with_debug(WriterOptions::default().emit_pdb("Points.pdb"))
+            .unwrap();
+        let reloaded =
+            Module::from_bytes_with_pdb(&out.pe, &out.pdb.unwrap(), Default::default()).unwrap();
+        let method = reloaded
+            .all_methods()
+            .into_iter()
+            .find(|m| m.get().name == "M")
+            .unwrap();
+        let method = method.get();
+        let debug = method.body.as_ref().unwrap().debug.as_ref().unwrap();
+        let points: Vec<(usize, u32)> = debug
+            .sequence_points
+            .iter()
+            .map(|p| (p.instruction, p.span.unwrap().start_line))
+            .collect();
+        assert_eq!(points, [(0, 11), (2, 12)]);
+        assert_eq!(debug.document.as_ref().unwrap().name, "Program.cs");
+    }
+
+    #[test]
+    fn a_span_ending_before_it_starts_is_an_error() {
+        let module = module_with_body(|e| {
+            e.set_document(Document::new("Program.cs"));
+            e.sequence_point(SourceSpan {
+                start_line: 5,
+                start_column: 1,
+                end_line: 4,
+                end_column: 2,
+            })
+            .ret();
+        });
+        assert!(module
+            .write_with_debug(WriterOptions::default().emit_pdb("Points.pdb"))
+            .is_err());
+    }
+
+    #[test]
+    fn sequence_points_without_a_document_are_an_error() {
+        let module = module_with_body(|e| {
+            e.sequence_point(line(3)).ret();
+        });
+        assert!(module
+            .write_with_debug(WriterOptions::default().emit_pdb("Points.pdb"))
+            .is_err());
     }
 }
