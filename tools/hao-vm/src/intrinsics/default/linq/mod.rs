@@ -46,6 +46,9 @@ fn operator(method: EnumerableMethod, call: &mut IntrinsicCall<'_>) -> Result<In
         }
         (E::ToList, [source]) => {
             let items = query::run_of(source)?.drain(call)?;
+            call.allocate(items.len() * crate::emul::ELEMENT_BYTES)
+                .then_some(())
+                .ok_or(Stop::Unevaluable)?;
             Value::Native(Native::new(List::with_items(items)))
         }
         (E::ToArray, [source]) => Value::array(source_type, query::run_of(source)?.drain(call)?),

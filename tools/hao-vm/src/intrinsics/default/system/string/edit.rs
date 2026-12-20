@@ -81,6 +81,9 @@ pub(super) fn pad(side: Side, emu: &mut Emulator, params: &[TypeSig]) -> Option<
         _ => return None,
     };
     let width = index(&emu.pop())?;
+    // The result is charged when it is returned; refuse an outsized one
+    // before building it.
+    emu.can_allocate(width)?;
     let text = units(&pop_str(emu)?);
     let padding = vec![fill; width.saturating_sub(text.len())];
     let padded = if side == Side::Start {
@@ -145,7 +148,11 @@ pub(super) fn replace(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
     if from.is_empty() {
         return None;
     }
-    Some(Value::Str(pop_str(emu)?.replace(&from, &to)))
+    let text = pop_str(emu)?;
+    // Refuse an outsized result before building it.
+    let grown = text.matches(from.as_str()).count() * to.len().saturating_sub(from.len());
+    emu.can_allocate(text.len() + grown)?;
+    Some(Value::Str(text.replace(&from, &to)))
 }
 
 /// What a `Split` call splits on.

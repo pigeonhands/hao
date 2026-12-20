@@ -2,6 +2,7 @@
 //! the step and by intrinsics that call back into the interpreter.
 
 use super::*;
+use crate::purity::has_effect_or_reads_environment;
 use reentry::Reentry;
 
 /// A `call`, `callvirt` or `calli`: through a delegate or function pointer
@@ -32,6 +33,11 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         return called(result, emu, pending);
     }
     if let Some(method) = token.well_known_method() {
+        if has_effect_or_reads_environment(method)
+            && refuse_impure(opts, report, || Impurity::EffectOrEnvironment(method))
+        {
+            return None;
+        }
         let cells = static_cells(emu, insn, statics);
         let call = IntrinsicCall::new(emu, token, code, pc);
         let reentry = Reentry {
@@ -61,7 +67,14 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         }
         // A BCL method with no IL to interpret: consume its
         // arguments per the signature and yield Unknown.
-        None => intrinsics::unmodeled_call(insn, emu, false, report)?,
+        None => {
+            if refuse_impure(opts, report, || {
+                Impurity::Unmodeled(unmodeled_callee(token))
+            }) {
+                return None;
+            }
+            intrinsics::unmodeled_call(insn, emu, false, report)?
+        }
     }
     Some(Step::Advance)
 }
@@ -97,6 +110,22 @@ pub(super) fn ask_intrinsic<'c>(
 ) -> Asked {
     let intrinsics = reentry.opts.host.intrinsics;
     let base = call.emu.mark_args(insn.arg_count().unwrap_or(0));
+    // A struct passed by value is the callee's own copy: a handler that keeps
+    // it (a collection's `Add`) mustn't share the caller's storage. The
+    // receiver of an instance method is passed by reference.
+    let receiver = matches!(ask, Ask::Call) && insn.call_sig().is_some_and(|s| s.has_this());
+    let first_copied = base + usize::from(receiver);
+    for arg in call.emu.stack.iter_mut().skip(first_copied) {
+        if matches!(arg, Value::Object(_)) {
+            *arg = std::mem::replace(arg, Value::Unknown).value_copy();
+        }
+    }
+    // A string operation reads its strings: work in proportion to them.
+    let text_read: usize = call.emu.stack[base..]
+        .iter()
+        .map(|arg| arg.as_str().map_or(0, str::len))
+        .sum();
+    call.emu.charge_elements(text_read);
     let mut call = call.with_reentry(reentry);
     let answer = match ask {
         Ask::Call => intrinsics.call(method, &mut call),
@@ -131,10 +160,17 @@ impl Asked {
         );
         match self.answer {
             Intrinsic::Value(value) => {
+                charge_result(emu, &value);
                 emu.push(value);
                 Some(Some(Step::Advance))
             }
-            Intrinsic::Applied => Some(Some(Step::Advance)),
+            Intrinsic::Applied => {
+                if self.returns && emu.stack.len() > self.base {
+                    let result = emu.peek();
+                    charge_result(emu, &result);
+                }
+                Some(Some(Step::Advance))
+            }
             Intrinsic::Unevaluable => Some(None),
             Intrinsic::Threw(thrown) => {
                 *pending = thrown.pending;
@@ -152,6 +188,22 @@ impl Asked {
             }
         }
     }
+}
+
+/// Charges the heap and step budgets for a string or array an intrinsic
+/// made; a heap refusal stops the run once the call is done.
+fn charge_result(emu: &mut Emulator, result: &Value) {
+    let (bytes, elements) = match result {
+        Value::Str(s) => (s.len(), s.len()),
+        Value::Array(a) => {
+            let len = a.borrow().items.len();
+            (len * crate::emul::ELEMENT_BYTES, len)
+        }
+        _ => return,
+    };
+    // Building the result took work in proportion to it.
+    emu.charge_elements(elements);
+    let _ = emu.allocate(bytes);
 }
 
 /// The step after an in-module call: its result pushed, or its exception

@@ -1,6 +1,7 @@
 //! Run configuration: execution limits, host capabilities and the options bundle.
 
 use super::*;
+use crate::purity::Purity;
 
 /// Instructions executed before giving up — guards loops and non-termination.
 pub const DEFAULT_BUDGET: usize = 1 << 20;
@@ -113,6 +114,9 @@ pub enum Limit {
     /// A `newarr` asked for more elements than [`VmLimits::array_len`] — a
     /// memory-exhaustion vector.
     ArrayLen,
+    /// The run's allocations together exceeded [`VmLimits::heap_bytes`]:
+    /// arrays, `localloc` blocks, strings, builders and collections.
+    HeapBytes,
 }
 
 /// Bounds on a single VM run, so a hostile or obfuscated input cannot exhaust
@@ -129,7 +133,17 @@ pub struct VmLimits {
     /// The largest `newarr` length still modeled as a real array; a larger known
     /// length bails rather than allocating.
     pub array_len: i32,
+    /// The bytes of host memory the run's allocations may take in all, across
+    /// nested calls: each array element, `localloc` byte, string byte and
+    /// builder or collection element is charged when it is made. Exceeding it
+    /// stops the run with [`Limit::HeapBytes`] — so a loop doubling a string,
+    /// or a `PadLeft(int.MaxValue)`, stops instead of exhausting the host.
+    /// Nothing is given back when storage becomes garbage.
+    pub heap_bytes: usize,
 }
+
+/// The default [`VmLimits::heap_bytes`]: 256 MiB.
+pub const DEFAULT_HEAP_BYTES: usize = 256 << 20;
 
 impl Default for VmLimits {
     fn default() -> Self {
@@ -137,6 +151,7 @@ impl Default for VmLimits {
             steps: DEFAULT_BUDGET,
             call_depth: MAX_CALL_DEPTH,
             array_len: crate::emul::MAX_MODELED_ARRAY_LEN,
+            heap_bytes: DEFAULT_HEAP_BYTES,
         }
     }
 }
@@ -209,6 +224,11 @@ pub struct VmOptions<'a> {
     /// hold only what the caller put there (e.g. by running `.cctor`s itself),
     /// and a static no one wrote reads as `Unknown`.
     pub init_types: bool,
+    /// Whether the run may skip unmodeled calls, accept effects and read the
+    /// environment ([`Purity::Permissive`], the default), or stops on them
+    /// ([`Purity::Strict`]) so the value it computes depends only on its
+    /// arguments and the module. See [`purity`](crate::purity).
+    pub purity: Purity,
 }
 
 impl std::fmt::Debug for VmOptions<'_> {
@@ -219,6 +239,7 @@ impl std::fmt::Debug for VmOptions<'_> {
             .field("vm", &self.vm.is_some())
             .field("on_missing", &self.on_missing)
             .field("init_types", &self.init_types)
+            .field("purity", &self.purity)
             .finish()
     }
 }

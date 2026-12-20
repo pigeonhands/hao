@@ -242,26 +242,6 @@ pub(crate) fn is_checked_conversion(op: OpCode) -> bool {
     )
 }
 
-/// Integer operations that throw on some operands: division and remainder
-/// (`DivideByZeroException`, or `OverflowException` for `MIN / -1`) and the
-/// checked arithmetic and conversions (`OverflowException`).
-pub(crate) fn can_fault(op: OpCode) -> bool {
-    use OpCode::*;
-    is_checked_conversion(op)
-        || matches!(
-            op,
-            Div | Div_Un
-                | Rem
-                | Rem_Un
-                | Add_Ovf
-                | Add_Ovf_Un
-                | Sub_Ovf
-                | Sub_Ovf_Un
-                | Mul_Ovf
-                | Mul_Ovf_Un
-        )
-}
-
 /// The opcodes of exception handling: `throw`, `rethrow`, `leave`,
 /// `endfinally` and `endfilter`.
 pub(crate) fn is_exception_flow(op: OpCode) -> bool {

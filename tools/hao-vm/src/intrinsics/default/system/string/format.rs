@@ -104,6 +104,10 @@ pub(crate) fn composite(format: &str, args: &[Value]) -> Option<String> {
                     .checked_add(i64::from(d - u16::from(b'0')))?;
                 i += 1;
             }
+            // .NET rejects an alignment of a million or more (FormatException).
+            if alignment >= 1_000_000 {
+                return None;
+            }
             if negative {
                 alignment = -alignment;
             }

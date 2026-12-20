@@ -9,6 +9,7 @@
 //! guess.
 
 mod dictionary;
+mod key_index;
 pub(crate) mod keyed;
 mod list;
 pub(crate) mod list_callbacks;

@@ -123,6 +123,16 @@ impl<'c> IntrinsicCall<'c> {
         }
     }
 
+    /// Charges `bytes` of storage the answer allocates (a collection's
+    /// elements, a buffer) to the run's heap budget
+    /// ([`VmLimits::heap_bytes`](crate::VmLimits::heap_bytes)). `false` when
+    /// the budget can't cover it: answer [`Intrinsic::Unevaluable`], and the
+    /// run stops on [`Limit::HeapBytes`](crate::Limit::HeapBytes). A string
+    /// or array the answer returns is charged by the VM itself.
+    pub fn allocate(&mut self, bytes: usize) -> bool {
+        self.emu.allocate(bytes).is_some()
+    }
+
     /// This call, able to call back into the run it was made in.
     pub(crate) fn with_reentry(self, reentry: Reentry<'c>) -> Self {
         Self {

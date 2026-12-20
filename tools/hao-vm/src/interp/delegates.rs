@@ -82,15 +82,18 @@ pub(super) fn construct(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     Some(())
 }
 
-/// The method a delegate or function pointer calls, and the receiver it
-/// calls it on (the delegate's target, for an instance method).
+/// The method a delegate or function pointer calls, and the first argument
+/// it passes ahead of the caller's: the delegate's target, for an instance
+/// method or a static method closed over its first argument.
 pub(super) fn callee(value: &Value) -> Option<(MemberToken, Option<Value>)> {
     if let Some(method) = pointer_of(value) {
         return Some((method, None));
     }
     let delegate = delegate_of(value)?;
     let has_this = delegate.method.method_sig()?.has_this();
-    Some((delegate.method, has_this.then_some(delegate.target)))
+    // A static method with a target is closed over its first argument.
+    let passes_target = has_this || delegate.target != Value::Null;
+    Some((delegate.method, passes_target.then_some(delegate.target)))
 }
 
 /// A call through a delegate or function pointer, as the `call` of its
@@ -115,8 +118,12 @@ pub(super) fn redirect(insn: &Instruction, emu: &mut Emulator) -> Option<Instruc
             let argc = token.method_sig()?.params.len();
             let receiver = emu.stack.len().checked_sub(argc + 1)?;
             let delegate = delegate_of(&emu.stack[receiver])?;
-            let has_this = delegate.method.method_sig()?.has_this();
-            if has_this {
+            let target_sig = delegate.method.method_sig()?;
+            // The target goes in the delegate's place for an instance method,
+            // and for a static method closed over its first argument (one
+            // parameter more than `Invoke` passes).
+            let closed_static = !target_sig.has_this() && target_sig.params.len() == argc + 1;
+            if target_sig.has_this() || closed_static {
                 emu.stack[receiver] = delegate.target;
             } else {
                 emu.stack.remove(receiver);

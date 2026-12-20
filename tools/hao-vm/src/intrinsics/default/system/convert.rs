@@ -300,6 +300,9 @@ pub(super) fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// `Convert.FromBase64String`: `None` where .NET throws `FormatException`.
+/// Spaces, tabs, CR and LF anywhere are ignored; the rest must be whole
+/// four-character groups, with at most two `=` and only at the end.
 pub(super) fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         match c {
@@ -311,28 +314,60 @@ pub(super) fn base64_decode(s: &str) -> Option<Vec<u8>> {
             _ => None,
         }
     };
-    let clean: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
-    let mut out = Vec::new();
+    let clean: Vec<u8> = s
+        .bytes()
+        .filter(|c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+        .collect();
+    if !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = clean.iter().rev().take_while(|&&c| c == b'=').count();
+    if pad > 2 {
+        return None;
+    }
+    let digits = &clean[..clean.len() - pad];
+    if digits.contains(&b'=') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
     for chunk in clean.chunks(4) {
-        if chunk.len() < 2 {
-            return None;
-        }
         let mut n = 0u32;
-        let mut pad = 0;
-        for i in 0..4 {
+        for &c in chunk {
             n <<= 6;
-            match chunk.get(i) {
-                Some(b'=') | None => pad += 1,
-                Some(&c) => n |= val(c)?,
+            if c != b'=' {
+                n |= val(c)?;
             }
         }
-        out.push((n >> 16) as u8);
-        if pad < 2 {
-            out.push((n >> 8) as u8);
-        }
-        if pad < 1 {
-            out.push(n as u8);
+        out.extend_from_slice(&n.to_be_bytes()[1..]);
+    }
+    out.truncate(digits.len() * 3 / 4);
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_decoding_is_as_strict_as_dotnet() {
+        assert_eq!(base64_decode("QUJD").as_deref(), Some(&b"ABC"[..]));
+        assert_eq!(base64_decode("QUI=").as_deref(), Some(&b"AB"[..]));
+        assert_eq!(base64_decode("QQ==").as_deref(), Some(&b"A"[..]));
+        assert_eq!(base64_decode(" Q U\r\nI =\t").as_deref(), Some(&b"AB"[..]));
+        assert_eq!(base64_decode("").as_deref(), Some(&b""[..]));
+        // Not whole groups, padding in the middle, too much padding, or a
+        // character outside the alphabet.
+        for bad in [
+            "QUI",
+            "QQ",
+            "Q",
+            "QQ==QQ==",
+            "Q===",
+            "QU=I",
+            "QUJ\u{c}D",
+            "QU-D",
+        ] {
+            assert_eq!(base64_decode(bad), None, "{bad:?}");
         }
     }
-    Some(out)
 }

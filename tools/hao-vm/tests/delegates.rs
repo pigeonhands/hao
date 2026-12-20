@@ -169,3 +169,53 @@ fn calli_calls_through_a_function_pointer() {
     );
     assert_eq!(run_method(&m, &[]), Some(Value::I32(42)));
 }
+
+#[test]
+fn a_delegate_closed_over_its_first_argument_passes_it() {
+    // static int Measure(string s, int extra) => s.Length + extra;
+    // static int Call() => new Unary("abcd", &Measure)(2);   // closed over "abcd"
+    let mut module = module();
+    let length = module
+        .import_well_known_method(StringMethod::GetLength)
+        .unwrap();
+    let unary = module
+        .add_delegate(
+            "Delegates",
+            "Unary",
+            MethodSig::new_instance(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let find = |name: &str| {
+        unary
+            .get()
+            .methods
+            .iter()
+            .find(|m| m.get().name == name)
+            .unwrap()
+            .clone()
+    };
+    let (ctor, invoke) = (find(".ctor"), find("Invoke"));
+    let holder = module.add_static_class("Delegates", "Holder").unwrap();
+    let measure = holder.add_method(
+        Method::public_static(
+            "Measure",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::STRING, TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).callvirt(length).ldarg(1).op(OpCode::Add).ret();
+        })),
+    );
+    let call = holder.add_method(
+        Method::public_static("Call", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(|e| {
+                // A value under the call, which an open-static Invoke would
+                // have taken as its argument.
+                e.ldc_i4(100);
+                e.ldstr("abcd").ldftn(measure).newobj(ctor);
+                e.ldc_i4(2).callvirt(invoke);
+                e.op(OpCode::Add).ret();
+            }),
+        ),
+    );
+    assert_eq!(run_method(&call, &[]), Some(Value::I32(106)));
+}

@@ -16,13 +16,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use hao::dotnet::entries::{Entry, Field, Method, TypeDefOrRef};
+use hao::dotnet::entries::{Entry, Field, Method};
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
 use crate::intrinsics::{DefaultIntrinsics, Intrinsic, IntrinsicCall, Intrinsics};
 use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
+use crate::purity::{Impurity, Purity};
 pub use crate::statics::{StaticField, StaticStore};
 use crate::value::{Object, ObjectState, Value};
 use crate::vm::{OnMissing, OpCodeHandle, Vm};
@@ -82,6 +83,31 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
         &mut StaticStore::new(),
         0,
         &mut VmReport::default(),
+    )
+    .filter(Value::is_known)
+}
+
+/// Like [`eval`], but under [`Purity::Strict`](crate::Purity::Strict): `None`
+/// as well when the body (or a method it calls) reaches an unmodeled call, a
+/// call with an effect or that reads the environment, or a P/Invoke call. A
+/// value it returns can replace the call it was computed for.
+pub fn eval_pure(body: &MethodBody, args: &[Value]) -> Option<Value> {
+    if !is_interpretable(body) {
+        return None;
+    }
+    let opts = VmOptions {
+        purity: crate::Purity::Strict,
+        ..VmOptions::default()
+    };
+    let mut report = VmReport::default();
+    run(
+        None,
+        body,
+        args,
+        opts,
+        &mut StaticStore::new(),
+        0,
+        &mut report,
     )
     .filter(Value::is_known)
 }
@@ -199,6 +225,9 @@ pub struct VmReport {
     /// Total instructions executed so far — cumulative across nested calls, so
     /// this is what the step budget ([`VmLimits::steps`]) is checked against.
     pub steps: usize,
+    /// Heap bytes allocated so far, cumulative across nested calls: what the
+    /// heap budget ([`VmLimits::heap_bytes`]) is checked against.
+    pub heap_bytes: usize,
     /// Set when the run bailed on a resource limit (see [`VmError::LimitExceeded`]).
     pub limit_hit: Option<Limit>,
     /// Set when the run reached an opcode the installed [`Vm`] disables (no
@@ -219,6 +248,9 @@ pub struct VmReport {
     /// Where the run stopped: the first instruction that couldn't be
     /// interpreted, in the innermost frame (its callers stop because it did).
     pub stop: Option<Box<StopSite>>,
+    /// Set when a [`Purity::Strict`](crate::Purity::Strict) run stopped on a
+    /// call whose result or effect isn't the run's own.
+    pub impurity: Option<Box<Impurity>>,
 }
 
 /// The instruction a run stopped on (see [`VmReport::stop`]).
@@ -360,6 +392,9 @@ pub enum VmError {
     /// The method threw an exception it doesn't catch, described as
     /// `System.FormatException: bad input`.
     Threw(String),
+    /// A [`Purity::Strict`](crate::Purity::Strict) run reached a call whose
+    /// result or effect isn't the run's own (see [`VmReport::impurity`]).
+    Impure(Impurity),
 }
 
 impl std::fmt::Display for VmError {
@@ -371,8 +406,10 @@ impl std::fmt::Display for VmError {
                 Limit::Steps => f.write_str("exceeded the step budget"),
                 Limit::CallDepth => f.write_str("exceeded the call-depth limit"),
                 Limit::ArrayLen => f.write_str("exceeded the array-length limit"),
+                Limit::HeapBytes => f.write_str("exceeded the heap budget"),
             },
             VmError::Threw(exception) => write!(f, "threw {exception}"),
+            VmError::Impure(impurity) => write!(f, "not pure: {impurity}"),
             VmError::MissingCapability(op) => {
                 write!(f, "opcode `{op}` is not enabled in this VM")
             }
@@ -421,6 +458,7 @@ pub fn run_method_explained_with(
         None if report.limit_hit.is_some() => {
             Err(VmError::LimitExceeded(report.limit_hit.unwrap()))
         }
+        None if report.impurity.is_some() => Err(VmError::Impure(*report.impurity.unwrap())),
         None if report.not_modeled.is_some() => {
             Err(VmError::NotModeled(report.not_modeled.unwrap()))
         }
@@ -459,16 +497,23 @@ pub fn run_method_reported_with(
 pub(crate) const MAX_CALL_DEPTH: usize = 64;
 
 /// Initializes the type declaring static `field` (see [`VmOptions::init_types`]).
+/// Initializes the type that declares `field` (see
+/// [`ensure_init`](crate::statics::ensure_init)); `None` when its initializer
+/// threw, so the access would throw `TypeInitializationException`.
 fn init_owner(
     field: &StaticField,
     statics: &mut StaticStore,
     opts: VmOptions<'_>,
     depth: usize,
     report: &mut VmReport,
-) {
+) -> Option<()> {
     let owner = field.field.get().declaring_type.upgrade();
-    if let Some(ty) = owner {
-        crate::statics::ensure_init(&ty, &field.type_args, statics, opts, depth, report);
+    match owner {
+        Some(ty) => {
+            crate::statics::ensure_init(&ty, &field.type_args, statics, opts, depth, report)
+                .then_some(())
+        }
+        None => Some(()),
     }
 }
 
@@ -627,6 +672,44 @@ pub(crate) fn run_instantiated(
     exit_value(exit, opts, statics, report)
 }
 
+/// How a type initializer's run ended.
+pub(crate) enum InitOutcome {
+    /// It returned.
+    Completed,
+    /// The run couldn't follow it to the end.
+    Stopped,
+    /// An exception left it.
+    Threw,
+}
+
+/// Runs a type initializer (`.cctor`) under `generics`.
+pub(crate) fn run_initializer(
+    cctor: &Entry<Method>,
+    body: &MethodBody,
+    generics: Instantiation,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> InitOutcome {
+    let setup = FrameSetup {
+        varargs: Vec::new(),
+        generics,
+    };
+    let exit = run_frame_with(Some(cctor), body, &[], setup, opts, statics, depth, report);
+    match exit {
+        Exit::Return(_) => InitOutcome::Completed,
+        Exit::Throw(_, pending) => {
+            if finish_all(pending, opts, statics, report) {
+                InitOutcome::Threw
+            } else {
+                InitOutcome::Stopped
+            }
+        }
+        Exit::Unwound | Exit::Bail => InitOutcome::Stopped,
+    }
+}
+
 pub(crate) fn run(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
@@ -714,12 +797,15 @@ pub(crate) fn run_frame_with(
             if let Some(ty) = m.declaring_type.upgrade() {
                 drop(m);
                 let type_args = &setup.generics.type_args;
-                crate::statics::ensure_init(&ty, type_args, statics, opts, depth, report);
+                if !crate::statics::ensure_init(&ty, type_args, statics, opts, depth, report) {
+                    return Exit::Bail;
+                }
             }
         }
     }
     let mut emu = Emulator::with_max_stack(args.len(), body.locals.len(), body.max_stack as usize);
     emu.max_array_len = Some(opts.limits.array_len);
+    emu.concrete = true;
     for (i, a) in args.iter().enumerate() {
         emu.set_arg(i, a.clone());
     }
@@ -792,6 +878,7 @@ fn drive(
             pending: &mut pending,
         };
         let emu = &mut frame.emu;
+        emu.heap_left = opts.limits.heap_bytes.saturating_sub(ctx.report.heap_bytes);
         // Dispatch through the VM's per-opcode handle when one is installed;
         // with none, every opcode uses its built-in semantics.
         let step = match opts.vm {
@@ -811,6 +898,7 @@ fn drive(
                 }
             }
         };
+        let step = collect_charges(emu, report, step);
         let handlers = &frame.body.exception_handlers;
         let eh = &mut frame.eh;
         let resume = match step {
@@ -859,6 +947,43 @@ fn drive(
         }
     }
     Exit::Bail
+}
+
+/// Under [`Purity::Strict`], records that the run reached `impurity` and
+/// returns `true`: the caller stops the run. Permissive runs go on.
+pub(crate) fn refuse_impure(
+    opts: VmOptions<'_>,
+    report: &mut VmReport,
+    impurity: impl FnOnce() -> Impurity,
+) -> bool {
+    if opts.purity != Purity::Strict {
+        return false;
+    }
+    report.impurity.get_or_insert_with(|| Box::new(impurity()));
+    true
+}
+
+/// The callee of a call no handler models, as [`VmReport::unmodeled_calls`]
+/// records it.
+pub(crate) fn unmodeled_callee(token: &MemberToken) -> UnmodeledCall {
+    match token.well_known_method() {
+        Some(method) => UnmodeledCall::WellKnown(method),
+        None => UnmodeledCall::Other(token.display_name()),
+    }
+}
+
+/// Adds what `emu` allocated during a step to the run's heap total, and the
+/// extra work it did to the step count (the next step's budget check sees
+/// it). A step that was refused an allocation stops the run on the heap
+/// limit.
+pub(crate) fn collect_charges(emu: &mut Emulator, report: &mut VmReport, step: Step) -> Step {
+    report.steps = report.steps.saturating_add(std::mem::take(&mut emu.work));
+    report.heap_bytes += std::mem::take(&mut emu.heap_spent);
+    if std::mem::take(&mut emu.heap_exhausted) {
+        report.limit_hit = Some(Limit::HeapBytes);
+        return Step::Bail;
+    }
+    step
 }
 
 impl FrameState<'_> {

@@ -29,8 +29,13 @@ and it models only the BCL surface analysis needs.
 
 Because the input IL is untrusted, resource use is bounded by `VmLimits` on `VmOptions`
 (`VmOptions::limits`): a **cumulative** step budget across nested calls (so a non-terminating
-loop or deep chain can't run away), a nested-call-depth cap (runaway recursion), and a `newarr`
-length cap (a hostile `ldc.i4 0x7FFFFFFF; newarr` can't OOM the host). When a run bails on a
+loop or deep chain can't run away; a BCL call that scans, copies or builds a large collection or
+string is charged in proportion to it, one step per 64 elements), a nested-call-depth cap (runaway recursion), and a `newarr`
+length cap (a hostile `ldc.i4 0x7FFFFFFF; newarr` can't OOM the host), and a cumulative heap
+budget (`heap_bytes`, 256 MiB by default) charged by every array, `localloc` block, string,
+builder and collection the run makes (so a string doubled in a loop, `PadLeft(int.MaxValue)` or
+an array allocated per iteration stops the run instead of exhausting memory; the total is in
+`VmReport::heap_bytes`). When a run bails on a
 limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` naming which one —
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
@@ -81,6 +86,13 @@ for insn in &body.instructions {
 }
 assert_eq!(emu.peek(), Value::I32(45));
 ```
+
+An operation that faults on its known operands (an integer division by zero, a checked overflow
+or out-of-range `conv.ovf`, an unchecked float conversion whose result ECMA-335 leaves
+unspecified) is declined: `emulate` pushes `Unknown`. `try_emulate` returns the `Fault` instead,
+which is how the interpreter throws `DivideByZeroException` or `OverflowException`. Native
+integers are 64-bit (`conv.i` gives an `I64`), and an `int32` combined with one is widened first,
+as the JIT does. `float32` results are rounded to `float32`.
 
 ## Concrete interpretation — run a whole method
 
@@ -173,6 +185,37 @@ assert_eq!(stop.to_string(), "Stops.Holder::Branch [1] Brtrue");
 A value that isn't known doesn't stop a run by itself. An unmodeled call's result, or an
 in-module method's result that isn't known, is pushed as `Unknown`, and the run goes on until
 something depends on it: a branch on it, an index from it, a call it is the receiver of.
+
+## Strict pure evaluation
+
+That permissiveness suits folding, but not a caller that *replaces* a call with the value a run
+computed, such as an inliner or a string decrypter: a skipped `Console.WriteLine` would be
+dropped from the output, and `Environment.ProcessorCount` or `DateTime.Now` would be frozen to
+the host's default answer. Set `VmOptions::purity` to `Purity::Strict` (or call `eval_pure`)
+and the run stops on the first unmodeled call, call with an effect outside the run or that reads
+the environment (`has_effect_or_reads_environment` lists them: console and file IO, the
+environment, the clock, new GUIDs, sleeping, `AppendLine`'s platform newline, …), or P/Invoke
+call. `VmReport::impurity` and `VmError::Impure` say which:
+
+```rust
+use hao::dotnet::il::{Emitter, Instruction};
+use hao::prelude::well_known::ConsoleMethod;
+use hao::prelude::*;
+use hao_vm::{eval, eval_pure, Value};
+
+let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+let write = module.import_well_known_method(ConsoleMethod::WriteLineStr).unwrap();
+// Console.WriteLine("hi"); return 5;
+let body = Emitter::build(|e| {
+    e.ldstr("hi").emit(Instruction::call(write));
+    e.ldc_i4(5).ret();
+});
+assert_eq!(eval(&body, &[]), Some(Value::I32(5))); // the output is dropped
+assert_eq!(eval_pure(&body, &[]), None);           // so it can't replace the call
+```
+
+Modeled value computations (strings, math, collections, streams of the run's own, the
+module's manifest resources) still run.
 
 ## Capabilities — sandbox, override, trace
 
@@ -722,6 +765,7 @@ Runnable, each building its module in memory with `hao`:
 | `interp`     | the concrete, control-flow-following interpreter                      |
 | `vm`         | the `Vm` of per-opcode handles — sandbox, override, trace             |
 | `pinvoke`    | the `ExternHandler` hook for native (`[DllImport]`) calls             |
+| `purity`     | strict pure runs: stop on unmodeled calls, effects, environment reads |
 | `intrinsics` | the BCL methods modeled directly — the extension point for new support |
 | `opcodes`    | opcode classification driving interpretability                        |
 

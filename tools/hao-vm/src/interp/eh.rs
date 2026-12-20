@@ -16,11 +16,7 @@ use hao::prelude::well_known::SystemType;
 
 use super::{casts, Suspended};
 use crate::emul::Emulator;
-use crate::intrinsics::exceptions;
-use crate::opcodes;
 use crate::value::Value;
-
-use hao::dotnet::il::{Instruction, OpCode};
 
 /// Where the frame goes after an exception-flow step.
 pub(super) enum Resume {
@@ -360,42 +356,4 @@ impl FrameEh {
             self.active.pop();
         }
     }
-}
-
-/// The exception an integer operation throws on its operands, if it does:
-/// division by zero, `MIN / -1`, or an overflowing checked operation. The
-/// emulator declines those (an `Unknown` result), so run it on a copy of the
-/// operands and read a decline of known integers as the throw.
-pub(super) fn arithmetic_fault(insn: &Instruction, emu: &Emulator) -> Option<Value> {
-    if !opcodes::can_fault(insn.opcode) {
-        return None;
-    }
-    let arity = if opcodes::is_checked_conversion(insn.opcode) {
-        1
-    } else {
-        2
-    };
-    let operands = emu.stack.get(emu.stack.len().checked_sub(arity)?..)?;
-    let integer = |v: &Value| matches!(v, Value::I32(_) | Value::I64(_));
-    let known = |v: &Value| integer(v) || matches!(v, Value::F64(..));
-    // A floating-point division never throws, and only a known operand decides.
-    if !operands.iter().all(known) || (arity == 2 && !operands.iter().all(integer)) {
-        return None;
-    }
-    let mut trial = Emulator::with_max_stack(0, 0, arity);
-    for operand in operands {
-        trial.push(operand.clone());
-    }
-    trial.emulate(insn);
-    if trial.peek().is_known() {
-        return None;
-    }
-    use OpCode as O;
-    let division = matches!(insn.opcode, O::Div | O::Div_Un | O::Rem | O::Rem_Un);
-    let by_zero = matches!(operands.last(), Some(Value::I32(0) | Value::I64(0)));
-    Some(exceptions::runtime(if division && by_zero {
-        SystemType::DivideByZeroException
-    } else {
-        SystemType::OverflowException
-    }))
 }

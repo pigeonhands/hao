@@ -25,6 +25,12 @@ impl Reentry<'_> {
     fn call(&mut self, method: MemberToken, receiver: Option<Value>, args: &[Value]) -> Invoked {
         let returns = method.method_sig().is_some_and(|sig| !sig.ret.is_void());
         let mut emu = Emulator::with_max_stack(0, 0, args.len() + 1);
+        emu.concrete = true;
+        emu.heap_left = self
+            .opts
+            .limits
+            .heap_bytes
+            .saturating_sub(self.report.heap_bytes);
         for value in receiver.into_iter().chain(args.iter().cloned()) {
             emu.push(value.value_copy());
         }
@@ -40,21 +46,19 @@ impl Reentry<'_> {
             generics: self.generics,
             pending: &mut pending,
         };
-        match route::dispatch_call(&insn, &mut emu, &mut ctx) {
-            Some(Step::Advance) if returns => Invoked::Value(emu.pop()),
-            Some(Step::Advance) => Invoked::Void,
-            Some(Step::Throw(exception)) => Invoked::Threw(Thrown { exception, pending }),
+        let step = route::dispatch_call(&insn, &mut emu, &mut ctx).unwrap_or(Step::Bail);
+        match collect_charges(&mut emu, self.report, step) {
+            Step::Advance if returns => Invoked::Value(emu.pop()),
+            Step::Advance => Invoked::Void,
+            Step::Throw(exception) => Invoked::Threw(Thrown { exception, pending }),
             // The routing of a call only advances, throws or bails.
-            Some(
-                Step::Jump(_)
-                | Step::Return(_)
-                | Step::Rethrow
-                | Step::Leave(_)
-                | Step::EndFinally
-                | Step::EndFilter(_)
-                | Step::Bail,
-            )
-            | None => Invoked::Unevaluable,
+            Step::Jump(_)
+            | Step::Return(_)
+            | Step::Rethrow
+            | Step::Leave(_)
+            | Step::EndFinally
+            | Step::EndFilter(_)
+            | Step::Bail => Invoked::Unevaluable,
         }
     }
 

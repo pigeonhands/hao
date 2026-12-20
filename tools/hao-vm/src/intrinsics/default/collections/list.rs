@@ -8,7 +8,7 @@ use crate::emul::Emulator;
 use crate::intrinsics::Intrinsic;
 use crate::value::{Collection, Native, NativeObject, Value};
 
-use super::super::{first_param_is, member_param_count, pop_deref, type_arg};
+use super::super::{deref, first_param_is, member_param_count, pop_deref, type_arg};
 use super::{clr_equals, items_of, with_receiver, CollectionEnumerator, Located};
 
 /// A modeled `List<T>`.
@@ -109,6 +109,22 @@ pub(super) fn call(
         Some(located) => Some(located.slot),
         None => l.position(value),
     };
+    // The operations that visit every element.
+    if matches!(
+        m,
+        L::Insert | L::Remove | L::RemoveAt | L::Contains | L::IndexOf | L::Reverse | L::AddRange
+    ) {
+        let receiver_at = emu
+            .stack
+            .len()
+            .checked_sub(member_param_count(callee) + 1)?;
+        let receiver = deref(emu, emu.stack[receiver_at].clone());
+        let len = match receiver {
+            Value::Native(list) => list.with(|l: &List| l.items.len()).unwrap_or(0),
+            _ => 0,
+        };
+        emu.charge_elements(len);
+    }
     match m {
         L::Add => {
             let value = emu.pop();
@@ -120,6 +136,7 @@ pub(super) fn call(
         }
         L::AddRange => {
             let items = items_of(&emu.pop())?;
+            emu.allocate(items.len() * crate::emul::ELEMENT_BYTES)?;
             with_receiver::<List, _>(emu, |l| {
                 l.items.extend(items);
                 l.touch();

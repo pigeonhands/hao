@@ -121,6 +121,8 @@
 //!   change the frame, jump or stop: what a debugger is built on.
 //! - [`pinvoke`] — the [`ExternHandler`] hook for resolving `call`s to native
 //!   (`[DllImport]`) methods with canned values or a real native library.
+//! - [`purity`] — [`Purity::Strict`] runs, which stop on unmodeled calls,
+//!   effects and environment reads, so their result can replace the call.
 //! - `pinvoke_native` — marshals an `ExternCall` into the `native` crate so a
 //!   handler can call the real library (the `native` feature).
 //! - `intrinsics` — the BCL methods the interpreter models directly, one
@@ -135,15 +137,19 @@ pub mod interp;
 pub mod pinvoke;
 #[cfg(feature = "native")]
 pub mod pinvoke_native;
+pub mod purity;
 pub mod value;
 pub mod vm;
 
 mod bcl_value;
 mod enums;
 mod intrinsics;
+mod member_resolve;
 mod opcodes;
 mod raw;
 mod statics;
+mod storage;
+mod value_identity;
 
 /// The [`native`](https://crates.io/crates/native) crate, re-exported so an
 /// embedder using the `native` feature can reach its `Library`/`Function`/`Value`
@@ -153,11 +159,11 @@ pub use ::native;
 pub use bcl_value::BclValue;
 pub use convert::{into_vm, IntoVmObject, IntoVmValue};
 pub use debug::{DebugAction, DebugHook, Frame};
-pub use emul::Emulator;
+pub use emul::{Emulator, Fault};
 #[cfg(feature = "std-fs")]
 pub use interp::StdFileIo;
 pub use interp::{
-    builtin_step, eval, eval_with_budget, eval_with_statics, eval_with_statics_options,
+    builtin_step, eval, eval_pure, eval_with_budget, eval_with_statics, eval_with_statics_options,
     is_interpretable, is_interpretable_with_statics, run_method, run_method_explained,
     run_method_explained_with, run_method_instantiated, run_method_reported_with, run_method_with,
     run_method_with_options, Ctx, DefaultEnv, EnvProvider, FileIo, Host, Instantiation, Limit,
@@ -171,6 +177,7 @@ pub use intrinsics::{
 pub use pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 #[cfg(feature = "native")]
 pub use pinvoke_native::{native_type_of, value_from_native, MarshalError};
+pub use purity::{has_effect_or_reads_environment, Impurity, Purity};
 pub use value::{
     Array, ArrayEnumerator, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState,
     ObjectVirtual, TextEncoding, Value, VirtualDispatch,
