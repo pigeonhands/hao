@@ -230,6 +230,9 @@ pub enum Value {
     /// arithmetic moves the offset; `ldind`/`stind` read and write bytes
     /// little-endian at their width.
     BytePtr(Array, usize),
+    /// A `TypedReference` (`__makeref`): a managed pointer and the type it
+    /// points to, as `mkrefany` makes one.
+    TypedRef(Rc<TypedReference>),
     /// A managed pointer to a static field (`&Type.field`), as produced by
     /// `ldsflda`: read and written through the run's static store.
     StaticRef(Entry<Field>),
@@ -237,6 +240,15 @@ pub enum Value {
     /// that remembers the type it was boxed as, for `unbox.any`, `isinst` and
     /// `ToString`. Equal to another box of the same type and value.
     Boxed(Rc<Boxed>),
+}
+
+/// The contents of a [`Value::TypedRef`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypedReference {
+    /// The pointer.
+    pub pointer: Value,
+    /// The type of what it points to.
+    pub ty: TypeDefOrRef,
 }
 
 /// The contents of a [`Value::Boxed`].
@@ -824,6 +836,8 @@ impl Value {
             | Value::StaticRef(_)
             | Value::ElemRef(..)
             | Value::Encoding(_) => Some(true),
+            // A struct, never null.
+            Value::TypedRef(_) => None,
             _ => None,
         }
     }
@@ -852,6 +866,7 @@ impl Value {
             | Value::ArgRef(_)
             | Value::BoxRef(_)
             | Value::BytePtr(..)
+            | Value::TypedRef(_)
             | Value::StaticRef(_)
             | Value::Boxed(_)
             | Value::Unknown => return None,

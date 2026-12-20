@@ -46,6 +46,9 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                         | OpCode::Unbox
                         | OpCode::Constrained
                         | OpCode::Localloc
+                        | OpCode::Mkrefany
+                        | OpCode::Refanyval
+                        | OpCode::Refanytype
                         | OpCode::Unbox_Any
                         | OpCode::Isinst
                         | OpCode::Castclass

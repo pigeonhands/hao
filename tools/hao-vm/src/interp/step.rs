@@ -343,6 +343,10 @@ pub(super) fn builtin_step_inner(
             }
             pc + 1
         }
+        // TypedReference: make one, and take its pointer or type back out.
+        OpCode::Mkrefany | OpCode::Refanyval | OpCode::Refanytype => {
+            return indirect::typed_reference(insn, emu);
+        }
         // Raw memory: allocate, copy and fill blocks of bytes.
         OpCode::Localloc | OpCode::Cpblk | OpCode::Initblk => {
             indirect::raw_memory(insn, emu, &opts.limits, report)?;
@@ -400,8 +404,7 @@ pub(super) fn builtin_step_inner(
         _ => {
             // Everything left goes to the emulator, which models the value,
             // array and pointer ops. What remains isn't modeled yet and stops
-            // the run: varargs and `TypedReference` (`arglist`, `mkrefany`,
-            // `refanyval`, `refanytype`). An operation that faults on known
+            // the run: varargs (`arglist`). An operation that faults on known
             // operands throws instead.
             if !opcodes::is_emulated(insn.opcode) {
                 report.not_modeled = Some(insn.opcode);

@@ -3,17 +3,25 @@
 //! included. A struct read or written this way is copied, as any assignment
 //! of one is.
 //!
+//! TypedReference (`__makeref`, `__refvalue`, `__reftype`): `mkrefany`,
+//! `refanyval` and `refanytype`.
+//!
 //! Also raw memory: `localloc`, `cpblk`, `initblk`, and `ldind`/`stind`/
 //! `ldobj`/`stobj` through an unmanaged pointer into bytes (see [`crate::raw`]).
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 
-use super::{Limit, VmLimits, VmReport};
+use std::rc::Rc;
+
+use hao::prelude::well_known::SystemType;
+
+use super::{boxing, Limit, Step, VmLimits, VmReport};
 use crate::emul::Emulator;
+use crate::intrinsics::exceptions;
 use crate::raw::{self, Width};
 use crate::statics::StaticStore;
-use crate::value::Value;
+use crate::value::{TypedReference, Value};
 
 /// The value `pointer` refers to, a static field's address included.
 pub(super) fn load(pointer: &Value, emu: &Emulator, statics: &StaticStore) -> Option<Value> {
@@ -173,4 +181,37 @@ pub(super) fn raw_memory(
         _ => return None,
     }
     Some(())
+}
+
+/// `mkrefany T` (a pointer and its type, as a TypedReference), `refanyval T`
+/// (the pointer back, when the reference is to a `T`) or `refanytype` (the
+/// type's handle, which isn't modeled: `Unknown`, as `ldtoken` gives).
+pub(super) fn typed_reference(insn: &Instruction, emu: &mut Emulator) -> Option<Step> {
+    let reference = |value: Value| match value {
+        Value::TypedRef(reference) => Some(reference),
+        _ => None,
+    };
+    match insn.opcode {
+        OpCode::Mkrefany => {
+            let ty = operand_type(insn)?;
+            let pointer = emu.pop();
+            emu.push(Value::TypedRef(Rc::new(TypedReference { pointer, ty })));
+        }
+        OpCode::Refanyval => {
+            let ty = operand_type(insn)?;
+            let reference = reference(emu.pop())?;
+            if !boxing::same_type(&reference.ty, &ty) {
+                return Some(Step::Throw(exceptions::runtime(
+                    SystemType::InvalidCastException,
+                )));
+            }
+            emu.push(reference.pointer.clone());
+        }
+        OpCode::Refanytype => {
+            reference(emu.pop())?;
+            emu.push(Value::Unknown);
+        }
+        _ => return None,
+    }
+    Some(Step::Advance)
 }

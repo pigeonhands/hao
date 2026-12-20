@@ -86,6 +86,7 @@ fn is_mutable_ref(value: &Value) -> bool {
             | Value::ArgRef(_)
             | Value::BoxRef(_)
             | Value::BytePtr(..)
+            | Value::TypedRef(_)
             | Value::StaticRef(_)
     )
 }

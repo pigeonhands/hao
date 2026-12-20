@@ -34,7 +34,9 @@ pub(super) fn boxed_type(ty: &TypeDefOrRef) -> Option<BoxedType> {
     }
 }
 
-fn same_value_type(a: &TypeDefOrRef, b: &TypeDefOrRef) -> bool {
+/// Whether `a` and `b` name the same type: the same definition when both
+/// resolve, the same full name otherwise.
+pub(super) fn same_type(a: &TypeDefOrRef, b: &TypeDefOrRef) -> bool {
     match (a.resolve(), b.resolve()) {
         (Some(a), Some(b)) => a == b,
         _ => a.full_name() == b.full_name(),
@@ -46,7 +48,7 @@ fn same_value_type(a: &TypeDefOrRef, b: &TypeDefOrRef) -> bool {
 pub(super) fn is_exactly(boxed: &BoxedType, target: &BoxedType) -> Option<bool> {
     match (boxed, target) {
         (BoxedType::Primitive(a), BoxedType::Primitive(b)) => Some(a == b),
-        (BoxedType::ValueType(a), BoxedType::ValueType(b)) => Some(same_value_type(a, b)),
+        (BoxedType::ValueType(a), BoxedType::ValueType(b)) => Some(same_type(a, b)),
         // A primitive is never an enum or struct, and the reverse.
         _ => Some(false),
     }

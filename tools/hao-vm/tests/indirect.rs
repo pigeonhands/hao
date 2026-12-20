@@ -346,3 +346,44 @@ fn a_fixed_byte_array_reads_as_an_int_and_out_of_range_stops() {
     });
     assert_eq!(run_method(&past, &[]), None);
 }
+
+#[test]
+fn a_typed_reference_round_trips_and_checks_its_type() {
+    // int x = 5; var r = __makeref(x); __refvalue(r, int) = 9;
+    // try { __refvalue(r, long); } catch (InvalidCastException) { x += 100; }
+    // return x;
+    let mut module = module();
+    let int = module.corlib_type(SystemType::Int32).unwrap();
+    let long = module.corlib_type(SystemType::Int64).unwrap();
+    let invalid_cast = module
+        .corlib_type(SystemType::InvalidCastException)
+        .unwrap();
+    let token = |ty: &TypeDefOrRef| hao::dotnet::il::Operand::Token(ty.clone().into());
+    let m = method(&mut module, "Ref", TypeSig::INT32, move |e| {
+        use hao::dotnet::il::Instruction;
+        let x = e.declare_local(TypeSig::INT32);
+        let r = e.declare_local(TypeSig::Primitive(
+            hao::dotnet::signature::PrimitiveType::TypedByRef,
+        ));
+        e.ldc_i4(5).stloc(x);
+        e.ldloca(x)
+            .emit(Instruction::new(OpCode::Mkrefany, token(&int)));
+        e.stloc(r);
+        e.ldloc(r)
+            .emit(Instruction::new(OpCode::Refanyval, token(&int)));
+        e.ldc_i4(9).op(OpCode::Stind_I4);
+        e.try_catch(
+            invalid_cast,
+            |e| {
+                e.ldloc(r)
+                    .emit(Instruction::new(OpCode::Refanyval, token(&long)));
+                e.op(OpCode::Pop);
+            },
+            |e| {
+                e.pop().ldloc(x).ldc_i4(100).op(OpCode::Add).stloc(x);
+            },
+        );
+        e.ldloc(x).ret();
+    });
+    assert_eq!(run_method(&m, &[]), Some(Value::I32(109)));
+}
