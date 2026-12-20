@@ -1,9 +1,9 @@
 //! `DateTime` is held by value: constructed, read, moved and formatted as on
 //! .NET 9, whose results the expected values are.
 
-mod common_time;
+mod common_structs;
 
-use common_time::{date_data, ldc_r8, thrown, Fixture};
+use common_structs::{date_data, ldc_r8, thrown, Fixture};
 use hao::dotnet::il::{Emitter, OpCode};
 use hao::prelude::well_known::{
     DateTimeField, DateTimeMethod as D, SystemType, TimeSpanMethod, WellKnownField,

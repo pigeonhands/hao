@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
-//! A module to build `DateTime`/`TimeSpan` test methods in, and their runs.
+//! A module to build test methods on BCL value structs (`decimal`,
+//! `DateTime`, `TimeSpan`) in, and their runs.
 
 use hao::dotnet::il::{Emitter, Instruction, MemberToken, OpCode, Operand};
 use hao::prelude::well_known::{SystemType, WellKnownField, WellKnownMethod};

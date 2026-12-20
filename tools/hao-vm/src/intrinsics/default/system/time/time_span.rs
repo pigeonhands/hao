@@ -7,13 +7,11 @@ use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 use crate::BclValue;
 
+use super::super::value_struct::{boolean, double, double_value, run, string, Outcome, Shape};
 use super::calendar::{
     TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MILLISECOND, TICKS_PER_MINUTE, TICKS_PER_SECOND,
 };
-use super::{
-    boolean, compare_to_object, double, double_value, equals_object, format, formatted, hash,
-    ordering, run, span, string, Outcome, Shape,
-};
+use super::{compare_to_object, equals_object, format, formatted, hash, ordering, span};
 
 const OUT_OF_RANGE: SystemType = SystemType::ArgumentOutOfRangeException;
 const OVERFLOW: SystemType = SystemType::OverflowException;

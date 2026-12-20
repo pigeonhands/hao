@@ -2,13 +2,14 @@
 //! an `ldsfld` of one reads.
 
 use hao::dotnet::entries::well_known::{
-    BitConverterField, BooleanField, DateTimeField, IntPtrField, StringField, TimeSpanField,
-    TypeField, UIntPtrField, WellKnownField,
+    BitConverterField, BooleanField, DateTimeField, DecimalField, IntPtrField, StringField,
+    TimeSpanField, TypeField, UIntPtrField, WellKnownField,
 };
 
 use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 use crate::BclValue;
+use rust_decimal::Decimal;
 
 /// The value of a catalog static field.
 pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
@@ -38,8 +39,16 @@ pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
         WellKnownField::TimeSpan(TimeSpanField::MinValue) => {
             Value::Bcl(BclValue::TimeSpan(i64::MIN))
         }
-        // Values of BCL structs the VM doesn't hold yet: read like an
+        // C# reads `0m`, `1m` and `-1m` from these.
+        WellKnownField::Decimal(field) => Value::Bcl(BclValue::Decimal(match field {
+            DecimalField::Zero => Decimal::ZERO,
+            DecimalField::One => Decimal::ONE,
+            DecimalField::MinusOne => Decimal::NEGATIVE_ONE,
+            DecimalField::MaxValue => Decimal::MAX,
+            DecimalField::MinValue => Decimal::MIN,
+        })),
+        // A value of a BCL struct the VM doesn't hold yet: read like an
         // unmodeled field.
-        WellKnownField::Decimal(_) | WellKnownField::Guid(_) => return Intrinsic::Unhandled,
+        WellKnownField::Guid(_) => return Intrinsic::Unhandled,
     })
 }

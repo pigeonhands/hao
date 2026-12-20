@@ -24,15 +24,17 @@ mod bits;
 mod buffer;
 mod char;
 mod convert;
+mod decimal;
 mod environment;
 mod integer;
 mod math;
 mod number;
 mod string;
 mod time;
+mod value_struct;
 
 pub(crate) use string::{newobj_string, pop_format_call};
-pub(crate) use time::render as render_value_struct;
+pub(crate) use value_struct::render as render_value_struct;
 
 /// A `newobj` of a `System` struct held by value (`new DateTime(…)`).
 pub(super) fn construct(
@@ -41,6 +43,7 @@ pub(super) fn construct(
     intrinsics: &DefaultIntrinsics,
 ) -> Option<Option<Intrinsic>> {
     Some(match method {
+        WellKnownMethod::Decimal(m) => decimal::call(m, emu, true),
         WellKnownMethod::DateTime(m) => time::date_time::call(m, emu, true, intrinsics.env),
         WellKnownMethod::TimeSpan(m) => time::time_span::call(m, emu, true),
         _ => return None,
@@ -60,7 +63,10 @@ pub(super) fn call(
         integer::call(kind, member, emu, callee).map(|()| Intrinsic::Applied)
     };
     match method {
-        W::Math(m) => math::call(m, emu, callee),
+        W::Math(m) => match decimal::math(m, emu) {
+            Some(answer) => answer,
+            None => math::call(m, emu, callee),
+        },
         W::ArgIterator(m) => super::arg_iterator::call(m, emu),
         W::Environment(m) => Some(environment::call(m, intrinsics)),
         W::Exception(ExceptionMethod::GetMessage) => {
@@ -74,6 +80,7 @@ pub(super) fn call(
         W::Array(m) => array::call(m, emu, callee),
         W::String(m) => string::call(m, emu, callee),
         W::Char(m) => char::call(m, emu, callee),
+        W::Decimal(m) => decimal::call(m, emu, false),
         W::DateTime(m) => time::date_time::call(m, emu, false, intrinsics.env),
         W::TimeSpan(m) => time::time_span::call(m, emu, false),
         W::Int32(m) => integer(Kind::I32, member_of!(Int32Method, m), emu),
@@ -98,7 +105,7 @@ pub(super) fn call(
             Value::I32(n) => Value::Str(n.to_string()),
             Value::I64(n) => Value::Str(n.to_string()),
             Value::F64(n, _) => Value::Str(n.to_string()),
-            Value::Bcl(value) => time::render(&value).map_or(Value::Unknown, Value::Str),
+            Value::Bcl(value) => value_struct::render(&value).map_or(Value::Unknown, Value::Str),
             _ => Value::Unknown,
         })),
         // `HasFlag(flag)`: (this & flag) == flag. Enum values model as integers.

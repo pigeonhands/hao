@@ -9,15 +9,13 @@ use crate::intrinsics::Intrinsic;
 use crate::value::Value;
 use crate::{BclValue, EnvProvider};
 
+use super::super::value_struct::{boolean, double, run, string, Outcome, Shape};
 use super::calendar::{
     date_from_days, days_from_date, days_in_month, is_leap_year, DAYS_TO_10000, MAX_TICKS,
     TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MILLISECOND, TICKS_PER_MINUTE, TICKS_PER_SECOND,
 };
 use super::format::{self, DateToFormat};
-use super::{
-    boolean, compare_to_object, date, double, equals_object, formatted, hash, ordering, run, span,
-    string, time_span, Outcome, Shape,
-};
+use super::{compare_to_object, date, equals_object, formatted, hash, ordering, span, time_span};
 
 const OUT_OF_RANGE: SystemType = SystemType::ArgumentOutOfRangeException;
 const ARGUMENT: SystemType = SystemType::ArgumentException;

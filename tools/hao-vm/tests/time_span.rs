@@ -1,9 +1,9 @@
 //! `TimeSpan` is held by value: built, measured, combined and formatted as
 //! on .NET 9, whose results the expected values are.
 
-mod common_time;
+mod common_structs;
 
-use common_time::{ldc_r8, span_ticks, thrown, Fixture};
+use common_structs::{ldc_r8, span_ticks, thrown, Fixture};
 use hao::dotnet::il::{Emitter, OpCode};
 use hao::prelude::well_known::{
     StringMethod, SystemType, TimeSpanField, TimeSpanMethod as T, WellKnownField,

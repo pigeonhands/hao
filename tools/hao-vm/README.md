@@ -444,7 +444,8 @@ A run is single-threaded:
 
 An `ldsfld` of a well-known BCL field reads its value: `String.Empty`, `Boolean.TrueString`/
 `FalseString`, `BitConverter.IsLittleEndian`, `IntPtr.Zero`/`UIntPtr.Zero`, `Type.EmptyTypes`,
-`DateTime.MinValue`/`MaxValue`/`UnixEpoch` and `TimeSpan.Zero`/`MinValue`/`MaxValue`.
+`decimal.Zero`/`One`/`MinusOne`/`MinValue`/`MaxValue`, `DateTime.MinValue`/`MaxValue`/`UnixEpoch`
+and `TimeSpan.Zero`/`MinValue`/`MaxValue`.
 A static field of any other type outside the module reads as unknown, as an unmodeled call's
 result does. Neither needs a static store, so pure evaluation reads them too.
 
@@ -465,7 +466,7 @@ a type the VM can't see, such as a BCL interface. An unknown value passes throug
 `isinst` tells a boxed `int` from a boxed `char` or `bool`, as the runtime does. `unbox.any`
 gives the value back when the box holds that type, or an enum's underlying type (the runtime
 allows both). It throws `InvalidCastException` for any other type, and `NullReferenceException`
-for `null`. A `DateTime` or `TimeSpan` boxes the same way. A boxed primitive renders by its
+for `null`. A `decimal`, `DateTime` or `TimeSpan` boxes the same way. A boxed primitive renders by its
 own type through `ToString`, `String.Format`,
 `Concat(object)` and `StringBuilder.Append(object)`, and `Convert.ToInt32(object)` and the like
 read it the same way.
@@ -555,7 +556,8 @@ exception, since the VM can't tell whether it matches. An exception nothing catc
 ## Math and conversions
 
 `Math` covers `Max`, `Min`, `Abs`, `Sign`, `Clamp`, `DivRem`, `BigMul`, `Floor`, `Ceiling`,
-`Truncate`, `Sqrt` and `Round` (with digits and `MidpointRounding`). `Convert` covers the
+`Truncate`, `Sqrt` and `Round` (with digits and `MidpointRounding`), with their `decimal`
+overloads (see [Decimals, dates and time spans](#decimals-dates-and-time-spans)). `Convert` covers the
 checked integer, `char`, `bool` and `double` conversions, plus base 2/8/16 text and base64.
 `BitConverter` covers `GetBytes`, the `To*` readers, `ToString(byte[])` and the
 `DoubleToInt64Bits` family. `System.Numerics.BitOperations` covers counts, `Log2` and
@@ -621,14 +623,28 @@ reaches any of these:
 - `Char` classification or case mapping of a non-ASCII character, which .NET decides by
   Unicode category.
 
-## Dates and time spans
+## Decimals, dates and time spans
 
-`DateTime` and `TimeSpan` are values (`Value::Bcl(BclValue)`), copied on assignment like the
-structs they stand for. A local of either type starts at its `default`, and a constructor works
-as `newobj` or on the local's address, as C# calls it. Their constructors, components,
+`decimal`, `DateTime` and `TimeSpan` are values (`Value::Bcl(BclValue)`), copied on assignment
+like the structs they stand for. A local of any of them starts at its `default`, and a
+constructor works as `newobj` or on the local's address, as C# calls it. A `decimal` literal
+works too: C# emits it as `new decimal(lo, mid, hi, isNegative, scale)` or a read of
+`decimal.Zero`/`One`/`MinusOne`.
+
+`decimal` arithmetic, comparison, rounding (`Round` with places and `MidpointRounding`,
+`Floor`, `Ceiling`, `Truncate`), the conversions to and from the integer types, `double` and
+`float`, `GetBits`, `GetHashCode` and `Parse`/`TryParse` (the invariant culture's
+`NumberStyles.Number`) match .NET 9 result for result, scales included: `1.10m + 2.205m` is
+`3.305`, `10m / 4` is `2.5`, `4.00m / 2` is `2.00`, and `(decimal)(1.0 / 3)` keeps 15 digits.
+Past the range they throw `OverflowException`, and dividing by zero `DivideByZeroException`.
+`ToString()` writes every place of the scale; a format other than `G` depends on the culture,
+so its text is unknown.
+
+For dates and spans: Their constructors, components,
 `Add…`/`Subtract`, operators, `Compare`/`Equals`/`GetHashCode`, `DaysInMonth`/`IsLeapYear`,
-`ToBinary`/`FromBinary`, `SpecifyKind` and `ToLocalTime`/`ToUniversalTime` compute what .NET 9
-computes, down to how `AddDays(1.5)` truncates and which exception a date out of range throws.
+`ToBinary`/`FromBinary`, `SpecifyKind` and `ToLocalTime`/`ToUniversalTime` of `DateTime` and
+`TimeSpan` compute what .NET 9 computes, down to how `AddDays(1.5)` truncates and which
+exception a date out of range throws.
 
 The clock comes from the `EnvProvider`: `utc_now_ticks` for `UtcNow`, and
 `local_utc_offset_ticks` for `Now`, `Today` and the conversions. Their defaults,
