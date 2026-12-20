@@ -395,9 +395,11 @@ impl TypeSig {
         Self::sz_array(Self::U1)
     }
 
-    /// Whether this is `void`, e.g. a method that returns nothing.
+    /// Whether this is `void`, e.g. a method that returns nothing. Custom
+    /// modifiers are looked through, so `modreq(IsExternalInit) void` (an
+    /// `init` setter's return) is `void` too.
     pub fn is_void(&self) -> bool {
-        matches!(self, Self::Primitive(PrimitiveType::Void))
+        matches!(self.unmodified(), Self::Primitive(PrimitiveType::Void))
     }
 
     /// The type with any custom modifiers and `pinned` removed.
@@ -813,6 +815,26 @@ mod tests {
         assert!(!sig.has_this);
         assert_eq!(sig.ty, TypeSig::STRING);
         assert!(sig.params.is_empty());
+    }
+
+    #[test]
+    fn modified_void_is_void() {
+        let modifier = TypeDefOrRef::TypeRef(Entry::new(TypeRef {
+            name: "IsExternalInit".into(),
+            ..Default::default()
+        }));
+        let init_setter_ret = TypeSig::Modified {
+            required: true,
+            modifier: modifier.clone(),
+            ty: Box::new(TypeSig::VOID),
+        };
+        assert!(init_setter_ret.is_void());
+        let modified_int = TypeSig::Modified {
+            required: false,
+            modifier,
+            ty: Box::new(TypeSig::INT32),
+        };
+        assert!(!modified_int.is_void());
     }
 
     #[test]

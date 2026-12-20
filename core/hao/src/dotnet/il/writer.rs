@@ -471,6 +471,25 @@ mod tests {
     }
 
     #[test]
+    fn call_to_a_modified_void_method_pushes_nothing() {
+        use crate::dotnet::entries::{Entry, TypeRef};
+        let modifier = TypeDefOrRef::TypeRef(Entry::new(TypeRef {
+            name: "IsExternalInit".into(),
+            ..Default::default()
+        }));
+        let init_setter = MethodSig::new_instance(
+            TypeSig::Modified {
+                required: true,
+                modifier,
+                ty: Box::new(TypeSig::VOID),
+            },
+            vec![TypeSig::INT32],
+        );
+        let calli = Instruction::new(OpCode::Calli, Operand::Sig(init_setter));
+        assert_eq!(stack_effect(&calli, false), (3, 0));
+    }
+
+    #[test]
     fn fat_eh_section_size_errors_past_the_3_byte_limit() {
         // 699050 clauses -> 16_777_204 bytes, the largest that still fits 0xFFFFFF.
         assert_eq!(fat_eh_section_size(699_050).unwrap(), 0x00FF_FFF4);
