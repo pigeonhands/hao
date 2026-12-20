@@ -191,6 +191,14 @@ impl Protection for BodyEncryption {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
+        // The loader rebuilds bodies through DynamicMethod/DynamicILInfo from the
+        // .NET Core `System.Reflection.Emit.Lightweight` facade, which does not
+        // exist on .NET Framework / Mono — a Framework target would fail to load
+        // the injected code. Leave such modules untouched.
+        if cx.module.target_runtime() == Some(TargetRuntime::NetFramework) {
+            return Ok(());
+        }
+
         // Snapshot targets before injecting HaoBodies so its own methods are
         // never themselves encrypted.
         let methods: Vec<Entry<Method>> = cx.target_methods().collect();
