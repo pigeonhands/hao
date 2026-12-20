@@ -177,9 +177,10 @@ pub struct VmReport {
     /// registered handle) — recorded whatever the [`OnMissing`] policy, so even a
     /// silent bail says which opcode stopped it.
     pub missing: Option<OpCode>,
-    /// Set when the run reached an opcode the VM doesn't model (`ldobj`,
-    /// `constrained.`, `localloc`, …), which stops it. Only a callee's body can
-    /// hold one: an entry body with one isn't interpretable.
+    /// Set when the run reached an opcode the VM doesn't model, which stops
+    /// it. Every opcode of ECMA-335 is modeled, so this is only for one a
+    /// newer decoder knows. Only a callee's body can hold one: an entry body
+    /// with one isn't interpretable.
     pub not_modeled: Option<OpCode>,
     /// Set when an exception left the method no handler caught, described as
     /// `System.FormatException: bad input`.
@@ -550,6 +551,22 @@ pub(crate) fn run_frame(
     depth: usize,
     report: &mut VmReport,
 ) -> Exit {
+    run_frame_with_varargs(method, body, args, Vec::new(), opts, statics, depth, report)
+}
+
+/// [`run_frame`] for a vararg call, with the arguments it passed after the
+/// declared parameters.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_frame_with_varargs(
+    method: Option<&Entry<Method>>,
+    body: &MethodBody,
+    args: &[Value],
+    varargs: Vec<(hao::dotnet::signature::TypeSig, Value)>,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> Exit {
     // Running a method of a type initializes the type first (its own static
     // constructor excepted).
     if let Some(method) = method {
@@ -566,6 +583,7 @@ pub(crate) fn run_frame(
     for (i, a) in args.iter().enumerate() {
         emu.set_arg(i, a.clone());
     }
+    emu.varargs = varargs;
     let frame = FrameState {
         method: method.cloned(),
         body: std::borrow::Cow::Borrowed(body),

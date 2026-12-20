@@ -8,6 +8,7 @@
 //! recognition is keyed on hao's well-known catalog, so no method-name strings
 //! live here and an in-module method can never be mistaken for a BCL call.
 
+pub(crate) mod arg_iterator;
 mod collections;
 mod compiler_services;
 #[cfg(feature = "hashing")]
@@ -179,6 +180,9 @@ impl Intrinsics for DefaultIntrinsics<'_> {
             }
             W::String(StringMethod::NewChars | StringMethod::NewCharsRange) => {
                 system::newobj_string(callee, emu)
+            }
+            W::ArgIterator(hao::prelude::well_known::ArgIteratorMethod::Ctor) => {
+                arg_iterator::construct(emu)
             }
             _ => return answer(collections::construct(method, emu, callee)),
         };

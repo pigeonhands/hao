@@ -178,6 +178,26 @@ pub(super) fn invoke(
     depth: usize,
     report: &mut VmReport,
 ) -> CallEval {
+    invoke_with_varargs(method, &[], emu, opts, statics, depth, report)
+}
+
+/// [`invoke`] for a vararg call site: the arguments of the types in
+/// `vararg_types`, on top of the stack above the declared ones, go to the
+/// callee's `arglist`.
+pub(super) fn invoke_with_varargs(
+    method: &Entry<Method>,
+    vararg_types: &[hao::dotnet::signature::TypeSig],
+    emu: &mut Emulator,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> CallEval {
+    let varargs: Vec<_> = vararg_types
+        .iter()
+        .cloned()
+        .zip(emu.pop_many(vararg_types.len()))
+        .collect();
     if depth >= opts.limits.call_depth {
         report.limit_hit = Some(Limit::CallDepth);
         return CallEval::Unevaluable;
@@ -191,6 +211,11 @@ pub(super) fn invoke(
     let Some(body) = m.body.as_ref() else {
         // No IL. A P/Invoke (`extern`) method is routed to the registered extern
         // handler if there is one; otherwise it stays unevaluable, as before.
+        // The extern hook's signature has no room for a vararg call's extra
+        // arguments, so such a call isn't made rather than made without them.
+        if !varargs.is_empty() {
+            return CallEval::Unevaluable;
+        }
         if let (Some(impl_map), Some(handler)) = (m.impl_map.as_ref(), opts.host.pinvoke) {
             let mut call_args = vec![Value::Unknown; argc];
             for slot in call_args.iter_mut().rev() {
@@ -249,10 +274,11 @@ pub(super) fn invoke(
             };
         }
     }
-    let result = run_frame(
+    let result = run_frame_with_varargs(
         Some(method),
         body,
         &call_args,
+        varargs,
         opts,
         statics,
         depth + 1,

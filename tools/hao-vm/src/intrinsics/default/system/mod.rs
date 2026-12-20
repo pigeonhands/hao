@@ -46,6 +46,7 @@ pub(super) fn call(
     };
     match method {
         W::Math(m) => math::call(m, emu, callee),
+        W::ArgIterator(m) => super::arg_iterator::call(m, emu),
         W::Environment(m) => Some(environment::call(m, intrinsics)),
         W::Exception(ExceptionMethod::GetMessage) => {
             super::exceptions::get_message(emu).map(|()| Intrinsic::Applied)

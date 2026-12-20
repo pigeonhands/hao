@@ -12,6 +12,7 @@
 //! fully-concrete argument chains ConfuserEx produces after folding.
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::signature::TypeSig;
 
 use crate::value::{FloatWidth, Value};
 
@@ -43,6 +44,9 @@ pub struct Emulator {
     /// The arguments of the call an intrinsics handler is answering, kept so
     /// an `Unhandled` answer can undo the handler's pops. Reused call to call.
     saved_args: Vec<Value>,
+    /// The arguments a vararg call passed after its declared parameters,
+    /// with their types, which `arglist` hands to an `ArgIterator`.
+    pub(crate) varargs: Vec<(TypeSig, Value)>,
 }
 
 impl Emulator {
@@ -61,6 +65,7 @@ impl Emulator {
             max_array_len: None,
             hit_array_cap: false,
             saved_args: Vec::new(),
+            varargs: Vec::new(),
         }
     }
 
@@ -132,6 +137,12 @@ impl Emulator {
     /// The argument slots (the receiver first, for an instance method).
     pub fn args(&self) -> &[Value] {
         &self.args
+    }
+
+    /// The arguments a vararg call passed after the declared parameters, with
+    /// the types the call site gave them.
+    pub fn varargs(&self) -> &[(TypeSig, Value)] {
+        &self.varargs
     }
 
     /// The local slots.

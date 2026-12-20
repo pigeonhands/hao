@@ -1755,56 +1755,6 @@ fn string_from_char_array_round_trips() {
 }
 
 #[test]
-fn a_callee_using_an_opcode_not_modeled_yet_stops_the_run() {
-    use hao::dotnet::il::{Instruction, MethodBody, OpCode};
-    use hao::prelude::*;
-
-    let mut module = Module::new("NotYet", ModuleKind::Dll, TargetRuntime::NetCore(9));
-    let holder = module.add_static_class("NotYet", "Holder").unwrap();
-    let sig = MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]);
-    let callee = |name: &str, read: Vec<Instruction>| {
-        let mut instructions = read;
-        instructions.push(Instruction::simple(OpCode::Ret));
-        holder.add_method(
-            Method::public_static(name, sig.clone()).with_body(MethodBody {
-                instructions,
-                ..Default::default()
-            }),
-        )
-    };
-    // `x` read directly, and after an `arglist`.
-    let direct = callee("Direct", vec![Instruction::simple(OpCode::Ldarg_0)]);
-    let through_ref = callee(
-        "ThroughRef",
-        vec![
-            Instruction::simple(OpCode::Arglist),
-            Instruction::simple(OpCode::Pop),
-            Instruction::simple(OpCode::Ldarg_0),
-        ],
-    );
-    let caller = |callee| MethodBody {
-        instructions: vec![
-            Instruction::ldc_i4(5),
-            Instruction::call(callee),
-            Instruction::simple(OpCode::Ret),
-        ],
-        ..Default::default()
-    };
-    let run = |body: &MethodBody| eval_with_statics(body, &[], &mut StaticStore::new());
-    assert_eq!(run(&caller(direct)), Some(Value::I32(5)));
-    assert_eq!(run(&caller(through_ref.clone())), None);
-    // The explained entry names the opcode.
-    let entry = holder.add_method(
-        Method::public_static("Entry", MethodSig::new_static(TypeSig::INT32, vec![]))
-            .with_body(caller(through_ref)),
-    );
-    assert!(matches!(
-        run_method_explained(&entry, &[]),
-        Err(VmError::NotModeled(OpCode::Arglist))
-    ));
-}
-
-#[test]
 fn the_no_op_prefixes_are_stepped_over() {
     use hao::dotnet::il::{Instruction, MethodBody, OpCode};
 

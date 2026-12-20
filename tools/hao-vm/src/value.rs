@@ -248,7 +248,7 @@ pub struct TypedReference {
     /// The pointer.
     pub pointer: Value,
     /// The type of what it points to.
-    pub ty: TypeDefOrRef,
+    pub ty: TypeSig,
 }
 
 /// The contents of a [`Value::Boxed`].

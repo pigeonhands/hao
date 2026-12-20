@@ -35,13 +35,16 @@ limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` nam
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
 
-A called method may use an opcode the VM doesn't model yet: `arglist`. The run stops there, and the `*_explained`
-entry points return `VmError::NotModeled` naming the opcode. `jmp` runs its target with the
+Every ECMA-335 opcode is modeled; an opcode the VM doesn't know stops the run, and the
+`*_explained` entry points return `VmError::NotModeled` naming it. `jmp` runs its target with the
 frame's arguments, `ckfinite` throws on NaN and infinity, and `break` and `no.` change nothing
 (a debugger hook sees a `break` as it sees every instruction).
 A TypedReference (`__makeref`) holds a pointer and its type: `refanyval` gives the pointer
 back for the same type and throws `InvalidCastException` for another; `refanytype`'s handle is
 not modeled (`Unknown`, as `ldtoken`'s).
+A vararg call (`__arglist`) passes its extra arguments to the callee, whose `arglist` hands them
+to an `ArgIterator`: `GetNextArg` gives each as a TypedReference typed as the call site passed
+it. A vararg P/Invoke isn't made.
 
 BCL methods have no IL to run, so the run's intrinsics handler answers for them (see
 [Intrinsics](#intrinsics--change-how-bcl-members-behave)); by default the environment is fixed

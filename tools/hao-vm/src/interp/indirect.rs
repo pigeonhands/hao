@@ -11,6 +11,7 @@
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::signature::TypeSig;
 
 use std::rc::Rc;
 
@@ -183,6 +184,17 @@ pub(super) fn raw_memory(
     Some(())
 }
 
+/// Whether two signatures name the same type: a class or value type by its
+/// definition (two references to one type are the same type).
+fn same_type(a: &TypeSig, b: &TypeSig) -> bool {
+    match (a, b) {
+        (TypeSig::Class(x), TypeSig::Class(y)) | (TypeSig::ValueType(x), TypeSig::ValueType(y)) => {
+            boxing::same_type(x, y)
+        }
+        _ => a == b,
+    }
+}
+
 /// `mkrefany T` (a pointer and its type, as a TypedReference), `refanyval T`
 /// (the pointer back, when the reference is to a `T`) or `refanytype` (the
 /// type's handle, which isn't modeled: `Unknown`, as `ldtoken` gives).
@@ -193,14 +205,14 @@ pub(super) fn typed_reference(insn: &Instruction, emu: &mut Emulator) -> Option<
     };
     match insn.opcode {
         OpCode::Mkrefany => {
-            let ty = operand_type(insn)?;
+            let ty = TypeSig::of_type(&operand_type(insn)?);
             let pointer = emu.pop();
             emu.push(Value::TypedRef(Rc::new(TypedReference { pointer, ty })));
         }
         OpCode::Refanyval => {
-            let ty = operand_type(insn)?;
+            let ty = TypeSig::of_type(&operand_type(insn)?);
             let reference = reference(emu.pop())?;
-            if !boxing::same_type(&reference.ty, &ty) {
+            if !same_type(&reference.ty, &ty) {
                 return Some(Step::Throw(exceptions::runtime(
                     SystemType::InvalidCastException,
                 )));

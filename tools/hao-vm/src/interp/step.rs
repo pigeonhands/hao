@@ -334,13 +334,21 @@ pub(super) fn builtin_step_inner(
                 // An in-module method: interpret its body recursively,
                 // sharing the static store (so a cctor can run a decoder).
                 Some(method) => {
-                    let result = invoke(&method, emu, opts, statics, depth, report);
+                    let varargs = token.method_sig().map(|s| s.varargs).unwrap_or_default();
+                    let result =
+                        invoke_with_varargs(&method, &varargs, emu, opts, statics, depth, report);
                     return called(result, emu, pending);
                 }
                 // A BCL method with no IL to interpret: consume its
                 // arguments per the signature and yield Unknown.
                 None => intrinsics::unmodeled_call(insn, emu, false, report)?,
             }
+            pc + 1
+        }
+        // The handle to a vararg method's extra arguments, for an `ArgIterator`.
+        OpCode::Arglist => {
+            let handle = intrinsics::arg_iterator::handle(emu.varargs());
+            emu.push(handle);
             pc + 1
         }
         // TypedReference: make one, and take its pointer or type back out.
@@ -391,7 +399,21 @@ pub(super) fn builtin_step_inner(
             for arg in emu.args().to_vec() {
                 emu.push(arg);
             }
-            return match invoke(&method, emu, opts, statics, depth, report) {
+            // A vararg method passes its extra arguments on as well.
+            let (vararg_types, vararg_values): (Vec<_>, Vec<_>) =
+                emu.varargs().iter().cloned().unzip();
+            for value in vararg_values {
+                emu.push(value);
+            }
+            return match invoke_with_varargs(
+                &method,
+                &vararg_types,
+                emu,
+                opts,
+                statics,
+                depth,
+                report,
+            ) {
                 CallEval::Value(value) => Some(Step::Return(value)),
                 CallEval::Void => Some(Step::Return(Value::Unknown)),
                 CallEval::Unevaluable => None,
@@ -403,9 +425,9 @@ pub(super) fn builtin_step_inner(
         }
         _ => {
             // Everything left goes to the emulator, which models the value,
-            // array and pointer ops. What remains isn't modeled yet and stops
-            // the run: varargs (`arglist`). An operation that faults on known
-            // operands throws instead.
+            // array and pointer ops. An opcode left over isn't modeled and stops
+            // the run. An operation that faults on known operands throws
+            // instead.
             if !opcodes::is_emulated(insn.opcode) {
                 report.not_modeled = Some(insn.opcode);
                 return None;
