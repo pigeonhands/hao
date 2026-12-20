@@ -1024,8 +1024,10 @@ impl<'m> ModuleWriter<'m> {
         // so the keys live in one place. Leaving them unsorted is a
         // (runtime-tolerated) trick that trips naive parsers; it is reached
         // through the seam (see `UnsortedTablesHook`), which reorders them
-        // *after* this sort.
+        // *after* this sort. InterfaceImpl goes first: sorting it renumbers the
+        // CustomAttribute parents that point at it, before those are sorted.
         for table in [
+            MetadataTable::InterfaceImpl,
             MetadataTable::Constant,
             MetadataTable::CustomAttribute,
             MetadataTable::FieldMarshal,

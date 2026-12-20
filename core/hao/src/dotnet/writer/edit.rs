@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use super::heaps::{BlobHeap, GuidHeap, StringsHeap};
 use super::tables::{ValidateCx, ValidateRow};
 use super::{err, Rows};
-use crate::dotnet::md::streams::tables_stream::*;
+use crate::dotnet::md::streams::tables_stream::{coded_tokens::HasCustomAttributeToken, *};
 use crate::error::Result;
 
 macro_rules! metadata_tables {
@@ -53,9 +53,12 @@ macro_rules! metadata_tables {
                 }
             }
 
-            /// Reverses the row order of `table` in place.
-            pub(super) fn reverse(&mut self, table: MetadataTable) {
-                match table { $(MetadataTable::$variant => self.$field.reverse()),* }
+            /// Reorders `table` so its new row `i` is the old row `order[i]`,
+            /// then renumbers every column that indexes `table` so references
+            /// still reach the same rows.
+            pub(super) fn permute(&mut self, table: MetadataTable, order: &[usize]) {
+                match table { $(MetadataTable::$variant => apply_order(&mut self.$field, order)),* }
+                self.renumber_referrers(table, order);
             }
 
             /// Runs every row of every table through its per-column structural
@@ -171,36 +174,117 @@ metadata_tables! {
     GenericParamConstraint => generic_param_constraint: GenericParamConstraintTableRow [generic_param_constraint_rows, generic_param_constraint_rows_mut] = 0x2C,
 }
 
+/// Rearranges `rows` so the new row `i` is the old row `order[i]`.
+fn apply_order<R>(rows: &mut Vec<R>, order: &[usize]) {
+    debug_assert_eq!(rows.len(), order.len());
+    let mut old: Vec<Option<R>> = std::mem::take(rows).into_iter().map(Some).collect();
+    rows.extend(order.iter().map(|&index| {
+        old[index]
+            .take()
+            .expect("a permutation visits each row once")
+    }));
+}
+
+/// The stable permutation that sorts `rows` by `key`.
+fn sorted_order<R, K: Ord>(rows: &[R], key: impl Fn(&R) -> K) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by_key(|&index| key(&rows[index]));
+    order
+}
+
+/// Maps an old 1-based rid to its rid after `order` was applied; rids outside
+/// the table (null, or already dangling) are left as they were.
+struct RidMap(Vec<u32>);
+
+impl RidMap {
+    fn new(order: &[usize]) -> Self {
+        let mut new_rid = vec![0; order.len()];
+        for (new_index, &old_index) in order.iter().enumerate() {
+            new_rid[old_index] = new_index as u32 + 1;
+        }
+        Self(new_rid)
+    }
+
+    fn map(&self, rid: u32) -> u32 {
+        match rid
+            .checked_sub(1)
+            .and_then(|index| self.0.get(index as usize))
+        {
+            Some(&new_rid) => new_rid,
+            None => rid,
+        }
+    }
+}
+
 impl Rows {
-    /// Stably sorts `table` into the canonical key order ECMA-335 requires for
-    /// the runtime-sorted tables (the same keys the build path applies before
-    /// the seam runs). Returns `true` if `table` is one of those key-sorted
-    /// tables, or `false` (leaving it untouched) for every other table.
-    pub(super) fn sort_table(&mut self, table: MetadataTable) -> bool {
+    /// The tables holding a column that indexes `table`, for the sortable
+    /// tables other rows refer to. Every other runtime-sorted table has no
+    /// referrers.
+    pub(super) fn referrers(table: MetadataTable) -> &'static [MetadataTable] {
         use MetadataTable::*;
         match table {
-            InterfaceImpl => self
-                .interface_impl
-                .sort_by_key(|r| (r.class.0, r.interface.encode())),
-            Constant => self.constant.sort_by_key(|r| r.parent.encode()),
-            CustomAttribute => self.custom_attribute.sort_by_key(|r| r.parent.encode()),
-            FieldMarshal => self.field_marshal.sort_by_key(|r| r.parent.encode()),
-            DeclSecurity => self.decl_security.sort_by_key(|r| r.parent.encode()),
-            ClassLayout => self.class_layout.sort_by_key(|r| r.parent.0),
-            FieldLayout => self.field_layout.sort_by_key(|r| r.field.0),
-            MethodSemantics => self
-                .method_semantics
-                .sort_by_key(|r| r.association.encode()),
-            MethodImpl => self.method_impl.sort_by_key(|r| r.class.0),
-            ImplMap => self.impl_map.sort_by_key(|r| r.member_forwarded.encode()),
-            FieldRVA => self.field_rva.sort_by_key(|r| r.field.0),
-            NestedClass => self.nested_class.sort_by_key(|r| r.nested_class.0),
-            GenericParam => self
-                .generic_param
-                .sort_by_key(|r| (r.owner.encode(), r.number)),
-            GenericParamConstraint => self.generic_param_constraint.sort_by_key(|r| r.owner.0),
-            _ => return false,
+            InterfaceImpl | DeclSecurity | GenericParamConstraint => &[CustomAttribute],
+            GenericParam => &[GenericParamConstraint, CustomAttribute],
+            _ => &[],
         }
+    }
+
+    /// After `table` was permuted by `order`, rewrites the columns that index
+    /// it: `CustomAttribute.Parent` for InterfaceImpl, DeclSecurity,
+    /// GenericParam and GenericParamConstraint, and
+    /// `GenericParamConstraint.Owner` for GenericParam.
+    fn renumber_referrers(&mut self, table: MetadataTable, order: &[usize]) {
+        let parent_tag = match table {
+            MetadataTable::InterfaceImpl => HasCustomAttributeToken::InterfaceImpl,
+            MetadataTable::DeclSecurity => HasCustomAttributeToken::DeclSecurity,
+            MetadataTable::GenericParam => HasCustomAttributeToken::GenericParam,
+            MetadataTable::GenericParamConstraint => {
+                HasCustomAttributeToken::GenericParamConstraint
+            }
+            _ => return,
+        };
+        let rids = RidMap::new(order);
+        for row in &mut self.custom_attribute {
+            if row.parent.target == parent_tag {
+                row.parent.rid = rids.map(row.parent.rid);
+            }
+        }
+        if table == MetadataTable::GenericParam {
+            for row in &mut self.generic_param_constraint {
+                row.owner.0 = rids.map(row.owner.0);
+            }
+        }
+    }
+
+    /// Stably sorts `table` into the canonical key order ECMA-335 requires for
+    /// the runtime-sorted tables (the same keys the build path applies before
+    /// the seam runs), renumbering the columns that index it. Returns `true` if
+    /// `table` is one of those key-sorted tables, or `false` (leaving it
+    /// untouched) for every other table.
+    pub(super) fn sort_table(&mut self, table: MetadataTable) -> bool {
+        use MetadataTable::*;
+        let order = match table {
+            InterfaceImpl => {
+                sorted_order(&self.interface_impl, |r| (r.class.0, r.interface.encode()))
+            }
+            Constant => sorted_order(&self.constant, |r| r.parent.encode()),
+            CustomAttribute => sorted_order(&self.custom_attribute, |r| r.parent.encode()),
+            FieldMarshal => sorted_order(&self.field_marshal, |r| r.parent.encode()),
+            DeclSecurity => sorted_order(&self.decl_security, |r| r.parent.encode()),
+            ClassLayout => sorted_order(&self.class_layout, |r| r.parent.0),
+            FieldLayout => sorted_order(&self.field_layout, |r| r.field.0),
+            MethodSemantics => sorted_order(&self.method_semantics, |r| r.association.encode()),
+            MethodImpl => sorted_order(&self.method_impl, |r| r.class.0),
+            ImplMap => sorted_order(&self.impl_map, |r| r.member_forwarded.encode()),
+            FieldRVA => sorted_order(&self.field_rva, |r| r.field.0),
+            NestedClass => sorted_order(&self.nested_class, |r| r.nested_class.0),
+            GenericParam => sorted_order(&self.generic_param, |r| (r.owner.encode(), r.number)),
+            GenericParamConstraint => sorted_order(&self.generic_param_constraint, |r| r.owner.0),
+            Module | TypeRef | TypeDef | Field | Method | Param | MemberRef | StandAloneSig
+            | EventMap | Event | PropertyMap | Property | ModuleRef | TypeSpec | Assembly
+            | AssemblyRef | File | ExportedType | ManifestResource | MethodSpec => return false,
+        };
+        self.permute(table, &order);
         true
     }
 
@@ -362,8 +446,26 @@ impl MetadataEdit<'_> {
     ///
     /// The seam runs *after* hao sorts the tables, so this produces a reversed
     /// (hence non-sorted) permutation rather than the original insertion order.
+    ///
+    /// Columns that index `table` (`CustomAttribute.Parent`,
+    /// `GenericParamConstraint.Owner`) are renumbered so they keep pointing at
+    /// the same rows; a referrer table whose `SORTED` bit is set is then
+    /// re-sorted so its advertised order stays true.
     pub fn reverse_table(&mut self, table: MetadataTable) {
-        self.rows.reverse(table);
+        let order: Vec<usize> = (0..self.rows.table_len(table)).rev().collect();
+        self.rows.permute(table, &order);
+        self.resort_referrers(table);
+    }
+
+    /// Re-sorts each table that indexes `table` and advertises `SORTED`, since
+    /// renumbering its column may have broken that order.
+    fn resort_referrers(&mut self, table: MetadataTable) {
+        for &referrer in Rows::referrers(table) {
+            if *self.sorted_mask & (1u64 << referrer.bit()) != 0 {
+                self.rows.sort_table(referrer);
+                self.resort_referrers(referrer);
+            }
+        }
     }
 
     /// Re-sorts `table` into the canonical ECMA-335 key order and advertises its
@@ -374,9 +476,13 @@ impl MetadataEdit<'_> {
     /// instead of clearing the bit with [`set_sorted`](Self::set_sorted). It is a
     /// no-op for the tables the runtime does not keep sorted (whose `SORTED` bit
     /// stays clear).
+    ///
+    /// Like [`reverse_table`](Self::reverse_table), it renumbers the columns
+    /// that index `table` and re-sorts referrer tables advertised as sorted.
     pub fn sort_table(&mut self, table: MetadataTable) {
         if self.rows.sort_table(table) {
             self.set_sorted(table, true);
+            self.resort_referrers(table);
         }
     }
 

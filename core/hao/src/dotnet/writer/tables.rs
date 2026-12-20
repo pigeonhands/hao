@@ -75,6 +75,11 @@ macro_rules! table_columns {
                 cx.table(MetadataTable::$table, self.0)
             }
         }
+        impl ValidateListColumn for $t {
+            fn validate_list_column(&self, cx: &ValidateCx) -> Result<()> {
+                cx.run_list(MetadataTable::$table, self.0)
+            }
+        }
     )*};
 }
 
@@ -136,8 +141,10 @@ pub(crate) trait ValidateRow {
     fn validate_row(&self, cx: &ValidateCx) -> Result<()>;
 }
 
+/// Lists each row type's columns in on-disk order. A column tagged `@list` is a
+/// member run-list start, validated with the one-past-the-end sentinel allowed.
 macro_rules! rows {
-    ($($row:ty { $($field:ident),* })*) => {$(
+    ($($row:ty { $($field:ident $(@$list:ident)?),* })*) => {$(
         impl WriteRow for $row {
             fn write_row(&self, w: &mut RowWriter) {
                 $(self.$field.write_column(w);)*
@@ -145,19 +152,25 @@ macro_rules! rows {
         }
         impl ValidateRow for $row {
             fn validate_row(&self, cx: &ValidateCx) -> Result<()> {
-                $(self.$field.validate_column(cx)?;)*
+                $(rows!(@validate self, cx, $field $($list)?);)*
                 Ok(())
             }
         }
     )*};
+    (@validate $row:ident, $cx:ident, $field:ident) => {
+        $row.$field.validate_column($cx)?
+    };
+    (@validate $row:ident, $cx:ident, $field:ident list) => {
+        $row.$field.validate_list_column($cx)?
+    };
 }
 
 rows! {
     ModulesTableRow { generation, name, mvid, enc_id, enc_base_id }
     TypeRefTableRow { resolution_scope, name, namespace }
-    TypeDefTableRow { flags, name, namespace, extends, field_list, method_list }
+    TypeDefTableRow { flags, name, namespace, extends, field_list @list, method_list @list }
     FieldTableRow { flags, name, signature }
-    MethodTableRow { rva, impl_flags, flags, name, signature, param_list }
+    MethodTableRow { rva, impl_flags, flags, name, signature, param_list @list }
     ParamTableRow { flags, sequence, name }
     InterfaceImplTableRow { class, interface }
     MemberRefTableRow { class, name, signature }
@@ -168,9 +181,9 @@ rows! {
     ClassLayoutTableRow { packing_size, class_size, parent }
     FieldLayoutTableRow { offset, field }
     StandAloneSigTableRow { signature }
-    EventMapTableRow { parent, event_list }
+    EventMapTableRow { parent, event_list @list }
     EventTableRow { event_flags, name, event_type }
-    PropertyMapTableRow { parent, property_list }
+    PropertyMapTableRow { parent, property_list @list }
     PropertyTableRow { prop_flags, name, ty }
     MethodSemanticsTableRow { semantic, method, association }
     MethodImplTableRow { class, method_body, method_declaration }
@@ -223,18 +236,27 @@ impl ValidateCx<'_> {
         Ok(())
     }
 
+    /// A table index or coded token: a 1-based rid, 0 being the null
+    /// reference, that must name an existing row.
     fn table(&self, table: MetadataTable, rid: u32) -> Result<()> {
-        // A table index is a 1-based rid; 0 is the null reference. The upper
-        // bound is `count + 1`, not `count`: a member run-list (field_list,
-        // method_list, param_list, property_list, event_list) whose owner has an
-        // empty trailing run points one past the last child row, which hao emits
-        // for e.g. a type with no fields. That one-past sentinel is legal; a rid
-        // beyond it is the accidental corruption this catches.
+        self.rid_at_most(table, rid, 0)
+    }
+
+    /// A member run-list start (field_list, method_list, param_list,
+    /// property_list, event_list). Its upper bound is `count + 1`: an owner with
+    /// an empty trailing run points one past the last child row, which hao
+    /// emits for e.g. a last type with no fields. Any other column at
+    /// `count + 1` is dangling.
+    fn run_list(&self, table: MetadataTable, rid: u32) -> Result<()> {
+        self.rid_at_most(table, rid, 1)
+    }
+
+    fn rid_at_most(&self, table: MetadataTable, rid: u32, past_end: u32) -> Result<()> {
         if rid == 0 {
             return Ok(());
         }
         let count = self.rows.table_len(table) as u32;
-        if rid > count + 1 {
+        if rid > count + past_end {
             return Err(err(format!(
                 "metadata validation: {table:?} index {rid} is out of range \
                  ({count} rows)"
@@ -249,6 +271,12 @@ impl ValidateCx<'_> {
 /// indexes and coded tokens must point at something the image contains.
 pub(crate) trait ValidateColumn {
     fn validate_column(&self, cx: &ValidateCx) -> Result<()>;
+}
+
+/// Range-checks a member run-list column, which may also hold the
+/// one-past-the-end sentinel (see [`ValidateCx::run_list`]).
+pub(crate) trait ValidateListColumn {
+    fn validate_list_column(&self, cx: &ValidateCx) -> Result<()>;
 }
 
 macro_rules! trivial_validate {
