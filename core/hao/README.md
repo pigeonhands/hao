@@ -362,8 +362,10 @@ let key = SnkKey::from_snk(&std::fs::read("key.snk")?)?;
 let signed = module.write_with_options(WriterOptions::default().with_signing_key(key))?;
 ```
 
-A full key pair signs for real (the signature is hashed over the image per the assembly's
-`HashAlgId` and stored byte-reversed in a reserved slot); a public-only blob delay-signs. It pulls
+A full key pair signs for real (the headers and section data are hashed with the algorithm the
+assembly's public key names, SHA-1 by default, and the signature is stored byte-reversed in a
+reserved slot; set `Assembly.public_key` to the key's `sn -p` blob); a public-only blob
+delay-signs. Image-bytes hooks that edit signed content get the image re-signed. It pulls
 in the `rsa`/`sha1`/`sha2` crates, so the default write path stays dependency-free.
 
 ## Documentation

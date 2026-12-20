@@ -144,16 +144,32 @@ pub(crate) fn write_module_and_pdb(
 
     let mut bytes = image.write_file().map_err(HaoError::PeError)?;
 
-    // Strong-name sign over the serialized image, after the certificate and the
-    // signature slot are already zero, then write the reversed signature in and
-    // fix the checksum. Done before the hook, whose trailer must not be hashed.
+    // Strong-name sign the serialized image (the certificate is stripped and
+    // the slot reserved as zero), then let each hook edit the bytes. A hook
+    // that changes signed content (headers, section data) gets the image
+    // re-signed before the next hook sees it; appending a trailer after the
+    // last section leaves the signature, which doesn't cover it, alone.
     #[cfg(feature = "signing")]
-    if let (Some((rva, _)), Some(key)) = (section.sign_slot, options.signing_key.as_ref()) {
-        bytes = apply_strong_name(&mut image, bytes, rva, key, module)?;
-    }
+    let mut signer = match (section.sign_slot, options.signing_key.as_ref()) {
+        (Some((rva, _)), Some(key)) => {
+            let public_key = module
+                .assembly
+                .as_ref()
+                .map(|a| a.get().public_key.clone())
+                .unwrap_or_default();
+            let mut signer = signing::StrongNameSigner::new(key, &public_key, rva);
+            signer.sign(&mut bytes)?;
+            Some(signer)
+        }
+        _ => None,
+    };
 
     for slot in options.hooks.iter_mut() {
         slot.as_mut().on_image_bytes(&mut bytes)?;
+        #[cfg(feature = "signing")]
+        if let Some(signer) = signer.as_mut() {
+            signer.resign_if_changed(&mut bytes)?;
+        }
     }
     Ok((bytes, pdb.map(|(pdb_bytes, _id)| pdb_bytes)))
 }
@@ -494,59 +510,6 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
         rebuild_reloc(image, abs_addr_rva, is_pe32_plus);
     }
     Ok(())
-}
-
-/// The file offset of the 4-byte optional-header checksum field.
-#[cfg(feature = "signing")]
-fn checksum_offset(image: &PEImageDef) -> usize {
-    // e_lfanew + "PE\0\0" (4) + COFF header (20) + 64 bytes into the optional
-    // header, where CheckSum sits in both PE32 and PE32+.
-    image.dos_header.e_lfanew as usize + 4 + 20 + 64
-}
-
-/// Signs the already-serialized `bytes` (or delay-signs) and returns the final
-/// image. The strong-name hash excludes the checksum field, the stripped
-/// certificate directory and the zeroed signature slot; the signature is stored
-/// byte-reversed at `rva` and the PE checksum recomputed over the result.
-#[cfg(feature = "signing")]
-fn apply_strong_name(
-    image: &mut PEImageDef,
-    mut bytes: Vec<u8>,
-    rva: u32,
-    key: &signing::SnkKey,
-    module: &Module,
-) -> Result<Vec<u8>> {
-    use pewter::pe::definition::pe_checksum;
-
-    let checksum_at = checksum_offset(image);
-    if checksum_at + 4 > bytes.len() {
-        return Err(err("checksum field is outside the image"));
-    }
-
-    if key.can_sign() {
-        // Hash the image with the checksum field zeroed (the slot is already
-        // zero and the certificate already stripped), then sign.
-        let mut to_hash = bytes;
-        to_hash[checksum_at..checksum_at + 4].fill(0);
-        let alg_id = module
-            .assembly
-            .as_ref()
-            .map_or(0x8004, |a| a.get().hash_alg_id);
-        let signature = key.sign(signing::SnHash::from_alg_id(alg_id), &to_hash)?;
-
-        let mut reversed = signature;
-        reversed.reverse();
-        image
-            .write_at_rva(rva, &reversed)
-            .map_err(HaoError::PeError)?;
-        bytes = image.write_file().map_err(HaoError::PeError)?;
-    }
-
-    // Recompute the checksum over the final bytes (the loader checks it even on
-    // a delay-signed image).
-    let checksum = pe_checksum(&bytes, checksum_at);
-    bytes[checksum_at..checksum_at + 4].copy_from_slice(&checksum.to_le_bytes());
-    Ok(bytes)
 }
 
 /// The result of a [`write_with_debug`](Module::write_with_debug): the PE image
