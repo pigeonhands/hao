@@ -343,6 +343,8 @@ pub(super) fn builtin_step_inner(
             }
             pc + 1
         }
+        // `constrained. T`, run with the `callvirt` it prefixes.
+        OpCode::Constrained => return constrained::step(insn, emu, ctx),
         // A typed read or write through a pointer.
         OpCode::Ldobj | OpCode::Stobj | OpCode::Cpobj => {
             indirect::typed(insn, emu, statics)?;

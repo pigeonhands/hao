@@ -5,13 +5,12 @@
 use hao::dotnet::il::OpCode;
 
 /// Opcodes the VM doesn't model yet. C# emits them, so they are wanted:
-/// `constrained.` calls and raw memory
+/// raw memory
 /// (`localloc`, `cpblk`, `initblk`). A pattern, for `match` arms and
 /// `matches!`.
 macro_rules! not_yet_modeled {
     () => {
-        ::hao::dotnet::il::OpCode::Constrained
-            | ::hao::dotnet::il::OpCode::Localloc
+        ::hao::dotnet::il::OpCode::Localloc
             | ::hao::dotnet::il::OpCode::Cpblk
             | ::hao::dotnet::il::OpCode::Initblk
     };

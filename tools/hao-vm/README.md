@@ -35,7 +35,7 @@ limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` nam
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
 
-A called method may use an opcode the VM doesn't model yet: `constrained.`,
+A called method may use an opcode the VM doesn't model yet:
 `localloc`/`cpblk`/`initblk`, `jmp`, `ckfinite`, `break`, `no.`, the TypedReference opcodes
 (`mkrefany`/`refanyval`/`refanytype`) or `arglist`. The run stops there, and the `*_explained` entry points return
 `VmError::NotModeled` naming the opcode.
@@ -295,6 +295,9 @@ passing it by value or boxing it stores a copy, while `ldloca`/`ldarga`/`ldflda`
 reach it in place. `ldobj`/`stobj`/`cpobj` read and write a value of the token's type through
 any of those pointers, or a static field's address (`ldsflda`). `unbox` gives a pointer into a
 box: a boxed struct's fields can be read and written in place, a boxed scalar only read.
+`constrained. T` calls run as the runtime makes them: on the object for a reference `T`, on the
+value in place when the value type implements the method, and on a box of it otherwise
+(`ToString` on an `int`).
 
 ```rust
 use hao_vm::{eval_with_statics, StaticStore, Value};
