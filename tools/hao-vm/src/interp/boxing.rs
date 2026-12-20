@@ -75,13 +75,14 @@ fn unboxes_as(boxed: &BoxedType, target: &BoxedType) -> Option<bool> {
     }
 }
 
-/// `box T`: a scalar, or a copy of an in-module struct, becomes a box that
-/// remembers `T`. A reference or a generic `T` stays as it is.
+/// `box T`: a scalar, a BCL struct held by value (`DateTime`), or a copy of
+/// an in-module struct, becomes a box that remembers `T`. A reference or a
+/// generic `T` stays as it is.
 pub(super) fn box_value(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     let target = casts::cast_target(insn)?;
     let value = emu.pop();
     let boxable = match &value {
-        Value::I32(_) | Value::I64(_) | Value::F64(..) | Value::Unknown => true,
+        Value::I32(_) | Value::I64(_) | Value::F64(..) | Value::Bcl(_) | Value::Unknown => true,
         Value::Object(o) => o.borrow().is_value_type(),
         _ => false,
     };

@@ -65,6 +65,20 @@ pub trait EnvProvider {
     fn new_line(&self) -> String {
         "\n".to_owned()
     }
+
+    /// The UTC time `DateTime.UtcNow` reads (and `Now` and `Today`, through
+    /// [`local_utc_offset_ticks`](Self::local_utc_offset_ticks)), in ticks
+    /// since 0001-01-01: 2000-01-01T00:00:00Z by default, so a run is
+    /// repeatable.
+    fn utc_now_ticks(&self) -> i64 {
+        630_822_816_000_000_000
+    }
+
+    /// How far local time is ahead of UTC, in ticks: `Now`, `ToLocalTime`
+    /// and `ToUniversalTime` apply it. 0 by default, a machine on UTC.
+    fn local_utc_offset_ticks(&self) -> i64 {
+        0
+    }
 }
 
 /// The environment [`DefaultIntrinsics::default`] uses: every [`EnvProvider`]

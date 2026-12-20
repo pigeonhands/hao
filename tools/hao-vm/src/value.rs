@@ -241,6 +241,9 @@ pub enum Value {
     /// that remembers the type it was boxed as, for `unbox.any`, `isinst` and
     /// `ToString`. Equal to another box of the same type and value.
     Boxed(Rc<Boxed>),
+    /// A value of a BCL struct held by value (`DateTime`, `TimeSpan`),
+    /// copied on assignment like the struct it stands for.
+    Bcl(crate::BclValue),
 }
 
 /// The contents of a [`Value::TypedRef`].
@@ -893,6 +896,7 @@ impl Value {
             | Value::TypedRef(_)
             | Value::StaticRef(_)
             | Value::Boxed(_)
+            | Value::Bcl(_)
             | Value::Unknown => return None,
         })
     }
@@ -926,7 +930,9 @@ pub(crate) fn element_default(ty: &TypeDefOrRef) -> Value {
                 S::Int64 | S::UInt64 | S::IntPtr | S::UIntPtr => Value::I64(0),
                 S::Single => Value::F64(0.0, FloatWidth::R4),
                 S::Double => Value::F64(0.0, FloatWidth::R8),
-                other if other.is_value_type() => Value::Unknown,
+                other if other.is_value_type() => {
+                    crate::BclValue::zero_of(ty).map_or(Value::Unknown, Value::Bcl)
+                }
                 _ => Value::Null,
             },
             Some(wk) if !wk.is_value_type() => Value::Null,
@@ -988,6 +994,8 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
             TypeSig::Class(_) => Value::Null,
             _ => Value::Unknown,
         },
+        // A BCL struct held by value: `DateTime`, `TimeSpan`.
+        TypeSig::ValueType(ty) => crate::BclValue::zero_of(ty).map_or(Value::Unknown, Value::Bcl),
         _ => Value::Unknown,
     }
 }

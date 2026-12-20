@@ -2,12 +2,13 @@
 //! an `ldsfld` of one reads.
 
 use hao::dotnet::entries::well_known::{
-    BitConverterField, BooleanField, IntPtrField, StringField, TypeField, UIntPtrField,
-    WellKnownField,
+    BitConverterField, BooleanField, DateTimeField, IntPtrField, StringField, TimeSpanField,
+    TypeField, UIntPtrField, WellKnownField,
 };
 
 use crate::intrinsics::Intrinsic;
 use crate::value::Value;
+use crate::BclValue;
 
 /// The value of a catalog static field.
 pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
@@ -22,11 +23,23 @@ pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
             Value::I32(0)
         }
         WellKnownField::Type(TypeField::EmptyTypes) => Value::array(None, Vec::new()),
+        WellKnownField::DateTime(DateTimeField::MinValue) => Value::Bcl(BclValue::DateTime(0)),
+        WellKnownField::DateTime(DateTimeField::MaxValue) => {
+            Value::Bcl(BclValue::DateTime(3_155_378_975_999_999_999))
+        }
+        // 1970-01-01, a UTC time.
+        WellKnownField::DateTime(DateTimeField::UnixEpoch) => {
+            Value::Bcl(BclValue::DateTime(621_355_968_000_000_000 | 1 << 62))
+        }
+        WellKnownField::TimeSpan(TimeSpanField::Zero) => Value::Bcl(BclValue::TimeSpan(0)),
+        WellKnownField::TimeSpan(TimeSpanField::MaxValue) => {
+            Value::Bcl(BclValue::TimeSpan(i64::MAX))
+        }
+        WellKnownField::TimeSpan(TimeSpanField::MinValue) => {
+            Value::Bcl(BclValue::TimeSpan(i64::MIN))
+        }
         // Values of BCL structs the VM doesn't hold yet: read like an
         // unmodeled field.
-        WellKnownField::Decimal(_)
-        | WellKnownField::DateTime(_)
-        | WellKnownField::TimeSpan(_)
-        | WellKnownField::Guid(_) => return Intrinsic::Unhandled,
+        WellKnownField::Decimal(_) | WellKnownField::Guid(_) => return Intrinsic::Unhandled,
     })
 }

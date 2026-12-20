@@ -49,6 +49,17 @@ pub struct Thrown {
     pub(crate) pending: Vec<Suspended>,
 }
 
+impl Thrown {
+    /// An exception the handler throws itself, as the modeled method would
+    /// (an `ArgumentOutOfRangeException` for a date out of range, …).
+    pub fn new(exception: Value) -> Self {
+        Thrown {
+            exception,
+            pending: Vec::new(),
+        }
+    }
+}
+
 impl std::fmt::Debug for Thrown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Thrown")

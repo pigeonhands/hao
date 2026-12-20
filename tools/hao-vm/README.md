@@ -48,7 +48,8 @@ it. A vararg P/Invoke isn't made.
 
 BCL methods have no IL to run, so the run's intrinsics handler answers for them (see
 [Intrinsics](#intrinsics--change-how-bcl-members-behave)); by default the environment is fixed
-(`Environment.ProcessorCount` is 1, `Environment.NewLine` is `"\n"`) and nothing reads files.
+(`Environment.ProcessorCount` is 1, `Environment.NewLine` is `"\n"`, the clock reads
+2000-01-01T00:00:00Z on a machine set to UTC) and nothing reads files.
 
 ## Abstract emulation — fold a straight-line run
 
@@ -238,7 +239,8 @@ let opts = VmOptions {
 To model a member differently, or one the default doesn't, implement `Intrinsics`: answer
 what you handle, pass the rest to a `DefaultIntrinsics`. An answer is an `Intrinsic`: a
 `Value` to push, `Applied` (the handler did its own stack effect), `Unhandled` (the call
-takes the unmodeled path and yields `Unknown`), or `Unevaluable` (the run stops). An
+takes the unmodeled path and yields `Unknown`), `Unevaluable` (the run stops), or `Threw` with
+a `Thrown` (`Thrown::new(exception)` for an exception the handler throws itself). An
 `Unhandled` answer undoes whatever the handler popped or pushed, so a handler can take its
 arguments first and decide after. The handler gets the whole stack; one that leaves it at a
 depth the call's signature doesn't account for is not stopped, but recorded in
@@ -441,7 +443,8 @@ A run is single-threaded:
 ## Static fields of the BCL
 
 An `ldsfld` of a well-known BCL field reads its value: `String.Empty`, `Boolean.TrueString`/
-`FalseString`, `BitConverter.IsLittleEndian`, `IntPtr.Zero`/`UIntPtr.Zero` and `Type.EmptyTypes`.
+`FalseString`, `BitConverter.IsLittleEndian`, `IntPtr.Zero`/`UIntPtr.Zero`, `Type.EmptyTypes`,
+`DateTime.MinValue`/`MaxValue`/`UnixEpoch` and `TimeSpan.Zero`/`MinValue`/`MaxValue`.
 A static field of any other type outside the module reads as unknown, as an unmodeled call's
 result does. Neither needs a static store, so pure evaluation reads them too.
 
@@ -462,7 +465,8 @@ a type the VM can't see, such as a BCL interface. An unknown value passes throug
 `isinst` tells a boxed `int` from a boxed `char` or `bool`, as the runtime does. `unbox.any`
 gives the value back when the box holds that type, or an enum's underlying type (the runtime
 allows both). It throws `InvalidCastException` for any other type, and `NullReferenceException`
-for `null`. A boxed primitive renders by its own type through `ToString`, `String.Format`,
+for `null`. A `DateTime` or `TimeSpan` boxes the same way. A boxed primitive renders by its
+own type through `ToString`, `String.Format`,
 `Concat(object)` and `StringBuilder.Append(object)`, and `Convert.ToInt32(object)` and the like
 read it the same way.
 
@@ -616,6 +620,28 @@ reaches any of these:
 - a `NumberStyles` flag that isn't modeled, such as thousands separators or a decimal point;
 - `Char` classification or case mapping of a non-ASCII character, which .NET decides by
   Unicode category.
+
+## Dates and time spans
+
+`DateTime` and `TimeSpan` are values (`Value::Bcl(BclValue)`), copied on assignment like the
+structs they stand for. A local of either type starts at its `default`, and a constructor works
+as `newobj` or on the local's address, as C# calls it. Their constructors, components,
+`Add…`/`Subtract`, operators, `Compare`/`Equals`/`GetHashCode`, `DaysInMonth`/`IsLeapYear`,
+`ToBinary`/`FromBinary`, `SpecifyKind` and `ToLocalTime`/`ToUniversalTime` compute what .NET 9
+computes, down to how `AddDays(1.5)` truncates and which exception a date out of range throws.
+
+The clock comes from the `EnvProvider`: `utc_now_ticks` for `UtcNow`, and
+`local_utc_offset_ticks` for `Now`, `Today` and the conversions. Their defaults,
+2000-01-01T00:00:00Z and an offset of 0, keep a run repeatable.
+
+Formatting writes what doesn't depend on the culture: `TimeSpan`'s constant format (`c`, and
+`ToString()`), its custom formats, `DateTime`'s `o`, `s`, `u` and `R` formats, and custom date
+formats built from numbers (`yyyy-MM-dd HH:mm:ss.fff`, with the invariant `:` and `/`). The
+culture's own patterns (`DateTime.ToString()`, `"d"`, `"G"`), month and day names and AM/PM give
+an `Unknown` string, and the run goes on. A format .NET rejects throws `FormatException`.
+
+Each member is a pure function of its inputs, so an unknown date gives an unknown result and the
+run goes on until something depends on it.
 
 ## Running a decoder with shared static state
 

@@ -195,6 +195,9 @@ impl Intrinsics for DefaultIntrinsics<'_> {
                 exceptions::construct(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
             );
         }
+        if let Some(answered) = system::construct(method, emu, self) {
+            return answer(answered);
+        }
         let effect = match method {
             W::MemoryStream(
                 MemoryStreamMethod::New

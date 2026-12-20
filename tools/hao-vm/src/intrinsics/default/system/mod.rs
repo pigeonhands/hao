@@ -1,6 +1,6 @@
 //! Core `System` intrinsics: `Math`, `Buffer`, `Array`, `String`, `Convert`,
-//! `BitConverter`, `Object`, `Char`, `Enum`, `Environment`, `Exception` and the
-//! integer types, plus `System.Numerics.BitOperations`. `IDisposable.Dispose` is
+//! `BitConverter`, `Object`, `Char`, `Enum`, `Environment`, `Exception`,
+//! `DateTime`, `TimeSpan` and the integer types, plus `System.Numerics.BitOperations`. `IDisposable.Dispose` is
 //! modeled by the collections module, with the enumerators it disposes.
 //!
 //! Overloads that share an implementation share an arm, which reads the call's
@@ -29,8 +29,23 @@ mod integer;
 mod math;
 mod number;
 mod string;
+mod time;
 
 pub(crate) use string::{newobj_string, pop_format_call};
+pub(crate) use time::render as render_value_struct;
+
+/// A `newobj` of a `System` struct held by value (`new DateTime(…)`).
+pub(super) fn construct(
+    method: WellKnownMethod,
+    emu: &mut Emulator,
+    intrinsics: &DefaultIntrinsics,
+) -> Option<Option<Intrinsic>> {
+    Some(match method {
+        WellKnownMethod::DateTime(m) => time::date_time::call(m, emu, true, intrinsics.env),
+        WellKnownMethod::TimeSpan(m) => time::time_span::call(m, emu, true),
+        _ => return None,
+    })
+}
 
 /// A `System` (or `System.Numerics`) method.
 pub(super) fn call(
@@ -59,6 +74,8 @@ pub(super) fn call(
         W::Array(m) => array::call(m, emu, callee),
         W::String(m) => string::call(m, emu, callee),
         W::Char(m) => char::call(m, emu, callee),
+        W::DateTime(m) => time::date_time::call(m, emu, false, intrinsics.env),
+        W::TimeSpan(m) => time::time_span::call(m, emu, false),
         W::Int32(m) => integer(Kind::I32, member_of!(Int32Method, m), emu),
         W::Int64(m) => integer(Kind::I64, member_of!(Int64Method, m), emu),
         W::UInt32(m) => integer(Kind::U32, member_of!(UInt32Method, m), emu),
@@ -81,6 +98,7 @@ pub(super) fn call(
             Value::I32(n) => Value::Str(n.to_string()),
             Value::I64(n) => Value::Str(n.to_string()),
             Value::F64(n, _) => Value::Str(n.to_string()),
+            Value::Bcl(value) => time::render(&value).map_or(Value::Unknown, Value::Str),
             _ => Value::Unknown,
         })),
         // `HasFlag(flag)`: (this & flag) == flag. Enum values model as integers.

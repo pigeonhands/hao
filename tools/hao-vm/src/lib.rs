@@ -138,6 +138,7 @@ pub mod pinvoke_native;
 pub mod value;
 pub mod vm;
 
+mod bcl_value;
 mod enums;
 mod intrinsics;
 mod opcodes;
@@ -149,6 +150,7 @@ mod statics;
 /// without depending on it directly (the `native` feature).
 #[cfg(feature = "native")]
 pub use ::native;
+pub use bcl_value::BclValue;
 pub use convert::{into_vm, IntoVmObject, IntoVmValue};
 pub use debug::{DebugAction, DebugHook, Frame};
 pub use emul::Emulator;
