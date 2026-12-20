@@ -98,6 +98,15 @@ impl Protection for FieldProxy {
                 continue;
             };
             for (index, instr) in body.instructions.iter().enumerate() {
+                // A prefix (`volatile.`/`unaligned.`/`constrained.`/…) modifies
+                // the instruction that follows it. Redirecting a prefixed field
+                // access to a `call` would strand the prefix on a `call`, which
+                // is invalid IL, so such a site is left untouched.
+                if index > 0
+                    && body.instructions[index - 1].opcode.flow_control() == FlowControl::Meta
+                {
+                    continue;
+                }
                 if let Some(site) = classify(&method, index, instr) {
                     sites.push(site);
                 }
