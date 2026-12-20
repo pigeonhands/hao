@@ -502,6 +502,11 @@ impl Emitter {
         (self.body.locals.len() - 1) as u16
     }
 
+    /// The type of a local declared with [`declare_local`](Self::declare_local).
+    pub(crate) fn local_type(&self, index: u16) -> Option<&TypeSig> {
+        self.body.locals.get(index as usize)
+    }
+
     /// Records a `try`/`catch` region. `catch_type` of `None` makes it a `finally`.
     pub fn exception_handler(
         &mut self,
