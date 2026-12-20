@@ -15,7 +15,8 @@
 //! uses anything else is left unvirtualized, so partial coverage stays correct.
 
 use hao::dotnet::il::{Instruction, Label, MemberToken, MethodBody, OpCode, Operand};
-use hao::dotnet::signature::TypeSig;
+use hao::dotnet::signature::{MemberRefSig, MethodSig, PrimitiveType, TypeSig};
+use hao::prelude::MethodFlags;
 
 use super::isa::{call_flags, OperandCipher, TagPermutation, VmInstr};
 
@@ -115,6 +116,25 @@ pub fn compile_with(
         vm.push(translate(insn, tables)?);
     }
 
+    // Prologue: zero-initialize each non-reference local that may be *read before
+    // it is assigned* to its typed default (boxed `0`/`0L`/`0f`/`0d`). Such a slot
+    // must read as a typed zero, not the `object[]`'s null (which the value
+    // handlers cannot unbox). A local that is always assigned before use needs no
+    // init (the store establishes its value), and a reference local's null default
+    // is already correct. Prepending shifts every real instruction, so branch and
+    // switch target indices shift to match.
+    let needs_init = locals_read_before_write(body);
+    let prologue = typed_zero_prologue(&body.locals, &needs_init);
+    if !prologue.is_empty() {
+        let shift = prologue.len() as u32;
+        for instr in &mut vm {
+            shift_targets(instr, shift);
+        }
+        let mut combined = prologue;
+        combined.append(&mut vm);
+        vm = combined;
+    }
+
     // Pass 2: the absolute blob offset each instruction starts at, plus the
     // one-past-end offset (index == instructions.len(), a fall-off-the-end
     // branch target).
@@ -138,6 +158,172 @@ pub fn compile_with(
         i.encode_with(&mut out, perm, cipher);
     }
     Ok(out)
+}
+
+/// Instructions that zero-initialize to its typed default (boxed
+/// `0`/`0L`/`0f`/`0d`) each non-reference local for which `needs_init[i]` is set.
+/// Reference locals keep the `object[]`'s null default, which is already their
+/// correct zero.
+fn typed_zero_prologue(locals: &[TypeSig], needs_init: &[bool]) -> Vec<VmInstr> {
+    use PrimitiveType as P;
+    let mut out = Vec::new();
+    for (i, ty) in locals.iter().enumerate() {
+        if !needs_init.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let init = match ty.unmodified() {
+            TypeSig::Primitive(
+                P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 | P::U4,
+            ) => VmInstr::LdcI4(0),
+            TypeSig::Primitive(P::I8 | P::U8) => VmInstr::LdcI8(0),
+            TypeSig::Primitive(P::R4) => VmInstr::LdcR4(0),
+            TypeSig::Primitive(P::R8) => VmInstr::LdcR8(0),
+            _ => continue,
+        };
+        out.push(init);
+        out.push(VmInstr::Stloc(i as u16));
+    }
+    out
+}
+
+/// For each local, whether it may be *read before it is assigned* on some path
+/// from the method entry — a forward definite-assignment analysis over the CIL.
+///
+/// A local is flagged when a load of it is reachable without an assignment that
+/// dominates every path to that load (the meet is intersection, so a local
+/// counts as assigned at a point only if it is assigned on *all* paths reaching
+/// it). `ldloca` (taking a local's address) counts as a read, conservatively, and
+/// is not treated as an assignment. Sound: it never misses a genuine
+/// read-before-write, so the VM never leaves such a slot as the unboxable null.
+fn locals_read_before_write(body: &MethodBody) -> Vec<bool> {
+    let instrs = &body.instructions;
+    let num_locals = body.locals.len();
+    let mut needs = vec![false; num_locals];
+    if instrs.is_empty() || num_locals == 0 {
+        return needs;
+    }
+
+    // `assigned_in[i]` is the set of locals assigned on *every* path reaching
+    // instruction `i`; `None` until `i` is first reached.
+    let mut assigned_in: Vec<Option<Vec<bool>>> = vec![None; instrs.len()];
+    assigned_in[0] = Some(vec![false; num_locals]);
+    let mut work = std::collections::VecDeque::from([0usize]);
+
+    while let Some(i) = work.pop_front() {
+        let a_in = match &assigned_in[i] {
+            Some(a) => a.clone(),
+            None => continue,
+        };
+        let insn = &instrs[i];
+        if let Some(l) = local_loaded(insn) {
+            let l = l as usize;
+            if l < num_locals && !a_in[l] {
+                needs[l] = true;
+            }
+        }
+        let mut a_out = a_in;
+        if let Some(l) = local_stored(insn) {
+            let l = l as usize;
+            if l < num_locals {
+                a_out[l] = true;
+            }
+        }
+        for succ in instruction_successors(instrs, i) {
+            if succ >= instrs.len() {
+                continue;
+            }
+            let merged = match &assigned_in[succ] {
+                None => a_out.clone(),
+                Some(existing) => existing
+                    .iter()
+                    .zip(&a_out)
+                    .map(|(x, y)| *x && *y)
+                    .collect::<Vec<_>>(),
+            };
+            if assigned_in[succ].as_ref() != Some(&merged) {
+                assigned_in[succ] = Some(merged);
+                work.push_back(succ);
+            }
+        }
+    }
+    needs
+}
+
+/// The instruction indices control may reach directly after instruction `i`
+/// (fall-through and/or branch targets), by its opcode's flow control.
+fn instruction_successors(instrs: &[Instruction], i: usize) -> Vec<usize> {
+    use hao::dotnet::il::FlowControl;
+    let insn = &instrs[i];
+    let targets = || match &insn.operand {
+        Operand::Target(label) => vec![label.0],
+        Operand::Switch(labels) => labels.iter().map(|l| l.0).collect(),
+        _ => Vec::new(),
+    };
+    match insn.opcode.flow_control() {
+        FlowControl::Return | FlowControl::Throw => Vec::new(),
+        FlowControl::Branch => targets(),
+        FlowControl::CondBranch => {
+            let mut succ = targets();
+            succ.push(i + 1);
+            succ
+        }
+        FlowControl::Next | FlowControl::Call | FlowControl::Break | FlowControl::Meta => {
+            vec![i + 1]
+        }
+    }
+}
+
+/// The local slot a `ldloc`/`ldloc.N`/`ldloca` reads (or addresses), if any.
+fn local_loaded(insn: &Instruction) -> Option<u16> {
+    Some(match (insn.opcode, &insn.operand) {
+        (
+            OpCode::Ldloc | OpCode::Ldloc_S | OpCode::Ldloca | OpCode::Ldloca_S,
+            Operand::Local(n),
+        ) => *n,
+        (OpCode::Ldloc_0, _) => 0,
+        (OpCode::Ldloc_1, _) => 1,
+        (OpCode::Ldloc_2, _) => 2,
+        (OpCode::Ldloc_3, _) => 3,
+        _ => return None,
+    })
+}
+
+/// The local slot a `stloc`/`stloc.N` assigns, if any.
+fn local_stored(insn: &Instruction) -> Option<u16> {
+    Some(match (insn.opcode, &insn.operand) {
+        (OpCode::Stloc | OpCode::Stloc_S, Operand::Local(n)) => *n,
+        (OpCode::Stloc_0, _) => 0,
+        (OpCode::Stloc_1, _) => 1,
+        (OpCode::Stloc_2, _) => 2,
+        (OpCode::Stloc_3, _) => 3,
+        _ => return None,
+    })
+}
+
+/// Adds `by` to every branch/switch target *index* of `instr`, to account for a
+/// prepended prologue. Non-branch instructions are left untouched.
+fn shift_targets(instr: &mut VmInstr, by: u32) {
+    match instr {
+        VmInstr::Br(t)
+        | VmInstr::Brtrue(t)
+        | VmInstr::Brfalse(t)
+        | VmInstr::Beq(t)
+        | VmInstr::BneUn(t)
+        | VmInstr::Bge(t)
+        | VmInstr::BgeUn(t)
+        | VmInstr::Bgt(t)
+        | VmInstr::BgtUn(t)
+        | VmInstr::Ble(t)
+        | VmInstr::BleUn(t)
+        | VmInstr::Blt(t)
+        | VmInstr::BltUn(t) => *t += by,
+        VmInstr::Switch(targets) => {
+            for t in targets {
+                *t += by;
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Rewrites a branch instruction's target(s) from instruction index to bytecode
@@ -183,22 +369,22 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
         O::Call | O::Callvirt | O::Newobj => return call(insn, tables),
         // instance field load, string literal
         O::Ldfld => {
-            let tok = token(insn)?;
+            let tok = field_token(insn)?;
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Ldfld(idx)
         }
         O::Stfld => {
-            let tok = token(insn)?;
+            let tok = field_token(insn)?;
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Stfld(idx)
         }
         O::Ldsfld => {
-            let tok = token(insn)?;
+            let tok = field_token(insn)?;
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Ldsfld(idx)
         }
         O::Stsfld => {
-            let tok = token(insn)?;
+            let tok = field_token(insn)?;
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Stsfld(idx)
         }
@@ -326,6 +512,23 @@ fn call(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, CompileError
     {
         return Err(CompileError::UnsupportedCall(op));
     }
+    // The interpreter dispatches every target through `MethodBase.Invoke`, which
+    // always dispatches virtually. A non-virtual `call` to a virtual method —
+    // the `base.M()` idiom chief among them — would thus be turned into a
+    // virtual call, usually recursing forever, so it is not modeled.
+    if op == OpCode::Call && non_virtual_call_is_unsafe(&tok, &sig) {
+        return Err(CompileError::UnsupportedCall(op));
+    }
+    // Every argument and the result cross the reflection boundary as the VM's
+    // boxed ABI type (Int32/Int64/Single/Double/reference). A parameter or
+    // (non-void, non-newobj) return of a narrow/unsigned integer, enum or struct
+    // would require an exact-typed box the VM never makes, so it is not modeled.
+    // A `newobj` result is the constructed reference, which always round-trips.
+    if !sig.params.iter().all(reflection_round_trips)
+        || (op != OpCode::Newobj && !sig.ret.is_void() && !reflection_round_trips(&sig.ret))
+    {
+        return Err(CompileError::UnsupportedCall(op));
+    }
     let argc = u8::try_from(sig.params.len()).map_err(|_| CompileError::UnsupportedCall(op))?;
     let newobj = op == OpCode::Newobj;
     let mut flags = 0u8;
@@ -345,6 +548,73 @@ fn call(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, CompileError
         argc,
         flags,
     })
+}
+
+/// Whether a non-virtual `call` to `tok` cannot be faithfully modeled by the
+/// interpreter's virtual `MethodBase.Invoke`.
+///
+/// For an in-module method the virtual/final flags are visible, so only a
+/// genuinely virtual (and non-sealed) target is rejected. For an external
+/// (`MemberRef`) or generic-instance (`MethodSpec`) target the flags are not
+/// visible here; a static call is never virtual and stays modeled, but a
+/// non-virtual instance call might be a `base` call to a virtual method, so it
+/// is conservatively rejected.
+fn non_virtual_call_is_unsafe(tok: &MemberToken, sig: &MethodSig) -> bool {
+    match tok {
+        MemberToken::Method(m) => {
+            let flags = m.get().flags;
+            flags.contains(MethodFlags::Virtual) && !flags.contains(MethodFlags::Final)
+        }
+        MemberToken::MemberRef(_) | MemberToken::MethodSpec(_) => sig.has_this(),
+        MemberToken::TypeDef(_)
+        | MemberToken::TypeRef(_)
+        | MemberToken::TypeSpec(_)
+        | MemberToken::Field(_) => false,
+    }
+}
+
+/// Whether a value of `ty` round-trips through the VM's reflection boundary
+/// without a narrowing coercion. The interpreter passes arguments to, and
+/// receives results and field values from, reflection as the boxes the VM uses
+/// — `Int32`, `Int64`, `Single`, `Double`, or a reference. A narrow or unsigned
+/// integer, enum, or struct would need an exact-typed box the VM never produces
+/// (and reflection does not coerce for it), so members touching such a type are
+/// left unmodeled rather than throwing ArgumentException/InvalidCastException at
+/// run time.
+fn reflection_round_trips(ty: &TypeSig) -> bool {
+    use PrimitiveType as P;
+    match ty.unmodified() {
+        TypeSig::Primitive(p) => {
+            matches!(p, P::I4 | P::I8 | P::R4 | P::R8 | P::String | P::Object)
+        }
+        TypeSig::Class(_) | TypeSig::SzArray(_) | TypeSig::Array { .. } => true,
+        TypeSig::GenericInst { generic, .. } => {
+            matches!(generic.unmodified(), TypeSig::Class(_))
+        }
+        _ => false,
+    }
+}
+
+/// The declared type of a field operand, if the token carries one.
+fn field_type(tok: &MemberToken) -> Option<TypeSig> {
+    match tok {
+        MemberToken::Field(f) => Some(f.get().signature.ty.clone()),
+        MemberToken::MemberRef(m) => match &m.get().signature {
+            MemberRefSig::Field(f) => Some(f.ty.clone()),
+            MemberRefSig::Method(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// The field token of a `ldfld`/`stfld`/`ldsfld`/`stsfld`, rejecting one whose
+/// field type does not [`reflection_round_trips`].
+fn field_token(insn: &Instruction) -> Result<MemberToken, CompileError> {
+    let tok = token(insn)?;
+    match field_type(&tok) {
+        Some(ty) if !reflection_round_trips(&ty) => Err(CompileError::UnsupportedCall(insn.opcode)),
+        _ => Ok(tok),
+    }
 }
 
 /// Appends `value` to `table` and returns its `u16` index, or an overflow

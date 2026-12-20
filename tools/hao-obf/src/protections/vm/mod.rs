@@ -108,6 +108,35 @@ fn signature_supported(sig: &MethodSig, declaring_is_value: bool) -> bool {
     abi_class(&sig.ret).is_some() && sig.params.iter().all(|p| abi_class(p).is_some())
 }
 
+/// Whether `method` lives in a generic context — it is itself a generic method,
+/// or any enclosing type is generic.
+///
+/// Such a method can reference generic variables (`!0`/`!!0`) through its own
+/// body (e.g. a `ldfld`/`call` on a member of the open generic type), and the
+/// interpreter's `.cctor` resolves every recorded member token with
+/// `GetMethodFromHandle`/`GetFieldFromHandle` over an `ldtoken` of the member
+/// and its declaring type. An open generic declaring type cannot be
+/// `ldtoken`'d/resolved this way, which would fault the shared interpreter and
+/// so break *every* virtualized method, not just this one. These are left
+/// unvirtualized. (A generic method's own signature already fails
+/// [`signature_supported`] because a method-variable parameter has no
+/// [`abi_class`]; the enclosing-type check is the case that monomorphic
+/// signatures miss.)
+fn in_generic_context(method: &Method) -> bool {
+    if !method.generic_params.is_empty() {
+        return true;
+    }
+    let mut enclosing = method.declaring_type.upgrade();
+    while let Some(ty) = enclosing {
+        let ty = ty.get();
+        if !ty.generic_params.is_empty() {
+            return true;
+        }
+        enclosing = ty.declaring_type.upgrade();
+    }
+    false
+}
+
 impl Protection for Vm {
     fn name(&self) -> &str {
         "vm"
@@ -154,6 +183,7 @@ impl Protection for Vm {
                 .map(|t| t.get().is_value_type())
                 .unwrap_or(false);
             if !signature_supported(&md.signature, declaring_is_value)
+                || in_generic_context(&md)
                 || !body.exception_handlers.is_empty()
                 || body.locals.len() > interp_emit::MAX_LOCALS as usize
             {

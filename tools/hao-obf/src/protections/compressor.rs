@@ -296,7 +296,7 @@ fn import_compression_types(
 /// byte[] buf = tmp.ToArray();                 // encrypted(deflate(module))
 /// uint state = (uint)key;
 /// for (int i = 0; i < buf.Length; i++) {      // XOR-decrypt the keystream
-///     buf[i] = (byte)(buf[i] ^ (byte)(state & 0xff));
+///     buf[i] = (byte)(buf[i] ^ (byte)(state >> 24));
 ///     state = state * A + C;
 /// }
 /// var ds = new DeflateStream(new MemoryStream(buf), CompressionMode.Decompress);
@@ -424,7 +424,7 @@ fn build_loader(
             // exact inverse of `interp_emit::encrypt_blob`:
             //   state = key;
             //   for (di = 0; di < buf.Length; di++) {
-            //       buf[di] = (byte)(buf[di] ^ (state & 0xff));
+            //       buf[di] = (byte)(buf[di] ^ (state >> 24));
             //       state = state * A + C;
             //   }
             // Kept in `raw`: the in-place byte XOR needs byte-level element ops
@@ -452,7 +452,7 @@ fn build_loader(
                 di.load(e);
                 e.op(OpCode::Ldelem_U1); // buf[di]
                 state.load(e);
-                e.ldc_i4(0xff).op(OpCode::And);
+                e.ldc_i4(24).op(OpCode::Shr_Un);
                 e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
                 state.load(e);
                 e.ldc_i4(interp_emit::LCG_A).op(OpCode::Mul);

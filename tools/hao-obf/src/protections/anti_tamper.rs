@@ -12,6 +12,12 @@
 //! stacks two frames, and each verify peels the frames above its own, so neither
 //! breaks the other (they also use distinct injected type names).
 //!
+//! Limitation: the check fails open when `Assembly.Location` is empty (an
+//! assembly loaded from bytes, a single-file bundle, or ReadyToRun/AOT) — there
+//! is no on-disk image to re-hash and no portable managed way to read the
+//! loaded module's own bytes, so such a deployment runs unverified. See the
+//! inline note at the `Location` check.
+//!
 //! This detects modification; it is not cryptographic (FNV is unkeyed, so a
 //! determined attacker can recompute it). RSA-signed integrity is a follow-up.
 
@@ -59,6 +65,12 @@ impl WriterHook for TrailerHook {
         let hash = fnv1a64(bytes);
         trailer::append_frame(bytes, &hash.to_le_bytes(), MAGIC_ANTITAMPER);
         Ok(())
+    }
+
+    fn image_bytes_phase(&self) -> hao::dotnet::ImageBytesPhase {
+        // The hash covers every preceding byte, so the frame must be appended
+        // after any in-place image edit (e.g. ShrinkDataDirectories).
+        hao::dotnet::ImageBytesPhase::Trailer
     }
 }
 
@@ -150,6 +162,15 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
                 body {
                     let asm: Assembly = get_exec();
                     let loc: string = asm.get_loc();
+                    // Known limitation (fail-open): `Assembly.Location` is the
+                    // empty string for an assembly with no backing file on disk
+                    // — one loaded from a byte array, embedded in a single-file
+                    // bundle, or published ReadyToRun/AOT. There is no on-disk
+                    // image to re-hash, and pure managed IL has no portable way
+                    // to read the loaded module's own mapped bytes, so the check
+                    // allows execution rather than breaking every such deploy.
+                    // An attacker who can arrange an empty Location (e.g. by
+                    // repackaging as single-file) therefore bypasses the hash.
                     if is_null(loc) { return; }
                     let data: bytes = read_all(loc);
                     let start: i32 = frame_start(data);

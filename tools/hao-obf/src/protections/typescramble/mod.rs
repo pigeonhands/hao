@@ -205,6 +205,15 @@ fn scramble_method(method: &Entry<Method>, level: Aggression) -> Option<Vec<Type
         if md.body.is_none() || md.impl_map.is_some() || !md.generic_params.is_empty() {
             return None;
         }
+        // Genericizing rewrites the signature to the GENERIC calling convention.
+        // A vararg method (its own convention, plus `__arglist` sentinel params)
+        // or any non-default (native) convention cannot be expressed that way, so
+        // scrambling it would corrupt the signature. Leave those alone.
+        if md.signature.calling_convention != CallingConvention::Default
+            || !md.signature.varargs.is_empty()
+        {
+            return None;
+        }
         // Virtual/abstract always skipped (vtable-slot signature must be stable).
         if md.flags.contains(MethodFlags::Virtual) {
             return None;

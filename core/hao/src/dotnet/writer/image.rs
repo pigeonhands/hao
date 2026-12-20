@@ -19,7 +19,7 @@ use pewter::pe::{
 use super::pe_layout::*;
 #[cfg(feature = "signing")]
 use super::signing;
-use super::{err, ModuleWriter, WriterHook, WriterOptions};
+use super::{err, ImageBytesPhase, ModuleWriter, WriterHook, WriterOptions};
 use crate::error::{HaoError, Result};
 use crate::Module;
 
@@ -177,11 +177,19 @@ pub(crate) fn write_module_and_pdb(
         _ => None,
     };
 
-    for slot in options.hooks.iter_mut() {
-        slot.as_mut().on_image_bytes(&mut bytes)?;
-        #[cfg(feature = "signing")]
-        if let Some(signer) = signer.as_mut() {
-            signer.resign_if_changed(&mut bytes)?;
+    // Run the image-bytes hooks in phase order: every Normal hook, then every
+    // Trailer hook. A trailer hook captures all preceding bytes, so it must run
+    // after any in-place edit; within a phase, registration order is preserved.
+    for phase in [ImageBytesPhase::Normal, ImageBytesPhase::Trailer] {
+        for slot in options.hooks.iter_mut() {
+            if slot.as_mut().image_bytes_phase() != phase {
+                continue;
+            }
+            slot.as_mut().on_image_bytes(&mut bytes)?;
+            #[cfg(feature = "signing")]
+            if let Some(signer) = signer.as_mut() {
+                signer.resign_if_changed(&mut bytes)?;
+            }
         }
     }
     Ok((bytes, pdb.map(|(pdb_bytes, _id)| pdb_bytes)))

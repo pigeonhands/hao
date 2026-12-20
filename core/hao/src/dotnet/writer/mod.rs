@@ -22,7 +22,7 @@ pub use hooks::{
     DecoyStreamHook, ShadowHeapHook, ShadowHeapKind, ShrinkDataDirectoriesHook, UnsortedTablesHook,
     DROP_CLR_HEADER_DIRECTORIES,
 };
-pub use options::{NoHook, WriterHook, WriterOptions};
+pub use options::{ImageBytesPhase, NoHook, WriterHook, WriterOptions};
 #[cfg(feature = "signing")]
 pub use signing::SnkKey;
 

@@ -9,6 +9,12 @@
 //! (anyone can recompute it), a signature can't be forged without the private
 //! key — which is discarded after signing.
 //!
+//! Limitation: the runtime check fails open when `Assembly.Location` is empty
+//! (an assembly loaded from bytes, a single-file bundle, or ReadyToRun/AOT) —
+//! there is no on-disk image to re-hash and no portable managed way to read the
+//! loaded module's own bytes, so such a deployment runs unverified. See the
+//! inline note at the `Location` check.
+//!
 //! Feature-gated (`integrity`, on by default): build-time RSA/SHA-256 uses the
 //! `rsa`/`sha2` crates; the runtime verify uses only BCL crypto, so it is
 //! cross-platform. It is opt-in in the pipeline (requires [`Obfuscator::write`]
@@ -104,6 +110,13 @@ impl WriterHook for SignHook {
         let sig = self.key.sign(bytes);
         trailer::append_frame(bytes, &sig, MAGIC_INTEGRITY);
         Ok(())
+    }
+
+    fn image_bytes_phase(&self) -> hao::dotnet::ImageBytesPhase {
+        // The signature covers every preceding byte, so the frame must be
+        // appended after any in-place image edit and after the AntiTamper
+        // frame it may be stacked with.
+        hao::dotnet::ImageBytesPhase::Trailer
     }
 }
 
@@ -215,6 +228,15 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
                 body {
                     let asm: Assembly = get_exec();
                     let loc: string = asm.get_loc();
+                    // Known limitation (fail-open): `Assembly.Location` is the
+                    // empty string for an assembly with no backing file on disk
+                    // — one loaded from a byte array, embedded in a single-file
+                    // bundle, or published ReadyToRun/AOT. There is no on-disk
+                    // image to re-hash, and pure managed IL has no portable way
+                    // to read the loaded module's own mapped bytes, so the check
+                    // allows execution rather than breaking every such deploy.
+                    // An attacker who can arrange an empty Location (e.g. by
+                    // repackaging as single-file) therefore bypasses the check.
                     if is_null(loc) { return; }
                     let data: bytes = read_all(loc);
                     let start: i32 = frame_start(data);

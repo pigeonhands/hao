@@ -161,3 +161,49 @@ fn encrypted_resource_reads_back_at_runtime() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "hello world\n");
 }
+
+/// A module with an embedded resource but no `GetManifestResourceStream` call
+/// must be left completely untouched: encrypting the resource without injecting
+/// (and reaching) a decryptor would corrupt it.
+#[test]
+fn no_read_site_leaves_resources_untouched() {
+    let mut module = Module::new("NoRead", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    module.resources.push(Entry::new(ManifestResource {
+        flags: ManifestResourceFlags::Public,
+        name: "greeting".into(),
+        data: ResourceData::Embedded(SECRET.as_bytes().to_vec()),
+        custom_attributes: vec![],
+    }));
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "C",
+        Some(object),
+    ));
+    program.add_method(
+        Method::public_static("Nop", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ret();
+            }),
+        ),
+    );
+
+    Obfuscator::new()
+        .add_protection(Resources::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    assert_eq!(
+        resource_bytes(&module),
+        SECRET.as_bytes(),
+        "resource bytes must be left in plaintext when no read site exists"
+    );
+    assert!(
+        !module
+            .all_types()
+            .iter()
+            .any(|t| t.get().name == "HaoResources"),
+        "no decrypter injected without a read site"
+    );
+}

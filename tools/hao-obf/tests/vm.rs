@@ -1421,3 +1421,826 @@ fn virtualized_floats_run_the_same_under_dotnet() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A console app exercising reference operands in branches and comparisons —
+/// the `x == null` / `x != null` / reference-identity idioms that compile to
+/// `ceq`/`cgt.un`/`bne.un` and `brtrue`/`brfalse` applied to object references,
+/// not integers. Unboxing a reference as `int` throws, so these must take the
+/// VM's reference path.
+///
+/// All methods are `static int(string…)`, so all are virtualized. Each returns
+/// 0/1; `Main` prints the twelve results.
+fn ref_ops_module() -> Module {
+    let mut module = Module::new("VmRef", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let m = |name: &str, params: Vec<TypeSig>, body: MethodBody| {
+        program.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+                name,
+                MethodSig::new_static(TypeSig::INT32, params),
+            )
+            .with_body(body),
+        )
+    };
+
+    // int IsNull(string s) => (s == null) ? 1 : 0;   (ldarg; ldnull; ceq)
+    let is_null = m(
+        "IsNull",
+        vec![TypeSig::STRING],
+        Emitter::build(|e| {
+            e.ldarg(0).ldnull().op(OpCode::Ceq).ret();
+        }),
+    );
+    // int NotNull(string s) => (s != null) ? 1 : 0;  (ldarg; ldnull; cgt.un)
+    let not_null = m(
+        "NotNull",
+        vec![TypeSig::STRING],
+        Emitter::build(|e| {
+            e.ldarg(0).ldnull().op(OpCode::Cgt_Un).ret();
+        }),
+    );
+    // int BrFalseNull(string s) { if (s) return 1; return 0; }  (brfalse on a ref)
+    let brfalse_null = m(
+        "BrFalseNull",
+        vec![TypeSig::STRING],
+        Emitter::build(|e| {
+            let falsy = e.label();
+            e.ldarg(0).branch(OpCode::Brfalse, falsy);
+            e.ldc_i4(1).ret();
+            e.mark(falsy);
+            e.ldc_i4(0).ret();
+        }),
+    );
+    // int BrTrueNull(string s) { if (s) return 1; return 0; }  (brtrue on a ref)
+    let brtrue_null = m(
+        "BrTrueNull",
+        vec![TypeSig::STRING],
+        Emitter::build(|e| {
+            let truthy = e.label();
+            e.ldarg(0).branch(OpCode::Brtrue, truthy);
+            e.ldc_i4(0).ret();
+            e.mark(truthy);
+            e.ldc_i4(1).ret();
+        }),
+    );
+    // int SameRef(string a, string b) => ReferenceEquals(a, b) ? 1 : 0; (ceq)
+    let same_ref = m(
+        "SameRef",
+        vec![TypeSig::STRING, TypeSig::STRING],
+        Emitter::build(|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Ceq).ret();
+        }),
+    );
+    // int NeRef(string a, string b) { if (a != b) return 1; return 0; } (bne.un)
+    let ne_ref = m(
+        "NeRef",
+        vec![TypeSig::STRING, TypeSig::STRING],
+        Emitter::build(|e| {
+            let ne = e.label();
+            e.ldarg(0).ldarg(1).branch(OpCode::Bne_Un, ne);
+            e.ldc_i4(0).ret();
+            e.mark(ne);
+            e.ldc_i4(1).ret();
+        }),
+    );
+
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            let call1 = |e: &mut Emitter, f: &Entry<Method>, null: bool| {
+                if null {
+                    e.ldnull();
+                } else {
+                    e.ldstr("x");
+                }
+                e.emit(Instruction::call(f.clone()))
+                    .emit(Instruction::call(wl_int.clone()));
+            };
+            for f in [&is_null, &not_null, &brfalse_null, &brtrue_null] {
+                call1(e, f, true);
+                call1(e, f, false);
+            }
+            // SameRef / NeRef with identical (interned) and distinct literals.
+            let call2 = |e: &mut Emitter, f: &Entry<Method>, a: &str, b: &str| {
+                e.ldstr(a)
+                    .ldstr(b)
+                    .emit(Instruction::call(f.clone()))
+                    .emit(Instruction::call(wl_int.clone()));
+            };
+            call2(e, &same_ref, "x", "x");
+            call2(e, &same_ref, "x", "y");
+            call2(e, &ne_ref, "x", "x");
+            call2(e, &ne_ref, "x", "y");
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// Reference operands (`== null`, `!= null`, reference identity) through the VM
+/// produce output identical to the unobfuscated program, rather than crashing
+/// when the interpreter tries to unbox a reference as `int`.
+#[test]
+fn virtualized_reference_operands_run_the_same_under_dotnet() {
+    let reference = ref_ops_module();
+    let mut module = ref_ops_module();
+    Obfuscator::new()
+        .add_protection_for(
+            Vm::new(),
+            Scope::matching(|m| {
+                matches!(
+                    m.get().name.as_str(),
+                    "IsNull" | "NotNull" | "BrFalseNull" | "BrTrueNull" | "SameRef" | "NeRef"
+                )
+            }),
+        )
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module));
+
+    let expected = run_named(&reference, "VmRef", "vm_ref_reference");
+    match (run_named(&module, "VmRef", "vm_ref"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want, "virtualized reference-operand output matches");
+            // IsNull(null)=1, IsNull(x)=0, NotNull(null)=0, NotNull(x)=1,
+            // BrFalse(null)=0, BrFalse(x)=1, BrTrue(null)=0, BrTrue(x)=1,
+            // Same(x,x)=1, Same(x,y)=0, Ne(x,x)=0, Ne(x,y)=1.
+            assert_eq!(got, "1\n0\n0\n1\n0\n1\n0\n1\n1\n0\n0\n1\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+/// A module with an eligible-looking method inside a *generic* type alongside a
+/// normal eligible method. The generic-type method's member tokens name the open
+/// generic type, which the VM's `.cctor` cannot `ldtoken`/resolve — virtualizing
+/// it would break the shared interpreter and so every virtualized method,
+/// including the normal one.
+fn generic_type_module() -> Module {
+    let mut module = Module::new("VmGen", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    // class Holder<T> { public int N; public int Read() => this.N; }
+    let holder = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "",
+        "Holder",
+        Some(object.clone()),
+    ));
+    holder.add_generic_param(GenericParam::new(0, "T"));
+    let n_field = holder.add_field(Field::new(
+        FieldFlags::Public,
+        "N",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    holder.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig,
+            "Read",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldfld(n_field.clone()).ret();
+        })),
+    );
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    // static int Normal(int x) => x + 100;
+    let normal = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Normal",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldc_i4(100).op(OpCode::Add).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(5)
+                .emit(Instruction::call(normal.clone()))
+                .emit(Instruction::call(wl_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// Methods in a generic type are left unvirtualized (their tokens name the open
+/// type, which the interpreter cannot resolve), while a normal method is still
+/// virtualized and the program runs correctly.
+#[test]
+fn generic_type_methods_are_not_virtualized() {
+    let reference = generic_type_module();
+    let mut module = generic_type_module();
+    Obfuscator::new()
+        .add_protection(Vm::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Normal was virtualized");
+
+    // Holder<T>.Read keeps its original body (still has the ldfld).
+    let read = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Read")
+        .unwrap();
+    assert!(
+        read.get()
+            .body
+            .as_ref()
+            .unwrap()
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Ldfld),
+        "Read in a generic type is left unvirtualized"
+    );
+
+    let expected = run_named(&reference, "VmGen", "vm_gen_reference");
+    match (run_named(&module, "VmGen", "vm_gen"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "105\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+/// A console app with a virtual method overridden in a derived class that calls
+/// `base.M()`. The base call is a non-virtual `call` to a virtual method, which
+/// the interpreter's virtual `MethodBase.Invoke` cannot reproduce — it would
+/// re-enter the override and recurse forever.
+///
+/// `Base.Who() => 1`; `Derived.Who() => base.Who() + 10` → 11.
+fn base_call_module() -> Module {
+    let mut module = Module::new("VmBase", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let object_ctor = module
+        .import_method_on(
+            &object,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+
+    // class Base { public Base(){base();} public virtual int Who() => 1; }
+    let base_t = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "",
+        "Base",
+        Some(object.clone()),
+    ));
+    let base_ctor = base_t.add_method(
+        Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0)
+                .emit(Instruction::call(object_ctor.clone()))
+                .ret();
+        })),
+    );
+    let base_who = base_t.add_method(
+        Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::Virtual
+                | MethodFlags::NewSlot,
+            "Who",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(1).ret();
+        })),
+    );
+
+    // class Derived : Base { public Derived(){base();} public override int Who() => base.Who() + 10; }
+    let derived_t = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "",
+        "Derived",
+        Some(TypeDefOrRef::TypeDef(base_t.clone())),
+    ));
+    let derived_ctor = derived_t.add_method(
+        Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).emit(Instruction::call(base_ctor.clone())).ret();
+        })),
+    );
+    let derived_who = derived_t.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig | MethodFlags::Virtual,
+            "Who",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            // base.Who() + 10  — a non-virtual `call` to the virtual Base.Who.
+            e.ldarg(0)
+                .emit(Instruction::call(base_who.clone()))
+                .ldc_i4(10)
+                .op(OpCode::Add)
+                .ret();
+        })),
+    );
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.newobj(derived_ctor.clone())
+                .callvirt(derived_who.clone())
+                .emit(Instruction::call(wl_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// A `base.M()` call (non-virtual `call` to a virtual method) is left
+/// unvirtualized rather than turned into a virtual call that recurses forever;
+/// the program still prints the right answer.
+#[test]
+fn base_call_is_not_virtualized() {
+    let reference = base_call_module();
+    let mut module = base_call_module();
+    Obfuscator::new()
+        .add_protection(Vm::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "some method was virtualized");
+
+    // Derived.Who keeps its body (the base call is still there).
+    let who = module
+        .all_types()
+        .into_iter()
+        .find(|t| t.get().name == "Derived")
+        .unwrap()
+        .get()
+        .methods
+        .iter()
+        .find(|m| m.get().name == "Who")
+        .unwrap()
+        .clone();
+    assert!(
+        who.get()
+            .body
+            .as_ref()
+            .unwrap()
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Call),
+        "Derived.Who with a base call is left unvirtualized"
+    );
+
+    let expected = run_named(&reference, "VmBase", "vm_base_reference");
+    match (run_named(&module, "VmBase", "vm_base"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "11\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+/// A module whose eligible method reads a `byte` static field. Reflection
+/// returns the field value boxed as `Byte`, but the VM only unboxes `Int32`, so
+/// virtualizing it would throw. The method must be left unvirtualized while a
+/// normal method is still virtualized and the program runs.
+///
+/// `Read() => Flag + 1` with `Flag = 7` → 8.
+fn narrow_field_module() -> Module {
+    let mut module = Module::new("VmNarrow", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let flag = program.add_field(Field::public_static("Flag", FieldSig { ty: TypeSig::BYTE }));
+    // int Read() => Flag + 1;  (ldsfld of a byte field)
+    let read = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Read",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldsfld(flag.clone()).ldc_i4(1).op(OpCode::Add).ret();
+        })),
+    );
+    // int Normal(int x) => x * 3;  (a plain method that should virtualize)
+    let normal = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Normal",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldc_i4(3).op(OpCode::Mul).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(7).stsfld(flag.clone());
+            e.emit(Instruction::call(read.clone()))
+                .emit(Instruction::call(wl_int.clone()));
+            e.ldc_i4(4)
+                .emit(Instruction::call(normal.clone()))
+                .emit(Instruction::call(wl_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// A method touching a narrow (`byte`) field is left unvirtualized (reflection
+/// would hand back a boxed `Byte` the VM can't unbox as `Int32`), while a normal
+/// method is virtualized and the program prints the correct results.
+#[test]
+fn narrow_field_access_is_not_virtualized() {
+    let reference = narrow_field_module();
+    let mut module = narrow_field_module();
+    Obfuscator::new()
+        .add_protection(Vm::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Normal was virtualized");
+
+    let read = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Read")
+        .unwrap();
+    assert!(
+        read.get()
+            .body
+            .as_ref()
+            .unwrap()
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Ldsfld),
+        "Read keeps its byte-field access (not virtualized)"
+    );
+
+    let expected = run_named(&reference, "VmNarrow", "vm_narrow_reference");
+    match (run_named(&module, "VmNarrow", "vm_narrow"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "8\n12\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+/// A console app where a virtualized method calls a (native) method that throws,
+/// and `Main` catches the *specific* exception type in a long loop. This tests
+/// two coupled fixes:
+///  * the exception must reach `Main` as its own type, not wrapped in a
+///    `TargetInvocationException` (reflection's default) — else the typed
+///    `catch` misses it and the process dies;
+///  * `Sp` must be restored on the exceptional path — else each caught throw
+///    leaks the virtualized frame's operands and the shared stack eventually
+///    overflows.
+///
+/// `Main` loops 2000 times; each iteration calls `Caller()` (which throws via
+/// `Boom`) inside `try/catch (InvalidOperationException)` and counts the catch.
+/// It prints the count (2000) at the end.
+fn throwing_call_module() -> Module {
+    let mut module = Module::new("VmThrow", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let ioe = module
+        .corlib_type(("System", "InvalidOperationException"))
+        .unwrap();
+    let ioe_ctor = module
+        .import_method_on(
+            &ioe,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    // int Boom() => throw new InvalidOperationException();  (has `throw`, so it
+    // is not virtualized and stays native).
+    let boom = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Boom",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.newobj(ioe_ctor.clone()).op(OpCode::Throw);
+        })),
+    );
+    // int Caller() => 1 + Boom();  (virtualized; the throw propagates out of the
+    // VM through a live operand on the stack).
+    let caller = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Caller",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(1)
+                .emit(Instruction::call(boom.clone()))
+                .op(OpCode::Add)
+                .ret();
+        })),
+    );
+
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            let count = e.declare_local(TypeSig::INT32);
+            let i = e.declare_local(TypeSig::INT32);
+            let body = e.label();
+            let cond = e.label();
+            e.ldc_i4(0).stloc(count);
+            e.ldc_i4(0).stloc(i);
+            e.branch(OpCode::Br, cond);
+            e.mark(body);
+            e.try_catch(
+                ioe.clone(),
+                |e| {
+                    e.emit(Instruction::call(caller.clone())).op(OpCode::Pop);
+                },
+                |e| {
+                    // exception is on the stack at handler entry.
+                    e.op(OpCode::Pop);
+                    e.ldloc(count).ldc_i4(1).op(OpCode::Add).stloc(count);
+                },
+            );
+            e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
+            e.mark(cond);
+            e.ldloc(i).ldc_i4(2000).branch(OpCode::Blt, body);
+            e.ldloc(count).emit(Instruction::call(wl_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// A throw crossing the VM reaches the caller as its own type (not
+/// `TargetInvocationException`) and `Sp` is restored each time, so 2000 caught
+/// throws neither miss the typed catch nor overflow the shared stack.
+#[test]
+fn exception_through_vm_is_unwrapped_and_restores_sp() {
+    let reference = throwing_call_module();
+    let mut module = throwing_call_module();
+    Obfuscator::new()
+        .add_protection_for(Vm::new(), Scope::named("Caller"))
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Caller was virtualized");
+
+    let expected = run_named(&reference, "VmThrow", "vm_throw_reference");
+    match (run_named(&module, "VmThrow", "vm_throw"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "2000\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
+
+/// A console app whose virtualized method reads a `.locals init` local before
+/// assigning it (legal IL; the slot is guaranteed zero). It also branches, so
+/// the zero-init prologue must shift branch targets correctly.
+///
+/// `Uninit(x)`: `int acc; if (x > 100) acc = acc + 1; return acc + x;`
+///   - 5   → acc 0            → 5
+///   - 200 → acc 0+1 = 1      → 201
+fn uninit_local_module() -> Module {
+    let mut module = Module::new("VmInit", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let uninit = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Uninit",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            let acc = e.declare_local(TypeSig::INT32); // never explicitly set to 0
+            let skip = e.label();
+            e.ldarg(0).ldc_i4(100).op(OpCode::Cgt);
+            e.branch(OpCode::Brfalse, skip);
+            e.ldloc(acc).ldc_i4(1).op(OpCode::Add).stloc(acc);
+            e.mark(skip);
+            e.ldloc(acc).ldarg(0).op(OpCode::Add).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            for x in [5, 200] {
+                e.ldc_i4(x)
+                    .emit(Instruction::call(uninit.clone()))
+                    .emit(Instruction::call(wl_int.clone()));
+            }
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// A virtualized method reading an uninitialized (`.locals init`) local gets a
+/// typed zero, not a null the VM can't unbox, and its branch targets stay
+/// correct after the zero-init prologue is prepended.
+#[test]
+fn uninitialized_local_is_typed_zero() {
+    let reference = uninit_local_module();
+    let mut module = uninit_local_module();
+    Obfuscator::new()
+        .add_protection_for(Vm::new(), Scope::named("Uninit"))
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Uninit was virtualized");
+
+    let expected = run_named(&reference, "VmInit", "vm_init_reference");
+    match (run_named(&module, "VmInit", "vm_init"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "5\n201\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}

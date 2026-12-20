@@ -77,10 +77,16 @@ fn plan(ty: &Entry<TypeDef>, subclassed: &[Entry<TypeDef>]) -> Option<Vec<TypeSi
     if subclassed.iter().any(|b| Entry::ptr_eq(b, ty)) {
         return None;
     }
-    // No self-referential fields, and every field a scramblable type.
+    // No self-referential fields, and every field a scramblable type. Literal
+    // (`const`) and HasFieldRVA (initial-data, e.g. array-initializer) fields are
+    // skipped: their type carries a constant/laid-out value that cannot become a
+    // generic variable, so they keep their concrete type (see [`apply`]).
     let mut order: Vec<TypeSig> = Vec::new();
     for f in &td.fields {
         let fd = f.get();
+        if excluded_from_genericize(fd.flags) {
+            continue;
+        }
         let t = &fd.signature.ty;
         if references(t, ty) || !scramblable(t, Aggression::Max) {
             return None;
@@ -121,11 +127,21 @@ fn apply(ty: &Entry<TypeDef>, true_types: &[TypeSig]) {
         .collect();
     for f in &td.fields {
         let mut fd = f.get_mut();
+        if excluded_from_genericize(fd.flags) {
+            continue;
+        }
         if let Some(i) = true_types.iter().position(|x| *x == fd.signature.ty) {
             fd.signature.ty = TypeSig::Var(i as u32);
         }
     }
     td.name = format!("{}`{}", td.name, n);
+}
+
+/// Whether a field is excluded from type genericization: a `const` (`Literal`/
+/// `HasDefault`) or a field with initial image data (`HasFieldRVA`), whose
+/// concrete type cannot be replaced by a generic variable.
+fn excluded_from_genericize(flags: FieldFlags) -> bool {
+    flags.intersects(FieldFlags::Literal | FieldFlags::HasDefault | FieldFlags::HasFieldRVA)
 }
 
 /// Whether `m` is declared on one of the genericized types.

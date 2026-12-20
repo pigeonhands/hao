@@ -190,3 +190,56 @@ fn body_encrypted_at_rest_and_runs_identically_under_dotnet() {
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
+
+/// On a .NET Framework / Mono target the loader's DynamicILInfo facade does not
+/// exist, so the protection must leave the module completely untouched.
+#[test]
+fn net_framework_target_is_left_untouched() {
+    let mut module = Module::new("Fw", ModuleKind::Dll, TargetRuntime::NetFramework);
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "C",
+        Some(object),
+    ));
+    // static int Triple(int x) => x * 3;  (eligible: token-free int(int))
+    program.add_method(
+        Method::public_static(
+            "Triple",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldc_i4(3).op(OpCode::Mul).ret();
+        })),
+    );
+
+    Obfuscator::new()
+        .add_protection(BodyEncryption::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    assert!(
+        !module
+            .all_types()
+            .iter()
+            .any(|t| t.get().name == "HaoBodies"),
+        "no loader injected on a .NET Framework target"
+    );
+    let triple = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Triple")
+        .unwrap();
+    assert!(
+        triple
+            .get()
+            .body
+            .as_ref()
+            .unwrap()
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Mul),
+        "Triple keeps its original body on a .NET Framework target"
+    );
+}
