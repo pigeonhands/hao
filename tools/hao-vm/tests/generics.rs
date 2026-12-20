@@ -366,3 +366,140 @@ fn constrained_on_a_type_parameter_uses_the_argument() {
         Some(Value::Str("text".into()))
     );
 }
+
+/// ```csharp
+/// static class Holder { public static int Inits; }
+/// class Guard<T> {
+///     public static int K;
+///     public static int Size;
+///     static Guard() { Holder.Inits++; Size = sizeof(T); }
+/// }
+/// ```
+struct Guard {
+    module: Module,
+    holder: Entry<TypeDef>,
+    guard: Entry<TypeDef>,
+    inits: Entry<Field>,
+}
+
+fn guard() -> Guard {
+    use hao::dotnet::il::{Instruction, Operand};
+    let mut module = module();
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let holder = module.add_static_class("Generics", "Holder").unwrap();
+    let inits = holder.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "Inits",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let guard = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "Generics",
+        "Guard`1",
+        Some(object),
+    ));
+    guard.add_generic_param(GenericParam::new(0, "T"));
+    for name in ["K", "Size"] {
+        guard.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            name,
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+    }
+    let size = static_of(&guard, vec![TypeSig::Var(0)], "Size");
+    let inits_field = inits.clone();
+    guard.add_method(
+        Method::new(
+            MethodFlags::Private
+                | MethodFlags::Static
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".cctor",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldsfld(inits_field.clone())
+                .ldc_i4(1)
+                .op(OpCode::Add)
+                .stsfld(inits_field);
+            e.emit(Instruction::new(
+                OpCode::Sizeof,
+                Operand::Token(type_spec(TypeSig::Var(0))),
+            ));
+            e.stsfld(size).ret();
+        })),
+    );
+    Guard {
+        module,
+        holder,
+        guard,
+        inits,
+    }
+}
+
+/// Static field `name` of `class<type_args…>`.
+fn static_of(class: &Entry<TypeDef>, type_args: Vec<TypeSig>, name: &str) -> MemberToken {
+    member_of(
+        class,
+        type_args,
+        name,
+        MemberRefSig::Field(FieldSig { ty: TypeSig::INT32 }),
+    )
+}
+
+#[test]
+fn each_instantiation_has_its_own_statics() {
+    let Guard {
+        module: _module,
+        holder,
+        guard,
+        inits,
+    } = guard();
+    let k_of = |arg: TypeSig| static_of(&guard, vec![arg], "K");
+    let size_of = |arg: TypeSig| static_of(&guard, vec![arg], "Size");
+    // Guard<int>.K = 1; Guard<string>.K = 2; Guard<int>.K = Guard<int>.K * 10 + Guard<string>.K;
+    let entry = holder.add_method(
+        Method::public_static("Entry", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ldc_i4(1).stsfld(k_of(TypeSig::INT32));
+                e.ldc_i4(2).stsfld(k_of(TypeSig::STRING));
+                e.ldsfld(k_of(TypeSig::INT32))
+                    .ldc_i4(10)
+                    .op(OpCode::Mul)
+                    .ldsfld(k_of(TypeSig::STRING))
+                    .op(OpCode::Add)
+                    .ret();
+            }),
+        ),
+    );
+    let mut statics = hao_vm::StaticStore::new();
+    let opts = hao_vm::VmOptions {
+        init_types: true,
+        ..Default::default()
+    };
+    let result = hao_vm::run_method_with_options(&entry, &[], &mut statics, opts);
+    assert_eq!(result, Some(Value::I32(12)));
+    // Each instantiation's constructor ran once.
+    assert_eq!(statics.get(&inits), Value::I32(2));
+
+    // The constructor runs under its instantiation: Size = sizeof(T).
+    let sizes = holder.add_method(
+        Method::public_static("Sizes", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ldsfld(size_of(TypeSig::INT64))
+                    .ldc_i4(100)
+                    .op(OpCode::Mul)
+                    .ldsfld(size_of(TypeSig::INT32))
+                    .op(OpCode::Add)
+                    .ret();
+            }),
+        ),
+    );
+    let result = hao_vm::run_method_with_options(&sizes, &[], &mut statics, opts);
+    assert_eq!(result, Some(Value::I32(804)));
+    assert_eq!(statics.get(&inits), Value::I32(3));
+    let field = guard.get().fields[0].clone();
+    assert_eq!(statics.get_in(&field, &[TypeSig::STRING]), Value::I32(2));
+    assert_eq!(statics.get_in(&field, &[TypeSig::INT64]), Value::I32(0));
+}

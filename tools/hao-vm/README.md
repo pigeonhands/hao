@@ -400,8 +400,12 @@ type argument passed on from a generic caller is the caller's own (`Unwrap<T>(Bo
 as `Unwrap<long>` gets `long`). So `default(T)`, `initobj`, `box`, `unbox.any`, `isinst`,
 `castclass`, `newarr`, `sizeof` and `constrained.` on `!0`/`!!0` act on the real type, an unset
 field of type `T` reads as that type's zero, and a BCL call on `List<T>` reaches its intrinsic
-as a call on `List<int>`. A frame's arguments are in `Ctx::generics`
-([`Instantiation`](https://docs.rs/hao-vm/latest/hao_vm/interp/struct.Instantiation.html)).
+as a call on `List<int>`. A frame's arguments are in `Ctx::generics` (an `Instantiation`).
+
+Each instantiation of a generic type has statics of its own, as in .NET: `Guard<int>.K` and
+`Guard<string>.K` are two values, and `Guard<int>`'s static constructor runs once, under
+`T` = `int`, apart from `Guard<string>`'s. `StaticStore::get_in`/`set_in` read and write one
+instantiation's static, and `StaticField` names it.
 
 `==` on references (`ceq`, `beq`, `bne.un`) compares identity, as the runtime does: a box is
 itself, but two boxes of `1` are different objects, and `o != null` (`cgt.un` against `null`)
@@ -503,8 +507,9 @@ reaches any of these:
 `.cctor` can populate a buffer that a later call reads back. That is what cracks an
 obfuscator's string decryption: run the cctor to fill the backing array, then interpret
 `Decrypt(id)` — including its `InitializeArray`, `MemoryStream`, `Encoding.GetString` and
-the in-module decompressor object it drives — to recover each literal. See [`StaticStore`]
-and [`is_interpretable`].
+the in-module decompressor object it drives — to recover each literal. The store keeps each
+instantiation of a generic type's statics apart (see [Generics](#generics)). See
+[`StaticStore`] and [`is_interpretable`].
 
 ## Decompression (`compression` feature)
 

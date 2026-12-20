@@ -27,7 +27,7 @@ use crate::value::{TypedReference, Value};
 /// The value `pointer` refers to, a static field's address included.
 pub(super) fn load(pointer: &Value, emu: &Emulator, statics: &StaticStore) -> Option<Value> {
     match pointer {
-        Value::StaticRef(field) => Some(statics.get(field)),
+        Value::StaticRef(field) => Some(statics.get_field(field)),
         pointer => emu.load_through(pointer),
     }
 }
@@ -41,7 +41,7 @@ pub(super) fn store(
     statics: &mut StaticStore,
 ) -> Option<()> {
     match pointer {
-        Value::StaticRef(field) => statics.set(field, value),
+        Value::StaticRef(field) => statics.set_field(field, value),
         pointer => emu.store_through(pointer, value)?,
     }
     Some(())

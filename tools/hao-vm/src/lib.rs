@@ -158,8 +158,9 @@ pub use interp::{
     builtin_step, eval, eval_with_budget, eval_with_statics, eval_with_statics_options,
     is_interpretable, is_interpretable_with_statics, run_method, run_method_explained,
     run_method_explained_with, run_method_reported_with, run_method_with, run_method_with_options,
-    Ctx, DefaultEnv, EnvProvider, FileIo, Host, Limit, ResourceProvider, StaticStore, Step,
-    UnmodeledCall, VmError, VmLimits, VmOptions, VmReport, VmWarning,
+    Ctx, DefaultEnv, EnvProvider, FileIo, Host, Instantiation, Limit, ResourceProvider,
+    StaticField, StaticStore, Step, UnmodeledCall, VmError, VmLimits, VmOptions, VmReport,
+    VmWarning,
 };
 pub use intrinsics::{
     DefaultIntrinsics, Dictionary, HashSet, Intrinsic, IntrinsicCall, Intrinsics, List, Queue,

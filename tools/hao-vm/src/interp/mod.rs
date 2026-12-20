@@ -23,7 +23,7 @@ use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
 use crate::intrinsics::{DefaultIntrinsics, Intrinsic, IntrinsicCall, Intrinsics};
 use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
-pub use crate::statics::StaticStore;
+pub use crate::statics::{StaticField, StaticStore};
 use crate::value::{Object, ObjectState, Value};
 use crate::vm::{OnMissing, OpCodeHandle, Vm};
 use crate::{intrinsics, opcodes};
@@ -375,15 +375,15 @@ pub(crate) const MAX_CALL_DEPTH: usize = 64;
 
 /// Initializes the type declaring static `field` (see [`VmOptions::init_types`]).
 fn init_owner(
-    field: &Entry<Field>,
+    field: &StaticField,
     statics: &mut StaticStore,
     opts: VmOptions<'_>,
     depth: usize,
     report: &mut VmReport,
 ) {
-    let owner = field.get().declaring_type.upgrade();
+    let owner = field.field.get().declaring_type.upgrade();
     if let Some(ty) = owner {
-        crate::statics::ensure_init(&ty, statics, opts, depth, report);
+        crate::statics::ensure_init(&ty, &field.type_args, statics, opts, depth, report);
     }
 }
 
@@ -512,6 +512,25 @@ fn finish(
 }
 
 /// Runs a frame to its return value; an exception that leaves it is a bail.
+/// [`run`] for a method of a generic type, under its type arguments (a
+/// static constructor of one instantiation).
+pub(crate) fn run_with_type_args(
+    method: &Entry<Method>,
+    body: &MethodBody,
+    type_args: Vec<hao::dotnet::signature::TypeSig>,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> Option<Value> {
+    let setup = FrameSetup {
+        varargs: Vec::new(),
+        generics: Instantiation::new(type_args, Vec::new()),
+    };
+    let exit = run_frame_with(Some(method), body, &[], setup, opts, statics, depth, report);
+    exit_value(exit, opts, statics, report)
+}
+
 pub(crate) fn run(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
@@ -521,7 +540,18 @@ pub(crate) fn run(
     depth: usize,
     report: &mut VmReport,
 ) -> Option<Value> {
-    match run_frame(method, body, args, opts, statics, depth, report) {
+    let exit = run_frame(method, body, args, opts, statics, depth, report);
+    exit_value(exit, opts, statics, report)
+}
+
+/// A run's result from how its frame ended.
+fn exit_value(
+    exit: Exit,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    report: &mut VmReport,
+) -> Option<Value> {
+    match exit {
         Exit::Return(value) => Some(value),
         // Nothing caught it: the frames it left still run their blocks.
         Exit::Throw(_, pending) => {
@@ -587,7 +617,8 @@ pub(crate) fn run_frame_with(
         if !m.is_cctor() {
             if let Some(ty) = m.declaring_type.upgrade() {
                 drop(m);
-                crate::statics::ensure_init(&ty, statics, opts, depth, report);
+                let type_args = &setup.generics.type_args;
+                crate::statics::ensure_init(&ty, type_args, statics, opts, depth, report);
             }
         }
     }

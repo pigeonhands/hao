@@ -3,25 +3,55 @@
 use std::collections::{HashMap, HashSet};
 
 use hao::dotnet::entries::{Entry, Field, TypeDef};
+use hao::dotnet::signature::TypeSig;
 
-use crate::interp::{is_interpretable_with_statics, run, VmOptions, VmReport};
+use crate::interp::{is_interpretable_with_statics, run_with_type_args, VmOptions, VmReport};
 use crate::value::{zero_default, Value};
 
+/// A static field of one instantiation of its declaring type: `Guard<int>.K`
+/// is `K` with type arguments `[int]`, and a different field from
+/// `Guard<string>.K`. A field of a type that isn't generic has none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaticField {
+    /// The field's definition.
+    pub field: Entry<Field>,
+    /// The declaring type's type arguments; empty when it isn't generic.
+    pub type_args: Vec<TypeSig>,
+}
+
+impl StaticField {
+    /// `field` of a type that isn't generic.
+    pub fn new(field: Entry<Field>) -> Self {
+        Self::in_instantiation(field, Vec::new())
+    }
+
+    /// `field` of the declaring type instantiated with `type_args`.
+    pub fn in_instantiation(field: Entry<Field>, type_args: Vec<TypeSig>) -> Self {
+        Self { field, type_args }
+    }
+}
+
 /// A shared static-field store: each static's value, matched by the field's
-/// identity, and the types whose static constructor has run. Threaded across
-/// runs so one method's `stsfld` is visible to another's `ldsfld` (a decoder
+/// identity and its declaring type's instantiation, and the types (per
+/// instantiation) whose static constructor has run. Threaded across runs so
+/// one method's `stsfld` is visible to another's `ldsfld` (a decoder
 /// populating a buffer that a decrypter later reads).
 ///
-/// Statics are keyed by their FieldDef, so the instantiations of a generic
-/// type (`Guard<int>.K`, `Guard<string>.K`) share one value.
+/// Each instantiation of a generic type has statics of its own:
+/// `Guard<int>.K` and `Guard<string>.K` are two values, and `Guard<int>`'s
+/// static constructor runs apart from `Guard<string>`'s.
 ///
-/// Both maps key on the entry's pointer identity (`Entry` hashes/compares by
-/// pointer): lookups are O(1), so the per-method `ldsfld` folding and the
-/// 16-pass `.cctor` fixpoint don't degrade to O(S²) over the static count.
+/// A type that isn't generic keys on the entry's pointer identity (`Entry`
+/// hashes/compares by pointer): lookups are O(1), so the per-method `ldsfld`
+/// folding and the 16-pass `.cctor` fixpoint don't degrade to O(S²) over the
+/// static count. A generic type's instantiations of a field are searched in
+/// a list of their own.
 #[derive(Debug, Clone, Default)]
 pub struct StaticStore {
     fields: HashMap<Entry<Field>, Value>,
     initialized: HashSet<Entry<TypeDef>>,
+    generic_fields: HashMap<Entry<Field>, Vec<(Vec<TypeSig>, Value)>>,
+    generic_initialized: HashMap<Entry<TypeDef>, Vec<Vec<TypeSig>>>,
 }
 
 impl StaticStore {
@@ -30,55 +60,127 @@ impl StaticStore {
         Self::default()
     }
 
-    /// The value of static `field`. A field present in the store reads as its
-    /// stored value. A field *absent* from the store reads as its CLR
+    /// The value of static `field` of a type that isn't generic (see
+    /// [`get_in`](Self::get_in)).
+    pub fn get(&self, field: &Entry<Field>) -> Value {
+        self.get_in(field, &[])
+    }
+
+    /// The value of static `field` in the instantiation of its declaring type
+    /// with `type_args`. A field present in the store reads as its stored
+    /// value. A field *absent* from the store reads as its CLR
     /// zero-initialized default (`0`/`0.0`/`null`) once its declaring type has
     /// been initialized — a `.cctor` that ran without writing it leaves it
     /// implicit-zero, as the runtime guarantees (e.g. an `int` stack pointer).
     /// Before the type is initialized the value is genuinely unknown (a `.cctor`
     /// may set it), so it reads as `Unknown` — never a fabricated zero.
-    pub fn get(&self, field: &Entry<Field>) -> Value {
-        if let Some(v) = self.fields.get(field) {
+    pub fn get_in(&self, field: &Entry<Field>, type_args: &[TypeSig]) -> Value {
+        let stored = if type_args.is_empty() {
+            self.fields.get(field)
+        } else {
+            self.generic_fields
+                .get(field)
+                .and_then(|list| list.iter().find(|(args, _)| args == type_args))
+                .map(|(_, value)| value)
+        };
+        if let Some(v) = stored {
             return v.clone();
         }
         let fd = field.get();
         match fd.declaring_type.upgrade() {
-            Some(ty) if self.is_initialized(&ty) => zero_default(&fd.signature.ty),
+            Some(ty) if self.is_initialized_in(&ty, type_args) => {
+                zero_default(&fd.signature.ty.instantiate(type_args, &[]))
+            }
             _ => Value::Unknown,
         }
     }
 
-    /// Sets static `field` to `value`.
+    /// Sets static `field` of a type that isn't generic to `value` (see
+    /// [`set_in`](Self::set_in)).
     pub fn set(&mut self, field: &Entry<Field>, value: Value) {
-        match self.fields.get_mut(field) {
-            Some(slot) => *slot = value,
-            None => {
-                self.fields.insert(field.clone(), value);
+        self.set_in(field, &[], value)
+    }
+
+    /// Sets static `field` in the instantiation of its declaring type with
+    /// `type_args` to `value`.
+    pub fn set_in(&mut self, field: &Entry<Field>, type_args: &[TypeSig], value: Value) {
+        if type_args.is_empty() {
+            match self.fields.get_mut(field) {
+                Some(slot) => *slot = value,
+                None => {
+                    self.fields.insert(field.clone(), value);
+                }
             }
+            return;
+        }
+        let list = self.generic_fields.entry(field.clone()).or_default();
+        match list.iter_mut().find(|(args, _)| args == type_args) {
+            Some((_, slot)) => *slot = value,
+            None => list.push((type_args.to_vec(), value)),
         }
     }
 
-    /// Every static written so far, with its value.
-    pub fn iter(&self) -> impl Iterator<Item = (&Entry<Field>, &Value)> {
-        self.fields.iter()
+    /// The value of a static field (see [`get_in`](Self::get_in)).
+    pub fn get_field(&self, field: &StaticField) -> Value {
+        self.get_in(&field.field, &field.type_args)
+    }
+
+    /// Sets a static field (see [`set_in`](Self::set_in)).
+    pub fn set_field(&mut self, field: &StaticField, value: Value) {
+        self.set_in(&field.field, &field.type_args, value)
+    }
+
+    /// Every static written so far: the field, its declaring type's type
+    /// arguments (empty when it isn't generic) and its value.
+    pub fn iter(&self) -> impl Iterator<Item = (&Entry<Field>, &[TypeSig], &Value)> {
+        let plain = self.fields.iter().map(|(f, v)| (f, &[][..], v));
+        let generic = self
+            .generic_fields
+            .iter()
+            .flat_map(|(f, list)| list.iter().map(move |(args, v)| (f, &args[..], v)));
+        plain.chain(generic)
     }
 
     /// Whether type `ty`'s initialization has started in this store (its
     /// static constructor has run, or is running).
     pub fn is_initialized(&self, ty: &Entry<TypeDef>) -> bool {
-        self.initialized.contains(ty)
+        self.is_initialized_in(ty, &[])
+    }
+
+    /// Whether the initialization of `ty` instantiated with `type_args` has
+    /// started in this store.
+    pub fn is_initialized_in(&self, ty: &Entry<TypeDef>, type_args: &[TypeSig]) -> bool {
+        if type_args.is_empty() {
+            return self.initialized.contains(ty);
+        }
+        self.generic_initialized
+            .get(ty)
+            .is_some_and(|list| list.iter().any(|args| args == type_args))
     }
 
     /// Records type `ty` as initialized, so its static constructor doesn't
     /// run again against this store.
     pub fn mark_initialized(&mut self, ty: &Entry<TypeDef>) {
-        self.initialized.insert(ty.clone());
+        self.mark_initialized_in(ty, &[])
+    }
+
+    /// Records `ty` instantiated with `type_args` as initialized.
+    pub fn mark_initialized_in(&mut self, ty: &Entry<TypeDef>, type_args: &[TypeSig]) {
+        if type_args.is_empty() {
+            self.initialized.insert(ty.clone());
+        } else if !self.is_initialized_in(ty, type_args) {
+            self.generic_initialized
+                .entry(ty.clone())
+                .or_default()
+                .push(type_args.to_vec());
+        }
     }
 }
 
-/// Runs type `ty`'s static constructor against `statics` if the run
-/// initializes types ([`VmOptions::init_types`]) and this store hasn't
-/// started `ty`'s initialization yet.
+/// Runs the static constructor of `ty` instantiated with `type_args` against
+/// `statics` if the run initializes types ([`VmOptions::init_types`]) and
+/// this store hasn't started that initialization yet. The constructor runs
+/// under the instantiation, so its `!0` is `type_args[0]`.
 ///
 /// The type is marked first: as in ECMA-335 (§II.10.5.3.2), an access to it
 /// while its constructor runs (directly or through what it calls) sees the
@@ -87,19 +189,20 @@ impl StaticStore {
 /// type initializer leaves .NET's statics.
 pub(crate) fn ensure_init(
     ty: &Entry<TypeDef>,
+    type_args: &[TypeSig],
     statics: &mut StaticStore,
     opts: VmOptions<'_>,
     depth: usize,
     report: &mut VmReport,
 ) {
-    if !opts.init_types || statics.is_initialized(ty) {
+    if !opts.init_types || statics.is_initialized_in(ty, type_args) {
         return;
     }
     if depth >= opts.limits.call_depth {
         report.limit_hit = Some(crate::interp::Limit::CallDepth);
         return;
     }
-    statics.mark_initialized(ty);
+    statics.mark_initialized_in(ty, type_args);
     let cctor = ty
         .get()
         .methods
@@ -115,7 +218,8 @@ pub(crate) fn ensure_init(
     // shared borrow that coexists with this one.
     let m = cctor.get();
     if let Some(body) = m.body.as_ref().filter(|b| is_interpretable_with_statics(b)) {
-        run(Some(&cctor), body, &[], opts, statics, depth + 1, report);
+        let type_args = type_args.to_vec();
+        run_with_type_args(&cctor, body, type_args, opts, statics, depth + 1, report);
     }
 }
 
@@ -126,6 +230,43 @@ mod tests {
     use hao::dotnet::il::{Emitter, OpCode};
     use hao::prelude::well_known::SystemType;
     use hao::prelude::*;
+
+    #[test]
+    fn each_instantiation_is_its_own_static() {
+        let mut module = Module::new("St", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let guard = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "St",
+            "Guard`1",
+            Some(object),
+        ));
+        guard.add_generic_param(GenericParam::new(0, "T"));
+        let field = guard.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "Last",
+            FieldSig {
+                ty: TypeSig::Var(0),
+            },
+        ));
+        let mut statics = StaticStore::new();
+        statics.set_in(&field, &[TypeSig::INT32], Value::I32(1));
+        statics.set_in(&field, &[TypeSig::STRING], Value::Null);
+        statics.set_in(&field, &[TypeSig::INT32], Value::I32(2));
+        assert_eq!(statics.get_in(&field, &[TypeSig::INT32]), Value::I32(2));
+        assert_eq!(statics.get_in(&field, &[TypeSig::STRING]), Value::Null);
+        assert_eq!(statics.get(&field), Value::Unknown);
+        assert_eq!(statics.iter().count(), 2);
+
+        // An initialized instantiation's unwritten static is its own zero.
+        statics.mark_initialized_in(&guard, &[TypeSig::INT64]);
+        assert!(statics.is_initialized_in(&guard, &[TypeSig::INT64]));
+        assert!(!statics.is_initialized(&guard));
+        assert_eq!(statics.get_in(&field, &[TypeSig::INT64]), Value::I64(0));
+        let field = StaticField::in_instantiation(field, vec![TypeSig::INT64]);
+        statics.set_field(&field, Value::I64(7));
+        assert_eq!(statics.get_field(&field), Value::I64(7));
+    }
 
     #[test]
     fn statics_and_initialized_types() {

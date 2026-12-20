@@ -233,9 +233,10 @@ pub enum Value {
     /// A `TypedReference` (`__makeref`): a managed pointer and the type it
     /// points to, as `mkrefany` makes one.
     TypedRef(Rc<TypedReference>),
-    /// A managed pointer to a static field (`&Type.field`), as produced by
-    /// `ldsflda`: read and written through the run's static store.
-    StaticRef(Entry<Field>),
+    /// A managed pointer to a static field (`&Type.field`, of one
+    /// instantiation of a generic type), as produced by `ldsflda`: read and
+    /// written through the run's static store.
+    StaticRef(crate::statics::StaticField),
     /// A value-type value boxed into an object by `box`: a non-null reference
     /// that remembers the type it was boxed as, for `unbox.any`, `isinst` and
     /// `ToString`. Equal to another box of the same type and value.

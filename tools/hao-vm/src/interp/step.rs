@@ -122,13 +122,13 @@ pub(super) fn builtin_step_inner(
             };
             let zero = crate::value::type_default(&token.as_type()?);
             match pointer {
-                Value::StaticRef(field) => statics.set(&field, zero),
+                Value::StaticRef(field) => statics.set_field(&field, zero),
                 pointer => emu.store_through(&pointer, zero)?,
             }
             pc + 1
         }
         OpCode::Ldsfld => {
-            let Some(field) = field_operand(insn) else {
+            let Some(field) = static_field_operand(insn, generics) else {
                 // A static of another assembly: the intrinsics answer for a
                 // catalog field; any other reads as unknown.
                 let Operand::Token(token) = &insn.operand else {
@@ -149,21 +149,21 @@ pub(super) fn builtin_step_inner(
                 return Some(Step::Advance);
             };
             init_owner(&field, statics, opts, depth, report);
-            let value = statics.get(&field);
+            let value = statics.get_field(&field);
             emu.push(value);
             pc + 1
         }
         OpCode::Ldsflda => {
-            let field = field_operand(insn)?;
+            let field = static_field_operand(insn, generics)?;
             init_owner(&field, statics, opts, depth, report);
             emu.push(Value::StaticRef(field));
             pc + 1
         }
         OpCode::Stsfld => {
             let value = emu.pop().value_copy();
-            let field = field_operand(insn)?;
+            let field = static_field_operand(insn, generics)?;
             init_owner(&field, statics, opts, depth, report);
-            statics.set(&field, value);
+            statics.set_field(&field, value);
             pc + 1
         }
         // Instance-field read/write on a modeled object (or a value-type
@@ -329,7 +329,7 @@ pub(super) fn builtin_step_inner(
                 let answer = opts.host.intrinsics.call(method, &mut call);
                 for (field, cell) in cells {
                     let value = cell.borrow().first().cloned()?;
-                    statics.set(&field, value);
+                    statics.set_field(&field, value);
                 }
                 let returns = token.method_sig().is_some_and(|s| !s.ret.is_void());
                 check_depth(emu, base, &answer, returns, method, report);
@@ -605,14 +605,14 @@ fn static_pointer_access(
     if reads {
         if let Some(Value::StaticRef(field)) = emu.stack.last().cloned() {
             emu.pop();
-            emu.push(statics.get(&field));
+            emu.push(statics.get_field(&field));
             return true;
         }
     } else if writes {
         if let Some(Value::StaticRef(field)) = emu.stack.iter().rev().nth(1).cloned() {
             let value = emu.pop();
             emu.pop();
-            statics.set(&field, value);
+            statics.set_field(&field, value);
             return true;
         }
     }
@@ -627,14 +627,14 @@ fn static_cells(
     emu: &mut Emulator,
     insn: &Instruction,
     statics: &StaticStore,
-) -> Vec<(Entry<Field>, crate::value::Array)> {
+) -> Vec<(StaticField, crate::value::Array)> {
     let count = insn.arg_count().unwrap_or(0).min(emu.stack.len());
     let start = emu.stack.len() - count;
     let mut cells = Vec::new();
     for slot in &mut emu.stack[start..] {
         if let Value::StaticRef(field) = slot {
             let field = field.clone();
-            let Value::Array(cell) = Value::array(None, vec![statics.get(&field)]) else {
+            let Value::Array(cell) = Value::array(None, vec![statics.get_field(&field)]) else {
                 unreachable!("Value::array builds an array");
             };
             *slot = Value::ElemRef(cell.clone(), 0);

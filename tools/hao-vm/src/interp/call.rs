@@ -12,6 +12,42 @@ pub(super) fn field_operand(insn: &Instruction) -> Option<Entry<Field>> {
     }
 }
 
+/// The static field a `ldsfld`/`stsfld`/`ldsflda` names, in its declaring
+/// type's instantiation: that of the constructed type a member reference
+/// names (`Guard<int>::K`, resolved through the frame), or the frame's own
+/// for a field definition of a generic type named directly.
+pub(super) fn static_field_operand(
+    insn: &Instruction,
+    generics: &Instantiation,
+) -> Option<StaticField> {
+    let field = field_operand(insn)?;
+    let Operand::Token(token) = &insn.operand else {
+        return None;
+    };
+    let type_args = match token {
+        MemberToken::MemberRef(r) => match &r.get().parent {
+            hao::dotnet::entries::MemberRefParent::TypeSpec(spec) => match &spec.get().signature {
+                hao::dotnet::signature::TypeSig::GenericInst { args, .. } => args.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        },
+        _ => {
+            let generic = field
+                .get()
+                .declaring_type
+                .upgrade()
+                .is_some_and(|ty| !ty.get().generic_params.is_empty());
+            if generic {
+                generics.type_args.clone()
+            } else {
+                Vec::new()
+            }
+        }
+    };
+    Some(StaticField::in_instantiation(field, type_args))
+}
+
 /// The in-module type a MemberRef's parent names: the type itself, or the
 /// generic definition of an instantiation of it (`Box`1<int>`). A type of
 /// another assembly isn't one: its members are modeled or left unknown.
