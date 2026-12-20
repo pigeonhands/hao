@@ -273,21 +273,22 @@ mod tests {
         assert!(check_readable(0x10, 4).is_err());
     }
 
-    /// A page that was mapped and then unmapped: any access faults.
+    /// A page no access is allowed to. To the probe it is the same as an
+    /// unmapped page (a kernel `EFAULT`), but unlike an unmapped one it can't
+    /// be handed to another test thread's allocation mid-test.
     #[cfg(unix)]
-    fn unmapped_page() -> usize {
+    fn inaccessible_page() -> usize {
         unsafe {
             let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
             let addr = libc::mmap(
                 std::ptr::null_mut(),
                 page,
-                libc::PROT_READ | libc::PROT_WRITE,
+                libc::PROT_NONE,
                 libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
                 -1,
                 0,
             );
             assert_ne!(addr, libc::MAP_FAILED);
-            assert_eq!(libc::munmap(addr, page), 0);
             addr as usize
         }
     }
@@ -295,7 +296,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn unmapped_addresses_are_unreadable() {
-        let addr = unmapped_page();
+        let addr = inaccessible_page();
         assert!(check_readable(addr, 4).is_err());
         assert!(read_at::<u64>(addr).is_err());
         assert!(write_at::<u64>(addr, 1).is_err());
@@ -306,8 +307,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_range_running_into_unmapped_memory_is_unreadable() {
-        // Two pages, the second unmapped: the start is readable, the whole
-        // range is not.
+        // Two pages, the second inaccessible: the start is readable, the
+        // whole range is not.
         unsafe {
             let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
             let addr = libc::mmap(
@@ -320,12 +321,15 @@ mod tests {
             );
             assert_ne!(addr, libc::MAP_FAILED);
             let base = addr as usize;
-            assert_eq!(libc::munmap((base + page) as *mut libc::c_void, page), 0);
+            assert_eq!(
+                libc::mprotect((base + page) as *mut libc::c_void, page, libc::PROT_NONE),
+                0
+            );
             assert!(check_readable(base, page).is_ok());
             assert!(check_readable(base + page - 8, 16).is_err());
             // A large in-bounds range is checked in full, not just its start.
             assert!(check_readable(base, page * 2).is_err());
-            libc::munmap(addr, page);
+            libc::munmap(addr, page * 2);
         }
     }
 
