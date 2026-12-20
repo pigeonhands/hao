@@ -300,7 +300,7 @@ impl Module {
             runtime_version: metadata.version.clone(),
             image: metadata.data.to_vec(),
             cor20: metadata.cor20_header.clone(),
-            kind: super::ModuleKind::Dll,
+            kind: super::ModuleKind::of_image(&metadata.pe_image.pe),
         })
     }
 
