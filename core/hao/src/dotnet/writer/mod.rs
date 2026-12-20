@@ -1319,6 +1319,17 @@ impl TokenEncoder for ModuleWriter<'_> {
     }
 }
 
+impl ModuleWriter<'_> {
+    /// The `ldstr` token for `#US` `offset`, once the heap is known to still
+    /// fit the token's 24-bit offset.
+    fn user_string_token(&self, offset: u32) -> Result<u32> {
+        if self.user_strings.len() > 0x00FF_FFFF {
+            return Err(err("#US heap is too large"));
+        }
+        Ok(0x7000_0000 | offset)
+    }
+}
+
 impl BodyEncoder for ModuleWriter<'_> {
     fn member_token(&mut self, token: &MemberToken) -> Result<u32> {
         Ok(match token {
@@ -1334,10 +1345,12 @@ impl BodyEncoder for ModuleWriter<'_> {
 
     fn user_string(&mut self, value: &str) -> Result<u32> {
         let offset = self.user_strings.add(value);
-        if self.user_strings.len() > 0x00FF_FFFF {
-            return Err(err("#US heap is too large"));
-        }
-        Ok(0x7000_0000 | offset)
+        self.user_string_token(offset)
+    }
+
+    fn user_string_utf16(&mut self, units: &[u16]) -> Result<u32> {
+        let offset = self.user_strings.add_utf16(units);
+        self.user_string_token(offset)
     }
 
     fn method_sig_token(&mut self, sig: &MethodSig) -> Result<u32> {

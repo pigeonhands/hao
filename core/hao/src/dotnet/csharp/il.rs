@@ -37,6 +37,7 @@ fn write_il<W: Write>(w: &mut CSharpWriter<'_, W>, body: &MethodBody) -> fmt::Re
             Operand::Local(i) => write!(line, " V_{}", i)?,
             Operand::Arg(i) => write!(line, " A_{}", i)?,
             Operand::String(s) => write!(line, " {:?}", s)?,
+            Operand::RawString(units) => write!(line, " \"{}\"", escape_utf16(units))?,
             Operand::Sig(sig) => write!(line, " {}", sig.to_csharp_with(w))?,
             Operand::Token(token) => write!(line, " {}", token_name(w, token))?,
         }
@@ -57,6 +58,19 @@ fn write_il<W: Write>(w: &mut CSharpWriter<'_, W>, body: &MethodBody) -> fmt::Re
         w.newline()?;
     }
     Ok(())
+}
+
+/// Escapes UTF-16 `units` like a Rust debug string, writing each unpaired
+/// surrogate as `\u{XXXX}`.
+fn escape_utf16(units: &[u16]) -> String {
+    let mut out = String::new();
+    for decoded in char::decode_utf16(units.iter().copied()) {
+        match decoded {
+            Ok(c) => out.extend(c.escape_debug()),
+            Err(e) => out.push_str(&format!("\\u{{{:04X}}}", e.unpaired_surrogate())),
+        }
+    }
+    out
 }
 
 fn token_name<W: Write>(w: &CSharpWriter<'_, W>, token: &MemberToken) -> String {

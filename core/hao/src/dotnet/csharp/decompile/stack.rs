@@ -424,10 +424,14 @@ impl Lifter<'_> {
                 self.stack.push(Expr::Const(Const::R8(v)));
             }
             Ldstr => {
-                let Operand::String(s) = &insn.operand else {
-                    return Err("ldstr".into());
+                let value = match &insn.operand {
+                    Operand::String(s) => s.clone(),
+                    // An unpaired surrogate has no `String` form; the rendered
+                    // literal shows U+FFFD in its place.
+                    Operand::RawString(units) => String::from_utf16_lossy(units),
+                    _ => return Err("ldstr".into()),
                 };
-                self.stack.push(Expr::Const(Const::Str(s.clone())));
+                self.stack.push(Expr::Const(Const::Str(value)));
             }
             Dup => {
                 let v = self.pop(at)?;

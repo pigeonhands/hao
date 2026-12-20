@@ -127,6 +127,9 @@ impl GuidHeap {
 pub(crate) struct UserStringHeap {
     pub data: Vec<u8>,
     map: HashMap<String, u32>,
+    /// Literals that aren't valid UTF-16, keyed by their code units. They can
+    /// never equal a `map` key, so the two dedup independently.
+    raw_map: HashMap<Vec<u16>, u32>,
 }
 
 impl Default for UserStringHeap {
@@ -134,6 +137,7 @@ impl Default for UserStringHeap {
         Self {
             data: vec![0],
             map: HashMap::new(),
+            raw_map: HashMap::new(),
         }
     }
 }
@@ -143,20 +147,39 @@ impl UserStringHeap {
         if let Some(offset) = self.map.get(value) {
             return *offset;
         }
-        let offset = self.data.len() as u32;
-        // The blob is the UTF-16 units (2 bytes each) plus a trailing flag byte.
         // Count the units without materializing them, then stream them in.
-        let unit_count = value.encode_utf16().count() as u32;
-        encode_compressed_u32(&mut self.data, unit_count * 2 + 1).expect("string too large");
+        let offset = self.append(value.encode_utf16().count(), value.encode_utf16());
+        self.map.insert(value.to_owned(), offset);
+        offset
+    }
+
+    /// Interns a literal given as raw UTF-16 code units, which may hold an
+    /// unpaired surrogate. Valid UTF-16 shares the [`add`](Self::add) entry.
+    pub fn add_utf16(&mut self, units: &[u16]) -> u32 {
+        if let Ok(value) = String::from_utf16(units) {
+            return self.add(&value);
+        }
+        if let Some(offset) = self.raw_map.get(units) {
+            return *offset;
+        }
+        let offset = self.append(units.len(), units.iter().copied());
+        self.raw_map.insert(units.to_vec(), offset);
+        offset
+    }
+
+    /// Appends one blob: the UTF-16 units (2 bytes each) plus a trailing flag
+    /// byte. Returns its offset.
+    fn append(&mut self, unit_count: usize, units: impl Iterator<Item = u16>) -> u32 {
+        let offset = self.data.len() as u32;
+        encode_compressed_u32(&mut self.data, unit_count as u32 * 2 + 1).expect("string too large");
         let mut special = 0;
-        for unit in value.encode_utf16() {
+        for unit in units {
             self.data.extend_from_slice(&unit.to_le_bytes());
             if unit > 0xFF || matches!(unit, 0x01..=0x08 | 0x0E..=0x1F | 0x27 | 0x2D | 0x7F) {
                 special = 1;
             }
         }
         self.data.push(special);
-        self.map.insert(value.to_owned(), offset);
         offset
     }
 

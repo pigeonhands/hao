@@ -6,7 +6,8 @@ use crate::{
 
 pub(crate) trait BodyResolver {
     fn member_token(&self, token: u32) -> Result<MemberToken>;
-    fn user_string(&self, token: u32) -> Result<String>;
+    /// The raw UTF-16 code units of the `#US` literal `token` names.
+    fn user_string(&self, token: u32) -> Result<Vec<u16>>;
     fn stand_alone_sig(&self, token: u32) -> Result<StandAloneSig>;
 }
 
@@ -300,7 +301,11 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
             }
             OperandType::String => {
                 let token = self.u32()?;
-                RawOperand::Resolved(Operand::String(self.resolver.user_string(token)?))
+                let units = self.resolver.user_string(token)?;
+                RawOperand::Resolved(match String::from_utf16(&units) {
+                    Ok(value) => Operand::String(value),
+                    Err(_) => Operand::RawString(units),
+                })
             }
             OperandType::Sig => {
                 let token = self.u32()?;
@@ -337,7 +342,7 @@ mod tests {
         fn member_token(&self, _: u32) -> Result<MemberToken> {
             Err(HaoError::InvalidMethodBody("no resolver in test", 0))
         }
-        fn user_string(&self, _: u32) -> Result<String> {
+        fn user_string(&self, _: u32) -> Result<Vec<u16>> {
             Err(HaoError::InvalidMethodBody("no resolver in test", 0))
         }
         fn stand_alone_sig(&self, _: u32) -> Result<StandAloneSig> {
