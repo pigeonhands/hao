@@ -68,3 +68,61 @@ fn hook_by_name_runs_callback_and_calls_original() {
     hook.remove().unwrap();
     assert_eq!(add(2, 3), 5, "original restored after remove");
 }
+
+/// `public static class Hooky.Math { public static int Sub(int a, int b) => a - b; }`
+fn sub_assembly(name: &str) -> Vec<u8> {
+    let mut module = Module::new(
+        name,
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    let ty = module.add_static_class(name, "Math").unwrap();
+    ty.add_method(
+        Method::public_static(
+            "Sub",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Sub).ret();
+        })),
+    );
+    module.write().unwrap()
+}
+
+#[test]
+fn a_panicking_hook_callback_falls_back_to_the_original() {
+    if hao_runtime::find_dotnet_root().is_none() {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    }
+    let runtime = Runtime::coreclr().unwrap();
+    runtime
+        .load_assembly_bytes("HookSub", &sub_assembly("HookSub"))
+        .unwrap();
+    let sub_ptr = runtime
+        .method_pointer("HookSub", "HookSub.Math", "Sub")
+        .unwrap() as usize;
+    let sub: extern "C" fn(i32, i32) -> i32 = unsafe { std::mem::transmute(sub_ptr) };
+    assert_eq!(sub(9, 4), 5, "sanity: original subtracts");
+
+    let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = called.clone();
+    let hook = runtime
+        .hook_method(
+            "HookSub",
+            "HookSub.Math",
+            "Sub",
+            move |_a: i32, _b: i32, _original: Original<_, i32>| -> i32 {
+                seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                panic!("hook callback failure")
+            },
+        )
+        .expect("hook installed");
+
+    assert_eq!(sub(9, 4), 5, "the original's result replaces the panic");
+    assert!(
+        called.load(std::sync::atomic::Ordering::SeqCst),
+        "the callback ran"
+    );
+    hook.remove().unwrap();
+}
