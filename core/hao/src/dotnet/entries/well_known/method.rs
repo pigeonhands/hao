@@ -823,6 +823,21 @@ pub enum TaskTMethod {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::ArgIterator, member_of = WellKnownMethod::ArgIterator)]
+pub enum ArgIteratorMethod {
+    #[sig(ctor ".ctor" ({ SystemType::RuntimeArgumentHandle }) -> void)]
+    Ctor,
+    #[sig(instance "GetRemainingCount" () -> i32)]
+    GetRemainingCount,
+    #[sig(instance "GetNextArg" () -> { SystemType::TypedReference })]
+    GetNextArg,
+    #[sig(instance "End" () -> void)]
+    End,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemThreadingType::Monitor, member_of = WellKnownMethod::Monitor)]
 pub enum MonitorMethod {
     #[sig(static "Enter" (object) -> void)]
@@ -1647,6 +1662,7 @@ well_known_methods_aggregate! {
     StackT(StackTMethod) on SystemCollectionsGenericType::Stack_1,
     Task(TaskMethod) on SystemThreadingTasksType::Task,
     TaskT(TaskTMethod) on SystemThreadingTasksType::Task_1,
+    ArgIterator(ArgIteratorMethod) on SystemType::ArgIterator,
     Monitor(MonitorMethod) on SystemThreadingType::Monitor,
     Interlocked(InterlockedMethod) on SystemThreadingType::Interlocked,
     Thread(ThreadMethod) on SystemThreadingType::Thread,

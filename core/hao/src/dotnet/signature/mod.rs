@@ -382,6 +382,46 @@ impl TypeSig {
         }
     }
 
+    /// The signature of the type a type token names: a `System` primitive as
+    /// its [`Primitive`](Self::Primitive), a generic instantiation or other
+    /// constructed type as the signature it stands for, a value type as
+    /// [`ValueType`](Self::ValueType) and anything else as
+    /// [`Class`](Self::Class). A type of an assembly that isn't loaded is a
+    /// value type when the well-known catalog says so.
+    ///
+    /// ```
+    /// # use hao::prelude::*;
+    /// # use hao::prelude::well_known::SystemType;
+    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let int = module.corlib_type(SystemType::Int32).unwrap();
+    /// assert_eq!(TypeSig::of_type(&int), TypeSig::INT32);
+    /// let uri = module.corlib_type(SystemType::Uri).unwrap();
+    /// assert!(matches!(TypeSig::of_type(&uri), TypeSig::Class(_)));
+    /// ```
+    pub fn of_type(ty: &TypeDefOrRef) -> TypeSig {
+        use crate::prelude::well_known::{TypeName, WellKnown};
+        let value_type = match ty {
+            TypeDefOrRef::TypeSpec(spec) => return spec.get().signature.clone(),
+            TypeDefOrRef::TypeDef(def) => def.get().is_value_type(),
+            TypeDefOrRef::TypeRef(_) => {
+                if let Some(WellKnown::System(_)) = ty.well_known() {
+                    if let Some(primitive) = PrimitiveType::from_clr_name(&ty.name()) {
+                        return TypeSig::Primitive(primitive);
+                    }
+                }
+                match ty.resolve() {
+                    Some(def) => def.get().is_value_type(),
+                    None => ty.well_known().is_some_and(|known| known.is_value_type()),
+                }
+            }
+        };
+        if value_type {
+            TypeSig::ValueType(ty.clone())
+        } else {
+            TypeSig::Class(ty.clone())
+        }
+    }
+
     /// The [`TypeDefOrRef`] for class / valuetype signatures.
     pub fn type_def_or_ref(&self) -> Option<&TypeDefOrRef> {
         match self.unmodified() {
