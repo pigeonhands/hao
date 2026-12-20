@@ -619,3 +619,112 @@ fn moderate_scrambled_instance_method_still_runs() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A `const` (literal) field and a `HasFieldRVA` field keep their concrete type
+/// when their declaring type is genericized at Max; only the ordinary instance
+/// field becomes a generic variable.
+#[test]
+fn literal_and_fieldrva_fields_are_not_genericized() {
+    let mut module = Module::new("Lit", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    // sealed class C { public int N; const int K = 5; static int[] Data /*FieldRVA*/; }
+    let c = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Sealed | TypeAttributes::BeforeFieldInit,
+        "App",
+        "C",
+        Some(object),
+    ));
+    c.add_field(Field::new(
+        FieldFlags::Public,
+        "N",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    c.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static | FieldFlags::Literal | FieldFlags::HasDefault,
+        "K",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    c.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static | FieldFlags::HasFieldRVA,
+        "Data",
+        FieldSig {
+            ty: TypeSig::sz_array(TypeSig::INT32),
+        },
+    ));
+
+    Obfuscator::new()
+        .add_protection(TypeScramble::with_level(Aggression::Max))
+        .obfuscate(&mut module)
+        .unwrap();
+
+    let c = module
+        .all_types()
+        .into_iter()
+        .find(|t| t.get().name.starts_with("C`"))
+        .expect("C was genericized");
+    let c = c.get();
+    assert!(
+        matches!(
+            c.find_field("N").unwrap().get().signature.ty,
+            TypeSig::Var(_)
+        ),
+        "the ordinary field is genericized"
+    );
+    assert_eq!(
+        c.find_field("K").unwrap().get().signature.ty,
+        TypeSig::INT32,
+        "the literal field keeps its concrete type"
+    );
+    assert_eq!(
+        c.find_field("Data").unwrap().get().signature.ty,
+        TypeSig::sz_array(TypeSig::INT32),
+        "the FieldRVA field keeps its concrete type"
+    );
+}
+
+/// A vararg method (non-default calling convention) is left unscrambled — its
+/// signature cannot carry the GENERIC convention.
+#[test]
+fn vararg_method_is_not_scrambled() {
+    let mut module = Module::new("Va", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let c = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "App",
+        "C",
+        Some(object.clone()),
+    ));
+    let obj_ty = TypeSig::class(TypeDefOrRef::TypeDef(c.clone()));
+    let mut sig = MethodSig::new_static(obj_ty.clone(), vec![obj_ty.clone()]);
+    sig.calling_convention = CallingConvention::VarArg;
+    c.add_method(
+        Method::public_static("V", sig).with_body(Emitter::build(|e| {
+            e.ldarg(0).ret();
+        })),
+    );
+
+    Obfuscator::new()
+        .add_protection(TypeScramble::with_level(Aggression::Aggressive))
+        .obfuscate(&mut module)
+        .unwrap();
+
+    let v = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "V")
+        .unwrap();
+    let v = v.get();
+    assert!(
+        v.generic_params.is_empty(),
+        "a vararg method is not turned generic"
+    );
+    assert_eq!(
+        v.signature.calling_convention,
+        CallingConvention::VarArg,
+        "its calling convention is untouched"
+    );
+    assert!(
+        !matches!(v.signature.ret, TypeSig::MVar(_)),
+        "its signature is not scrambled"
+    );
+}
