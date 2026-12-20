@@ -39,41 +39,81 @@ static INITIALIZED: AtomicBool = AtomicBool::new(false);
 ///
 /// The mod has to be loaded before the game binary initialises Il2Cpp, which
 /// `LD_PRELOAD` (Unix) or proxy/injection load order (Windows) guarantees.
-/// Errors are logged.
+/// Errors are logged, and so are panics: the callback usually runs inside the
+/// `il2cpp_init` hook, where unwinding into the game would abort it. (A managed
+/// exception raised through the callback is not a Rust panic and isn't caught.)
 pub fn on_init(callback: impl FnOnce(&'static Il2Cpp) -> Result<()> + Send + 'static) {
+    match queue_unless_initialized(Box::new(callback)) {
+        None => {
+            if let Err(e) = install() {
+                tracing::error!("could not watch for the game binary: {}", e);
+            }
+        }
+        Some(callback) => run(callback),
+    }
+}
+
+/// Queues `callback` for [`run_callbacks`], or hands it back when the runtime
+/// is already initialised. Checked under the lock `run_callbacks` drains the
+/// queue with, so a callback is never queued after the drain and stranded.
+fn queue_unless_initialized(callback: Callback) -> Option<Callback> {
+    let mut callbacks = CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
     if INITIALIZED.load(Ordering::SeqCst) {
-        run(Box::new(callback));
-        return;
+        return Some(callback);
     }
-    CALLBACKS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(Box::new(callback));
-    if let Err(e) = install() {
-        tracing::error!("could not watch for the game binary: {}", e);
-    }
+    callbacks.push(callback);
+    None
 }
 
 fn run(callback: Callback) {
     match Il2Cpp::loaded() {
-        Ok(il2cpp) => {
-            if let Err(e) = callback(il2cpp) {
-                tracing::error!("mod failed: {}", e);
-            }
-        }
+        Ok(il2cpp) => run_with(callback, il2cpp),
         Err(e) => tracing::error!("{}", e),
     }
+}
+
+/// Runs one callback, logging its error or panic.
+fn run_with(callback: Callback, il2cpp: &'static Il2Cpp) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(il2cpp))) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::error!("mod failed: {}", e),
+        Err(panic) => tracing::error!("mod panicked: {}", panic_message(&*panic)),
+    }
+}
+
+/// The message of a panic payload, when it is a string.
+pub(crate) fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("<non-string panic payload>")
+}
+
+/// Marks the runtime initialised and takes the queued callbacks, once; later
+/// calls get nothing.
+fn take_callbacks_once() -> Vec<Callback> {
+    let mut callbacks = CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
+    if INITIALIZED.swap(true, Ordering::SeqCst) {
+        return Vec::new();
+    }
+    std::mem::take(&mut *callbacks)
 }
 
 /// Runs every queued callback, once. Used when `il2cpp_init` finishes, or
 /// straight away when the mod is injected into an already-running game.
 fn run_callbacks() {
-    if INITIALIZED.swap(true, Ordering::SeqCst) {
+    let callbacks = take_callbacks_once();
+    if callbacks.is_empty() {
         return;
     }
-    let callbacks = std::mem::take(&mut *CALLBACKS.lock().unwrap_or_else(|e| e.into_inner()));
-    for callback in callbacks {
-        run(callback);
+    match Il2Cpp::loaded() {
+        Ok(il2cpp) => {
+            for callback in callbacks {
+                run_with(callback, il2cpp);
+            }
+        }
+        Err(e) => tracing::error!("{}", e),
     }
 }
 
@@ -216,12 +256,12 @@ fn hook_loader() -> Result<()> {
 }
 
 #[cfg(windows)]
-extern "C" fn loadlibrary_detour(
+extern "system" fn loadlibrary_detour(
     filename: *const u16,
     file: *mut c_void,
     flags: u32,
 ) -> *mut c_void {
-    let load = original!(extern "C" fn(*const u16, *mut c_void, u32) -> *mut c_void);
+    let load = original!(extern "system" fn(*const u16, *mut c_void, u32) -> *mut c_void);
     let handle = load(filename, file, flags);
     if !handle.is_null() && !filename.is_null() && !INIT_HOOKED.load(Ordering::SeqCst) {
         let mut len = 0;
@@ -237,4 +277,53 @@ extern "C" fn loadlibrary_detour(
         }
     }
     handle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{atomic::AtomicUsize, Arc, Barrier};
+
+    // One test: the queue and the initialised flag are process-global.
+    #[test]
+    fn every_callback_is_queued_for_the_drain_or_handed_back() {
+        const THREADS: usize = 8;
+        const PER_THREAD: usize = 200;
+        let handed_back = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(THREADS + 1));
+        let queuers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let handed_back = handed_back.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for _ in 0..PER_THREAD {
+                        if queue_unless_initialized(Box::new(|_| Ok(()))).is_some() {
+                            handed_back.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                })
+            })
+            .collect();
+        barrier.wait();
+        let drained = take_callbacks_once().len();
+        for queuer in queuers {
+            queuer.join().unwrap();
+        }
+        let stranded = CALLBACKS.lock().unwrap().len();
+        assert_eq!(stranded, 0, "callbacks queued after the drain");
+        assert_eq!(
+            drained + handed_back.load(Ordering::SeqCst),
+            THREADS * PER_THREAD
+        );
+        assert!(take_callbacks_once().is_empty());
+    }
+
+    #[test]
+    fn panic_message_reads_string_payloads() {
+        let payload = std::panic::catch_unwind(|| panic!("boom {}", 1)).unwrap_err();
+        assert_eq!(panic_message(&*payload), "boom 1");
+        let payload = std::panic::catch_unwind(|| panic!("static")).unwrap_err();
+        assert_eq!(panic_message(&*payload), "static");
+    }
 }

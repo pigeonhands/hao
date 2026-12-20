@@ -1,6 +1,6 @@
 //! Typed handles to Unity objects, and their methods.
 
-use hao_il2cpp_runtime::{Il2CppString, Il2CppValue, Object, Result, TypeInfo};
+use hao_il2cpp_runtime::{Il2CppString, Il2CppValue, Object, Result, SystemType, TypeInfo};
 
 use crate::{
     binding::unity_class,
@@ -89,7 +89,7 @@ unity_class! {
     pub(crate) fn object_set_name(object: UnityObject, name: Il2CppString) -> () = "set_name";
     pub(crate) fn object_dont_destroy_on_load(object: UnityObject) -> () = "DontDestroyOnLoad";
     pub(crate) fn object_destroy(object: UnityObject) -> () = "Destroy";
-    pub(crate) fn object_find_objects_of_type(ty: Object) -> Object = "FindObjectsOfType";
+    pub(crate) fn object_find_objects_of_type(ty: SystemType) -> Object = "FindObjectsOfType";
     pub(crate) fn object_set_hide_flags(object: UnityObject, flags: crate::HideFlags) -> () = "set_hideFlags";
     // Unity's `(bool)obj`: false once the object has been destroyed.
     pub(crate) fn object_is_alive(object: UnityObject) -> bool = "op_Implicit";
@@ -147,7 +147,7 @@ unity_class! {
     fns "UnityEngine.CoreModule" "UnityEngine" "Component"; check component_bindings_check;
     pub(crate) fn component_game_object(component: Component) -> GameObject = "get_gameObject";
     pub(crate) fn component_transform(component: Component) -> Transform = "get_transform";
-    pub(crate) fn component_get_component(component: Component, ty: Object) -> Component = "GetComponent";
+    pub(crate) fn component_get_component(component: Component, ty: SystemType) -> Component = "GetComponent";
 }
 unity_class! {
     fns "UnityEngine.CoreModule" "UnityEngine" "Behaviour"; check behaviour_bindings_check;
@@ -156,10 +156,12 @@ unity_class! {
 }
 
 /// The `System.Type` of a component type `T`, for the Unity query methods.
-fn component_type<T: ComponentType>() -> Result<Object> {
-    Ok(il2cpp()?
-        .class(T::ASSEMBLY, T::NAMESPACE, T::NAME)?
-        .type_object())
+fn component_type<T: ComponentType>() -> Result<SystemType> {
+    Ok(SystemType(
+        il2cpp()?
+            .class(T::ASSEMBLY, T::NAMESPACE, T::NAME)?
+            .type_object(),
+    ))
 }
 
 /// Collects the elements of a managed `T[]` whose object is `array`.
@@ -408,8 +410,8 @@ unity_class! {
     GameObject => "UnityEngine.CoreModule" "UnityEngine" "GameObject"; check game_object_bindings_check;
     pub(crate) fn ctor(&self, name: Il2CppString) -> () = ".ctor";
     pub(crate) static fn find_raw(name: Il2CppString) -> GameObject = "Find";
-    pub(crate) fn add_component_raw(&self, ty: Object) -> Component = "AddComponent";
-    pub(crate) fn get_component_raw(&self, ty: Object) -> Component = "GetComponent";
+    pub(crate) fn add_component_raw(&self, ty: SystemType) -> Component = "AddComponent";
+    pub(crate) fn get_component_raw(&self, ty: SystemType) -> Component = "GetComponent";
     /// The object's transform, which every game object has.
     pub fn transform(&self) -> Transform = "get_transform";
     /// `SetActive`: shows or hides the object and its children; inactive
@@ -450,7 +452,7 @@ impl GameObject {
     /// `AddComponent(typeof(T))`.
     pub fn add_component<T: ComponentType>(&self) -> Result<T> {
         let class = il2cpp()?.class(T::ASSEMBLY, T::NAMESPACE, T::NAME)?;
-        let component = self.add_component_raw(class.type_object())?;
+        let component = self.add_component_raw(SystemType(class.type_object()))?;
         Ok(T::from_object(component.0))
     }
 

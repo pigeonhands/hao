@@ -9,6 +9,14 @@
 //! be drained explicitly with [`drain_pending`] from any code that holds
 //! the main thread (e.g. an egui bridge's wait loop).
 //!
+//! [`call`] made on the main thread itself (from a per-frame callback, a
+//! queued job, or a hook the game runs there) runs its closure inline:
+//! queuing it would wait for a drain that can't start until the caller
+//! returns.
+//!
+//! A panic in a queued job is caught and logged, and the remaining jobs
+//! still run; a [`call`] whose closure panicked returns an error.
+//!
 //! A waker ([`set_waker`]) lets the dispatch module notify sleeping
 //! main-thread code that work has been queued, so it can wake up and call
 //! [`drain_pending`] without polling.
@@ -26,7 +34,9 @@ static WAKER: Mutex<Option<Waker>> = Mutex::new(None);
 fn drain() {
     let jobs: Vec<Job> = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
     for job in jobs {
-        job();
+        if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)) {
+            tracing::error!("dispatch job panicked: {e:?}");
+        }
     }
 }
 
@@ -70,8 +80,11 @@ pub fn queue(f: impl FnOnce() + Send + 'static) -> Result<()> {
 }
 
 /// Runs `f` on Godot's main thread and blocks the caller until the result
-/// is ready.
+/// is ready. On the main thread itself, runs `f` right away.
 pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R> {
+    if crate::lifecycle::is_main_thread() {
+        return Ok(f());
+    }
     if !crate::lifecycle::is_pump_active() {
         return Err(Error::Other(
             "dispatch: lifecycle pump not started — call lifecycle::start_pump or \
@@ -88,5 +101,5 @@ pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result
         }));
     wake();
     rx.recv()
-        .map_err(|_| Error::Other("main-thread dispatch: channel closed".into()))
+        .map_err(|_| Error::Other("main-thread dispatch: job panicked or was dropped".into()))
 }

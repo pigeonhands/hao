@@ -15,6 +15,11 @@
 //! main-thread operations into one round trip by `call`ing a closure that makes
 //! them, even when each operation goes through `call` on its own.
 //!
+//! A panic in a queued job is caught and logged and the remaining jobs still
+//! run; a [`call`] whose closure panicked returns an error. As with
+//! [`on_update`](crate::on_update) callbacks, a managed exception escaping a
+//! job aborts the process.
+//!
 //! A waker ([`set_waker`]) lets the dispatch module notify sleeping main-
 //! thread code (like a condvar wait) that work has been queued, so it can
 //! wake up and call [`drain_pending`] without polling.
@@ -76,7 +81,7 @@ fn ensure_pump() -> Result<()> {
 fn drain() {
     let jobs: Vec<Job> = std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner()));
     for job in jobs {
-        job();
+        super::lifecycle::run_guarded("dispatch job", job);
     }
 }
 
@@ -131,7 +136,29 @@ pub fn call<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result
     wake();
     let result = rx
         .recv()
-        .map_err(|_| Error::Exception("main-thread dispatch: channel closed".into()));
+        .map_err(|_| Error::Exception("main-thread dispatch: job panicked or was dropped".into()));
     tracing::trace!("dispatch::call: job completed");
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    #[test]
+    fn a_panicking_job_does_not_stop_the_drain() {
+        let ran_after_panic = Arc::new(AtomicBool::new(false));
+        let flag = ran_after_panic.clone();
+        {
+            let mut queue = QUEUE.lock().unwrap();
+            queue.push(Box::new(|| panic!("job panics")));
+            queue.push(Box::new(move || flag.store(true, Ordering::SeqCst)));
+        }
+        drain_pending();
+        assert!(ran_after_panic.load(Ordering::SeqCst));
+    }
 }

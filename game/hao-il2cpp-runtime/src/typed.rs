@@ -343,6 +343,22 @@ impl Il2CppString {
     }
 }
 
+/// A managed `System.Type` reference (`typeof(T)`), possibly null; see
+/// [`Class::type_object`](crate::Class::type_object).
+///
+/// Only matches parameters declared as `System.Type`, so an overload taking a
+/// `Type` is told apart from one taking a `string` or another class.
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SystemType(pub Object);
+
+impl SystemType {
+    /// Whether this is a null reference.
+    pub fn is_null(&self) -> bool {
+        self.0.is_null()
+    }
+}
+
 /// A Rust type that has the same representation as some managed types when
 /// passed to and from compiled Il2Cpp code.
 ///
@@ -390,6 +406,8 @@ primitive! {
     usize => [U];
 }
 
+/// Any reference type but `string`, which [`Il2CppString`] matches; keeping
+/// them apart picks the right one of `M(string)` and `M(Type)` overloads.
 unsafe impl Il2CppValue for Object {
     fn is_reference() -> bool {
         true
@@ -399,7 +417,6 @@ unsafe impl Il2CppValue for Object {
         !ty.byref
             && !ty.value_type
             && [
-                element::STRING,
                 element::CLASS,
                 element::OBJECT,
                 element::SZARRAY,
@@ -419,6 +436,16 @@ unsafe impl Il2CppValue for Il2CppString {
 
     fn matches(ty: TypeInfo) -> bool {
         !ty.byref && ty.element == element::STRING
+    }
+}
+
+unsafe impl Il2CppValue for SystemType {
+    fn is_reference() -> bool {
+        true
+    }
+
+    fn matches(ty: TypeInfo) -> bool {
+        !ty.byref && ty.element == element::CLASS && ty.namespace == "System" && ty.name == "Type"
     }
 }
 
@@ -625,15 +652,7 @@ impl Method {
     }
 
     fn type_name(&self, ty: Ptr) -> String {
-        unsafe {
-            let name = (self.il2cpp.api.il2cpp_type_get_name)(ty);
-            if name.is_null() {
-                return "?".into();
-            }
-            std::ffi::CStr::from_ptr(name)
-                .to_string_lossy()
-                .into_owned()
-        }
+        self.il2cpp.type_name(ty).unwrap_or_else(|| "?".into())
     }
 
     /// Whether the method takes an instance (`this`) as its first argument,
@@ -757,16 +776,17 @@ impl Method {
         &self,
         callback: F,
     ) -> Result<crate::MethodHook> {
+        let code = self.code()?;
         let signature = F::signature();
         self.check(&signature.parameters, signature.ret)?;
-        let mut hook = unsafe { hooking::Hook::create(self.code() as *mut u8, F::trampoline()) }
+        let mut hook = unsafe { hooking::Hook::create(code as *mut u8, F::trampoline()) }
             .map_err(Error::Hook)?;
         register(
             hook.data.original_fn_call_stub_data.as_ptr() as usize,
             callback,
         );
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
-        tracing::debug!(method = %self.signature(), code = ?self.code(), "hooked");
+        tracing::debug!(method = %self.signature(), ?code, "hooked");
         Ok(crate::MethodHook(hook))
     }
 
@@ -775,17 +795,19 @@ impl Method {
     ///
     /// Managed exceptions thrown by the method unwind through the caller.
     pub fn call<Args: MethodArgs, R: Il2CppValue>(&self, args: Args) -> Result<R> {
+        let code = self.code()?;
         self.check(&Args::parameters(), ValueCheck::of::<R>())?;
-        Ok(unsafe { args.invoke(self.code(), self.ptr) })
+        Ok(unsafe { args.invoke(code, self.ptr) })
     }
 
     /// [`Method::call`] without the type check, for calls made often after
     /// [`Method::check_types`] has passed once.
     ///
     /// # Safety
-    /// `Args` and `R` must pass [`Method::check_types`] for this method.
+    /// `Args` and `R` must pass [`Method::check_types`] for this method, and
+    /// the method must have compiled code ([`Method::code`] is `Ok`).
     pub unsafe fn call_unchecked<Args: MethodArgs, R: Il2CppValue>(&self, args: Args) -> R {
-        unsafe { args.invoke(self.code(), self.ptr) }
+        unsafe { args.invoke(self.method_pointer(), self.ptr) }
     }
 
     /// Hooks a **void** method with a conditional block: when
@@ -806,7 +828,11 @@ impl Method {
     /// hook.set_blocked(true); // godmode — DamagePlayer is now a no-op
     /// # Ok(()) }
     /// ```
-    #[cfg(target_arch = "x86_64")]
+    ///
+    /// The trampoline follows the System V AMD64 calling convention, so this
+    /// is only available on x86_64 Unix; on Windows x64 it returns
+    /// [`Error::Unsupported`].
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
     pub fn hook_void_block(&self) -> Result<VoidBlockHook> {
         let ret = self.return_type_name();
         if ret != "System.Void" {
@@ -817,23 +843,33 @@ impl Method {
             )));
         }
 
+        let code = self.code()?;
         let state = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
         let state_ptr = state as *const std::sync::atomic::AtomicBool;
 
-        let mut hook = unsafe {
-            hooking::Hook::create(self.code() as *mut u8, void_block_trampoline as *mut u8)
-        }
-        .map_err(Error::Hook)?;
+        let mut hook =
+            unsafe { hooking::Hook::create(code as *mut u8, void_block_trampoline as *mut u8) }
+                .map_err(Error::Hook)?;
         let original = hook.data.original_fn_call_stub_data.as_ptr() as usize;
         register(original, state_ptr as usize);
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
 
-        tracing::debug!(method = %self.signature(), code = ?self.code(), "hooked (void block)");
+        tracing::debug!(method = %self.signature(), ?code, "hooked (void block)");
 
         Ok(VoidBlockHook {
             state,
             _hook: crate::MethodHook(hook),
         })
+    }
+
+    /// Unsupported on Windows x64: the void-block trampoline is written for
+    /// the System V calling convention.
+    #[cfg(all(target_arch = "x86_64", windows))]
+    pub fn hook_void_block(&self) -> Result<VoidBlockHook> {
+        Err(Error::Unsupported(format!(
+            "hook_void_block of `{}` on Windows x64 (the trampoline is System V only)",
+            self.name()
+        )))
     }
 }
 
@@ -902,11 +938,12 @@ pub struct GenericHookMeta {
     pub signature: String,
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(windows)))]
 type GenericHookCallback = Box<
     dyn Fn(usize, &GenericHookMeta, &hooking::SavedRegs) -> hooking::DispatchResult + Send + Sync,
 >;
 
+#[cfg(all(target_arch = "x86_64", not(windows)))]
 struct GenericHookEntry {
     meta: GenericHookMeta,
     callback: GenericHookCallback,
@@ -940,6 +977,11 @@ impl Method {
     /// })?;
     /// # Ok(()) }
     /// ```
+    ///
+    /// Parameters are mapped to registers by the System V AMD64 calling
+    /// convention, so this is only available on x86_64 Unix; on Windows x64 it
+    /// returns [`Error::Unsupported`].
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
     pub fn hook_generic(
         &self,
         callback: impl Fn(usize, &GenericHookMeta, &hooking::SavedRegs) -> hooking::DispatchResult
@@ -947,25 +989,43 @@ impl Method {
             + Sync
             + 'static,
     ) -> Result<crate::MethodHook> {
+        let code = self.code()?;
         let meta = self.build_generic_meta();
         let entry = GenericHookEntry {
             meta,
             callback: Box::new(callback),
         };
 
-        let mut hook = unsafe {
-            hooking::Hook::create_save_registers(self.code() as *mut u8, generic_hook_dispatch)
-        }
-        .map_err(Error::Hook)?;
+        let mut hook =
+            unsafe { hooking::Hook::create_save_registers(code as *mut u8, generic_hook_dispatch) }
+                .map_err(Error::Hook)?;
 
         let stub_addr = hook.data.original_fn_call_stub_data.as_ptr() as usize;
         register(stub_addr, entry);
 
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
-        tracing::debug!(method = %self.signature(), code = ?self.code(), "hooked (generic)");
+        tracing::debug!(method = %self.signature(), ?code, "hooked (generic)");
         Ok(crate::MethodHook(hook))
     }
 
+    /// Unsupported on Windows x64: parameters are mapped to registers by the
+    /// System V calling convention.
+    #[cfg(all(target_arch = "x86_64", windows))]
+    pub fn hook_generic(
+        &self,
+        callback: impl Fn(usize, &GenericHookMeta, &hooking::SavedRegs) -> hooking::DispatchResult
+            + Send
+            + Sync
+            + 'static,
+    ) -> Result<crate::MethodHook> {
+        drop(callback);
+        Err(Error::Unsupported(format!(
+            "hook_generic of `{}` on Windows x64 (register mapping is System V only)",
+            self.name()
+        )))
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
     fn build_generic_meta(&self) -> GenericHookMeta {
         let is_instance = self.is_instance();
         let param_count = self.parameter_count();
@@ -1031,7 +1091,7 @@ impl Method {
 }
 
 /// Called from hooking's `save_registers_trampoline` via the dispatch shim.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(windows)))]
 extern "C" fn generic_hook_dispatch(
     original: usize,
     int_regs: *mut u64,
@@ -1058,6 +1118,7 @@ extern "C" fn generic_hook_dispatch(
 
 /// Looks up the block flag for the hook whose original function stub is at
 /// `original`. Called from the naked trampoline.
+#[cfg(all(target_arch = "x86_64", not(windows)))]
 extern "C" fn void_block_check(original: usize) -> bool {
     let Some(state_ptr) = callback::<usize>(original) else {
         return false; // no block-state registered: don't block.
@@ -1070,7 +1131,7 @@ extern "C" fn void_block_check(original: usize) -> bool {
 /// argument registers (integer and SSE) so it works for any void method
 /// regardless of parameter types.
 #[unsafe(naked)]
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(windows)))]
 unsafe extern "C" fn void_block_trampoline() {
     // The hooking crate's redirect stub puts the original function pointer
     // in r10 and a checksum in r11 before jumping here.

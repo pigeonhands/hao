@@ -10,11 +10,12 @@ pub enum Error {
     /// so it isn't a `global-metadata.dat` (or it's encrypted).
     #[error("not an il2cpp metadata file (bad sanity value {0:#x})")]
     BadSanity(u32),
-    /// The metadata's version has no known layout (supported: 29, 31 and 39).
+    /// The metadata's version has no known layout (supported: 29, 31, 38 and 39).
     #[error("metadata version {0} is not supported")]
     UnsupportedVersion(u32),
-    /// A section of the metadata header points outside the file, or its size
-    /// isn't a whole number of entries.
+    /// A section of the metadata header points outside the file, its size
+    /// isn't a whole number of entries (or, in v38+, disagrees with its record
+    /// count), or the nested types it lists form a cycle or cross images.
     #[error("metadata section {0} is out of bounds or misaligned")]
     BadSection(&'static str),
     /// An index into a metadata table (named by the first field) is out of range.

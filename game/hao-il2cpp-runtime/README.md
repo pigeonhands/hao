@@ -30,10 +30,15 @@ extern "C" fn load() {
 
 The closure's types are checked against the method's real signature when the hook is installed,
 and a mismatch is an `Error::Signature` rather than a crash. Arguments and return values are
-Rust primitives for the matching .NET ones, `Object` for references, `Il2CppString` for strings
-and `*mut c_void` for pointers and `ref` parameters. `Method::call` calls a method the same way,
-and `Class::methods` lists every overload with its `Method::signature`. Managed exceptions pass
-through hooks.
+Rust primitives for the matching .NET ones, `Object` for references other than strings,
+`Il2CppString` for strings, `SystemType` for `System.Type` (so `M(Type)` and `M(string)`
+overloads are told apart) and `*mut c_void` for pointers and `ref` parameters. `Method::call`
+calls a method the same way, and `Class::methods` lists every overload with its
+`Method::signature`. Calling or hooking a method without compiled code (abstract, a generic
+definition, stripped) is an error, not a jump to null. Managed exceptions pass through hooks.
+
+`Method::hook_void_block` and `Method::hook_generic` use System V register layouts, so on
+Windows x64 they return `Error::Unsupported`.
 
 A method's signature is also available in parts, not only as the string: `Method::name`,
 `is_instance`, `return_type_name`, and `parameters` (each a `Parameter` with its `name` and

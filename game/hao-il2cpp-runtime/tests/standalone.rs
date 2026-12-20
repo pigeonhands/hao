@@ -104,7 +104,7 @@ fn hooks_il2cpp_code() {
     assert_eq!(params.len(), 2);
     assert!(params.iter().all(|p| p.type_name == "System.String"));
     assert_eq!(method.parameter_type_name(0), "System.String");
-    let concat: Concat = unsafe { std::mem::transmute(method.code()) };
+    let concat: Concat = unsafe { std::mem::transmute(method.code().unwrap()) };
     let call = |a: &str, b: &str| unsafe {
         il2cpp
             .read_string(

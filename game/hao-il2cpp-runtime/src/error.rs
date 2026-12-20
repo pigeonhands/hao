@@ -33,6 +33,10 @@ pub enum Error {
     /// Installing or removing a hook failed.
     #[error("hooking failed: {0:?}")]
     Hook(hooking::error::HookingError),
+    /// The operation isn't available on this platform, e.g. a System V-only
+    /// hook trampoline on Windows x64.
+    #[error("unsupported on this platform: {0}")]
+    Unsupported(String),
     /// The called method threw a managed exception; holds its `ToString()`.
     #[error("{0}")]
     Exception(String),

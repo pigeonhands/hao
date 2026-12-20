@@ -5,8 +5,10 @@
 //! **Path A — SceneTree hook** ([`hook_scene_tree`]): rewrites
 //! `SceneTree._Process` in GodotSharp via IL patching — works for any
 //! Godot game with no game-specific knowledge. Call early (before
-//! GodotSharp loads). If the assembly is already loaded (DLL injection),
-//! [`ensure_scene_tree_pump`] falls back to native code patching.
+//! GodotSharp loads). Native code patching is only a fallback: when the
+//! assembly was already loaded (DLL injection), [`ensure_scene_tree_pump`]
+//! hooks the JIT'd method, and when the IL rewrite fails the method is
+//! hooked once GodotSharp has loaded.
 //!
 //! **Path B — IL rewrite** ([`intercept_process`]): splices a P/Invoke
 //! into a game type's `_Process` before the assembly loads. Must be called
@@ -18,11 +20,18 @@
 //!
 //! Once any path is set up, [`on_process`] registers per-frame
 //! callbacks, and [`crate::dispatch`] auto-drains its queue each frame.
+//! Only one native pump hook is ever installed; set up a single path so
+//! callbacks run once per frame.
+//!
+//! Callbacks and queued jobs run inside `catch_unwind`: a Rust panic is
+//! logged and the frame carries on. A managed exception thrown through a
+//! callback (from a binding call) is not a Rust panic and is not caught.
 
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc, Mutex, OnceLock,
 };
+use std::thread::ThreadId;
 
 type Callback = Arc<dyn Fn() + Send + Sync>;
 
@@ -32,6 +41,10 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static SCENE_TREE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SCENE_TREE_PATCHED: AtomicBool = AtomicBool::new(false);
 static TICK_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Address hooked by [`start_pump`]; 0 while no native pump is installed.
+static NATIVE_PUMP_ADDR: AtomicUsize = AtomicUsize::new(0);
+/// Godot's main thread, recorded by the first [`tick`].
+static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
 use crate::engine::GodotType;
 
@@ -56,7 +69,14 @@ pub fn is_pump_active() -> bool {
     PUMP_ACTIVE.load(Ordering::Relaxed)
 }
 
-/// Runs `callback` once per frame on the game's main thread.
+/// Whether the calling thread is Godot's main thread. Known once the pump
+/// has run a frame; `false` before then.
+pub fn is_main_thread() -> bool {
+    MAIN_THREAD.get() == Some(&std::thread::current().id())
+}
+
+/// Runs `callback` once per frame on the game's main thread. A panic in
+/// `callback` is caught and logged; the remaining callbacks still run.
 pub fn on_process(callback: impl Fn() + Send + Sync + 'static) {
     CALLBACKS
         .lock()
@@ -67,6 +87,7 @@ pub fn on_process(callback: impl Fn() + Send + Sync + 'static) {
 // ── pump core ──────────────────────────────────────────────────────────
 
 fn tick() {
+    MAIN_THREAD.get_or_init(|| std::thread::current().id());
     if !TICK_LOGGED.swap(true, Ordering::Relaxed) {
         tracing::info!("lifecycle: tick() called for the first time");
     }
@@ -94,8 +115,9 @@ fn tick() {
 ///
 /// After CLR attach, call [`ensure_scene_tree_pump`] (or have your init
 /// code call it) to fall back to native code patching if the IL rewrite
-/// didn't fire (e.g. DLL injection where GodotSharp was already loaded,
-/// or platforms without assembly interception).
+/// can't fire (e.g. DLL injection where GodotSharp was already loaded,
+/// or platforms without assembly interception). If the rewrite itself
+/// fails, the native hook is installed once GodotSharp has loaded.
 ///
 /// `lib_name` is the native library exporting `hao_godot_tick` (usually
 /// the `LD_PRELOAD` path or DLL name).
@@ -114,11 +136,15 @@ pub fn hook_scene_tree(lib_name: &str) {
             match &result {
                 Ok(_) => {
                     tracing::info!("lifecycle: GodotSharp.dll IL rewrite succeeded");
-                    SCENE_TREE_PATCHED.store(true, Ordering::SeqCst);
-                    PUMP_ACTIVE.store(true, Ordering::SeqCst);
+                    mark_scene_tree_patched();
+                }
+                Err(e) => {
+                    tracing::error!(
+                        "lifecycle: GodotSharp.dll IL rewrite failed: {e}; \
+                         falling back to a native hook once it has loaded"
+                    );
                     deferred_native_hook();
                 }
-                Err(e) => tracing::error!("lifecycle: GodotSharp.dll IL rewrite failed: {e}"),
             }
             result
         });
@@ -131,9 +157,17 @@ pub fn hook_scene_tree(lib_name: &str) {
     let _ = lib_name;
 }
 
+/// Records that the GodotSharp IL rewrite succeeded: the rewritten method
+/// calls [`hao_godot_tick`] itself, so no native hook is needed.
+fn mark_scene_tree_patched() {
+    SCENE_TREE_PATCHED.store(true, Ordering::SeqCst);
+    PUMP_ACTIVE.store(true, Ordering::SeqCst);
+}
+
 /// Spawns a thread that waits for the runtime and GodotSharp to be fully
 /// loaded, then installs the native hook. Called from the rewrite callback
-/// which runs during the assembly's `open()` — the method isn't JIT'd yet.
+/// when the IL rewrite failed; it runs during the assembly's `open()`, so
+/// the method isn't JIT'd yet.
 #[cfg(all(unix, target_arch = "x86_64"))]
 fn deferred_native_hook() {
     fn diag(msg: &str) {
@@ -173,17 +207,43 @@ fn deferred_native_hook() {
 
 /// Ensures the SceneTree lifecycle pump is running after CLR attach.
 ///
-/// Tries to install the native hook immediately. If the assembly hasn't been
-/// loaded yet (common on the LD_PRELOAD path), the rewrite callback's
-/// `deferred_native_hook` will handle it once the assembly is available.
+/// Does nothing when the IL rewrite from [`hook_scene_tree`] already
+/// installed the pump. Otherwise, if GodotSharp is loaded, hooks the JIT'd
+/// method natively. If it isn't loaded yet and the IL rewrite is still
+/// pending (the `LD_PRELOAD` path on unix), returns `Ok` and leaves the
+/// pump to the rewrite.
 #[cfg(target_arch = "x86_64")]
 pub fn ensure_scene_tree_pump(runtime: &hao_runtime::Runtime) -> hao_runtime::Result<()> {
-    if !SCENE_TREE_REQUESTED.load(Ordering::SeqCst) {
+    ensure_scene_tree_pump_with(|| SCENE_TREE_INVOKE.resolve(runtime), start_pump)
+}
+
+/// [`ensure_scene_tree_pump`] with the method resolution and the native
+/// hook installation passed in.
+#[cfg(target_arch = "x86_64")]
+fn ensure_scene_tree_pump_with(
+    resolve_method: impl FnOnce() -> hao_runtime::Result<usize>,
+    install_native_pump: impl FnOnce(usize) -> hao_runtime::Result<()>,
+) -> hao_runtime::Result<()> {
+    if !SCENE_TREE_REQUESTED.load(Ordering::SeqCst) || SCENE_TREE_PATCHED.load(Ordering::SeqCst) {
         return Ok(());
     }
-    let ptr = SCENE_TREE_INVOKE.resolve(runtime)?;
+    let ptr = match resolve_method() {
+        Ok(ptr) => ptr,
+        Err(e) if cfg!(unix) => {
+            tracing::info!(
+                "lifecycle: SceneTree.InvokeGodotClassMethod not resolvable yet ({e}); \
+                 the GodotSharp IL rewrite will install the pump when it loads"
+            );
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    // Resolving can load GodotSharp, which runs the IL rewrite.
+    if SCENE_TREE_PATCHED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
     tracing::info!("lifecycle: resolved SceneTree.InvokeGodotClassMethod at {ptr:#x}");
-    start_pump(ptr)
+    install_native_pump(ptr)
 }
 
 // ── Path B: IL rewrite (game-specific) ────────────────────────────────
@@ -245,12 +305,30 @@ pub extern "C" fn hao_godot_tick() {
 /// Prefer [`hook_scene_tree`] unless you need to hook a specific method.
 /// Call after the CLR is attached and you have resolved a suitable method
 /// via [`Runtime::method_pointer_from_loaded`](hao_runtime::Runtime::method_pointer_from_loaded).
+///
+/// Only one native pump is installed per process: calling this again with
+/// the same `addr` does nothing, and with a different one is an error.
 #[cfg(target_arch = "x86_64")]
 pub fn start_pump(addr: usize) -> hao_runtime::Result<()> {
+    if let Err(installed) =
+        NATIVE_PUMP_ADDR.compare_exchange(0, addr, Ordering::SeqCst, Ordering::SeqCst)
+    {
+        if installed == addr {
+            tracing::debug!("lifecycle: pump hook already installed at {addr:#x}");
+            return Ok(());
+        }
+        return Err(hao_runtime::Error::Other(format!(
+            "lifecycle: pump hook already installed at {installed:#x}, not hooking {addr:#x}"
+        )));
+    }
+    let release_claim = |e: String| {
+        NATIVE_PUMP_ADDR.store(0, Ordering::SeqCst);
+        hao_runtime::Error::Other(e)
+    };
     let mut hook = unsafe { hooking::Hook::create(addr as *mut u8, pump_detour as *mut u8) }
-        .map_err(|e| hao_runtime::Error::Other(format!("lifecycle hook failed: {e:?}")))?;
+        .map_err(|e| release_claim(format!("lifecycle hook failed: {e:?}")))?;
     unsafe { hook.apply_hook() }
-        .map_err(|e| hao_runtime::Error::Other(format!("applying lifecycle hook failed: {e:?}")))?;
+        .map_err(|e| release_claim(format!("applying lifecycle hook failed: {e:?}")))?;
 
     // Leak the hook — it stays active for the process lifetime.
     std::mem::forget(hook);
@@ -269,4 +347,68 @@ unsafe extern "C" fn pump_detour(this: usize, a: usize, b: usize, c: usize) -> u
     }
     tick();
     unsafe { original(this, a, b, c) }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    static TICKS: AtomicUsize = AtomicUsize::new(0);
+
+    /// Stands in for a JIT'd per-frame method: long enough to hook.
+    #[inline(never)]
+    extern "C" fn fake_frame(a: usize, b: usize, c: usize, d: usize) -> usize {
+        let mut acc = std::hint::black_box(a);
+        for value in [b, c, d] {
+            acc = acc.wrapping_mul(31).rotate_left(7) ^ std::hint::black_box(value);
+        }
+        acc
+    }
+
+    // One test: the pump state is process-global.
+    #[test]
+    fn pump_ticks_once_per_frame_and_dispatches_on_the_main_thread() {
+        on_process(|| {
+            TICKS.fetch_add(1, Ordering::SeqCst);
+        });
+
+        // The IL rewrite installed the pump: no native hook is resolved or applied.
+        SCENE_TREE_REQUESTED.store(true, Ordering::SeqCst);
+        mark_scene_tree_patched();
+        ensure_scene_tree_pump_with(
+            || panic!("resolved the method although the IL rewrite installed the pump"),
+            |_| panic!("installed a native hook although the IL rewrite installed the pump"),
+        )
+        .unwrap();
+        hao_godot_tick();
+        assert_eq!(TICKS.load(Ordering::SeqCst), 1);
+
+        // A native pump installed twice still ticks once per invocation.
+        let frame_addr = fake_frame as *const () as usize;
+        start_pump(frame_addr).unwrap();
+        start_pump(frame_addr).unwrap();
+        assert!(start_pump(frame_addr + 1).is_err());
+        let expected = {
+            let mut acc = 1usize;
+            for value in [2usize, 3, 4] {
+                acc = acc.wrapping_mul(31).rotate_left(7) ^ value;
+            }
+            acc
+        };
+        assert_eq!(fake_frame(1, 2, 3, 4), expected);
+        assert_eq!(TICKS.load(Ordering::SeqCst), 2);
+
+        // The pump ran on this thread, so `call` runs inline instead of
+        // waiting for a drain that this thread would have to perform.
+        assert!(is_main_thread());
+        assert_eq!(crate::dispatch::call(|| 7).unwrap(), 7);
+
+        // A panicking job doesn't stop the jobs queued after it.
+        let ran_after_panic = Arc::new(AtomicBool::new(false));
+        crate::dispatch::queue(|| panic!("job panics")).unwrap();
+        let flag = ran_after_panic.clone();
+        crate::dispatch::queue(move || flag.store(true, Ordering::SeqCst)).unwrap();
+        crate::dispatch::drain_pending();
+        assert!(ran_after_panic.load(Ordering::SeqCst));
+    }
 }

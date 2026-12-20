@@ -1,4 +1,14 @@
 //! Running mod code every frame.
+//!
+//! Callbacks run inside a hook the game calls, so a Rust panic must not unwind
+//! out of them into the engine: each callback runs in `catch_unwind`, a panic
+//! is logged, and the remaining callbacks still run. The cost of that guard is
+//! that a *managed* exception escaping a callback (thrown by a method called
+//! with [`Method::call`](hao_il2cpp_runtime::Method::call)) reaches
+//! `catch_unwind` as a foreign exception, which aborts the process; call
+//! methods that may throw with
+//! [`Method::runtime_invoke`](hao_il2cpp_runtime::Method::runtime_invoke),
+//! which catches the exception and returns it as an error.
 
 use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -21,6 +31,18 @@ static RENDER_HOOKED: Mutex<bool> = Mutex::new(false);
 
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
+/// Runs `callback`, logging a panic instead of unwinding into the game.
+pub(crate) fn run_guarded(what: &str, callback: impl FnOnce()) {
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback)) {
+        let message = panic
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("<non-string panic payload>");
+        tracing::error!("{what} panicked: {message}");
+    }
+}
+
 /// Returns `true` after [`shutdown`] has been called.
 pub fn is_shutting_down() -> bool {
     SHUTTING_DOWN.load(Ordering::Relaxed)
@@ -34,7 +56,9 @@ pub fn shutdown() {
 }
 
 /// Runs `callback` once per frame on Unity's main thread, a good place to update
-/// an overlay. Panics are caught and printed.
+/// an overlay. Panics are caught and logged; a managed exception escaping
+/// `callback` aborts the game, so call methods that may throw with
+/// [`Method::runtime_invoke`](hao_il2cpp_runtime::Method::runtime_invoke).
 ///
 /// It works by hooking `UnityEngine.Time.frameCount`, which the engine reads
 /// every frame, and firing when the frame number changes. A frame where nothing
@@ -57,7 +81,7 @@ pub fn on_update(callback: impl Fn() + Send + Sync + 'static) -> Result<()> {
             if LAST_FRAME.swap(frame, Ordering::Relaxed) != frame {
                 let callbacks = CALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 for callback in callbacks {
-                    callback();
+                    run_guarded("update callback", || callback());
                 }
             }
             frame
@@ -76,7 +100,8 @@ pub fn on_update(callback: impl Fn() + Send + Sync + 'static) -> Result<()> {
 /// camera render, so the callback runs in the render pipeline whether or not
 /// anything subscribed to `Camera.onPostRender`. Games with several cameras call
 /// it more than once per frame; compare the passed camera's `name()` if you only
-/// want one. Panics are caught and printed.
+/// want one. Panics are caught and logged; as with [`on_update`], a managed
+/// exception escaping `callback` aborts the game.
 pub fn on_render(callback: impl Fn(Camera) + Send + Sync + 'static) -> Result<()> {
     RENDER_CALLBACKS
         .lock()
@@ -94,7 +119,7 @@ pub fn on_render(callback: impl Fn(Camera) + Send + Sync + 'static) -> Result<()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
             for callback in callbacks {
-                callback(camera);
+                run_guarded("render callback", || callback(camera));
             }
         })?;
         *hooked = true;

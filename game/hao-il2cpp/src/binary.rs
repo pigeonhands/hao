@@ -294,7 +294,7 @@ impl Binary {
             .pointers(array, count)
             .ok_or_else(|| Error::Binary("the Il2CppType pointer table is unmapped".into()))?
             .into_iter()
-            .map(|address| read_type(image, address, 0))
+            .map(|address| read_type(image, address, metadata.type_definitions.len(), 0))
             .collect::<Result<Vec<_>>>()?;
         let code_registration = CodeRegistration::find(image, metadata).ok();
         Ok(Self {
@@ -328,7 +328,22 @@ impl Binary {
     }
 }
 
-fn read_type(image: &impl LoadedImage, address: u64, depth: usize) -> Result<Il2CppType> {
+/// A class or value type's definition index, checked against the metadata's
+/// type definition table.
+fn type_definition_index(data: u64, type_definition_count: usize) -> Result<TypeDefinitionIndex> {
+    usize::try_from(data)
+        .ok()
+        .filter(|index| *index < type_definition_count)
+        .map(|index| index as TypeDefinitionIndex)
+        .ok_or(Error::BadIndex("type_definitions", data as i64))
+}
+
+fn read_type(
+    image: &impl LoadedImage,
+    address: u64,
+    type_definition_count: usize,
+    depth: usize,
+) -> Result<Il2CppType> {
     if depth > 32 {
         return Err(Error::Binary("type nesting is too deep".into()));
     }
@@ -339,11 +354,16 @@ fn read_type(image: &impl LoadedImage, address: u64, depth: usize) -> Result<Il2
     let attrs = (bits & 0xFFFF) as u16;
     let element = ((bits >> 16) & 0xFF) as u8;
     let byref = (bits >> 29) & 1 == 1;
-    let nested = |address: u64| read_type(image, address, depth + 1).map(Box::new);
+    let nested =
+        |address: u64| read_type(image, address, type_definition_count, depth + 1).map(Box::new);
 
     let kind = match ElementType::from_repr(element) {
-        Some(ElementType::Class) => TypeKind::Class(data as i32),
-        Some(ElementType::ValueType) => TypeKind::ValueType(data as i32),
+        Some(ElementType::Class) => {
+            TypeKind::Class(type_definition_index(data, type_definition_count)?)
+        }
+        Some(ElementType::ValueType) => {
+            TypeKind::ValueType(type_definition_index(data, type_definition_count)?)
+        }
         Some(ElementType::Var) => TypeKind::Var(data as i32),
         Some(ElementType::MVar) => TypeKind::MVar(data as i32),
         Some(ElementType::SzArray) => TypeKind::SzArray(nested(data)?),
@@ -368,7 +388,7 @@ fn read_type(image: &impl LoadedImage, address: u64, depth: usize) -> Result<Il2
             let args = (0..argc)
                 .map(|i| {
                     let arg = image.pointer(argv + i * p).ok_or_else(unmapped)?;
-                    read_type(image, arg, depth + 1)
+                    read_type(image, arg, type_definition_count, depth + 1)
                 })
                 .collect::<Result<_>>()?;
             TypeKind::GenericInst { generic, args }
