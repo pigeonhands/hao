@@ -66,6 +66,12 @@ impl WriterHook for TrailerHook {
         trailer::append_frame(bytes, &hash.to_le_bytes(), MAGIC_ANTITAMPER);
         Ok(())
     }
+
+    fn image_bytes_phase(&self) -> hao::dotnet::ImageBytesPhase {
+        // The hash covers every preceding byte, so the frame must be appended
+        // after any in-place image edit (e.g. ShrinkDataDirectories).
+        hao::dotnet::ImageBytesPhase::Trailer
+    }
 }
 
 impl Protection for AntiTamper {

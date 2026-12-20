@@ -111,6 +111,13 @@ impl WriterHook for SignHook {
         trailer::append_frame(bytes, &sig, MAGIC_INTEGRITY);
         Ok(())
     }
+
+    fn image_bytes_phase(&self) -> hao::dotnet::ImageBytesPhase {
+        // The signature covers every preceding byte, so the frame must be
+        // appended after any in-place image edit and after the AntiTamper
+        // frame it may be stacked with.
+        hao::dotnet::ImageBytesPhase::Trailer
+    }
 }
 
 impl Protection for Integrity {
