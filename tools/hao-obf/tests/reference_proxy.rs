@@ -331,3 +331,65 @@ fn instance_calls_run_through_proxy() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "hi\n");
 }
+
+/// A call whose receiver/return is open generic (an in-module generic type's
+/// instance method referenced by its method-def token) is not proxied: the
+/// forwarder is non-generic and could not express `!0`.
+#[test]
+fn open_generic_target_is_not_proxied() {
+    let mut module = Module::new("Gen", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+
+    // sealed class Box`1<T> { T Get() => throw; }
+    let boxed = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Sealed,
+        "",
+        "Box`1",
+        Some(object.clone()),
+    ));
+    boxed.get_mut().generic_params = vec![Entry::new(GenericParam {
+        number: 0,
+        flags: Default::default(),
+        name: "T".to_string(),
+        constraints: Vec::new(),
+        custom_attributes: Vec::new(),
+    })];
+    let get = boxed.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig,
+            "Get",
+            MethodSig::new_instance(TypeSig::MVar(0), vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.op(OpCode::Ldnull).op(OpCode::Throw);
+        })),
+    );
+
+    // static void Use(object b) { ((Box`1)b).Get(); }  (references Get by def token)
+    let host = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Host",
+        Some(object),
+    ));
+    host.add_method(
+        Method::public_static(
+            "Use",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::OBJECT]),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldarg(0).callvirt(get.clone()).op(OpCode::Pop).ret();
+        })),
+    );
+
+    Obfuscator::new()
+        .add_protection(ReferenceProxy::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    assert_eq!(
+        proxy_method_count(&module),
+        0,
+        "an open-generic call is left unproxied"
+    );
+}

@@ -326,6 +326,15 @@ fn classify(caller: &Entry<Method>, index: usize, instr: &Instruction) -> Option
         (sig.params.clone(), sig.ret.clone())
     };
 
+    // The forwarder is a non-generic static method, so neither its receiver,
+    // parameters nor return may be open generic — a type variable (`!0`/`!!0`)
+    // or an uninstantiated generic type (e.g. the receiver of a method on an
+    // in-module `Container`1`) has no meaning in the forwarder's context and
+    // would produce unverifiable IL. Skip such targets.
+    if is_open_generic(&return_type) || params.iter().any(is_open_generic) {
+        return None;
+    }
+
     Some(Site {
         method: caller.clone(),
         index,
@@ -334,6 +343,29 @@ fn classify(caller: &Entry<Method>, index: usize, instr: &Instruction) -> Option
         params,
         return_type,
     })
+}
+
+/// Whether a type is open generic: a type variable, or built over one — directly
+/// or nested — or an uninstantiated in-module generic type definition (used
+/// without supplying its type arguments).
+fn is_open_generic(t: &TypeSig) -> bool {
+    match t {
+        TypeSig::Var(_) | TypeSig::MVar(_) => true,
+        TypeSig::Ptr(inner)
+        | TypeSig::ByRef(inner)
+        | TypeSig::Pinned(inner)
+        | TypeSig::SzArray(inner) => is_open_generic(inner),
+        TypeSig::Array { element, .. } => is_open_generic(element),
+        TypeSig::GenericInst { generic, args } => {
+            is_open_generic(generic) || args.iter().any(is_open_generic)
+        }
+        TypeSig::Modified { ty, .. } => is_open_generic(ty),
+        TypeSig::Class(TypeDefOrRef::TypeDef(td))
+        | TypeSig::ValueType(TypeDefOrRef::TypeDef(td)) => !td.get().generic_params.is_empty(),
+        TypeSig::Primitive(_) | TypeSig::Class(_) | TypeSig::ValueType(_) | TypeSig::FnPtr(_) => {
+            false
+        }
+    }
 }
 
 /// Whether an intra-module method (or constructor) can be called from an
