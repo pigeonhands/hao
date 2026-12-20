@@ -378,12 +378,6 @@ impl Loader<'_> {
                     row.ty.rid,
                     "MemberRef",
                 )?),
-                _ => {
-                    return Err(HaoError::InvalidCodedToken(
-                        row.ty.rid,
-                        "CustomAttributeType",
-                    ))
-                }
             };
             let attribute = CustomAttribute {
                 constructor,
@@ -446,9 +440,7 @@ impl Loader<'_> {
                 HasCustomAttributeToken::DeclSecurity => {
                     decl_security[index(decl_security.len())?].push_attribute(attribute)
                 }
-                HasCustomAttributeToken::StandAloneSig
-                | HasCustomAttributeToken::Unused1
-                | HasCustomAttributeToken::Unused2 => {}
+                HasCustomAttributeToken::StandAloneSig => {}
             }
         }
         Ok(())

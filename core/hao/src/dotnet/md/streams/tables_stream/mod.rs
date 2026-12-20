@@ -19,7 +19,6 @@ pub mod metadata;
 mod reader;
 mod streams_offsets;
 mod tables;
-pub mod values;
 
 use self::{
     coded_tokens::CodedTokenSizes,
@@ -156,7 +155,6 @@ impl Readable for TablesStreamsHeader {
 pub struct TablesStreams<'a> {
     /// The header and the table layout worked out from it.
     pub header: TablesStreamsHeader,
-    //pub values: TablesValues,
     heap_data: &'a [u8],
 }
 

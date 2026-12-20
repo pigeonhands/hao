@@ -371,10 +371,6 @@ pub enum HasCustomAttributeToken {
     GenericParamConstraint,
     /// A generic method instance.
     MethodSpec,
-    /// Tag 22, which no table uses.
-    Unused1,
-    /// Tag 23, which no table uses.
-    Unused2,
 }
 impl CodedTokenTarget for HasCustomAttributeToken {
     fn from_tag(tag: u32) -> Option<Self> {
@@ -558,16 +554,10 @@ impl CodedTokenTarget for ImplementationToken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
 #[repr(u32)]
 pub enum CustomAttributeTypeToken {
-    /// Tag 0, which no table uses.
-    Unused1,
-    /// Tag 1, which no table uses.
-    Unused2,
-    /// A constructor defined in this module.
-    Method,
-    /// A referenced constructor.
-    MemberRef,
-    /// Tag 4, which no table uses.
-    Unused3,
+    /// A constructor defined in this module. Tags 0 and 1 are unused.
+    Method = 2,
+    /// A referenced constructor. Tag 4 is unused.
+    MemberRef = 3,
 }
 impl CodedTokenTarget for CustomAttributeTypeToken {
     fn from_tag(tag: u32) -> Option<Self> {
@@ -757,6 +747,25 @@ mod tests {
 
             assert!((largest_small << bits) <= u16::MAX as u32);
             assert!(((largest_small as u64 + 1) << bits) > u16::MAX as u64);
+        }
+    }
+
+    /// Tags ECMA-335 reserves but no table uses decode to an error.
+    #[test]
+    fn unused_tags_are_errors() {
+        for tag in [0, 1, 4, 5, 6, 7] {
+            assert!(CodedToken::<CustomAttributeTypeToken>::decode(1 << 3 | tag).is_err());
+        }
+        assert_eq!(
+            CodedToken::<CustomAttributeTypeToken>::decode(1 << 3 | 2).unwrap(),
+            CodedToken::new(CustomAttributeTypeToken::Method, 1)
+        );
+        assert_eq!(
+            CodedToken::<CustomAttributeTypeToken>::decode(1 << 3 | 3).unwrap(),
+            CodedToken::new(CustomAttributeTypeToken::MemberRef, 1)
+        );
+        for tag in [22, 23] {
+            assert!(CodedToken::<HasCustomAttributeToken>::decode(1 << 5 | tag).is_err());
         }
     }
 }

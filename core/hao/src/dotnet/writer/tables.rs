@@ -327,7 +327,6 @@ coded_token_tables! {
         File => File, ExportedType => ExportedType,
         ManifestResource => ManifestResource, GenericParam => GenericParam,
         GenericParamConstraint => GenericParamConstraint, MethodSpec => MethodSpec,
-        Unused1, Unused2,
     }
     HasFieldMarshalToken { Field => Field, Param => Param }
     HasDeclSecurityToken { TypeDef => TypeDef, Method => Method, Assembly => Assembly }
@@ -342,7 +341,7 @@ coded_token_tables! {
         File => File, AssemblyRef => AssemblyRef, ExportedType => ExportedType,
     }
     CustomAttributeTypeToken {
-        Unused1, Unused2, Method => Method, MemberRef => MemberRef, Unused3,
+        Method => Method, MemberRef => MemberRef,
     }
     ResolutionScopeToken {
         Module => Module, ModuleRef => ModuleRef, AssemblyRef => AssemblyRef,
