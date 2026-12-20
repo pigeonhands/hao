@@ -12,7 +12,7 @@
 use std::{collections::HashMap, ops::Range};
 
 use super::{
-    ast::{BinOp, CallKind, Const, Expr, Stmt, StmtKind, UnOp},
+    ast::{too_deep, BinOp, CallKind, Const, Expr, Stmt, StmtKind, UnOp, MAX_EXPRESSION_NESTING},
     blocks::Cfg,
     types::{field_type, method_sig, Types},
 };
@@ -858,6 +858,15 @@ pub(crate) fn lift(
         for (at, insn) in insns.iter().enumerate().take(block.end).skip(block.start) {
             if let Some(t) = lifter.step(insn, at, &map)? {
                 term = Some(t);
+            }
+            let pushes = stack_effect(insn, returns_value).1 > 0;
+            if pushes
+                && lifter
+                    .stack
+                    .last()
+                    .is_some_and(|e| !e.within_nesting_limit())
+            {
+                return Err(too_deep("expression", MAX_EXPRESSION_NESTING));
             }
         }
         let term = match term {

@@ -5,6 +5,21 @@ use std::ops::Range;
 
 use crate::dotnet::{il::MemberToken, signature::PrimitiveType};
 
+/// How deeply expressions may nest. The stages walk trees recursively;
+/// past this a body is refused instead of overflowing the stack (a 2 MB
+/// thread in a debug build overflows near 750).
+pub(crate) const MAX_EXPRESSION_NESTING: usize = 400;
+
+/// How deeply statements may nest (`if` in `if`, `try` in `try`). Each
+/// level costs the structurer more stack than an expression level: a 2 MB
+/// debug thread overflows near 550.
+pub(crate) const MAX_STATEMENT_NESTING: usize = 320;
+
+/// The error for a tree nested deeper than `limit`.
+pub(crate) fn too_deep(what: &str, limit: usize) -> String {
+    format!("{what} nesting is deeper than {limit}")
+}
+
 // The literal type now lives in `il` as public API; the decompiler reuses it.
 pub(crate) use crate::dotnet::il::Const;
 
@@ -275,7 +290,7 @@ impl Expr {
     }
 
     /// Calls `f` on every direct child expression.
-    pub fn children(&self, f: &mut impl FnMut(&Expr)) {
+    pub fn children<'a>(&'a self, f: &mut impl FnMut(&'a Expr)) {
         match self {
             Self::Arg(_)
             | Self::Local(_)
@@ -392,6 +407,24 @@ impl Expr {
                 f(b);
             }
         }
+    }
+
+    /// How deeply nested the tree is (a leaf is 1), found without recursion
+    /// so it's safe on any tree.
+    pub fn depth(&self) -> usize {
+        let mut deepest = 0;
+        let mut work = vec![(self, 1)];
+        while let Some((e, d)) = work.pop() {
+            deepest = deepest.max(d);
+            e.children(&mut |c| work.push((c, d + 1)));
+        }
+        deepest
+    }
+
+    /// Whether the tree is nested no deeper than [`MAX_EXPRESSION_NESTING`]: the
+    /// recursive passes stay well within a thread's stack.
+    pub fn within_nesting_limit(&self) -> bool {
+        self.depth() <= MAX_EXPRESSION_NESTING
     }
 
     /// Whether `pred` holds for this expression or any inside it.

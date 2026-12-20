@@ -98,6 +98,14 @@ pub(crate) fn decompile_body(method: &Method) -> Result<Body, DecompileError> {
         temps: lifted.temp_types,
     };
     inline::run(&mut stmts, &types);
+    let mut too_deep = false;
+    ast::walk_exprs(&stmts, &mut |e| too_deep |= !e.within_nesting_limit());
+    if too_deep {
+        return Err(err(ast::too_deep(
+            "expression",
+            ast::MAX_EXPRESSION_NESTING,
+        )));
+    }
     let initializer = if method.is_ctor() {
         take_initializer(&mut stmts)
     } else {

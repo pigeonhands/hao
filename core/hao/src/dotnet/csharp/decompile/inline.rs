@@ -13,7 +13,7 @@
 use super::{
     ast::{
         count_uses, substitute, walk_blocks_mut, walk_exprs, walk_exprs_mut, BinOp, CallKind,
-        Const, Expr, Stmt, StmtKind, UnOp,
+        Const, Expr, Stmt, StmtKind, UnOp, MAX_EXPRESSION_NESTING,
     },
     types::{declaring_type, member_name, method_sig, token_type, Types},
 };
@@ -149,6 +149,10 @@ fn inline_temps(stmts: &mut Vec<Stmt>) {
                         let mut done = false;
                         for e in exprs {
                             match scan(e, &t, v.is_pure()) {
+                                // Merging can't nest deeper than both trees together.
+                                Scan::Found if e.depth() + v.depth() > MAX_EXPRESSION_NESTING => {
+                                    break
+                                }
                                 Scan::Found => {
                                     substitute(e, &t, &v);
                                     done = true;
@@ -590,6 +594,11 @@ fn sugar(stmts: &mut [Stmt], types: &Types) {
                     _ => return,
                 };
                 if !concat_reads_as_plus(method, &parts, types) {
+                    return;
+                }
+                // `a + b + ...` nests one level per part.
+                let deepest = parts.iter().map(Expr::depth).max().unwrap_or(0);
+                if parts.len() + deepest > MAX_EXPRESSION_NESTING {
                     return;
                 }
                 let mut iter = parts.into_iter();

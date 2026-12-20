@@ -7,6 +7,7 @@ use std::{
 
 use super::super::ast::{
     ends_in_jump, walk_exprs, BinOp, Case, Catch, Const, Expr, Stmt, StmtKind,
+    MAX_STATEMENT_NESTING,
 };
 use super::super::blocks::Cfg;
 use super::super::stack::{BlockCode, Term};
@@ -39,6 +40,10 @@ pub(super) struct Structurer<'a> {
     /// Blocks that a `goto` targets.
     pub(super) labels: HashSet<usize>,
     pub(super) graphs: HashMap<Region, Rc<Graph>>,
+    /// How many constructs the walk is inside of.
+    pub(super) nesting: usize,
+    /// Set when `nesting` passed [`MAX_STATEMENT_NESTING`] and the walk gave up.
+    pub(super) too_deep: bool,
 }
 
 impl Structurer<'_> {
@@ -230,6 +235,16 @@ impl Structurer<'_> {
 
     /// Places nodes from `start` until a jump or `ctx.stop`.
     fn chain(&mut self, g: &Rc<Graph>, start: usize, ctx: &Ctx, out: &mut Vec<Stmt>) {
+        if self.nesting >= MAX_STATEMENT_NESTING {
+            self.too_deep = true;
+            return;
+        }
+        self.nesting += 1;
+        self.chain_nodes(g, start, ctx, out);
+        self.nesting -= 1;
+    }
+
+    fn chain_nodes(&mut self, g: &Rc<Graph>, start: usize, ctx: &Ctx, out: &mut Vec<Stmt>) {
         let mut cur = start;
         loop {
             if ctx.stop == Some(cur) {
@@ -384,90 +399,110 @@ impl Structurer<'_> {
         ctx: &Ctx,
         out: &mut Vec<Stmt>,
     ) -> Option<usize> {
-        let code = self.code[b].clone()?;
-        out.extend(code.stmts);
+        let code = self.code[b].as_ref()?;
+        out.extend(code.stmts.iter().cloned());
         let il = Some(code.term_il.clone());
-        match code.term {
+        match code.term.clone() {
             Term::Goto(t) | Term::Leave(t) => {
                 let t = self.tgt_of(g, n, t);
                 self.advance(g, n, t, ctx, out)
             }
-            Term::Return(e) => {
-                out.push(Stmt::new(StmtKind::Return(e), il));
+            exit @ (Term::Return(_)
+            | Term::Throw(_)
+            | Term::EndFinally
+            | Term::EndFilter(_)
+            | Term::End) => {
+                place_exit(exit, il, out);
                 None
             }
-            Term::Throw(e) => {
-                out.push(Stmt::new(StmtKind::Throw(e), il));
-                None
-            }
-            Term::EndFinally => None,
-            Term::EndFilter(e) => {
-                out.push(Stmt::new(StmtKind::Return(Some(e)), il));
-                None
-            }
-            Term::End => {
-                out.push(Stmt::new(StmtKind::Comment("falls off the end".into()), il));
-                None
-            }
-            Term::Cond(cond, yes, no) => {
-                let follow = self.follow(g, n, ctx);
-                let inner = Ctx {
-                    stop: follow.or(ctx.stop),
-                    ..ctx.clone()
-                };
-                // The arm earlier in the IL goes first.
-                let (first, second, cond) = if self.offset(no) < self.offset(yes) {
-                    (no, yes, cond.not())
-                } else {
-                    (yes, no, cond)
-                };
-                let then = self.arm(g, n, first, &inner);
-                let els = self.arm(g, n, second, &inner);
-                out.push(Stmt::new(StmtKind::If(cond, then, els), il));
-                self.after_construct(g, follow, ctx)
-            }
+            Term::Cond(cond, yes, no) => self.place_if(g, n, cond, (yes, no), il, ctx, out),
             Term::Switch(value, targets, default) => {
-                let follow = self.follow(g, n, ctx);
-                let follow_block = follow.map(|f| g.entry_block[f]);
-                let inner = Ctx {
-                    stop: follow.or(ctx.stop),
-                    break_block: follow_block,
-                    ..ctx.clone()
-                };
-                let (value, base) = match value {
-                    Expr::Binary(BinOp::Sub, e, k) => match *k {
-                        Expr::Const(Const::I4(k)) => (*e, k as i64),
-                        k => (Expr::binary(BinOp::Sub, *e, k), 0),
-                    },
-                    v => (v, 0),
-                };
-                let mut groups: Vec<(usize, Vec<Option<i64>>)> = Vec::new();
-                for (i, &t) in targets.iter().enumerate() {
-                    let label = Some(i as i64 + base);
-                    match groups.iter_mut().find(|(x, _)| *x == t) {
-                        Some((_, labels)) => labels.push(label),
-                        None => groups.push((t, vec![label])),
-                    }
-                }
-                if follow_block != Some(default) {
-                    match groups.iter_mut().find(|(x, _)| *x == default) {
-                        Some((_, labels)) => labels.push(None),
-                        None => groups.push((default, vec![None])),
-                    }
-                }
-                groups.sort_by_key(|(t, _)| self.offset(*t));
-                let mut cases = Vec::new();
-                for (t, labels) in groups {
-                    let mut body = self.arm(g, n, t, &inner);
-                    if !ends_in_jump(&body) {
-                        body.push(Stmt::bare(StmtKind::Break));
-                    }
-                    cases.push(Case { labels, body });
-                }
-                out.push(Stmt::new(StmtKind::Switch(value, cases), il));
-                self.after_construct(g, follow, ctx)
+                self.place_switch(g, n, value, (targets, default), il, ctx, out)
             }
         }
+    }
+
+    /// An `if` for a conditional branch from node `n`. Kept out of
+    /// `place_block` so the frame repeated per nesting level stays small.
+    #[allow(clippy::too_many_arguments)]
+    fn place_if(
+        &mut self,
+        g: &Rc<Graph>,
+        n: usize,
+        cond: Expr,
+        (yes, no): (usize, usize),
+        il: Option<std::ops::Range<u32>>,
+        ctx: &Ctx,
+        out: &mut Vec<Stmt>,
+    ) -> Option<usize> {
+        let follow = self.follow(g, n, ctx);
+        let inner = Ctx {
+            stop: follow.or(ctx.stop),
+            ..ctx.clone()
+        };
+        // The arm earlier in the IL goes first.
+        let (first, second, cond) = if self.offset(no) < self.offset(yes) {
+            (no, yes, cond.not())
+        } else {
+            (yes, no, cond)
+        };
+        let then = self.arm(g, n, first, &inner);
+        let els = self.arm(g, n, second, &inner);
+        out.push(Stmt::new(StmtKind::If(cond, then, els), il));
+        self.after_construct(g, follow, ctx)
+    }
+
+    /// A `switch` from node `n`.
+    #[allow(clippy::too_many_arguments)]
+    fn place_switch(
+        &mut self,
+        g: &Rc<Graph>,
+        n: usize,
+        value: Expr,
+        (targets, default): (Vec<usize>, usize),
+        il: Option<std::ops::Range<u32>>,
+        ctx: &Ctx,
+        out: &mut Vec<Stmt>,
+    ) -> Option<usize> {
+        let follow = self.follow(g, n, ctx);
+        let follow_block = follow.map(|f| g.entry_block[f]);
+        let inner = Ctx {
+            stop: follow.or(ctx.stop),
+            break_block: follow_block,
+            ..ctx.clone()
+        };
+        let (value, base) = match value {
+            Expr::Binary(BinOp::Sub, e, k) => match *k {
+                Expr::Const(Const::I4(k)) => (*e, k as i64),
+                k => (Expr::binary(BinOp::Sub, *e, k), 0),
+            },
+            v => (v, 0),
+        };
+        let mut groups: Vec<(usize, Vec<Option<i64>>)> = Vec::new();
+        for (i, &t) in targets.iter().enumerate() {
+            let label = Some(i as i64 + base);
+            match groups.iter_mut().find(|(x, _)| *x == t) {
+                Some((_, labels)) => labels.push(label),
+                None => groups.push((t, vec![label])),
+            }
+        }
+        if follow_block != Some(default) {
+            match groups.iter_mut().find(|(x, _)| *x == default) {
+                Some((_, labels)) => labels.push(None),
+                None => groups.push((default, vec![None])),
+            }
+        }
+        groups.sort_by_key(|(t, _)| self.offset(*t));
+        let mut cases = Vec::new();
+        for (t, labels) in groups {
+            let mut body = self.arm(g, n, t, &inner);
+            if !ends_in_jump(&body) {
+                body.push(Stmt::bare(StmtKind::Break));
+            }
+            cases.push(Case { labels, body });
+        }
+        out.push(Stmt::new(StmtKind::Switch(value, cases), il));
+        self.after_construct(g, follow, ctx)
     }
 
     /// Continues after an `if`/`switch` at its join.
@@ -626,6 +661,20 @@ impl Structurer<'_> {
         }
         out
     }
+}
+
+/// The statement for a block ending that leaves the region or method.
+fn place_exit(term: Term, il: Option<std::ops::Range<u32>>, out: &mut Vec<Stmt>) {
+    let kind = match term {
+        Term::Return(e) => StmtKind::Return(e),
+        Term::Throw(e) => StmtKind::Throw(e),
+        Term::EndFilter(e) => StmtKind::Return(Some(e)),
+        Term::End => StmtKind::Comment("falls off the end".into()),
+        Term::EndFinally | Term::Goto(_) | Term::Leave(_) | Term::Cond(..) | Term::Switch(..) => {
+            return
+        }
+    };
+    out.push(Stmt::new(kind, il));
 }
 
 /// Drops `jump` where it ends `stmts`: control reaching the end goes to the

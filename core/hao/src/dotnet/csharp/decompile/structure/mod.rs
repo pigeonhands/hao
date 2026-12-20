@@ -108,8 +108,12 @@ fn simplify_blocks(code: &mut [Option<BlockCode>], regions: &Regions, entries: &
                         Term::Goto(jy),
                     ) = (bx.stmts.as_slice(), by.stmts.as_slice(), &bx.term, &by.term)
                     {
-                        if tx == ty && jx == jy && matches!(**tx, Expr::Temp(_)) {
-                            let value = Expr::Ternary(Box::new(c1), vx.clone(), vy.clone());
+                        let value = Expr::Ternary(Box::new(c1.clone()), vx.clone(), vy.clone());
+                        if tx == ty
+                            && jx == jy
+                            && matches!(**tx, Expr::Temp(_))
+                            && value.within_nesting_limit()
+                        {
                             let target = (**tx).clone();
                             let j = *jx;
                             let c = code[b].as_mut().unwrap();
@@ -155,6 +159,10 @@ fn simplify_blocks(code: &mut [Option<BlockCode>], regions: &Regions, entries: &
                     }
                 }
             }
+            let merged = merged.filter(|(_, term)| match term {
+                Term::Cond(c, ..) => c.within_nesting_limit(),
+                _ => true,
+            });
             if let Some((gone, term)) = merged {
                 let c = code[b].as_mut().unwrap();
                 c.term = term;
@@ -210,8 +218,16 @@ pub(crate) fn structure(
         try_entries,
         labels: HashSet::new(),
         graphs: HashMap::new(),
+        nesting: 0,
+        too_deep: false,
     };
     let mut stmts = s.region(Region::Root, &Ctx::default());
+    if s.too_deep {
+        return Err(super::ast::too_deep(
+            "statement",
+            super::ast::MAX_STATEMENT_NESTING,
+        ));
+    }
     let mut gotos = HashSet::new();
     goto_targets(&stmts, &mut gotos);
     cleanup(&mut stmts, &gotos);

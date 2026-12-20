@@ -795,3 +795,105 @@ fn nested_generic_types_split_their_arguments() {
     let text = decompile(vec![], TypeSig::VOID, body);
     assert_has(&text, &["Outer<int>.Inner<string>"]);
 }
+
+/// `return a + 1 + 1 + ...` nested `depth` deep.
+fn deep_expression(depth: usize) -> MethodBody {
+    let mut instructions = vec![Instruction::ldarg(0)];
+    for _ in 0..depth {
+        instructions.push(Instruction::ldc_i4(1));
+        instructions.push(op(OpCode::Add));
+    }
+    instructions.push(Instruction::ret());
+    code(instructions)
+}
+
+/// `count` branches that each test `a` and skip to the end: a chain of
+/// `&&` conditions, `count` deep.
+fn deep_conditions(count: usize) -> MethodBody {
+    let mut instructions = Vec::new();
+    for _ in 0..count {
+        instructions.push(Instruction::ldarg(0));
+        instructions.push(br(OpCode::Brfalse, 2 * count + 2));
+    }
+    instructions.push(Instruction::ldc_i4(1));
+    instructions.push(Instruction::new(OpCode::Starg, Operand::Arg(0)));
+    instructions.push(Instruction::ret());
+    code(instructions)
+}
+
+/// `if (a) { a = true; if (a) { a = true; ... } }` nested `depth` deep.
+fn deep_ifs(depth: usize) -> MethodBody {
+    let end = 4 * depth;
+    let mut instructions = Vec::new();
+    for _ in 0..depth {
+        instructions.push(Instruction::ldarg(0));
+        instructions.push(br(OpCode::Brfalse, end));
+        instructions.push(Instruction::ldc_i4(1));
+        instructions.push(Instruction::new(OpCode::Starg, Operand::Arg(0)));
+    }
+    instructions.push(Instruction::ret());
+    code(instructions)
+}
+
+#[test]
+fn a_deep_expression_is_an_error_not_a_stack_overflow() {
+    let int = || vec![TypeSig::INT32];
+    let deep = try_decompile(int(), TypeSig::INT32, deep_expression(1000));
+    assert!(deep.unwrap_err().to_string().contains("nesting"));
+    let text = decompile(int(), TypeSig::INT32, deep_expression(300));
+    assert!(text.contains("arg0 + 1 + 1"), "{text}");
+}
+
+#[test]
+fn a_long_condition_chain_is_split() {
+    let bool_ = || vec![TypeSig::BOOL];
+    // Split into nested ifs instead of growing past the limit.
+    let split = decompile(bool_(), TypeSig::VOID, deep_conditions(1000));
+    assert_eq!(
+        split.matches("&& arg0").count(),
+        1000 - split.matches("if (").count()
+    );
+    let text = decompile(bool_(), TypeSig::VOID, deep_conditions(300));
+    assert_eq!(text.matches("if (").count(), 1, "{text}");
+}
+
+/// `try { try { ... } finally { } } finally { }` nested `depth` deep.
+fn deep_tries(depth: usize) -> MethodBody {
+    let mut instructions = vec![op(OpCode::Nop); depth];
+    instructions.push(br(OpCode::Leave, 2 * depth + 1));
+    // Try `j` holds the tries and handlers inside it; innermost first.
+    let exception_handlers = (0..depth)
+        .rev()
+        .map(|j| {
+            let handler = 2 * depth - j;
+            ExceptionHandler {
+                kind: HandlerKind::Finally,
+                try_start: Label(j),
+                try_end: Label(handler),
+                handler_start: Label(handler),
+                handler_end: Label(handler + 1),
+            }
+        })
+        .collect();
+    instructions.extend(vec![op(OpCode::Endfinally); depth]);
+    instructions.push(Instruction::ret());
+    MethodBody {
+        instructions,
+        exception_handlers,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn deeply_nested_statements_are_an_error_not_a_stack_overflow() {
+    let bool_ = || vec![TypeSig::BOOL];
+    let deep = try_decompile(bool_(), TypeSig::VOID, deep_ifs(1000));
+    assert!(deep.unwrap_err().to_string().contains("nesting"));
+    let deep = try_decompile(vec![], TypeSig::VOID, deep_tries(400));
+    assert!(deep.unwrap_err().to_string().contains("nesting"));
+
+    let text = decompile(bool_(), TypeSig::VOID, deep_ifs(300));
+    assert_eq!(text.matches("if (arg0)").count(), 300);
+    let text = decompile(vec![], TypeSig::VOID, deep_tries(300));
+    assert_eq!(text.matches("finally").count(), 300);
+}
