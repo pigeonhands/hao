@@ -31,12 +31,26 @@ pub enum JitError {
     /// The code at the address isn't a `jmp qword ptr [rip+slot]` precode stub,
     /// so there is no target pointer to patch.
     NotAPrecode,
+    /// A [`call_native`]-family call was given more arguments than it passes
+    /// in registers; nothing was called.
+    TooManyArguments {
+        /// How many arguments were given.
+        given: usize,
+        /// The most that call passes.
+        max: usize,
+    },
 }
 
 impl fmt::Display for JitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             JitError::NotAPrecode => write!(f, "not a precode (expected ff 25)"),
+            JitError::TooManyArguments { given, max } => {
+                write!(
+                    f,
+                    "{given} arguments given, but at most {max} can be passed"
+                )
+            }
         }
     }
 }
@@ -201,13 +215,14 @@ pub unsafe fn peek_bytes(addr: usize, count: usize) -> String {
 ///
 /// This is the generic trampoline for calling managed methods through the
 /// raw pointers returned by [`Runtime::method_pointer`](crate::Runtime::method_pointer).
+/// More than 6 arguments is [`JitError::TooManyArguments`], without calling.
 ///
 /// # Safety
 ///
 /// `ptr` must be a valid function pointer. `args` must contain the correct
 /// number and types of arguments for the target function.
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn call_native(ptr: usize, args: &[u64]) -> u64 {
+pub unsafe fn call_native(ptr: usize, args: &[u64]) -> Result<u64, JitError> {
     type F0 = unsafe extern "C" fn() -> u64;
     type F1 = unsafe extern "C" fn(u64) -> u64;
     type F2 = unsafe extern "C" fn(u64, u64) -> u64;
@@ -216,67 +231,88 @@ pub unsafe fn call_native(ptr: usize, args: &[u64]) -> u64 {
     type F5 = unsafe extern "C" fn(u64, u64, u64, u64, u64) -> u64;
     type F6 = unsafe extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64;
 
-    unsafe {
-        match args.len() {
-            0 => std::mem::transmute::<usize, F0>(ptr)(),
-            1 => std::mem::transmute::<usize, F1>(ptr)(args[0]),
-            2 => std::mem::transmute::<usize, F2>(ptr)(args[0], args[1]),
-            3 => std::mem::transmute::<usize, F3>(ptr)(args[0], args[1], args[2]),
-            4 => std::mem::transmute::<usize, F4>(ptr)(args[0], args[1], args[2], args[3]),
-            5 => std::mem::transmute::<usize, F5>(ptr)(args[0], args[1], args[2], args[3], args[4]),
-            6 => std::mem::transmute::<usize, F6>(ptr)(
-                args[0], args[1], args[2], args[3], args[4], args[5],
-            ),
-            _ => panic!("too many arguments for call_native (max 6)"),
+    Ok(unsafe {
+        match *args {
+            [] => std::mem::transmute::<usize, F0>(ptr)(),
+            [a] => std::mem::transmute::<usize, F1>(ptr)(a),
+            [a, b] => std::mem::transmute::<usize, F2>(ptr)(a, b),
+            [a, b, c] => std::mem::transmute::<usize, F3>(ptr)(a, b, c),
+            [a, b, c, d] => std::mem::transmute::<usize, F4>(ptr)(a, b, c, d),
+            [a, b, c, d, e] => std::mem::transmute::<usize, F5>(ptr)(a, b, c, d, e),
+            [a, b, c, d, e, g] => std::mem::transmute::<usize, F6>(ptr)(a, b, c, d, e, g),
+            _ => {
+                return Err(JitError::TooManyArguments {
+                    given: args.len(),
+                    max: 6,
+                })
+            }
         }
-    }
+    })
 }
 
 /// Like [`call_native`], but for methods returning a small struct of floats
-/// (up to 4 × f32) via xmm0+xmm1 on x86-64 SysV ABI.
+/// (up to 4 × f32) via xmm0+xmm1 on x86-64 SysV ABI. Up to 3 integer
+/// arguments; more is [`JitError::TooManyArguments`], without calling.
 ///
 /// # Safety
 ///
 /// Same requirements as [`call_native`].
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn call_native_f32x4(ptr: usize, args: &[u64]) -> [f32; 4] {
+pub unsafe fn call_native_f32x4(ptr: usize, args: &[u64]) -> Result<[f32; 4], JitError> {
     #[repr(C)]
     #[derive(Copy, Clone)]
     struct F4(f32, f32, f32, f32);
 
+    type F0 = unsafe extern "C" fn() -> F4;
     type F1 = unsafe extern "C" fn(u64) -> F4;
+    type F2 = unsafe extern "C" fn(u64, u64) -> F4;
+    type F3 = unsafe extern "C" fn(u64, u64, u64) -> F4;
 
     let r = unsafe {
-        match args.len() {
-            1 => std::mem::transmute::<usize, F1>(ptr)(args[0]),
-            _ => panic!("call_native_f32x4: only 1-arg supported"),
+        match *args {
+            [] => std::mem::transmute::<usize, F0>(ptr)(),
+            [a] => std::mem::transmute::<usize, F1>(ptr)(a),
+            [a, b] => std::mem::transmute::<usize, F2>(ptr)(a, b),
+            [a, b, c] => std::mem::transmute::<usize, F3>(ptr)(a, b, c),
+            _ => {
+                return Err(JitError::TooManyArguments {
+                    given: args.len(),
+                    max: 3,
+                })
+            }
         }
     };
-    [r.0, r.1, r.2, r.3]
+    Ok([r.0, r.1, r.2, r.3])
 }
 
 /// Like [`call_native`], but for methods returning a float (xmm0 on x86-64).
-/// Supports up to 3 integer arguments.
+/// Up to 3 integer arguments; more is [`JitError::TooManyArguments`], without
+/// calling.
 ///
 /// # Safety
 ///
 /// Same requirements as [`call_native`].
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn call_native_float(ptr: usize, args: &[u64]) -> f64 {
+pub unsafe fn call_native_float(ptr: usize, args: &[u64]) -> Result<f64, JitError> {
     type F0 = unsafe extern "C" fn() -> f64;
     type F1 = unsafe extern "C" fn(u64) -> f64;
     type F2 = unsafe extern "C" fn(u64, u64) -> f64;
     type F3 = unsafe extern "C" fn(u64, u64, u64) -> f64;
 
-    unsafe {
-        match args.len() {
-            0 => std::mem::transmute::<usize, F0>(ptr)(),
-            1 => std::mem::transmute::<usize, F1>(ptr)(args[0]),
-            2 => std::mem::transmute::<usize, F2>(ptr)(args[0], args[1]),
-            3 => std::mem::transmute::<usize, F3>(ptr)(args[0], args[1], args[2]),
-            _ => panic!("too many arguments for call_native_float (max 3)"),
+    Ok(unsafe {
+        match *args {
+            [] => std::mem::transmute::<usize, F0>(ptr)(),
+            [a] => std::mem::transmute::<usize, F1>(ptr)(a),
+            [a, b] => std::mem::transmute::<usize, F2>(ptr)(a, b),
+            [a, b, c] => std::mem::transmute::<usize, F3>(ptr)(a, b, c),
+            _ => {
+                return Err(JitError::TooManyArguments {
+                    given: args.len(),
+                    max: 3,
+                })
+            }
         }
-    }
+    })
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -354,6 +390,33 @@ mod tests {
         // resolve_jit alone stops at the stub; resolve_jit_body sees through it.
         assert_eq!(unsafe { resolve_jit(base) }, base);
         assert_eq!(unsafe { resolve_jit_body(base) }, 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn too_many_arguments_is_an_error_not_a_call() {
+        // Never called: the arity check comes first.
+        let unreachable = 0x10usize;
+        assert!(matches!(
+            unsafe { call_native(unreachable, &[0; 7]) },
+            Err(JitError::TooManyArguments { given: 7, max: 6 })
+        ));
+        assert!(matches!(
+            unsafe { call_native_float(unreachable, &[0; 4]) },
+            Err(JitError::TooManyArguments { given: 4, max: 3 })
+        ));
+        assert!(matches!(
+            unsafe { call_native_f32x4(unreachable, &[0; 4]) },
+            Err(JitError::TooManyArguments { given: 4, max: 3 })
+        ));
+    }
+
+    #[test]
+    fn call_native_passes_six_arguments() {
+        extern "C" fn weigh(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {
+            a + 10 * b + 100 * c + 1000 * d + 10_000 * e + 100_000 * f
+        }
+        let r = unsafe { call_native(weigh as *const () as usize, &[1, 2, 3, 4, 5, 6]) };
+        assert_eq!(r.unwrap(), 654_321);
     }
 
     #[test]

@@ -187,26 +187,26 @@ impl Binding {
     /// integer return register.
     pub fn call0(&self, rt: &Runtime) -> Result<u64> {
         let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[]) })
+        Ok(unsafe { crate::jit::call_native(ptr, &[]) }?)
     }
 
     /// Call with one argument, usually `this` for an instance method, and
     /// return the raw integer return register.
     pub fn call1(&self, rt: &Runtime, a: u64) -> Result<u64> {
         let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[a]) })
+        Ok(unsafe { crate::jit::call_native(ptr, &[a]) }?)
     }
 
     /// Call with two arguments, usually `this` and one parameter.
     pub fn call2(&self, rt: &Runtime, a: u64, b: u64) -> Result<u64> {
         let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[a, b]) })
+        Ok(unsafe { crate::jit::call_native(ptr, &[a, b]) }?)
     }
 
     /// Call with three arguments, usually `this` and two parameters.
     pub fn call3(&self, rt: &Runtime, a: u64, b: u64, c: u64) -> Result<u64> {
         let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[a, b, c]) })
+        Ok(unsafe { crate::jit::call_native(ptr, &[a, b, c]) }?)
     }
 
     /// Call with four arguments (`this` and three parameters, usually).
@@ -240,7 +240,7 @@ impl Binding {
         let ptr = self.resolve(rt)?;
         Ok(R::from_return_register(unsafe {
             crate::jit::call_native(ptr, args)
-        }))
+        }?))
     }
 
     /// Call with up to six integer/pointer arguments and return the result as
@@ -254,7 +254,7 @@ impl Binding {
     /// where a 16-byte struct comes back through a hidden buffer.
     pub fn call_f32x4(&self, rt: &Runtime, args: &[u64]) -> Result<[f32; 4]> {
         let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native_f32x4(ptr, args) })
+        Ok(unsafe { crate::jit::call_native_f32x4(ptr, args) }?)
     }
 
     // --- float / double / Vector2 / Vector3 calls -------------------------
@@ -277,7 +277,7 @@ impl Binding {
     /// `Timer.get_TimeLeft` or the static `Performance.GetMonitor`.
     pub fn call_f64(&self, rt: &Runtime, args: &[u64]) -> Result<f64> {
         let ptr = self.resolve(rt)?;
-        Ok(unsafe { crate::jit::call_native_float(ptr, args) })
+        Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
     }
 
     /// Call an instance method that takes no parameters and returns a
@@ -492,11 +492,13 @@ mod tests {
                 .wrapping_sub(e)
         }
 
-        let raw4 = unsafe { crate::jit::call_native(sum4 as *const () as usize, &[1, 2, 3, 4]) };
+        let raw4 =
+            unsafe { crate::jit::call_native(sum4 as *const () as usize, &[1, 2, 3, 4]) }.unwrap();
         assert_eq!(u64::from_return_register(raw4), 10);
 
         let raw5 =
-            unsafe { crate::jit::call_native(sub5 as *const () as usize, &[10, 1, 2, 3, 4]) };
+            unsafe { crate::jit::call_native(sub5 as *const () as usize, &[10, 1, 2, 3, 4]) }
+                .unwrap();
         assert_eq!(i64::from_return_register(raw5), 0);
     }
 

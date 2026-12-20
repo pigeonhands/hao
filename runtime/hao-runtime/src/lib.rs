@@ -559,7 +559,7 @@ impl Runtime {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => clr.invoke(ptr, args),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Ok(unsafe { jit::call_native(ptr, args) }),
+            Inner::Mono(_) => Ok(unsafe { jit::call_native(ptr, args) }?),
         }
     }
 
@@ -570,7 +570,7 @@ impl Runtime {
             #[cfg(feature = "coreclr")]
             Inner::CoreClr(clr) => clr.invoke_float(ptr, args),
             #[cfg(feature = "mono")]
-            Inner::Mono(_) => Ok(unsafe { jit::call_native_float(ptr, args) }),
+            Inner::Mono(_) => Ok(unsafe { jit::call_native_float(ptr, args) }?),
         }
     }
 

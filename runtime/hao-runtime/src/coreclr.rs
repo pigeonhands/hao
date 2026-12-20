@@ -574,17 +574,17 @@ impl CoreClr {
     /// Calls a managed method pointer through a P/Invoke wrapper that
     /// auto-registers the calling thread with the CLR's GC.
     pub fn invoke(&self, ptr: usize, args: &[u64]) -> Result<u64> {
+        let [a, b, c, d, e, f] = invoke_slots(args)?;
         let loader = self.loader()?;
-        let a = |i: usize| args.get(i).copied().unwrap_or(0);
-        Ok(unsafe { (loader.invoke)(ptr, a(0), a(1), a(2), a(3), a(4), a(5)) })
+        Ok(unsafe { (loader.invoke)(ptr, a, b, c, d, e, f) })
     }
 
     /// Like [`invoke`](Self::invoke) but returns `f64` for floating-point
     /// return values.
     pub fn invoke_float(&self, ptr: usize, args: &[u64]) -> Result<f64> {
+        let [a, b, c, d, e, f] = invoke_slots(args)?;
         let loader = self.loader()?;
-        let a = |i: usize| args.get(i).copied().unwrap_or(0);
-        Ok(unsafe { (loader.invoke_float)(ptr, a(0), a(1), a(2), a(3), a(4), a(5)) })
+        Ok(unsafe { (loader.invoke_float)(ptr, a, b, c, d, e, f) })
     }
 
     /// Requests a no-GC region for the next `budget` bytes of managed
@@ -733,6 +733,23 @@ impl CoreClr {
     }
 }
 
+const LOADER: &str = "Hao.Loader";
+
+/// The six argument slots of the `Hao.Loader` invoke helpers: `args`, padded
+/// with zeros. More than six is [`Error::TooManyArguments`] rather than a call
+/// with the extra arguments silently dropped.
+fn invoke_slots(args: &[u64]) -> Result<[u64; 6]> {
+    if args.len() > 6 {
+        return Err(Error::TooManyArguments {
+            given: args.len(),
+            max: 6,
+        });
+    }
+    let mut slots = [0; 6];
+    slots[..args.len()].copy_from_slice(args);
+    Ok(slots)
+}
+
 /// Reads a null-terminated UTF-16 LE string from a `CoTaskMem`-allocated
 /// pointer and frees the memory.  `Marshal.StringToCoTaskMemUni` always
 /// writes UTF-16 on all platforms.
@@ -753,4 +770,17 @@ fn read_cotask_utf16(ptr: *mut CharT) -> String {
     }
 }
 
-const LOADER: &str = "Hao.Loader";
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invoke_slots_pad_and_reject_extra_arguments() {
+        assert_eq!(invoke_slots(&[1, 2]).unwrap(), [1, 2, 0, 0, 0, 0]);
+        assert_eq!(invoke_slots(&[1; 6]).unwrap(), [1; 6]);
+        assert!(matches!(
+            invoke_slots(&[1; 7]),
+            Err(Error::TooManyArguments { given: 7, max: 6 })
+        ));
+    }
+}
