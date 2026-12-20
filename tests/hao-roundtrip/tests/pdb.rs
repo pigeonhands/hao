@@ -215,6 +215,10 @@ fn pe_debug_directory_links_the_pdb() {
 
     let entries = file.read_debug_directory().expect("debug entries");
     assert_eq!(entries.len(), 1, "one debug entry");
+    assert!(
+        entries[0].is_portable_pdb(),
+        "the entry is marked as naming a Portable PDB"
+    );
     assert_eq!(
         entries[0].time_date_stamp,
         u32::from_le_bytes(id[16..20].try_into().unwrap()),
@@ -308,6 +312,10 @@ fn pe_and_pdb_pair_in_srm() {
         "PE and PDB ids are the same 20 bytes"
     );
     assert!(link.matches, "SRM pairs the PE with its PDB");
+    assert!(
+        link.portable_code_view,
+        "SRM sees the CodeView entry as naming a Portable PDB"
+    );
 }
 
 /// A C# program with an `async` method and an iterator — the compiler emits a

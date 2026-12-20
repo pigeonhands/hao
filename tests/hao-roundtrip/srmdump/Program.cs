@@ -272,6 +272,7 @@ internal static class Program
             link.Path = cv.Path;
             link.Age = cv.Age;
             link.PeId = ToHex(CombineId(cv.Guid, entry.Stamp));
+            link.PortableCodeView = entry.IsPortableCodeView;
             break;
         }
 
@@ -436,6 +437,7 @@ internal sealed class PeLink
     public string PeId { get; set; } = "";
     public string PdbId { get; set; } = "";
     public bool Matches { get; set; }
+    public bool PortableCodeView { get; set; }
 }
 
 internal sealed class PdbSequencePoint

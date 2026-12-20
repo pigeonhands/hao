@@ -426,6 +426,9 @@ pub struct PeLink {
     pub pdb_id: String,
     /// Whether the PE and PDB ids match — the pairing a debugger loads them by.
     pub matches: bool,
+    /// Whether SRM sees the CodeView entry as naming a Portable PDB (minor
+    /// version `0x504D`) rather than a Windows PDB.
+    pub portable_code_view: bool,
 }
 
 /// Runs the `srmdump` tool's `pelink` mode, returning how SRM pairs the PE's
