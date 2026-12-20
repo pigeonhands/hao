@@ -1,5 +1,5 @@
-//! Values of the BCL structs the VM holds by value: `Decimal`, `DateTime` and
-//! `TimeSpan`. They are immutable, so a plain copy has the struct's semantics.
+//! Values of the BCL structs the VM holds by value: `Decimal`, `DateTime`,
+//! `TimeSpan` and `Guid`. They are immutable, so a plain copy has the struct's semantics.
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::prelude::well_known::{SystemType, TypeRegistry};
@@ -27,6 +27,8 @@ pub enum BclValue {
     DateTime(u64),
     /// A `System.TimeSpan`: its ticks (100 ns each).
     TimeSpan(i64),
+    /// A `System.Guid`: its 16 bytes in `ToByteArray`'s order.
+    Guid([u8; 16]),
 }
 
 impl BclValue {
@@ -36,6 +38,7 @@ impl BclValue {
             SystemType::Decimal => Some(BclValue::Decimal(rust_decimal::Decimal::ZERO)),
             SystemType::DateTime => Some(BclValue::DateTime(0)),
             SystemType::TimeSpan => Some(BclValue::TimeSpan(0)),
+            SystemType::Guid => Some(BclValue::Guid([0; 16])),
             _ => None,
         }
     }
@@ -46,6 +49,7 @@ impl BclValue {
             BclValue::Decimal(_) => SystemType::Decimal,
             BclValue::DateTime(_) => SystemType::DateTime,
             BclValue::TimeSpan(_) => SystemType::TimeSpan,
+            BclValue::Guid(_) => SystemType::Guid,
         }
     }
 }
@@ -56,8 +60,15 @@ impl PartialEq for BclValue {
             (BclValue::Decimal(a), BclValue::Decimal(b)) => a == b,
             (BclValue::DateTime(a), BclValue::DateTime(b)) => date_ticks(*a) == date_ticks(*b),
             (BclValue::TimeSpan(a), BclValue::TimeSpan(b)) => a == b,
+            (BclValue::Guid(a), BclValue::Guid(b)) => a == b,
             // Different structs are never equal.
-            (BclValue::Decimal(_) | BclValue::DateTime(_) | BclValue::TimeSpan(_), _) => false,
+            (
+                BclValue::Decimal(_)
+                | BclValue::DateTime(_)
+                | BclValue::TimeSpan(_)
+                | BclValue::Guid(_),
+                _,
+            ) => false,
         }
     }
 }

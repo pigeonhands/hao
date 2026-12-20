@@ -79,6 +79,18 @@ pub trait EnvProvider {
     fn local_utc_offset_ticks(&self) -> i64 {
         0
     }
+
+    /// The bytes (`ToByteArray`'s order) of the `sequence`th `Guid.NewGuid`
+    /// of a run, counting from 0. By default a version-4 GUID holding
+    /// `sequence + 1` in its last bytes, so the first is
+    /// `00000000-0000-4000-8000-000000000001`: distinct and repeatable.
+    fn new_guid(&self, sequence: u64) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[7] = 0x40;
+        bytes[8] = 0x80;
+        bytes[10..].copy_from_slice(&(sequence + 1).to_be_bytes()[2..]);
+        bytes
+    }
 }
 
 /// The environment [`DefaultIntrinsics::default`] uses: every [`EnvProvider`]

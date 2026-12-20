@@ -32,8 +32,8 @@ pub use collections::{Dictionary, HashSet, List, Queue, Stack};
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{
-    ArrayMethod, ExceptionConstructor, MemoryStreamMethod, StringBuilderMethod, StringMethod,
-    WellKnownField, WellKnownMethod, WellKnownNamespace,
+    ArrayMethod, ExceptionConstructor, GuidMethod, MemoryStreamMethod, StringBuilderMethod,
+    StringMethod, WellKnownField, WellKnownMethod, WellKnownNamespace,
 };
 
 use crate::emul::Emulator;
@@ -126,6 +126,10 @@ impl Intrinsics for DefaultIntrinsics<'_> {
         // Linq runs the delegates it is handed, so it takes the whole call.
         if let WellKnownMethod::Enumerable(method) = method {
             return linq::call(method, call);
+        }
+        // NewGuid counts the GUIDs the run made, which only the call reaches.
+        if let WellKnownMethod::Guid(GuidMethod::NewGuid) = method {
+            return system::new_guid(call, self.env);
         }
         if let Some(answer) = linq::enumeration(method, call) {
             return answer;

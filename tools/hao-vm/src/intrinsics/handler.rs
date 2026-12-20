@@ -131,6 +131,13 @@ impl<'c> IntrinsicCall<'c> {
         }
     }
 
+    /// The sequence number of this run's next `Guid.NewGuid`, for
+    /// [`EnvProvider::new_guid`](crate::EnvProvider::new_guid); `None`
+    /// outside a run.
+    pub(crate) fn next_guid_sequence(&mut self) -> Option<u64> {
+        Some(self.reentry.as_mut()?.statics.next_guid_sequence())
+    }
+
     /// Runs `delegate` (a delegate or function pointer) on `args`, the way
     /// its `Invoke` would: an in-module method's IL is interpreted, a BCL
     /// method reaches its intrinsic. The callback shares the run's statics,

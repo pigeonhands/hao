@@ -26,6 +26,7 @@ mod char;
 mod convert;
 mod decimal;
 mod environment;
+mod guid;
 mod integer;
 mod math;
 mod number;
@@ -33,6 +34,7 @@ mod string;
 mod time;
 mod value_struct;
 
+pub(crate) use guid::new_guid;
 pub(crate) use string::{newobj_string, pop_format_call};
 pub(crate) use value_struct::render as render_value_struct;
 
@@ -46,6 +48,7 @@ pub(super) fn construct(
         WellKnownMethod::Decimal(m) => decimal::call(m, emu, true),
         WellKnownMethod::DateTime(m) => time::date_time::call(m, emu, true, intrinsics.env),
         WellKnownMethod::TimeSpan(m) => time::time_span::call(m, emu, true),
+        WellKnownMethod::Guid(m) => guid::call(m, emu, true),
         _ => return None,
     })
 }
@@ -83,6 +86,7 @@ pub(super) fn call(
         W::Decimal(m) => decimal::call(m, emu, false),
         W::DateTime(m) => time::date_time::call(m, emu, false, intrinsics.env),
         W::TimeSpan(m) => time::time_span::call(m, emu, false),
+        W::Guid(m) => guid::call(m, emu, false),
         W::Int32(m) => integer(Kind::I32, member_of!(Int32Method, m), emu),
         W::Int64(m) => integer(Kind::I64, member_of!(Int64Method, m), emu),
         W::UInt32(m) => integer(Kind::U32, member_of!(UInt32Method, m), emu),

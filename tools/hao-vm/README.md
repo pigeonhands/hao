@@ -49,7 +49,8 @@ it. A vararg P/Invoke isn't made.
 BCL methods have no IL to run, so the run's intrinsics handler answers for them (see
 [Intrinsics](#intrinsics--change-how-bcl-members-behave)); by default the environment is fixed
 (`Environment.ProcessorCount` is 1, `Environment.NewLine` is `"\n"`, the clock reads
-2000-01-01T00:00:00Z on a machine set to UTC) and nothing reads files.
+2000-01-01T00:00:00Z on a machine set to UTC, `Guid.NewGuid()` counts up from
+`00000000-0000-4000-8000-000000000001`) and nothing reads files.
 
 ## Abstract emulation — fold a straight-line run
 
@@ -444,8 +445,8 @@ A run is single-threaded:
 
 An `ldsfld` of a well-known BCL field reads its value: `String.Empty`, `Boolean.TrueString`/
 `FalseString`, `BitConverter.IsLittleEndian`, `IntPtr.Zero`/`UIntPtr.Zero`, `Type.EmptyTypes`,
-`decimal.Zero`/`One`/`MinusOne`/`MinValue`/`MaxValue`, `DateTime.MinValue`/`MaxValue`/`UnixEpoch`
-and `TimeSpan.Zero`/`MinValue`/`MaxValue`.
+`decimal.Zero`/`One`/`MinusOne`/`MinValue`/`MaxValue`, `DateTime.MinValue`/`MaxValue`/`UnixEpoch`,
+`TimeSpan.Zero`/`MinValue`/`MaxValue` and `Guid.Empty`.
 A static field of any other type outside the module reads as unknown, as an unmodeled call's
 result does. Neither needs a static store, so pure evaluation reads them too.
 
@@ -466,7 +467,7 @@ a type the VM can't see, such as a BCL interface. An unknown value passes throug
 `isinst` tells a boxed `int` from a boxed `char` or `bool`, as the runtime does. `unbox.any`
 gives the value back when the box holds that type, or an enum's underlying type (the runtime
 allows both). It throws `InvalidCastException` for any other type, and `NullReferenceException`
-for `null`. A `decimal`, `DateTime` or `TimeSpan` boxes the same way. A boxed primitive renders by its
+for `null`. A `decimal`, `DateTime`, `TimeSpan` or `Guid` boxes the same way. A boxed primitive renders by its
 own type through `ToString`, `String.Format`,
 `Concat(object)` and `StringBuilder.Append(object)`, and `Convert.ToInt32(object)` and the like
 read it the same way.
@@ -557,7 +558,7 @@ exception, since the VM can't tell whether it matches. An exception nothing catc
 
 `Math` covers `Max`, `Min`, `Abs`, `Sign`, `Clamp`, `DivRem`, `BigMul`, `Floor`, `Ceiling`,
 `Truncate`, `Sqrt` and `Round` (with digits and `MidpointRounding`), with their `decimal`
-overloads (see [Decimals, dates and time spans](#decimals-dates-and-time-spans)). `Convert` covers the
+overloads (see [Decimals, dates, time spans and GUIDs](#decimals-dates-time-spans-and-guids)). `Convert` covers the
 checked integer, `char`, `bool` and `double` conversions, plus base 2/8/16 text and base64.
 `BitConverter` covers `GetBytes`, the `To*` readers, `ToString(byte[])` and the
 `DoubleToInt64Bits` family. `System.Numerics.BitOperations` covers counts, `Log2` and
@@ -623,9 +624,9 @@ reaches any of these:
 - `Char` classification or case mapping of a non-ASCII character, which .NET decides by
   Unicode category.
 
-## Decimals, dates and time spans
+## Decimals, dates, time spans and GUIDs
 
-`decimal`, `DateTime` and `TimeSpan` are values (`Value::Bcl(BclValue)`), copied on assignment
+`decimal`, `DateTime`, `TimeSpan` and `Guid` are values (`Value::Bcl(BclValue)`), copied on assignment
 like the structs they stand for. A local of any of them starts at its `default`, and a
 constructor works as `newobj` or on the local's address, as C# calls it. A `decimal` literal
 works too: C# emits it as `new decimal(lo, mid, hi, isNegative, scale)` or a read of
@@ -656,8 +657,16 @@ formats built from numbers (`yyyy-MM-dd HH:mm:ss.fff`, with the invariant `:` an
 culture's own patterns (`DateTime.ToString()`, `"d"`, `"G"`), month and day names and AM/PM give
 an `Unknown` string, and the run goes on. A format .NET rejects throws `FormatException`.
 
-Each member is a pure function of its inputs, so an unknown date gives an unknown result and the
-run goes on until something depends on it.
+A `Guid` holds its 16 bytes in `ToByteArray`'s order. Its constructors (from a string, bytes,
+or the integer groups), `Parse`/`TryParse` of the `D`, `N`, `B`, `P` and `X` forms,
+`ToString` in each of them, `ToByteArray`, `CompareTo` (the groups as unsigned numbers),
+`Equals` and `GetHashCode` give what .NET 9 gives. `NewGuid` asks the `EnvProvider`'s
+`new_guid(sequence)`, where `sequence` counts the GUIDs made since the static store was
+created, so each call differs and a run repeats; by default it is a version-4 GUID holding
+`sequence + 1`.
+
+Each member is a pure function of its inputs, so an unknown value gives an unknown result and
+the run goes on until something depends on it.
 
 ## Running a decoder with shared static state
 

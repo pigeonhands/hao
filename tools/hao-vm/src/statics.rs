@@ -54,12 +54,22 @@ pub struct StaticStore {
     initialized: HashSet<Entry<TypeDef>>,
     generic_fields: HashMap<Entry<Field>, Vec<(Vec<TypeSig>, Value)>>,
     generic_initialized: HashMap<Entry<TypeDef>, Vec<Vec<TypeSig>>>,
+    /// How many `Guid.NewGuid` calls the runs sharing this store made: like
+    /// the statics, process state.
+    guids_made: u64,
 }
 
 impl StaticStore {
     /// An empty store: every static unknown, no type initialized.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The sequence number of the next `Guid.NewGuid`, counting from 0.
+    pub(crate) fn next_guid_sequence(&mut self) -> u64 {
+        let sequence = self.guids_made;
+        self.guids_made += 1;
+        sequence
     }
 
     /// The value of static `field` of a type that isn't generic (see

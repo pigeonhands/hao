@@ -99,6 +99,7 @@ pub(crate) fn render(value: &BclValue) -> Option<String> {
     match value {
         BclValue::Decimal(number) => Some(super::decimal::to_string(number)),
         BclValue::TimeSpan(ticks) => Some(super::time::render_time_span(*ticks)),
+        BclValue::Guid(bytes) => Some(super::guid::render(bytes)),
         BclValue::DateTime(_) => None,
     }
 }

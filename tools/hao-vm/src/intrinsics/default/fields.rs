@@ -2,8 +2,8 @@
 //! an `ldsfld` of one reads.
 
 use hao::dotnet::entries::well_known::{
-    BitConverterField, BooleanField, DateTimeField, DecimalField, IntPtrField, StringField,
-    TimeSpanField, TypeField, UIntPtrField, WellKnownField,
+    BitConverterField, BooleanField, DateTimeField, DecimalField, GuidField, IntPtrField,
+    StringField, TimeSpanField, TypeField, UIntPtrField, WellKnownField,
 };
 
 use crate::intrinsics::Intrinsic;
@@ -47,8 +47,6 @@ pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
             DecimalField::MaxValue => Decimal::MAX,
             DecimalField::MinValue => Decimal::MIN,
         })),
-        // A value of a BCL struct the VM doesn't hold yet: read like an
-        // unmodeled field.
-        WellKnownField::Guid(_) => return Intrinsic::Unhandled,
+        WellKnownField::Guid(GuidField::Empty) => Value::Bcl(BclValue::Guid([0; 16])),
     })
 }
