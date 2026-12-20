@@ -711,3 +711,57 @@ fn foreach_needs_a_finally_that_only_disposes() {
     assert!(!text.contains("foreach"), "{text}");
     assert_has(&text, &["G();"]);
 }
+
+#[test]
+fn a_base_call_after_field_stores_stays_in_place() {
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let base = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "App",
+        "Base",
+        Some(object),
+    ));
+    let base_ctor = base.add_method(Method::new_ctor(vec![TypeSig::INT32]));
+    let derived = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "App",
+        "Derived",
+        Some(TypeDefOrRef::TypeDef(base.clone())),
+    ));
+    let field = derived.add_field(Field::new(
+        FieldFlags::Public,
+        "f",
+        FieldSig::new(TypeSig::INT32),
+    ));
+    let base_call = |arg: i32| {
+        vec![
+            Instruction::ldarg(0),
+            Instruction::ldc_i4(arg),
+            Instruction::new(
+                OpCode::Call,
+                Operand::Token(MemberToken::Method(base_ctor.clone())),
+            ),
+        ]
+    };
+    let store = vec![
+        Instruction::ldarg(0),
+        Instruction::ldc_i4(5),
+        Instruction::new(OpCode::Stfld, Operand::Token(MemberToken::Field(field))),
+    ];
+    // f = 5 runs before base(1): hoisting the call would reorder them.
+    let mut late = store.clone();
+    late.extend(base_call(1));
+    late.push(Instruction::ret());
+    let ctor = derived.add_method(Method::new_ctor(vec![]).with_body(code(late)));
+    let text = ctor.decompile().unwrap().text;
+    assert!(!text.contains(": base(1)"), "{text}");
+    let (store_at, call_at) = (text.find("f = 5;").unwrap(), text.find("base(1)").unwrap());
+    assert!(store_at < call_at, "{text}");
+    // A base call that comes first is the initializer.
+    let mut early = base_call(2);
+    early.extend(store);
+    early.push(Instruction::ret());
+    let ctor = derived.add_method(Method::new_ctor(vec![TypeSig::INT32]).with_body(code(early)));
+    assert_has(&ctor.decompile().unwrap().text, &[" : base(2)"]);
+}
