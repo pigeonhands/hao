@@ -92,10 +92,28 @@ pub trait TypeRegistry: Sized + TypeName + RegistryImport<Imported = TypeSig> {
                     None => Self::from_full_name(&d.namespace, &d.name),
                 }
             }
-            TypeDefOrRef::TypeSpec(s) => Self::from_type(s.get().signature.type_def_or_ref()?),
+            TypeDefOrRef::TypeSpec(spec) => {
+                // Unwrap TypeSpecs naming TypeSpecs a bounded number of times,
+                // so one edited to name itself can't recurse forever.
+                let mut current = spec.get().signature.type_def_or_ref()?.clone();
+                for _ in 0..MAX_TYPE_SPEC_DEPTH {
+                    let TypeDefOrRef::TypeSpec(inner) = &current else {
+                        return Self::from_type(&current);
+                    };
+                    let next = inner.get().signature.type_def_or_ref()?.clone();
+                    current = next;
+                }
+                None
+            }
         }
     }
 }
+
+/// How many TypeSpecs naming TypeSpecs [`TypeRegistry::from_type`] follows.
+/// Signatures read from an image never chain them (a TypeSpec in a
+/// `class`/`valuetype` element is rejected), so only an in-memory edit reaches
+/// past one level.
+const MAX_TYPE_SPEC_DEPTH: usize = 16;
 
 /// An enum naming a type's methods, or an aggregate of such (hao's `WellKnownMethod`).
 pub trait MethodRegistry: Sized {

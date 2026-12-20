@@ -92,7 +92,14 @@ pub struct CSharpWriter<'a, W: Write> {
     /// rendered as `[Attr(1, 2)]`. `None` for a standalone write such as
     /// [`TypeDef::to_csharp_with`]; then attributes render as the bare name.
     module: Option<&'a Module>,
+    /// How many TypeSpecs deep the type being written is, so a TypeSpec that
+    /// names itself stops instead of recursing forever.
+    type_spec_depth: usize,
 }
+
+/// How many TypeSpecs naming TypeSpecs a type name follows before writing a
+/// placeholder.
+const MAX_TYPE_SPEC_DEPTH: usize = 16;
 
 impl<'a, W: Write> CSharpWriter<'a, W> {
     /// Writes to `out` with default options.
@@ -113,6 +120,7 @@ impl<'a, W: Write> CSharpWriter<'a, W> {
             recorder: None,
             member: None,
             module: None,
+            type_spec_depth: 0,
         }
     }
 
@@ -440,7 +448,15 @@ impl WriteCSharp for TypeDefOrRef {
                 let t = t.get();
                 w.type_name(&t.namespace, &t.name, Some(target))
             }
-            Self::TypeSpec(t) => t.get().signature.write_csharp(w),
+            Self::TypeSpec(_) if w.type_spec_depth >= MAX_TYPE_SPEC_DEPTH => {
+                w.write_str("/* recursive type */ object")
+            }
+            Self::TypeSpec(t) => {
+                w.type_spec_depth += 1;
+                let result = t.get().signature.write_csharp(w);
+                w.type_spec_depth -= 1;
+                result
+            }
         }
     }
 }

@@ -81,6 +81,22 @@ impl<'a, R: TokenResolver> SignatureReader<'a, R> {
         self.resolver.type_def_or_ref(coded)
     }
 
+    /// The token of a `class`/`valuetype` element, which names a TypeDef or
+    /// TypeRef only: a TypeSpec there is invalid (ECMA II.23.2.8) and could name
+    /// itself, sending anything that follows the type into a loop.
+    fn class_or_value_type_token(&mut self) -> Result<TypeDefOrRef> {
+        let start = self.position;
+        let coded = self.read_compressed_u32()?;
+        const TYPE_SPEC_TAG: u32 = 2;
+        if coded & 0b11 == TYPE_SPEC_TAG {
+            return Err(HaoError::InvalidSignature(
+                "TypeSpec token in a class/valuetype element",
+                start,
+            ));
+        }
+        self.resolver.type_def_or_ref(coded)
+    }
+
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         self.depth += 1;
         if self.depth > Self::MAX_DEPTH {
@@ -106,8 +122,8 @@ impl<'a, R: TokenResolver> SignatureReader<'a, R> {
         }
 
         let sig = match element_type {
-            ElementType::ValueType => TypeSig::ValueType(self.type_def_or_ref()?),
-            ElementType::Class => TypeSig::Class(self.type_def_or_ref()?),
+            ElementType::ValueType => TypeSig::ValueType(self.class_or_value_type_token()?),
+            ElementType::Class => TypeSig::Class(self.class_or_value_type_token()?),
             ElementType::Ptr => TypeSig::Ptr(self.boxed_type()?),
             ElementType::ByRef => TypeSig::ByRef(self.boxed_type()?),
             ElementType::Pinned => TypeSig::Pinned(self.boxed_type()?),
