@@ -32,6 +32,8 @@ pub mod generate;
 pub mod metadata;
 #[cfg(feature = "reflect")]
 pub mod reflect;
+#[cfg(test)]
+mod test_support;
 
 pub use binary::{Binary, LoadedImage};
 pub use error::{Error, Result};

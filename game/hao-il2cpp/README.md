@@ -25,8 +25,7 @@ Il2CppInterop-style managed proxies.
       values from v29+ metadata (primitives, strings, enums, simple `System.Type`, arrays);
       attributes whose blob can't be re-encoded exactly (`object` params, generic/array `Type`)
       are dropped, never guessed
-- [x] metadata **v31** (later Unity 2022.3 LTS / 2023.x): implemented from the
-      Il2CppDumper/Il2CppInspector reference layout — **unverified against a real v31 game**
+- [x] metadata **v31** (later Unity 2022.3 LTS / 2023.x): **unverified against a real v31 game**
 - [x] call the game's methods at runtime — done from **Rust**, not a managed C# host. The
       generated assemblies are reference artifacts (browse in ILSpy, compile against); live calls
       and hooks run through [`hao-il2cpp-runtime`](../hao-il2cpp-runtime)'s typed `call`/`hook`,

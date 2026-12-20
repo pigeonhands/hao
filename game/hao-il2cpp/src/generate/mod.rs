@@ -22,7 +22,7 @@ use hao::prelude::*;
 
 use crate::{
     binary::{Binary, Il2CppType, TypeKind},
-    error::Result,
+    error::{Error, Result},
     metadata::{Metadata, TypeDefinitionIndex},
 };
 
@@ -169,7 +169,7 @@ fn constant(element_type: u8, data: &[u8]) -> Option<Constant> {
 }
 
 impl<'a> Generator<'a> {
-    fn new(metadata: &'a Metadata, binary: &'a Binary) -> Self {
+    fn new(metadata: &'a Metadata, binary: &'a Binary) -> Result<Self> {
         let mut type_image = vec![0; metadata.type_definitions.len()];
         let modules = metadata
             .images
@@ -181,7 +181,10 @@ impl<'a> Generator<'a> {
                         *slot = i;
                     }
                 }
-                let assembly = &metadata.assemblies[image.assembly_index as usize];
+                let assembly = usize::try_from(image.assembly_index)
+                    .ok()
+                    .and_then(|index| metadata.assemblies.get(index))
+                    .ok_or(Error::BadIndex("assemblies", image.assembly_index as i64))?;
                 let file_name = metadata.image_name(image);
                 let name = metadata.string(assembly.name_index);
                 let mut module = Module::new(name, ModuleKind::Dll, TargetRuntime::NetFramework);
@@ -194,9 +197,17 @@ impl<'a> Generator<'a> {
                     module.assembly_refs.clear();
                 }
                 module.types.clear();
-                module
+                Ok(module)
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>>>()?;
+
+        // A nested type lives in its declaring type's image.
+        for (index, image) in type_image.iter().enumerate() {
+            let parent = metadata.declaring_type_definition(index as TypeDefinitionIndex);
+            if parent.is_some_and(|parent| type_image[parent as usize] != *image) {
+                return Err(Error::BadSection("nested_types"));
+            }
+        }
 
         let mut primitive_types = HashMap::new();
         for (i, t) in metadata.type_definitions.iter().enumerate() {
@@ -231,7 +242,7 @@ impl<'a> Generator<'a> {
             })
             .collect();
 
-        Self {
+        Ok(Self {
             default_member,
             type_refs: vec![HashMap::new(); modules.len()],
             modules,
@@ -242,7 +253,7 @@ impl<'a> Generator<'a> {
             attribute_tokens,
             metadata,
             binary,
-        }
+        })
     }
 
     fn create_types(&mut self) {
@@ -265,8 +276,13 @@ impl<'a> Generator<'a> {
                 .nested_types
                 .get(start..start + def.nested_type_count as usize)
                 .unwrap_or(&[]);
-            for n in nested {
-                let child = &self.types[*n as usize];
+            // Only the declaring type `Metadata` settled on adopts a child, so a
+            // type listed under several parents (or itself) is nested once.
+            for &n in nested {
+                if self.metadata.declaring_type_definition(n) != Some(i as TypeDefinitionIndex) {
+                    continue;
+                }
+                let child = &self.types[n as usize];
                 child.get_mut().declaring_type = self.types[i].downgrade();
                 child.get_mut().namespace.clear();
                 self.types[i].get_mut().nested_types.push(child.clone());
@@ -510,7 +526,7 @@ fn version(v: [i32; 4]) -> Version {
 /// Builds a declaration assembly for every image in the game. Method bodies are
 /// stubs that throw.
 pub fn generate(metadata: &Metadata, binary: &Binary) -> Result<Vec<GeneratedAssembly>> {
-    let mut generator = Generator::new(metadata, binary);
+    let mut generator = Generator::new(metadata, binary)?;
     generator.create_types();
     for i in 0..metadata.type_definitions.len() {
         generator.fill_type(i);
@@ -601,6 +617,113 @@ pub fn generate(metadata: &Metadata, binary: &Binary) -> Result<Vec<GeneratedAss
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::binary::MetadataRegistration;
+    use crate::test_support::{
+        metadata_bytes, v29_assembly, v29_image, v29_type_definition, Section,
+    };
+
+    fn empty_binary() -> Binary {
+        Binary {
+            metadata_registration: MetadataRegistration {
+                address: 0,
+                generic_classes: (0, 0),
+                generic_insts: (0, 0),
+                generic_method_table: (0, 0),
+                types: (0, 0),
+                method_specs: (0, 0),
+                field_offsets: (0, 0),
+                type_definition_sizes: (0, 0),
+            },
+            code_registration: None,
+            types: Vec::new(),
+        }
+    }
+
+    const STRINGS: &[u8] = b"\0A\0B\0C\0Game\0Game.dll\0";
+    const NAME_A: u32 = 1;
+    const NAME_B: u32 = 3;
+    const NAME_C: u32 = 5;
+    const NAME_GAME: u32 = 7;
+    const NAME_GAME_DLL: u32 = 12;
+
+    /// v29 metadata with types A, B and C (each listing the given nested type
+    /// indices), split over `images` as `(assembly_index, type_start, type_count)`.
+    fn three_types(nested_lists: [&[i32]; 3], images: &[(i32, i32, u32)]) -> Metadata {
+        let mut types = Vec::new();
+        let mut nested = Vec::new();
+        for (name, list) in [NAME_A, NAME_B, NAME_C].into_iter().zip(nested_lists) {
+            types.extend(v29_type_definition(
+                name,
+                (nested.len() / 4) as i32,
+                list.len() as u16,
+            ));
+            for index in list {
+                nested.extend_from_slice(&index.to_le_bytes());
+            }
+        }
+        let image_bytes = images
+            .iter()
+            .flat_map(|(assembly, start, count)| {
+                v29_image(NAME_GAME_DLL, *assembly, *start, *count)
+            })
+            .collect();
+        let assemblies = (0..images.len())
+            .flat_map(|i| v29_assembly(i as i32, NAME_GAME))
+            .collect();
+        Metadata::parse(metadata_bytes(
+            29,
+            &[
+                Section::new("string", STRINGS.to_vec(), 0),
+                Section::new("type_definitions", types, 0),
+                Section::new("nested_types", nested, 0),
+                Section::new("images", image_bytes, 0),
+                Section::new("assemblies", assemblies, 0),
+            ],
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn image_with_an_out_of_range_assembly_is_an_error() {
+        let metadata = three_types([&[], &[], &[]], &[(5, 0, 3)]);
+        assert!(matches!(
+            generate(&metadata, &empty_binary()),
+            Err(Error::BadIndex("assemblies", 5))
+        ));
+    }
+
+    #[test]
+    fn nested_type_in_another_image_is_an_error() {
+        // B is nested in A but owned by the second image.
+        let metadata = three_types([&[1], &[], &[]], &[(0, 0, 1), (1, 1, 2)]);
+        assert!(matches!(
+            generate(&metadata, &empty_binary()),
+            Err(Error::BadSection("nested_types"))
+        ));
+    }
+
+    #[test]
+    fn type_listed_under_several_parents_is_nested_once() {
+        // A and B both list C, and C lists A and an out-of-range index: C ends up
+        // under B (the last listing), A under C, and nothing forms a cycle.
+        let metadata = three_types([&[2], &[2], &[0, 99]], &[(0, 0, 3)]);
+        let assemblies = generate(&metadata, &empty_binary()).unwrap();
+        let module = &assemblies[0].module;
+        let names = |ty: &Entry<TypeDef>| -> Vec<String> {
+            ty.get()
+                .nested_types
+                .iter()
+                .map(|n| n.get().name.clone())
+                .collect()
+        };
+        let top_level: Vec<String> = module.types.iter().map(|t| t.get().name.clone()).collect();
+        assert_eq!(top_level, ["<Module>", "B"]);
+        let b = &module.types[1];
+        assert_eq!(names(b), ["C"]);
+        let c = b.get().nested_types[0].clone();
+        assert_eq!(names(&c), ["A"]);
+        assert!(names(&c.get().nested_types[0]).is_empty());
+    }
 
     #[test]
     fn compressed_integers() {

@@ -376,6 +376,9 @@ impl<'a> Generator<'a> {
             .get(usize::try_from(ctor_index).ok()?)?
             .clone();
         let decl = method.declaring_type;
+        usize::try_from(decl)
+            .ok()
+            .filter(|index| *index < self.metadata.type_definitions.len())?;
         let params: Vec<TypeSig> = self
             .metadata
             .method_parameters(&method)

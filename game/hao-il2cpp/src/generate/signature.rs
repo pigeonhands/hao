@@ -18,7 +18,8 @@ impl<'a> Generator<'a> {
         ))
     }
 
-    /// A reference from `module` to type definition `index`.
+    /// A reference from `module` to type definition `index`, which must be in
+    /// range (`Binary::read` checks the indices in the type table).
     pub(super) fn type_ref(&mut self, module: usize, index: TypeDefinitionIndex) -> TypeDefOrRef {
         if self.type_image[index as usize] == module {
             return TypeDefOrRef::TypeDef(self.types[index as usize].clone());
@@ -28,11 +29,17 @@ impl<'a> Generator<'a> {
         }
         let def = &self.metadata.type_definitions[index as usize];
         let name = self.metadata.string(def.name_index).to_owned();
-        let scope = match self.metadata.declaring_type_definition(index) {
+        // `Generator::new` checked that a nested type shares its parent's image,
+        // so a parent reference from another module is a `TypeRef` too.
+        let parent_ref = match self.metadata.declaring_type_definition(index) {
             Some(parent) => match self.type_ref(module, parent) {
-                TypeDefOrRef::TypeRef(r) => ResolutionScope::TypeRef(r),
-                _ => unreachable!("the parent is in another image"),
+                TypeDefOrRef::TypeRef(r) => Some(r),
+                TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeSpec(_) => None,
             },
+            None => None,
+        };
+        let scope = match parent_ref {
+            Some(r) => ResolutionScope::TypeRef(r),
             None => ResolutionScope::AssemblyRef(
                 self.assembly_ref(module, self.type_image[index as usize]),
             ),

@@ -8,16 +8,16 @@
 //! - **v31** (later Unity 2022.3 LTS / 2023.x): identical to v29 except the
 //!   method record gained a `returnParameterToken` field (so each record is 4
 //!   bytes larger). The section list, header-entry size and all other record
-//!   layouts match v29. Implemented from the Il2CppDumper/Il2CppInspector
-//!   reference layouts; **unverified against a real v31 game** (none available).
+//!   layouts match v29. **Unverified against a real v31 game** (none available).
 //! - **v38 / v39** (Unity 6): each header entry carries a record count (12-byte
 //!   entries), and index fields are **variable-width** — as narrow as their
-//!   target table's count allows (Il2CppDumper's `GetIndexSize`: ≤255→1 byte,
-//!   ≤65535→2, else 4). So "v39" is not one fixed layout; record sizes depend on
+//!   target table's count allows (≤255→1 byte, ≤65535→2, else 4). So "v39" is not one fixed layout; record sizes depend on
 //!   the game's table sizes, and the counts are the ground truth. `read_tables`
 //!   derives the widths from them (see `index_size`); `TypeIndex` is inferred
 //!   from the parameter record's stride since the Il2CppType table is in the
-//!   binary. v39 additionally drops `element_type_index`. Validated end-to-end
+//!   binary and must come out as 1, 2 or 4 bytes; each table's size must equal
+//!   its record count times the derived record size, or parsing fails with
+//!   [`Error::BadSection`]. v39 additionally drops `element_type_index`. Validated end-to-end
 //!   against real Unity 6 games; v38 shares the reader but is unverified.
 //!
 //! ```no_run
@@ -41,10 +41,10 @@ use hao::dotnet::entries::well_known::TypeName;
 
 use crate::error::{Error, Result};
 
-const SANITY: u32 = 0xFAB1_1BAF;
+pub(crate) const SANITY: u32 = 0xFAB1_1BAF;
 
 /// Section names in header order, per metadata version.
-fn section_names(version: u32) -> Option<&'static [&'static str]> {
+pub(crate) fn section_names(version: u32) -> Option<&'static [&'static str]> {
     const V29: &[&str] = &[
         "string_literal",
         "string_literal_data",
@@ -145,7 +145,7 @@ impl Cursor<'_> {
     }
 }
 
-/// Il2CppDumper's `GetIndexSize`: in v38+, index fields are as narrow as their
+/// In v38+, index fields are as narrow as their
 /// target table's record count allows — 1 byte for ≤255, 2 for ≤65535, else 4.
 fn index_size(count: usize) -> usize {
     if count <= 0xFF {
@@ -155,6 +155,60 @@ fn index_size(count: usize) -> usize {
     } else {
         4
     }
+}
+
+/// The width of a v38+ `TypeIndex`, inferred from the parameter section: each
+/// record is `name(u32) token(u32) typeIndex`. Only 1, 2 and 4 are index widths.
+fn parameter_type_index_width(section_size: usize, record_count: usize) -> Result<usize> {
+    if record_count == 0 || !section_size.is_multiple_of(record_count) {
+        return Err(Error::BadSection("parameters"));
+    }
+    match (section_size / record_count).checked_sub(8) {
+        Some(width @ (1 | 2 | 4)) => Ok(width),
+        Some(_) | None => Err(Error::BadSection("parameters")),
+    }
+}
+
+/// The deepest type nesting accepted. Real code nests a handful of levels;
+/// the limit keeps the walks over declaring types short.
+const MAX_NESTING_DEPTH: usize = 128;
+
+/// Whether the declaring types form a cycle or nest deeper than
+/// [`MAX_NESTING_DEPTH`]. Each type is visited once.
+fn nesting_is_malformed(declaring_types: &[Option<TypeDefinitionIndex>]) -> bool {
+    // 0: not visited yet; usize::MAX: on the current path; otherwise depth + 1.
+    const ON_PATH: usize = usize::MAX;
+    let mut depths = vec![0usize; declaring_types.len()];
+    let mut path = Vec::new();
+    for start in 0..declaring_types.len() {
+        let mut current = Some(start);
+        let mut base_depth = 0;
+        while let Some(index) = current {
+            match depths[index] {
+                ON_PATH => return true,
+                0 => {
+                    depths[index] = ON_PATH;
+                    path.push(index);
+                    current = declaring_types[index]
+                        .and_then(|parent| usize::try_from(parent).ok())
+                        .filter(|parent| *parent < declaring_types.len());
+                }
+                known => {
+                    base_depth = known;
+                    current = None;
+                }
+            }
+        }
+        // `path` runs innermost to outermost; fill depths from the outside in.
+        for (outward, index) in path.drain(..).rev().enumerate() {
+            let depth = base_depth + outward + 1;
+            if depth > MAX_NESTING_DEPTH + 1 {
+                return true;
+            }
+            depths[index] = depth;
+        }
+    }
+    false
 }
 
 /// An index into the binary's `Il2CppType` table.
@@ -472,8 +526,10 @@ impl Metadata {
     /// Parses `global-metadata.dat` from its bytes, decoding every table.
     ///
     /// Fails with [`Error::BadSanity`] if it isn't IL2CPP metadata,
-    /// [`Error::UnsupportedVersion`] for a version other than 29, 31 or 39,
-    /// and [`Error::BadSection`] if the header is inconsistent with the file.
+    /// [`Error::UnsupportedVersion`] for a version other than 29, 31, 38 or 39,
+    /// and [`Error::BadSection`] if the header is inconsistent with the file,
+    /// a v38+ table's size disagrees with its record count, or the nested
+    /// types form a cycle or nest absurdly deep.
     pub fn parse(data: Vec<u8>) -> Result<Self> {
         if data.len() < 8 {
             return Err(Error::BadSection("header"));
@@ -543,8 +599,15 @@ impl Metadata {
         read: impl Fn(&mut Cursor) -> T,
     ) -> Result<Vec<T>> {
         let (offset, length) = self.sections[name];
-        if length % size != 0 {
+        if size == 0 || length % size != 0 {
             return Err(Error::BadSection(name));
+        }
+        // v38+ headers carry each table's record count; the record size derived
+        // from the index widths must reproduce it.
+        if let Some(&count) = self.counts.get(name) {
+            if length / size != count {
+                return Err(Error::BadSection(name));
+            }
         }
         let mut c = Cursor {
             data: &self.data[offset..offset + length],
@@ -556,7 +619,7 @@ impl Metadata {
     fn read_tables(&mut self) -> Result<()> {
         let v39 = self.version >= 39;
         // v38+ narrows index fields to the width their target table's count needs
-        // (Il2CppDumper's `GetIndexSize`). `TypeIndex` can't be sized from a count
+        // (see `index_size`). `TypeIndex` can't be sized from a count
         // here (the Il2CppType table lives in the binary), so it's inferred from
         // the parameter record's stride: a parameter is `name(u32) token(u32)
         // typeIndex`, so `typeIndex = stride - 8`. Older versions use 4-byte indices.
@@ -565,7 +628,7 @@ impl Metadata {
             let (_, psize) = self.sections["parameters"];
             let pcount = self.counts["parameters"];
             (
-                (psize / pcount).saturating_sub(8),
+                parameter_type_index_width(psize, pcount)?,
                 index_size(self.counts["type_definitions"]),
                 index_size(self.counts["generic_containers"]),
                 index_size(pcount),
@@ -758,8 +821,7 @@ impl Metadata {
         } else if self.version >= 31 {
             // v31 inserted a `returnParameterToken` (u32) right after `return_type`,
             // growing the aligned record to 36 bytes; the field is unused here and
-            // discarded. This layout is taken from the Il2CppDumper/Il2CppInspector
-            // reference and is unverified against a real v31 game.
+            // discarded. This layout is unverified against a real v31 game.
             self.table("methods", 36, |c| {
                 let name_index = c.u32();
                 let declaring_type = c.i32();
@@ -864,6 +926,9 @@ impl Metadata {
                 }
             }
         }
+        if nesting_is_malformed(&self.declaring_types) {
+            return Err(Error::BadSection("nested_types"));
+        }
         Ok(())
     }
 
@@ -887,16 +952,28 @@ impl Metadata {
     }
 
     /// `Namespace.Name`, with `/` separating nested types.
+    ///
+    /// Panics if `index` is out of range.
     pub fn type_full_name(&self, index: TypeDefinitionIndex) -> String {
-        let t = &self.type_definitions[index as usize];
-        let name = self.string(t.name_index);
-        if let Some(parent) = self.declaring_type_definition(index) {
-            return format!("{}/{}", self.type_full_name(parent), name);
+        // Innermost first; `parse` rejects nesting cycles and deep nesting.
+        let mut chain = vec![index];
+        let mut outermost = index;
+        while let Some(parent) = self.declaring_type_definition(outermost) {
+            chain.push(parent);
+            outermost = parent;
         }
-        match self.string(t.namespace_index) {
-            "" => name.to_owned(),
-            ns => format!("{}.{}", ns, name),
+        let top = &self.type_definitions[outermost as usize];
+        let mut full_name = match self.string(top.namespace_index) {
+            "" => String::new(),
+            ns => format!("{ns}."),
+        };
+        for (position, ty) in chain.iter().rev().enumerate() {
+            if position > 0 {
+                full_name.push('/');
+            }
+            full_name.push_str(self.type_name(*ty));
         }
+        full_name
     }
 
     /// The index of the top-level type definition named `ty`, e.g.
@@ -1083,6 +1160,108 @@ mod tests {
         assert_eq!(method.return_type, 33);
         assert_eq!(method.parameter_start, 44);
         assert_eq!(method.generic_container_index, 55);
+    }
+
+    use crate::test_support::{metadata_bytes, v29_type_definition, Section};
+
+    fn is_bad_section(result: Result<Metadata>, section: &str) -> bool {
+        matches!(result, Err(Error::BadSection(name)) if name == section)
+    }
+
+    #[test]
+    fn v39_parameters_without_a_record_count_are_rejected() {
+        let bytes = metadata_bytes(39, &[Section::new("parameters", vec![0; 12], 0)]);
+        assert!(is_bad_section(Metadata::parse(bytes), "parameters"));
+    }
+
+    #[test]
+    fn v39_type_index_width_must_be_an_index_width() {
+        // Strides of 8, 11 and 16 bytes give type index widths of 0, 3 and 8.
+        for stride in [8usize, 11, 16] {
+            let bytes = metadata_bytes(39, &[Section::new("parameters", vec![0; stride * 2], 2)]);
+            assert!(
+                is_bad_section(Metadata::parse(bytes), "parameters"),
+                "stride {stride}"
+            );
+        }
+        // A size that isn't a whole number of records.
+        let bytes = metadata_bytes(39, &[Section::new("parameters", vec![0; 25], 2)]);
+        assert!(is_bad_section(Metadata::parse(bytes), "parameters"));
+    }
+
+    #[test]
+    fn v39_table_size_must_match_its_record_count() {
+        let parameters = Section::new("parameters", vec![0; 12], 1);
+        // A field is `name(u32) typeIndex(4) token(u32)` here: 12 bytes, so 2 records.
+        let fields = Section::new("fields", vec![0; 24], 5);
+        let bytes = metadata_bytes(39, &[parameters, fields]);
+        assert!(is_bad_section(Metadata::parse(bytes), "fields"));
+
+        let parameters = Section::new("parameters", vec![0; 12], 1);
+        let fields = Section::new("fields", vec![0; 24], 2);
+        let metadata = Metadata::parse(metadata_bytes(39, &[parameters, fields])).unwrap();
+        assert_eq!(metadata.fields.len(), 2);
+    }
+
+    /// v29 metadata with one type definition per `nested_lists` entry, each
+    /// listing the given nested type indices.
+    fn v29_with_nesting(nested_lists: &[&[i32]]) -> Vec<u8> {
+        let mut types = Vec::new();
+        let mut nested = Vec::new();
+        for list in nested_lists {
+            types.extend(v29_type_definition(
+                1,
+                (nested.len() / 4) as i32,
+                list.len() as u16,
+            ));
+            for index in *list {
+                nested.extend_from_slice(&index.to_le_bytes());
+            }
+        }
+        metadata_bytes(
+            29,
+            &[
+                Section::new("string", b"\0T\0".to_vec(), 0),
+                Section::new("type_definitions", types, 0),
+                Section::new("nested_types", nested, 0),
+            ],
+        )
+    }
+
+    #[test]
+    fn nesting_cycles_are_rejected() {
+        let two_cycle = v29_with_nesting(&[&[1], &[0]]);
+        assert!(is_bad_section(Metadata::parse(two_cycle), "nested_types"));
+        let self_nested = v29_with_nesting(&[&[0]]);
+        assert!(is_bad_section(Metadata::parse(self_nested), "nested_types"));
+    }
+
+    #[test]
+    fn nesting_deeper_than_the_limit_is_rejected() {
+        let chain = |length: usize| -> Vec<Vec<i32>> {
+            (0..length)
+                .map(|i| {
+                    if i + 1 < length {
+                        vec![i as i32 + 1]
+                    } else {
+                        vec![]
+                    }
+                })
+                .collect()
+        };
+        let lists = chain(MAX_NESTING_DEPTH + 1);
+        let refs: Vec<&[i32]> = lists.iter().map(Vec::as_slice).collect();
+        let metadata = Metadata::parse(v29_with_nesting(&refs)).unwrap();
+        let innermost = MAX_NESTING_DEPTH as TypeDefinitionIndex;
+        let expected = vec!["T"; MAX_NESTING_DEPTH + 1].join("/");
+        assert_eq!(metadata.type_full_name(innermost), expected);
+
+        let lists = chain(MAX_NESTING_DEPTH + 2);
+        let refs: Vec<&[i32]> = lists.iter().map(Vec::as_slice).collect();
+        assert!(is_bad_section(
+            Metadata::parse(v29_with_nesting(&refs)),
+            "nested_types"
+        ));
     }
 
     #[test]

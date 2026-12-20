@@ -270,16 +270,20 @@ impl<'g> TypeView<'g> {
             })
     }
 
-    /// The types nested directly in this one.
+    /// The types nested directly in this one. Entries of the nested type list
+    /// that are out of range or settled under another declaring type (see
+    /// [`declaring_type`](Self::declaring_type)) are skipped.
     pub fn nested_types(&self) -> impl Iterator<Item = TypeView<'g>> + 'g {
         let def = self.definition();
         let start = def.nested_types_start.max(0) as usize;
         let game = self.game;
+        let parent = self.index;
         game.metadata
             .nested_types
             .get(start..start + def.nested_type_count as usize)
             .unwrap_or(&[])
             .iter()
+            .filter(move |index| game.metadata.declaring_type_definition(**index) == Some(parent))
             .map(move |index| TypeView {
                 game,
                 index: *index,
