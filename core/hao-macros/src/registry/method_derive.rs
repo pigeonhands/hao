@@ -404,7 +404,15 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         let kind = &sig.kind;
         let call_kind = match kind.to_string().as_str() {
             "static" => quote!(::hao::dotnet::il::CallKind::Static),
-            "instance" => quote!(::hao::dotnet::il::CallKind::Instance),
+            // `call` only on a value-type receiver; any other instance method takes
+            // `callvirt`, which an abstract or interface member requires.
+            "instance" => quote!(
+                if ::hao::dotnet::entries::well_known::TypeName::is_value_type(&#on) {
+                    ::hao::dotnet::il::CallKind::Instance
+                } else {
+                    ::hao::dotnet::il::CallKind::Virtual
+                }
+            ),
             "virtual" => quote!(::hao::dotnet::il::CallKind::Virtual),
             "ctor" => quote!(::hao::dotnet::il::CallKind::Ctor),
             _ => unreachable!("validated in Sig::parse"),
@@ -587,8 +595,10 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 Self::from_name(name)
             }
 
-            /// The method's call kind (`static`/`instance`/`virtual`/`ctor`).
-            pub const fn call_kind(&self) -> ::hao::dotnet::il::CallKind {
+            /// The method's call kind: `static` → `Static`, `virtual` → `Virtual`,
+            /// `ctor` → `Ctor`, and `instance` → `Instance` (`call`) on a value type
+            /// but `Virtual` (`callvirt`) on a reference type.
+            pub fn call_kind(&self) -> ::hao::dotnet::il::CallKind {
                 match self {
                     #(#callkind_arms)*
                 }

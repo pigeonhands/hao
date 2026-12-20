@@ -2067,6 +2067,19 @@ mod tests {
         // Interface members are `virtual` so they invoke with `callvirt`.
         assert_eq!(IDisposableMethod::Dispose.call_kind(), CallKind::Virtual);
         assert_eq!(IEnumeratorMethod::Reset.call_kind(), CallKind::Virtual);
+        // Any instance method of a reference type is called with `callvirt` (a
+        // plain `call` of an abstract or interface member is invalid IL); one of a
+        // value type with `call`.
+        assert_eq!(StreamMethod::Read.call_kind(), CallKind::Virtual);
+        assert_eq!(IEnumeratorMethod::MoveNext.call_kind(), CallKind::Virtual);
+        assert_eq!(Int32Method::ToString.call_kind(), CallKind::Instance);
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let read = crate::dotnet::entries::well_known::RegistryImport::import_into(
+            StreamMethod::Read,
+            &mut module,
+        )
+        .unwrap();
+        assert_eq!(read.kind, CallKind::Virtual);
 
         // The aggregate recognizes a new declaring type + name.
         assert_eq!(

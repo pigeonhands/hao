@@ -164,7 +164,7 @@ fn registry_emit_api() {
     let mut module = hao::Module::new("EmitTest", ModuleKind::Dll, TargetRuntime::NetCore(9));
     let mut e = Emitter::new();
     e.ldnull(); // stand-in receiver
-    NodeMethod::GetName.emit_call(&mut module, &mut e).unwrap(); // instance -> call
+    NodeMethod::GetName.emit_call(&mut module, &mut e).unwrap(); // instance on a class -> callvirt
     e.ldnull();
     NodeField::Name.emit_load(&mut module, &mut e).unwrap(); // instance field -> ldfld
     NodeField::Count.emit_load(&mut module, &mut e).unwrap(); // static field -> ldsfld
@@ -176,7 +176,7 @@ fn registry_emit_api() {
     let body = e.finish();
 
     let ops: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
-    assert!(ops.contains(&OpCode::Call));
+    assert!(ops.contains(&OpCode::Callvirt));
     assert!(ops.contains(&OpCode::Ldfld));
     assert!(ops.contains(&OpCode::Ldsfld));
     assert!(ops.contains(&OpCode::Newarr));
