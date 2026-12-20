@@ -260,7 +260,7 @@ impl TypeRef {
 
     fn resolve_at_depth(&self, depth: usize) -> Option<Entry<TypeDef>> {
         let module: Shared<Module> = match &self.scope {
-            Some(ResolutionScope::AssemblyRef(asm)) => asm.get().resolved.clone()?,
+            Some(ResolutionScope::AssemblyRef(asm)) => asm.get().resolved_module()?,
             Some(ResolutionScope::TypeRef(_)) if depth >= MAX_SCOPE_DEPTH => return None,
             Some(ResolutionScope::TypeRef(parent)) => {
                 let parent = parent.get().resolve_at_depth(depth + 1)?;

@@ -144,8 +144,7 @@ impl Module {
             .iter()
             .find(|a| {
                 a.get()
-                    .resolved
-                    .as_ref()
+                    .resolved_module()
                     .is_some_and(|m| m.resolve_type(namespace, name).is_some())
             })
             .cloned()

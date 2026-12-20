@@ -310,12 +310,12 @@ impl Module {
         match parsed.assembly_simple_name() {
             Some(assembly) if assembly.eq_ignore_ascii_case(&self.assembly_name()) => find(self),
             Some(assembly) => {
-                let module = self.find_assembly_ref(assembly)?.get().resolved.clone()?;
+                let module = self.find_assembly_ref(assembly)?.get().resolved_module()?;
                 find(&module)
             }
             None => find(self).or_else(|| {
                 self.assembly_refs.iter().find_map(|a| {
-                    let module = a.get().resolved.clone()?;
+                    let module = a.get().resolved_module()?;
                     find(&module)
                 })
             }),
