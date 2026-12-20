@@ -602,14 +602,23 @@ impl CustomAttribute {
     /// dependencies first if attributes use enums from other assemblies.
     ///
     /// The result is memoized on the attribute, so repeated calls return the
-    /// cached value instead of re-parsing the blob. A failed decode is not
-    /// cached, so it can be retried (e.g. after loading dependencies).
+    /// cached value instead of re-parsing the blob, until
+    /// [`value`](Self::value) or [`constructor`](Self::constructor) is changed.
+    /// A failed decode is not cached, so it can be retried (e.g. after loading
+    /// dependencies).
     pub fn decode(&self, module: &Module) -> Result<CustomAttributeValue> {
-        if let Some(cached) = crate::sync::read(&self.decoded.0).as_ref() {
-            return Ok(cached.clone());
+        if let Some(cached) = crate::sync::read(&self.decoded.0)
+            .as_ref()
+            .filter(|c| c.blob == self.value && c.constructor == self.constructor)
+        {
+            return Ok(cached.value.clone());
         }
         let value = self.decode_uncached(module)?;
-        *crate::sync::write(&self.decoded.0) = Some(value.clone());
+        *crate::sync::write(&self.decoded.0) = Some(super::attributes::DecodedValue {
+            blob: self.value.clone(),
+            constructor: self.constructor.clone(),
+            value: value.clone(),
+        });
         Ok(value)
     }
 
@@ -735,8 +744,41 @@ mod tests {
 
         assert_eq!(first, second);
         assert_eq!(
-            *crate::sync::read(&attribute.decoded.0),
-            Some(first.clone())
+            crate::sync::read(&attribute.decoded.0)
+                .as_ref()
+                .map(|c| &c.value),
+            Some(&first)
+        );
+    }
+
+    #[test]
+    fn decode_follows_edits_to_the_blob_and_constructor() {
+        let mut module = Module::new("Attr", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let attribute_base = module.corlib_type(("System", "Attribute")).unwrap();
+        let foo = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Attr",
+            "FooAttribute",
+            Some(attribute_base),
+        ));
+        let by_int = foo.add_method(Method::new_ctor(vec![TypeSig::INT32]));
+        let by_string = foo.add_method(Method::new_ctor(vec![TypeSig::STRING]));
+
+        let mut attribute = CustomAttribute::new(
+            CustomAttributeCtor::Method(by_int),
+            &CustomAttributeValue::default().arg(1),
+        )
+        .unwrap();
+        assert_eq!(attribute.decode(&module).unwrap().fixed, [CAValue::I4(1)]);
+
+        attribute.value = CustomAttributeValue::default().arg(2).encode().unwrap();
+        assert_eq!(attribute.decode(&module).unwrap().fixed, [CAValue::I4(2)]);
+
+        attribute.constructor = CustomAttributeCtor::Method(by_string);
+        attribute.value = CustomAttributeValue::default().arg("x").encode().unwrap();
+        assert_eq!(
+            attribute.decode(&module).unwrap().fixed,
+            [CAValue::String(Some("x".into()))]
         );
     }
 }
