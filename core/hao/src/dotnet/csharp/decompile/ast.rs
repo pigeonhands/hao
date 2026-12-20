@@ -27,6 +27,12 @@ pub(crate) enum BinOp {
     Le,
     Gt,
     Ge,
+    /// `<`, `<=`, `>`, `>=` on floating-point operands: false when either is
+    /// NaN, so the negation isn't the opposite comparison.
+    FloatLt,
+    FloatLe,
+    FloatGt,
+    FloatGe,
     AndAlso,
     OrElse,
 }
@@ -47,10 +53,10 @@ impl BinOp {
             Self::Shr => ">>",
             Self::Eq => "==",
             Self::Ne => "!=",
-            Self::Lt => "<",
-            Self::Le => "<=",
-            Self::Gt => ">",
-            Self::Ge => ">=",
+            Self::Lt | Self::FloatLt => "<",
+            Self::Le | Self::FloatLe => "<=",
+            Self::Gt | Self::FloatGt => ">",
+            Self::Ge | Self::FloatGe => ">=",
             Self::AndAlso => "&&",
             Self::OrElse => "||",
         }
@@ -62,7 +68,14 @@ impl BinOp {
             Self::Mul | Self::Div | Self::Rem => 13,
             Self::Add | Self::Sub => 12,
             Self::Shl | Self::Shr => 11,
-            Self::Lt | Self::Le | Self::Gt | Self::Ge => 10,
+            Self::Lt
+            | Self::Le
+            | Self::Gt
+            | Self::Ge
+            | Self::FloatLt
+            | Self::FloatLe
+            | Self::FloatGt
+            | Self::FloatGe => 10,
             Self::Eq | Self::Ne => 9,
             Self::And => 8,
             Self::Xor => 7,
@@ -75,8 +88,28 @@ impl BinOp {
     pub fn is_comparison(self) -> bool {
         matches!(
             self,
-            Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge
+            Self::Eq
+                | Self::Ne
+                | Self::Lt
+                | Self::Le
+                | Self::Gt
+                | Self::Ge
+                | Self::FloatLt
+                | Self::FloatLe
+                | Self::FloatGt
+                | Self::FloatGe
         )
+    }
+
+    /// The floating-point form of a relational comparison.
+    pub fn on_floats(self) -> Self {
+        match self {
+            Self::Lt => Self::FloatLt,
+            Self::Le => Self::FloatLe,
+            Self::Gt => Self::FloatGt,
+            Self::Ge => Self::FloatGe,
+            other => other,
+        }
     }
 
     /// The comparison that is true exactly when this one is false.
@@ -88,7 +121,22 @@ impl BinOp {
             Self::Le => Self::Gt,
             Self::Gt => Self::Le,
             Self::Ge => Self::Lt,
-            _ => return None,
+            Self::Add
+            | Self::Sub
+            | Self::Mul
+            | Self::Div
+            | Self::Rem
+            | Self::And
+            | Self::Or
+            | Self::Xor
+            | Self::Shl
+            | Self::Shr
+            | Self::FloatLt
+            | Self::FloatLe
+            | Self::FloatGt
+            | Self::FloatGe
+            | Self::AndAlso
+            | Self::OrElse => return None,
         })
     }
 }
@@ -124,6 +172,9 @@ pub(crate) enum Expr {
     /// The exception a handler starts with.
     Exception,
     Const(Const),
+    /// An unsigned literal of type `uint` or `ulong`, which [`Const`] can't
+    /// hold: `4294967295u`.
+    Unsigned(u64, PrimitiveType),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     /// A numeric conversion, `(int)x`.
@@ -231,6 +282,7 @@ impl Expr {
             | Self::Temp(_)
             | Self::Exception
             | Self::Const(_)
+            | Self::Unsigned(..)
             | Self::Token(_)
             | Self::SizeOf(_)
             | Self::Default(_)
@@ -290,6 +342,7 @@ impl Expr {
             | Self::Temp(_)
             | Self::Exception
             | Self::Const(_)
+            | Self::Unsigned(..)
             | Self::Token(_)
             | Self::SizeOf(_)
             | Self::Default(_)
@@ -366,6 +419,7 @@ impl Expr {
             | Self::Temp(_)
             | Self::Exception
             | Self::Const(_)
+            | Self::Unsigned(..)
             | Self::Token(_)
             | Self::SizeOf(_)
             | Self::Default(_)
@@ -388,6 +442,7 @@ impl Expr {
             | Self::Temp(_)
             | Self::Exception
             | Self::Const(_)
+            | Self::Unsigned(..)
             | Self::Token(_)
             | Self::SizeOf(_)
             | Self::Default(_)

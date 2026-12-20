@@ -13,7 +13,7 @@ use crate::dotnet::{
     csharp::{CSharpWriter, SpanKind, SpanTarget, WriteCSharp},
     entries::{Entry, TypeDef, TypeDefOrRef},
     il::MemberToken,
-    signature::TypeSig,
+    signature::{PrimitiveType, TypeSig},
 };
 
 const ASSIGN: u8 = 1;
@@ -265,6 +265,10 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
                 None => Ok(()),
             },
             Expr::Const(c) => self.constant(c),
+            Expr::Unsigned(v, p) => {
+                let suffix = if *p == PrimitiveType::U8 { "uL" } else { "u" };
+                self.w.span(SpanKind::Number, None, &format!("{v}{suffix}"))
+            }
             Expr::Unary(op, a) => {
                 self.text(match op {
                     UnOp::Neg => "-",

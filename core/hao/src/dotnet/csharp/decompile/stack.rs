@@ -333,6 +333,30 @@ impl Lifter<'_> {
         Ok(())
     }
 
+    /// An unsigned `div.un`/`rem.un`/`shr.un`: the operands that are read as
+    /// unsigned are cast (only the left one for a shift).
+    fn binary_unsigned(&mut self, op: BinOp, at: usize) -> Result<(), String> {
+        let b = self.pop(at)?;
+        let a = self.pop(at)?;
+        let a = self.types.as_unsigned(a);
+        let b = if op == BinOp::Shr {
+            b
+        } else {
+            self.types.as_unsigned(b)
+        };
+        self.stack.push(Expr::binary(op, a, b));
+        Ok(())
+    }
+
+    /// `cgt.un`/`clt.un`.
+    fn compare_unsigned_or_unordered(&mut self, op: BinOp, at: usize) -> Result<(), String> {
+        let b = self.pop(at)?;
+        let a = self.pop(at)?;
+        let e = self.types.compare_unsigned_or_unordered(op, a, b);
+        self.stack.push(e);
+        Ok(())
+    }
+
     fn conv(&mut self, p: PrimitiveType, at: usize) -> Result<(), String> {
         let e = self.pop(at)?;
         let same = self
@@ -510,7 +534,12 @@ impl Lifter<'_> {
                     Ble | Ble_Un => BinOp::Le,
                     _ => BinOp::Lt,
                 };
-                let c = self.types.compare(op, a, b);
+                let c = match insn.opcode {
+                    Bne_Un | Bge_Un | Bgt_Un | Ble_Un | Blt_Un => {
+                        self.types.compare_unsigned_or_unordered(op, a, b)
+                    }
+                    _ => self.types.compare(op, a, b),
+                };
                 return Ok(Some(Term::Cond(c, target(t.0)?, target(at + 1)?)));
             }
             Switch => {
@@ -537,16 +566,21 @@ impl Lifter<'_> {
             Add | Add_Ovf | Add_Ovf_Un => self.binary(BinOp::Add, at)?,
             Sub | Sub_Ovf | Sub_Ovf_Un => self.binary(BinOp::Sub, at)?,
             Mul | Mul_Ovf | Mul_Ovf_Un => self.binary(BinOp::Mul, at)?,
-            Div | Div_Un => self.binary(BinOp::Div, at)?,
-            Rem | Rem_Un => self.binary(BinOp::Rem, at)?,
+            Div => self.binary(BinOp::Div, at)?,
+            Div_Un => self.binary_unsigned(BinOp::Div, at)?,
+            Rem => self.binary(BinOp::Rem, at)?,
+            Rem_Un => self.binary_unsigned(BinOp::Rem, at)?,
             And => self.binary(BinOp::And, at)?,
             Or => self.binary(BinOp::Or, at)?,
             Xor => self.binary(BinOp::Xor, at)?,
             Shl => self.binary(BinOp::Shl, at)?,
-            Shr | Shr_Un => self.binary(BinOp::Shr, at)?,
+            Shr => self.binary(BinOp::Shr, at)?,
+            Shr_Un => self.binary_unsigned(BinOp::Shr, at)?,
             Ceq => self.binary(BinOp::Eq, at)?,
-            Cgt | Cgt_Un => self.binary(BinOp::Gt, at)?,
-            Clt | Clt_Un => self.binary(BinOp::Lt, at)?,
+            Cgt => self.binary(BinOp::Gt, at)?,
+            Cgt_Un => self.compare_unsigned_or_unordered(BinOp::Gt, at)?,
+            Clt => self.binary(BinOp::Lt, at)?,
+            Clt_Un => self.compare_unsigned_or_unordered(BinOp::Lt, at)?,
             Neg => {
                 let a = self.pop(at)?;
                 self.stack.push(Expr::Unary(UnOp::Neg, Box::new(a)));
@@ -564,7 +598,13 @@ impl Lifter<'_> {
             Conv_U4 | Conv_Ovf_U4 | Conv_Ovf_U4_Un => self.conv(PrimitiveType::U4, at)?,
             Conv_U8 | Conv_Ovf_U8 | Conv_Ovf_U8_Un => self.conv(PrimitiveType::U8, at)?,
             Conv_R4 => self.conv(PrimitiveType::R4, at)?,
-            Conv_R8 | Conv_R_Un => self.conv(PrimitiveType::R8, at)?,
+            Conv_R8 => self.conv(PrimitiveType::R8, at)?,
+            Conv_R_Un => {
+                let e = self.pop(at)?;
+                let e = self.types.as_unsigned(e);
+                self.stack.push(e);
+                self.conv(PrimitiveType::R8, at)?;
+            }
             Conv_I | Conv_Ovf_I | Conv_Ovf_I_Un => self.conv(PrimitiveType::I, at)?,
             Conv_U | Conv_Ovf_U | Conv_Ovf_U_Un => self.conv(PrimitiveType::U, at)?,
             Castclass | Unbox_Any => {

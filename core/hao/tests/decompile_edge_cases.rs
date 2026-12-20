@@ -196,3 +196,132 @@ fn an_inner_if_without_a_join_stops_at_the_outer_join() {
     // The join runs on both paths: it sits at the body's own indentation.
     assert!(text.contains("\n    num = 3;"), "{text}");
 }
+
+fn assert_has(text: &str, expected: &[&str]) {
+    for e in expected {
+        assert!(text.contains(e), "missing {e:?} in\n{text}");
+    }
+}
+
+/// `return a <op> b;` for two parameters of `ty`.
+fn binary_body(opcode: OpCode) -> MethodBody {
+    code(vec![
+        Instruction::ldarg(0),
+        Instruction::ldarg(1),
+        op(opcode),
+        Instruction::ret(),
+    ])
+}
+
+#[test]
+fn unsigned_integer_operations_cast_their_operands() {
+    let int2 = || vec![TypeSig::INT32, TypeSig::INT32];
+    let text = decompile(int2(), TypeSig::BOOL, binary_body(OpCode::Clt_Un));
+    assert_has(&text, &["return (uint)arg0 < (uint)arg1;"]);
+    let text = decompile(int2(), TypeSig::BOOL, binary_body(OpCode::Cgt_Un));
+    assert_has(&text, &["return (uint)arg0 > (uint)arg1;"]);
+    let text = decompile(int2(), TypeSig::INT32, binary_body(OpCode::Div_Un));
+    assert_has(&text, &["(uint)arg0 / (uint)arg1"]);
+    let text = decompile(int2(), TypeSig::INT32, binary_body(OpCode::Rem_Un));
+    assert_has(&text, &["(uint)arg0 % (uint)arg1"]);
+    let text = decompile(int2(), TypeSig::INT32, binary_body(OpCode::Shr_Un));
+    assert_has(&text, &["(uint)arg0 >> arg1"]);
+    let long2 = vec![TypeSig::INT64, TypeSig::INT64];
+    let text = decompile(long2, TypeSig::BOOL, binary_body(OpCode::Clt_Un));
+    assert_has(&text, &["return (ulong)arg0 < (ulong)arg1;"]);
+    // Already unsigned operands stay as they are.
+    let uint2 = vec![TypeSig::Primitive(PrimitiveType::U4); 2];
+    let text = decompile(uint2, TypeSig::BOOL, binary_body(OpCode::Clt_Un));
+    assert_has(&text, &["return arg0 < arg1;"]);
+    let conv = code(vec![
+        Instruction::ldarg(0),
+        op(OpCode::Conv_R_Un),
+        Instruction::ret(),
+    ]);
+    let text = decompile(vec![TypeSig::INT32], TypeSig::FLOAT64, conv);
+    assert_has(&text, &["return (double)(uint)arg0;"]);
+    // An unsigned branch.
+    let branch = MethodBody {
+        locals: vec![TypeSig::INT32],
+        instructions: vec![
+            Instruction::ldarg(0),  // 0
+            Instruction::ldarg(1),  // 1
+            br(OpCode::Bge_Un, 5),  // 2
+            Instruction::ldc_i4(1), // 3
+            Instruction::stloc(0),  // 4
+            Instruction::ret(),     // 5
+        ],
+        ..Default::default()
+    };
+    let text = decompile(int2(), TypeSig::VOID, branch);
+    assert_has(&text, &["if ((uint)arg0 < (uint)arg1)"]);
+}
+
+#[test]
+fn unordered_float_comparisons_are_not_inverted() {
+    let double2 = || vec![TypeSig::FLOAT64, TypeSig::FLOAT64];
+    // clt.un is true for NaN: !(a >= b), not a < b.
+    let text = decompile(double2(), TypeSig::BOOL, binary_body(OpCode::Clt_Un));
+    assert_has(&text, &["return !(arg0 >= arg1);"]);
+    // An ordered branch skipped on NaN: the fall-through runs when !(a >= b).
+    let branch = MethodBody {
+        locals: vec![TypeSig::INT32],
+        instructions: vec![
+            Instruction::ldarg(0),  // 0
+            Instruction::ldarg(1),  // 1
+            br(OpCode::Bge, 5),     // 2
+            Instruction::ldc_i4(1), // 3
+            Instruction::stloc(0),  // 4
+            Instruction::ret(),     // 5
+        ],
+        ..Default::default()
+    };
+    let text = decompile(double2(), TypeSig::VOID, branch);
+    assert_has(&text, &["if (!(arg0 >= arg1))"]);
+    // And bge.un, taken on NaN: the fall-through runs only when a < b.
+    let branch = MethodBody {
+        locals: vec![TypeSig::INT32],
+        instructions: vec![
+            Instruction::ldarg(0),  // 0
+            Instruction::ldarg(1),  // 1
+            br(OpCode::Bge_Un, 5),  // 2
+            Instruction::ldc_i4(1), // 3
+            Instruction::stloc(0),  // 4
+            Instruction::ret(),     // 5
+        ],
+        ..Default::default()
+    };
+    let text = decompile(double2(), TypeSig::VOID, branch);
+    assert_has(&text, &["if (arg0 < arg1)"]);
+}
+
+#[test]
+fn negative_literals_stored_as_unsigned_are_unsigned_literals() {
+    let body = MethodBody {
+        locals: vec![
+            TypeSig::Primitive(PrimitiveType::U4),
+            TypeSig::Primitive(PrimitiveType::U8),
+            TypeSig::Primitive(PrimitiveType::U8),
+        ],
+        instructions: vec![
+            Instruction::ldc_i4(-1),
+            Instruction::stloc(0),
+            Instruction::new(OpCode::Ldc_I8, Operand::Int64(-2)),
+            Instruction::stloc(1),
+            Instruction::ldc_i4(-3),
+            op(OpCode::Conv_I8),
+            Instruction::stloc(2),
+            Instruction::ret(),
+        ],
+        ..Default::default()
+    };
+    let text = decompile(vec![], TypeSig::VOID, body);
+    assert_has(
+        &text,
+        &[
+            "= 4294967295u;",
+            "= 18446744073709551614uL;",
+            "= 18446744073709551613uL;",
+        ],
+    );
+}
