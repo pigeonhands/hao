@@ -15,7 +15,8 @@
 //! uses anything else is left unvirtualized, so partial coverage stays correct.
 
 use hao::dotnet::il::{Instruction, Label, MemberToken, MethodBody, OpCode, Operand};
-use hao::dotnet::signature::TypeSig;
+use hao::dotnet::signature::{MethodSig, TypeSig};
+use hao::prelude::MethodFlags;
 
 use super::isa::{call_flags, OperandCipher, TagPermutation, VmInstr};
 
@@ -326,6 +327,13 @@ fn call(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, CompileError
     {
         return Err(CompileError::UnsupportedCall(op));
     }
+    // The interpreter dispatches every target through `MethodBase.Invoke`, which
+    // always dispatches virtually. A non-virtual `call` to a virtual method —
+    // the `base.M()` idiom chief among them — would thus be turned into a
+    // virtual call, usually recursing forever, so it is not modeled.
+    if op == OpCode::Call && non_virtual_call_is_unsafe(&tok, &sig) {
+        return Err(CompileError::UnsupportedCall(op));
+    }
     let argc = u8::try_from(sig.params.len()).map_err(|_| CompileError::UnsupportedCall(op))?;
     let newobj = op == OpCode::Newobj;
     let mut flags = 0u8;
@@ -345,6 +353,29 @@ fn call(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, CompileError
         argc,
         flags,
     })
+}
+
+/// Whether a non-virtual `call` to `tok` cannot be faithfully modeled by the
+/// interpreter's virtual `MethodBase.Invoke`.
+///
+/// For an in-module method the virtual/final flags are visible, so only a
+/// genuinely virtual (and non-sealed) target is rejected. For an external
+/// (`MemberRef`) or generic-instance (`MethodSpec`) target the flags are not
+/// visible here; a static call is never virtual and stays modeled, but a
+/// non-virtual instance call might be a `base` call to a virtual method, so it
+/// is conservatively rejected.
+fn non_virtual_call_is_unsafe(tok: &MemberToken, sig: &MethodSig) -> bool {
+    match tok {
+        MemberToken::Method(m) => {
+            let flags = m.get().flags;
+            flags.contains(MethodFlags::Virtual) && !flags.contains(MethodFlags::Final)
+        }
+        MemberToken::MemberRef(_) | MemberToken::MethodSpec(_) => sig.has_this(),
+        MemberToken::TypeDef(_)
+        | MemberToken::TypeRef(_)
+        | MemberToken::TypeSpec(_)
+        | MemberToken::Field(_) => false,
+    }
 }
 
 /// Appends `value` to `table` and returns its `u16` index, or an overflow

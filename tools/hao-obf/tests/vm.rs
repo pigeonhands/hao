@@ -1724,3 +1724,178 @@ fn generic_type_methods_are_not_virtualized() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A console app with a virtual method overridden in a derived class that calls
+/// `base.M()`. The base call is a non-virtual `call` to a virtual method, which
+/// the interpreter's virtual `MethodBase.Invoke` cannot reproduce — it would
+/// re-enter the override and recurse forever.
+///
+/// `Base.Who() => 1`; `Derived.Who() => base.Who() + 10` → 11.
+fn base_call_module() -> Module {
+    let mut module = Module::new("VmBase", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let object_ctor = module
+        .import_method_on(
+            &object,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+
+    // class Base { public Base(){base();} public virtual int Who() => 1; }
+    let base_t = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "",
+        "Base",
+        Some(object.clone()),
+    ));
+    let base_ctor = base_t.add_method(
+        Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0)
+                .emit(Instruction::call(object_ctor.clone()))
+                .ret();
+        })),
+    );
+    let base_who = base_t.add_method(
+        Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::Virtual
+                | MethodFlags::NewSlot,
+            "Who",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(1).ret();
+        })),
+    );
+
+    // class Derived : Base { public Derived(){base();} public override int Who() => base.Who() + 10; }
+    let derived_t = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "",
+        "Derived",
+        Some(TypeDefOrRef::TypeDef(base_t.clone())),
+    ));
+    let derived_ctor = derived_t.add_method(
+        Method::new(
+            MethodFlags::Public
+                | MethodFlags::HideBySig
+                | MethodFlags::SpecialName
+                | MethodFlags::RTSpecialName,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).emit(Instruction::call(base_ctor.clone())).ret();
+        })),
+    );
+    let derived_who = derived_t.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig | MethodFlags::Virtual,
+            "Who",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            // base.Who() + 10  — a non-virtual `call` to the virtual Base.Who.
+            e.ldarg(0)
+                .emit(Instruction::call(base_who.clone()))
+                .ldc_i4(10)
+                .op(OpCode::Add)
+                .ret();
+        })),
+    );
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.newobj(derived_ctor.clone())
+                .callvirt(derived_who.clone())
+                .emit(Instruction::call(wl_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// A `base.M()` call (non-virtual `call` to a virtual method) is left
+/// unvirtualized rather than turned into a virtual call that recurses forever;
+/// the program still prints the right answer.
+#[test]
+fn base_call_is_not_virtualized() {
+    let reference = base_call_module();
+    let mut module = base_call_module();
+    Obfuscator::new()
+        .add_protection(Vm::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "some method was virtualized");
+
+    // Derived.Who keeps its body (the base call is still there).
+    let who = module
+        .all_types()
+        .into_iter()
+        .find(|t| t.get().name == "Derived")
+        .unwrap()
+        .get()
+        .methods
+        .iter()
+        .find(|m| m.get().name == "Who")
+        .unwrap()
+        .clone();
+    assert!(
+        who.get()
+            .body
+            .as_ref()
+            .unwrap()
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Call),
+        "Derived.Who with a base call is left unvirtualized"
+    );
+
+    let expected = run_named(&reference, "VmBase", "vm_base_reference");
+    match (run_named(&module, "VmBase", "vm_base"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "11\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
