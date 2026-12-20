@@ -43,9 +43,9 @@ pub fn sig_names_type(sig: &crate::dotnet::signature::TypeSig, ty: impl TypeName
         return false;
     };
     let (namespace, name) = ty.type_name();
-    let actual = t.name();
-    let actual = actual.split('`').next().unwrap_or_default();
-    t.namespace() == *namespace && actual == &*name
+    // A generic type's arity suffix (`Func`2`) is on both names, or neither.
+    let without_arity = |name: &str| name.split('`').next().unwrap_or_default().to_owned();
+    t.namespace() == *namespace && without_arity(&t.name()) == without_arity(&name)
 }
 
 mod module;
@@ -269,5 +269,18 @@ mod tests {
             "System.Text.StringBuilder".type_name(),
             ("System.Text".into(), "StringBuilder".into())
         );
+    }
+
+    #[test]
+    fn an_overload_told_apart_by_a_generic_parameter_type() {
+        use crate::dotnet::signature::TypeSig;
+        use crate::prelude::*;
+        // `new List<int>(IEnumerable<int>)` and `new List<int>(int capacity)`
+        // take one parameter each: the parameter's generic type decides.
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let token = module
+            .import_well_known_method_generic(ListTMethod::NewFrom, &[TypeSig::INT32], &[])
+            .unwrap();
+        assert_eq!(token.well_known_method(), Some(ListTMethod::NewFrom.into()));
     }
 }
