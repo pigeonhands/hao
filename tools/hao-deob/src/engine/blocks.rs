@@ -16,7 +16,7 @@
 
 use std::collections::HashSet;
 
-use hao::dotnet::entries::TypeDefOrRef;
+use hao::dotnet::entries::{Method, TypeDefOrRef};
 use hao::dotnet::il::{
     ExceptionHandler, FlowControl, HandlerKind, Instruction, Label, MethodBody, OpCode, Operand,
 };
@@ -81,6 +81,11 @@ pub struct Blocks {
     pub locals: Vec<TypeSig>,
     /// Whether locals start zeroed.
     pub init_locals: bool,
+    /// The argument types in `ldarg` numbering (`this` first, for an instance
+    /// method), when the method is known: [`from_body`](Self::from_body)
+    /// leaves it `None`, [`with_arg_types`](Self::with_arg_types) fills it in. A
+    /// block hook that needs an argument's type treats `None` as unknown.
+    pub arg_types: Option<Vec<TypeSig>>,
     handlers: Vec<Handler>,
 }
 
@@ -225,8 +230,16 @@ impl Blocks {
             blocks,
             locals: body.locals.clone(),
             init_locals: body.init_locals,
+            arg_types: None,
             handlers,
         }
+    }
+
+    /// Records the argument types of the method these blocks belong to (see
+    /// [`method_arg_types`]), so block hooks can type its arguments.
+    pub fn with_arg_types(mut self, arg_types: Vec<TypeSig>) -> Self {
+        self.arg_types = Some(arg_types);
+        self
     }
 
     /// Flattens the graph back into a method body, recomputing branch operands
@@ -447,6 +460,30 @@ impl Blocks {
             }
         }
     }
+}
+
+/// The types of `method`'s arguments in `ldarg` numbering: `this` (a
+/// reference to its declaring type, by-ref for a value type) for an instance
+/// method, then the declared parameters.
+pub fn method_arg_types(method: &Method) -> Vec<TypeSig> {
+    let mut types = Vec::with_capacity(method.signature.params.len() + 1);
+    if method.signature.has_this() {
+        let this = match method.declaring_type.upgrade() {
+            Some(owner) => {
+                let is_value_type = owner.get().is_value_type();
+                let owner = TypeDefOrRef::TypeDef(owner);
+                if is_value_type {
+                    TypeSig::ByRef(Box::new(TypeSig::ValueType(owner)))
+                } else {
+                    TypeSig::Class(owner)
+                }
+            }
+            None => TypeSig::OBJECT,
+        };
+        types.push(this);
+    }
+    types.extend(method.signature.params.iter().cloned());
+    types
 }
 
 #[cfg(test)]

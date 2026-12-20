@@ -6,7 +6,7 @@
 
 use std::process::Command;
 
-use hao::dotnet::il::{Emitter, MethodBody, OpCode, Operand};
+use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode, Operand};
 use hao::prelude::well_known::{
     EnvironmentMethod, MemoryStreamMethod, StreamMethod, SystemType, WellKnownMethod,
 };
@@ -411,4 +411,87 @@ fn locals_across_handlers() -> Module {
 #[test]
 fn handlers_are_part_of_the_dataflow() {
     deobfuscate_and_compare("Handlers", locals_across_handlers);
+}
+
+/// Arithmetic over non-`int32` operands is not `int32` arithmetic:
+///
+/// ```text
+/// static int Float(double a, double b) => (int)((a + b) - a);  // 0 for (1e16, 1)
+/// static int Long(long a) => (int)(a + a);                     // 2 for 0x1_0000_0001
+/// ```
+///
+/// Normalizing `(a + b) - a` to `b` reorders a float sum, and `a + a` to
+/// `a * 2` multiplies a `long` by an `int32` (invalid IL). The arguments come
+/// from statics so the calls aren't folded whole.
+fn wide_arithmetic() -> Module {
+    let program = Program::new("Wide");
+    let double_field = program.class.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "D",
+        FieldSig {
+            ty: TypeSig::FLOAT64,
+        },
+    ));
+    let long_field = program.class.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "L",
+        FieldSig { ty: TypeSig::INT64 },
+    ));
+    let float = program.add_static(
+        "Float",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::FLOAT64, TypeSig::FLOAT64]),
+        Emitter::build(|e| {
+            e.ldarg(0);
+            e.ldarg(1);
+            e.op(OpCode::Add);
+            e.ldarg(0);
+            e.op(OpCode::Sub);
+            e.op(OpCode::Conv_I4);
+            e.ret();
+        }),
+    );
+    let long = program.add_static(
+        "Long",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT64]),
+        Emitter::build(|e| {
+            e.ldarg(0);
+            e.ldarg(0);
+            e.op(OpCode::Add);
+            e.op(OpCode::Conv_I4);
+            e.ret();
+        }),
+    );
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(1e16)));
+        e.stsfld(double_field.clone());
+        e.ldc_i8(0x1_0000_0001);
+        e.stsfld(long_field.clone());
+        e.ldsfld(double_field.clone());
+        e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(1.0)));
+        e.call(float.clone());
+        e.call(&write_line);
+        e.ldsfld(long_field.clone());
+        e.call(long.clone());
+        e.call(&write_line);
+        e.ret();
+    }))
+}
+
+#[test]
+fn arithmetic_on_wide_operands_is_left_alone() {
+    let clean = deobfuscate_and_compare("Wide", wide_arithmetic);
+    for name in ["Float", "Long"] {
+        let method = clean.find_method("Wide.Program", name).unwrap();
+        let loads_arg0 = method
+            .get()
+            .body
+            .as_ref()
+            .unwrap()
+            .instructions
+            .iter()
+            .filter(|i| matches!(i.opcode, OpCode::Ldarg_0))
+            .count();
+        assert_eq!(loads_arg0, 2, "{name} must keep both reads of its argument");
+    }
 }

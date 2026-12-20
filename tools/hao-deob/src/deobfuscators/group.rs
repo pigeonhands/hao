@@ -24,7 +24,7 @@ use crate::deobfuscators::generic::{
     Unpack,
 };
 use crate::deobfuscators::Deobfuscator;
-use crate::engine::blocks::Blocks;
+use crate::engine::blocks::{method_arg_types, Blocks};
 use crate::pipeline::Progress;
 use crate::Result;
 
@@ -133,9 +133,10 @@ pub fn default_block_leaves() -> Vec<Box<dyn Deobfuscator>> {
 pub fn simplify_methods_over(module: &Module, passes: &[Box<dyn Deobfuscator>]) -> bool {
     let mut any = false;
     for method in module.all_methods() {
+        let arg_types = method_arg_types(&method.get());
         let changed = method
             .edit_body(|body| {
-                let mut blocks = Blocks::from_body(body);
+                let mut blocks = Blocks::from_body(body).with_arg_types(arg_types);
                 let mut changed = false;
                 loop {
                     let mut round = false;

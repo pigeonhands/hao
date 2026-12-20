@@ -67,7 +67,9 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       two-variable MBA identities structurally — `(a^b)+2(a&b)→a+b`, `(a&b)+(a^b)→a|b`,
       `(a|b)−(a^b)→a&b`, `(a|b)−(a&b)→a^b` — regardless of operand order or nesting, and re-emits
       minimal IL. Every rewrite is a mod-2³² identity, sound on any matching code (no obfuscator
-      cooperation assumed)
+      cooperation assumed); only `int32`-like arguments and locals are lifted (types come from the
+      method signature the engine records on `Blocks::arg_types`), so `long`, native-int and float
+      arithmetic is never rewritten
 - [x] local/`nop` pruning (`locals`): after the fixpoint, drop locals nothing references any
       more (renumbering the survivors) and remove residual `nop`s — pinned (`fixed`) locals kept
 - [x] proxy restoration (`engine::proxies`): static and non-virtual instance thin forwarders,

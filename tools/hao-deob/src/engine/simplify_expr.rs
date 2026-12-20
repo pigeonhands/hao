@@ -26,10 +26,13 @@
 //! Because the form is canonical these fire no matter how the obfuscator ordered
 //! or nested the operands, and the folded `const const op` windows the pass
 //! exposes are finished by the [`cleanup`](crate::engine::cleanup) constant
-//! folder. Scope: 32-bit integer windows only (`ldc.i4`, `ldarg`/`ldloc`, and
-//! `add`/`sub`/`mul`/`and`/`or`/`xor`/`neg`/`not`); any other instruction —
-//! `conv`, shifts, `div`/`rem`, `ldc.i8`, loads through a pointer, a call —
-//! bounds the window, so every lifted value keeps `int32` semantics.
+//! folder. Scope: 32-bit integer windows only (`ldc.i4`, `ldarg`/`ldloc` of an
+//! `int32`-like argument or local, and `add`/`sub`/`mul`/`and`/`or`/`xor`/`neg`/
+//! `not`); any other instruction — `conv`, shifts, `div`/`rem`, `ldc.i8`, loads
+//! through a pointer, a call, a `long`/float/native-int leaf, an argument of a
+//! method whose signature isn't known ([`Blocks::arg_types`]) — bounds the
+//! window, so every lifted value keeps `int32` semantics and no float sum is
+//! reordered.
 //!
 //! **Interleaved / procedural MBA** spills every subterm into a temporary
 //! (`t0 = a^b; t1 = a&b; …; t0 + 2·t1`) so that a `stloc`/`ldloc` — neither of
@@ -48,6 +51,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hao::dotnet::il::{Const, Instruction, OpCode};
+
+use hao::dotnet::signature::TypeSig;
 
 use crate::engine::blocks::Blocks;
 
@@ -355,10 +360,61 @@ enum Kind {
     Binary(OpCode),
 }
 
-fn classify(insn: &Instruction) -> Option<Kind> {
+/// Which leaves hold an `int32`-like value (`int`, `uint`, and the narrower
+/// integers, `char` and `bool`, which the evaluation stack widens to `int32`).
+/// Only those may be lifted: the normal form is arithmetic mod 2³², which is
+/// wrong for a `long` (whose re-emitted `* 2` would multiply it by an
+/// `int32`), a native int, or a float (whose sums must not be reordered).
+/// An argument of a method whose signature is unknown is not admitted.
+struct IntLeaves {
+    args: Vec<bool>,
+    locals: Vec<bool>,
+}
+
+impl IntLeaves {
+    fn of(blocks: &Blocks) -> Self {
+        Self {
+            args: blocks
+                .arg_types
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(is_int32_like)
+                .collect(),
+            locals: blocks.locals.iter().map(is_int32_like).collect(),
+        }
+    }
+
+    fn admits(&self, leaf: &Leaf) -> bool {
+        let slots = match leaf {
+            Leaf::Arg(_) => &self.args,
+            Leaf::Local(_) => &self.locals,
+        };
+        let (Leaf::Arg(i) | Leaf::Local(i)) = leaf;
+        slots.get(*i as usize).copied().unwrap_or(false)
+    }
+}
+
+/// Whether a value of type `ty` is an `int32` on the evaluation stack.
+fn is_int32_like(ty: &TypeSig) -> bool {
+    use hao::dotnet::signature::PrimitiveType as P;
+    match ty {
+        TypeSig::Primitive(p) => match p {
+            P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 | P::U4 => true,
+            P::I8 | P::U8 | P::R4 | P::R8 | P::I | P::U => false,
+            P::Void | P::String | P::Object | P::TypedByRef => false,
+        },
+        TypeSig::Modified { ty, .. } => is_int32_like(ty),
+        // An enum's underlying type isn't known here; a struct, a reference, a
+        // pointer or a generic parameter isn't an int32.
+        _ => false,
+    }
+}
+
+fn classify(insn: &Instruction, leaves: &IntLeaves) -> Option<Kind> {
     use OpCode::*;
     if let Some(leaf) = leaf_of(insn) {
-        return Some(Kind::Load(leaf));
+        return leaves.admits(&leaf).then_some(Kind::Load(leaf));
     }
     if let Some(Const::I4(v)) = insn.const_value() {
         return Some(Kind::Const(v));
@@ -400,11 +456,13 @@ fn stack_effect(kind: &Kind) -> (u32, u32) {
 /// The length of the maximal self-contained pure window starting at `code[0]`:
 /// the longest prefix that is entirely liftable, never consumes a value from
 /// below the window, and ends holding exactly one value. `0` if none.
-fn window_len(code: &[Instruction]) -> usize {
+fn window_len(code: &[Instruction], leaves: &IntLeaves) -> usize {
     let mut depth: u32 = 0;
     let mut best = 0;
     for (k, insn) in code.iter().enumerate() {
-        let Some(kind) = classify(insn) else { break };
+        let Some(kind) = classify(insn, leaves) else {
+            break;
+        };
         let (consumed, produced) = stack_effect(&kind);
         if depth < consumed {
             break; // would consume a value produced before the window
@@ -419,10 +477,10 @@ fn window_len(code: &[Instruction]) -> usize {
 
 /// Evaluates a validated single-value window into its normal form, substituting
 /// any forwarded local (bound in `env`) with its symbolic value.
-fn lift(window: &[Instruction], env: &BTreeMap<u16, Lin>) -> Lin {
+fn lift(window: &[Instruction], env: &BTreeMap<u16, Lin>, leaves: &IntLeaves) -> Lin {
     let mut stack: Vec<Lin> = Vec::new();
     for insn in window {
-        match classify(insn).expect("window is all liftable") {
+        match classify(insn, leaves).expect("window is all liftable") {
             Kind::Load(Leaf::Local(i)) => {
                 stack.push(
                     env.get(&i)
@@ -643,6 +701,7 @@ fn atom_leaves_stable(
 pub fn simplify(blocks: &mut Blocks) -> bool {
     let forwardable = forwardable_locals(blocks);
     let unstable_args = unstable_args(blocks);
+    let leaves = IntLeaves::of(blocks);
     let mut changed = false;
     for block in &mut blocks.blocks {
         let code = &mut block.instructions;
@@ -653,7 +712,7 @@ pub fn simplify(blocks: &mut Blocks) -> bool {
         let mut frozen: BTreeSet<u16> = BTreeSet::new();
         let mut i = 0;
         while i < code.len() {
-            let len = window_len(&code[i..]);
+            let len = window_len(&code[i..], &leaves);
             if len == 0 {
                 // A store to a forwardable slot freezes it for later reads.
                 if let Some(t) = store_local_of(&code[i]) {
@@ -664,7 +723,7 @@ pub fn simplify(blocks: &mut Blocks) -> bool {
                 i += 1;
                 continue;
             }
-            let lin = reduce(lift(&code[i..i + len], &env));
+            let lin = reduce(lift(&code[i..i + len], &env, &leaves));
             // If this complete window feeds a store to a forwardable slot, bind it
             // — but only when every leaf is stable from here on, so a later
             // substitution is sound.
@@ -709,9 +768,11 @@ mod tests {
 
     /// Builds a straight-line body, normalizes it, and returns the resulting
     /// tokens (minus the trailing `ret`).
+    /// Arguments and locals are all `int32`.
     fn simp(build: impl FnOnce(&mut Emitter)) -> Vec<String> {
         let body = Emitter::build(build);
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).with_arg_types(vec![TypeSig::INT32; 4]);
+        blocks.locals = vec![TypeSig::INT32; 4];
         simplify(&mut blocks);
         blocks
             .to_body()
@@ -922,5 +983,29 @@ mod tests {
             }),
             ["arg0", "Neg"]
         );
+    }
+
+    /// Only `int32`-like leaves are lifted: a `long`, a float or an argument of
+    /// unknown type bounds the window instead.
+    #[test]
+    fn lifts_only_int32_leaves() {
+        let body = Emitter::build(|e| {
+            e.ldarg(0);
+            e.ldarg(0);
+            e.op(OpCode::Add);
+            e.ret();
+        });
+        for arg in [
+            TypeSig::INT64,
+            TypeSig::FLOAT64,
+            TypeSig::Primitive(hao::dotnet::signature::PrimitiveType::I),
+        ] {
+            let mut blocks = Blocks::from_body(&body).with_arg_types(vec![arg]);
+            assert!(!simplify(&mut blocks));
+        }
+        let mut unknown = Blocks::from_body(&body);
+        assert!(!simplify(&mut unknown), "an untyped argument is not lifted");
+        let mut int = Blocks::from_body(&body).with_arg_types(vec![TypeSig::INT32]);
+        assert!(simplify(&mut int));
     }
 }
