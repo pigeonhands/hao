@@ -382,6 +382,77 @@ impl TypeSig {
         }
     }
 
+    /// This signature with each generic parameter replaced by its argument:
+    /// `!n` (of the enclosing type) by `type_args[n]` and `!!n` (of the
+    /// enclosing method) by `method_args[n]`. A parameter with no argument
+    /// given stays as it is.
+    ///
+    /// ```
+    /// # use hao::prelude::*;
+    /// // `List<!!0>[]` in a method instantiated with `int`.
+    /// let open = TypeSig::SzArray(Box::new(TypeSig::MVar(0)));
+    /// let closed = open.instantiate(&[], &[TypeSig::INT32]);
+    /// assert_eq!(closed, TypeSig::SzArray(Box::new(TypeSig::INT32)));
+    /// assert_eq!(TypeSig::Var(1).instantiate(&[TypeSig::INT32], &[]), TypeSig::Var(1));
+    /// ```
+    pub fn instantiate(&self, type_args: &[TypeSig], method_args: &[TypeSig]) -> TypeSig {
+        let each = |sig: &TypeSig| sig.instantiate(type_args, method_args);
+        match self {
+            Self::Var(n) => type_args.get(*n as usize).cloned().unwrap_or(Self::Var(*n)),
+            Self::MVar(n) => method_args
+                .get(*n as usize)
+                .cloned()
+                .unwrap_or(Self::MVar(*n)),
+            Self::Ptr(t) => Self::Ptr(Box::new(each(t))),
+            Self::ByRef(t) => Self::ByRef(Box::new(each(t))),
+            Self::Pinned(t) => Self::Pinned(Box::new(each(t))),
+            Self::SzArray(t) => Self::SzArray(Box::new(each(t))),
+            Self::Array { element, shape } => Self::Array {
+                element: Box::new(each(element)),
+                shape: shape.clone(),
+            },
+            Self::GenericInst { generic, args } => Self::GenericInst {
+                generic: generic.clone(),
+                args: args.iter().map(each).collect(),
+            },
+            Self::FnPtr(sig) => {
+                let mut sig = (**sig).clone();
+                sig.ret = each(&sig.ret);
+                sig.params = sig.params.iter().map(each).collect();
+                sig.varargs = sig.varargs.iter().map(each).collect();
+                Self::FnPtr(Box::new(sig))
+            }
+            Self::Modified {
+                required,
+                modifier,
+                ty,
+            } => Self::Modified {
+                required: *required,
+                modifier: modifier.clone(),
+                ty: Box::new(each(ty)),
+            },
+            Self::Primitive(_) | Self::ValueType(_) | Self::Class(_) => self.clone(),
+        }
+    }
+
+    /// Whether this signature mentions a generic parameter (`!n` or `!!n`),
+    /// so it means a different type in each instantiation.
+    pub fn is_open(&self) -> bool {
+        match self {
+            Self::Var(_) | Self::MVar(_) => true,
+            Self::Ptr(t) | Self::ByRef(t) | Self::Pinned(t) | Self::SzArray(t) => t.is_open(),
+            Self::Array { element, .. } => element.is_open(),
+            Self::GenericInst { args, .. } => args.iter().any(TypeSig::is_open),
+            Self::FnPtr(sig) => {
+                sig.ret.is_open()
+                    || sig.params.iter().any(TypeSig::is_open)
+                    || sig.varargs.iter().any(TypeSig::is_open)
+            }
+            Self::Modified { ty, .. } => ty.is_open(),
+            Self::Primitive(_) | Self::ValueType(_) | Self::Class(_) => false,
+        }
+    }
+
     /// The signature of the type a type token names: a `System` primitive as
     /// its [`Primitive`](Self::Primitive), a generic instantiation or other
     /// constructed type as the signature it stands for, a value type as
