@@ -14,7 +14,7 @@ use crate::error::{HaoError, Result};
 use crate::io::PEImage;
 
 /// Options for parsing [`Metadata`] out of a PE image — the reader-layer
-/// subset of [`ModuleLoadOptions`](crate::dotnet::ModuleLoadOptions), usable on
+/// subset of [`ModuleLoadOptions`](crate::dotnet::module::ModuleLoadOptions), usable on
 /// its own when parsing metadata without building a [`Module`](crate::Module).
 ///
 /// All default to the strict, spec-faithful behaviour; each flag opts into a

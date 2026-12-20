@@ -199,7 +199,7 @@ impl SigType {
                 .ok_or_else(|| syn::Error::new(name.span(), format!("unknown {what} `{name}`")))
         };
         let sig = quote!(::hao::dotnet::signature::TypeSig);
-        Ok(match self {
+        let check = match self {
             SigType::Prim(variant) => {
                 let v = Ident::new(variant, proc_macro2::Span::call_site());
                 quote!(::core::matches!(
@@ -249,7 +249,10 @@ impl SigType {
                     _ => false,
                 })
             }
-        })
+        };
+        // Custom modifiers (`modreq(InAttribute) T&`) don't change the type
+        // matched, at any level.
+        Ok(quote!({ let __sig: &#sig = __sig.unmodified(); #check }))
     }
 
     pub(crate) fn to_type_sig(

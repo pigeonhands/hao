@@ -151,7 +151,7 @@ fn structured_row_edit_round_trips() {
     struct Rename;
     impl WriterHook for Rename {
         fn on_metadata(&mut self, md: &mut MetadataEdit) -> hao::error::Result<()> {
-            let offset = md.add_string_no_dedup("Renamed");
+            let offset = md.add_string_no_dedup("Renamed")?;
             md.type_def_rows_mut().last_mut().unwrap().name = StringsStreamOffset(offset);
             Ok(())
         }

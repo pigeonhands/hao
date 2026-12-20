@@ -8,7 +8,7 @@ A library for reading, editing and writing .NET assemblies in Rust.
   fields, methods, properties, events, nested types and generic parameters.
 - Decodes signatures and CIL method bodies. Branch targets are instruction indices and
   operands are resolved to their entries, so edits don't need manual offset fixups.
-- Writes modules back out by rebuilding the metadata from scratch, like dnlib's `ModuleWriter`.
+- Writes modules back out by rebuilding the metadata from scratch.
   ReadyToRun images are converted back to IL only images.
 - Writes C#-like declarations (optionally with IL listings) through `CSharpWriter`.
 - Supports compressed (`#~`) and uncompressed (`#-`) metadata.

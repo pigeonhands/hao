@@ -44,8 +44,9 @@ use crate::{
 /// stored type; the others are computed views ([`ConstantValue`] from
 /// [`Constant::decode`](crate::dotnet::entries::Constant::decode), [`TypeKind`]
 /// from [`TypeDef::kind`](crate::dotnet::entries::TypeDef::kind)), a method
-/// body's Portable PDB debug model ([`MethodDebug`], carried beside the body
-/// rather than in the stored graph), and the well-known catalog ([`WellKnown`]
+/// body's Portable PDB debug model ([`MethodDebug`], reachable through
+/// [`MethodBody::debug`](crate::dotnet::il::MethodBody::debug) but listed so it
+/// can be registered on its own), and the well-known catalog ([`WellKnown`]
 /// types, whose namespace sub-enums the walk reaches through its variants, and
 /// the [`WellKnownMethod`], [`WellKnownField`], [`WellKnownModule`] and
 /// [`WellKnownNamespace`] vocabularies) that are not reachable from [`Module`],

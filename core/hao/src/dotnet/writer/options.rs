@@ -88,8 +88,7 @@ impl HookSlot<'_> {
 /// ```
 ///
 /// Strong-name signing rides the same options via
-/// [`with_signing_key`](WriterOptions::with_signing_key) (the `signing`
-/// feature).
+/// `with_signing_key` (the `signing` feature).
 ///
 /// # Multiple hooks
 ///

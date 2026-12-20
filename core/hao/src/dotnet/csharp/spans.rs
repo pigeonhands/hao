@@ -1,6 +1,6 @@
 //! Spans over written C#: what each name, keyword and literal is and what
-//! it refers to, for syntax highlighting and go-to-definition (like dnSpy's
-//! reference spans). [`CSharpWriter::spanned`] records them;
+//! it refers to, for syntax highlighting and go-to-definition.
+//! [`CSharpWriter::spanned`] records them;
 //! [`Decompiled`] is the result.
 
 use std::ops::Range;

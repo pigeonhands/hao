@@ -129,7 +129,7 @@ impl ModuleWriter<'_> {
                     &mut document_rows,
                     &mut blobs,
                     &mut guids,
-                ),
+                )?,
                 None => 0,
             };
             let sequence_points = if debug.sequence_points.is_empty() {
@@ -143,7 +143,7 @@ impl ModuleWriter<'_> {
                 )));
             } else {
                 let blob = encode_sequence_points(&debug.sequence_points, &offsets)?;
-                blobs.add(&blob)
+                blobs.add(&blob)?
             };
             method_debug.push(MethodDebugRow {
                 document,
@@ -178,7 +178,7 @@ impl ModuleWriter<'_> {
                 local_variables.push(LocalVariableRow {
                     attributes: 0,
                     index: local.index,
-                    name: strings.add(&local.name),
+                    name: strings.add(&local.name)?,
                 });
             }
             local_scopes.push(LocalScopeRow {
@@ -252,24 +252,24 @@ fn document_rid(
     rows: &mut Vec<DocumentRow>,
     blobs: &mut BlobHeap,
     guids: &mut GuidHeap,
-) -> u32 {
+) -> Result<u32> {
     if let Some(i) = documents.iter().position(|d| d == doc) {
-        return i as u32 + 1;
+        return Ok(i as u32 + 1);
     }
     documents.push(doc.clone());
 
     // Document name blob: a separator byte (0 = the name is a single part)
     // followed by the #Blob offset of each part as a compressed integer.
-    let part = blobs.add(doc.name.as_bytes());
+    let part = blobs.add(doc.name.as_bytes())?;
     let mut name_blob = vec![0u8];
-    encode_compressed_u32(&mut name_blob, part).expect("blob offset fits a compressed int");
-    let name = blobs.add(&name_blob);
+    encode_compressed_u32(&mut name_blob, part)?;
+    let name = blobs.add(&name_blob)?;
 
     let language = guids.add(&Uuid::from_bytes_le(doc.language.guid()));
     let (hash_algorithm, hash) = match &doc.hash {
         Some(h) => (
             guids.add(&Uuid::from_bytes_le(h.algorithm.guid())),
-            blobs.add(&h.hash),
+            blobs.add(&h.hash)?,
         ),
         None => (0, 0),
     };
@@ -279,7 +279,7 @@ fn document_rid(
         hash,
         language,
     });
-    rows.len() as u32
+    Ok(rows.len() as u32)
 }
 
 /// Assembles the debug `#~` tables stream (Document, MethodDebugInformation,

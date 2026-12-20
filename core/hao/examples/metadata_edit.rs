@@ -32,13 +32,13 @@ impl WriterHook for DecoyMetadata {
         self.type_refs_before = md.row_count(MetadataTable::TypeRef);
 
         // Bypass heap dedup: store a blob even though it may already exist.
-        let offset = md.add_blob_no_dedup(b"hao-decoy");
+        let offset = md.add_blob_no_dedup(b"hao-decoy")?;
         println!("un-deduplicated blob stored at #Blob offset {offset}");
 
         // Structured row edit: rename the last TypeDef by pointing its `name`
         // column at a freshly interned string. Reach for the raw column types
         // through `hao::dotnet`.
-        let renamed = md.add_string_no_dedup("Renamed");
+        let renamed = md.add_string_no_dedup("Renamed")?;
         md.type_def_rows_mut().last_mut().unwrap().name = StringsStreamOffset(renamed);
         println!("renamed the last TypeDef to \"Renamed\"");
 

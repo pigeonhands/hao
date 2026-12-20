@@ -180,14 +180,14 @@ pub fn hook_variants() -> Vec<Variant> {
             name: "blob_no_dedup",
             bytes: write_with(EditHook(|md: &mut MetadataEdit| {
                 let existing = md.blob_bytes().get(1..3).unwrap_or(&[0x01]).to_vec();
-                md.add_blob_no_dedup(&existing);
+                md.add_blob_no_dedup(&existing)?;
                 Ok(())
             })),
         },
         Variant {
             name: "string_no_dedup",
             bytes: write_with(EditHook(|md: &mut MetadataEdit| {
-                md.add_string_no_dedup("string-0");
+                md.add_string_no_dedup("string-0")?;
                 Ok(())
             })),
         },

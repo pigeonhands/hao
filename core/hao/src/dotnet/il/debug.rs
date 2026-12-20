@@ -113,9 +113,7 @@ impl HashAlgorithm {
 }
 
 /// The kind of a `CustomDebugInformation` record, named by its `#GUID`. These
-/// are the kinds the Roslyn compilers emit (see
-/// `Microsoft.CodeAnalysis.Debugging.PortableCustomDebugInfoKinds`); `Other`
-/// carries a raw GUID for a kind not called out here. The `value` blob's layout
+/// are the kinds the C# and Visual Basic compilers emit; `Other` carries a raw GUID for a kind not called out here. The `value` blob's layout
 /// is kind-specific and is not decoded by hao.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]

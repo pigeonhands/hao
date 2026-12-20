@@ -5,7 +5,7 @@
 
 use pewter::pe::sections::cor20::Cor20Flags;
 
-use super::{Module, ModuleLoadOptions};
+use super::{original_rows::upgrade_all, Module, ModuleLoadOptions};
 
 use crate::{
     dotnet::{
@@ -211,10 +211,12 @@ impl<'a> Loader<'a> {
     }
 
     /// Builds a loader over a freshly re-parsed image whose tables are populated
-    /// with an existing module's entries, keyed by their original row id, so a
-    /// method body read through it resolves tokens back to that module's own
-    /// shared entries (setting a body on a table entry sets it on the module).
-    /// Only the tables the body reader resolves against are filled.
+    /// with an existing module's entries, keyed by the row each was loaded from,
+    /// so a method body read through it resolves tokens back to that module's
+    /// own shared entries (setting a body on a table entry sets it on the
+    /// module). Only the tables the body reader resolves against are filled.
+    /// Entries added after loading have no row in the image, so no token can
+    /// name them.
     pub(crate) fn for_body_reload(
         md: &'a Metadata<'a>,
         module: &Module,
@@ -222,35 +224,7 @@ impl<'a> Loader<'a> {
     ) -> Result<Self> {
         let streams = &md.metadata_streams;
         let locations = &streams.tables_stream.header.table_locations;
-
-        // Place each entry at `rid - 1`, growing with placeholder gaps. A valid
-        // module's rids are dense, so gaps only arise for malformed input and
-        // are never the target of a real token. Entries added after loading
-        // (rid 0) have no row in the image, so no token can name them.
-        fn by_rid<T: Default>(entries: impl Iterator<Item = Entry<T>>) -> Vec<Entry<T>> {
-            let mut v: Vec<Entry<T>> = Vec::new();
-            for entry in entries {
-                let Some(i) = entry.rid().checked_sub(1).map(|i| i as usize) else {
-                    continue;
-                };
-                if i >= v.len() {
-                    v.resize_with(i + 1, || Entry::placeholder(0));
-                }
-                v[i] = entry;
-            }
-            v
-        }
-
-        let mut type_defs = Vec::new();
-        let mut methods = Vec::new();
-        let mut fields = Vec::new();
-        for ty in module.all_types() {
-            let borrowed = ty.get();
-            methods.extend(borrowed.methods.iter().cloned());
-            fields.extend(borrowed.fields.iter().cloned());
-            drop(borrowed);
-            type_defs.push(ty);
-        }
+        let rows = &module.original_rows;
 
         let sig_rows: Vec<StandAloneSigTableRow> = streams
             .tables_stream
@@ -258,13 +232,13 @@ impl<'a> Loader<'a> {
             .collect::<Result<_>>()?;
 
         let t = Tables {
-            type_refs: by_rid(module.type_refs.iter().cloned()),
-            type_specs: by_rid(module.type_specs.iter().cloned()),
-            member_refs: by_rid(module.member_refs.iter().cloned()),
-            method_specs: by_rid(module.method_specs.iter().cloned()),
-            type_defs: by_rid(type_defs.into_iter()),
-            methods: by_rid(methods.into_iter()),
-            fields: by_rid(fields.into_iter()),
+            type_refs: upgrade_all(&rows.type_refs),
+            type_specs: upgrade_all(&rows.type_specs),
+            member_refs: upgrade_all(&rows.member_refs),
+            method_specs: upgrade_all(&rows.method_specs),
+            type_defs: upgrade_all(&rows.type_defs),
+            methods: upgrade_all(&rows.methods),
+            fields: upgrade_all(&rows.fields),
             stand_alone_sigs: sig_rows.into_iter().map(|r| r.signature).collect(),
             ..Tables::default()
         };
@@ -321,20 +295,23 @@ impl<'a> Loader<'a> {
         BodyReader::new(data, self).read()
     }
 
-    fn rva_for(&self, rvas: &[u32], method: &Entry<Method>) -> u32 {
-        method
-            .rid()
-            .checked_sub(1)
+    /// The body RVA of the method loaded from MethodDef row `rid`, or 0.
+    fn rva_for(rvas: &[u32], rid: u32) -> u32 {
+        rid.checked_sub(1)
             .and_then(|i| rvas.get(i as usize))
             .copied()
             .unwrap_or(0)
     }
 
     /// Re-reads one method's body, overwriting the current one. Returns whether
-    /// a body was set (false for abstract/extern methods, or a 0 RVA).
+    /// a body was set (false for abstract/extern methods, a 0 RVA, or a method
+    /// not loaded from this image).
     pub(crate) fn reload_one(&self, method: &Entry<Method>) -> Result<bool> {
+        let Some(index) = self.t.methods.iter().position(|m| m.ptr_eq(method)) else {
+            return Ok(false);
+        };
         let rvas = self.method_rvas_by_rid()?;
-        let rva = self.rva_for(&rvas, method);
+        let rva = Self::rva_for(&rvas, index as u32 + 1);
         if rva == 0 || !Self::is_il_body(method) {
             return Ok(false);
         }
@@ -343,15 +320,23 @@ impl<'a> Loader<'a> {
         Ok(true)
     }
 
-    /// Fills every IL method body that is currently `None`, returning the count.
-    pub(crate) fn reload_missing(&self) -> Result<usize> {
+    /// Fills every IL method body that is currently `None`, among the methods
+    /// whose entry key is in `current_methods` (those still in the module),
+    /// returning the count.
+    pub(crate) fn reload_missing(
+        &self,
+        current_methods: &std::collections::HashSet<usize>,
+    ) -> Result<usize> {
         let rvas = self.method_rvas_by_rid()?;
         let mut count = 0;
-        for method in &self.t.methods {
-            if method.get().body.is_some() || !Self::is_il_body(method) {
+        for (index, method) in self.t.methods.iter().enumerate() {
+            if !current_methods.contains(&method.key())
+                || method.get().body.is_some()
+                || !Self::is_il_body(method)
+            {
                 continue;
             }
-            let rva = self.rva_for(&rvas, method);
+            let rva = Self::rva_for(&rvas, index as u32 + 1);
             if rva == 0 {
                 continue;
             }

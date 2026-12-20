@@ -897,3 +897,44 @@ fn deeply_nested_statements_are_an_error_not_a_stack_overflow() {
     let text = decompile(vec![], TypeSig::VOID, deep_tries(300));
     assert_eq!(text.matches("finally").count(), 300);
 }
+
+/// An `explicit this` signature lists the receiver as its first parameter,
+/// so a call pops it once, not twice.
+fn explicit_this_sig() -> MethodSig {
+    MethodSig {
+        flags: SignatureFlags::HAS_THIS | SignatureFlags::EXPLICIT_THIS,
+        ..MethodSig::new_instance(TypeSig::INT32, vec![TypeSig::OBJECT, TypeSig::INT32])
+    }
+}
+
+#[test]
+fn calli_with_explicit_this_pops_the_receiver_once() {
+    let body = code(vec![
+        op(OpCode::Ldarg_0),
+        op(OpCode::Ldc_I4_1),
+        op(OpCode::Ldarg_1),
+        Instruction::new(OpCode::Calli, Operand::Sig(explicit_this_sig())),
+        Instruction::ret(),
+    ]);
+    let text = decompile(
+        vec![TypeSig::OBJECT, TypeSig::NATIVE_INT],
+        TypeSig::INT32,
+        body,
+    );
+    assert!(text.contains("return"), "{text}");
+}
+
+#[test]
+fn call_with_explicit_this_pops_the_receiver_once() {
+    let (_module, ty) = module_and_type();
+    let target = ty.add_method(Method::new(MethodFlags::Public, "F", explicit_this_sig()));
+    let body = code(vec![
+        op(OpCode::Ldarg_0),
+        op(OpCode::Ldc_I4_1),
+        Instruction::new(OpCode::Call, Operand::Token(MemberToken::Method(target))),
+        Instruction::ret(),
+    ]);
+    let method = static_method(&ty, vec![TypeSig::OBJECT], TypeSig::INT32, body);
+    let text = method.decompile().unwrap().text;
+    assert!(text.contains("arg0.F(1)"), "{text}");
+}

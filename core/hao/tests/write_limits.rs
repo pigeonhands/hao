@@ -56,3 +56,81 @@ fn empty_trailing_run_past_a_full_2_byte_table_is_rejected() {
         }
     }
 }
+
+fn holder_module() -> (Module, Entry<TypeDef>, Entry<TypeDef>) {
+    let mut module = Module::new("Dupes", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let first = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "NS",
+        "First",
+        Some(object.clone()),
+    ));
+    let second = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "NS",
+        "Second",
+        Some(object),
+    ));
+    (module, first, second)
+}
+
+fn assert_write_error(module: &Module, expected: &str) {
+    match module.write() {
+        Err(error) => assert!(
+            error.to_string().contains(expected),
+            "unexpected error: {error}"
+        ),
+        Ok(_) => panic!("the write should fail with {expected:?}"),
+    }
+}
+
+/// A member listed twice would get one row but count twice in its owner's
+/// list run, shifting every later type's members.
+#[test]
+fn a_field_listed_in_two_types_is_rejected() {
+    let (module, first, second) = holder_module();
+    let field = first.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "Shared",
+        FieldSig::new(TypeSig::INT32),
+    ));
+    second.get_mut().fields.push(field);
+    assert_write_error(&module, "listed more than once");
+}
+
+#[test]
+fn a_method_listed_twice_is_rejected() {
+    let (module, first, _) = holder_module();
+    let method = first.add_method(Method::public_static(
+        "Twice",
+        MethodSig::new_static(TypeSig::VOID, vec![]),
+    ));
+    first.get_mut().methods.push(method);
+    assert_write_error(&module, "listed more than once");
+}
+
+#[test]
+fn a_param_listed_twice_is_rejected() {
+    let (module, first, _) = holder_module();
+    let method = first.add_method(Method::public_static(
+        "Params",
+        MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+    ));
+    let param = Entry::new(Param {
+        sequence: 1,
+        name: "value".into(),
+        ..Default::default()
+    });
+    method.get_mut().params.extend([param.clone(), param]);
+    assert_write_error(&module, "listed more than once");
+}
+
+/// `#Strings` entries are NUL-terminated, so an embedded NUL would silently
+/// truncate the name on reload.
+#[test]
+fn a_name_with_an_embedded_nul_is_rejected() {
+    let (module, first, _) = holder_module();
+    first.get_mut().name = "Fir\0st".into();
+    assert_write_error(&module, "NUL");
+}

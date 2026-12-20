@@ -7,7 +7,7 @@
 //! instruction indices (via [`body_il_offsets`]), so they survive later edits
 //! the same way freshly-emitted debug info does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::{
     dotnet::{
@@ -37,7 +37,8 @@ impl Module {
     /// module's methods, filling each [`MethodBody::debug`](crate::dotnet::il::MethodBody::debug).
     ///
     /// The PDB's MethodDebugInformation table is indexed 1:1 with the PE's
-    /// MethodDef table, so a row is matched to the method with the same RID.
+    /// MethodDef table, so a row is matched to the method loaded from the same
+    /// MethodDef row (whatever its [`rid`](Entry::rid) says now).
     /// Methods with no debug info, or with no loaded body to resolve offsets
     /// against, are left untouched. A method whose points span several source
     /// documents keeps the one its points start in; points in the others stay
@@ -49,10 +50,16 @@ impl Module {
         let scopes = pdb.local_scopes();
         let locals = pdb.local_variables();
 
+        // Match rows to the methods loaded from them, still in this module,
+        // whatever their public rids say now.
+        let current_methods: HashSet<usize> = self.iter_methods().map(|m| m.key()).collect();
         let methods: HashMap<u32, Entry<Method>> = self
-            .all_methods()
-            .into_iter()
-            .map(|m| (m.rid(), m))
+            .original_rows
+            .methods
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| Some((index as u32 + 1, row.upgrade()?)))
+            .filter(|(_, method)| current_methods.contains(&method.key()))
             .collect();
 
         // Each LocalScope's locals are the LocalVariable run from its

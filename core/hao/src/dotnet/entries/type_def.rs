@@ -113,6 +113,8 @@ pub struct TypeDef {
     /// Attributes applied to the type.
     pub custom_attributes: Vec<CustomAttribute>,
     /// The enclosing type, for nested types; set by [`Entry::add_nested_type`].
+    /// Writing takes nesting from the `nested_types` lists instead, so a type
+    /// is written nested inside the type whose list holds it.
     pub declaring_type: WeakEntry<TypeDef>,
 }
 
@@ -420,30 +422,71 @@ impl Entry<TypeDef> {
     }
 
     /// Removes `field` from this type (the inverse of [`add_field`](Self::add_field)),
-    /// returning whether it was present. Compared by identity.
+    /// returning whether it was present. Compared by identity. The field's
+    /// `declaring_type` is cleared if it pointed here (and isn't borrowed).
     pub fn remove_field(&self, field: &Entry<Field>) -> bool {
-        let mut this = self.get_mut();
-        let before = this.fields.len();
-        this.fields.retain(|f| !f.ptr_eq(field));
-        this.fields.len() != before
+        let removed = {
+            let mut this = self.get_mut();
+            let before = this.fields.len();
+            this.fields.retain(|f| !f.ptr_eq(field));
+            this.fields.len() != before
+        };
+        // Skipped if the caller is borrowing it right now (e.g. it read the
+        // declaring type through it to call this).
+        if let Some(mut field) = removed.then(|| field.try_get_mut()).flatten() {
+            if field
+                .declaring_type
+                .upgrade()
+                .is_some_and(|t| t.ptr_eq(self))
+            {
+                field.declaring_type = WeakEntry::new();
+            }
+        }
+        removed
     }
 
     /// Removes `method` from this type (the inverse of [`add_method`](Self::add_method)),
-    /// returning whether it was present. Compared by identity.
+    /// returning whether it was present. Compared by identity. The method's
+    /// `declaring_type` is cleared if it pointed here (and isn't borrowed).
     pub fn remove_method(&self, method: &Entry<Method>) -> bool {
-        let mut this = self.get_mut();
-        let before = this.methods.len();
-        this.methods.retain(|m| !m.ptr_eq(method));
-        this.methods.len() != before
+        let removed = {
+            let mut this = self.get_mut();
+            let before = this.methods.len();
+            this.methods.retain(|m| !m.ptr_eq(method));
+            this.methods.len() != before
+        };
+        // Skipped if the caller is borrowing it right now (e.g. it read the
+        // declaring type through it to call this).
+        if let Some(mut method) = removed.then(|| method.try_get_mut()).flatten() {
+            if method
+                .declaring_type
+                .upgrade()
+                .is_some_and(|t| t.ptr_eq(self))
+            {
+                method.declaring_type = WeakEntry::new();
+            }
+        }
+        removed
     }
 
     /// Removes nested type `ty` (the inverse of [`add_nested_type`](Self::add_nested_type)),
-    /// returning whether it was present. Compared by identity.
+    /// returning whether it was present. Compared by identity. The type's
+    /// `declaring_type` is cleared if it pointed here (and isn't borrowed).
     pub fn remove_nested_type(&self, ty: &Entry<TypeDef>) -> bool {
-        let mut this = self.get_mut();
-        let before = this.nested_types.len();
-        this.nested_types.retain(|t| !t.ptr_eq(ty));
-        this.nested_types.len() != before
+        let removed = {
+            let mut this = self.get_mut();
+            let before = this.nested_types.len();
+            this.nested_types.retain(|t| !t.ptr_eq(ty));
+            this.nested_types.len() != before
+        };
+        // Skipped if it is borrowed right now (by the caller, or as `self` when
+        // a type was nested in itself).
+        if let Some(mut ty) = removed.then(|| ty.try_get_mut()).flatten() {
+            if ty.declaring_type.upgrade().is_some_and(|t| t.ptr_eq(self)) {
+                ty.declaring_type = WeakEntry::new();
+            }
+        }
+        removed
     }
 }
 

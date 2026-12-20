@@ -185,7 +185,7 @@ impl Module {
     }
 
     /// The [`TargetRuntime`] this module's corlib reference implies — the inverse
-    /// of what [`Module::new`] stamps (see [`TargetRuntime::corlib`]). `None` if
+    /// of what [`Module::new`] stamps. `None` if
     /// the module has no recognizable corlib reference.
     pub fn target_runtime(&self) -> Option<TargetRuntime> {
         let corlib = self.corlib()?;
@@ -267,8 +267,10 @@ impl Module {
         self.import_type_or_corlib(ty.into())
     }
 
-    /// Adds a new top level type.
-    pub fn add_type(&mut self, ty: TypeDef) -> Entry<TypeDef> {
+    /// Adds a new top level type. Its `declaring_type` is cleared, as a top
+    /// level type has none (e.g. when adding a copy of a nested type).
+    pub fn add_type(&mut self, mut ty: TypeDef) -> Entry<TypeDef> {
+        ty.declaring_type = WeakEntry::new();
         let ty = Entry::new(ty);
         self.types.push(ty.clone());
         ty
