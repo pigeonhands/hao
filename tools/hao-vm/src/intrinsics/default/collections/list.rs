@@ -188,7 +188,19 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
             emu.push(Value::Native(CollectionEnumerator::over(&list)?));
         }
         // The constructors run through `newobj`.
-        _ => return Some(Intrinsic::Unhandled),
+        L::New | L::NewCapacity | L::NewFrom => return Some(Intrinsic::Unhandled),
+        // The members taking a delegate are not modeled yet: the call runs as
+        // unmodeled.
+        L::Sort
+        | L::SortComparison
+        | L::Find
+        | L::FindIndex
+        | L::FindAll
+        | L::Exists
+        | L::TrueForAll
+        | L::RemoveAll
+        | L::ForEach
+        | L::ConvertAll => return Some(Intrinsic::Unhandled),
     }
     Some(Intrinsic::Applied)
 }

@@ -16,6 +16,8 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
     use ArrayMethod as A;
     let params = member_param_count(callee);
     match m {
+        // Sorting is not modeled yet: the call runs as unmodeled.
+        A::Sort | A::SortComparison => return Some(Intrinsic::Unhandled),
         A::GetLength => {
             let a = array(pop_deref(emu))?;
             let len = a.borrow().len();

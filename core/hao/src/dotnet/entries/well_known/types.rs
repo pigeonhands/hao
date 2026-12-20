@@ -794,6 +794,8 @@ pub enum SystemComponentModelType {
 #[registry(namespace = WellKnownNamespace::SystemLinq, module = SystemLinq)]
 pub enum SystemLinqType {
     Enumerable,
+    #[registry(name = "IOrderedEnumerable`1")]
+    IOrderedEnumerable_1,
     IQueryable,
     #[registry(name = "IQueryable`1")]
     IQueryable_1,

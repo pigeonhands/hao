@@ -19,7 +19,7 @@
 use super::{
     ListNestedType, StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
     SystemDiagnosticsType, SystemGlobalizationType, SystemIoCompressionType, SystemIoType,
-    SystemNumericsType, SystemReflectionType, SystemRuntimeCompilerServicesType,
+    SystemLinqType, SystemNumericsType, SystemReflectionType, SystemRuntimeCompilerServicesType,
     SystemRuntimeInteropServicesType, SystemSecurityCryptographyType, SystemTextType,
     SystemThreadingTasksType, SystemThreadingType, SystemType, WellKnown,
 };
@@ -695,6 +695,26 @@ pub enum ListTMethod {
     ToArray,
     #[sig(instance "GetEnumerator" () -> (inst { ListNestedType::Enumerator } (typegeneric T)))]
     GetEnumerator,
+    #[sig(instance "Sort" () -> void)]
+    Sort,
+    #[sig(instance "Sort" ((inst { SystemType::Comparison_1 } (typegeneric T))) -> void)]
+    SortComparison,
+    #[sig(instance "Find" ((inst { SystemType::Predicate_1 } (typegeneric T))) -> (typegeneric T))]
+    Find,
+    #[sig(instance "FindIndex" ((inst { SystemType::Predicate_1 } (typegeneric T))) -> i32)]
+    FindIndex,
+    #[sig(instance "FindAll" ((inst { SystemType::Predicate_1 } (typegeneric T))) -> (inst { SystemCollectionsGenericType::List_1 } (typegeneric T)))]
+    FindAll,
+    #[sig(instance "Exists" ((inst { SystemType::Predicate_1 } (typegeneric T))) -> bool)]
+    Exists,
+    #[sig(instance "TrueForAll" ((inst { SystemType::Predicate_1 } (typegeneric T))) -> bool)]
+    TrueForAll,
+    #[sig(instance "RemoveAll" ((inst { SystemType::Predicate_1 } (typegeneric T))) -> i32)]
+    RemoveAll,
+    #[sig(instance "ForEach" ((inst { SystemType::Action_1 } (typegeneric T))) -> void)]
+    ForEach,
+    #[sig(instance <TOutput> "ConvertAll" ((inst { SystemType::Converter_2 } (typegeneric T) (generic TOutput))) -> (inst { SystemCollectionsGenericType::List_1 } (generic TOutput)))]
+    ConvertAll,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1156,6 +1176,57 @@ pub enum ArrayMethod {
     Fill,
     #[sig(virtual "Clone" () -> object)]
     Clone,
+    #[sig(static <T> "Sort" ([(generic T)]) -> void)]
+    Sort,
+    #[sig(static <T> "Sort" ([(generic T)], (inst { SystemType::Comparison_1 } (generic T))) -> void)]
+    SortComparison,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemLinqType::Enumerable, member_of = WellKnownMethod::Enumerable)]
+pub enum EnumerableMethod {
+    #[sig(static <TSource> "Where" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) bool)) -> (inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)))]
+    Where,
+    #[sig(static <TSource, TResult> "Select" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) (generic TResult))) -> (inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TResult)))]
+    Select,
+    #[sig(static <TSource, TKey> "OrderBy" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) (generic TKey))) -> (inst { SystemLinqType::IOrderedEnumerable_1 } (generic TSource)))]
+    OrderBy,
+    #[sig(static <TSource, TKey> "OrderByDescending" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) (generic TKey))) -> (inst { SystemLinqType::IOrderedEnumerable_1 } (generic TSource)))]
+    OrderByDescending,
+    #[sig(static <TSource, TKey> "ThenBy" ((inst { SystemLinqType::IOrderedEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) (generic TKey))) -> (inst { SystemLinqType::IOrderedEnumerable_1 } (generic TSource)))]
+    ThenBy,
+    #[sig(static <TSource, TKey> "ThenByDescending" ((inst { SystemLinqType::IOrderedEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) (generic TKey))) -> (inst { SystemLinqType::IOrderedEnumerable_1 } (generic TSource)))]
+    ThenByDescending,
+    #[sig(static <TSource> "ToList" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> (inst { SystemCollectionsGenericType::List_1 } (generic TSource)))]
+    ToList,
+    #[sig(static <TSource> "ToArray" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> [(generic TSource)])]
+    ToArray,
+    #[sig(static <TSource, TKey> "ToDictionary" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) (generic TKey))) -> (inst { SystemCollectionsGenericType::Dictionary_2 } (generic TKey) (generic TSource)))]
+    ToDictionary,
+    #[sig(static <TSource> "Count" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> i32)]
+    Count,
+    #[sig(static <TSource> "Count" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) bool)) -> i32)]
+    CountPredicate,
+    #[sig(static <TSource> "Any" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> bool)]
+    Any,
+    #[sig(static <TSource> "Any" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) bool)) -> bool)]
+    AnyPredicate,
+    #[sig(static <TSource> "All" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) bool)) -> bool)]
+    All,
+    #[sig(static <TSource> "First" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> (generic TSource))]
+    First,
+    #[sig(static <TSource> "First" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) bool)) -> (generic TSource))]
+    FirstPredicate,
+    #[sig(static <TSource> "FirstOrDefault" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> (generic TSource))]
+    FirstOrDefault,
+    #[sig(static <TSource> "FirstOrDefault" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) bool)) -> (generic TSource))]
+    FirstOrDefaultPredicate,
+    #[sig(static "Sum" ((inst { SystemCollectionsGenericType::IEnumerable_1 } i32)) -> i32)]
+    SumInt32,
+    #[sig(static <TSource> "Sum" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) i32)) -> i32)]
+    SumSelectorInt32,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1676,6 +1747,7 @@ well_known_methods_aggregate! {
     RuntimeInformation(RuntimeInformationMethod) on SystemRuntimeInteropServicesType::RuntimeInformation,
     OSPlatform(OSPlatformMethod) on SystemRuntimeInteropServicesType::OSPlatform,
     Array(ArrayMethod) on SystemType::Array,
+    Enumerable(EnumerableMethod) on SystemLinqType::Enumerable,
     Exception(ExceptionMethod) on SystemType::Exception,
     SystemException(SystemExceptionMethod) on SystemType::SystemException,
     AggregateException(AggregateExceptionMethod) on SystemType::AggregateException,
@@ -2055,6 +2127,39 @@ mod tests {
                 AppendInterpolatedStringHandlerMethod::AppendLiteral
             ))
         );
+    }
+
+    #[test]
+    fn delegate_taking_members_recognize_by_overload() {
+        use crate::dotnet::signature::TypeSig;
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let int = [TypeSig::INT32];
+        for method in [
+            WellKnownMethod::Enumerable(EnumerableMethod::Where),
+            WellKnownMethod::Enumerable(EnumerableMethod::Count),
+            WellKnownMethod::Enumerable(EnumerableMethod::CountPredicate),
+            WellKnownMethod::Enumerable(EnumerableMethod::OrderBy),
+        ] {
+            let method_args: &[TypeSig] = if method.generic_param_count() == 2 {
+                &[TypeSig::INT32, TypeSig::STRING]
+            } else {
+                &int
+            };
+            let token = module
+                .import_well_known_method_generic(method, &[], method_args)
+                .unwrap();
+            assert_eq!(token.well_known_method(), Some(method));
+        }
+        for method in [
+            ListTMethod::Sort,
+            ListTMethod::SortComparison,
+            ListTMethod::Find,
+        ] {
+            let token = module
+                .import_well_known_method_generic(method, &int, &[])
+                .unwrap();
+            assert_eq!(token.well_known_method(), Some(method.into()));
+        }
     }
 
     #[test]
