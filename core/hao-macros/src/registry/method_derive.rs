@@ -277,8 +277,10 @@ impl SigType {
                 quote!((#inner).map(::hao::dotnet::signature::TypeSig::sz_array))
             }
             SigType::Named(expr) => {
-                // A registry type → its TypeSig (class/valuetype derived).
-                quote!(::hao::dotnet::entries::well_known::RegistryImport::import_into(#expr, module))
+                // A registry type → its TypeSig (class/valuetype derived; a `System`
+                // primitive as its element type).
+                quote!(::hao::dotnet::entries::well_known::RegistryImport::import_into(#expr, module)
+                    .map(::hao::dotnet::entries::well_known::primitive_sig))
             }
             SigType::ByRef(inner) => {
                 let inner = inner.to_type_sig(method_g, type_g)?;

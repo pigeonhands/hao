@@ -80,8 +80,7 @@ pub(crate) fn call_located(
         }
         // C# calls `MoveNext` through the non-generic `IEnumerator`, which
         // declares it.
-        W::IEnumeratorT(IEnumeratorTMethod::MoveNext)
-        | W::IEnumerator(IEnumeratorMethod::MoveNext)
+        W::IEnumerator(IEnumeratorMethod::MoveNext)
         | W::ListEnumerator(ListEnumeratorMethod::MoveNext) => {
             let e = receiver(emu)?;
             let more = e

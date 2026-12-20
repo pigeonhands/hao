@@ -610,7 +610,7 @@ pub enum AppendInterpolatedStringHandlerMethod {
     New,
     #[sig(instance "AppendLiteral" (string) -> void)]
     AppendLiteral,
-    #[sig(instance "AppendFormatted" (object) -> void)]
+    #[sig(instance "AppendFormatted" (object, i32, string) -> void)]
     AppendFormatted,
     #[sig(instance <T> "AppendFormatted" ((generic T)) -> void)]
     AppendFormattedT,
@@ -625,7 +625,7 @@ pub enum DefaultInterpolatedStringHandlerMethod {
     New,
     #[sig(instance "AppendLiteral" (string) -> void)]
     AppendLiteral,
-    #[sig(instance "AppendFormatted" (object) -> void)]
+    #[sig(instance "AppendFormatted" (object, i32, string) -> void)]
     AppendFormatted,
     #[sig(instance <T> "AppendFormatted" ((generic T)) -> void)]
     AppendFormattedT,
@@ -649,8 +649,8 @@ pub enum IEnumerableTMethod {
 pub enum IEnumeratorTMethod {
     #[sig(instance "get_Current" () -> (typegeneric T))]
     GetCurrent,
-    #[sig(instance "MoveNext" () -> bool)]
-    MoveNext,
+    // `MoveNext` is inherited from the non-generic `IEnumerator`
+    // (`IEnumeratorMethod::MoveNext`); `IEnumerator<T>` doesn't declare it.
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -2298,13 +2298,38 @@ mod tests {
     }
 
     #[test]
+    fn primitive_types_in_signatures_encode_as_primitives() {
+        use crate::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        // `ArgIterator.GetNextArg` returns a `typedref` (ELEMENT_TYPE_TYPEDBYREF),
+        // not a `valuetype System.TypedReference`.
+        let token = module
+            .import_well_known_method(ArgIteratorMethod::GetNextArg)
+            .unwrap();
+        let sig = token.method_sig().unwrap();
+        assert_eq!(sig.ret, TypeSig::Primitive(PrimitiveType::TypedByRef));
+        // A real `GetNextArg` reference (typedref return) recognizes as it.
+        let arg_iterator = module.corlib_type(SystemType::ArgIterator).unwrap();
+        let real = module
+            .import_method_on(
+                &arg_iterator,
+                "GetNextArg",
+                MethodSig::new_instance(TypeSig::Primitive(PrimitiveType::TypedByRef), vec![]),
+            )
+            .unwrap();
+        assert_eq!(
+            real.well_known_method(),
+            Some(ArgIteratorMethod::GetNextArg.into())
+        );
+    }
+
+    #[test]
     fn generic_type_methods_recognize() {
         // The imported generic-interface methods recognize back (by name, through
         // the open-generic TypeRef → corlib scope chain).
         let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
         for m in [
             WellKnownMethod::IEnumerableT(IEnumerableTMethod::GetEnumerator),
-            WellKnownMethod::IEnumeratorT(IEnumeratorTMethod::MoveNext),
             WellKnownMethod::IEnumeratorT(IEnumeratorTMethod::GetCurrent),
         ] {
             let token = module.import_well_known_method(m).unwrap();
@@ -2354,8 +2379,18 @@ mod tests {
                 Some(WellKnownMethod::DefaultInterpolatedStringHandler(m))
             );
         }
-        // The two `AppendFormatted` overloads share a name; the parameter types
-        // pick the generic one.
+        // `AppendFormatted(object, int alignment, string format)` is the real
+        // non-generic overload: its token recognizes back as it.
+        let formatted = module.import_well_known_method(M::AppendFormatted).unwrap();
+        assert_eq!(formatted.method_sig().map(|sig| sig.params.len()), Some(3));
+        assert_eq!(
+            formatted.well_known_method(),
+            Some(WellKnownMethod::DefaultInterpolatedStringHandler(
+                M::AppendFormatted
+            ))
+        );
+        // The `AppendFormatted` overloads share a name; the parameter types pick
+        // the generic one.
         let formatted_t = module
             .import_well_known_method(M::AppendFormattedT)
             .unwrap();

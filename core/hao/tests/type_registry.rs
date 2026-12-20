@@ -143,6 +143,9 @@ enum NodeMethod {
     // Exercises the extended primitive grammar: f32/u8/u64 (not just f64/i32).
     #[sig(instance "Mix" (f32, u8, u64) -> f32)]
     Mix,
+    // BCL primitives named as registry types.
+    #[sig(instance "Wrap" ({ hao::prelude::well_known::SystemType::Int32 }, { hao::prelude::well_known::SystemType::String }) -> { hao::prelude::well_known::SystemType::Object })]
+    Wrap,
 }
 
 #[derive(hao::FieldRegistry)]
@@ -276,4 +279,23 @@ fn registry_traits_look_tokens_and_types_up() {
     );
     assert!(is_on(&NodeMethod::GetName, CustomDllType::Node));
     assert!(!is_on(&NodeMethod::GetName, CustomDllType::Node2D));
+}
+
+/// A BCL primitive named as a registry type (`{ SystemType::Int32 }`) is encoded
+/// as its element type in the signature, and a call to it recognizes back.
+#[test]
+fn primitive_registry_types_encode_as_primitives() {
+    use hao::dotnet::entries::well_known::RegistryImport;
+    use hao::dotnet::module::{ModuleKind, TargetRuntime};
+    use hao::dotnet::signature::TypeSig;
+
+    let mut module = hao::Module::new("Prim", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let wrap = NodeMethod::Wrap.import_into(&mut module).unwrap();
+    let sig = wrap.token.method_sig().unwrap();
+    assert_eq!(sig.params, [TypeSig::INT32, TypeSig::STRING]);
+    assert_eq!(sig.ret, TypeSig::OBJECT);
+    assert!(matches!(
+        wrap.token.registry_method::<NodeMethod>(),
+        Some(NodeMethod::Wrap)
+    ));
 }
