@@ -1,7 +1,8 @@
 //! Decoding and encoding of custom attribute values (ECMA-335 II.23.3).
 
 use super::{
-    well_known::SystemType, CustomAttribute, CustomAttributeCtor, Entry, TypeDef, TypeDefOrRef,
+    serialized_type_name::SerializedTypeName, well_known::SystemType, CustomAttribute,
+    CustomAttributeCtor, Entry, TypeDef, TypeDefOrRef,
 };
 use crate::{
     dotnet::signature::{
@@ -279,35 +280,46 @@ fn underlying_type(ty: &Entry<TypeDef>) -> Result<PrimitiveType> {
     }
 }
 
-/// `Ns.Outer+Inner, Assembly, Version=...` without the assembly qualification.
-fn strip_assembly(type_name: &str) -> &str {
-    type_name.split(',').next().unwrap_or(type_name).trim()
-}
-
 impl Module {
-    /// Finds a type by its serialized (reflection) name, e.g. `Ns.Outer+Inner, Assembly`,
-    /// in this module or a loaded dependency.
+    /// Finds a type by its serialized (reflection) name, e.g.
+    /// `Ns.Outer+Inner, Assembly` or ``Ns.Box`1[[System.Int32, mscorlib]]``,
+    /// in this module or a loaded dependency. A generic instance resolves to
+    /// its generic type definition.
+    ///
+    /// An assembly-qualified name is looked up only in that assembly: this
+    /// module when it names this assembly, otherwise the loaded dependency of
+    /// that name (`None` if it isn't loaded). An unqualified name is looked up
+    /// here first, then in every loaded dependency.
     pub fn resolve_serialized_type(&self, type_name: &str) -> Option<Entry<TypeDef>> {
-        let full_name = strip_assembly(type_name).replace('+', "/");
-        if let Some(t) = self.find_type_by_full_name(&full_name) {
-            return Some(t);
+        let parsed = SerializedTypeName::parse(type_name)?;
+        let (namespace, name) = parsed.namespace_and_name();
+        let nested = parsed.nested_names();
+        let find = |module: &Module| {
+            let mut ty = module.resolve_type(namespace, name)?;
+            for part in nested {
+                let next = ty
+                    .get()
+                    .nested_types
+                    .iter()
+                    .find(|t| t.get().name == *part)
+                    .cloned()?;
+                ty = next;
+            }
+            Some(ty)
+        };
+        match parsed.assembly_simple_name() {
+            Some(assembly) if assembly.eq_ignore_ascii_case(&self.assembly_name()) => find(self),
+            Some(assembly) => {
+                let module = self.find_assembly_ref(assembly)?.get().resolved.clone()?;
+                find(&module)
+            }
+            None => find(self).or_else(|| {
+                self.assembly_refs.iter().find_map(|a| {
+                    let module = a.get().resolved.clone()?;
+                    find(&module)
+                })
+            }),
         }
-        let (outer, nested) = full_name.split_once('/').unwrap_or((&full_name, ""));
-        let (namespace, name) = outer.rsplit_once('.').unwrap_or(("", outer));
-        let mut ty = self.assembly_refs.iter().find_map(|a| {
-            let module = a.get().resolved.clone()?;
-            module.resolve_type(namespace, name)
-        })?;
-        for part in nested.split('/').filter(|p| !p.is_empty()) {
-            let next = ty
-                .get()
-                .nested_types
-                .iter()
-                .find(|t| t.get().name == part)
-                .cloned()?;
-            ty = next;
-        }
-        Some(ty)
     }
 }
 
