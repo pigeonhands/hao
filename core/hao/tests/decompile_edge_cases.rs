@@ -492,3 +492,222 @@ fn a_static_field_named_like_a_variable_is_qualified() {
     let text = method.decompile().unwrap().text;
     assert_has(&text, &["C.num = num + num;"]);
 }
+
+/// A `System`-namespace type reference.
+fn system_type(namespace: &str, name: &str) -> Entry<TypeRef> {
+    Entry::new(TypeRef {
+        namespace: namespace.into(),
+        name: name.into(),
+        ..Default::default()
+    })
+}
+
+fn method_ref(parent: &Entry<TypeRef>, name: &str, sig: MethodSig) -> MemberToken {
+    MemberToken::MemberRef(Entry::new(MemberRef {
+        parent: MemberRefParent::TypeRef(parent.clone()),
+        name: name.into(),
+        signature: MemberRefSig::Method(sig),
+        ..Default::default()
+    }))
+}
+
+fn call(opcode: OpCode, method: &MemberToken) -> Instruction {
+    Instruction::new(opcode, Operand::Token(method.clone()))
+}
+
+fn static_helper(ty: &Entry<TypeDef>, name: &str, ret: TypeSig) -> MemberToken {
+    let mut method = Method::new(
+        MethodFlags::Public | MethodFlags::Static,
+        name,
+        MethodSig::new_static(ret, vec![]),
+    );
+    method.body = Some(code(vec![op(OpCode::Ldnull), Instruction::ret()]));
+    MemberToken::Method(ty.add_method(method))
+}
+
+#[test]
+fn a_call_is_not_inlined_into_a_conditional_arm() {
+    // t = F(); return a ? t + 1 : 0;   F runs on both paths.
+    let (_module, ty) = module_and_type();
+    let f = static_helper(&ty, "F", TypeSig::INT32);
+    let body = code(vec![
+        call(OpCode::Call, &f), // 0
+        Instruction::ldarg(0),  // 1
+        br(OpCode::Brfalse, 6), // 2
+        Instruction::ldc_i4(1), // 3
+        op(OpCode::Add),        // 4
+        br(OpCode::Br, 8),      // 5
+        op(OpCode::Pop),        // 6
+        Instruction::ldc_i4(0), // 7
+        Instruction::ret(),     // 8
+    ]);
+    let method = static_method(&ty, vec![TypeSig::BOOL], TypeSig::INT32, body);
+    let text = method.decompile().unwrap().text;
+    let before_condition = text.split('?').next().unwrap();
+    assert!(before_condition.contains("F()"), "{text}");
+}
+
+#[test]
+fn values_that_can_throw_are_kept_when_discarded() {
+    let (_module, ty) = module_and_type();
+    let token = MemberToken::TypeDef(ty.clone());
+    let cast = code(vec![
+        Instruction::ldarg(0),
+        Instruction::new(OpCode::Castclass, Operand::Token(token)),
+        op(OpCode::Pop),
+        Instruction::ret(),
+    ]);
+    let method = static_method(&ty, vec![TypeSig::OBJECT], TypeSig::VOID, cast);
+    assert_has(&method.decompile().unwrap().text, &["(C)arg0;"]);
+    let division = code(vec![
+        Instruction::ldarg(0),
+        Instruction::ldarg(1),
+        op(OpCode::Div),
+        op(OpCode::Pop),
+        Instruction::ret(),
+    ]);
+    let text = decompile(vec![TypeSig::INT32; 2], TypeSig::VOID, division);
+    assert_has(&text, &["arg0 / arg1;"]);
+    // A dead stack temp: stored at the end of one block, dropped in the next.
+    let dead = code(vec![
+        Instruction::ldarg(0),  // 0
+        Instruction::ldarg(1),  // 1
+        op(OpCode::Div),        // 2
+        Instruction::ldarg(2),  // 3
+        br(OpCode::Brfalse, 5), // 4
+        op(OpCode::Pop),        // 5
+        Instruction::ret(),     // 6
+    ]);
+    let params = vec![TypeSig::INT32, TypeSig::INT32, TypeSig::BOOL];
+    let text = decompile(params, TypeSig::VOID, dead);
+    assert_has(&text, &["arg0 / arg1"]);
+
+    // ldvirtftn evaluates its object.
+    let (_module, ty) = module_and_type();
+    let g = static_helper(&ty, "G", TypeSig::OBJECT);
+    let object = system_type("System", "Object");
+    let to_string = method_ref(
+        &object,
+        "ToString",
+        MethodSig::new_instance(TypeSig::STRING, vec![]),
+    );
+    let body = code(vec![
+        call(OpCode::Call, &g),
+        call(OpCode::Ldvirtftn, &to_string),
+        op(OpCode::Pop),
+        Instruction::ret(),
+    ]);
+    let method = static_method(&ty, vec![], TypeSig::VOID, body);
+    assert_has(&method.decompile().unwrap().text, &["G()"]);
+}
+
+#[test]
+fn concat_of_non_strings_stays_a_call() {
+    let string = system_type("System", "String");
+    let int32 = system_type("System", "Int32");
+    let int_token = MemberToken::TypeRef(int32);
+    let concat_objects = method_ref(
+        &string,
+        "Concat",
+        MethodSig::new_static(TypeSig::STRING, vec![TypeSig::OBJECT, TypeSig::OBJECT]),
+    );
+    let body = code(vec![
+        Instruction::ldc_i4(1),
+        Instruction::new(OpCode::Box, Operand::Token(int_token.clone())),
+        Instruction::ldc_i4(2),
+        Instruction::new(OpCode::Box, Operand::Token(int_token)),
+        call(OpCode::Call, &concat_objects),
+        Instruction::ret(),
+    ]);
+    let text = decompile(vec![], TypeSig::STRING, body);
+    assert_has(&text, &["string.Concat(1, 2)"]);
+    // With a string operand it's still `+`.
+    let body = code(vec![
+        Instruction::new(OpCode::Ldstr, Operand::String("a".into())),
+        Instruction::ldc_i4(2),
+        Instruction::new(
+            OpCode::Box,
+            Operand::Token(MemberToken::TypeRef(system_type("System", "Int32"))),
+        ),
+        call(OpCode::Call, &concat_objects),
+        Instruction::ret(),
+    ]);
+    let text = decompile(vec![], TypeSig::STRING, body);
+    assert_has(&text, &["return \"a\" + 2;"]);
+}
+
+#[test]
+fn a_compound_assignment_keeps_both_calls() {
+    // *F() = *F() + 1: two calls, so not `*F() += 1`.
+    let (_module, ty) = module_and_type();
+    let f = static_helper(&ty, "F", TypeSig::ByRef(Box::new(TypeSig::INT32)));
+    let body = code(vec![
+        call(OpCode::Call, &f),
+        call(OpCode::Call, &f),
+        op(OpCode::Ldind_I4),
+        Instruction::ldc_i4(1),
+        op(OpCode::Add),
+        op(OpCode::Stind_I4),
+        Instruction::ret(),
+    ]);
+    let method = static_method(&ty, vec![], TypeSig::VOID, body);
+    let text = method.decompile().unwrap().text;
+    let body = text.split_once('{').unwrap().1;
+    assert_eq!(body.matches("F()").count(), 2, "{text}");
+}
+
+#[test]
+fn foreach_needs_a_finally_that_only_disposes() {
+    let (_module, ty) = module_and_type();
+    let g = static_helper(&ty, "G", TypeSig::VOID);
+    let enumerable = system_type("System.Collections", "IEnumerable");
+    let enumerator = system_type("System.Collections", "IEnumerator");
+    let enumerator_sig = TypeSig::Class(TypeDefOrRef::TypeRef(enumerator.clone()));
+    let get_enumerator = method_ref(
+        &enumerable,
+        "GetEnumerator",
+        MethodSig::new_instance(enumerator_sig.clone(), vec![]),
+    );
+    let move_next = method_ref(
+        &enumerator,
+        "MoveNext",
+        MethodSig::new_instance(TypeSig::BOOL, vec![]),
+    );
+    let current = method_ref(
+        &enumerator,
+        "get_Current",
+        MethodSig::new_instance(TypeSig::OBJECT, vec![]),
+    );
+    let body = MethodBody {
+        locals: vec![enumerator_sig, TypeSig::OBJECT],
+        instructions: vec![
+            Instruction::ldarg(0),                   // 0
+            call(OpCode::Callvirt, &get_enumerator), // 1
+            Instruction::stloc(0),                   // 2
+            br(OpCode::Br, 7),                       // 3 try
+            Instruction::ldloc(0),                   // 4
+            call(OpCode::Callvirt, &current),        // 5
+            Instruction::stloc(1),                   // 6
+            Instruction::ldloc(0),                   // 7
+            call(OpCode::Callvirt, &move_next),      // 8
+            br(OpCode::Brtrue, 4),                   // 9
+            br(OpCode::Leave, 13),                   // 10
+            call(OpCode::Call, &g),                  // 11 finally
+            op(OpCode::Endfinally),                  // 12
+            Instruction::ret(),                      // 13
+        ],
+        exception_handlers: vec![ExceptionHandler {
+            kind: HandlerKind::Finally,
+            try_start: Label(3),
+            try_end: Label(11),
+            handler_start: Label(11),
+            handler_end: Label(13),
+        }],
+        ..Default::default()
+    };
+    let object_sig = TypeSig::OBJECT;
+    let method = static_method(&ty, vec![object_sig], TypeSig::VOID, body);
+    let text = method.decompile().unwrap().text;
+    assert!(!text.contains("foreach"), "{text}");
+    assert_has(&text, &["G();"]);
+}

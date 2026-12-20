@@ -261,7 +261,7 @@ fn tidy_if(list: &mut Vec<Stmt>, i: usize) {
         unreachable!()
     };
     if then.is_empty() && els.is_empty() {
-        if cond.has_side_effects() {
+        if !cond.is_pure() {
             list[i].kind = StmtKind::Expr(cond);
         } else {
             list.remove(i);

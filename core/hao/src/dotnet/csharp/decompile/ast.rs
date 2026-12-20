@@ -452,6 +452,54 @@ impl Expr {
         }
     }
 
+    /// Whether evaluating it can throw: casts, member and element access
+    /// through a reference, division.
+    pub fn may_throw(&self) -> bool {
+        self.any(&mut |e| match e {
+            Self::Cast(..)
+            | Self::Field {
+                target: Some(_), ..
+            }
+            | Self::Elem(..)
+            | Self::Len(_)
+            | Self::Deref(_)
+            | Self::NewArr(..)
+            | Self::Binary(BinOp::Div | BinOp::Rem, ..) => true,
+            Self::Call { .. }
+            | Self::Property { .. }
+            | Self::Event { .. }
+            | Self::Unknown(..)
+            | Self::ArrayInit(..)
+            | Self::Delegate { .. } => true,
+            Self::Arg(_)
+            | Self::Local(_)
+            | Self::Temp(_)
+            | Self::Exception
+            | Self::Const(_)
+            | Self::Unsigned(..)
+            | Self::Unary(..)
+            | Self::Binary(..)
+            | Self::Conv(..)
+            | Self::As(..)
+            | Self::Field { target: None, .. }
+            | Self::AddrOf(_)
+            | Self::Token(_)
+            | Self::SizeOf(_)
+            | Self::Default(_)
+            | Self::FnPtr(_)
+            | Self::Ternary(..)
+            | Self::Assign(..)
+            | Self::Compound(..)
+            | Self::IncDec { .. } => false,
+        })
+    }
+
+    /// Whether dropping it unevaluated changes nothing: no side effects and
+    /// nothing that can throw.
+    pub fn is_pure(&self) -> bool {
+        !self.has_side_effects() && !self.may_throw()
+    }
+
     /// Whether it reads `var` (a local, argument or temp).
     pub fn reads(&self, var: &Expr) -> bool {
         self.any(&mut |e| e == var)

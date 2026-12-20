@@ -469,7 +469,7 @@ impl Lifter<'_> {
             }
             Pop => {
                 let v = self.pop(at)?;
-                if v.has_side_effects() {
+                if !v.is_pure() {
                     self.emit(StmtKind::Expr(v), end);
                 }
             }
@@ -714,7 +714,10 @@ impl Lifter<'_> {
             }
             Ldftn => self.stack.push(Expr::FnPtr(Self::token(insn)?)),
             Ldvirtftn => {
-                self.pop(at)?;
+                let object = self.pop(at)?;
+                if !object.is_pure() {
+                    self.emit(StmtKind::Expr(object), end);
+                }
                 self.stack.push(Expr::FnPtr(Self::token(insn)?));
             }
             Endfinally => return Ok(Some(Term::EndFinally)),

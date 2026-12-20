@@ -32,7 +32,7 @@ pub(crate) fn run(stmts: &mut Vec<Stmt>, types: &Types) {
         increments_in_expressions(stmts);
         return_locals(stmts);
     }
-    sugar(stmts);
+    sugar(stmts, types);
     inline_temps(stmts);
     compound_assignments(stmts);
     loops(stmts);
@@ -50,16 +50,34 @@ enum Scan {
     NotFound,
 }
 
-fn scan(e: &Expr, var: &Expr) -> Scan {
+/// `conditional_ok` is whether `var` may move into code that only runs on
+/// some paths (an arm of `?:`, the right of `&&`/`||`): not when its value
+/// has effects or can throw.
+fn scan(e: &Expr, var: &Expr, conditional_ok: bool) -> Scan {
     if e == var {
         return Scan::Found;
     }
     let mut result = Scan::NotFound;
-    e.children(&mut |c| {
+    let mut visit = |c: &Expr, conditional: bool| {
         if result == Scan::NotFound {
-            result = scan(c, var);
+            result = match scan(c, var, conditional_ok) {
+                Scan::Found if conditional && !conditional_ok => Scan::Blocked,
+                other => other,
+            };
         }
-    });
+    };
+    match e {
+        Expr::Ternary(c, a, b) => {
+            visit(c, false);
+            visit(a, true);
+            visit(b, true);
+        }
+        Expr::Binary(BinOp::AndAlso | BinOp::OrElse, a, b) => {
+            visit(a, false);
+            visit(b, true);
+        }
+        _ => e.children(&mut |c| visit(c, false)),
+    }
     if result == Scan::NotFound
         && matches!(
             e,
@@ -116,7 +134,7 @@ fn inline_temps(stmts: &mut Vec<Stmt>) {
                 let uses = count_uses(&snapshot, &t);
                 // `uses` counts the store's target too.
                 if uses == 1 {
-                    if v.has_side_effects() {
+                    if !v.is_pure() {
                         list[i].kind = StmtKind::Expr(v);
                         i += 1;
                     } else {
@@ -130,7 +148,7 @@ fn inline_temps(stmts: &mut Vec<Stmt>) {
                     if let Some(exprs) = head_exprs(next) {
                         let mut done = false;
                         for e in exprs {
-                            match scan(e, &t) {
+                            match scan(e, &t, v.is_pure()) {
                                 Scan::Found => {
                                     substitute(e, &t, &v);
                                     done = true;
@@ -356,7 +374,7 @@ fn increments_in_expressions(stmts: &mut Vec<Stmt>) {
                 let mut done = false;
                 if let Some(exprs) = head_exprs(&mut list[i + 2]) {
                     for e in exprs {
-                        if scan(e, &t) == Scan::Found {
+                        if scan(e, &t, false) == Scan::Found {
                             substitute(e, &t, &inc);
                             done = true;
                             break;
@@ -464,7 +482,7 @@ fn is_string_concat(method: &MemberToken) -> bool {
 }
 
 /// Property, event, operator and string concatenation sugar.
-fn sugar(stmts: &mut [Stmt]) {
+fn sugar(stmts: &mut [Stmt], types: &Types) {
     // Statements first: setters and event accessors.
     fn statements(list: &mut [Stmt]) {
         for s in list.iter_mut() {
@@ -571,12 +589,43 @@ fn sugar(stmts: &mut [Stmt]) {
                     _ if args.len() >= 2 => args.clone(),
                     _ => return,
                 };
+                if !concat_reads_as_plus(method, &parts, types) {
+                    return;
+                }
                 let mut iter = parts.into_iter();
                 let first = iter.next().unwrap();
                 *x = iter.fold(first, |acc, p| Expr::binary(BinOp::Add, acc, p));
             }
         })
     });
+}
+
+/// Whether `string.Concat(parts)` means the same as `parts[0] + parts[1] +
+/// ...`: the overload takes strings (or objects and the first `+` has a
+/// string operand), not spans.
+fn concat_reads_as_plus(method: &MemberToken, parts: &[Expr], types: &Types) -> bool {
+    let Some(sig) = method_sig(method) else {
+        return false;
+    };
+    let element = |t: &TypeSig| match t.unmodified() {
+        TypeSig::SzArray(e) => e.unmodified().clone(),
+        t => t.clone(),
+    };
+    let is_string = |e: &Expr| {
+        types
+            .of(e)
+            .is_some_and(|t| *t.unmodified() == TypeSig::STRING)
+    };
+    let first_two = &parts[..parts.len().min(2)];
+    if sig.params.iter().all(|p| element(p) == TypeSig::STRING) {
+        first_two
+            .iter()
+            .any(|p| !matches!(p, Expr::Const(Const::Null)))
+    } else if sig.params.iter().all(|p| element(p) == TypeSig::OBJECT) {
+        first_two.iter().any(is_string)
+    } else {
+        false
+    }
 }
 
 /// `(long)5` is `5L`.
@@ -608,7 +657,13 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
                 args: a2,
                 ..
             },
-        ) => n1 == n2 && t1 == t2 && a1 == a2 && t1.as_ref().is_none_or(|t| t.is_stable()),
+        ) => {
+            n1 == n2
+                && t1 == t2
+                && a1 == a2
+                && t1.as_ref().is_none_or(|t| t.is_stable())
+                && a1.iter().all(Expr::is_stable)
+        }
         (
             Expr::Field {
                 target: Some(t), ..
@@ -616,7 +671,8 @@ fn same_place(a: &Expr, b: &Expr) -> bool {
             _,
         ) => a == b && t.is_stable(),
         (Expr::Elem(x, i), _) => a == b && x.is_stable() && i.is_stable(),
-        (Expr::Local(_) | Expr::Arg(_) | Expr::Field { .. } | Expr::Deref(_), _) => a == b,
+        (Expr::Deref(p), _) => a == b && p.is_stable(),
+        (Expr::Local(_) | Expr::Arg(_) | Expr::Field { .. }, _) => a == b,
         _ => false,
     }
 }
@@ -820,13 +876,13 @@ fn make_foreach_enumerator(init: &Stmt, tr: &Stmt, all: &[Stmt]) -> Option<Vec<S
     let StmtKind::Try {
         body,
         catches,
-        finally: Some(_),
+        finally: Some(finally),
         fault: None,
     } = &tr.kind
     else {
         return None;
     };
-    if !catches.is_empty() {
+    if !catches.is_empty() || !only_disposes(finally, e) {
         return None;
     }
     let (
@@ -883,6 +939,49 @@ fn make_foreach_enumerator(init: &Stmt, tr: &Stmt, all: &[Stmt]) -> Option<Vec<S
     )];
     out.extend(after.iter().cloned());
     Some(out)
+}
+
+/// Whether `finally` does nothing but dispose `enumerator`: directly, behind
+/// a null check, or through a cast copy (`d = e as IDisposable`).
+fn only_disposes(finally: &[Stmt], enumerator: &Expr) -> bool {
+    fn is_alias(x: &Expr, aliases: &[Expr]) -> bool {
+        match x {
+            Expr::Cast(_, inner) | Expr::As(_, inner) => aliases.contains(inner),
+            x => aliases.contains(x),
+        }
+    }
+    fn null_check(c: &Expr, aliases: &[Expr]) -> bool {
+        match c {
+            Expr::Binary(BinOp::Eq | BinOp::Ne, x, null) => {
+                **null == Expr::Const(Const::Null) && is_alias(x, aliases)
+            }
+            Expr::Unary(UnOp::Not, x) => null_check(x, aliases),
+            x => is_alias(x, aliases),
+        }
+    }
+    fn check(list: &[Stmt], aliases: &mut Vec<Expr>) -> bool {
+        list.iter().all(|s| match &s.kind {
+            StmtKind::Expr(Expr::Call {
+                method,
+                this: Some(t),
+                args,
+                ..
+            }) => member_name(method) == "Dispose" && args.is_empty() && is_alias(t, aliases),
+            StmtKind::Expr(Expr::Assign(target, value))
+                if matches!(**target, Expr::Local(_) | Expr::Temp(_))
+                    && is_alias(value, aliases) =>
+            {
+                aliases.push((**target).clone());
+                true
+            }
+            StmtKind::If(c, then, els) => {
+                null_check(c, aliases) && check(then, aliases) && check(els, aliases)
+            }
+            StmtKind::Label(_) => true,
+            _ => false,
+        })
+    }
+    check(finally, &mut vec![enumerator.clone()])
 }
 
 fn make_foreach_array(copy: &Stmt, lp: &Stmt, all: &[Stmt]) -> Option<Stmt> {
