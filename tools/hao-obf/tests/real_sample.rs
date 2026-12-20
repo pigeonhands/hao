@@ -38,17 +38,18 @@ fn obfuscated_sample_matches_original() {
         eprintln!("skipping: dotnet not installed");
         return;
     }
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hao/tests/fixtures");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../core/hao/tests/fixtures");
     let build = fixtures.join("build.sh");
-    if !build.exists() {
-        eprintln!("skipping: fixture build script not found");
-        return;
-    }
+    assert!(
+        build.exists(),
+        "fixture build script not found at {}",
+        build.display()
+    );
     let status = Command::new("bash").arg(&build).status();
-    if !status.map(|s| s.success()).unwrap_or(false) {
-        eprintln!("skipping: fixture build failed");
-        return;
-    }
+    assert!(
+        status.map(|s| s.success()).unwrap_or(false),
+        "fixture build failed"
+    );
     let dll = fixtures.join("out/Sample.dll");
     let config = std::fs::read_to_string(fixtures.join("out/Sample.runtimeconfig.json"))
         .expect("sample runtimeconfig");

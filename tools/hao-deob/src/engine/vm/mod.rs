@@ -484,14 +484,20 @@ fn group_i4(group: &[Instruction]) -> Option<i32> {
 }
 
 /// Recovers the LCG the `.cctor` decrypts the `Code` blob with — seed *and*
-/// recurrence. The loop masks the state local with `& 0xff`, so the `ldloc state`
-/// feeding that `and` pins the state local; the seed is the constant stored into
-/// it before the loop (`ldc.i4 seed; stloc state`), and the multiplier/increment
-/// are read from the update `ldloc state; ldc a; mul; ldc c; add; stloc state`
-/// (falling back to the glibc defaults if the update isn't in that shape).
+/// recurrence. The loop derives the keystream byte from the state local, either
+/// as its low byte (`ldloc state; ldc.i4 0xff; and`) or its high byte (`ldloc
+/// state; ldc.i4 24; shr.un`), so the `ldloc state` feeding that extraction pins
+/// the state local; the seed is the constant stored into it before the loop
+/// (`ldc.i4 seed; stloc state`), and the multiplier/increment are read from the
+/// update `ldloc state; ldc a; mul; ldc c; add; stloc state` (falling back to the
+/// glibc defaults if the update isn't in that shape).
 pub(crate) fn recover_lcg(instrs: &[Instruction]) -> Option<Lcg> {
     let state = instrs.windows(3).find_map(|w| {
-        (is_i4(&w[1], 0xff) && w[2].opcode == OpCode::And).then(|| loaded_local(&w[0]))?
+        let extracts_keystream_byte = (is_i4(&w[1], 0xff) && w[2].opcode == OpCode::And)
+            || (is_i4(&w[1], 24) && w[2].opcode == OpCode::Shr_Un);
+        extracts_keystream_byte
+            .then(|| loaded_local(&w[0]))
+            .flatten()
     })?;
     let seed = instrs.windows(2).find_map(|w| {
         let k = match w[0].const_value() {
@@ -525,13 +531,22 @@ fn recover_lcg_recurrence(instrs: &[Instruction], state: u16) -> Option<(u32, u3
 /// from `stub::install`). The interpreter's own (possibly renamed) type and method
 /// names come from `haovm`, so a stripped build's stubs are found the same way.
 fn find_stubs(module: &Module, haovm: &Entry<TypeDef>) -> Vec<(i32, Entry<Method>)> {
-    let (vm_ns, vm_name, run_name) = {
+    let (vm_ns, vm_name, run_names) = {
         let td = haovm.get();
-        let Some(run) = td.methods.iter().find(|m| is_run_shape(&m.get())) else {
+        // Every run-shaped entry the interpreter exposes. The public entry the
+        // stubs call and an inner dispatch worker it delegates to share the same
+        // `(int32, object[]) -> object` shape, so collect all of them and match a
+        // stub that calls any one (a stub only ever calls the public entry).
+        let run_names: Vec<String> = td
+            .methods
+            .iter()
+            .filter(|m| is_run_shape(&m.get()))
+            .map(|m| m.get().name.clone())
+            .collect();
+        if run_names.is_empty() {
             return Vec::new();
-        };
-        let run_name = run.get().name.clone();
-        (td.namespace.clone(), td.name.clone(), run_name)
+        }
+        (td.namespace.clone(), td.name.clone(), run_names)
     };
     module
         .all_methods()
@@ -543,7 +558,7 @@ fn find_stubs(module: &Module, haovm: &Entry<TypeDef>) -> Vec<(i32, Entry<Method
                 let is_stub = body
                     .instructions
                     .iter()
-                    .any(|i| calls_run(i, &vm_ns, &vm_name, &run_name));
+                    .any(|i| calls_run(i, &vm_ns, &vm_name, &run_names));
                 let id = match body.instructions.first().and_then(|i| i.const_value()) {
                     Some(Const::I4(v)) => v,
                     _ => return None,
@@ -555,12 +570,12 @@ fn find_stubs(module: &Module, haovm: &Entry<TypeDef>) -> Vec<(i32, Entry<Method
         .collect()
 }
 
-/// Whether `insn` calls the interpreter's `Run` method, matched by the
-/// interpreter's own type/method names (`vm_ns::vm_name::run_name`) rather than a
-/// fixed `HaoVm.Run`, so stubs of a renamed build still match.
-fn calls_run(insn: &Instruction, vm_ns: &str, vm_name: &str, run_name: &str) -> bool {
+/// Whether `insn` calls one of the interpreter's run-shaped entries, matched by
+/// the interpreter's own type and method names (`vm_ns::vm_name::<run>`) rather
+/// than a fixed `HaoVm.Run`, so stubs of a renamed build still match.
+fn calls_run(insn: &Instruction, vm_ns: &str, vm_name: &str, run_names: &[String]) -> bool {
     insn.callee().is_some_and(|t| {
-        t.name() == run_name
+        run_names.iter().any(|n| *n == t.name())
             && t.declaring_type()
                 .is_some_and(|d| d.name() == vm_name && d.namespace() == vm_ns)
     })

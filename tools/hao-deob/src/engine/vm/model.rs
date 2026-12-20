@@ -146,7 +146,22 @@ impl RecoveredModel {
 /// [`RecoveredModel::is_complete`].
 pub(crate) fn recover_model(haovm: &Entry<TypeDef>) -> Option<RecoveredModel> {
     let td = haovm.get();
-    let run = td.methods.iter().find(|m| is_run_shape(&m.get()))?;
+    // The dispatch worker is the run-shaped method that carries the `switch`.
+    // It may be a separate method the public entry delegates to (an entry that
+    // wraps the dispatch in a try/finally to restore the stack pointer), so pick
+    // the run-shaped method whose body actually contains the switch, not merely
+    // the first run-shaped one.
+    let run = td
+        .methods
+        .iter()
+        .filter(|m| is_run_shape(&m.get()))
+        .find(|m| {
+            m.get()
+                .body
+                .as_ref()
+                .is_some_and(|b| b.instructions.iter().any(|i| i.opcode == OpCode::Switch))
+        })
+        .or_else(|| td.methods.iter().find(|m| is_run_shape(&m.get())))?;
     let run = run.get();
     let body = run.body.as_ref()?;
     let blocks = Blocks::from_body(body);
@@ -589,7 +604,10 @@ fn classify_helper(md: &Method) -> Option<Helper> {
 
     // Reflection anchors (unstrippable BCL).
     for i in instrs {
-        if let Some(wk) = i.callee().and_then(|t| t.well_known_method()) {
+        let Some(callee) = i.callee() else {
+            continue;
+        };
+        if let Some(wk) = callee.well_known_method() {
             match wk {
                 WellKnownMethod::FieldInfo(FieldInfoMethod::GetValue) => {
                     return Some(Helper::FieldGet {
@@ -607,6 +625,20 @@ fn classify_helper(md: &Method) -> Option<Helper> {
                 }
                 _ => {}
             }
+        }
+        // `MethodBase`/`ConstructorInfo.Invoke` recognized by declaring type and
+        // name, so any overload counts — including the `BindingFlags`-carrying
+        // 5-/4-arg forms (used to pass `DoNotWrapExceptions`), which don't match
+        // the catalog's 2-arg `Invoke` entry by signature.
+        if callee.name() == "Invoke"
+            && callee.declaring_type().is_some_and(|t| {
+                matches!(
+                    t.name().as_str(),
+                    "MethodBase" | "MethodInfo" | "ConstructorInfo"
+                )
+            })
+        {
+            return Some(Helper::Invoke);
         }
     }
 

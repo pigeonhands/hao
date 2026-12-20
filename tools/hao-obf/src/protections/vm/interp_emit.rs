@@ -36,9 +36,18 @@ pub const STACK_SIZE: i32 = 1024;
 /// Max locals a virtualized method may declare (the per-call `locals` array).
 pub const MAX_LOCALS: i32 = 256;
 
+/// `System.Reflection.BindingFlags.DoNotWrapExceptions`. Passed to
+/// `MethodBase`/`ConstructorInfo` `Invoke` so an exception thrown by the
+/// invoked method propagates as itself, rather than being wrapped in a
+/// `TargetInvocationException` that the (virtualized) caller's `catch` would
+/// miss.
+const DO_NOT_WRAP_EXCEPTIONS: i32 = 0x0200_0000;
+
 /// Multiplier of the LCG keystream that encrypts the bytecode blob. The blob is
-/// stored xor'd with `(state & 0xff)`, `state` advancing `state = state*A + C`
-/// (32-bit wrapping) per byte; the `.cctor` decrypts it at VM startup. Shared by
+/// stored xor'd with the keystream byte `(state >> 24)` — the LCG's high byte,
+/// whose period is the full state rather than the short cycle of the low bits —
+/// `state` advancing `state = state*A + C` (32-bit wrapping) per byte; the
+/// `.cctor` decrypts it at VM startup. Shared by
 /// the Rust-side encryption and the emitted decrypt loop so they stay in step.
 ///
 /// `pub` so the compressor's loader-stub decrypt loop emits the *same* recurrence
@@ -70,7 +79,7 @@ pub fn encrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
     let mut state = key as u32;
     blob.iter()
         .map(|&b| {
-            let ks = (state & 0xff) as u8;
+            let ks = (state >> 24) as u8;
             state = state.wrapping_mul(LCG_A as u32).wrapping_add(LCG_C as u32);
             b ^ ks
         })
@@ -120,15 +129,33 @@ pub fn emit(
     let method_base_sig = TypeSig::class(method_base.clone());
     let field_info_sig = TypeSig::class(field_info.clone());
     let obj_array = TypeSig::sz_array(TypeSig::OBJECT);
+    // The 5-/4-arg Invoke overloads take a `BindingFlags`, so the dispatcher can
+    // pass `DoNotWrapExceptions` and let a thrown exception propagate unwrapped.
+    let binding_flags =
+        TypeSig::value_type(module.corlib_type(("System.Reflection", "BindingFlags"))?);
+    let binder = TypeSig::class(module.corlib_type(("System.Reflection", "Binder"))?);
+    let culture = TypeSig::class(module.corlib_type(("System.Globalization", "CultureInfo"))?);
     let mb_invoke = module.import_method(
         ("System.Reflection", "MethodBase"),
         "Invoke",
-        MethodSig::new_instance(TypeSig::OBJECT, vec![TypeSig::OBJECT, obj_array.clone()]),
+        MethodSig::new_instance(
+            TypeSig::OBJECT,
+            vec![
+                TypeSig::OBJECT,
+                binding_flags.clone(),
+                binder.clone(),
+                obj_array.clone(),
+                culture.clone(),
+            ],
+        ),
     )?;
     let ctor_invoke = module.import_method(
         ("System.Reflection", "ConstructorInfo"),
         "Invoke",
-        MethodSig::new_instance(TypeSig::OBJECT, vec![obj_array.clone()]),
+        MethodSig::new_instance(
+            TypeSig::OBJECT,
+            vec![binding_flags, binder, obj_array.clone(), culture],
+        ),
     )?;
     let field_get = module.import_method(
         ("System.Reflection", "FieldInfo"),
@@ -478,7 +505,11 @@ pub fn emit(
                 .ret();
         }),
     );
-    // PopBool(): pop a value (int or long), return 1 if non-zero else 0.
+    // PopBool(): pop a value and return 1 if "true" else 0. `brtrue`/`brfalse`
+    // accept references as well as integers, so the popped value may be a boxed
+    // `int`/`long`, a null reference (false), or any other non-null reference
+    // (true). Unboxing a reference as `int` would throw, so references are
+    // handled by a null test, never an unbox.
     let pop_bool = helper(
         "PopBool",
         TypeSig::INT32,
@@ -486,11 +517,21 @@ pub fn emit(
         Emitter::build(|e| {
             let v = e.declare_local(TypeSig::OBJECT);
             let is_long = e.label();
+            let is_int = e.label();
             let truthy = e.label();
+            let falsy = e.label();
             e.call(pop.clone()).stloc(v);
+            // null reference → false.
+            e.ldloc(v).branch(OpCode::Brfalse, falsy);
             e.ldloc(v)
                 .isinst(long_t.clone())
                 .branch(OpCode::Brtrue, is_long);
+            e.ldloc(v)
+                .isinst(int.clone())
+                .branch(OpCode::Brtrue, is_int);
+            // A non-null reference that is neither a boxed int nor long is true.
+            e.ldc_i4(1).ret();
+            e.mark(is_int);
             e.ldloc(v)
                 .unbox_any(int.clone())
                 .branch(OpCode::Brtrue, truthy);
@@ -499,6 +540,7 @@ pub fn emit(
             e.ldloc(v)
                 .unbox_any(long_t.clone())
                 .branch(OpCode::Brtrue, truthy);
+            e.mark(falsy);
             e.ldc_i4(0).ret();
             e.mark(truthy);
             e.ldc_i4(1).ret();
@@ -679,30 +721,71 @@ pub fn emit(
             })
         }
     };
-    // A compare returning 0/1: 4-way, applying `op` directly per type (the CIL
-    // compare opcodes carry correct int/long/float semantics themselves). Used
-    // for ceq/cgt/clt and their `.un` forms — which need no negation.
+    // A compare returning 0/1, applying `op` directly per type (the CIL compare
+    // opcodes carry correct int/long/float semantics themselves). Used for
+    // ceq/cgt/clt and their `.un` forms — which need no negation. Unlike the
+    // numeric 4-way helpers this also has a reference path: `ceq`/`cgt.un`/
+    // `clt.un` compare two object references (or null) directly, so
+    // `x == null`, `x != null` and reference equality work. The operand `a` is
+    // tested for each boxed numeric type in turn; anything else (a reference or
+    // null) takes the reference path, which never unboxes.
     let cmp_body = {
-        let (pop, four_way, type_of) = (pop.clone(), four_way.clone(), type_of.clone());
+        let (pop, int, long_t, double_t, single_t) = (
+            pop.clone(),
+            int.clone(),
+            long_t.clone(),
+            double_t.clone(),
+            single_t.clone(),
+        );
         move |op: OpCode| -> MethodBody {
-            let (pop, four_way, type_of) = (pop.clone(), four_way.clone(), type_of.clone());
+            let (pop, int, long_t, double_t, single_t) = (
+                pop.clone(),
+                int.clone(),
+                long_t.clone(),
+                double_t.clone(),
+                single_t.clone(),
+            );
             Emitter::build(move |e| {
                 let a = e.declare_local(TypeSig::OBJECT);
                 let b = e.declare_local(TypeSig::OBJECT);
                 let r = e.declare_local(TypeSig::INT32);
                 e.call(pop.clone()).stloc(b);
                 e.call(pop.clone()).stloc(a);
-                let type_of = type_of.clone();
-                four_way(
-                    e,
-                    a,
-                    Box::new(move |e, kind| {
-                        let t = type_of(kind);
-                        e.ldloc(a).unbox_any(t.clone());
-                        e.ldloc(b).unbox_any(t.clone());
-                        e.op(op).stloc(r);
-                    }),
-                );
+                let int_p = e.label();
+                let long_p = e.label();
+                let double_p = e.label();
+                let single_p = e.label();
+                let done = e.label();
+                let cmp = |e: &mut Emitter, t: &TypeDefOrRef| {
+                    e.ldloc(a).unbox_any(t.clone());
+                    e.ldloc(b).unbox_any(t.clone());
+                    e.op(op).stloc(r);
+                };
+                e.ldloc(a)
+                    .isinst(long_t.clone())
+                    .branch(OpCode::Brtrue, long_p);
+                e.ldloc(a)
+                    .isinst(double_t.clone())
+                    .branch(OpCode::Brtrue, double_p);
+                e.ldloc(a)
+                    .isinst(single_t.clone())
+                    .branch(OpCode::Brtrue, single_p);
+                e.ldloc(a).isinst(int.clone()).branch(OpCode::Brtrue, int_p);
+                // Reference / null operands: compare the references directly.
+                e.ldloc(a).ldloc(b).op(op).stloc(r);
+                e.branch(OpCode::Br, done);
+                e.mark(int_p);
+                cmp(e, &int);
+                e.branch(OpCode::Br, done);
+                e.mark(long_p);
+                cmp(e, &long_t);
+                e.branch(OpCode::Br, done);
+                e.mark(double_p);
+                cmp(e, &double_t);
+                e.branch(OpCode::Br, done);
+                e.mark(single_p);
+                cmp(e, &single_t);
+                e.mark(done);
                 e.ldloc(r).ret();
             })
         }
@@ -954,16 +1037,26 @@ pub fn emit(
                 .ldc_i4(call_flags::IS_CTOR as i32)
                 .op(OpCode::And)
                 .branch(OpCode::Brfalse, not_ctor);
-            // ((ConstructorInfo)mb).Invoke(a); push(result);
+            // ((ConstructorInfo)mb).Invoke(DoNotWrapExceptions, null, a, null); push(result);
             e.ldloc(mb)
                 .castclass(ctor_info.clone())
+                .ldc_i4(DO_NOT_WRAP_EXCEPTIONS)
+                .ldnull()
                 .ldloc(a)
+                .ldnull()
                 .callvirt(ctor_invoke.clone())
                 .call(push.clone());
             e.branch(OpCode::Br, done);
             e.mark(not_ctor);
-            // r = mb.Invoke(recv, a); if (flags & PUSH_RESULT) push(r);
-            e.ldloc(mb).ldloc(recv).ldloc(a).callvirt(mb_invoke.clone());
+            // r = mb.Invoke(recv, DoNotWrapExceptions, null, a, null);
+            // if (flags & PUSH_RESULT) push(r);
+            e.ldloc(mb)
+                .ldloc(recv)
+                .ldc_i4(DO_NOT_WRAP_EXCEPTIONS)
+                .ldnull()
+                .ldloc(a)
+                .ldnull()
+                .callvirt(mb_invoke.clone());
             let r = e.declare_local(TypeSig::OBJECT);
             e.stloc(r);
             let no_push = e.label();
@@ -1046,13 +1139,13 @@ pub fn emit(
         }),
     );
 
-    // ── the dispatcher, Run(int methodId, object[] args) -> object ──
+    // ── the dispatcher worker, Exec(int methodId, object[] args) -> object ──
+    // `Run` (below) brackets this with EnsureStack + a try/finally that restores
+    // `Sp`, so an exception thrown out of a virtualized method (now unwrapped,
+    // see DoNotWrapExceptions) cannot leave the per-thread stack pointer raised.
     let object_for_locals = object.clone();
-    let run_body = hao::managed_body! {
+    let exec_body = hao::managed_body! {
         methods {
-            ensure_stack: static ensure_stack.clone(),
-            get_sp: static get_sp.clone(),
-            set_sp: static set_sp.clone(),
             entry_of: static entry_of.clone(),
             read_byte: static read_byte.clone(),
             map_op: static map_op.clone(),
@@ -1110,8 +1203,6 @@ pub fn emit(
         params(method_id: i32, args: [object]),
         result: object,
         body {
-            ensure_stack();
-            let base: i32 = get_sp();
             let ip: i32 = entry_of(method_id);
             let locals: [object] = raw |e| {
                 e.ldc_i4(MAX_LOCALS);
@@ -1227,7 +1318,6 @@ pub fn emit(
                     }
                     case {                                                      // 43 Ret
                         let r: object = pop();
-                        set_sp(base);
                         return r;
                     }
                     case {                                                      // 44 Call
@@ -1279,16 +1369,40 @@ pub fn emit(
             }
         },
     };
-    let run = holder.add_method(
-        Method::public_static(
-            "Run",
-            MethodSig::new_static(
-                TypeSig::OBJECT,
-                vec![TypeSig::INT32, TypeSig::sz_array(TypeSig::OBJECT)],
-            ),
+    let run_sig = || {
+        MethodSig::new_static(
+            TypeSig::OBJECT,
+            vec![TypeSig::INT32, TypeSig::sz_array(TypeSig::OBJECT)],
         )
-        .with_body(run_body),
-    );
+    };
+    let exec = holder.add_method(Method::public_static("Exec", run_sig()).with_body(exec_body));
+
+    // Run(methodId, args): ensure this thread's stack, remember `Sp`, run the
+    // dispatcher, and restore `Sp` in a finally so that an exception thrown out
+    // of a virtualized method does not leak the per-thread stack pointer (which
+    // would corrupt every later Run on the thread). On the normal path the
+    // finally simply resets `Sp` to where this frame started.
+    let run_body = Emitter::build(|e| {
+        let result = e.declare_local(TypeSig::OBJECT);
+        let base = e.declare_local(TypeSig::INT32);
+        e.call(ensure_stack.clone());
+        e.call(get_sp.clone()).stloc(base);
+        let try_start = e.label();
+        let finally_start = e.label();
+        let end = e.label();
+        e.mark(try_start);
+        e.ldarg(0)
+            .ldarg(1)
+            .call(exec.clone())
+            .stloc(result)
+            .branch(OpCode::Leave, end);
+        e.mark(finally_start);
+        e.ldloc(base).call(set_sp.clone()).op(OpCode::Endfinally);
+        e.mark(end);
+        e.ldloc(result).ret();
+        e.exception_handler(None, try_start, finally_start, finally_start, end);
+    });
+    let run = holder.add_method(Method::public_static("Run", run_sig()).with_body(run_body));
 
     // The declaring-type token each method/field needs for GetXFromHandle.
     fn declaring(tok: &MemberToken) -> Result<MemberToken> {
@@ -1334,7 +1448,7 @@ pub fn emit(
         }
         e.stsfld(code.clone());
         // Decrypt Code in place: for (i=0; i<Code.Length; i++) {
-        //   Code[i] ^= (byte)(state & 0xff); state = state*A + C; }
+        //   Code[i] ^= (byte)(state >> 24); state = state*A + C; }
         let state = e.declare_local(TypeSig::INT32);
         let di = e.declare_local(TypeSig::INT32);
         e.ldc_i4(key).stloc(state);
@@ -1347,10 +1461,10 @@ pub fn emit(
             .op(OpCode::Ldlen)
             .op(OpCode::Conv_I4)
             .branch(OpCode::Bge, done);
-        // Code[di] = (Code[di] ^ (state & 0xff))
+        // Code[di] = (Code[di] ^ (state >> 24))
         e.ldsfld(code.clone()).ldloc(di); // array, index
         e.ldsfld(code.clone()).ldloc(di).op(OpCode::Ldelem_U1); // Code[di]
-        e.ldloc(state).ldc_i4(0xff).op(OpCode::And);
+        e.ldloc(state).ldc_i4(24).op(OpCode::Shr_Un);
         e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
         // state = state * A + C
         e.ldloc(state)
@@ -1433,12 +1547,12 @@ mod tests {
         let enc = encrypt_blob(&blob, key);
         assert_ne!(enc, blob, "stored bytes are encrypted");
 
-        // The decrypt the cctor emits: Code[i] ^= state & 0xff; state = state*A + C.
+        // The decrypt the cctor emits: Code[i] ^= state >> 24; state = state*A + C.
         let mut state = key as u32;
         let dec: Vec<u8> = enc
             .iter()
             .map(|&b| {
-                let out = b ^ (state & 0xff) as u8;
+                let out = b ^ (state >> 24) as u8;
                 state = state.wrapping_mul(LCG_A as u32).wrapping_add(LCG_C as u32);
                 out
             })

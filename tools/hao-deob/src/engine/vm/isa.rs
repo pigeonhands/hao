@@ -20,7 +20,7 @@
 //! - **Keystream.** The bytecode blob (and the compressor's payload) is XORed
 //!   with an LCG keystream seeded by a key the `.cctor` embeds
 //!   ([`lcg_decrypt`]); the recurrence is `state = state*A + C` (32-bit
-//!   wrapping), keystream byte `state & 0xff`.
+//!   wrapping), keystream byte `state >> 24`.
 //!
 //! The *meaning* of each canonical index is not baked in here: it is recovered
 //! per build by [`model`](super::model), which analyses the interpreter's
@@ -36,7 +36,8 @@ pub(crate) const DEFAULT_A: u32 = 1_103_515_245;
 pub(crate) const DEFAULT_C: u32 = 12_345;
 
 /// The keystream LCG that XOR-encrypts the bytecode blob: `state = state*a + c`
-/// (32-bit wrapping), keystream byte `state & 0xff`, seeded by `seed`. All three
+/// (32-bit wrapping), keystream byte `state >> 24` (the high byte, which mixes
+/// faster than the low byte of a power-of-two-modulus LCG), seeded by `seed`. All three
 /// fields are recovered from the emitted decrypt loop (by
 /// [`super::recover_lcg`]), so a build that uses a different recurrence — not
 /// just a different seed — is still handled.
@@ -54,7 +55,7 @@ impl Lcg {
         let mut state = self.seed as u32;
         blob.iter()
             .map(|&b| {
-                let ks = (state & 0xff) as u8;
+                let ks = (state >> 24) as u8;
                 state = state.wrapping_mul(self.a).wrapping_add(self.c);
                 b ^ ks
             })

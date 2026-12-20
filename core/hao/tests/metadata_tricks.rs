@@ -2,7 +2,7 @@
 //! stream. Each must stay runtime-legal (reloads cleanly) while changing the
 //! metadata exactly where expected.
 
-use hao::dotnet::WriterOptions;
+use hao::dotnet::{ImageBytesPhase, ShrinkDataDirectoriesHook, WriterHook, WriterOptions};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 
@@ -128,4 +128,59 @@ fn decoy_stream_flag_adds_a_stream_and_still_parses() {
         "a sixth stream should be present: {names:?}"
     );
     assert!(names.contains(&"#Str".to_string()));
+}
+
+/// A hook that appends a checksum over all preceding image bytes — the shape of
+/// a tamper-detection trailer — and runs in the final [`ImageBytesPhase::Trailer`]
+/// pass.
+#[derive(Default)]
+struct ChecksumTrailerHook;
+
+impl WriterHook for ChecksumTrailerHook {
+    fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
+        let sum = bytes.iter().fold(0u32, |a, &b| a.wrapping_add(b as u32));
+        bytes.extend_from_slice(&sum.to_le_bytes());
+        Ok(())
+    }
+
+    fn image_bytes_phase(&self) -> ImageBytesPhase {
+        ImageBytesPhase::Trailer
+    }
+}
+
+/// A `Trailer`-phase hook runs after a `Normal`-phase in-place edit even when it
+/// is registered first: the checksum trailer covers the image as
+/// `ShrinkDataDirectories` left it, so re-verifying it over the final bytes
+/// matches. Without the phase split the trailer would capture the pre-shrink
+/// header and the stored checksum would be stale.
+#[test]
+fn trailer_phase_hook_runs_after_an_in_place_edit() {
+    let module = sample_module();
+    let bytes = module
+        .write_with_options(
+            WriterOptions::default()
+                // Trailer hook registered BEFORE the in-place edit on purpose.
+                .with_added_hook(Box::new(ChecksumTrailerHook))
+                .with_added_hook(Box::new(ShrinkDataDirectoriesHook::new())),
+        )
+        .unwrap();
+
+    let (body, stored) = bytes.split_at(bytes.len() - 4);
+    let expected = body.iter().fold(0u32, |a, &b| a.wrapping_add(b as u32));
+    assert_eq!(
+        u32::from_le_bytes(stored.try_into().unwrap()),
+        expected,
+        "the trailer checksum must cover the final (shrunk) image"
+    );
+
+    // Sanity: ShrinkDataDirectories really did edit the image in place — the
+    // trailer-only write (same trailer hook, no shrink) differs in the header.
+    let trailer_only = sample_module()
+        .write_with_options(WriterOptions::default().with_added_hook(Box::new(ChecksumTrailerHook)))
+        .unwrap();
+    assert_ne!(
+        &bytes[..bytes.len() - 4],
+        &trailer_only[..trailer_only.len() - 4],
+        "the in-place shrink changed the image the trailer covers"
+    );
 }

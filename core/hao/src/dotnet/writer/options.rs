@@ -28,6 +28,18 @@ pub trait WriterHook {
         Ok(())
     }
 
+    /// Which [`on_image_bytes`](Self::on_image_bytes) pass this hook runs in.
+    /// Every hook in an earlier phase runs (in registration order) before any
+    /// hook in a later phase, so a hook whose output depends on all preceding
+    /// image bytes being final — one that appends a tamper-detection trailer
+    /// over the whole image — can request [`ImageBytesPhase::Trailer`] and be
+    /// sure no in-place edit runs after it. The default is
+    /// [`ImageBytesPhase::Normal`], which keeps the output byte-identical to
+    /// [`Module::write`](crate::Module::write).
+    fn image_bytes_phase(&self) -> ImageBytesPhase {
+        ImageBytesPhase::Normal
+    }
+
     /// Called after the metadata tables and heaps are assembled but before they
     /// are serialized, with a [`MetadataEdit`] seam for advanced, low-level
     /// tweaks (duplicate rows, un-deduplicated heap entries, mismatched row
@@ -37,6 +49,21 @@ pub trait WriterHook {
         let _ = md;
         Ok(())
     }
+}
+
+/// Which pass of the image-bytes stage a [`WriterHook`] runs in. The passes run
+/// in declaration order (every [`Normal`](Self::Normal) hook, then every
+/// [`Trailer`](Self::Trailer) hook), while hooks within a pass keep their
+/// registration order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Hash)]
+pub enum ImageBytesPhase {
+    /// The ordinary pass: hooks that transform the image in place. The default.
+    #[default]
+    Normal,
+    /// A final pass, after every [`Normal`](Self::Normal) hook, for a hook that
+    /// appends a trailer computed over all preceding bytes (tamper-detection
+    /// frames), so a later in-place edit cannot invalidate what it captured.
+    Trailer,
 }
 
 /// A [`WriterHook`] that does nothing (the default write path).

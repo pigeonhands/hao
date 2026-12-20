@@ -191,6 +191,14 @@ impl Protection for BodyEncryption {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
+        // The loader rebuilds bodies through DynamicMethod/DynamicILInfo from the
+        // .NET Core `System.Reflection.Emit.Lightweight` facade, which does not
+        // exist on .NET Framework / Mono — a Framework target would fail to load
+        // the injected code. Leave such modules untouched.
+        if cx.module.target_runtime() == Some(TargetRuntime::NetFramework) {
+            return Ok(());
+        }
+
         // Snapshot targets before injecting HaoBodies so its own methods are
         // never themselves encrypted.
         let methods: Vec<Entry<Method>> = cx.target_methods().collect();
@@ -421,7 +429,7 @@ fn emit_holder(
             // Decrypt code in place with the shared LCG keystream seeded by `key`:
             //   state = key;
             //   for (di = 0; di < len; di++) {
-            //       code[di] = (byte)(code[di] ^ (state & 0xff));
+            //       code[di] = (byte)(code[di] ^ (state >> 24));
             //       state = state * A + C;
             //   }
             e.ldc_i4(key).stloc(state);
@@ -434,7 +442,7 @@ fn emit_holder(
                 .branch(OpCode::Bge, done);
             e.ldloc(code).ldloc(di); // array, index
             e.ldloc(code).ldloc(di).op(OpCode::Ldelem_U1);
-            e.ldloc(state).ldc_i4(0xff).op(OpCode::And);
+            e.ldloc(state).ldc_i4(24).op(OpCode::Shr_Un);
             e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
             e.ldloc(state)
                 .ldc_i4(LCG_A)

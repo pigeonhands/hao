@@ -18,9 +18,9 @@ pub use module::Module;
 #[cfg(feature = "signing")]
 pub use writer::SnkKey;
 pub use writer::{
-    DecoyStreamHook, MetadataEdit, MetadataTable, NoHook, ShadowHeapHook, ShadowHeapKind,
-    ShrinkDataDirectoriesHook, UnsortedTablesHook, WriteOutput, WriterHook, WriterOptions,
-    DROP_CLR_HEADER_DIRECTORIES,
+    DecoyStreamHook, ImageBytesPhase, MetadataEdit, MetadataTable, NoHook, ShadowHeapHook,
+    ShadowHeapKind, ShrinkDataDirectoriesHook, UnsortedTablesHook, WriteOutput, WriterHook,
+    WriterOptions, DROP_CLR_HEADER_DIRECTORIES,
 };
 
 /// Convenience re-exports of the public metadata-table row types and their
