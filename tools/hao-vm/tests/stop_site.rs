@@ -103,3 +103,35 @@ fn a_call_the_model_cannot_answer_names_its_callee() {
         format!("Stops.Holder::Lookup [2] Callvirt {callee}")
     );
 }
+
+/// `static int Outer(int x) { Same(x); return 5; }`: `Same` returns a value
+/// that isn't known, which `Outer` drops, so the run finishes.
+#[test]
+fn an_unknown_result_that_nothing_uses_does_not_stop_the_run() {
+    let (_module, holder) = module();
+    let same = add(
+        &holder,
+        "Same",
+        vec![TypeSig::INT32],
+        Emitter::build(|e| {
+            e.ldarg(0).ret();
+        }),
+    );
+    let outer = add(
+        &holder,
+        "Outer",
+        vec![TypeSig::INT32],
+        Emitter::build(move |e| {
+            e.ldarg(0).call(same).op(OpCode::Pop).ldc_i4(5).ret();
+        }),
+    );
+    let (value, report) = run_method_reported_with(
+        &outer,
+        &[Value::Unknown],
+        &mut StaticStore::new(),
+        VmOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(value, Some(Value::I32(5)));
+    assert!(report.stop.is_none());
+}

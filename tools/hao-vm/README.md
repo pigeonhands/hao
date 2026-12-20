@@ -168,6 +168,10 @@ let stop = report.stop.unwrap();
 assert_eq!(stop.to_string(), "Stops.Holder::Branch [1] Brtrue");
 ```
 
+A value that isn't known doesn't stop a run by itself. An unmodeled call's result, or an
+in-module method's result that isn't known, is pushed as `Unknown`, and the run goes on until
+something depends on it: a branch on it, an index from it, a call it is the receiver of.
+
 ## Capabilities — sandbox, override, trace
 
 A `Vm` decides, per opcode, how a run handles it, and you install it through
