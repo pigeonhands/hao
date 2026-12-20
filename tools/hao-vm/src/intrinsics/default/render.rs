@@ -51,6 +51,7 @@ pub(super) fn render_object(value: &Value) -> Option<String> {
         Value::Boxed(b) if matches!(b.value, Value::Object(_)) => render_object(&b.value),
         Value::Boxed(b) if matches!(b.value, Value::Bcl(_)) => render_object(&b.value),
         Value::Bcl(value) => super::system::render_value_struct(value),
+        Value::Type(ty) => ty.to_text(),
         Value::Boxed(b) => match &b.ty {
             BoxedType::Primitive(p) => render(&b.value, &TypeSig::Primitive(*p)),
             BoxedType::ValueType(ty) => crate::enums::to_string(ty, &b.value),

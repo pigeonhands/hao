@@ -244,6 +244,10 @@ pub enum Value {
     /// A value of a BCL struct held by value (`DateTime`, `TimeSpan`),
     /// copied on assignment like the struct it stands for.
     Bcl(crate::BclValue),
+    /// A `System.Type`, from `typeof`, `GetType()` or a type handle. The
+    /// runtime has one object per type, so equal types are the same
+    /// reference.
+    Type(crate::RuntimeType),
 }
 
 /// The contents of a [`Value::TypedRef`].
@@ -811,6 +815,7 @@ impl Value {
                 | Value::Native(_)
                 | Value::Object(_)
                 | Value::Boxed(_)
+                | Value::Type(_)
         )
     }
 
@@ -827,6 +832,7 @@ impl Value {
             (Value::Object(a), Value::Object(b)) => Some(Rc::ptr_eq(a, b)),
             (Value::Array(a), Value::Array(b)) => Some(Rc::ptr_eq(a, b)),
             (Value::Native(a), Value::Native(b)) => Some(a.ptr_eq(b)),
+            (Value::Type(a), Value::Type(b)) => Some(a == b),
             (Value::Str(_), Value::Str(_)) | (Value::Encoding(_), Value::Encoding(_)) => None,
             // References of different kinds are different objects.
             (a, b) if a.is_reference() && b.is_reference() => Some(false),
@@ -897,6 +903,7 @@ impl Value {
             | Value::StaticRef(_)
             | Value::Boxed(_)
             | Value::Bcl(_)
+            | Value::Type(_)
             | Value::Unknown => return None,
         })
     }

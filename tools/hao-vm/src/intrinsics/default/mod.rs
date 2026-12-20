@@ -127,6 +127,10 @@ impl Intrinsics for DefaultIntrinsics<'_> {
         if let WellKnownMethod::Enumerable(method) = method {
             return linq::call(method, call);
         }
+        // Activator runs a constructor, which takes the whole call.
+        if let WellKnownMethod::Activator(method) = method {
+            return system::activator(method, call);
+        }
         // NewGuid counts the GUIDs the run made, which only the call reaches.
         if let WellKnownMethod::Guid(GuidMethod::NewGuid) = method {
             return system::new_guid(call, self.env);

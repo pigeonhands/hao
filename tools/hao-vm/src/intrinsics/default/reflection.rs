@@ -7,7 +7,9 @@
 //! `InitializeArray`; the result is carried as an opaque [`MemberRef`].
 
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
-use hao::prelude::well_known::{FieldInfoMethod, MethodBaseMethod, WellKnownMethod};
+use hao::prelude::well_known::{
+    FieldInfoMethod, MemberInfoMethod, MethodBaseMethod, WellKnownMethod,
+};
 
 use crate::emul::Emulator;
 use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
@@ -43,6 +45,7 @@ pub(super) fn call(
     // pushed, so its `ldtoken` is `argc` instructions back.
     let argc = match method {
         W::Assembly(_) => return super::io::call(method, emu, intrinsics),
+        W::MemberInfo(MemberInfoMethod::GetName) => return super::system::member_name(emu),
         W::MethodBase(MethodBaseMethod::GetMethodFromHandle)
         | W::FieldInfo(FieldInfoMethod::GetFieldFromHandle) => 1,
         W::MethodBase(MethodBaseMethod::GetMethodFromHandleGeneric)

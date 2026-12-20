@@ -668,6 +668,32 @@ created, so each call differs and a run repeats; by default it is a version-4 GU
 Each member is a pure function of its inputs, so an unknown value gives an unknown result and
 the run goes on until something depends on it.
 
+## Types
+
+`typeof(T)` (`ldtoken` + `Type.GetTypeFromHandle`) and `GetType()` give a `System.Type` value,
+`Value::Type(RuntimeType)`. The runtime keeps one object per type, so two of the same type
+are the same reference: `a.GetType() == typeof(Foo)` is known, and a `Type` keys a
+`Dictionary`. Inside a generic method, `typeof(T)` is the argument the call made `T`.
+`GetType()` knows an in-module object's type (with a generic instance's arguments), a string,
+an array, a boxed value, a `decimal`/`DateTime`/`TimeSpan`/`Guid`, a `double` and an
+exception the runtime threw; `null.GetType()` throws `NullReferenceException`.
+
+Its members give what .NET 9 gives:
+- `Name`, `FullName`, `Namespace` and `ToString()`, e.g. `Game.Outer+Inner`, ``Box`1[T]`` for a
+  definition and ``Box`1[System.Int32]`` for an instance. A constructed generic's `FullName`
+  carries assembly versions, so it is unknown.
+- `BaseType` and the `IsClass`/`IsValueType`/`IsEnum`/`IsInterface`/`IsAbstract`/`IsSealed`/
+  `IsArray`/`IsGenericType`/`IsGenericTypeDefinition` flags, plus `GetElementType`.
+- `GetGenericTypeDefinition`, `GetGenericArguments`, `MakeGenericType` and `MakeArrayType`,
+  with .NET's exceptions for a non-generic type and the wrong number of arguments.
+- `IsAssignableFrom`, `IsSubclassOf` and `IsInstanceOfType`, by the walk `isinst` uses.
+
+Another assembly's type answers only what its name tells (a BCL type's base or interfaces
+aren't loaded); the rest is unknown. So is `GetHashCode`, which differs from run to run.
+Reflection lookups (`GetMethod`, `GetField`, `Assembly`) aren't modeled.
+`Activator.CreateInstance(type)` and `CreateInstance<T>()` run an in-module class's
+parameterless constructor, and give a value type's default.
+
 ## Running a decoder with shared static state
 
 [`eval_with_statics`] runs a method against a persistent static-field store, so a type's

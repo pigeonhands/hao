@@ -26,13 +26,14 @@ pub(super) fn cast_target(insn: &Instruction) -> Option<TypeDefOrRef> {
 
 /// Whether `value` is an instance of `target`; `None` where that isn't known.
 /// `null` and `Unknown` are the callers' to handle.
-pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> {
+pub(crate) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> {
     if target.is_system_type(SystemType::Object) {
         return match value {
             Value::Str(_)
             | Value::Array(_)
             | Value::Object(_)
             | Value::Native(_)
+            | Value::Type(_)
             | Value::I32(_)
             | Value::I64(_)
             | Value::F64(..) => Some(true),
@@ -86,6 +87,22 @@ pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
         Value::Native(_) => {
             let exception = exceptions::exception_of(value)?;
             exceptions::exception_instance_of(exception.ty, target)
+        }
+        // A `Type` is a `MemberInfo`; it implements BCL interfaces only, never
+        // an in-module type.
+        Value::Type(_) => {
+            if target.is_system_type(SystemType::Type)
+                || target.well_known()
+                    == Some(WellKnown::SystemReflection(
+                        hao::prelude::well_known::SystemReflectionType::MemberInfo,
+                    ))
+            {
+                Some(true)
+            } else if target.resolve().is_some() || target.is_system_type(SystemType::String) {
+                Some(false)
+            } else {
+                None
+            }
         }
         Value::I32(_) | Value::I64(_) | Value::F64(..) => {
             if target.is_system_type(SystemType::ValueType) {

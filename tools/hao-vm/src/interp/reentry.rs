@@ -58,6 +58,30 @@ impl Reentry<'_> {
         }
     }
 
+    /// Runs `newobj constructor` on `args`: the new object, once its
+    /// constructor returned.
+    pub(crate) fn construct(&mut self, constructor: MemberToken, args: &[Value]) -> Invoked {
+        let mut emu = Emulator::with_max_stack(0, 0, args.len() + 1);
+        for value in args {
+            emu.push(value.clone().value_copy());
+        }
+        let insn = Instruction::new(OpCode::Newobj, Operand::Token(constructor));
+        let made = super::call::construct(
+            &insn,
+            &mut emu,
+            self.generics,
+            self.opts,
+            self.statics,
+            self.depth,
+            self.report,
+        );
+        match made {
+            CallEval::Void => Invoked::Value(emu.pop()),
+            CallEval::Threw(exception, pending) => Invoked::Threw(Thrown { exception, pending }),
+            CallEval::Value(_) | CallEval::Unevaluable => Invoked::Unevaluable,
+        }
+    }
+
     /// Takes `thrown` as a `catch` in the intrinsic would: the `finally`
     /// blocks it left run, and the exception is the caller's. `None` when one
     /// of them couldn't be run to the end.

@@ -143,6 +143,7 @@ mod enums;
 mod intrinsics;
 mod opcodes;
 mod raw;
+mod runtime_type;
 mod statics;
 
 /// The [`native`](https://crates.io/crates/native) crate, re-exported so an
@@ -171,6 +172,7 @@ pub use intrinsics::{
 pub use pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 #[cfg(feature = "native")]
 pub use pinvoke_native::{native_type_of, value_from_native, MarshalError};
+pub use runtime_type::{BaseType, RuntimeType};
 pub use value::{
     Array, ArrayEnumerator, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState,
     ObjectVirtual, TextEncoding, Value, VirtualDispatch,

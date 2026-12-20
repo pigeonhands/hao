@@ -256,7 +256,10 @@ pub(crate) fn type_args_on(
 /// A token for the type `sig` names (see [`Instantiation::resolve_type`]).
 /// The tokens it makes belong to no module: the run uses them to tell types
 /// apart and never writes them.
-fn type_token(sig: TypeSig) -> TypeDefOrRef {
+/// A token for the type `sig` names: a class or value type by its own
+/// token, a primitive by a reference to its `System` type, and anything else
+/// by a type spec of its own.
+pub(crate) fn type_token(sig: TypeSig) -> TypeDefOrRef {
     match sig {
         TypeSig::Class(t) | TypeSig::ValueType(t) => t,
         TypeSig::Primitive(p) => match p.clr_name() {

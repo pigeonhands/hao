@@ -243,6 +243,10 @@ pub(super) fn clr_equals(a: &Value, b: &Value) -> Option<bool> {
         (V::Str(_), V::I32(_) | V::I64(_) | V::F64(..))
         | (V::I32(_) | V::I64(_) | V::F64(..), V::Str(_)) => false,
         (V::Native(x), V::Native(y)) => x == y,
+        // One object per type: equal types are the same reference.
+        (V::Type(x), V::Type(y)) => x == y,
+        (V::Type(_), V::Str(_) | V::Native(_) | V::Array(_))
+        | (V::Str(_) | V::Native(_) | V::Array(_), V::Type(_)) => false,
         (V::Array(x), V::Array(y)) => std::rc::Rc::ptr_eq(x, y),
         (V::Encoding(x), V::Encoding(y)) => x == y,
         (V::Object(x), V::Object(y)) => {
