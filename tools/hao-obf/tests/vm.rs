@@ -1421,3 +1421,182 @@ fn virtualized_floats_run_the_same_under_dotnet() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A console app exercising reference operands in branches and comparisons —
+/// the `x == null` / `x != null` / reference-identity idioms that compile to
+/// `ceq`/`cgt.un`/`bne.un` and `brtrue`/`brfalse` applied to object references,
+/// not integers. Unboxing a reference as `int` throws, so these must take the
+/// VM's reference path.
+///
+/// All methods are `static int(string…)`, so all are virtualized. Each returns
+/// 0/1; `Main` prints the twelve results.
+fn ref_ops_module() -> Module {
+    let mut module = Module::new("VmRef", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let m = |name: &str, params: Vec<TypeSig>, body: MethodBody| {
+        program.add_method(
+            Method::new(
+                MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+                name,
+                MethodSig::new_static(TypeSig::INT32, params),
+            )
+            .with_body(body),
+        )
+    };
+
+    // int IsNull(string s) => (s == null) ? 1 : 0;   (ldarg; ldnull; ceq)
+    let is_null = m(
+        "IsNull",
+        vec![TypeSig::STRING],
+        Emitter::build(|e| {
+            e.ldarg(0).ldnull().op(OpCode::Ceq).ret();
+        }),
+    );
+    // int NotNull(string s) => (s != null) ? 1 : 0;  (ldarg; ldnull; cgt.un)
+    let not_null = m(
+        "NotNull",
+        vec![TypeSig::STRING],
+        Emitter::build(|e| {
+            e.ldarg(0).ldnull().op(OpCode::Cgt_Un).ret();
+        }),
+    );
+    // int BrFalseNull(string s) { if (s) return 1; return 0; }  (brfalse on a ref)
+    let brfalse_null = m(
+        "BrFalseNull",
+        vec![TypeSig::STRING],
+        Emitter::build(|e| {
+            let falsy = e.label();
+            e.ldarg(0).branch(OpCode::Brfalse, falsy);
+            e.ldc_i4(1).ret();
+            e.mark(falsy);
+            e.ldc_i4(0).ret();
+        }),
+    );
+    // int BrTrueNull(string s) { if (s) return 1; return 0; }  (brtrue on a ref)
+    let brtrue_null = m(
+        "BrTrueNull",
+        vec![TypeSig::STRING],
+        Emitter::build(|e| {
+            let truthy = e.label();
+            e.ldarg(0).branch(OpCode::Brtrue, truthy);
+            e.ldc_i4(0).ret();
+            e.mark(truthy);
+            e.ldc_i4(1).ret();
+        }),
+    );
+    // int SameRef(string a, string b) => ReferenceEquals(a, b) ? 1 : 0; (ceq)
+    let same_ref = m(
+        "SameRef",
+        vec![TypeSig::STRING, TypeSig::STRING],
+        Emitter::build(|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Ceq).ret();
+        }),
+    );
+    // int NeRef(string a, string b) { if (a != b) return 1; return 0; } (bne.un)
+    let ne_ref = m(
+        "NeRef",
+        vec![TypeSig::STRING, TypeSig::STRING],
+        Emitter::build(|e| {
+            let ne = e.label();
+            e.ldarg(0).ldarg(1).branch(OpCode::Bne_Un, ne);
+            e.ldc_i4(0).ret();
+            e.mark(ne);
+            e.ldc_i4(1).ret();
+        }),
+    );
+
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            let call1 = |e: &mut Emitter, f: &Entry<Method>, null: bool| {
+                if null {
+                    e.ldnull();
+                } else {
+                    e.ldstr("x");
+                }
+                e.emit(Instruction::call(f.clone()))
+                    .emit(Instruction::call(wl_int.clone()));
+            };
+            for f in [&is_null, &not_null, &brfalse_null, &brtrue_null] {
+                call1(e, f, true);
+                call1(e, f, false);
+            }
+            // SameRef / NeRef with identical (interned) and distinct literals.
+            let call2 = |e: &mut Emitter, f: &Entry<Method>, a: &str, b: &str| {
+                e.ldstr(a)
+                    .ldstr(b)
+                    .emit(Instruction::call(f.clone()))
+                    .emit(Instruction::call(wl_int.clone()));
+            };
+            call2(e, &same_ref, "x", "x");
+            call2(e, &same_ref, "x", "y");
+            call2(e, &ne_ref, "x", "x");
+            call2(e, &ne_ref, "x", "y");
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// Reference operands (`== null`, `!= null`, reference identity) through the VM
+/// produce output identical to the unobfuscated program, rather than crashing
+/// when the interpreter tries to unbox a reference as `int`.
+#[test]
+fn virtualized_reference_operands_run_the_same_under_dotnet() {
+    let reference = ref_ops_module();
+    let mut module = ref_ops_module();
+    Obfuscator::new()
+        .add_protection_for(
+            Vm::new(),
+            Scope::matching(|m| {
+                matches!(
+                    m.get().name.as_str(),
+                    "IsNull" | "NotNull" | "BrFalseNull" | "BrTrueNull" | "SameRef" | "NeRef"
+                )
+            }),
+        )
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module));
+
+    let expected = run_named(&reference, "VmRef", "vm_ref_reference");
+    match (run_named(&module, "VmRef", "vm_ref"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want, "virtualized reference-operand output matches");
+            // IsNull(null)=1, IsNull(x)=0, NotNull(null)=0, NotNull(x)=1,
+            // BrFalse(null)=0, BrFalse(x)=1, BrTrue(null)=0, BrTrue(x)=1,
+            // Same(x,x)=1, Same(x,y)=0, Ne(x,x)=0, Ne(x,y)=1.
+            assert_eq!(got, "1\n0\n0\n1\n0\n1\n0\n1\n1\n0\n0\n1\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}

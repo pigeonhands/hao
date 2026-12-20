@@ -480,7 +480,11 @@ pub fn emit(
                 .ret();
         }),
     );
-    // PopBool(): pop a value (int or long), return 1 if non-zero else 0.
+    // PopBool(): pop a value and return 1 if "true" else 0. `brtrue`/`brfalse`
+    // accept references as well as integers, so the popped value may be a boxed
+    // `int`/`long`, a null reference (false), or any other non-null reference
+    // (true). Unboxing a reference as `int` would throw, so references are
+    // handled by a null test, never an unbox.
     let pop_bool = helper(
         "PopBool",
         TypeSig::INT32,
@@ -488,11 +492,21 @@ pub fn emit(
         Emitter::build(|e| {
             let v = e.declare_local(TypeSig::OBJECT);
             let is_long = e.label();
+            let is_int = e.label();
             let truthy = e.label();
+            let falsy = e.label();
             e.call(pop.clone()).stloc(v);
+            // null reference → false.
+            e.ldloc(v).branch(OpCode::Brfalse, falsy);
             e.ldloc(v)
                 .isinst(long_t.clone())
                 .branch(OpCode::Brtrue, is_long);
+            e.ldloc(v)
+                .isinst(int.clone())
+                .branch(OpCode::Brtrue, is_int);
+            // A non-null reference that is neither a boxed int nor long is true.
+            e.ldc_i4(1).ret();
+            e.mark(is_int);
             e.ldloc(v)
                 .unbox_any(int.clone())
                 .branch(OpCode::Brtrue, truthy);
@@ -501,6 +515,7 @@ pub fn emit(
             e.ldloc(v)
                 .unbox_any(long_t.clone())
                 .branch(OpCode::Brtrue, truthy);
+            e.mark(falsy);
             e.ldc_i4(0).ret();
             e.mark(truthy);
             e.ldc_i4(1).ret();
@@ -681,30 +696,71 @@ pub fn emit(
             })
         }
     };
-    // A compare returning 0/1: 4-way, applying `op` directly per type (the CIL
-    // compare opcodes carry correct int/long/float semantics themselves). Used
-    // for ceq/cgt/clt and their `.un` forms — which need no negation.
+    // A compare returning 0/1, applying `op` directly per type (the CIL compare
+    // opcodes carry correct int/long/float semantics themselves). Used for
+    // ceq/cgt/clt and their `.un` forms — which need no negation. Unlike the
+    // numeric 4-way helpers this also has a reference path: `ceq`/`cgt.un`/
+    // `clt.un` compare two object references (or null) directly, so
+    // `x == null`, `x != null` and reference equality work. The operand `a` is
+    // tested for each boxed numeric type in turn; anything else (a reference or
+    // null) takes the reference path, which never unboxes.
     let cmp_body = {
-        let (pop, four_way, type_of) = (pop.clone(), four_way.clone(), type_of.clone());
+        let (pop, int, long_t, double_t, single_t) = (
+            pop.clone(),
+            int.clone(),
+            long_t.clone(),
+            double_t.clone(),
+            single_t.clone(),
+        );
         move |op: OpCode| -> MethodBody {
-            let (pop, four_way, type_of) = (pop.clone(), four_way.clone(), type_of.clone());
+            let (pop, int, long_t, double_t, single_t) = (
+                pop.clone(),
+                int.clone(),
+                long_t.clone(),
+                double_t.clone(),
+                single_t.clone(),
+            );
             Emitter::build(move |e| {
                 let a = e.declare_local(TypeSig::OBJECT);
                 let b = e.declare_local(TypeSig::OBJECT);
                 let r = e.declare_local(TypeSig::INT32);
                 e.call(pop.clone()).stloc(b);
                 e.call(pop.clone()).stloc(a);
-                let type_of = type_of.clone();
-                four_way(
-                    e,
-                    a,
-                    Box::new(move |e, kind| {
-                        let t = type_of(kind);
-                        e.ldloc(a).unbox_any(t.clone());
-                        e.ldloc(b).unbox_any(t.clone());
-                        e.op(op).stloc(r);
-                    }),
-                );
+                let int_p = e.label();
+                let long_p = e.label();
+                let double_p = e.label();
+                let single_p = e.label();
+                let done = e.label();
+                let cmp = |e: &mut Emitter, t: &TypeDefOrRef| {
+                    e.ldloc(a).unbox_any(t.clone());
+                    e.ldloc(b).unbox_any(t.clone());
+                    e.op(op).stloc(r);
+                };
+                e.ldloc(a)
+                    .isinst(long_t.clone())
+                    .branch(OpCode::Brtrue, long_p);
+                e.ldloc(a)
+                    .isinst(double_t.clone())
+                    .branch(OpCode::Brtrue, double_p);
+                e.ldloc(a)
+                    .isinst(single_t.clone())
+                    .branch(OpCode::Brtrue, single_p);
+                e.ldloc(a).isinst(int.clone()).branch(OpCode::Brtrue, int_p);
+                // Reference / null operands: compare the references directly.
+                e.ldloc(a).ldloc(b).op(op).stloc(r);
+                e.branch(OpCode::Br, done);
+                e.mark(int_p);
+                cmp(e, &int);
+                e.branch(OpCode::Br, done);
+                e.mark(long_p);
+                cmp(e, &long_t);
+                e.branch(OpCode::Br, done);
+                e.mark(double_p);
+                cmp(e, &double_t);
+                e.branch(OpCode::Br, done);
+                e.mark(single_p);
+                cmp(e, &single_t);
+                e.mark(done);
                 e.ldloc(r).ret();
             })
         }
