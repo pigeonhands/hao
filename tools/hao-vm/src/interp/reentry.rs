@@ -90,11 +90,26 @@ impl Reentry<'_> {
     }
 
     /// Runs `delegate` (or a function pointer) on `args`.
+    /// A combined delegate calls each of its delegates in turn: the last
+    /// one's result comes back, and a throw stops the rest.
     pub(crate) fn invoke_delegate(&mut self, delegate: &Value, args: &[Value]) -> Invoked {
-        match delegates::callee(delegate) {
-            Some((method, target)) => self.call(method, target, args),
-            None => Invoked::Unevaluable,
+        if let Some((method, target)) = delegates::callee(delegate) {
+            return self.call(method, target, args);
         }
+        let Some(list) = delegates::invocation_list(delegate) else {
+            return Invoked::Unevaluable;
+        };
+        let mut last = Invoked::Unevaluable;
+        for single in &list {
+            last = match delegates::callee(single) {
+                Some((method, target)) => self.call(method, target, args),
+                None => Invoked::Unevaluable,
+            };
+            if !matches!(last, Invoked::Value(_) | Invoked::Void) {
+                break;
+            }
+        }
+        last
     }
 
     /// Runs `receiver`'s in-module override of `method`.

@@ -25,6 +25,7 @@ mod buffer;
 mod char;
 mod convert;
 mod decimal;
+mod delegate_members;
 mod environment;
 mod guid;
 mod integer;
@@ -95,6 +96,7 @@ pub(super) fn call(
         W::Byte(m) => integer(Kind::U8, member_of!(ByteMethod, m), emu),
         W::Object(ObjectMethod::GetType) => type_members::get_type(emu),
         W::Type(m) => type_members::call(m, emu),
+        W::Delegate(m) => delegate_members::call(m, emu),
         W::Object(ObjectMethod::Ctor) => {
             emu.pop(); // the receiver; the base constructor has no modeled effect
             Some(Intrinsic::Applied)

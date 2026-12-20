@@ -76,6 +76,9 @@ pub(crate) fn type_of(value: &Value) -> Option<RuntimeType> {
         Value::F64(_, FloatWidth::R8) => Some(RuntimeType::of_system(SystemType::Double)),
         Value::F64(_, FloatWidth::R4) => Some(RuntimeType::of_system(SystemType::Single)),
         Value::Native(_) => {
+            if let Some(delegate) = crate::interp::delegate_of(value) {
+                return RuntimeType::of_token(delegate.delegate_type.as_ref()?);
+            }
             let exception = exceptions::exception_of(value)?;
             Some(RuntimeType::of_system(exception.ty))
         }

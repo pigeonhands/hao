@@ -85,6 +85,9 @@ pub(crate) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
         Value::Boxed(b) if matches!(b.value, Value::Object(_)) => instance_of(&b.value, target),
         Value::Boxed(b) => boxed_instance_of(&b.ty, target),
         Value::Native(_) => {
+            if let Some(delegate) = super::delegates::delegate_of(value) {
+                return delegate_instance_of(&delegate, target);
+            }
             let exception = exceptions::exception_of(value)?;
             exceptions::exception_instance_of(exception.ty, target)
         }
@@ -249,4 +252,26 @@ fn primitive(value: &Value, target: &TypeDefOrRef) -> Option<bool> {
         ) => Some(false),
         _ => None,
     }
+}
+
+/// Whether a delegate is an instance of `target`: its own delegate type,
+/// `MulticastDelegate`, `Delegate` or `object`; never another in-module type.
+fn delegate_instance_of(
+    delegate: &super::delegates::Delegate,
+    target: &TypeDefOrRef,
+) -> Option<bool> {
+    if target.is_system_type(SystemType::Object)
+        || target.is_system_type(SystemType::Delegate)
+        || target.is_system_type(SystemType::MulticastDelegate)
+    {
+        return Some(true);
+    }
+    let own = crate::RuntimeType::of_token(delegate.delegate_type.as_ref()?)?;
+    let wanted = crate::RuntimeType::of_token(target)?;
+    if own == wanted {
+        return Some(true);
+    }
+    // A delegate type is sealed: anything else in this module isn't one of
+    // its bases. A BCL interface (`ICloneable`) may be.
+    target.resolve().is_some().then_some(false)
 }

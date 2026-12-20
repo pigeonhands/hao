@@ -380,6 +380,16 @@ method it holds, with the delegate's target as `this` for an instance method. So
 reaches an in-module method, a modeled BCL method or the unmodeled-call fallback, like a
 direct call.
 
+`Delegate.Combine` and `Remove` work as .NET's do, so an event's compiler-made `add_X` and
+`remove_X` accessors (a `Combine` in an `Interlocked.CompareExchange` loop) run. A combined
+delegate's `Invoke` calls each delegate in order and returns the last result; a throw stops
+the rest. `Remove` drops the last run of the removed delegate's list, gives back the source
+itself when nothing matches, and gives `null` once none are left. `Combine(null, d)` is `d`.
+Delegates of different types throw `ArgumentException`. Equality compares the lists
+(method and target), and `GetInvocationList`, `Target`, `Method`, `GetType()` and casts to
+the delegate type, `MulticastDelegate` and `Delegate` are known. A handler's
+`invoke_delegate` callback calls a combined delegate's methods the same way.
+
 ## Collections
 
 `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>` and `Stack<T>` are modeled as native
