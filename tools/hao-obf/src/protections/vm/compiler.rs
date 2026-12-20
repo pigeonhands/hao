@@ -116,6 +116,22 @@ pub fn compile_with(
         vm.push(translate(insn, tables)?);
     }
 
+    // Prologue: zero-initialize each non-reference local to its typed default
+    // (boxed `0`/`0L`/`0f`/`0d`). A `.locals init` slot read before assignment
+    // must be a typed zero, not the `object[]`'s null (which the value handlers
+    // cannot unbox). Reference locals already default to null. Prepending shifts
+    // every real instruction, so branch/switch target indices shift to match.
+    let prologue = typed_zero_prologue(&body.locals);
+    if !prologue.is_empty() {
+        let shift = prologue.len() as u32;
+        for instr in &mut vm {
+            shift_targets(instr, shift);
+        }
+        let mut combined = prologue;
+        combined.append(&mut vm);
+        vm = combined;
+    }
+
     // Pass 2: the absolute blob offset each instruction starts at, plus the
     // one-past-end offset (index == instructions.len(), a fall-off-the-end
     // branch target).
@@ -139,6 +155,54 @@ pub fn compile_with(
         i.encode_with(&mut out, perm, cipher);
     }
     Ok(out)
+}
+
+/// Instructions that zero-initialize each non-reference local to its typed
+/// default (boxed `0`/`0L`/`0f`/`0d`). Reference locals keep the `object[]`'s
+/// null default, which is already their correct zero.
+fn typed_zero_prologue(locals: &[TypeSig]) -> Vec<VmInstr> {
+    use PrimitiveType as P;
+    let mut out = Vec::new();
+    for (i, ty) in locals.iter().enumerate() {
+        let init = match ty.unmodified() {
+            TypeSig::Primitive(
+                P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 | P::U4,
+            ) => VmInstr::LdcI4(0),
+            TypeSig::Primitive(P::I8 | P::U8) => VmInstr::LdcI8(0),
+            TypeSig::Primitive(P::R4) => VmInstr::LdcR4(0),
+            TypeSig::Primitive(P::R8) => VmInstr::LdcR8(0),
+            _ => continue,
+        };
+        out.push(init);
+        out.push(VmInstr::Stloc(i as u16));
+    }
+    out
+}
+
+/// Adds `by` to every branch/switch target *index* of `instr`, to account for a
+/// prepended prologue. Non-branch instructions are left untouched.
+fn shift_targets(instr: &mut VmInstr, by: u32) {
+    match instr {
+        VmInstr::Br(t)
+        | VmInstr::Brtrue(t)
+        | VmInstr::Brfalse(t)
+        | VmInstr::Beq(t)
+        | VmInstr::BneUn(t)
+        | VmInstr::Bge(t)
+        | VmInstr::BgeUn(t)
+        | VmInstr::Bgt(t)
+        | VmInstr::BgtUn(t)
+        | VmInstr::Ble(t)
+        | VmInstr::BleUn(t)
+        | VmInstr::Blt(t)
+        | VmInstr::BltUn(t) => *t += by,
+        VmInstr::Switch(targets) => {
+            for t in targets {
+                *t += by;
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Rewrites a branch instruction's target(s) from instruction index to bytecode
