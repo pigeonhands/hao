@@ -40,6 +40,7 @@ mod gate;
 mod generics;
 mod indirect;
 mod options;
+mod route;
 mod step;
 #[cfg(test)]
 mod tests;
