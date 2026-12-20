@@ -84,6 +84,13 @@ pub(crate) fn write_module_and_pdb(
             "mixed mode assemblies (vtable fixups) are not supported",
         ));
     }
+    if cor20.flags.contains(Cor20Flags::NATIVE_ENTRYPOINT) {
+        // The entry point is then a native code RVA inside the section the
+        // rewrite rebuilds, so it would point into unrelated data.
+        return Err(err(
+            "images with a native entry point (COR20 NATIVE_ENTRYPOINT) are not supported",
+        ));
+    }
 
     let mut image = resolve_base_image(module, base)?;
     let loc = locate_content(&image)?;
@@ -429,13 +436,12 @@ fn patch_cor20(
             dirs.base_relocation_table = ImageDataDirectory::default();
         }
     }
-    if !cor20.flags.contains(Cor20Flags::NATIVE_ENTRYPOINT) {
-        cor20.entrypoint_token_or_rva = match &module.entry_point {
-            Some(m) => 0x0600_0000 | writer.method_rid(m)?,
-            None if cor20.entrypoint_token_or_rva >> 24 == 0x26 => cor20.entrypoint_token_or_rva,
-            None => 0,
-        };
-    }
+    // `write_module_and_pdb` refuses NATIVE_ENTRYPOINT, so this is a token.
+    cor20.entrypoint_token_or_rva = match &module.entry_point {
+        Some(m) => 0x0600_0000 | writer.method_rid(m)?,
+        None if cor20.entrypoint_token_or_rva >> 24 == 0x26 => cor20.entrypoint_token_or_rva,
+        None => 0,
+    };
     Ok(())
 }
 
@@ -448,6 +454,8 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
         .coff_header
         .characteristics
         .contains(ImageFileCharacteristics::FILE_DLL);
+    let entry_size = if is_pe32_plus { 8u32 } else { 4 };
+    let original_iat = image.optional_header.data_directories.ita.virtual_address;
     let section = image
         .sections
         .find_rva_mut(loc.cor20_rva as usize)
@@ -455,8 +463,18 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
     section.virtual_size = 0;
     section.data.truncate(loc.content_offset);
     section.data.extend_from_slice(data);
-    let import_dir_rva = if loc.has_imports {
-        Some(rebuild_imports(section, is_pe32_plus, is_dll))
+    // Reuse the conventional IAT slot at the section start only when the
+    // original image put it there and the COR20 header doesn't share those
+    // bytes; otherwise the IAT goes into the rebuilt import block.
+    let iat_at_section_start = original_iat == section.virtual_address
+        && loc.cor20_rva >= section.virtual_address + entry_size * 2;
+    let imports = if loc.has_imports {
+        Some(rebuild_imports(
+            section,
+            is_pe32_plus,
+            is_dll,
+            iat_at_section_start,
+        ))
     } else {
         None
     };
@@ -466,9 +484,9 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
     // truncation above. Rebuild it after the import directory, matching dnlib's
     // ModuleWriter layout.
     let has_entry = image.optional_header.standard_fields.address_of_entry_point != 0;
-    let stub_info = if loc.has_imports && has_entry {
+    let stub_info = if imports.is_some() && has_entry {
         let image_base = image.optional_header.windows_specific_fields.image_base();
-        let iat_rva = section.virtual_address; // IAT is at the start of the section
+        let iat_rva = imports.as_ref().map_or(0, |i| i.iat_rva);
         let (entry_rva, abs_addr_rva) = if is_pe32_plus {
             write_startup_stub_x64(section, image_base, iat_rva)
         } else {
@@ -488,20 +506,15 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
     fix_section_overlaps(image, section_alignment);
 
     image.optional_header.data_directories.debug = ImageDataDirectory::default();
-    if let Some(import_rva) = import_dir_rva {
-        let entry_size = if is_pe32_plus { 8usize } else { 4 };
-        let iat_va = image
-            .sections
-            .find_rva(loc.cor20_rva as usize)
-            .ok_or_else(|| err("CLR runtime header section disappeared"))?
-            .virtual_address;
+    if let Some(imports) = imports {
+        // The import section is the stub section, which never moves.
         image.optional_header.data_directories.import_table = ImageDataDirectory {
-            virtual_address: import_rva,
+            virtual_address: imports.directory_rva,
             size: 40,
         };
         image.optional_header.data_directories.ita = ImageDataDirectory {
-            virtual_address: iat_va,
-            size: (entry_size * 2) as u32,
+            virtual_address: imports.iat_rva,
+            size: entry_size * 2,
         };
     }
 
