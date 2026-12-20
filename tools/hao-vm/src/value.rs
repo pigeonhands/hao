@@ -171,7 +171,12 @@ impl FloatWidth {
 }
 
 /// An abstractly-interpreted value. Anything not fully known is [`Unknown`](Value::Unknown).
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Equality is the CLR's for references: an array, object, pointer or box
+/// reference equals another only when both refer to the same storage, never
+/// by comparing contents, so comparing (or printing, which shows one level of
+/// what a reference holds) terminates on cyclic object graphs.
+#[derive(Clone)]
 pub enum Value {
     /// Not statically known.
     Unknown,
