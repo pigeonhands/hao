@@ -459,16 +459,23 @@ pub fn run_method_reported_with(
 pub(crate) const MAX_CALL_DEPTH: usize = 64;
 
 /// Initializes the type declaring static `field` (see [`VmOptions::init_types`]).
+/// Initializes the type that declares `field` (see
+/// [`ensure_init`](crate::statics::ensure_init)); `None` when its initializer
+/// threw, so the access would throw `TypeInitializationException`.
 fn init_owner(
     field: &StaticField,
     statics: &mut StaticStore,
     opts: VmOptions<'_>,
     depth: usize,
     report: &mut VmReport,
-) {
+) -> Option<()> {
     let owner = field.field.get().declaring_type.upgrade();
-    if let Some(ty) = owner {
-        crate::statics::ensure_init(&ty, &field.type_args, statics, opts, depth, report);
+    match owner {
+        Some(ty) => {
+            crate::statics::ensure_init(&ty, &field.type_args, statics, opts, depth, report)
+                .then_some(())
+        }
+        None => Some(()),
     }
 }
 
@@ -627,6 +634,44 @@ pub(crate) fn run_instantiated(
     exit_value(exit, opts, statics, report)
 }
 
+/// How a type initializer's run ended.
+pub(crate) enum InitOutcome {
+    /// It returned.
+    Completed,
+    /// The run couldn't follow it to the end.
+    Stopped,
+    /// An exception left it.
+    Threw,
+}
+
+/// Runs a type initializer (`.cctor`) under `generics`.
+pub(crate) fn run_initializer(
+    cctor: &Entry<Method>,
+    body: &MethodBody,
+    generics: Instantiation,
+    opts: VmOptions<'_>,
+    statics: &mut StaticStore,
+    depth: usize,
+    report: &mut VmReport,
+) -> InitOutcome {
+    let setup = FrameSetup {
+        varargs: Vec::new(),
+        generics,
+    };
+    let exit = run_frame_with(Some(cctor), body, &[], setup, opts, statics, depth, report);
+    match exit {
+        Exit::Return(_) => InitOutcome::Completed,
+        Exit::Throw(_, pending) => {
+            if finish_all(pending, opts, statics, report) {
+                InitOutcome::Threw
+            } else {
+                InitOutcome::Stopped
+            }
+        }
+        Exit::Unwound | Exit::Bail => InitOutcome::Stopped,
+    }
+}
+
 pub(crate) fn run(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
@@ -714,7 +759,9 @@ pub(crate) fn run_frame_with(
             if let Some(ty) = m.declaring_type.upgrade() {
                 drop(m);
                 let type_args = &setup.generics.type_args;
-                crate::statics::ensure_init(&ty, type_args, statics, opts, depth, report);
+                if !crate::statics::ensure_init(&ty, type_args, statics, opts, depth, report) {
+                    return Exit::Bail;
+                }
             }
         }
     }

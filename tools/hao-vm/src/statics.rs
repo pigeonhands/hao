@@ -6,7 +6,7 @@ use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::signature::TypeSig;
 
 use crate::interp::{
-    is_interpretable_with_statics, run_instantiated, Instantiation, VmOptions, VmReport,
+    is_interpretable_with_statics, run_initializer, InitOutcome, Instantiation, VmOptions, VmReport,
 };
 use crate::value::{zero_default, Value};
 
@@ -33,6 +33,17 @@ impl StaticField {
     }
 }
 
+/// How a type initializer failed to complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InitFailure {
+    /// The run couldn't follow it to the end: what it would have written is
+    /// unknown.
+    Stopped,
+    /// It threw: in .NET every later use of the type throws
+    /// `TypeInitializationException`.
+    Threw,
+}
+
 /// A shared static-field store: each static's value, matched by the field's
 /// identity and its declaring type's instantiation, and the types (per
 /// instantiation) whose static constructor has run. Threaded across runs so
@@ -54,6 +65,8 @@ pub struct StaticStore {
     initialized: HashSet<Entry<TypeDef>>,
     generic_fields: HashMap<Entry<Field>, Vec<(Vec<TypeSig>, Value)>>,
     generic_initialized: HashMap<Entry<TypeDef>, Vec<Vec<TypeSig>>>,
+    /// The type initializations (per instantiation) that didn't complete.
+    failed: HashMap<Entry<TypeDef>, Vec<(Vec<TypeSig>, InitFailure)>>,
     /// How many `Guid.NewGuid` calls the runs sharing this store made: like
     /// the statics, process state.
     guids_made: u64,
@@ -100,7 +113,10 @@ impl StaticStore {
         }
         let fd = field.get();
         match fd.declaring_type.upgrade() {
-            Some(ty) if self.is_initialized_in(&ty, type_args) => {
+            Some(ty)
+                if self.is_initialized_in(&ty, type_args)
+                    && !self.initializer_failed_in(&ty, type_args) =>
+            {
                 zero_default(&fd.signature.ty.instantiate(type_args, &[]))
             }
             _ => Value::Unknown,
@@ -179,6 +195,34 @@ impl StaticStore {
             .is_some_and(|list| list.iter().any(|args| args == type_args))
     }
 
+    /// Whether the initialization of `ty` instantiated with `type_args` ran
+    /// and failed: its static constructor threw, or the run couldn't follow it
+    /// to the end (or couldn't run it at all). A static of such a type that
+    /// no one wrote reads as `Unknown`, not as its zero.
+    pub fn initializer_failed_in(&self, ty: &Entry<TypeDef>, type_args: &[TypeSig]) -> bool {
+        self.init_failure(ty, type_args).is_some()
+    }
+
+    pub(crate) fn init_failure(
+        &self,
+        ty: &Entry<TypeDef>,
+        type_args: &[TypeSig],
+    ) -> Option<InitFailure> {
+        self.failed
+            .get(ty)?
+            .iter()
+            .find(|(args, _)| args == type_args)
+            .map(|(_, failure)| *failure)
+    }
+
+    fn mark_failed_in(&mut self, ty: &Entry<TypeDef>, type_args: &[TypeSig], failure: InitFailure) {
+        let list = self.failed.entry(ty.clone()).or_default();
+        match list.iter_mut().find(|(args, _)| args == type_args) {
+            Some((_, slot)) => *slot = failure,
+            None => list.push((type_args.to_vec(), failure)),
+        }
+    }
+
     /// Records type `ty` as initialized, so its static constructor doesn't
     /// run again against this store.
     pub fn mark_initialized(&mut self, ty: &Entry<TypeDef>) {
@@ -207,7 +251,12 @@ impl StaticStore {
 /// while its constructor runs (directly or through what it calls) sees the
 /// partly initialized type rather than starting again. What the constructor
 /// wrote stays in the store even if it couldn't run to the end, as a failed
-/// type initializer leaves .NET's statics.
+/// type initializer leaves .NET's statics; what it didn't write reads as
+/// `Unknown` (see [`StaticStore::initializer_failed_in`]).
+///
+/// Returns `false` when the type's initializer threw, now or on an earlier
+/// use: .NET throws `TypeInitializationException` at every use of the type,
+/// which isn't modeled, so the caller stops.
 pub(crate) fn ensure_init(
     ty: &Entry<TypeDef>,
     type_args: &[TypeSig],
@@ -215,13 +264,16 @@ pub(crate) fn ensure_init(
     opts: VmOptions<'_>,
     depth: usize,
     report: &mut VmReport,
-) {
-    if !opts.init_types || statics.is_initialized_in(ty, type_args) {
-        return;
+) -> bool {
+    if !opts.init_types {
+        return true;
+    }
+    if statics.is_initialized_in(ty, type_args) {
+        return statics.init_failure(ty, type_args) != Some(InitFailure::Threw);
     }
     if depth >= opts.limits.call_depth {
         report.limit_hit = Some(crate::interp::Limit::CallDepth);
-        return;
+        return true;
     }
     statics.mark_initialized_in(ty, type_args);
     let cctor = ty
@@ -231,25 +283,28 @@ pub(crate) fn ensure_init(
         .find(|m| m.get().is_cctor())
         .cloned();
     let Some(cctor) = cctor else {
-        return;
+        return true;
     };
-    // Hold the method borrowed and pass `&body` into `run` rather than deep-cloning
-    // the whole `MethodBody` on every type initialization (mirrors `invoke`); `run`
-    // clones lazily only under a debugger, and its own re-borrow of this cctor is a
-    // shared borrow that coexists with this one.
+    // Hold the method borrowed and pass `&body` into the run rather than
+    // deep-cloning the whole `MethodBody` on every type initialization; the
+    // run clones lazily only under a debugger, and its own re-borrow of this
+    // cctor is a shared borrow that coexists with this one.
     let m = cctor.get();
-    if let Some(body) = m.body.as_ref().filter(|b| is_interpretable_with_statics(b)) {
-        let generics = Instantiation::new(type_args.to_vec(), Vec::new());
-        run_instantiated(
-            &cctor,
-            body,
-            &[],
-            generics,
-            opts,
-            statics,
-            depth + 1,
-            report,
-        );
+    let Some(body) = m.body.as_ref().filter(|b| is_interpretable_with_statics(b)) else {
+        statics.mark_failed_in(ty, type_args, InitFailure::Stopped);
+        return true;
+    };
+    let generics = Instantiation::new(type_args.to_vec(), Vec::new());
+    match run_initializer(&cctor, body, generics, opts, statics, depth + 1, report) {
+        InitOutcome::Completed => true,
+        InitOutcome::Stopped => {
+            statics.mark_failed_in(ty, type_args, InitFailure::Stopped);
+            true
+        }
+        InitOutcome::Threw => {
+            statics.mark_failed_in(ty, type_args, InitFailure::Threw);
+            false
+        }
     }
 }
 

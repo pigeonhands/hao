@@ -153,21 +153,21 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
                 return Some(Step::Advance);
             };
-            init_owner(&field, statics, opts, depth, report);
+            init_owner(&field, statics, opts, depth, report)?;
             let value = statics.get_field(&field);
             emu.push(value);
             pc + 1
         }
         OpCode::Ldsflda => {
             let field = static_field_operand(insn, generics)?;
-            init_owner(&field, statics, opts, depth, report);
+            init_owner(&field, statics, opts, depth, report)?;
             emu.push(Value::StaticRef(field));
             pc + 1
         }
         OpCode::Stsfld => {
             let value = emu.pop().value_copy();
             let field = static_field_operand(insn, generics)?;
-            init_owner(&field, statics, opts, depth, report);
+            init_owner(&field, statics, opts, depth, report)?;
             statics.set_field(&field, value);
             pc + 1
         }
