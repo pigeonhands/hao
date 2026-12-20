@@ -48,66 +48,20 @@ pub(super) fn static_field_operand(
     Some(StaticField::in_instantiation(field, type_args))
 }
 
-/// The in-module type a MemberRef's parent names: the type itself, or the
-/// generic definition of an instantiation of it (`Box`1<int>`). A type of
-/// another assembly isn't one: its members are modeled or left unknown.
-pub(super) fn member_ref_owner(
-    parent: &hao::dotnet::entries::MemberRefParent,
-) -> Option<Entry<hao::dotnet::entries::TypeDef>> {
-    use hao::dotnet::entries::MemberRefParent;
-    match parent {
-        MemberRefParent::TypeDef(t) => Some(t.clone()),
-        MemberRefParent::TypeSpec(spec) => match spec.get().signature.type_def_or_ref()? {
-            TypeDefOrRef::TypeDef(t) => Some(t.clone()),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// The FieldDef `token` names, directly or through a MemberRef on an
-/// in-module type (see [`member_ref_owner`]).
+/// in-module type, matched by name and type.
 pub(super) fn field_of(token: &MemberToken) -> Option<Entry<Field>> {
-    use hao::dotnet::signature::MemberRefSig;
     match token {
         MemberToken::Field(f) => Some(f.clone()),
-        MemberToken::MemberRef(r) => {
-            let r = r.get();
-            if !matches!(r.signature, MemberRefSig::Field(_)) {
-                return None;
-            }
-            let owner = member_ref_owner(&r.parent)?;
-            let owner = owner.get();
-            owner
-                .fields
-                .iter()
-                .find(|f| f.get().name == r.name)
-                .cloned()
-        }
+        MemberToken::MemberRef(r) => crate::member_resolve::resolve_field_ref(r),
         _ => None,
     }
 }
 
-/// The MethodDef a MemberRef to an in-module type's method names: by name,
-/// then the overload with the same parameter count and `this`.
+/// The MethodDef a MemberRef to an in-module type's method names, matched
+/// by name and full signature.
 pub(super) fn method_of_ref(r: &Entry<hao::dotnet::entries::MemberRef>) -> Option<Entry<Method>> {
-    use hao::dotnet::signature::MemberRefSig;
-    let r = r.get();
-    let MemberRefSig::Method(sig) = &r.signature else {
-        return None;
-    };
-    let owner = member_ref_owner(&r.parent)?;
-    let owner = owner.get();
-    owner
-        .methods
-        .iter()
-        .find(|m| {
-            let m = m.get();
-            m.name == r.name
-                && m.signature.params.len() == sig.params.len()
-                && m.signature.has_this() == sig.has_this()
-        })
-        .cloned()
+    crate::member_resolve::resolve_method_ref(r)
 }
 
 /// The object a `ldfld`/`stfld` operates on: a modeled object, or a value-type

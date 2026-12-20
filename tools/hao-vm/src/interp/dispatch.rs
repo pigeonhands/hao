@@ -2,7 +2,9 @@
 //! receiver's own type, found through its base types, not the method the
 //! token names.
 
-use hao::dotnet::entries::{Entry, MemberRef, Method, MethodDefOrRef, TypeDef, TypeDefOrRef};
+use hao::dotnet::entries::{
+    Entry, MemberRef, MemberRefParent, Method, MethodDefOrRef, TypeDef, TypeDefOrRef,
+};
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::dotnet::signature::{MethodSig, TypeSig};
 use hao::prelude::MethodFlags;
@@ -21,6 +23,9 @@ struct Named {
     /// The token, when it references the method (a BCL virtual, an interface
     /// method of another assembly).
     reference: Option<Entry<MemberRef>>,
+    /// The type arguments of the instantiation the token names it on
+    /// (`int` of `Base<int>::M`), which its signature's `!n` stand for.
+    type_args: Vec<TypeSig>,
 }
 
 impl Named {
@@ -37,6 +42,7 @@ impl Named {
                     def: Some(m.clone()),
                     owner: method.declaring_type.upgrade(),
                     reference: None,
+                    type_args: Vec::new(),
                 })
             }
             MemberToken::MemberRef(r) => {
@@ -44,69 +50,166 @@ impl Named {
                 if !signature.has_this() {
                     return None;
                 }
+                // A reference to a method of an in-module type names its
+                // definition, whose slot starts there.
+                let def = crate::member_resolve::resolve_method_ref(r);
+                let owner = def.as_ref().and_then(|d| d.get().declaring_type.upgrade());
                 Some(Named {
                     name: r.get().name.clone(),
                     signature,
-                    def: None,
-                    owner: None,
+                    def,
+                    owner,
                     reference: Some(r.clone()),
+                    type_args: parent_type_args(&r.get().parent),
                 })
             }
             _ => None,
         }
     }
 
-    fn same_signature(&self, method: &Method) -> bool {
+    /// The named method's signature with its type's parameters replaced by
+    /// `type_args`, or by those of the instantiation the token names.
+    fn signature_in(&self, owner_args: Option<&[TypeSig]>) -> MethodSig {
+        let args = owner_args.unwrap_or(&self.type_args);
+        instantiate_sig(&self.signature, args)
+    }
+
+    /// Whether `method`, declared on a type instantiated with `level_args`,
+    /// has the named method's name and signature, comparing both after
+    /// instantiating them (`M(int)` overrides `Base<int>`'s `M(!0)`).
+    fn same_signature(&self, method: &Method, level_args: &[TypeSig], named: &MethodSig) -> bool {
         method.name == self.name
-            && method.signature.params == self.signature.params
-            && method.signature.ret == self.signature.ret
+            && same_override_sig(&instantiate_sig(&method.signature, level_args), named)
     }
 
     /// Whether an explicit override (`.override`) declares this method.
-    fn is_declared_by(&self, declaration: &MethodDefOrRef) -> bool {
+    fn is_declared_by(&self, declaration: &MethodDefOrRef, named: &MethodSig) -> bool {
         match declaration {
             MethodDefOrRef::Method(m) => self.def.as_ref() == Some(m),
             MethodDefOrRef::MemberRef(r) => {
-                self.reference.as_ref() == Some(r)
-                    || (r.get().name == self.name
-                        && MemberToken::MemberRef(r.clone())
-                            .method_sig()
-                            .is_some_and(|sig| {
-                                sig.params == self.signature.params && sig.ret == self.signature.ret
-                            }))
+                if self.reference.as_ref() == Some(r) {
+                    return true;
+                }
+                let declared = r.get();
+                let Some(sig) = MemberToken::MemberRef(r.clone()).method_sig() else {
+                    return false;
+                };
+                declared.name == self.name
+                    && same_override_sig(
+                        &instantiate_sig(&sig, &parent_type_args(&declared.parent)),
+                        named,
+                    )
             }
         }
     }
 }
 
+/// Whether two instantiated method signatures are the same, as an override
+/// matches the method it overrides: parameter and return types.
+fn same_override_sig(a: &MethodSig, b: &MethodSig) -> bool {
+    a.params.len() == b.params.len()
+        && crate::member_resolve::same_type_sig(&a.ret, &b.ret)
+        && a.params
+            .iter()
+            .zip(&b.params)
+            .all(|(x, y)| crate::member_resolve::same_type_sig(x, y))
+}
+
+/// `sig` with its declaring type's parameters (`!n`) replaced by `type_args`.
+fn instantiate_sig(sig: &MethodSig, type_args: &[TypeSig]) -> MethodSig {
+    let open = sig.ret.is_open() || sig.params.iter().any(TypeSig::is_open);
+    if type_args.is_empty() || !open {
+        return sig.clone();
+    }
+    let mut sig = sig.clone();
+    sig.ret = sig.ret.instantiate(type_args, &[]);
+    for param in &mut sig.params {
+        *param = param.instantiate(type_args, &[]);
+    }
+    sig
+}
+
+/// The type arguments a member reference's parent instantiates its type
+/// with (`int` of `Base<int>`); empty for a type that isn't an instance.
+fn parent_type_args(parent: &MemberRefParent) -> Vec<TypeSig> {
+    match parent {
+        MemberRefParent::TypeSpec(spec) => match &spec.get().signature {
+            TypeSig::GenericInst { args, .. } => args.clone(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// One type of a receiver's chain: the type, and the type arguments it is
+/// instantiated with there (`[int]` for `Mid<T>` under `class Leaf : Mid<int>`).
+struct Level {
+    ty: Entry<TypeDef>,
+    type_args: Vec<TypeSig>,
+}
+
 /// The receiver's type and its in-module base types, most derived first,
-/// generic bases (`class NetInt : NetField<int>`) included.
-fn chain(ty: Entry<TypeDef>) -> Vec<Entry<TypeDef>> {
-    let mut chain = vec![ty];
-    while let Some(base) = chain.last().and_then(|t| {
-        t.get()
-            .extends
-            .as_ref()
-            .and_then(TypeDefOrRef::resolve_definition)
-    }) {
-        if chain.contains(&base) {
+/// generic bases (`class NetInt : NetField<int>`) included, each with the
+/// type arguments the receiver instantiates it with.
+fn chain(ty: Entry<TypeDef>, type_args: Vec<TypeSig>) -> Vec<Level> {
+    let mut chain = vec![Level { ty, type_args }];
+    loop {
+        let last = chain
+            .last()
+            .expect("the chain starts with the receiver's type");
+        let Some(extends) = last.ty.get().extends.clone() else {
+            break;
+        };
+        let Some(base) = extends.resolve_definition() else {
+            break;
+        };
+        if chain.iter().any(|level| level.ty == base) {
             break;
         }
-        chain.push(base);
+        let base_args = match &extends {
+            TypeDefOrRef::TypeSpec(spec) => match &spec.get().signature {
+                TypeSig::GenericInst { args, .. } => args
+                    .iter()
+                    .map(|arg| arg.instantiate(&last.type_args, &[]))
+                    .collect(),
+                _ => Vec::new(),
+            },
+            TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeRef(_) => Vec::new(),
+        };
+        chain.push(Level {
+            ty: base,
+            type_args: base_args,
+        });
     }
     chain
 }
 
-/// The virtual method of `ty` with the named method's name and signature.
-fn declared(ty: &Entry<TypeDef>, named: &Named) -> Option<Entry<Method>> {
-    ty.get()
+/// The virtual method of `level` with the named method's name and
+/// signature (`named`, already instantiated).
+fn declared(level: &Level, named: &Named, signature: &MethodSig) -> Option<Entry<Method>> {
+    level
+        .ty
+        .get()
         .methods
         .iter()
         .find(|m| {
             let m = m.get();
-            !m.is_static() && m.flags.contains(MethodFlags::Virtual) && named.same_signature(&m)
+            !m.is_static()
+                && m.flags.contains(MethodFlags::Virtual)
+                && named.same_signature(&m, &level.type_args, signature)
         })
         .cloned()
+}
+
+/// The method body an explicit override (`.override`) on `level` gives the
+/// named method.
+fn explicit(level: &Level, named: &Named, signature: &MethodSig) -> Option<Entry<Method>> {
+    level.ty.get().method_impls.iter().find_map(|i| {
+        match (&i.body, named.is_declared_by(&i.declaration, signature)) {
+            (MethodDefOrRef::Method(body), true) => Some(body.clone()),
+            _ => None,
+        }
+    })
 }
 
 /// The override a `callvirt` reaches on an in-module receiver, when it isn't
@@ -149,20 +252,19 @@ pub(super) fn override_named(
         def: None,
         owner: None,
         reference: None,
+        type_args: Vec::new(),
     };
     let object = match receiver {
         Value::Object(object) => object,
         boxed => boxed.boxed_object()?,
     };
-    let types = chain(object.borrow().ty.clone());
-    types.iter().find_map(|ty| {
-        let explicit = ty.get().method_impls.iter().find_map(|i| {
-            match (&i.body, named.is_declared_by(&i.declaration)) {
-                (MethodDefOrRef::Method(body), true) => Some(body.clone()),
-                _ => None,
-            }
-        });
-        explicit.or_else(|| declared(ty, &named))
+    let (ty, type_args) = {
+        let state = object.borrow();
+        (state.ty.clone(), state.type_args.clone())
+    };
+    let signature = named.signature_in(None);
+    chain(ty, type_args).iter().find_map(|level| {
+        explicit(level, &named, &signature).or_else(|| declared(level, &named, &signature))
     })
 }
 
@@ -175,7 +277,11 @@ pub(super) fn resolve(token: &MemberToken, receiver: &Value) -> Option<Entry<Met
         Value::Object(object) => object,
         boxed => boxed.boxed_object()?,
     };
-    let types = chain(object.borrow().ty.clone());
+    let (ty, type_args) = {
+        let state = object.borrow();
+        (state.ty.clone(), state.type_args.clone())
+    };
+    let types = chain(ty, type_args);
     // Where the named method's slot starts: an override above it can't apply,
     // and a `newslot` method below it starts an unrelated slot. A method of a
     // type outside the chain (an interface, a BCL class) is implemented
@@ -183,27 +289,24 @@ pub(super) fn resolve(token: &MemberToken, receiver: &Value) -> Option<Entry<Met
     let root = named
         .owner
         .as_ref()
-        .and_then(|owner| types.iter().position(|t| t == owner));
+        .and_then(|owner| types.iter().position(|level| &level.ty == owner));
+    // The named signature in the receiver's instantiation of its type, or in
+    // the instantiation the token names when the type is outside the chain.
+    let signature = named.signature_in(root.map(|root| types[root].type_args.as_slice()));
     let found = types.iter().enumerate().find_map(|(level, ty)| {
         if root.is_some_and(|root| level > root) {
             return None;
         }
-        let explicit = ty.get().method_impls.iter().find_map(|i| {
-            match (&i.body, named.is_declared_by(&i.declaration)) {
-                (MethodDefOrRef::Method(body), true) => Some(body.clone()),
-                _ => None,
-            }
-        });
-        if explicit.is_some() {
-            return explicit;
+        if let Some(body) = explicit(ty, &named, &signature) {
+            return Some(body);
         }
-        let method = declared(ty, &named)?;
+        let method = declared(ty, &named, &signature)?;
         // A `newslot` method between this one and the named slot starts a
         // slot of its own, which this method overrides instead.
         let hidden = root.is_some_and(|root| {
             types[level..root]
                 .iter()
-                .filter_map(|t| declared(t, &named))
+                .filter_map(|t| declared(t, &named, &signature))
                 .any(|m| m.get().flags.contains(MethodFlags::NewSlot))
         });
         (!hidden).then_some(method)

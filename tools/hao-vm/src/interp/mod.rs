@@ -16,7 +16,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use hao::dotnet::entries::{Entry, Field, Method, TypeDefOrRef};
+use hao::dotnet::entries::{Entry, Field, Method};
 use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::debug::{DebugAction, DebugHook, Frame};
