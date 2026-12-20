@@ -356,6 +356,46 @@ impl<T: WriteCSharp> WriteCSharp for Entry<T> {
     }
 }
 
+/// A nested generic type's enclosing types, outermost first, each with the
+/// number of type arguments it adds (from its `` `N `` suffix); `None` when
+/// it isn't nested or the counts don't add up to `arg_count`.
+fn nested_generic_chain(ty: &TypeDefOrRef, arg_count: usize) -> Option<Vec<(TypeDefOrRef, usize)>> {
+    let mut chain = vec![ty.clone()];
+    loop {
+        let outer = match chain.last()? {
+            TypeDefOrRef::TypeDef(t) => t.get().declaring_type.upgrade().map(TypeDefOrRef::TypeDef),
+            TypeDefOrRef::TypeRef(t) => match &t.get().scope {
+                Some(ResolutionScope::TypeRef(outer)) => Some(TypeDefOrRef::TypeRef(outer.clone())),
+                _ => None,
+            },
+            TypeDefOrRef::TypeSpec(_) => None,
+        };
+        // Malformed metadata can make nesting cycle.
+        match outer {
+            Some(outer) if chain.len() < 64 => chain.push(outer),
+            _ => break,
+        }
+    }
+    if chain.len() < 2 {
+        return None;
+    }
+    chain.reverse();
+    let arity = |t: &TypeDefOrRef| {
+        t.name()
+            .rsplit_once('`')
+            .and_then(|(_, n)| n.parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    let chain: Vec<(TypeDefOrRef, usize)> = chain
+        .into_iter()
+        .map(|t| {
+            let n = arity(&t);
+            (t, n)
+        })
+        .collect();
+    (chain.iter().map(|(_, n)| n).sum::<usize>() == arg_count).then_some(chain)
+}
+
 fn strip_arity(name: &str) -> &str {
     name.split_once('`').map_or(name, |(n, _)| n)
 }
@@ -437,6 +477,27 @@ impl WriteCSharp for TypeSig {
                 {
                     args[0].write_csharp(w)?;
                     return w.write_str("?");
+                }
+                if let Some(chain) = generic
+                    .type_def_or_ref()
+                    .and_then(|t| nested_generic_chain(t, args.len()))
+                {
+                    // `Outer<A>.Inner<B>`: each level takes its own arguments.
+                    let mut rest = args.as_slice();
+                    for (i, (level, arity)) in chain.iter().enumerate() {
+                        if i > 0 {
+                            w.write_str(".")?;
+                        }
+                        level.write_csharp(w)?;
+                        let (own, after) = rest.split_at(*arity);
+                        if !own.is_empty() {
+                            w.write_str("<")?;
+                            w.separated(own, ", ", |w, a| a.write_csharp(w))?;
+                            w.write_str(">")?;
+                        }
+                        rest = after;
+                    }
+                    return Ok(());
                 }
                 generic.write_csharp(w)?;
                 w.write_str("<")?;

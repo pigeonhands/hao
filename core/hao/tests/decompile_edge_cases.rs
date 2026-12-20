@@ -765,3 +765,33 @@ fn a_base_call_after_field_stores_stays_in_place() {
     let ctor = derived.add_method(Method::new_ctor(vec![TypeSig::INT32]).with_body(code(early)));
     assert_has(&ctor.decompile().unwrap().text, &[" : base(2)"]);
 }
+
+#[test]
+fn nested_generic_types_split_their_arguments() {
+    let outer = system_type("Ns", "Outer`1");
+    let inner = Entry::new(TypeRef {
+        namespace: String::new(),
+        name: "Inner`1".into(),
+        scope: Some(ResolutionScope::TypeRef(outer)),
+        ..Default::default()
+    });
+    let instance = TypeSig::GenericInst {
+        generic: Box::new(TypeSig::Class(TypeDefOrRef::TypeRef(inner))),
+        args: vec![TypeSig::INT32, TypeSig::STRING],
+    };
+    let body = MethodBody {
+        locals: vec![instance],
+        instructions: vec![
+            op(OpCode::Ldnull),
+            Instruction::stloc(0),
+            Instruction::ldloc(0),
+            Instruction::ldloc(0),
+            op(OpCode::Ceq),
+            op(OpCode::Pop),
+            Instruction::ret(),
+        ],
+        ..Default::default()
+    };
+    let text = decompile(vec![], TypeSig::VOID, body);
+    assert_has(&text, &["Outer<int>.Inner<string>"]);
+}
