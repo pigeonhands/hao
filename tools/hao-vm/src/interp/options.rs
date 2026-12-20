@@ -1,6 +1,7 @@
 //! Run configuration: execution limits, host capabilities and the options bundle.
 
 use super::*;
+use crate::purity::Purity;
 
 /// Instructions executed before giving up — guards loops and non-termination.
 pub const DEFAULT_BUDGET: usize = 1 << 20;
@@ -223,6 +224,11 @@ pub struct VmOptions<'a> {
     /// hold only what the caller put there (e.g. by running `.cctor`s itself),
     /// and a static no one wrote reads as `Unknown`.
     pub init_types: bool,
+    /// Whether the run may skip unmodeled calls, accept effects and read the
+    /// environment ([`Purity::Permissive`], the default), or stops on them
+    /// ([`Purity::Strict`]) so the value it computes depends only on its
+    /// arguments and the module. See [`purity`](crate::purity).
+    pub purity: Purity,
 }
 
 impl std::fmt::Debug for VmOptions<'_> {
@@ -233,6 +239,7 @@ impl std::fmt::Debug for VmOptions<'_> {
             .field("vm", &self.vm.is_some())
             .field("on_missing", &self.on_missing)
             .field("init_types", &self.init_types)
+            .field("purity", &self.purity)
             .finish()
     }
 }

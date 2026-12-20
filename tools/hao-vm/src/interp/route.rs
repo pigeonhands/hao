@@ -2,6 +2,7 @@
 //! the step and by intrinsics that call back into the interpreter.
 
 use super::*;
+use crate::purity::has_effect_or_reads_environment;
 use reentry::Reentry;
 
 /// A `call`, `callvirt` or `calli`: through a delegate or function pointer
@@ -32,6 +33,11 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         return called(result, emu, pending);
     }
     if let Some(method) = token.well_known_method() {
+        if has_effect_or_reads_environment(method)
+            && refuse_impure(opts, report, || Impurity::EffectOrEnvironment(method))
+        {
+            return None;
+        }
         let cells = static_cells(emu, insn, statics);
         let call = IntrinsicCall::new(emu, token, code, pc);
         let reentry = Reentry {
@@ -61,7 +67,14 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         }
         // A BCL method with no IL to interpret: consume its
         // arguments per the signature and yield Unknown.
-        None => intrinsics::unmodeled_call(insn, emu, false, report)?,
+        None => {
+            if refuse_impure(opts, report, || {
+                Impurity::Unmodeled(unmodeled_callee(token))
+            }) {
+                return None;
+            }
+            intrinsics::unmodeled_call(insn, emu, false, report)?
+        }
     }
     Some(Step::Advance)
 }

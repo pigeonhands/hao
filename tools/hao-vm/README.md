@@ -186,6 +186,37 @@ A value that isn't known doesn't stop a run by itself. An unmodeled call's resul
 in-module method's result that isn't known, is pushed as `Unknown`, and the run goes on until
 something depends on it: a branch on it, an index from it, a call it is the receiver of.
 
+## Strict pure evaluation
+
+That permissiveness suits folding, but not a caller that *replaces* a call with the value a run
+computed, such as an inliner or a string decrypter: a skipped `Console.WriteLine` would be
+dropped from the output, and `Environment.ProcessorCount` or `DateTime.Now` would be frozen to
+the host's default answer. Set `VmOptions::purity` to `Purity::Strict` (or call `eval_pure`)
+and the run stops on the first unmodeled call, call with an effect outside the run or that reads
+the environment (`has_effect_or_reads_environment` lists them: console and file IO, the
+environment, the clock, new GUIDs, sleeping, `AppendLine`'s platform newline, …), or P/Invoke
+call. `VmReport::impurity` and `VmError::Impure` say which:
+
+```rust
+use hao::dotnet::il::{Emitter, Instruction};
+use hao::prelude::well_known::ConsoleMethod;
+use hao::prelude::*;
+use hao_vm::{eval, eval_pure, Value};
+
+let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+let write = module.import_well_known_method(ConsoleMethod::WriteLineStr).unwrap();
+// Console.WriteLine("hi"); return 5;
+let body = Emitter::build(|e| {
+    e.ldstr("hi").emit(Instruction::call(write));
+    e.ldc_i4(5).ret();
+});
+assert_eq!(eval(&body, &[]), Some(Value::I32(5))); // the output is dropped
+assert_eq!(eval_pure(&body, &[]), None);           // so it can't replace the call
+```
+
+Modeled value computations (strings, math, collections, streams of the run's own, the
+module's manifest resources) still run.
+
 ## Capabilities — sandbox, override, trace
 
 A `Vm` decides, per opcode, how a run handles it, and you install it through
@@ -734,6 +765,7 @@ Runnable, each building its module in memory with `hao`:
 | `interp`     | the concrete, control-flow-following interpreter                      |
 | `vm`         | the `Vm` of per-opcode handles — sandbox, override, trace             |
 | `pinvoke`    | the `ExternHandler` hook for native (`[DllImport]`) calls             |
+| `purity`     | strict pure runs: stop on unmodeled calls, effects, environment reads |
 | `intrinsics` | the BCL methods modeled directly — the extension point for new support |
 | `opcodes`    | opcode classification driving interpretability                        |
 

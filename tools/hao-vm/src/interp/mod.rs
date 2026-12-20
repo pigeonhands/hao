@@ -23,6 +23,7 @@ use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
 use crate::intrinsics::{DefaultIntrinsics, Intrinsic, IntrinsicCall, Intrinsics};
 use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
+use crate::purity::{Impurity, Purity};
 pub use crate::statics::{StaticField, StaticStore};
 use crate::value::{Object, ObjectState, Value};
 use crate::vm::{OnMissing, OpCodeHandle, Vm};
@@ -82,6 +83,31 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
         &mut StaticStore::new(),
         0,
         &mut VmReport::default(),
+    )
+    .filter(Value::is_known)
+}
+
+/// Like [`eval`], but under [`Purity::Strict`](crate::Purity::Strict): `None`
+/// as well when the body (or a method it calls) reaches an unmodeled call, a
+/// call with an effect or that reads the environment, or a P/Invoke call. A
+/// value it returns can replace the call it was computed for.
+pub fn eval_pure(body: &MethodBody, args: &[Value]) -> Option<Value> {
+    if !is_interpretable(body) {
+        return None;
+    }
+    let opts = VmOptions {
+        purity: crate::Purity::Strict,
+        ..VmOptions::default()
+    };
+    let mut report = VmReport::default();
+    run(
+        None,
+        body,
+        args,
+        opts,
+        &mut StaticStore::new(),
+        0,
+        &mut report,
     )
     .filter(Value::is_known)
 }
@@ -222,6 +248,9 @@ pub struct VmReport {
     /// Where the run stopped: the first instruction that couldn't be
     /// interpreted, in the innermost frame (its callers stop because it did).
     pub stop: Option<Box<StopSite>>,
+    /// Set when a [`Purity::Strict`](crate::Purity::Strict) run stopped on a
+    /// call whose result or effect isn't the run's own.
+    pub impurity: Option<Box<Impurity>>,
 }
 
 /// The instruction a run stopped on (see [`VmReport::stop`]).
@@ -363,6 +392,9 @@ pub enum VmError {
     /// The method threw an exception it doesn't catch, described as
     /// `System.FormatException: bad input`.
     Threw(String),
+    /// A [`Purity::Strict`](crate::Purity::Strict) run reached a call whose
+    /// result or effect isn't the run's own (see [`VmReport::impurity`]).
+    Impure(Impurity),
 }
 
 impl std::fmt::Display for VmError {
@@ -377,6 +409,7 @@ impl std::fmt::Display for VmError {
                 Limit::HeapBytes => f.write_str("exceeded the heap budget"),
             },
             VmError::Threw(exception) => write!(f, "threw {exception}"),
+            VmError::Impure(impurity) => write!(f, "not pure: {impurity}"),
             VmError::MissingCapability(op) => {
                 write!(f, "opcode `{op}` is not enabled in this VM")
             }
@@ -425,6 +458,7 @@ pub fn run_method_explained_with(
         None if report.limit_hit.is_some() => {
             Err(VmError::LimitExceeded(report.limit_hit.unwrap()))
         }
+        None if report.impurity.is_some() => Err(VmError::Impure(*report.impurity.unwrap())),
         None if report.not_modeled.is_some() => {
             Err(VmError::NotModeled(report.not_modeled.unwrap()))
         }
@@ -913,6 +947,29 @@ fn drive(
         }
     }
     Exit::Bail
+}
+
+/// Under [`Purity::Strict`], records that the run reached `impurity` and
+/// returns `true`: the caller stops the run. Permissive runs go on.
+pub(crate) fn refuse_impure(
+    opts: VmOptions<'_>,
+    report: &mut VmReport,
+    impurity: impl FnOnce() -> Impurity,
+) -> bool {
+    if opts.purity != Purity::Strict {
+        return false;
+    }
+    report.impurity.get_or_insert_with(|| Box::new(impurity()));
+    true
+}
+
+/// The callee of a call no handler models, as [`VmReport::unmodeled_calls`]
+/// records it.
+pub(crate) fn unmodeled_callee(token: &MemberToken) -> UnmodeledCall {
+    match token.well_known_method() {
+        Some(method) => UnmodeledCall::WellKnown(method),
+        None => UnmodeledCall::Other(token.display_name()),
+    }
 }
 
 /// Adds what `emu` allocated during a step to the run's heap total, and the

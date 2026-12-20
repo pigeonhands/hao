@@ -234,6 +234,19 @@ pub(super) fn invoke(
         if !varargs.is_empty() {
             return CallEval::Unevaluable;
         }
+        if m.impl_map.is_some()
+            && refuse_impure(opts, report, || {
+                crate::Impurity::Extern(format!(
+                    "{}::{}",
+                    m.declaring_type
+                        .upgrade()
+                        .map_or_else(String::new, |t| t.get().full_name()),
+                    m.name
+                ))
+            })
+        {
+            return CallEval::Unevaluable;
+        }
         if let (Some(impl_map), Some(handler)) = (m.impl_map.as_ref(), opts.host.pinvoke) {
             let mut call_args = vec![Value::Unknown; argc];
             for slot in call_args.iter_mut().rev() {

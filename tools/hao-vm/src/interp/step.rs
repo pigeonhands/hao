@@ -297,6 +297,13 @@ pub(super) fn builtin_step_inner(
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
             if let Some(method) = token.well_known_method() {
+                if crate::purity::has_effect_or_reads_environment(method)
+                    && refuse_impure(opts, report, || {
+                        crate::Impurity::EffectOrEnvironment(method)
+                    })
+                {
+                    return None;
+                }
                 let call = IntrinsicCall::new(emu, token, code, pc);
                 let reentry = reentry::Reentry {
                     opts,
@@ -321,6 +328,11 @@ pub(super) fn builtin_step_inner(
                     CallEval::Value(_) | CallEval::Void => {}
                 }
             } else {
+                if refuse_impure(opts, report, || {
+                    crate::Impurity::Unmodeled(unmodeled_callee(token))
+                }) {
+                    return None;
+                }
                 intrinsics::unmodeled_call(insn, emu, true, report)?;
             }
             pc + 1
