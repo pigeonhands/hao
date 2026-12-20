@@ -50,8 +50,11 @@ mod tests;
 
 pub use call::callee_method;
 use call::*;
+pub(crate) use casts::instance_of;
+pub(crate) use delegates::{delegate_of, invocation_list};
 pub use delegates::{Delegate, FunctionPointer};
 pub use gate::{is_interpretable, is_interpretable_with_statics};
+pub(crate) use generics::type_token;
 pub use generics::Instantiation;
 pub use options::*;
 pub use step::builtin_step;

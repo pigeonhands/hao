@@ -22,7 +22,12 @@ pub(crate) struct Reentry<'c> {
 
 impl Reentry<'_> {
     /// Calls `method` on `receiver` (for an instance method) with `args`.
-    fn call(&mut self, method: MemberToken, receiver: Option<Value>, args: &[Value]) -> Invoked {
+    pub(crate) fn call(
+        &mut self,
+        method: MemberToken,
+        receiver: Option<Value>,
+        args: &[Value],
+    ) -> Invoked {
         let returns = method.method_sig().is_some_and(|sig| !sig.ret.is_void());
         let mut emu = Emulator::with_max_stack(0, 0, args.len() + 1);
         emu.concrete = true;
@@ -62,6 +67,30 @@ impl Reentry<'_> {
         }
     }
 
+    /// Runs `newobj constructor` on `args`: the new object, once its
+    /// constructor returned.
+    pub(crate) fn construct(&mut self, constructor: MemberToken, args: &[Value]) -> Invoked {
+        let mut emu = Emulator::with_max_stack(0, 0, args.len() + 1);
+        for value in args {
+            emu.push(value.clone().value_copy());
+        }
+        let insn = Instruction::new(OpCode::Newobj, Operand::Token(constructor));
+        let made = super::call::construct(
+            &insn,
+            &mut emu,
+            self.generics,
+            self.opts,
+            self.statics,
+            self.depth,
+            self.report,
+        );
+        match made {
+            CallEval::Void => Invoked::Value(emu.pop()),
+            CallEval::Threw(exception, pending) => Invoked::Threw(Thrown { exception, pending }),
+            CallEval::Value(_) | CallEval::Unevaluable => Invoked::Unevaluable,
+        }
+    }
+
     /// Takes `thrown` as a `catch` in the intrinsic would: the `finally`
     /// blocks it left run, and the exception is the caller's. `None` when one
     /// of them couldn't be run to the end.
@@ -70,11 +99,26 @@ impl Reentry<'_> {
     }
 
     /// Runs `delegate` (or a function pointer) on `args`.
+    /// A combined delegate calls each of its delegates in turn: the last
+    /// one's result comes back, and a throw stops the rest.
     pub(crate) fn invoke_delegate(&mut self, delegate: &Value, args: &[Value]) -> Invoked {
-        match delegates::callee(delegate) {
-            Some((method, target)) => self.call(method, target, args),
-            None => Invoked::Unevaluable,
+        if let Some((method, target)) = delegates::callee(delegate) {
+            return self.call(method, target, args);
         }
+        let Some(list) = delegates::invocation_list(delegate) else {
+            return Invoked::Unevaluable;
+        };
+        let mut last = Invoked::Unevaluable;
+        for single in &list {
+            last = match delegates::callee(single) {
+                Some((method, target)) => self.call(method, target, args),
+                None => Invoked::Unevaluable,
+            };
+            if !matches!(last, Invoked::Value(_) | Invoked::Void) {
+                break;
+            }
+        }
+        last
     }
 
     /// Runs `receiver`'s in-module override of `method`.

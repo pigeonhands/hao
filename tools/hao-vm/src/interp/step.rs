@@ -91,10 +91,18 @@ pub(super) fn builtin_step_inner(
                 .map(|l| l.0)
                 .unwrap_or(pc + 1)
         }
-        // A runtime handle we don't model as a value; its only consumer here
-        // is `InitializeArray`, which reads the field via the preceding ldtoken.
+        // A type's handle is its `Type` (`Type.GetTypeFromHandle` hands it
+        // back as it is). A method's or field's handle isn't a value: its
+        // consumers (`InitializeArray`, `GetMethodFromHandle`) read the
+        // member from this instruction.
         OpCode::Ldtoken => {
-            emu.push(Value::Unknown);
+            let ty = match &insn.operand {
+                Operand::Token(token) => token
+                    .as_type()
+                    .and_then(|ty| crate::RuntimeType::of_token(&ty)),
+                _ => None,
+            };
+            emu.push(ty.map_or(Value::Unknown, Value::Type));
             pc + 1
         }
         // The address of a local, as a `LocalRef` pointer: lets `initobj`

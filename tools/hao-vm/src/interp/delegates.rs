@@ -2,8 +2,11 @@
 //! delegate over a pointer, and the calls that go through one (`Invoke` on a
 //! delegate, `calli` on a pointer). A call through either runs as a plain
 //! `call` of the method it holds, so it reaches whatever a direct call does:
-//! an in-module method, an intrinsic, or an unmodeled BCL method.
+//! an in-module method, an intrinsic, or an unmodeled BCL method. A combined
+//! delegate (`Delegate.Combine`, an event's handlers) calls each of its
+//! delegates in turn and returns the last one's result.
 
+use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::dotnet::signature::TypeSig;
 
@@ -23,13 +26,39 @@ impl NativeObject for FunctionPointer {
     }
 }
 
-/// A delegate: a method and, for an instance method, the object it runs on.
+/// A delegate: a method and, for an instance method, the object it runs on;
+/// after `Delegate.Combine`, the delegates it calls in turn.
 #[derive(Debug, Clone)]
 pub struct Delegate {
-    /// The receiver, or `null` for a static method.
+    /// The delegate type it was made as (`System.Action`), when known.
+    pub delegate_type: Option<TypeDefOrRef>,
+    /// The receiver, or `null` for a static method. A combined delegate's is
+    /// its last delegate's, as `Target` reports.
     pub target: Value,
-    /// The method it calls.
+    /// The method it calls: a combined delegate's last delegate's.
     pub method: MemberToken,
+    /// For a combined delegate, the single delegates it calls, in order,
+    /// each the object `Combine` was given (so `Remove` and
+    /// `GetInvocationList` hand back the same references). Empty for a
+    /// single delegate.
+    pub invocation_list: Vec<Value>,
+}
+
+impl Delegate {
+    /// A delegate calling `method` on `target`.
+    pub fn single(delegate_type: Option<TypeDefOrRef>, target: Value, method: MemberToken) -> Self {
+        Delegate {
+            delegate_type,
+            target,
+            method,
+            invocation_list: Vec::new(),
+        }
+    }
+
+    /// Whether it calls more than one method.
+    pub fn is_multicast(&self) -> bool {
+        !self.invocation_list.is_empty()
+    }
 }
 
 impl NativeObject for Delegate {
@@ -38,12 +67,24 @@ impl NativeObject for Delegate {
     }
 }
 
-fn pointer_of(value: &Value) -> Option<MemberToken> {
-    value.with_native(|p: &FunctionPointer| p.method.clone())
+/// The single delegates `value` (a delegate) calls, in order: itself, for a
+/// single delegate.
+pub(crate) fn invocation_list(value: &Value) -> Option<Vec<Value>> {
+    let list = value.with_native(|d: &Delegate| d.invocation_list.clone())?;
+    Some(if list.is_empty() {
+        vec![value.clone()]
+    } else {
+        list
+    })
 }
 
-fn delegate_of(value: &Value) -> Option<Delegate> {
+/// A delegate's fields, if `value` is one.
+pub(crate) fn delegate_of(value: &Value) -> Option<Delegate> {
     value.with_native(|d: &Delegate| d.clone())
+}
+
+fn pointer_of(value: &Value) -> Option<MemberToken> {
+    value.with_native(|p: &FunctionPointer| p.method.clone())
 }
 
 /// `ldftn method`, or `ldvirtftn method` on the object it pops: the pointer
@@ -78,7 +119,8 @@ pub(super) fn construct(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     let method = pointer_of(emu.stack.last()?)?;
     emu.pop();
     let target = emu.pop();
-    emu.push(Value::Native(Native::new(Delegate { target, method })));
+    let delegate = Delegate::single(token.declaring_type(), target, method);
+    emu.push(Value::Native(Native::new(delegate)));
     Some(())
 }
 
@@ -90,10 +132,31 @@ pub(super) fn callee(value: &Value) -> Option<(MemberToken, Option<Value>)> {
         return Some((method, None));
     }
     let delegate = delegate_of(value)?;
+    if delegate.is_multicast() {
+        return None;
+    }
     let has_this = delegate.method.method_sig()?.has_this();
     // A static method with a target is closed over its first argument.
     let passes_target = has_this || delegate.target != Value::Null;
     Some((delegate.method, passes_target.then_some(delegate.target)))
+}
+
+/// The combined delegate an `Invoke` at `insn` calls, and the number of
+/// arguments it takes; `None` when `insn` isn't one.
+pub(super) fn multicast_invoke(insn: &Instruction, emu: &Emulator) -> Option<(Value, usize)> {
+    if !matches!(insn.opcode, OpCode::Callvirt | OpCode::Call) {
+        return None;
+    }
+    let Operand::Token(token) = &insn.operand else {
+        return None;
+    };
+    if token.name() != "Invoke" {
+        return None;
+    }
+    let argc = token.method_sig()?.params.len();
+    let receiver = emu.stack.get(emu.stack.len().checked_sub(argc + 1)?)?;
+    let multicast = receiver.with_native(|d: &Delegate| d.is_multicast())?;
+    multicast.then(|| (receiver.clone(), argc))
 }
 
 /// A call through a delegate or function pointer, as the `call` of its
@@ -118,6 +181,10 @@ pub(super) fn redirect(insn: &Instruction, emu: &mut Emulator) -> Option<Instruc
             let argc = token.method_sig()?.params.len();
             let receiver = emu.stack.len().checked_sub(argc + 1)?;
             let delegate = delegate_of(&emu.stack[receiver])?;
+            // A combined delegate calls each of its delegates in turn.
+            if delegate.is_multicast() {
+                return None;
+            }
             let target_sig = delegate.method.method_sig()?;
             // The target goes in the delegate's place for an instance method,
             // and for a static method closed over its first argument (one

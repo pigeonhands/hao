@@ -2,6 +2,7 @@
 //! the step and by intrinsics that call back into the interpreter.
 
 use super::*;
+use crate::intrinsics::Invoked;
 use crate::purity::has_effect_or_reads_environment;
 use reentry::Reentry;
 
@@ -17,6 +18,30 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     let report = &mut *ctx.report;
     let pending = &mut *ctx.pending;
     let generics = ctx.generics;
+    if let Some((delegate, argc)) = delegates::multicast_invoke(insn, emu) {
+        let args = emu.pop_many(argc);
+        emu.pop();
+        let returns = matches!(&insn.operand, Operand::Token(t) if t.method_sig().is_some_and(|s| !s.ret.is_void()));
+        let mut reentry = Reentry {
+            opts,
+            statics,
+            report,
+            depth,
+            generics,
+        };
+        return match reentry.invoke_delegate(&delegate, &args) {
+            Invoked::Value(value) if returns => {
+                emu.push(value);
+                Some(Step::Advance)
+            }
+            Invoked::Value(_) | Invoked::Void if !returns => Some(Step::Advance),
+            Invoked::Threw(thrown) => {
+                *pending = thrown.pending;
+                Some(Step::Throw(thrown.exception))
+            }
+            Invoked::Value(_) | Invoked::Void | Invoked::NoOverride | Invoked::Unevaluable => None,
+        };
+    }
     // A call through a delegate or function pointer runs as a call of
     // the method it holds.
     let redirected = delegates::redirect(insn, emu);

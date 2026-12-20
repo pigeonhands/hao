@@ -25,6 +25,7 @@ mod buffer;
 mod char;
 mod convert;
 mod decimal;
+mod delegate_members;
 mod environment;
 mod guid;
 mod integer;
@@ -32,10 +33,12 @@ mod math;
 mod number;
 mod string;
 mod time;
+mod type_members;
 mod value_struct;
 
 pub(crate) use guid::new_guid;
 pub(crate) use string::{newobj_string, pop_format_call};
+pub(crate) use type_members::{activator, member_name};
 pub(crate) use value_struct::render as render_value_struct;
 
 /// A `newobj` of a `System` struct held by value (`new DateTime(…)`).
@@ -91,6 +94,9 @@ pub(super) fn call(
         W::Int64(m) => integer(Kind::I64, member_of!(Int64Method, m), emu),
         W::UInt32(m) => integer(Kind::U32, member_of!(UInt32Method, m), emu),
         W::Byte(m) => integer(Kind::U8, member_of!(ByteMethod, m), emu),
+        W::Object(ObjectMethod::GetType) => type_members::get_type(emu),
+        W::Type(m) => type_members::call(m, emu),
+        W::Delegate(m) => delegate_members::call(m, emu),
         W::Object(ObjectMethod::Ctor) => {
             emu.pop(); // the receiver; the base constructor has no modeled effect
             Some(Intrinsic::Applied)
@@ -110,6 +116,7 @@ pub(super) fn call(
             Value::I64(n) => Value::Str(n.to_string()),
             Value::F64(n, _) => Value::Str(n.to_string()),
             Value::Bcl(value) => value_struct::render(&value).map_or(Value::Unknown, Value::Str),
+            Value::Type(ty) => ty.to_text().map_or(Value::Unknown, Value::Str),
             _ => Value::Unknown,
         })),
         // `HasFlag(flag)`: (this & flag) == flag. Enum values model as integers.

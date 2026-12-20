@@ -307,6 +307,8 @@ System.Runtime.CompilerServices.CallerMemberNameAttribute	System.Runtime	mscorli
 System.Runtime.CompilerServices.CompilationRelaxationsAttribute	System.Runtime	mscorlib
 System.Runtime.CompilerServices.CompilerGeneratedAttribute	System.Runtime	mscorlib
 System.Runtime.CompilerServices.ConditionalWeakTable`2	System.Runtime	mscorlib
+System.Runtime.CompilerServices.ConfiguredTaskAwaitable	System.Runtime	mscorlib
+System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1	System.Runtime	mscorlib
 System.Runtime.CompilerServices.DateTimeConstantAttribute	System.Runtime	mscorlib
 System.Runtime.CompilerServices.DecimalConstantAttribute	System.Runtime	mscorlib
 System.Runtime.CompilerServices.DefaultInterpolatedStringHandler	System.Runtime	-
@@ -335,10 +337,13 @@ System.Runtime.CompilerServices.RuntimeHelpers	System.Runtime	mscorlib
 System.Runtime.CompilerServices.SkipLocalsInitAttribute	System.Runtime	-
 System.Runtime.CompilerServices.StrongBox`1	System.Runtime	System.Core
 System.Runtime.CompilerServices.SuppressIldasmAttribute	System.Runtime	mscorlib
+System.Runtime.CompilerServices.TaskAwaiter	System.Runtime	mscorlib
+System.Runtime.CompilerServices.TaskAwaiter`1	System.Runtime	mscorlib
 System.Runtime.CompilerServices.TupleElementNamesAttribute	System.Runtime	mscorlib
 System.Runtime.CompilerServices.TypeForwardedToAttribute	System.Runtime	mscorlib
 System.Runtime.CompilerServices.Unsafe	System.Runtime	-
 System.Runtime.CompilerServices.UnsafeValueTypeAttribute	System.Runtime	mscorlib
+System.Runtime.CompilerServices.YieldAwaitable	System.Runtime	mscorlib
 System.Runtime.ExceptionServices.ExceptionDispatchInfo	System.Runtime	mscorlib
 System.Runtime.GCLatencyMode	System.Runtime	mscorlib
 System.Runtime.InteropServices.Architecture	System.Runtime	mscorlib

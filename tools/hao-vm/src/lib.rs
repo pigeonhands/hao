@@ -147,6 +147,7 @@ mod intrinsics;
 mod member_resolve;
 mod opcodes;
 mod raw;
+mod runtime_type;
 mod statics;
 mod storage;
 mod value_identity;
@@ -178,6 +179,7 @@ pub use pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 #[cfg(feature = "native")]
 pub use pinvoke_native::{native_type_of, value_from_native, MarshalError};
 pub use purity::{has_effect_or_reads_environment, Impurity, Purity};
+pub use runtime_type::{BaseType, RuntimeType};
 pub use value::{
     Array, ArrayEnumerator, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState,
     ObjectVirtual, TextEncoding, Value, VirtualDispatch,

@@ -269,7 +269,9 @@ fn is_shared_storage(value: &Value) -> bool {
         | Value::LocalRef(_)
         | Value::ArgRef(_)
         | Value::StaticRef(_)
-        | Value::Bcl(_) => false,
+        | Value::Bcl(_)
+        // A `System.Type` is immutable once made.
+        | Value::Type(_) => false,
     }
 }
 

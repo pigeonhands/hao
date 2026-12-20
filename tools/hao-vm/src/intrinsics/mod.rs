@@ -5,6 +5,7 @@
 //! [`unmodeled_call`].
 
 mod default;
+pub(crate) use default::tasks::wraps_task;
 mod handler;
 
 pub(crate) use default::{arg_iterator, exceptions};

@@ -423,6 +423,16 @@ method it holds, with the delegate's target as `this` for an instance method. So
 reaches an in-module method, a modeled BCL method or the unmodeled-call fallback, like a
 direct call.
 
+`Delegate.Combine` and `Remove` work as .NET's do, so an event's compiler-made `add_X` and
+`remove_X` accessors (a `Combine` in an `Interlocked.CompareExchange` loop) run. A combined
+delegate's `Invoke` calls each delegate in order and returns the last result; a throw stops
+the rest. `Remove` drops the last run of the removed delegate's list, gives back the source
+itself when nothing matches, and gives `null` once none are left. `Combine(null, d)` is `d`.
+Delegates of different types throw `ArgumentException`. Equality compares the lists
+(method and target), and `GetInvocationList`, `Target`, `Method`, `GetType()` and casts to
+the delegate type, `MulticastDelegate` and `Delegate` are known. A handler's
+`invoke_delegate` callback calls a combined delegate's methods the same way.
+
 ## Collections
 
 `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>` and `Stack<T>` are modeled as native
@@ -710,6 +720,56 @@ created, so each call differs and a run repeats; by default it is a version-4 GU
 
 Each member is a pure function of its inputs, so an unknown value gives an unknown result and
 the run goes on until something depends on it.
+
+## Types
+
+`typeof(T)` (`ldtoken` + `Type.GetTypeFromHandle`) and `GetType()` give a `System.Type` value,
+`Value::Type(RuntimeType)`. The runtime keeps one object per type, so two of the same type
+are the same reference: `a.GetType() == typeof(Foo)` is known, and a `Type` keys a
+`Dictionary`. Inside a generic method, `typeof(T)` is the argument the call made `T`.
+`GetType()` knows an in-module object's type (with a generic instance's arguments), a string,
+an array, a boxed value, a `decimal`/`DateTime`/`TimeSpan`/`Guid`, a `double` and an
+exception the runtime threw; `null.GetType()` throws `NullReferenceException`.
+
+Its members give what .NET 9 gives:
+- `Name`, `FullName`, `Namespace` and `ToString()`, e.g. `Game.Outer+Inner`, ``Box`1[T]`` for a
+  definition and ``Box`1[System.Int32]`` for an instance. A constructed generic's `FullName`
+  carries assembly versions, so it is unknown.
+- `BaseType` and the `IsClass`/`IsValueType`/`IsEnum`/`IsInterface`/`IsAbstract`/`IsSealed`/
+  `IsArray`/`IsGenericType`/`IsGenericTypeDefinition` flags, plus `GetElementType`.
+- `GetGenericTypeDefinition`, `GetGenericArguments`, `MakeGenericType` and `MakeArrayType`,
+  with .NET's exceptions for a non-generic type and the wrong number of arguments.
+- `IsAssignableFrom`, `IsSubclassOf` and `IsInstanceOfType`, by the walk `isinst` uses.
+
+Another assembly's type answers only what its name tells (a BCL type's base or interfaces
+aren't loaded); the rest is unknown. So is `GetHashCode`, which differs from run to run.
+Reflection lookups (`GetMethod`, `GetField`, `Assembly`) aren't modeled.
+`Activator.CreateInstance(type)` and `CreateInstance<T>()` run an in-module class's
+parameterless constructor, and give a value type's default.
+
+## Tasks and async methods
+
+An async method runs as .NET runs it with no synchronization context. Its stub's
+`AsyncTaskMethodBuilder.Start` runs the state machine's `MoveNext` up to the first await that
+isn't done. Awaiting a finished task carries straight on, so a chain that completes
+synchronously returns a finished `Task` with its result. An await that isn't done parks the
+machine on the task and the method returns its unfinished task. Completing that task
+(an awaited async method finishing, `TaskCompletionSource.SetResult`) resumes it inline,
+before the completing call returns. A struct state machine is resumed through a box that
+shares its fields, as .NET boxes it on the first suspension.
+
+`Task.Delay(n > 0)` and `Task.Yield()` wait on time and the scheduler, which a run doesn't
+have: a method awaiting one stays suspended and the run goes on. Blocking on an unfinished
+task (`Result`, `Wait()`, an awaiter's `GetResult`) would wait forever, so the run stops there.
+
+`Task.FromResult`, `FromException`, `FromCanceled`, `CompletedTask`, `Delay(0)`, the
+`IsCompleted`/`IsFaulted`/`IsCanceled`/`Status` members, `ConfigureAwait` and
+`TaskCompletionSource<T>` (`SetResult`, `SetException`, `SetCanceled` and their `TrySet`
+forms) give what .NET 9 gives. An awaiter's `GetResult` rethrows a faulted task's exception
+itself, while `Result` and `Wait()` throw an `AggregateException`. `GetResult` on a canceled
+task stops the run, since `TaskCanceledException` isn't modeled. An awaiter the VM doesn't model
+(an engine's signal awaiter) has an unknown `IsCompleted`, so the run stops at the branch on
+it. `ValueTask`, `WhenAll`/`WhenAny`, `ContinueWith` and `Task.Run` aren't modeled.
 
 ## Running a decoder with shared static state
 

@@ -32,6 +32,7 @@ impl PartialEq for Value {
             // (`ceq` compares them by identity, through `same_reference`).
             (V::Boxed(a), V::Boxed(b)) => a == b,
             (V::Bcl(a), V::Bcl(b)) => a == b,
+            (V::Type(a), V::Type(b)) => a == b,
             // Values of different kinds are never equal.
             _ => false,
         }
@@ -115,6 +116,7 @@ impl fmt::Debug for Value {
                 .field(&Shallow(&b.value))
                 .finish(),
             Value::Bcl(v) => f.debug_tuple("Bcl").field(v).finish(),
+            Value::Type(t) => f.debug_tuple("Type").field(t).finish(),
         }
     }
 }

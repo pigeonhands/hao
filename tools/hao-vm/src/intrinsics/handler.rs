@@ -160,6 +160,33 @@ impl<'c> IntrinsicCall<'c> {
         reentry.invoke_delegate(delegate, args)
     }
 
+    /// Calls `method` on `receiver` (for an instance method; a struct's by
+    /// a pointer to it) with `args`, as a `call` would: how an async
+    /// builder runs its state machine's `MoveNext`.
+    pub(crate) fn call_method(
+        &mut self,
+        method: MemberToken,
+        receiver: Option<Value>,
+        args: &[Value],
+    ) -> Invoked {
+        let Some(reentry) = self.reentry.as_mut() else {
+            return Invoked::Unevaluable;
+        };
+        self.called_back = true;
+        reentry.call(method, receiver, args)
+    }
+
+    /// Runs `newobj constructor` on `args` (an in-module type's constructor,
+    /// interpreted), as `Activator.CreateInstance` makes an object: the new
+    /// object, or how the constructor ended.
+    pub fn construct(&mut self, constructor: MemberToken, args: &[Value]) -> Invoked {
+        let Some(reentry) = self.reentry.as_mut() else {
+            return Invoked::Unevaluable;
+        };
+        self.called_back = true;
+        reentry.construct(constructor, args)
+    }
+
     /// Catches an exception a callback threw, as a `catch` inside the modeled
     /// method would (`List.Sort` wraps a comparison's exception in its own):
     /// the `finally` blocks it left inside the callback run now, and the

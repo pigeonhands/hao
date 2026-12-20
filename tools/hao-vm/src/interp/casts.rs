@@ -26,7 +26,7 @@ pub(super) fn cast_target(insn: &Instruction) -> Option<TypeDefOrRef> {
 
 /// Whether `value` is an instance of `target`; `None` where that isn't known.
 /// `null` and `Unknown` are the callers' to handle.
-pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> {
+pub(crate) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> {
     if target.is_system_type(SystemType::Object) {
         return match value {
             Value::Str(_)
@@ -36,6 +36,7 @@ pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
             | Value::Boxed(_)
             | Value::Encoding(_)
             | Value::Bcl(_)
+            | Value::Type(_)
             | Value::I32(_)
             | Value::I64(_)
             | Value::F64(..) => Some(true),
@@ -97,8 +98,27 @@ pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
         Value::Boxed(b) if matches!(b.value, Value::Object(_)) => instance_of(&b.value, target),
         Value::Boxed(b) => boxed_instance_of(&b.ty, target),
         Value::Native(_) => {
+            if let Some(delegate) = super::delegates::delegate_of(value) {
+                return delegate_instance_of(&delegate, target);
+            }
             let exception = exceptions::exception_of(value)?;
             exceptions::exception_instance_of(exception.ty, target)
+        }
+        // A `Type` is a `MemberInfo`; it implements BCL interfaces only, never
+        // an in-module type.
+        Value::Type(_) => {
+            if target.is_system_type(SystemType::Type)
+                || target.well_known()
+                    == Some(WellKnown::SystemReflection(
+                        hao::prelude::well_known::SystemReflectionType::MemberInfo,
+                    ))
+            {
+                Some(true)
+            } else if target.resolve().is_some() || target.is_system_type(SystemType::String) {
+                Some(false)
+            } else {
+                None
+            }
         }
         Value::I32(_) | Value::I64(_) | Value::F64(..) => {
             if target.is_system_type(SystemType::ValueType) {
@@ -245,4 +265,26 @@ fn primitive(value: &Value, target: &TypeDefOrRef) -> Option<bool> {
         ) => Some(false),
         _ => None,
     }
+}
+
+/// Whether a delegate is an instance of `target`: its own delegate type,
+/// `MulticastDelegate`, `Delegate` or `object`; never another in-module type.
+fn delegate_instance_of(
+    delegate: &super::delegates::Delegate,
+    target: &TypeDefOrRef,
+) -> Option<bool> {
+    if target.is_system_type(SystemType::Object)
+        || target.is_system_type(SystemType::Delegate)
+        || target.is_system_type(SystemType::MulticastDelegate)
+    {
+        return Some(true);
+    }
+    let own = crate::RuntimeType::of_token(delegate.delegate_type.as_ref()?)?;
+    let wanted = crate::RuntimeType::of_token(target)?;
+    if own == wanted {
+        return Some(true);
+    }
+    // A delegate type is sealed: anything else in this module isn't one of
+    // its bases. A BCL interface (`ICloneable`) may be.
+    target.resolve().is_some().then_some(false)
 }
