@@ -27,6 +27,7 @@
 //! highlighting and navigation.
 
 mod decompile;
+mod identifiers;
 mod il;
 mod spans;
 
@@ -290,7 +291,7 @@ impl<'a, W: Write> CSharpWriter<'a, W> {
             if w.options.full_names && !namespace.is_empty() {
                 write!(w, "{}.", namespace)?;
             }
-            w.write_str(strip_arity(name))
+            w.write_str(&identifiers::identifier(strip_arity(name)))
         })
     }
 
@@ -746,7 +747,7 @@ impl WriteCSharp for Field {
         }
         self.signature.ty.write_csharp(w)?;
         w.write_str(" ")?;
-        w.decl_name(SpanKind::Field, &self.name)?;
+        w.decl_name(SpanKind::Field, &identifiers::identifier(&self.name))?;
         if let Some(constant) = &self.constant {
             w.write_str(" = ")?;
             write_constant(w, constant)?;
@@ -821,12 +822,13 @@ fn write_method<W: Write>(
     } else {
         m.signature.ret.write_csharp(w)?;
         w.write_str(" ")?;
-        w.decl_name(SpanKind::Method, &m.name)?;
+        w.decl_name(SpanKind::Method, &identifiers::identifier(&m.name))?;
         write_generic_params(w, &m.generic_params)?;
     }
     w.member = None;
 
     w.write_str("(")?;
+    let param_names = identifiers::param_names(m);
     w.separated(m.signature.params.iter().enumerate(), ", ", |w, (i, ty)| {
         let flags = m
             .param(i as u16 + 1)
@@ -849,7 +851,7 @@ fn write_method<W: Write>(
             ty => ty.write_csharp(w)?,
         }
         w.write_str(" ")?;
-        w.span(SpanKind::Param, None, &m.param_name(i))
+        w.span(SpanKind::Param, None, &param_names[i])
     })?;
     if !m.signature.varargs.is_empty() {
         w.write_str(", ")?;
@@ -906,7 +908,11 @@ impl WriteCSharp for Property {
             .or(self.setter.as_ref())
             .map(|m| SpanTarget::Member(MemberToken::Method(m.clone())));
         if self.signature.params.is_empty() {
-            w.span(SpanKind::Property, target, &self.name)?;
+            w.span(
+                SpanKind::Property,
+                target,
+                &identifiers::identifier(&self.name),
+            )?;
             w.write_str(" {")?;
         } else {
             w.span(SpanKind::Keyword, target, "this")?;

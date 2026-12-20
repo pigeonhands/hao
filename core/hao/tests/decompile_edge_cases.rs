@@ -422,3 +422,73 @@ fn field_constants_are_csharp_literals() {
         ],
     );
 }
+
+#[test]
+fn keyword_empty_and_duplicate_names_are_made_valid() {
+    let (module, ty) = module_and_type();
+    let field = ty.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "int",
+        FieldSig::new(TypeSig::INT32),
+    ));
+    let mut method = Method::new(
+        MethodFlags::Public | MethodFlags::Static,
+        "M",
+        MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32; 4]),
+    );
+    for (sequence, name) in [(1, "class"), (2, ""), (3, "x"), (4, "x")] {
+        method.params.push(Entry::new(Param::new(sequence, name)));
+    }
+    let mut instructions = Vec::new();
+    for arg in 0..4 {
+        instructions.push(Instruction::ldarg(arg));
+        instructions.push(Instruction::new(
+            OpCode::Stsfld,
+            Operand::Token(MemberToken::Field(field.clone())),
+        ));
+    }
+    instructions.push(Instruction::ret());
+    method.body = Some(code(instructions));
+    let method = ty.add_method(method);
+    let text = method.decompile().unwrap().text;
+    assert_has(
+        &text,
+        &[
+            "M(int @class, int arg1, int x, int x2)",
+            "@int = @class;",
+            "@int = arg1;",
+            "@int = x;",
+            "@int = x2;",
+        ],
+    );
+    assert_has(&module.to_csharp(), &["public static int @int;"]);
+}
+
+#[test]
+fn a_static_field_named_like_a_variable_is_qualified() {
+    let (_module, ty) = module_and_type();
+    let field = ty.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "num",
+        FieldSig::new(TypeSig::INT32),
+    ));
+    let body = MethodBody {
+        locals: vec![TypeSig::INT32],
+        instructions: vec![
+            Instruction::ldc_i4(5),
+            Instruction::stloc(0),
+            Instruction::ldloc(0),
+            Instruction::ldloc(0),
+            op(OpCode::Add),
+            Instruction::new(
+                OpCode::Stsfld,
+                Operand::Token(MemberToken::Field(field.clone())),
+            ),
+            Instruction::ret(),
+        ],
+        ..Default::default()
+    };
+    let method = static_method(&ty, vec![], TypeSig::VOID, body);
+    let text = method.decompile().unwrap().text;
+    assert_has(&text, &["C.num = num + num;"]);
+}

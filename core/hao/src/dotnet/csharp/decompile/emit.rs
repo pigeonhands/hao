@@ -10,7 +10,7 @@ use super::{
     types::{declaring_type, member_name, Types},
 };
 use crate::dotnet::{
-    csharp::{CSharpWriter, SpanKind, SpanTarget, WriteCSharp},
+    csharp::{identifiers::identifier, CSharpWriter, SpanKind, SpanTarget, WriteCSharp},
     entries::{Entry, TypeDef, TypeDefOrRef},
     il::MemberToken,
     signature::{PrimitiveType, TypeSig},
@@ -167,8 +167,11 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
     }
 
     fn member(&mut self, kind: SpanKind, token: &MemberToken, name: &str) -> fmt::Result {
-        self.w
-            .span(kind, Some(SpanTarget::Member(token.clone())), name)
+        self.w.span(
+            kind,
+            Some(SpanTarget::Member(token.clone())),
+            &identifier(name),
+        )
     }
 
     fn is_this_type(&self, t: &TypeDefOrRef) -> bool {
@@ -215,6 +218,12 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
         Ok(())
     }
 
+    /// Whether a local or parameter is called `name`.
+    fn is_variable_name(&self, name: &str) -> bool {
+        let name = identifier(name);
+        self.names.vars.values().any(|v| *v == name) || self.names.args.values().any(|v| *v == name)
+    }
+
     /// `target.` or `Type.` before a member, or nothing for this type's
     /// members and `this`.
     fn qualifier(
@@ -225,9 +234,7 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
     ) -> fmt::Result {
         match target {
             Some(t) if self.is_this(t) => {
-                let clash = self.names.vars.values().any(|v| v == name)
-                    || self.names.args.values().any(|v| v == name);
-                if clash {
+                if self.is_variable_name(name) {
                     self.kw("this")?;
                     self.text(".")?;
                 }
@@ -238,7 +245,8 @@ impl<W: Write> Emitter<'_, '_, '_, W> {
                 self.text(".")
             }
             None => match declaring_type(member) {
-                Some(t) if !self.is_this_type(&t) => {
+                // A variable of the same name hides this type's static member.
+                Some(t) if !self.is_this_type(&t) || self.is_variable_name(name) => {
                     self.ty(&t)?;
                     self.text(".")
                 }
