@@ -36,7 +36,9 @@ const SORT_DEPENDENT_TABLES: &[MetadataTable] = &[
 ///
 /// The seam runs after hao has already sorted the tables, so each affected
 /// table is *reversed* into a non-sorted order rather than restored to its
-/// original insertion order; the anti-parser intent is identical.
+/// original insertion order; the anti-parser intent is identical. Columns that
+/// index a reversed table (custom-attribute parents, generic-parameter
+/// constraint owners) are renumbered so they still reach the same rows.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UnsortedTablesHook;
 

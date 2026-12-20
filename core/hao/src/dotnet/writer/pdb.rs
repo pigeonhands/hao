@@ -203,7 +203,14 @@ impl ModuleWriter<'_> {
             &blobs,
             &guids,
         );
-        let pdb_id = pdb_id_from(&tables);
+        let pdb_id = pdb_id_from(&[
+            &tables,
+            &strings.data,
+            &user_strings.data,
+            &guids.data,
+            &blobs.data,
+            &entry_point.to_le_bytes(),
+        ]);
 
         // #Pdb: the id, the entry-point token, the referenced type-system tables
         // and their row counts. LocalScope.Method references MethodDef, so when
@@ -456,12 +463,14 @@ fn encode_compressed_i32(buf: &mut Vec<u8>, value: i32) -> Result<()> {
     Ok(())
 }
 
-/// A deterministic (non-cryptographic) 20-byte PDB id folded from `bytes`, so
-/// the PE's debug directory and the PDB agree and a re-write is reproducible.
-fn pdb_id_from(bytes: &[u8]) -> [u8; 20] {
+/// A deterministic (non-cryptographic) 20-byte PDB id folded from `parts` (every
+/// stream's content), so the PE's debug directory and the PDB agree, a re-write
+/// is reproducible, and any change to the PDB changes its id.
+fn pdb_id_from(parts: &[&[u8]]) -> [u8; 20] {
     let mut id = [0u8; 20];
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for (i, &b) in bytes.iter().enumerate() {
+    let bytes = parts.iter().flat_map(|part| part.iter());
+    for (i, &b) in bytes.enumerate() {
         h ^= b as u64;
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
         id[i % 20] ^= (h >> ((i % 8) * 8)) as u8;

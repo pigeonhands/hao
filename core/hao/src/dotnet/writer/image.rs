@@ -84,6 +84,13 @@ pub(crate) fn write_module_and_pdb(
             "mixed mode assemblies (vtable fixups) are not supported",
         ));
     }
+    if cor20.flags.contains(Cor20Flags::NATIVE_ENTRYPOINT) {
+        // The entry point is then a native code RVA inside the section the
+        // rewrite rebuilds, so it would point into unrelated data.
+        return Err(err(
+            "images with a native entry point (COR20 NATIVE_ENTRYPOINT) are not supported",
+        ));
+    }
 
     let mut image = resolve_base_image(module, base)?;
     let loc = locate_content(&image)?;
@@ -99,7 +106,13 @@ pub(crate) fn write_module_and_pdb(
     // RIDs just assigned, so build it now (before the metadata seam mutates the
     // PE-side tables). Its 20-byte id is echoed into the PE's debug directory.
     let pdb = match &options.pdb_path {
-        Some(_) => writer.write_portable_pdb(0)?,
+        Some(_) => {
+            let entry_point = match &module.entry_point {
+                Some(method) => 0x0600_0000 | writer.method_rid(method)?,
+                None => 0,
+            };
+            writer.write_portable_pdb(entry_point)?
+        }
         None => None,
     };
     let debug_id = match (&options.pdb_path, &pdb) {
@@ -144,16 +157,32 @@ pub(crate) fn write_module_and_pdb(
 
     let mut bytes = image.write_file().map_err(HaoError::PeError)?;
 
-    // Strong-name sign over the serialized image, after the certificate and the
-    // signature slot are already zero, then write the reversed signature in and
-    // fix the checksum. Done before the hook, whose trailer must not be hashed.
+    // Strong-name sign the serialized image (the certificate is stripped and
+    // the slot reserved as zero), then let each hook edit the bytes. A hook
+    // that changes signed content (headers, section data) gets the image
+    // re-signed before the next hook sees it; appending a trailer after the
+    // last section leaves the signature, which doesn't cover it, alone.
     #[cfg(feature = "signing")]
-    if let (Some((rva, _)), Some(key)) = (section.sign_slot, options.signing_key.as_ref()) {
-        bytes = apply_strong_name(&mut image, bytes, rva, key, module)?;
-    }
+    let mut signer = match (section.sign_slot, options.signing_key.as_ref()) {
+        (Some((rva, _)), Some(key)) => {
+            let public_key = module
+                .assembly
+                .as_ref()
+                .map(|a| a.get().public_key.clone())
+                .unwrap_or_default();
+            let mut signer = signing::StrongNameSigner::new(key, &public_key, rva);
+            signer.sign(&mut bytes)?;
+            Some(signer)
+        }
+        _ => None,
+    };
 
     for slot in options.hooks.iter_mut() {
         slot.as_mut().on_image_bytes(&mut bytes)?;
+        #[cfg(feature = "signing")]
+        if let Some(signer) = signer.as_mut() {
+            signer.resign_if_changed(&mut bytes)?;
+        }
     }
     Ok((bytes, pdb.map(|(pdb_bytes, _id)| pdb_bytes)))
 }
@@ -236,7 +265,7 @@ fn assemble_section_data(
     data.extend_from_slice(&writer.resources);
     data.resize(align_up(data.len(), 4), 0);
 
-    let metadata = writer.metadata();
+    let metadata = writer.metadata()?;
     let metadata_rva = section_rva + data.len() as u32;
     let metadata_len = metadata.len() as u32;
     data.extend_from_slice(&metadata);
@@ -413,13 +442,12 @@ fn patch_cor20(
             dirs.base_relocation_table = ImageDataDirectory::default();
         }
     }
-    if !cor20.flags.contains(Cor20Flags::NATIVE_ENTRYPOINT) {
-        cor20.entrypoint_token_or_rva = match &module.entry_point {
-            Some(m) => 0x0600_0000 | writer.method_rid(m)?,
-            None if cor20.entrypoint_token_or_rva >> 24 == 0x26 => cor20.entrypoint_token_or_rva,
-            None => 0,
-        };
-    }
+    // `write_module_and_pdb` refuses NATIVE_ENTRYPOINT, so this is a token.
+    cor20.entrypoint_token_or_rva = match &module.entry_point {
+        Some(m) => 0x0600_0000 | writer.method_rid(m)?,
+        None if cor20.entrypoint_token_or_rva >> 24 == 0x26 => cor20.entrypoint_token_or_rva,
+        None => 0,
+    };
     Ok(())
 }
 
@@ -432,6 +460,8 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
         .coff_header
         .characteristics
         .contains(ImageFileCharacteristics::FILE_DLL);
+    let entry_size = if is_pe32_plus { 8u32 } else { 4 };
+    let original_iat = image.optional_header.data_directories.ita.virtual_address;
     let section = image
         .sections
         .find_rva_mut(loc.cor20_rva as usize)
@@ -439,8 +469,18 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
     section.virtual_size = 0;
     section.data.truncate(loc.content_offset);
     section.data.extend_from_slice(data);
-    let import_dir_rva = if loc.has_imports {
-        Some(rebuild_imports(section, is_pe32_plus, is_dll))
+    // Reuse the conventional IAT slot at the section start only when the
+    // original image put it there and the COR20 header doesn't share those
+    // bytes; otherwise the IAT goes into the rebuilt import block.
+    let iat_at_section_start = original_iat == section.virtual_address
+        && loc.cor20_rva >= section.virtual_address + entry_size * 2;
+    let imports = if loc.has_imports {
+        Some(rebuild_imports(
+            section,
+            is_pe32_plus,
+            is_dll,
+            iat_at_section_start,
+        ))
     } else {
         None
     };
@@ -450,9 +490,9 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
     // truncation above. Rebuild it after the import directory, matching dnlib's
     // ModuleWriter layout.
     let has_entry = image.optional_header.standard_fields.address_of_entry_point != 0;
-    let stub_info = if loc.has_imports && has_entry {
+    let stub_info = if imports.is_some() && has_entry {
         let image_base = image.optional_header.windows_specific_fields.image_base();
-        let iat_rva = section.virtual_address; // IAT is at the start of the section
+        let iat_rva = imports.as_ref().map_or(0, |i| i.iat_rva);
         let (entry_rva, abs_addr_rva) = if is_pe32_plus {
             write_startup_stub_x64(section, image_base, iat_rva)
         } else {
@@ -472,20 +512,15 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
     fix_section_overlaps(image, section_alignment);
 
     image.optional_header.data_directories.debug = ImageDataDirectory::default();
-    if let Some(import_rva) = import_dir_rva {
-        let entry_size = if is_pe32_plus { 8usize } else { 4 };
-        let iat_va = image
-            .sections
-            .find_rva(loc.cor20_rva as usize)
-            .ok_or_else(|| err("CLR runtime header section disappeared"))?
-            .virtual_address;
+    if let Some(imports) = imports {
+        // The import section is the stub section, which never moves.
         image.optional_header.data_directories.import_table = ImageDataDirectory {
-            virtual_address: import_rva,
+            virtual_address: imports.directory_rva,
             size: 40,
         };
         image.optional_header.data_directories.ita = ImageDataDirectory {
-            virtual_address: iat_va,
-            size: (entry_size * 2) as u32,
+            virtual_address: imports.iat_rva,
+            size: entry_size * 2,
         };
     }
 
@@ -494,59 +529,6 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
         rebuild_reloc(image, abs_addr_rva, is_pe32_plus);
     }
     Ok(())
-}
-
-/// The file offset of the 4-byte optional-header checksum field.
-#[cfg(feature = "signing")]
-fn checksum_offset(image: &PEImageDef) -> usize {
-    // e_lfanew + "PE\0\0" (4) + COFF header (20) + 64 bytes into the optional
-    // header, where CheckSum sits in both PE32 and PE32+.
-    image.dos_header.e_lfanew as usize + 4 + 20 + 64
-}
-
-/// Signs the already-serialized `bytes` (or delay-signs) and returns the final
-/// image. The strong-name hash excludes the checksum field, the stripped
-/// certificate directory and the zeroed signature slot; the signature is stored
-/// byte-reversed at `rva` and the PE checksum recomputed over the result.
-#[cfg(feature = "signing")]
-fn apply_strong_name(
-    image: &mut PEImageDef,
-    mut bytes: Vec<u8>,
-    rva: u32,
-    key: &signing::SnkKey,
-    module: &Module,
-) -> Result<Vec<u8>> {
-    use pewter::pe::definition::pe_checksum;
-
-    let checksum_at = checksum_offset(image);
-    if checksum_at + 4 > bytes.len() {
-        return Err(err("checksum field is outside the image"));
-    }
-
-    if key.can_sign() {
-        // Hash the image with the checksum field zeroed (the slot is already
-        // zero and the certificate already stripped), then sign.
-        let mut to_hash = bytes;
-        to_hash[checksum_at..checksum_at + 4].fill(0);
-        let alg_id = module
-            .assembly
-            .as_ref()
-            .map_or(0x8004, |a| a.get().hash_alg_id);
-        let signature = key.sign(signing::SnHash::from_alg_id(alg_id), &to_hash)?;
-
-        let mut reversed = signature;
-        reversed.reverse();
-        image
-            .write_at_rva(rva, &reversed)
-            .map_err(HaoError::PeError)?;
-        bytes = image.write_file().map_err(HaoError::PeError)?;
-    }
-
-    // Recompute the checksum over the final bytes (the loader checks it even on
-    // a delay-signed image).
-    let checksum = pe_checksum(&bytes, checksum_at);
-    bytes[checksum_at..checksum_at + 4].copy_from_slice(&checksum.to_le_bytes());
-    Ok(bytes)
 }
 
 /// The result of a [`write_with_debug`](Module::write_with_debug): the PE image

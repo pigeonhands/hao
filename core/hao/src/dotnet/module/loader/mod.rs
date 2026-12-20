@@ -561,7 +561,7 @@ impl BodyResolver for Loader<'_> {
         })
     }
 
-    fn user_string(&self, token: u32) -> Result<String> {
+    fn user_string(&self, token: u32) -> Result<Vec<u16>> {
         if token >> 24 != 0x70 {
             return Err(HaoError::InvalidToken(token));
         }
@@ -569,7 +569,7 @@ impl BodyResolver for Loader<'_> {
             .user_strings_stream
             .as_ref()
             .ok_or(HaoError::BadImageFormat("No user strings stream (#US)"))?
-            .read_string(token & 0x00FF_FFFF)
+            .read_utf16(token & 0x00FF_FFFF)
     }
 
     fn stand_alone_sig(&self, token: u32) -> Result<StandAloneSig> {

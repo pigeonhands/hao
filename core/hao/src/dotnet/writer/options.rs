@@ -17,6 +17,12 @@ use crate::error::Result;
 /// are ignored by the CLR loader, so appending is safe).
 pub trait WriterHook {
     /// Called with the final serialized image, before it is returned.
+    ///
+    /// On a strong-name-signed write the image is already signed when this
+    /// runs. If the hook changes bytes the signature covers (the headers or
+    /// any section's data) the image is re-signed before the next hook runs;
+    /// bytes appended after the last section are not covered, so a trailer
+    /// leaves the signature as it was.
     fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> Result<()> {
         let _ = bytes;
         Ok(())

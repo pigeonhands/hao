@@ -414,6 +414,11 @@ pub enum Operand {
     Token(MemberToken),
     /// A string literal, for `ldstr`.
     String(String),
+    /// A `ldstr` literal that isn't valid UTF-16 (it holds an unpaired
+    /// surrogate, as string-encrypting obfuscators often produce), kept as its
+    /// raw UTF-16 code units so it round-trips exactly. The reader yields this
+    /// only for such literals; every valid one is a [`String`](Self::String).
+    RawString(Vec<u16>),
     /// The call-site signature of `calli`.
     Sig(MethodSig),
 }

@@ -43,16 +43,23 @@ impl<'a> UserStringsStream<'a> {
     }
 
     /// Reads the string at `offset`, the low 24 bits of an `ldstr` token. Invalid
-    /// UTF-16 is replaced with U+FFFD.
+    /// UTF-16 is replaced with U+FFFD; use [`read_utf16`](Self::read_utf16) to
+    /// keep it.
     pub fn read_string(&self, offset: u32) -> Result<String> {
+        Ok(String::from_utf16_lossy(&self.read_utf16(offset)?))
+    }
+
+    /// Reads the string at `offset` as its raw UTF-16 code units, without
+    /// validating them (a literal may hold an unpaired surrogate). The trailing
+    /// flag byte is not included.
+    pub fn read_utf16(&self, offset: u32) -> Result<Vec<u16>> {
         let data = read_length_prefixed(self.heap_data, offset, "#US")?;
-        let units: Vec<u16> = data
+        Ok(data
             .as_chunks::<2>()
             .0
             .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        Ok(String::from_utf16_lossy(&units))
+            .collect())
     }
 }
 

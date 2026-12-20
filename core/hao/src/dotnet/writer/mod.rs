@@ -1024,8 +1024,10 @@ impl<'m> ModuleWriter<'m> {
         // so the keys live in one place. Leaving them unsorted is a
         // (runtime-tolerated) trick that trips naive parsers; it is reached
         // through the seam (see `UnsortedTablesHook`), which reorders them
-        // *after* this sort.
+        // *after* this sort. InterfaceImpl goes first: sorting it renumbers the
+        // CustomAttribute parents that point at it, before those are sorted.
         for table in [
+            MetadataTable::InterfaceImpl,
             MetadataTable::Constant,
             MetadataTable::CustomAttribute,
             MetadataTable::FieldMarshal,
@@ -1084,7 +1086,7 @@ impl<'m> ModuleWriter<'m> {
         }
     }
 
-    fn tables_stream(&self) -> Vec<u8> {
+    fn tables_stream(&self) -> Result<Vec<u8>> {
         let rows = self.table_rows();
         let coded = CodedTokenSizes::from_header(&rows);
         let mut flags = MDStreamFlags::empty();
@@ -1103,6 +1105,7 @@ impl<'m> ModuleWriter<'m> {
             rows: &rows,
             flags,
             coded: &coded,
+            overflow: None,
         };
 
         let r = &self.rows;
@@ -1171,6 +1174,18 @@ impl<'m> ModuleWriter<'m> {
             0x2C => generic_param_constraint,
         }
 
+        if let Some(value) = w.overflow {
+            // Readers size an index column from the target's row count alone,
+            // so a table of exactly 0xFFFF rows gets 2-byte indexes and the
+            // one-past-the-end start of an empty trailing run (0x10000) has no
+            // encoding.
+            return Err(err(format!(
+                "metadata index {value:#x} does not fit its 2-byte column (an \
+                 empty member run after a table of exactly 65535 rows, or an \
+                 out-of-range edit)"
+            )));
+        }
+
         // The advertised SORTED mask; `UnsortedTablesHook` clears the bits of
         // tables it leaves unsorted, to keep the header honest.
         let sorted = self.sorted_mask;
@@ -1183,7 +1198,7 @@ impl<'m> ModuleWriter<'m> {
             out.extend_from_slice(&count.to_le_bytes());
         }
         out.extend_from_slice(&w.buf);
-        out
+        Ok(out)
     }
 
     /// Borrows the assembled rows and heaps as a [`MetadataEdit`], the handle
@@ -1201,14 +1216,14 @@ impl<'m> ModuleWriter<'m> {
         }
     }
 
-    pub(super) fn metadata(&mut self) -> Vec<u8> {
+    pub(super) fn metadata(&mut self) -> Result<Vec<u8>> {
         let mut version = self.module.runtime_version.as_bytes().to_vec();
         version.push(0);
 
         // The heaps aren't read after their stream is built, so move their
         // backing buffers out instead of cloning them.
         let standard: [(Cow<'static, str>, Vec<u8>); 5] = [
-            (Cow::Borrowed("#~"), pad4(self.tables_stream())),
+            (Cow::Borrowed("#~"), pad4(self.tables_stream()?)),
             (
                 Cow::Borrowed("#Strings"),
                 pad4(std::mem::take(&mut self.strings.data)),
@@ -1227,7 +1242,7 @@ impl<'m> ModuleWriter<'m> {
         if self.extra_streams.is_empty() && self.leading_streams.is_empty() {
             // The common no-hook path: emit the fixed five streams directly,
             // with no owned stream list to allocate.
-            serialize_metadata_root(&version, &standard)
+            Ok(serialize_metadata_root(&version, &standard))
         } else {
             // Streams requested through the mid-build seam. Only this path
             // builds an owned list. Order: `#~`, then any leading (decoy)
@@ -1245,7 +1260,7 @@ impl<'m> ModuleWriter<'m> {
             for (name, data) in std::mem::take(&mut self.extra_streams) {
                 streams.push((Cow::Owned(name), pad4(data)));
             }
-            serialize_metadata_root(&version, &streams)
+            Ok(serialize_metadata_root(&version, &streams))
         }
     }
 }
@@ -1304,6 +1319,17 @@ impl TokenEncoder for ModuleWriter<'_> {
     }
 }
 
+impl ModuleWriter<'_> {
+    /// The `ldstr` token for `#US` `offset`, once the heap is known to still
+    /// fit the token's 24-bit offset.
+    fn user_string_token(&self, offset: u32) -> Result<u32> {
+        if self.user_strings.len() > 0x00FF_FFFF {
+            return Err(err("#US heap is too large"));
+        }
+        Ok(0x7000_0000 | offset)
+    }
+}
+
 impl BodyEncoder for ModuleWriter<'_> {
     fn member_token(&mut self, token: &MemberToken) -> Result<u32> {
         Ok(match token {
@@ -1319,10 +1345,12 @@ impl BodyEncoder for ModuleWriter<'_> {
 
     fn user_string(&mut self, value: &str) -> Result<u32> {
         let offset = self.user_strings.add(value);
-        if self.user_strings.len() > 0x00FF_FFFF {
-            return Err(err("#US heap is too large"));
-        }
-        Ok(0x7000_0000 | offset)
+        self.user_string_token(offset)
+    }
+
+    fn user_string_utf16(&mut self, units: &[u16]) -> Result<u32> {
+        let offset = self.user_strings.add_utf16(units);
+        self.user_string_token(offset)
     }
 
     fn method_sig_token(&mut self, sig: &MethodSig) -> Result<u32> {

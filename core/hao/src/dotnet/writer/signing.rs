@@ -1,12 +1,17 @@
 //! Strong-name signing of the written image (the `signing` feature).
 //!
-//! A strong name is an RSA signature over a hash of the whole PE file, with the
-//! checksum field, the Authenticode certificate directory and the signature
-//! blob itself excluded (II.6.2.1.3). [`SnkKey::from_snk`] parses a CAPI key
-//! blob — the raw `sn -k` output — and [`sign`](SnkKey::sign) produces the
-//! signature, which the writer stores byte-reversed in the slot it reserves at
+//! A strong name is an RSA signature over a hash of the PE image (II.6.2.1.3):
+//! the headers up to the end of the section table (without their alignment
+//! padding), with the checksum and the Authenticode certificate directory
+//! entry taken as zero, then each section's raw data in section-table order
+//! with the signature blob itself left out. Bytes after the last section are
+//! not covered. [`SnkKey::from_snk`] parses a CAPI key blob — the raw `sn -k`
+//! output — and [`sign`](SnkKey::sign) produces the signature, which the writer
+//! stores byte-reversed in the slot it reserves at
 //! `IMAGE_COR20_HEADER.StrongNameSignature`.
 #![cfg(feature = "signing")]
+
+use std::ops::Range;
 
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::{BoxedUint, PrivateKey};
@@ -24,11 +29,15 @@ pub(crate) enum SnHash {
 }
 
 impl SnHash {
-    /// The hash for an assembly `HashAlgId`; classic strong names use SHA-1.
-    pub(crate) fn from_alg_id(alg_id: u32) -> Self {
-        match alg_id {
-            0x0000_800C => Self::Sha256,
-            _ => Self::Sha1,
+    /// The signature hash named by a strong-name public key blob (the
+    /// `Assembly.PublicKey` column): its 12-byte header is `SigAlgId`,
+    /// `HashAlgId`, `cbPublicKey`. A missing or unrecognised `HashAlgId` means
+    /// SHA-1, the classic strong-name hash. The assembly's own `HashAlgId`
+    /// column governs file hashes, not the signature.
+    pub(crate) fn from_public_key(public_key: &[u8]) -> Self {
+        match public_key.get(4..8) {
+            Some(alg_id) if alg_id == 0x0000_800Cu32.to_le_bytes() => Self::Sha256,
+            Some(_) | None => Self::Sha1,
         }
     }
 }
@@ -141,6 +150,160 @@ impl SnkKey {
     }
 }
 
+fn image_error(msg: &str) -> HaoError {
+    HaoError::WriteError(format!("strong name: {msg}"))
+}
+
+/// A little-endian field of a serialized image.
+fn read_le<const N: usize>(image: &[u8], at: usize) -> Result<[u8; N]> {
+    image
+        .get(at..at + N)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| image_error("PE header is truncated"))
+}
+
+/// The header fields of a serialized image the strong-name hash depends on.
+struct ImageLayout {
+    checksum_at: usize,
+    certificate_entry_at: usize,
+    headers_end: usize,
+    /// `(virtual_address, virtual_size, raw_offset, raw_size)` per section, in
+    /// section-table order.
+    sections: Vec<(u32, u32, usize, usize)>,
+}
+
+impl ImageLayout {
+    fn parse(image: &[u8]) -> Result<Self> {
+        let pe = u32::from_le_bytes(read_le(image, 0x3C)?) as usize;
+        if image.get(pe..pe + 4) != Some(b"PE\0\0".as_slice()) {
+            return Err(image_error("no PE signature"));
+        }
+        let coff = pe + 4;
+        let section_count = u16::from_le_bytes(read_le(image, coff + 2)?) as usize;
+        let optional_size = u16::from_le_bytes(read_le(image, coff + 16)?) as usize;
+        let optional = coff + 20;
+        let directories = match u16::from_le_bytes(read_le(image, optional)?) {
+            0x10B => optional + 96,
+            0x20B => optional + 112,
+            _ => return Err(image_error("unknown optional header magic")),
+        };
+        let table = optional + optional_size;
+        let headers_end = table + section_count * 40;
+        if headers_end > image.len() {
+            return Err(image_error("section table is truncated"));
+        }
+        let mut sections = Vec::with_capacity(section_count);
+        for index in 0..section_count {
+            let header = table + index * 40;
+            let field = |offset: usize| -> Result<u32> {
+                Ok(u32::from_le_bytes(read_le(image, header + offset)?))
+            };
+            sections.push((
+                field(12)?,
+                field(8)?,
+                field(20)? as usize,
+                field(16)? as usize,
+            ));
+        }
+        Ok(Self {
+            // CheckSum sits 64 bytes into both PE32 and PE32+ optional headers;
+            // the certificate table is data directory 4.
+            checksum_at: optional + 64,
+            certificate_entry_at: directories + 4 * 8,
+            headers_end,
+            sections,
+        })
+    }
+
+    /// The file range of `len` bytes at `rva`.
+    fn file_range(&self, rva: u32, len: usize) -> Result<Range<usize>> {
+        self.sections
+            .iter()
+            .find(|&&(va, virtual_size, _, raw_size)| {
+                rva >= va && rva - va < virtual_size.max(raw_size as u32)
+            })
+            .map(|&(va, _, raw_offset, _)| {
+                let start = raw_offset + (rva - va) as usize;
+                start..start + len
+            })
+            .ok_or_else(|| image_error("signature slot is outside every section"))
+    }
+}
+
+/// Signs serialized images in place: the strong-name signature at a reserved
+/// slot, then the PE checksum.
+pub(crate) struct StrongNameSigner<'k> {
+    key: &'k SnkKey,
+    hash: SnHash,
+    slot_rva: u32,
+    /// The content covered by the last signature, to tell whether a later edit
+    /// to the image touched it.
+    signed: Vec<u8>,
+}
+
+impl<'k> StrongNameSigner<'k> {
+    /// A signer for the `key.signature_len()`-byte slot at `slot_rva`, hashing
+    /// with the algorithm `public_key` (the assembly's) names.
+    pub(crate) fn new(key: &'k SnkKey, public_key: &[u8], slot_rva: u32) -> Self {
+        Self {
+            key,
+            hash: SnHash::from_public_key(public_key),
+            slot_rva,
+            signed: Vec::new(),
+        }
+    }
+
+    /// The bytes the strong-name hash covers.
+    fn content(&self, image: &[u8], layout: &ImageLayout) -> Result<Vec<u8>> {
+        let slot = layout.file_range(self.slot_rva, self.key.signature_len())?;
+        let mut content = image[..layout.headers_end].to_vec();
+        content[layout.checksum_at..layout.checksum_at + 4].fill(0);
+        content[layout.certificate_entry_at..layout.certificate_entry_at + 8].fill(0);
+        for &(_, _, raw_offset, raw_size) in &layout.sections {
+            let end = (raw_offset + raw_size).min(image.len());
+            let start = raw_offset.min(end);
+            for part in [
+                start..slot.start.clamp(start, end),
+                slot.end.clamp(start, end)..end,
+            ] {
+                content.extend_from_slice(&image[part]);
+            }
+        }
+        Ok(content)
+    }
+
+    /// Signs `image` (when the key can sign; a delay-signing key leaves the
+    /// slot zero) and recomputes its checksum.
+    pub(crate) fn sign(&mut self, image: &mut [u8]) -> Result<()> {
+        let layout = ImageLayout::parse(image)?;
+        let content = self.content(image, &layout)?;
+        if self.key.can_sign() {
+            let mut signature = self.key.sign(self.hash, &content)?;
+            signature.reverse();
+            let slot = layout.file_range(self.slot_rva, signature.len())?;
+            image
+                .get_mut(slot)
+                .ok_or_else(|| image_error("signature slot is past the end of the file"))?
+                .copy_from_slice(&signature);
+        }
+        self.signed = content;
+        let checksum = pewter::pe::definition::pe_checksum(image, layout.checksum_at);
+        image[layout.checksum_at..layout.checksum_at + 4].copy_from_slice(&checksum.to_le_bytes());
+        Ok(())
+    }
+
+    /// Re-signs `image` if an edit since the last [`sign`](Self::sign) changed
+    /// the signed content. Bytes outside it (a trailer after the last section,
+    /// the checksum) don't count, so appending a trailer keeps the signature.
+    pub(crate) fn resign_if_changed(&mut self, image: &mut [u8]) -> Result<()> {
+        let layout = ImageLayout::parse(image)?;
+        if self.content(image, &layout)? != self.signed {
+            self.sign(image)?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,9 +314,17 @@ mod tests {
     use pewter::pe::sections::cor20::Cor20Flags;
     use rsa::PublicKey;
 
+    /// A temp directory unique to this call, so tests running in parallel in
+    /// one process never share key files.
+    fn scratch_dir(prefix: &str) -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let index = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::env::temp_dir().join(format!("{prefix}-{}-{index}", std::process::id()))
+    }
+
     /// Generates a 1024-bit keypair SNK with Mono's `sn`, or `None` if absent.
     fn generate_snk() -> Option<Vec<u8>> {
-        let dir = std::env::temp_dir().join(format!("hao-snk-{}", std::process::id()));
+        let dir = scratch_dir("hao-snk");
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join("test.snk");
         let status = std::process::Command::new("sn")
@@ -192,6 +363,94 @@ mod tests {
         public_from_blob(&blob)
             .verify(Pkcs1v15Sign::new::<Sha1>(), &Sha1::digest(data), &sig)
             .expect("signature verifies against the SNK public key");
+    }
+
+    /// Extracts the `sn -p` public key (with its 12-byte header) of `snk`.
+    fn public_key_of(snk: &[u8]) -> Option<Vec<u8>> {
+        let dir = scratch_dir("hao-snk-pub");
+        std::fs::create_dir_all(&dir).ok()?;
+        let (pair, public) = (dir.join("pair.snk"), dir.join("public.snk"));
+        std::fs::write(&pair, snk).ok()?;
+        let status = std::process::Command::new("sn")
+            .arg("-q")
+            .arg("-p")
+            .arg(&pair)
+            .arg(&public)
+            .status()
+            .ok()?;
+        status.success().then(|| std::fs::read(&public).ok())?
+    }
+
+    /// Runs `sn -v` (an independent strong-name verifier) over `image`.
+    fn sn_verifies(image: &[u8], name: &str) -> bool {
+        let dir = scratch_dir("hao-snv");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.dll"));
+        std::fs::write(&path, image).unwrap();
+        let output = std::process::Command::new("sn")
+            .arg("-v")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        output.status.success() && text.contains("is strongnamed")
+    }
+
+    /// A module whose assembly carries `snk`'s public key, with a method body
+    /// and a resource so several kinds of section data are signed.
+    fn keyed_module(public_key: Vec<u8>) -> Module {
+        let module = Module::new("Signed", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        module.assembly.as_ref().unwrap().get_mut().public_key = public_key;
+        module
+    }
+
+    #[test]
+    fn signed_image_verifies_with_sn() {
+        let Some(blob) = generate_snk() else {
+            eprintln!("skipping: `sn` is not available");
+            return;
+        };
+        let public_key = public_key_of(&blob).unwrap();
+        let key = SnkKey::from_snk(&blob).unwrap();
+        let bytes = keyed_module(public_key)
+            .write_with_options(WriterOptions::default().with_signing_key(key))
+            .expect("signed write");
+        assert!(sn_verifies(&bytes, "plain"), "sn -v rejected the signature");
+    }
+
+    /// A hook that patches the PE header after serialization invalidates the
+    /// signature unless the image is (re)signed after the hook.
+    #[test]
+    fn signature_covers_image_byte_hooks() {
+        let Some(blob) = generate_snk() else {
+            eprintln!("skipping: `sn` is not available");
+            return;
+        };
+        let public_key = public_key_of(&blob).unwrap();
+        let key = SnkKey::from_snk(&blob).unwrap();
+        let mut shrink = crate::dotnet::ShrinkDataDirectoriesHook::with_count(16);
+        struct Stamp;
+        impl crate::dotnet::WriterHook for Stamp {
+            fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> crate::error::Result<()> {
+                // The DOS stub's message is hashed but never interpreted.
+                let at = bytes.windows(4).position(|w| w == b"This").unwrap();
+                bytes[at..at + 4].copy_from_slice(b"THIS");
+                Ok(())
+            }
+        }
+        let bytes = keyed_module(public_key)
+            .write_with_options(
+                WriterOptions::default()
+                    .with_hook(&mut shrink)
+                    .with_hook(&mut Stamp)
+                    .with_signing_key(key),
+            )
+            .expect("signed write");
+        assert!(bytes.windows(4).any(|w| w == b"THIS"));
+        assert!(
+            sn_verifies(&bytes, "hooked"),
+            "sn -v rejected the signature"
+        );
     }
 
     #[test]

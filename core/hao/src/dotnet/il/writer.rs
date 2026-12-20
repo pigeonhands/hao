@@ -6,6 +6,9 @@ use crate::error::{HaoError, Result};
 pub(crate) trait BodyEncoder {
     fn member_token(&mut self, token: &MemberToken) -> Result<u32>;
     fn user_string(&mut self, value: &str) -> Result<u32>;
+    /// Interns a literal given as raw UTF-16 code units (which need not be
+    /// valid UTF-16).
+    fn user_string_utf16(&mut self, units: &[u16]) -> Result<u32>;
     fn method_sig_token(&mut self, sig: &MethodSig) -> Result<u32>;
     fn locals_token(&mut self, locals: &[TypeSig]) -> Result<u32>;
 }
@@ -90,6 +93,9 @@ pub(crate) fn encode_body(
             ) => code.extend_from_slice(&encoder.member_token(token)?.to_le_bytes()),
             (OperandType::String, Operand::String(s)) => {
                 code.extend_from_slice(&encoder.user_string(s)?.to_le_bytes())
+            }
+            (OperandType::String, Operand::RawString(units)) => {
+                code.extend_from_slice(&encoder.user_string_utf16(units)?.to_le_bytes())
             }
             (OperandType::Sig, Operand::Sig(sig)) => {
                 code.extend_from_slice(&encoder.method_sig_token(sig)?.to_le_bytes())
@@ -523,6 +529,9 @@ mod tests {
         fn user_string(&mut self, _: &str) -> Result<u32> {
             Err(HaoError::WriteError("no tokens in test".into()))
         }
+        fn user_string_utf16(&mut self, _: &[u16]) -> Result<u32> {
+            Err(HaoError::WriteError("no tokens in test".into()))
+        }
         fn method_sig_token(&mut self, _: &MethodSig) -> Result<u32> {
             Err(HaoError::WriteError("no tokens in test".into()))
         }
@@ -535,7 +544,7 @@ mod tests {
         fn member_token(&self, _: u32) -> Result<MemberToken> {
             Err(HaoError::InvalidMethodBody("no tokens in test", 0))
         }
-        fn user_string(&self, _: u32) -> Result<String> {
+        fn user_string(&self, _: u32) -> Result<Vec<u16>> {
             Err(HaoError::InvalidMethodBody("no tokens in test", 0))
         }
         fn stand_alone_sig(&self, _: u32) -> Result<crate::dotnet::signature::StandAloneSig> {

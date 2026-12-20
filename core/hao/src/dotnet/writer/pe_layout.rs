@@ -47,6 +47,10 @@ pub(super) fn fix_section_overlaps(image: &mut PEImageDef, section_alignment: us
         return;
     }
 
+    // Resource data entries hold RVAs of their own; rebase them before the
+    // resource directory itself is relocated, while its RVA is still the old one.
+    rebase_resource_tree(image, &deltas);
+
     // Adjust data directories that point into moved sections.
     relocate_data_directories(&mut image.optional_header.data_directories, &deltas);
 
@@ -65,6 +69,70 @@ pub(super) fn fix_section_overlaps(image: &mut PEImageDef, section_alignment: us
                 image.optional_header.standard_fields.address_of_entry_point =
                     new_va + (entry - old_va);
                 break;
+            }
+        }
+    }
+}
+
+/// Maps `rva` through the section moves in `deltas`, or `None` if it lies in
+/// no moved section.
+fn moved_rva(rva: u32, deltas: &[(u32, u32, u32)]) -> Option<u32> {
+    deltas
+        .iter()
+        .find(|&&(old_va, _, old_vsize)| rva >= old_va && rva < old_va.saturating_add(old_vsize))
+        .map(|&(old_va, new_va, _)| new_va + (rva - old_va))
+}
+
+/// Rebases the `OffsetToData` RVA of every `IMAGE_RESOURCE_DATA_ENTRY` in the
+/// resource tree that points into a moved section. Directory and entry offsets
+/// inside the tree are relative to its root and stay valid as-is. The walk
+/// visits each directory once, so a malformed (cyclic) tree can't loop.
+fn rebase_resource_tree(image: &mut PEImageDef, deltas: &[(u32, u32, u32)]) {
+    let root = image.optional_header.data_directories.resource_table;
+    if root.is_null() {
+        return;
+    }
+    let root_rva = moved_rva(root.virtual_address, deltas).unwrap_or(root.virtual_address);
+    let Some(section) = image.sections.find_rva_mut(root_rva as usize) else {
+        return;
+    };
+    let start = (root_rva - section.virtual_address) as usize;
+    let Some(tree) = section.data.get_mut(start..) else {
+        return;
+    };
+
+    let read_u16 = |tree: &[u8], at: usize| {
+        tree.get(at..at + 2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]) as usize)
+    };
+    let read_u32 = |tree: &[u8], at: usize| {
+        tree.get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+
+    let mut visited = std::collections::HashSet::new();
+    let mut pending = vec![0usize];
+    while let Some(directory) = pending.pop() {
+        if !visited.insert(directory) {
+            continue;
+        }
+        let (Some(named), Some(ids)) = (
+            read_u16(tree, directory + 12),
+            read_u16(tree, directory + 14),
+        ) else {
+            continue;
+        };
+        for index in 0..named + ids {
+            let Some(target) = read_u32(tree, directory + 16 + index * 8 + 4) else {
+                break;
+            };
+            if target & 0x8000_0000 != 0 {
+                pending.push((target & 0x7FFF_FFFF) as usize);
+                continue;
+            }
+            let entry = target as usize;
+            if let Some(new_rva) = read_u32(tree, entry).and_then(|rva| moved_rva(rva, deltas)) {
+                tree[entry..entry + 4].copy_from_slice(&new_rva.to_le_bytes());
             }
         }
     }
@@ -106,9 +174,23 @@ fn import_entry_name(is_dll: bool) -> &'static [u8] {
     }
 }
 
-/// Builds the import directory (IDT + ILT + hint/name + DLL name) and fills the
-/// IAT at the section start. Returns the RVA of the import directory table.
-pub(super) fn rebuild_imports(section: &mut SectionHeap, is_pe32_plus: bool, is_dll: bool) -> u32 {
+/// Where [`rebuild_imports`] put the import directory and the import address
+/// table.
+pub(super) struct RebuiltImports {
+    pub directory_rva: u32,
+    pub iat_rva: u32,
+}
+
+/// Builds the import directory (IDT + ILT + hint/name + DLL name) at the end of
+/// `section`, plus its two-entry IAT: at the section start when
+/// `iat_at_section_start` (the conventional slot, which the caller has checked
+/// is free), otherwise after the rest of the block.
+pub(super) fn rebuild_imports(
+    section: &mut SectionHeap,
+    is_pe32_plus: bool,
+    is_dll: bool,
+    iat_at_section_start: bool,
+) -> RebuiltImports {
     section.data.resize(align_up(section.data.len(), 4), 0);
 
     let section_va = section.virtual_address;
@@ -121,16 +203,23 @@ pub(super) fn rebuild_imports(section: &mut SectionHeap, is_pe32_plus: bool, is_
     let ilt_offset = 40usize;
     let hint_name_offset = ilt_offset + entry_size * 2;
     let dll_name_offset = align_up(hint_name_offset + 2 + name.len(), 2);
-    let total = dll_name_offset + b"mscoree.dll\0".len();
+    let names_end = dll_name_offset + b"mscoree.dll\0".len();
+    let (iat_offset, total) = if iat_at_section_start {
+        (None, names_end)
+    } else {
+        let iat_offset = align_up(names_end, entry_size);
+        (Some(iat_offset), iat_offset + entry_size * 2)
+    };
 
     let ilt_rva = block_rva + ilt_offset as u32;
     let hint_name_rva = block_rva + hint_name_offset as u32;
     let dll_name_rva = block_rva + dll_name_offset as u32;
+    let iat_rva = iat_offset.map_or(section_va, |offset| block_rva + offset as u32);
 
     let mut block = vec![0u8; total];
     block[0..4].copy_from_slice(&ilt_rva.to_le_bytes());
     block[12..16].copy_from_slice(&dll_name_rva.to_le_bytes());
-    block[16..20].copy_from_slice(&section_va.to_le_bytes());
+    block[16..20].copy_from_slice(&iat_rva.to_le_bytes());
 
     if is_pe32_plus {
         block[ilt_offset..ilt_offset + 8].copy_from_slice(&(hint_name_rva as u64).to_le_bytes());
@@ -144,15 +233,21 @@ pub(super) fn rebuild_imports(section: &mut SectionHeap, is_pe32_plus: bool, is_
 
     section.data.extend_from_slice(&block);
 
+    // The IAT starts out as a copy of the lookup table: the hint/name RVA, then
+    // the null terminator.
+    let iat = (iat_rva - section_va) as usize;
     if is_pe32_plus {
-        section.data[0..8].copy_from_slice(&(hint_name_rva as u64).to_le_bytes());
-        section.data[8..16].copy_from_slice(&0u64.to_le_bytes());
+        section.data[iat..iat + 8].copy_from_slice(&(hint_name_rva as u64).to_le_bytes());
+        section.data[iat + 8..iat + 16].copy_from_slice(&0u64.to_le_bytes());
     } else {
-        section.data[0..4].copy_from_slice(&hint_name_rva.to_le_bytes());
-        section.data[4..8].copy_from_slice(&0u32.to_le_bytes());
+        section.data[iat..iat + 4].copy_from_slice(&hint_name_rva.to_le_bytes());
+        section.data[iat + 4..iat + 8].copy_from_slice(&0u32.to_le_bytes());
     }
 
-    block_rva
+    RebuiltImports {
+        directory_rva: block_rva,
+        iat_rva,
+    }
 }
 
 /// Writes the x86 startup stub: `JMP DWORD PTR [image_base + iat_rva]`.
