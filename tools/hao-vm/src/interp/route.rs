@@ -107,6 +107,12 @@ pub(super) fn ask_intrinsic<'c>(
             *arg = std::mem::replace(arg, Value::Unknown).value_copy();
         }
     }
+    // A string operation reads its strings: work in proportion to them.
+    let text_read: usize = call.emu.stack[base..]
+        .iter()
+        .map(|arg| arg.as_str().map_or(0, str::len))
+        .sum();
+    call.emu.charge_elements(text_read);
     let mut call = call.with_reentry(reentry);
     let answer = match ask {
         Ask::Call => intrinsics.call(method, &mut call),
@@ -171,14 +177,19 @@ impl Asked {
     }
 }
 
-/// Charges the heap budget for a string or array an intrinsic made; a
-/// refusal stops the run once the call is done.
+/// Charges the heap and step budgets for a string or array an intrinsic
+/// made; a heap refusal stops the run once the call is done.
 fn charge_result(emu: &mut Emulator, result: &Value) {
-    let bytes = match result {
-        Value::Str(s) => s.len(),
-        Value::Array(a) => a.borrow().items.len() * crate::emul::ELEMENT_BYTES,
+    let (bytes, elements) = match result {
+        Value::Str(s) => (s.len(), s.len()),
+        Value::Array(a) => {
+            let len = a.borrow().items.len();
+            (len * crate::emul::ELEMENT_BYTES, len)
+        }
         _ => return,
     };
+    // Building the result took work in proportion to it.
+    emu.charge_elements(elements);
     let _ = emu.allocate(bytes);
 }
 

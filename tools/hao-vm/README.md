@@ -29,7 +29,8 @@ and it models only the BCL surface analysis needs.
 
 Because the input IL is untrusted, resource use is bounded by `VmLimits` on `VmOptions`
 (`VmOptions::limits`): a **cumulative** step budget across nested calls (so a non-terminating
-loop or deep chain can't run away), a nested-call-depth cap (runaway recursion), and a `newarr`
+loop or deep chain can't run away; a BCL call that scans, copies or builds a large collection or
+string is charged in proportion to it, one step per 64 elements), a nested-call-depth cap (runaway recursion), and a `newarr`
 length cap (a hostile `ldc.i4 0x7FFFFFFF; newarr` can't OOM the host), and a cumulative heap
 budget (`heap_bytes`, 256 MiB by default) charged by every array, `localloc` block, string,
 builder and collection the run makes (so a string doubled in a loop, `PadLeft(int.MaxValue)` or

@@ -6,6 +6,7 @@ use crate::emul::Emulator;
 use crate::intrinsics::Intrinsic;
 use crate::value::{Collection, NativeObject, Value};
 
+use super::key_index::KeyIndex;
 use super::{clr_equals, with_receiver, Located};
 
 /// A modeled `HashSet<T>`, with the same slot-and-free-list layout as the
@@ -17,13 +18,19 @@ pub struct HashSet {
     hashes: Vec<Option<i32>>,
     free: Vec<usize>,
     version: u64,
+    index: KeyIndex,
 }
 
 impl HashSet {
-    fn locate(&self, value: &Value, located: Option<&Located>) -> Option<Option<usize>> {
+    fn locate(
+        &self,
+        value: &Value,
+        located: Option<&Located>,
+        work: &mut usize,
+    ) -> Option<Option<usize>> {
         match located {
             Some(located) => Some(located.slot),
-            None => self.find(value),
+            None => self.find(value, work),
         }
     }
 
@@ -35,7 +42,13 @@ impl HashSet {
             .collect()
     }
 
-    fn find(&self, value: &Value) -> Option<Option<usize>> {
+    /// A scan of the slots (when the index can't tell) adds the slots
+    /// compared to `work`.
+    fn find(&self, value: &Value, work: &mut usize) -> Option<Option<usize>> {
+        if let Some(found) = self.index.lookup(value) {
+            return Some(found);
+        }
+        *work += self.slots.len();
         for (i, slot) in self.slots.iter().enumerate() {
             if let Some(v) = slot {
                 if clr_equals(v, value)? {
@@ -74,22 +87,22 @@ pub(super) fn call(
 ) -> Option<Intrinsic> {
     use HashSetTMethod as H;
     let hash = located.and_then(|l| l.hash);
+    let mut work = 0;
     let result = match m {
         H::Add => {
             let value = emu.pop();
             with_receiver::<HashSet, _>(emu, |s| {
-                if s.locate(&value, located)?.is_some() {
+                if s.locate(&value, located, &mut work)?.is_some() {
                     return Some(false);
                 }
-                match s.free.pop() {
-                    Some(i) => {
-                        s.slots[i] = Some(value);
-                        s.hashes[i] = hash;
-                    }
-                    None => {
-                        s.slots.push(Some(value));
-                        s.hashes.push(hash);
-                    }
+                let slot = s.free.pop().unwrap_or(s.slots.len());
+                s.index.insert(&value, slot);
+                if slot == s.slots.len() {
+                    s.slots.push(Some(value));
+                    s.hashes.push(hash);
+                } else {
+                    s.slots[slot] = Some(value);
+                    s.hashes[slot] = hash;
                 }
                 s.version += 1;
                 Some(true)
@@ -98,9 +111,12 @@ pub(super) fn call(
         H::Remove => {
             let value = emu.pop();
             with_receiver::<HashSet, _>(emu, |s| {
-                let Some(i) = s.locate(&value, located)? else {
+                let Some(i) = s.locate(&value, located, &mut work)? else {
                     return Some(false);
                 };
+                if let Some(stored) = &s.slots[i] {
+                    s.index.remove(stored);
+                }
                 s.slots[i] = None;
                 s.hashes[i] = None;
                 s.free.push(i);
@@ -110,7 +126,8 @@ pub(super) fn call(
         }
         H::Contains => {
             let value = emu.pop();
-            with_receiver::<HashSet, _>(emu, |s| s.locate(&value, located))?.is_some() as i32
+            with_receiver::<HashSet, _>(emu, |s| s.locate(&value, located, &mut work))?.is_some()
+                as i32
         }
         H::GetCount => {
             with_receiver::<HashSet, _>(emu, |s| Some(s.slots.iter().flatten().count()))? as i32
@@ -129,6 +146,7 @@ pub(super) fn call(
         // The constructors run through `newobj`.
         _ => return Some(Intrinsic::Unhandled),
     };
+    emu.charge_work(work);
     emu.push(Value::I32(result));
     Some(Intrinsic::Applied)
 }

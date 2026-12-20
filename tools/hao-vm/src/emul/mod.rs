@@ -64,11 +64,19 @@ pub struct Emulator {
     pub(crate) heap_spent: usize,
     /// Set when an allocation was refused for want of budget.
     pub(crate) heap_exhausted: bool,
+    /// Work a single instruction did beyond one step (an intrinsic scanning
+    /// or building a large collection or string), in steps, charged to the
+    /// run's step budget once the instruction is done.
+    pub(crate) work: usize,
 }
 
 /// The heap bytes one modeled array element is charged: what holding a
 /// [`Value`] costs the host.
 pub(crate) const ELEMENT_BYTES: usize = std::mem::size_of::<Value>();
+
+/// How many elements an intrinsic visits (scanning, copying or building) for
+/// one step of the step budget.
+pub(crate) const ELEMENTS_PER_STEP: usize = 64;
 
 impl Emulator {
     /// A fresh emulator with `num_args` and `num_locals` unknown slots.
@@ -91,6 +99,7 @@ impl Emulator {
             heap_left: usize::MAX,
             heap_spent: 0,
             heap_exhausted: false,
+            work: 0,
         }
     }
 
@@ -134,6 +143,17 @@ impl Emulator {
             return None;
         }
         Some(())
+    }
+
+    /// Charges `steps` of extra work to the run's step budget.
+    pub(crate) fn charge_work(&mut self, steps: usize) {
+        self.work = self.work.saturating_add(steps);
+    }
+
+    /// Charges the work of visiting `elements` elements of a collection,
+    /// array or string: one step for every [`ELEMENTS_PER_STEP`].
+    pub(crate) fn charge_elements(&mut self, elements: usize) {
+        self.charge_work(elements / ELEMENTS_PER_STEP);
     }
 
     /// Seeds a known argument value.

@@ -864,7 +864,7 @@ fn drive(
                 }
             }
         };
-        let step = collect_heap(emu, report, step);
+        let step = collect_charges(emu, report, step);
         let handlers = &frame.body.exception_handlers;
         let eh = &mut frame.eh;
         let resume = match step {
@@ -915,9 +915,12 @@ fn drive(
     Exit::Bail
 }
 
-/// Adds what `emu` allocated during a step to the run's heap total. A step
-/// that was refused an allocation stops the run on the heap limit.
-pub(crate) fn collect_heap(emu: &mut Emulator, report: &mut VmReport, step: Step) -> Step {
+/// Adds what `emu` allocated during a step to the run's heap total, and the
+/// extra work it did to the step count (the next step's budget check sees
+/// it). A step that was refused an allocation stops the run on the heap
+/// limit.
+pub(crate) fn collect_charges(emu: &mut Emulator, report: &mut VmReport, step: Step) -> Step {
+    report.steps = report.steps.saturating_add(std::mem::take(&mut emu.work));
     report.heap_bytes += std::mem::take(&mut emu.heap_spent);
     if std::mem::take(&mut emu.heap_exhausted) {
         report.limit_hit = Some(Limit::HeapBytes);

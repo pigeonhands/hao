@@ -47,7 +47,7 @@ impl Reentry<'_> {
             pending: &mut pending,
         };
         let step = route::dispatch_call(&insn, &mut emu, &mut ctx).unwrap_or(Step::Bail);
-        match collect_heap(&mut emu, self.report, step) {
+        match collect_charges(&mut emu, self.report, step) {
             Step::Advance if returns => Invoked::Value(emu.pop()),
             Step::Advance => Invoked::Void,
             Step::Throw(exception) => Invoked::Threw(Thrown { exception, pending }),
