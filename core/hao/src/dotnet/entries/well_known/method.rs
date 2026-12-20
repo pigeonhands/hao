@@ -86,6 +86,12 @@ pub enum TypeMethod {
     GetTypeFromHandle,
     #[sig(instance "GetElementType" () -> { SystemType::Type })]
     GetElementType,
+    #[sig(static "GetType" (string) -> { SystemType::Type })]
+    GetTypeStatic,
+    #[sig(instance "GetMethod" (string, { SystemReflectionType::BindingFlags }) -> { SystemReflectionType::MethodInfo })]
+    GetMethodBF,
+    #[sig(instance "GetMethods" ({ SystemReflectionType::BindingFlags }) -> [{ SystemReflectionType::MethodInfo }])]
+    GetMethodsBF,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -413,15 +419,6 @@ pub enum CharMethod {
 pub enum EnumMethod {
     #[sig(instance "HasFlag" ({ SystemType::Enum }) -> bool)]
     HasFlag,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[allow(non_camel_case_types, missing_docs)]
-#[registry(on = SystemType::Array, member_of = WellKnownMethod::ArrayType)]
-pub enum ArrayTypeMethod {
-    #[sig(static "CreateInstance" ({ SystemType::Type }, i32) -> { SystemType::Array })]
-    CreateInstance,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1180,6 +1177,8 @@ pub enum ArrayMethod {
     Sort,
     #[sig(static <T> "Sort" ([(generic T)], (inst { SystemType::Comparison_1 } (generic T))) -> void)]
     SortComparison,
+    #[sig(static "CreateInstance" ({ SystemType::Type }, i32) -> { SystemType::Array })]
+    CreateInstance,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1383,19 +1382,6 @@ pub enum AssemblyMethod {
     GetTypes,
     #[sig(instance "GetManifestResourceStream" (string) -> { SystemIoType::Stream })]
     GetManifestResourceStream,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[allow(non_camel_case_types, missing_docs)]
-#[registry(on = SystemType::Type, member_of = WellKnownMethod::TypeExt)]
-pub enum TypeExtMethod {
-    #[sig(static "GetType" (string) -> { SystemType::Type })]
-    GetTypeStatic,
-    #[sig(instance "GetMethod" (string, { SystemReflectionType::BindingFlags }) -> { SystemReflectionType::MethodInfo })]
-    GetMethodBF,
-    #[sig(instance "GetMethods" ({ SystemReflectionType::BindingFlags }) -> [{ SystemReflectionType::MethodInfo }])]
-    GetMethodsBF,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1653,15 +1639,6 @@ pub enum MemberInfoMethod {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
 #[allow(non_camel_case_types, missing_docs)]
-#[registry(on = SystemType::String, member_of = WellKnownMethod::StringExt)]
-pub enum StringExtMethod {
-    #[sig(static "op_Equality" (string, string) -> bool)]
-    OpEquality,
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
-#[allow(non_camel_case_types, missing_docs)]
 #[registry(on = SystemCollectionsType::ArrayList, member_of = WellKnownMethod::ArrayList)]
 pub enum ArrayListMethod {
     #[sig(ctor ".ctor" () -> void)]
@@ -1716,7 +1693,6 @@ well_known_methods_aggregate! {
     Byte(ByteMethod) on SystemType::Byte,
     Char(CharMethod) on SystemType::Char,
     Enum(EnumMethod) on SystemType::Enum,
-    ArrayType(ArrayTypeMethod) on SystemType::Array,
     Stream(StreamMethod) on SystemIoType::Stream,
     MemoryStream(MemoryStreamMethod) on SystemIoType::MemoryStream,
     BitConverter(BitConverterMethod) on SystemType::BitConverter,
@@ -1767,7 +1743,6 @@ well_known_methods_aggregate! {
     TimeoutException(TimeoutExceptionMethod) on SystemType::TimeoutException,
     ObjectDisposedException(ObjectDisposedExceptionMethod) on SystemType::ObjectDisposedException,
     Assembly(AssemblyMethod) on SystemReflectionType::Assembly,
-    TypeExt(TypeExtMethod) on SystemType::Type,
     MethodBase(MethodBaseMethod) on SystemReflectionType::MethodBase,
     ConstructorInfo(ConstructorInfoMethod) on SystemReflectionType::ConstructorInfo,
     FieldInfo(FieldInfoMethod) on SystemReflectionType::FieldInfo,
@@ -1791,7 +1766,6 @@ well_known_methods_aggregate! {
     AppDomain(AppDomainMethod) on SystemType::AppDomain,
     AssemblyName(AssemblyNameMethod) on SystemReflectionType::AssemblyName,
     MemberInfo(MemberInfoMethod) on SystemReflectionType::MemberInfo,
-    StringExt(StringExtMethod) on SystemType::String,
     ArrayList(ArrayListMethod) on SystemCollectionsType::ArrayList,
     IEnumerable(IEnumerableMethod) on SystemCollectionsType::IEnumerable,
     IEnumerator(IEnumeratorMethod) on SystemCollectionsType::IEnumerator,
@@ -1955,10 +1929,10 @@ mod tests {
             // nint return.
             WellKnownMethod::RuntimeMethodHandle(RuntimeMethodHandleMethod::GetFunctionPointer),
             // Value-type parameter (BindingFlags), string.
-            WellKnownMethod::TypeExt(TypeExtMethod::GetMethodBF),
+            WellKnownMethod::Type(TypeMethod::GetMethodBF),
             // Array return.
             WellKnownMethod::AppDomain(AppDomainMethod::GetAssemblies),
-            WellKnownMethod::TypeExt(TypeExtMethod::GetMethodsBF),
+            WellKnownMethod::Type(TypeMethod::GetMethodsBF),
             WellKnownMethod::MethodBase(MethodBaseMethod::GetParameters),
             // Reflection invocation / handle resolution / field access.
             WellKnownMethod::MethodBase(MethodBaseMethod::Invoke),
@@ -1977,7 +1951,7 @@ mod tests {
             WellKnownMethod::AssemblyName(AssemblyNameMethod::GetName),
             WellKnownMethod::MemberInfo(MemberInfoMethod::GetName),
             WellKnownMethod::AppDomain(AppDomainMethod::GetCurrentDomain),
-            WellKnownMethod::StringExt(StringExtMethod::OpEquality),
+            WellKnownMethod::String(StringMethod::OpEquality),
             // Constructor, object param, array-of-object return.
             WellKnownMethod::ArrayList(ArrayListMethod::New),
             WellKnownMethod::ArrayList(ArrayListMethod::Add),

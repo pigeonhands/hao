@@ -585,14 +585,15 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
 
-            /// The overload named `name` whose parameters are `params`; when none
-            /// matches exactly, the first method named `name` (as [`Self::from_name`]).
+            /// The overload named `name` whose parameters are `params`; `None` when
+            /// no overload's parameters match (see [`Self::from_name`] for a
+            /// name-only lookup).
             pub fn from_name_and_params(
                 name: &str,
                 params: &[::hao::dotnet::signature::TypeSig],
             ) -> ::core::option::Option<Self> {
                 #(#overload_arms)*
-                Self::from_name(name)
+                ::core::option::Option::None
             }
 
             /// The method's call kind: `static` → `Static`, `virtual` → `Virtual`,

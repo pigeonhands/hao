@@ -275,3 +275,25 @@ fn overloads_resolve_by_parameter_types() {
         );
     }
 }
+
+#[test]
+fn an_unlisted_overload_is_not_recognized_as_a_listed_one() {
+    use hao::dotnet::entries::well_known::{MathMethod, SystemType, WellKnownMethod};
+    use hao::dotnet::signature::{MethodSig, TypeSig};
+    use hao::prelude::{Module, ModuleKind, TargetRuntime};
+    let mut module = Module::new("O", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    // `Math.Abs(float)` isn't in the catalog: it must not pass for `Abs(int)`.
+    let abs_float = module
+        .import_corlib_method(
+            SystemType::Math,
+            "Abs",
+            MethodSig::new_static(TypeSig::FLOAT32, vec![TypeSig::FLOAT32]),
+        )
+        .unwrap();
+    assert_eq!(abs_float.well_known_method(), None);
+    // The name-only lookup still finds the first `Abs`.
+    assert_eq!(
+        WellKnownMethod::from_declaring_and_name(SystemType::Math.into(), "Abs"),
+        Some(WellKnownMethod::Math(MathMethod::AbsI32))
+    );
+}

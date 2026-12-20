@@ -18,6 +18,8 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
     match m {
         // Sorting runs in `sort::array`, before this.
         A::Sort | A::SortComparison => return Some(Intrinsic::Unhandled),
+        // An array of a runtime `Type` isn't modeled.
+        A::CreateInstance => return Some(Intrinsic::Unhandled),
         A::GetLength => {
             let a = array(pop_deref(emu))?;
             let len = a.borrow().len();

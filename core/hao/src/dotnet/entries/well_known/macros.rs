@@ -183,8 +183,8 @@ macro_rules! well_known_methods_aggregate {
 
             /// The well-known method declared on `declaring` with the given `name`
             /// and parameter types — the method-level analogue of
-            /// [`WellKnown::from_full_name`]. Among overloads the one whose
-            /// parameters match wins; with none matching, the first declared.
+            /// [`WellKnown::from_full_name`]. `None` unless an overload's parameters
+            /// match: a same-named overload the catalog doesn't list is not it.
             pub fn from_declaring_name_and_params(
                 declaring: WellKnown,
                 name: &str,
@@ -200,8 +200,9 @@ macro_rules! well_known_methods_aggregate {
                 None
             }
 
-            /// The first method of `declaring` named `name` (overloads collapse
-            /// to the first declared; see [`Self::from_declaring_name_and_params`]).
+            /// The first method of `declaring` named `name`, whatever its
+            /// parameters (overloads collapse to the first declared; see
+            /// [`Self::from_declaring_name_and_params`] for the exact overload).
             pub fn from_declaring_and_name(
                 declaring: WellKnown,
                 name: &str,
