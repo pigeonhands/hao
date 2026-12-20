@@ -35,9 +35,11 @@ limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` nam
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
 
-A called method may use an opcode the VM doesn't model yet: `jmp`, `ckfinite`, `break`, `no.`, the TypedReference opcodes
-(`mkrefany`/`refanyval`/`refanytype`) or `arglist`. The run stops there, and the `*_explained` entry points return
-`VmError::NotModeled` naming the opcode.
+A called method may use an opcode the VM doesn't model yet: the TypedReference opcodes
+(`mkrefany`/`refanyval`/`refanytype`) or `arglist`. The run stops there, and the `*_explained`
+entry points return `VmError::NotModeled` naming the opcode. `jmp` runs its target with the
+frame's arguments, `ckfinite` throws on NaN and infinity, and `break` and `no.` change nothing
+(a debugger hook sees a `break` as it sees every instruction).
 
 BCL methods have no IL to run, so the run's intrinsics handler answers for them (see
 [Intrinsics](#intrinsics--change-how-bcl-members-behave)); by default the environment is fixed

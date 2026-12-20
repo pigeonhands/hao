@@ -355,15 +355,54 @@ pub(super) fn builtin_step_inner(
             indirect::typed(insn, emu, statics)?;
             pc + 1
         }
-        // Prefixes that change nothing in a single-threaded run.
-        OpCode::Volatile | OpCode::Readonly | OpCode::Unaligned | OpCode::Tail => pc + 1,
+        // Prefixes that change nothing in a single-threaded run. A breakpoint
+        // is an instruction a debugger hook sees like any other.
+        OpCode::Volatile
+        | OpCode::Readonly
+        | OpCode::Unaligned
+        | OpCode::Tail
+        | OpCode::No
+        | OpCode::Break => pc + 1,
+        // `ckfinite`: a NaN or infinity throws `ArithmeticException`.
+        OpCode::Ckfinite => {
+            if let Some(Value::F64(v, _)) = emu.stack.last() {
+                if !v.is_finite() {
+                    return Some(Step::Throw(intrinsics::exceptions::runtime(
+                        SystemType::ArithmeticException,
+                    )));
+                }
+            }
+            pc + 1
+        }
+        // `jmp method`: leave this method for `method`, which gets this
+        // frame's arguments, and return what it returns.
+        OpCode::Jmp => {
+            if !emu.stack.is_empty() {
+                return None;
+            }
+            let Operand::Token(token) = &insn.operand else {
+                return None;
+            };
+            let method = callee_method(token)?;
+            for arg in emu.args().to_vec() {
+                emu.push(arg);
+            }
+            return match invoke(&method, emu, opts, statics, depth, report) {
+                CallEval::Value(value) => Some(Step::Return(value)),
+                CallEval::Void => Some(Step::Return(Value::Unknown)),
+                CallEval::Unevaluable => None,
+                CallEval::Threw(exception, left) => {
+                    *pending = left;
+                    Some(Step::Throw(exception))
+                }
+            };
+        }
         _ => {
             // Everything left goes to the emulator, which models the value,
             // array and pointer ops. What remains isn't modeled yet and stops
             // the run: varargs and `TypedReference` (`arglist`, `mkrefany`,
-            // `refanyval`, `refanytype`), `jmp`, `break`, `ckfinite` and the
-            // `no.` prefix. An operation that faults on known operands throws
-            // instead.
+            // `refanyval`, `refanytype`). An operation that faults on known
+            // operands throws instead.
             if !opcodes::is_emulated(insn.opcode) {
                 report.not_modeled = Some(insn.opcode);
                 return None;

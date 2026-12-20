@@ -382,8 +382,12 @@ impl Emulator {
             return;
         }
         match insn.opcode {
-            // The prefixes change nothing in a single-threaded run.
-            O::Nop | O::Volatile | O::Readonly | O::Unaligned | O::Tail => {}
+            // The prefixes change nothing in a single-threaded run, and a
+            // breakpoint nothing without a debugger.
+            O::Nop | O::Volatile | O::Readonly | O::Unaligned | O::Tail | O::No | O::Break => {}
+            // `ckfinite` leaves a finite value as it is (the interpreter
+            // throws for the others).
+            O::Ckfinite => {}
             O::Ldnull => self.push(Value::Null),
             O::Ldstr => {
                 if let Operand::String(s) = &insn.operand {
@@ -732,8 +736,8 @@ impl Emulator {
                 }
             }
             // Done by the interpreter's step (control flow, fields, casts,
-            // boxing, raw memory, …), or not modeled yet (varargs, `jmp`,
-            // `break`, `ckfinite`, `no.`): only the stack effect.
+            // boxing, raw memory, `jmp`, …), or not modeled yet (varargs,
+            // TypedReference): only the stack effect.
             other => self.stack_effect(other),
         }
     }

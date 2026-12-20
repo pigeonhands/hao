@@ -29,8 +29,17 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 || i.opcode == OpCode::Ldtoken
                 || matches!(
                     i.opcode,
-                    OpCode::Volatile | OpCode::Readonly | OpCode::Unaligned | OpCode::Tail
+                    OpCode::Volatile
+                        | OpCode::Readonly
+                        | OpCode::Unaligned
+                        | OpCode::Tail
+                        | OpCode::No
+                        | OpCode::Break
+                        | OpCode::Ckfinite
                 )
+                // `jmp` to an in-module method, which is checked when it runs.
+                || (i.opcode == OpCode::Jmp
+                    && matches!(&i.operand, Operand::Token(t) if callee_method(t).is_some()))
                 || matches!(
                     i.opcode,
                     OpCode::Box
