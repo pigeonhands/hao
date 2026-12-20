@@ -395,9 +395,11 @@ impl TypeSig {
         Self::sz_array(Self::U1)
     }
 
-    /// Whether this is `void`, e.g. a method that returns nothing.
+    /// Whether this is `void`, e.g. a method that returns nothing. Custom
+    /// modifiers are looked through, so `modreq(IsExternalInit) void` (an
+    /// `init` setter's return) is `void` too.
     pub fn is_void(&self) -> bool {
-        matches!(self, Self::Primitive(PrimitiveType::Void))
+        matches!(self.unmodified(), Self::Primitive(PrimitiveType::Void))
     }
 
     /// The type with any custom modifiers and `pinned` removed.
@@ -621,6 +623,18 @@ impl MethodSig {
         self.flags.contains(SignatureFlags::HAS_THIS)
     }
 
+    /// The number of values a call with this signature takes from the stack,
+    /// not counting a `calli` function pointer: the parameters and varargs,
+    /// plus the receiver of an instance method when `with_receiver` (it is not
+    /// popped by `newobj`). With [`SignatureFlags::EXPLICIT_THIS`] the receiver
+    /// is already listed as the first parameter, so it is counted only once.
+    pub(crate) fn stack_argument_count(&self, with_receiver: bool) -> usize {
+        let explicit_this = self.has_this() && self.flags.contains(SignatureFlags::EXPLICIT_THIS);
+        let declared =
+            (self.params.len() + self.varargs.len()).saturating_sub(explicit_this as usize);
+        declared + (with_receiver && self.has_this()) as usize
+    }
+
     /// A static managed method.
     pub fn new_static(ret: TypeSig, params: Vec<TypeSig>) -> Self {
         Self {
@@ -813,6 +827,26 @@ mod tests {
         assert!(!sig.has_this);
         assert_eq!(sig.ty, TypeSig::STRING);
         assert!(sig.params.is_empty());
+    }
+
+    #[test]
+    fn modified_void_is_void() {
+        let modifier = TypeDefOrRef::TypeRef(Entry::new(TypeRef {
+            name: "IsExternalInit".into(),
+            ..Default::default()
+        }));
+        let init_setter_ret = TypeSig::Modified {
+            required: true,
+            modifier: modifier.clone(),
+            ty: Box::new(TypeSig::VOID),
+        };
+        assert!(init_setter_ret.is_void());
+        let modified_int = TypeSig::Modified {
+            required: false,
+            modifier,
+            ty: Box::new(TypeSig::INT32),
+        };
+        assert!(!modified_int.is_void());
     }
 
     #[test]

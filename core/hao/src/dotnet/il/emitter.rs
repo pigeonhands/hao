@@ -98,8 +98,12 @@ impl Emitter {
     }
 
     /// Points `label` at the next emitted instruction.
+    ///
+    /// Panics if `label` is already marked: a label names one position.
     pub fn mark(&mut self, label: EmitLabel) {
-        self.labels[label.0] = Some(self.body.instructions.len());
+        let position = &mut self.labels[label.0];
+        assert!(position.is_none(), "label marked twice");
+        *position = Some(self.body.instructions.len());
     }
 
     /// Appends any instruction. For branches use [`branch`](Self::branch), which
@@ -502,6 +506,11 @@ impl Emitter {
         (self.body.locals.len() - 1) as u16
     }
 
+    /// The type of a local declared with [`declare_local`](Self::declare_local).
+    pub(crate) fn local_type(&self, index: u16) -> Option<&TypeSig> {
+        self.body.locals.get(index as usize)
+    }
+
     /// Records a `try`/`catch` region. `catch_type` of `None` makes it a `finally`.
     pub fn exception_handler(
         &mut self,
@@ -664,6 +673,16 @@ mod tests {
         assert_eq!(h.kind, HandlerKind::Filter(Label(2)));
         assert_eq!((h.try_start, h.try_end), (Label(0), Label(2)));
         assert_eq!((h.handler_start, h.handler_end), (Label(5), Label(7)));
+    }
+
+    #[test]
+    #[should_panic(expected = "label marked twice")]
+    fn marking_a_label_twice_panics() {
+        let mut e = Emitter::new();
+        let label = e.label();
+        e.mark(label);
+        e.op(OpCode::Nop);
+        e.mark(label);
     }
 
     #[test]

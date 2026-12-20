@@ -63,6 +63,7 @@
 //! Anything not expressed by a form drops to the `raw | e | { ... }` escape
 //! hatch, which hands back the [`Emitter`] for direct use.
 
+use crate::dotnet::entries::{Entry, TypeDefOrRef, TypeSpec};
 use crate::dotnet::il::{Emitter, MemberToken, OpCode};
 use crate::dotnet::signature::{PrimitiveType, TypeSig};
 
@@ -72,34 +73,85 @@ use crate::dotnet::signature::{PrimitiveType, TypeSig};
 pub enum ElemKind {
     /// Not an array local; indexing it is a bug.
     None,
-    /// `byte`/`sbyte`/`bool` elements: `ldelem.u1` / `stelem.i1`.
+    /// `sbyte` elements: `ldelem.i1` / `stelem.i1`.
+    I1,
+    /// `byte`/`bool` elements: `ldelem.u1` / `stelem.i1`.
     U1,
-    /// `char`/`short`/`ushort` elements: `ldelem.u2` / `stelem.i2`.
+    /// `short` elements: `ldelem.i2` / `stelem.i2`.
+    I2,
+    /// `char`/`ushort` elements: `ldelem.u2` / `stelem.i2`.
     U2,
     /// `int`/`uint` elements: `ldelem.i4` / `stelem.i4`.
     I4,
     /// `long`/`ulong` elements: `ldelem.i8` / `stelem.i8`.
     I8,
+    /// `float` elements: `ldelem.r4` / `stelem.r4`.
+    R4,
+    /// `double` elements: `ldelem.r8` / `stelem.r8`.
+    R8,
+    /// `nint`/`nuint` and pointer elements: `ldelem.i` / `stelem.i`.
+    I,
     /// Reference elements (`object`, `string`, classes): `ldelem.ref` / `stelem.ref`.
     Ref,
+    /// Struct, enum and generic-parameter elements: `ldelem T` / `stelem T`,
+    /// with the element type taken from the local's declared type.
+    Value,
+}
+
+/// The element type of `sig` if it is an sz-array.
+fn sz_array_element(sig: &TypeSig) -> Option<&TypeSig> {
+    match sig.unmodified() {
+        TypeSig::SzArray(element) => Some(element),
+        _ => None,
+    }
 }
 
 /// The element kind of `sig` if it is an sz-array, else [`ElemKind::None`].
 fn elem_kind(sig: &TypeSig) -> ElemKind {
-    let TypeSig::SzArray(inner) = sig else {
+    let Some(element) = sz_array_element(sig) else {
         return ElemKind::None;
     };
-    match inner.as_ref() {
-        TypeSig::Primitive(PrimitiveType::U1 | PrimitiveType::I1 | PrimitiveType::Boolean) => {
-            ElemKind::U1
-        }
-        TypeSig::Primitive(PrimitiveType::Char | PrimitiveType::I2 | PrimitiveType::U2) => {
-            ElemKind::U2
-        }
-        TypeSig::Primitive(PrimitiveType::I4 | PrimitiveType::U4) => ElemKind::I4,
-        TypeSig::Primitive(PrimitiveType::I8 | PrimitiveType::U8) => ElemKind::I8,
-        // object, string, classes, generic instances, nested arrays, ...
-        _ => ElemKind::Ref,
+    match element.unmodified() {
+        TypeSig::Primitive(primitive) => match primitive {
+            PrimitiveType::I1 => ElemKind::I1,
+            PrimitiveType::U1 | PrimitiveType::Boolean => ElemKind::U1,
+            PrimitiveType::I2 => ElemKind::I2,
+            PrimitiveType::U2 | PrimitiveType::Char => ElemKind::U2,
+            PrimitiveType::I4 | PrimitiveType::U4 => ElemKind::I4,
+            PrimitiveType::I8 | PrimitiveType::U8 => ElemKind::I8,
+            PrimitiveType::R4 => ElemKind::R4,
+            PrimitiveType::R8 => ElemKind::R8,
+            PrimitiveType::I | PrimitiveType::U => ElemKind::I,
+            PrimitiveType::String | PrimitiveType::Object => ElemKind::Ref,
+            PrimitiveType::TypedByRef | PrimitiveType::Void => ElemKind::Value,
+        },
+        TypeSig::Ptr(_) | TypeSig::FnPtr(_) => ElemKind::I,
+        TypeSig::ValueType(_) | TypeSig::Var(_) | TypeSig::MVar(_) => ElemKind::Value,
+        TypeSig::GenericInst { generic, .. } if is_value_type(generic) => ElemKind::Value,
+        TypeSig::Class(_)
+        | TypeSig::GenericInst { .. }
+        | TypeSig::SzArray(_)
+        | TypeSig::Array { .. } => ElemKind::Ref,
+        // Not valid array elements; `ldelem T` lets the runtime reject them.
+        TypeSig::ByRef(_) | TypeSig::Pinned(_) | TypeSig::Modified { .. } => ElemKind::Value,
+    }
+}
+
+/// The type token `ldelem T`/`stelem T` name for the elements of the array
+/// local `index`.
+fn element_token(e: &Emitter, index: u16) -> MemberToken {
+    let element = e
+        .local_type(index)
+        .and_then(sz_array_element)
+        .expect("value-element array local has an sz-array type")
+        .unmodified();
+    match element {
+        TypeSig::ValueType(ty) | TypeSig::Class(ty) => ty.clone().into(),
+        other => TypeDefOrRef::TypeSpec(Entry::new(TypeSpec {
+            signature: other.clone(),
+            custom_attributes: Vec::new(),
+        }))
+        .into(),
     }
 }
 
@@ -137,28 +189,48 @@ impl ManagedLocal {
     /// consuming an array reference and an index already on the stack and
     /// leaving the element. Panics if the local is not an array.
     pub fn load_elem(&self, e: &mut Emitter) {
-        e.op(match self.elem {
+        let opcode = match self.elem {
+            ElemKind::I1 => OpCode::Ldelem_I1,
             ElemKind::U1 => OpCode::Ldelem_U1,
+            ElemKind::I2 => OpCode::Ldelem_I2,
             ElemKind::U2 => OpCode::Ldelem_U2,
             ElemKind::I4 => OpCode::Ldelem_I4,
             ElemKind::I8 => OpCode::Ldelem_I8,
+            ElemKind::R4 => OpCode::Ldelem_R4,
+            ElemKind::R8 => OpCode::Ldelem_R8,
+            ElemKind::I => OpCode::Ldelem_I,
             ElemKind::Ref => OpCode::Ldelem_Ref,
+            ElemKind::Value => {
+                let element = element_token(e, self.index);
+                e.ldelem(element);
+                return;
+            }
             ElemKind::None => panic!("load_elem on a non-array local"),
-        });
+        };
+        e.op(opcode);
     }
 
     /// Emits the `stelem.*` for this array local's [element kind](Self::elem),
     /// consuming an array reference, an index and a value already on the stack.
     /// Panics if the local is not an array.
     pub fn store_elem(&self, e: &mut Emitter) {
-        e.op(match self.elem {
-            ElemKind::U1 => OpCode::Stelem_I1,
-            ElemKind::U2 => OpCode::Stelem_I2,
+        let opcode = match self.elem {
+            ElemKind::I1 | ElemKind::U1 => OpCode::Stelem_I1,
+            ElemKind::I2 | ElemKind::U2 => OpCode::Stelem_I2,
             ElemKind::I4 => OpCode::Stelem_I4,
             ElemKind::I8 => OpCode::Stelem_I8,
+            ElemKind::R4 => OpCode::Stelem_R4,
+            ElemKind::R8 => OpCode::Stelem_R8,
+            ElemKind::I => OpCode::Stelem_I,
             ElemKind::Ref => OpCode::Stelem_Ref,
+            ElemKind::Value => {
+                let element = element_token(e, self.index);
+                e.stelem(element);
+                return;
+            }
             ElemKind::None => panic!("store_elem on a non-array local"),
-        });
+        };
+        e.op(opcode);
     }
 
     /// Loads the local's value (`ldloc`).
@@ -246,7 +318,7 @@ impl ManagedMethod {
 mod tests {
     use super::*;
     use crate::dotnet::entries::well_known::{SystemCollectionsGenericType, SystemType};
-    use crate::dotnet::il::OpCode;
+    use crate::dotnet::il::{OpCode, Operand};
     use crate::dotnet::module::{ModuleKind, TargetRuntime};
     use crate::managed_body;
     use crate::Module;
@@ -347,6 +419,68 @@ mod tests {
         ] {
             assert!(ops.contains(&want), "expected {want:?} in {ops:?}");
         }
+    }
+
+    #[test]
+    fn element_ops_match_the_element_type() {
+        let mut module = Module::new("Test", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let guid = module.corlib_type(SystemType::Guid).unwrap();
+        let nullable = module.corlib_type(SystemType::Nullable_1).unwrap();
+        let element_ops = |element: TypeSig| {
+            let body = Emitter::build(|e| {
+                let array = ManagedLocal::declare(e, TypeSig::sz_array(element));
+                array.load_elem(e);
+                array.store_elem(e);
+            });
+            let [load, store] = body.instructions.as_slice() else {
+                panic!("one load and one store");
+            };
+            (load.clone(), store.clone())
+        };
+        let ops = |element: TypeSig| {
+            let (load, store) = element_ops(element);
+            (load.opcode, store.opcode)
+        };
+
+        use PrimitiveType as P;
+        let signed_byte = TypeSig::Primitive(P::I1);
+        assert_eq!(ops(signed_byte), (OpCode::Ldelem_I1, OpCode::Stelem_I1));
+        assert_eq!(ops(TypeSig::U1), (OpCode::Ldelem_U1, OpCode::Stelem_I1));
+        let short = TypeSig::Primitive(P::I2);
+        assert_eq!(ops(short), (OpCode::Ldelem_I2, OpCode::Stelem_I2));
+        assert_eq!(ops(TypeSig::CHAR), (OpCode::Ldelem_U2, OpCode::Stelem_I2));
+        assert_eq!(
+            ops(TypeSig::FLOAT32),
+            (OpCode::Ldelem_R4, OpCode::Stelem_R4)
+        );
+        assert_eq!(
+            ops(TypeSig::FLOAT64),
+            (OpCode::Ldelem_R8, OpCode::Stelem_R8)
+        );
+        assert_eq!(
+            ops(TypeSig::NATIVE_INT),
+            (OpCode::Ldelem_I, OpCode::Stelem_I)
+        );
+        assert_eq!(
+            ops(TypeSig::STRING),
+            (OpCode::Ldelem_Ref, OpCode::Stelem_Ref)
+        );
+
+        // Structs carry their type token; constructed value types a TypeSpec.
+        let (load, store) = element_ops(TypeSig::value_type(guid.clone()));
+        assert_eq!(
+            (load.opcode, store.opcode),
+            (OpCode::Ldelem, OpCode::Stelem)
+        );
+        assert_eq!(load.operand, Operand::Token(guid.into()));
+        let nullable_int = TypeSig::generic_value_type(nullable, vec![TypeSig::INT32]);
+        let (load, _) = element_ops(nullable_int.clone());
+        let Operand::Token(MemberToken::TypeSpec(spec)) = &load.operand else {
+            panic!("expected a TypeSpec token, got {:?}", load.operand);
+        };
+        assert_eq!(spec.get().signature, nullable_int);
+        let (load, _) = element_ops(TypeSig::MVar(0));
+        assert_eq!(load.opcode, OpCode::Ldelem);
     }
 
     #[test]

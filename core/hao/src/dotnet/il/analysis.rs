@@ -8,7 +8,8 @@
 use crate::error::Result;
 
 use super::{
-    compute_max_stack, Const, FlowControl, Instruction, MemberToken, MethodBody, OpCode, Operand,
+    compute_max_stack, Const, FlowControl, HandlerKind, Instruction, MemberToken, MethodBody,
+    OpCode, Operand,
 };
 
 /// One argument a call is made with, as recovered by
@@ -48,6 +49,8 @@ impl MethodBody {
     /// [`CallArg::Arg`]/[`CallArg::Local`], and anything else as
     /// [`CallArg::Compute`].
     ///
+    /// A `calli`'s function pointer, pushed after the arguments, is not one of them.
+    ///
     /// `None` if `call_index` is not a call, or if the argument-producing prefix
     /// cannot be balanced statically — a branch or join reaches into it, or the
     /// stack underflows (not straight-line code).
@@ -55,15 +58,47 @@ impl MethodBody {
         let call = self.instructions.get(call_index)?;
         let argc = call.arg_count()?;
 
-        let mut args = Vec::with_capacity(argc);
         let mut end = call_index; // exclusive upper bound of the run being built
+        if call.opcode == OpCode::Calli {
+            end = self.arg_run_start(end)?;
+        }
+        let mut args = Vec::with_capacity(argc);
         for _ in 0..argc {
             let start = self.arg_run_start(end)?;
             args.push(classify(&self.instructions[start..end], start));
             end = start;
         }
+        // A jump into the run (past its first instruction) means some values on
+        // the stack at the call may come from another path.
+        if self
+            .join_points()
+            .any(|index| index > end && index <= call_index)
+        {
+            return None;
+        }
         args.reverse(); // collected top-of-stack first; return in call order
         Some(args)
+    }
+
+    /// Every instruction index control can reach other than by falling through:
+    /// branch and switch targets, handler starts and filter starts.
+    fn join_points(&self) -> impl Iterator<Item = usize> + '_ {
+        let branch_targets = self
+            .instructions
+            .iter()
+            .flat_map(|insn| match &insn.operand {
+                Operand::Target(target) => vec![target.0],
+                Operand::Switch(targets) => targets.iter().map(|target| target.0).collect(),
+                _ => Vec::new(),
+            });
+        let handler_entries = self.exception_handlers.iter().flat_map(|handler| {
+            let filter_start = match handler.kind {
+                HandlerKind::Filter(start) => Some(start.0),
+                HandlerKind::Catch(_) | HandlerKind::Finally | HandlerKind::Fault => None,
+            };
+            std::iter::once(handler.handler_start.0).chain(filter_start)
+        });
+        branch_targets.chain(handler_entries)
     }
 
     /// The start index of the single argument-producing run ending just before
@@ -291,6 +326,88 @@ mod tests {
         assert_eq!(
             args,
             vec![CallArg::Static(Const::I4(1)), CallArg::Static(Const::I4(2))]
+        );
+    }
+
+    #[test]
+    fn calli_function_pointer_is_not_an_argument() {
+        // calli int32(int32, string) with the function pointer pushed last.
+        let signature =
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::STRING]);
+        let body = Emitter::build(|e| {
+            e.ldc_i4(5);
+            e.ldstr("s");
+            e.ldarg(0);
+            e.calli(signature);
+            e.ret();
+        });
+        let call_index = body.calls().next().unwrap().0;
+        assert_eq!(body.instructions[call_index].arg_count(), Some(2));
+        let args = body.call_arguments(call_index).unwrap();
+        assert_eq!(
+            args,
+            vec![
+                CallArg::Static(Const::I4(5)),
+                CallArg::Static(Const::Str("s".into()))
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_this_is_counted_once() {
+        use crate::dotnet::signature::SignatureFlags;
+        // instance explicit void(object this, int32): `this` is the first parameter.
+        let mut signature =
+            MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::OBJECT, TypeSig::INT32]);
+        signature.flags |= SignatureFlags::EXPLICIT_THIS;
+        let calli = Instruction::new(OpCode::Calli, Operand::Sig(signature));
+        assert_eq!(calli.arg_count(), Some(2));
+        // Two arguments plus the function pointer.
+        assert_eq!(calli.stack_delta(false), (3, 0));
+    }
+
+    #[test]
+    fn branch_into_the_argument_run_is_rejected() {
+        let (mut m, object) = program();
+        let prog = m.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "",
+            "P",
+            Some(object),
+        ));
+        let sink = prog.add_method(Method::public_static(
+            "Sink",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32, TypeSig::INT32]),
+        ));
+        // The first argument is 1 on the way in, but 7 when control jumps back
+        // to `join`: it cannot be recovered statically.
+        let body = Emitter::build(|e| {
+            let join = e.label();
+            e.ldc_i4(1);
+            e.mark(join);
+            e.ldc_i4(2);
+            e.emit(Instruction::call(sink.clone()));
+            e.ldc_i4(7);
+            e.branch(OpCode::Br, join);
+        });
+        assert_eq!(body.call_arguments(2), None);
+
+        // A jump to the first instruction of the run is fine: every argument is
+        // produced after it.
+        let body = Emitter::build(|e| {
+            let top = e.label();
+            e.mark(top);
+            e.ldc_i4(1);
+            e.ldc_i4(2);
+            e.emit(Instruction::call(sink.clone()));
+            e.branch(OpCode::Br, top);
+        });
+        assert_eq!(
+            body.call_arguments(2),
+            Some(vec![
+                CallArg::Static(Const::I4(1)),
+                CallArg::Static(Const::I4(2))
+            ])
         );
     }
 

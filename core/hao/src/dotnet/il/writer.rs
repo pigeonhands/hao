@@ -191,6 +191,7 @@ fn write_exception_handlers(
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    let clauses = inner_clauses_first(clauses);
 
     let small = clauses.len() * 12 + 4 <= 0xFF
         && clauses.iter().all(|c| {
@@ -230,6 +231,33 @@ fn write_exception_handlers(
         }
     }
     Ok(())
+}
+
+/// Orders `clauses` so a clause nested in another's protected block or
+/// handler comes before it, as the runtime requires. Clauses at the same depth
+/// (such as several `catch`es of one `try`) keep their order.
+fn inner_clauses_first(clauses: Vec<Clause>) -> Vec<Clause> {
+    let contains = |outer: (u32, u32), inner: (u32, u32)| {
+        outer != inner && outer.0 <= inner.0 && inner.1 <= outer.1
+    };
+    let depth = |clause: &Clause| {
+        let try_block = (clause.try_offset, clause.try_offset + clause.try_length);
+        clauses
+            .iter()
+            .filter(|other| {
+                let other_try = (other.try_offset, other.try_offset + other.try_length);
+                let other_handler = (
+                    other.handler_offset,
+                    other.handler_offset + other.handler_length,
+                );
+                contains(other_try, try_block) || contains(other_handler, try_block)
+            })
+            .count()
+    };
+    let depths: Vec<usize> = clauses.iter().map(depth).collect();
+    let mut ordered: Vec<(usize, Clause)> = depths.into_iter().zip(clauses).collect();
+    ordered.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
+    ordered.into_iter().map(|(_, clause)| clause).collect()
 }
 
 /// The byte size of a fat exception-handler section holding `clause_count`
@@ -348,14 +376,12 @@ pub(crate) fn stack_effect(instruction: &Instruction, returns_value: bool) -> (i
         Operand::Sig(sig) => Some(Cow::Borrowed(sig)),
         _ => None,
     };
-    let param_count = |sig: &MethodSig| (sig.params.len() + sig.varargs.len()) as i32;
-
     let pop = match (behaviour.pop, instruction.opcode, &sig) {
         (Some(n), _, _) => n as i32,
         (None, OpCode::Ret, _) => returns_value as i32,
-        (None, OpCode::Newobj, Some(sig)) => param_count(sig),
-        (None, OpCode::Calli, Some(sig)) => param_count(sig) + sig.has_this() as i32 + 1,
-        (None, _, Some(sig)) => param_count(sig) + sig.has_this() as i32,
+        (None, OpCode::Newobj, Some(sig)) => sig.stack_argument_count(false) as i32,
+        (None, OpCode::Calli, Some(sig)) => sig.stack_argument_count(true) as i32 + 1,
+        (None, _, Some(sig)) => sig.stack_argument_count(true) as i32,
         (None, _, None) => 0,
     };
     let push = match (behaviour.push, &sig) {
@@ -468,6 +494,79 @@ mod tests {
         let fixed = fix_operand_forms(&instructions).unwrap();
         assert!(matches!(fixed, Cow::Owned(_)));
         assert_eq!(fixed[0].opcode, OpCode::Br);
+    }
+
+    #[test]
+    fn call_to_a_modified_void_method_pushes_nothing() {
+        use crate::dotnet::entries::{Entry, TypeRef};
+        let modifier = TypeDefOrRef::TypeRef(Entry::new(TypeRef {
+            name: "IsExternalInit".into(),
+            ..Default::default()
+        }));
+        let init_setter = MethodSig::new_instance(
+            TypeSig::Modified {
+                required: true,
+                modifier,
+                ty: Box::new(TypeSig::VOID),
+            },
+            vec![TypeSig::INT32],
+        );
+        let calli = Instruction::new(OpCode::Calli, Operand::Sig(init_setter));
+        assert_eq!(stack_effect(&calli, false), (3, 0));
+    }
+
+    struct NoTokens;
+    impl BodyEncoder for NoTokens {
+        fn member_token(&mut self, _: &MemberToken) -> Result<u32> {
+            Err(HaoError::WriteError("no tokens in test".into()))
+        }
+        fn user_string(&mut self, _: &str) -> Result<u32> {
+            Err(HaoError::WriteError("no tokens in test".into()))
+        }
+        fn method_sig_token(&mut self, _: &MethodSig) -> Result<u32> {
+            Err(HaoError::WriteError("no tokens in test".into()))
+        }
+        fn locals_token(&mut self, _: &[TypeSig]) -> Result<u32> {
+            Err(HaoError::WriteError("no tokens in test".into()))
+        }
+    }
+
+    impl BodyResolver for NoTokens {
+        fn member_token(&self, _: u32) -> Result<MemberToken> {
+            Err(HaoError::InvalidMethodBody("no tokens in test", 0))
+        }
+        fn user_string(&self, _: u32) -> Result<String> {
+            Err(HaoError::InvalidMethodBody("no tokens in test", 0))
+        }
+        fn stand_alone_sig(&self, _: u32) -> Result<crate::dotnet::signature::StandAloneSig> {
+            Err(HaoError::InvalidMethodBody("no tokens in test", 0))
+        }
+    }
+
+    #[test]
+    fn nested_exception_clauses_are_written_inner_first() {
+        let finally = |try_block: (usize, usize), handler: (usize, usize)| ExceptionHandler {
+            kind: HandlerKind::Finally,
+            try_start: Label(try_block.0),
+            try_end: Label(try_block.1),
+            handler_start: Label(handler.0),
+            handler_end: Label(handler.1),
+        };
+        // 0..6 try { 1..3 try {} finally 3..4 {} } finally 6..9 { 7..8 try {} finally 8..9 {} }
+        let outer = finally((0, 6), (6, 9));
+        let inner_try = finally((1, 3), (3, 4));
+        let in_handler = finally((7, 8), (8, 9));
+        let body = MethodBody {
+            instructions: (0..9)
+                .map(|_| Instruction::simple(OpCode::Nop))
+                .chain([Instruction::ret()])
+                .collect(),
+            exception_handlers: vec![outer.clone(), inner_try.clone(), in_handler.clone()],
+            ..Default::default()
+        };
+        let bytes = encode_body(&body, false, &mut NoTokens).unwrap();
+        let read = BodyReader::new(&bytes, &NoTokens).read().unwrap();
+        assert_eq!(read.exception_handlers, vec![inner_try, in_handler, outer]);
     }
 
     #[test]

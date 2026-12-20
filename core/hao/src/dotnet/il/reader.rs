@@ -99,10 +99,7 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
             return Err(self.error("code size is larger than the available data"));
         }
 
-        // Most IL instructions are one or two bytes, so `code_size / 2` is a
-        // reasonable estimate of the instruction count and avoids repeated
-        // reallocation while reading a large body.
-        let estimated = code_size / 2;
+        let estimated = estimated_instruction_count(code_size);
         let mut offsets = Vec::with_capacity(estimated);
         let mut raw = Vec::with_capacity(estimated);
         while self.position < code_end {
@@ -152,10 +149,8 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
         if flags & MORE_SECTS != 0 {
             self.position = (code_end + 3) & !3;
             loop {
+                let section_start = self.position;
                 let kind = self.u8()?;
-                if kind & SECT_EH_TABLE == 0 {
-                    return Err(self.error("unsupported method data section"));
-                }
                 let fat = kind & SECT_FAT_FORMAT != 0;
                 let data_size = if fat {
                     let b = self.bytes::<3>()?;
@@ -165,54 +160,18 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
                     self.u16()?;
                     size
                 };
-                let clause_size = if fat { 24 } else { 12 };
-                let count = data_size.saturating_sub(4) / clause_size;
-                for _ in 0..count {
-                    let (flags, try_offset, try_length, handler_offset, handler_length) = if fat {
-                        (
-                            self.u32()?,
-                            self.u32()?,
-                            self.u32()?,
-                            self.u32()?,
-                            self.u32()?,
-                        )
-                    } else {
-                        (
-                            self.u16()? as u32,
-                            self.u16()? as u32,
-                            self.u8()? as u32,
-                            self.u16()? as u32,
-                            self.u8()? as u32,
-                        )
-                    };
-                    let class_or_filter = self.u32()?;
-                    let kind = match flags {
-                        0 => HandlerKind::Catch(
-                            self.resolver
-                                .member_token(class_or_filter)?
-                                .as_type()
-                                .ok_or_else(|| self.error("catch type is not a type token"))?,
-                        ),
-                        1 => HandlerKind::Filter(label(class_or_filter as i64)?),
-                        2 => HandlerKind::Finally,
-                        4 => HandlerKind::Fault,
-                        _ => return Err(self.error("unknown exception clause kind")),
-                    };
-                    exception_handlers.push(ExceptionHandler {
-                        kind,
-                        // Widen before summing: these are attacker-controlled `u32`s in
-                        // a fat clause, so `offset + length` would overflow (debug panic /
-                        // release wrap) on a malformed body. `label` range-checks the sum.
-                        try_start: label(try_offset as i64)?,
-                        try_end: label(try_offset as i64 + try_length as i64)?,
-                        handler_start: label(handler_offset as i64)?,
-                        handler_end: label(handler_offset as i64 + handler_length as i64)?,
-                    });
+                if data_size < 4 {
+                    return Err(self.error("method data section smaller than its header"));
+                }
+                if kind & SECT_EH_TABLE != 0 {
+                    self.read_exception_clauses(fat, data_size, &label, &mut exception_handlers)?;
                 }
                 if kind & SECT_MORE_SECTS == 0 {
                     break;
                 }
-                self.position = (self.position + 3) & !3;
+                // The next section follows this one's declared size, whatever
+                // the clauses in it covered.
+                self.position = (section_start + data_size + 3) & !3;
             }
         }
 
@@ -225,6 +184,62 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
             // Debug info is written-only; reading a body never recovers it.
             debug: None,
         })
+    }
+
+    /// Reads the clauses of one exception-handling section whose header (of
+    /// `data_size` bytes in all) was just read.
+    fn read_exception_clauses(
+        &mut self,
+        fat: bool,
+        data_size: usize,
+        label: &impl Fn(i64) -> Result<Label>,
+        exception_handlers: &mut Vec<ExceptionHandler>,
+    ) -> Result<()> {
+        let clause_size = if fat { 24 } else { 12 };
+        let count = (data_size - 4) / clause_size;
+        for _ in 0..count {
+            let (flags, try_offset, try_length, handler_offset, handler_length) = if fat {
+                (
+                    self.u32()?,
+                    self.u32()?,
+                    self.u32()?,
+                    self.u32()?,
+                    self.u32()?,
+                )
+            } else {
+                (
+                    self.u16()? as u32,
+                    self.u16()? as u32,
+                    self.u8()? as u32,
+                    self.u16()? as u32,
+                    self.u8()? as u32,
+                )
+            };
+            let class_or_filter = self.u32()?;
+            let kind = match flags {
+                0 => HandlerKind::Catch(
+                    self.resolver
+                        .member_token(class_or_filter)?
+                        .as_type()
+                        .ok_or_else(|| self.error("catch type is not a type token"))?,
+                ),
+                1 => HandlerKind::Filter(label(class_or_filter as i64)?),
+                2 => HandlerKind::Finally,
+                4 => HandlerKind::Fault,
+                _ => return Err(self.error("unknown exception clause kind")),
+            };
+            exception_handlers.push(ExceptionHandler {
+                kind,
+                // Widen before summing: these are attacker-controlled `u32`s in
+                // a fat clause, so `offset + length` would overflow (debug panic /
+                // release wrap) on a malformed body. `label` range-checks the sum.
+                try_start: label(try_offset as i64)?,
+                try_end: label(try_offset as i64 + try_length as i64)?,
+                handler_start: label(handler_offset as i64)?,
+                handler_end: label(handler_offset as i64 + handler_length as i64)?,
+            });
+        }
+        Ok(())
     }
 
     fn read_instruction(
@@ -316,6 +331,15 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
     }
 }
 
+/// How many instructions to reserve room for up front in a body of
+/// `code_size` bytes. Most IL instructions are one or two bytes, so half the
+/// size is a close estimate; it is capped so a malformed header claiming a huge
+/// body cannot force a huge allocation before any instruction is read.
+fn estimated_instruction_count(code_size: usize) -> usize {
+    const MAX_RESERVED_INSTRUCTIONS: usize = 1 << 14;
+    (code_size / 2).min(MAX_RESERVED_INSTRUCTIONS)
+}
+
 fn var_operand(opcode: OpCode, index: u16) -> Operand {
     match opcode {
         OpCode::Ldarg_S
@@ -374,6 +398,68 @@ mod tests {
             result.is_err(),
             "overflowing EH offsets should error, not panic"
         );
+    }
+
+    /// A small `ret` body followed by the given method data sections.
+    fn body_with_sections(sections: &[u8]) -> Vec<u8> {
+        #[rustfmt::skip]
+        let mut body = vec![
+            0x0B, 0x30,             // fat header: flags = fat | more_sects, size = 3 dwords
+            0x08, 0x00,             // max_stack = 8
+            0x03, 0x00, 0x00, 0x00, // code_size = 3
+            0x00, 0x00, 0x00, 0x00, // local_var_sig_tok = 0
+            0x00, 0x00, 0x2A,       // code: nop; nop; ret
+            0x00,                   // pad to the 4-byte section boundary
+        ];
+        body.extend_from_slice(sections);
+        body
+    }
+
+    /// A small EH section holding one `finally` clause over `try 0..1, handler 1..2`.
+    const SMALL_FINALLY_CLAUSE: [u8; 12] = [
+        0x02, 0x00, // flags = Finally
+        0x00, 0x00, 0x01, // try_offset = 0, try_length = 1
+        0x01, 0x00, 0x01, // handler_offset = 1, handler_length = 1
+        0x00, 0x00, 0x00, 0x00, // class_or_filter
+    ];
+
+    /// Each section is stepped over by its declared `DataSize`, so trailing
+    /// bytes after the last clause don't get read as the next section header.
+    #[test]
+    fn next_section_starts_after_the_declared_data_size() {
+        let mut sections = vec![0x81, 20, 0x00, 0x00]; // EH | more_sects, size 4 + 12 + 4 spare
+        sections.extend_from_slice(&SMALL_FINALLY_CLAUSE);
+        sections.extend_from_slice(&[0xEE; 4]); // spare bytes inside the section
+        sections.extend_from_slice(&[0x01, 16, 0x00, 0x00]); // EH, size 4 + 12
+        sections.extend_from_slice(&SMALL_FINALLY_CLAUSE);
+        let body = body_with_sections(&sections);
+        let parsed = BodyReader::new(&body, &NoResolver).read().unwrap();
+        assert_eq!(parsed.exception_handlers.len(), 2);
+    }
+
+    /// A data section that is not an exception table is skipped, not an error.
+    #[test]
+    fn non_exception_sections_are_skipped() {
+        let mut sections = vec![0x80, 8, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD]; // more_sects only
+        sections.extend_from_slice(&[0x01, 16, 0x00, 0x00]);
+        sections.extend_from_slice(&SMALL_FINALLY_CLAUSE);
+        let body = body_with_sections(&sections);
+        let parsed = BodyReader::new(&body, &NoResolver).read().unwrap();
+        assert_eq!(parsed.exception_handlers.len(), 1);
+    }
+
+    /// A section whose size can't even cover its header would make the reader
+    /// spin in place; it is an error.
+    #[test]
+    fn undersized_section_is_an_error() {
+        let body = body_with_sections(&[0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00]);
+        assert!(BodyReader::new(&body, &NoResolver).read().is_err());
+    }
+
+    #[test]
+    fn instruction_reserve_is_capped() {
+        assert_eq!(estimated_instruction_count(10), 5);
+        assert!(estimated_instruction_count(u32::MAX as usize) <= 1 << 14);
     }
 
     /// Branch targets resolve to the right instruction index, including the
