@@ -996,9 +996,12 @@ impl Method {
             callback: Box::new(callback),
         };
 
+        // A plain dispatch fn, never swapped: the `Hook` form of the hook is
+        // all `MethodHook` needs.
         let mut hook =
             unsafe { hooking::Hook::create_save_registers(code as *mut u8, generic_hook_dispatch) }
-                .map_err(Error::Hook)?;
+                .map_err(Error::Hook)?
+                .into_hook();
 
         let stub_addr = hook.data.original_fn_call_stub_data.as_ptr() as usize;
         register(stub_addr, entry);
