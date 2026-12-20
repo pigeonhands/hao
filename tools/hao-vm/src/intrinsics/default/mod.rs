@@ -146,7 +146,9 @@ impl Intrinsics for DefaultIntrinsics<'_> {
             N::System | N::SystemNumerics => system::call(method, emu, callee, self),
             N::SystemText => text::call(method, emu, callee, self),
             N::SystemIo => io::call(method, emu, self),
-            N::SystemCollectionsGeneric => collections::call(method, emu, callee),
+            N::SystemCollections | N::SystemCollectionsGeneric => {
+                collections::call(method, emu, callee)
+            }
             N::SystemReflection => reflection::call(method, emu, code, pc, self),
             N::SystemRuntimeCompilerServices => {
                 compiler_services::call(method, emu, callee, code, pc, self)

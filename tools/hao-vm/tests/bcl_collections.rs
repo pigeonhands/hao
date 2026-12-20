@@ -374,3 +374,52 @@ fn a_returned_list_is_readable_from_rust() {
     let items = list.with(|l: &hao_vm::List| l.items.clone()).unwrap();
     assert_eq!(items, vec![Value::Str("x".into()), Value::Str("y".into())]);
 }
+
+/// `foreach (var x in (IEnumerable<int>)list) sum += x;` as C# compiles it:
+/// `IEnumerable<int>.GetEnumerator`, then the non-generic
+/// `IEnumerator.MoveNext` with `IEnumerator<int>.Current`, then `Dispose`.
+#[test]
+fn foreach_over_an_enumerable_calls_the_non_generic_move_next() {
+    use hao::dotnet::il::{Emitter, OpCode};
+    use hao::prelude::well_known::{
+        IDisposableMethod, IEnumerableTMethod, IEnumeratorMethod, IEnumeratorTMethod,
+    };
+    let mut module = module();
+    let int = [TypeSig::INT32];
+    let mut generic = |method: WellKnownMethod| {
+        module
+            .import_well_known_method_generic(method, &int, &[])
+            .unwrap()
+    };
+    let new = generic(ListTMethod::New.into());
+    let add = generic(ListTMethod::Add.into());
+    let get_enumerator = generic(IEnumerableTMethod::GetEnumerator.into());
+    let current = generic(IEnumeratorTMethod::GetCurrent.into());
+    let move_next = module
+        .import_well_known_method(IEnumeratorMethod::MoveNext)
+        .unwrap();
+    let dispose = module
+        .import_well_known_method(IDisposableMethod::Dispose)
+        .unwrap();
+    let body = Emitter::build(|e| {
+        let enumerator = e.declare_local(TypeSig::OBJECT);
+        let sum = e.declare_local(TypeSig::INT32);
+        e.newobj(new);
+        for v in [4, 5, 6] {
+            e.dup().ldc_i4(v).callvirt(add.clone());
+        }
+        e.callvirt(get_enumerator).stloc(enumerator);
+        e.ldc_i4(0).stloc(sum);
+        let (top, done) = (e.label(), e.label());
+        e.mark(top);
+        e.ldloc(enumerator).callvirt(move_next);
+        e.branch(OpCode::Brfalse, done);
+        e.ldloc(sum).ldloc(enumerator).callvirt(current);
+        e.op(OpCode::Add).stloc(sum);
+        e.branch(OpCode::Br, top);
+        e.mark(done);
+        e.ldloc(enumerator).callvirt(dispose);
+        e.ldloc(sum).ret();
+    });
+    assert_eq!(run(body), Some(Value::I32(15)));
+}

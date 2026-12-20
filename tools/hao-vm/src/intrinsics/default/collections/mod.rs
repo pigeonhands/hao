@@ -15,8 +15,9 @@ mod set;
 
 use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
-    DictionaryTMethod, HashSetTMethod, IDisposableMethod, IEnumerableTMethod, IEnumeratorTMethod,
-    ListEnumeratorMethod, ListTMethod, QueueTMethod, StackTMethod, WellKnownMethod,
+    DictionaryTMethod, HashSetTMethod, IDisposableMethod, IEnumerableMethod, IEnumerableTMethod,
+    IEnumeratorMethod, IEnumeratorTMethod, ListEnumeratorMethod, ListTMethod, QueueTMethod,
+    StackTMethod, WellKnownMethod,
 };
 
 use crate::emul::Emulator;
@@ -45,7 +46,8 @@ pub(super) fn call(
         W::QueueT(m) => return queue_stack::call_queue(m, emu, callee),
         W::StackT(m) => return queue_stack::call_stack(m, emu, callee),
         // `GetEnumerator()` over a known array or modeled collection.
-        W::IEnumerableT(IEnumerableTMethod::GetEnumerator) => {
+        W::IEnumerableT(IEnumerableTMethod::GetEnumerator)
+        | W::IEnumerable(IEnumerableMethod::GetEnumerator) => {
             let enumerator = match pop_deref(emu) {
                 Value::Array(a) => Native::new(ArrayEnumerator::new(a)),
                 Value::Native(n) => CollectionEnumerator::over(&n)?,
@@ -53,7 +55,10 @@ pub(super) fn call(
             };
             emu.push(Value::Native(enumerator));
         }
+        // C# calls `MoveNext` through the non-generic `IEnumerator`, which
+        // declares it.
         W::IEnumeratorT(IEnumeratorTMethod::MoveNext)
+        | W::IEnumerator(IEnumeratorMethod::MoveNext)
         | W::ListEnumerator(ListEnumeratorMethod::MoveNext) => {
             let e = receiver(emu)?;
             let more = e
@@ -62,6 +67,7 @@ pub(super) fn call(
             emu.push(Value::I32(more as i32));
         }
         W::IEnumeratorT(IEnumeratorTMethod::GetCurrent)
+        | W::IEnumerator(IEnumeratorMethod::GetCurrent)
         | W::ListEnumerator(ListEnumeratorMethod::GetCurrent) => {
             // An invalid position (before the first / past the last element)
             // throws in the CLR; abandon instead.
