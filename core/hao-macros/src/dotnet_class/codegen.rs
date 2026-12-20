@@ -14,7 +14,9 @@ use quote::{format_ident, quote};
 use syn::Ident;
 
 use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, PropDecl};
-use crate::managed_body::{call_kind, group_method_ident, Import};
+use crate::managed_body::{
+    group_method_ident, import_method, import_type_sig, path_to_expr, Import,
+};
 use crate::type_token::TypeToken;
 
 /// The `TypeSig` a signature type denotes inside the registration closure. A
@@ -65,20 +67,6 @@ fn signature_type(ty: &TypeToken) -> syn::Result<TokenStream> {
     })
 }
 
-/// The `CallKind` for an import method: the explicit kind, or — when omitted —
-/// derived from the catalog via `WellKnownMethod::default_call_kind` (static →
-/// `Static`; instance → `Instance`/`call` on a value-type receiver, else
-/// `Virtual`/`callvirt`). The derived form reads `__wk`, which the resolution
-/// binds before `ManagedMethod::new`.
-fn kind_expr(kind: &Option<syn::Ident>) -> syn::Result<TokenStream> {
-    match kind {
-        Some(k) => call_kind(k),
-        None => Ok(quote!(
-            ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).default_call_kind()
-        )),
-    }
-}
-
 /// Lowers a class-level `import {}`: a `#resolution` that resolves each dep once
 /// in the registration closure — types to a `TypeSig`-ready handle, methods to a
 /// pre-built `__wkm_<name>` `ManagedMethod` (kind derived/explicit) — and a
@@ -87,32 +75,9 @@ fn kind_expr(kind: &Option<syn::Ident>) -> syn::Result<TokenStream> {
 /// under their `__g_Type_M` names; the `groups(..)` registry lets the body resolve
 /// `Type.M(..)` (no receiver) and `recv.M(..)` (by the receiver's type).
 fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStream)> {
-    // Resolve one import method into a `__wkm_<local>` ManagedMethod (its
-    // resolution tokens) + an `imported(..)` entry binding `name` to it per body.
+    // Resolve one import method into a `local` ManagedMethod + an
+    // `imported(..)` entry binding `name` to it per body.
     fn method(
-        name: &syn::Ident,
-        local: &syn::Ident,
-        kind: &Option<syn::Ident>,
-        wk: TokenStream,
-    ) -> syn::Result<(TokenStream, TokenStream)> {
-        let k = kind_expr(kind)?;
-        let res = quote! {
-            #[allow(non_snake_case)]
-            let #local = {
-                let __wk = #wk;
-                ::hao::dotnet::il::ManagedMethod::new(
-                    __module.import_well_known_method(__wk)?,
-                    #k,
-                )
-            };
-        };
-        Ok((res, quote!(#name = &#local)))
-    }
-
-    // Like `method`, but instantiated via `import_well_known_method_generic`: a
-    // method of a generic instance (`type_arg_sigs`) and/or a generic method
-    // (`method_arg_sigs`).
-    fn method_generic(
         name: &syn::Ident,
         local: &syn::Ident,
         kind: &Option<syn::Ident>,
@@ -120,20 +85,10 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
         type_arg_sigs: &[TokenStream],
         method_arg_sigs: &[TokenStream],
     ) -> syn::Result<(TokenStream, TokenStream)> {
-        let k = kind_expr(kind)?;
+        let import = import_method(kind, wk, type_arg_sigs, method_arg_sigs)?;
         let res = quote! {
             #[allow(non_snake_case)]
-            let #local = {
-                let __wk = #wk;
-                ::hao::dotnet::il::ManagedMethod::new(
-                    __module.import_well_known_method_generic(
-                        __wk,
-                        &[ #(#type_arg_sigs),* ],
-                        &[ #(#method_arg_sigs),* ],
-                    )?,
-                    #k,
-                )
-            };
+            let #local: ::hao::dotnet::il::ManagedMethod = #import;
         };
         Ok((res, quote!(#name = &#local)))
     }
@@ -150,16 +105,12 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 ty,
             } => {
                 let local = format_ident!("__wk_{}", name);
+                let sig = import_type_sig(ty, *value_type);
                 resolution.extend(quote! {
                     #[allow(non_snake_case)]
-                    let #local = __module.corlib_type(#ty)?;
+                    let #local: ::hao::dotnet::signature::TypeSig = #sig;
                 });
-                let kind = if *value_type {
-                    quote!(valuetype)
-                } else {
-                    quote!(class)
-                };
-                type_entries.push(quote!(#name: #kind(#local.clone())));
+                type_entries.push(quote!(#name: sig(#local)));
             }
             Import::Method {
                 name,
@@ -168,12 +119,8 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 method_args,
             } => {
                 let local = format_ident!("__wkm_{}", name);
-                let (res, entry) = if method_args.is_empty() {
-                    method(name, &local, kind, quote!(#wk))?
-                } else {
-                    let sigs: Vec<TokenStream> = method_args.iter().map(|a| a.type_sig()).collect();
-                    method_generic(name, &local, kind, quote!(#wk), &[], &sigs)?
-                };
+                let sigs: Vec<TokenStream> = method_args.iter().map(|a| a.type_sig()).collect();
+                let (res, entry) = method(name, &local, kind, quote!(#wk), &[], &sigs)?;
                 resolution.extend(res);
                 imported_entries.push(entry);
             }
@@ -192,10 +139,10 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 // the open of a `Name<Args>` local type. Imported through the
                 // registry, which references a nested type through its enclosing
                 // type and makes a struct `valuetype`.
+                let sig = import_type_sig(&path_to_expr(ty.clone()), false);
                 resolution.extend(quote! {
                     #[allow(non_snake_case)]
-                    let #tlocal: ::hao::dotnet::signature::TypeSig =
-                        ::hao::dotnet::entries::well_known::RegistryImport::import_into(#ty, __module)?;
+                    let #tlocal: ::hao::dotnet::signature::TypeSig = #sig;
                 });
                 type_entries.push(quote!(#type_name: sig(#tlocal)));
                 let arg_sigs: Vec<TokenStream> = type_args.iter().map(|a| a.type_sig()).collect();
@@ -203,11 +150,7 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 for (m, kind, wk) in methods {
                     let gname = group_method_ident(&type_name.to_string(), &m.to_string());
                     let local = format_ident!("__wkg_{}_{}", type_name, m);
-                    let (res, entry) = if arg_sigs.is_empty() {
-                        method(&gname, &local, kind, quote!(#wk))?
-                    } else {
-                        method_generic(&gname, &local, kind, quote!(#wk), &arg_sigs, &[])?
-                    };
+                    let (res, entry) = method(&gname, &local, kind, quote!(#wk), &arg_sigs, &[])?;
                     resolution.extend(res);
                     imported_entries.push(entry);
                     names.push(quote!(#m));

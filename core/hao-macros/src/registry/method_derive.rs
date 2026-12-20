@@ -665,6 +665,36 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 }
             }
 
+            /// Imports the method as a callable `ManagedMethod` (with its call
+            /// kind), instantiated for `type_args` (the declaring type's) and
+            /// `method_args` (the method's own); either may be empty, and with
+            /// both empty this is the plain `RegistryImport` form.
+            pub fn import_instantiated(
+                self,
+                module: &mut ::hao::Module,
+                type_args: &[::hao::dotnet::signature::TypeSig],
+                method_args: &[::hao::dotnet::signature::TypeSig],
+            ) -> ::hao::error::Result<::hao::dotnet::il::ManagedMethod> {
+                let signature = self.method_sig(module)?;
+                // The declaring type resolves through its own `RegistryImport`, so a
+                // nested one is scoped to its enclosing type and a custom DLL's
+                // resolves against its assembly.
+                let declaring = ::hao::dotnet::entries::well_known::RegistryImport::import_into(
+                    #on, module,
+                )?;
+                let token = module.import_instantiated_method(
+                    &declaring,
+                    self.method_name(),
+                    signature,
+                    type_args,
+                    method_args,
+                )?;
+                ::core::result::Result::Ok(::hao::dotnet::il::ManagedMethod::new(
+                    token,
+                    self.call_kind(),
+                ))
+            }
+
             #declaring_fn
         }
 
@@ -676,26 +706,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 self,
                 module: &mut ::hao::Module,
             ) -> ::hao::error::Result<Self::Imported> {
-                let signature = self.method_sig(module)?;
-                // Resolve the declaring type via its own `RegistryImport` (so a nested
-                // declaring type is scoped correctly, and a custom DLL's resolves
-                // against its assembly), then take the type reference out of the sig.
-                let decl_ty = #on;
-                let __decl = ::hao::dotnet::entries::well_known::RegistryImport::import_into(
-                    decl_ty, module,
-                )?;
-                let declaring = ::hao::dotnet::signature::TypeSig::type_def_or_ref(&__decl)
-                    .cloned()
-                    .ok_or_else(|| {
-                        ::hao::error::HaoError::Import(
-                            "method's declaring type did not resolve to a type reference".to_owned(),
-                        )
-                    })?;
-                let token = module.import_method_on(&declaring, self.method_name(), signature)?;
-                ::core::result::Result::Ok(::hao::dotnet::il::ManagedMethod::new(
-                    token,
-                    self.call_kind(),
-                ))
+                self.import_instantiated(module, &[], &[])
             }
         }
     })

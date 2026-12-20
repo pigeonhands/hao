@@ -14,10 +14,12 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Expr, Ident, Type};
 
+use super::imports::{import_method, import_type_sig};
 use super::model::{
     Arg, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
     ThisParam, TypeDecl, TypeKind,
 };
+use super::parse::path_to_expr;
 use super::typing::{binop_opcodes, emit_binop, push_operand, Scope};
 use crate::type_token::{Primitive, TypeToken};
 
@@ -1205,11 +1207,7 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                 value_type,
                 ty,
             } => {
-                let sig = if *value_type {
-                    quote!(::hao::dotnet::signature::TypeSig::value_type(__module.corlib_type(#ty)?))
-                } else {
-                    quote!(::hao::dotnet::signature::TypeSig::class(__module.corlib_type(#ty)?))
-                };
+                let sig = import_type_sig(ty, *value_type);
                 out.extend(quote! {
                     #[allow(non_snake_case, unused_variables)]
                     let #name: ::hao::dotnet::signature::TypeSig = #sig;
@@ -1222,40 +1220,40 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
                 method_args,
             } => {
                 let arg_sigs: Vec<TokenStream> = method_args.iter().map(|a| a.type_sig()).collect();
-                out.extend(emit_wk_method(name, kind, &quote!(#wk), &arg_sigs)?);
+                let method = import_method(kind, quote!(#wk), &[], &arg_sigs)?;
+                out.extend(quote! {
+                    #[allow(non_snake_case, unused_variables)]
+                    let #name: ::hao::dotnet::il::ManagedMethod = #method;
+                });
             }
             // `class Type { [kind] M, .. }`: the type (usable in sigs) + its
-            // methods, each bound as `__g_Type_M` (mangled by type so same-named
-            // methods of different groups coexist). The call *form* is decided at
+            // methods, each bound under a name mangled by type so same-named
+            // methods of different groups coexist. The call *form* is decided at
             // the call site — `Type.M(..)` is a no-receiver group call, `recv.M(..)`
-            // a grouped instance call resolved by the receiver's type — so no kind
-            // is needed here.
+            // a grouped instance call resolved by the receiver's type.
             Import::Group {
                 type_name,
                 ty,
                 type_args,
                 methods,
             } => {
-                // Bind the (open, for a generic group) type as a `TypeSig`, usable in
-                // signatures and as the open of a `Name<Args>` local type. The
-                // registry import references a nested type through its enclosing
-                // type and makes a value type `valuetype`, so a struct local (a
-                // `List<T>.Enumerator`) is called through its address.
+                // The (open, for a generic group) type, usable in signatures and
+                // as the open of a `Name<Args>` local type.
+                let sig = import_type_sig(&path_to_expr(ty.clone()), false);
                 out.extend(quote! {
                     #[allow(non_snake_case, unused_variables)]
-                    let #type_name: ::hao::dotnet::signature::TypeSig =
-                        ::hao::dotnet::entries::well_known::RegistryImport::import_into(#ty, __module)?;
+                    let #type_name: ::hao::dotnet::signature::TypeSig = #sig;
                 });
                 let arg_sigs: Vec<TokenStream> = type_args.iter().map(|a| a.type_sig()).collect();
                 for (m, kind, wk) in methods {
                     let gid = group_method_ident(&type_name.to_string(), &m.to_string());
-                    if arg_sigs.is_empty() {
-                        out.extend(emit_wk_method(&gid, kind, &quote!(#wk), &[])?);
-                    } else {
-                        // A generic-instance group: each method is imported
-                        // instantiated for the group's type arguments.
-                        out.extend(emit_wk_method_generic(&gid, kind, &quote!(#wk), &arg_sigs)?);
-                    }
+                    // A generic-instance group's methods are imported instantiated
+                    // for the group's type arguments.
+                    let method = import_method(kind, quote!(#wk), &arg_sigs, &[])?;
+                    out.extend(quote! {
+                        #[allow(non_snake_case, unused_variables)]
+                        let #gid: ::hao::dotnet::il::ManagedMethod = #method;
+                    });
                 }
             }
             // `<Path>;` — bound via `RegistryImport`; a registry type yields a
@@ -1272,78 +1270,6 @@ fn emit_import_decls(imports: &[Import]) -> syn::Result<TokenStream> {
         }
     }
     Ok(out)
-}
-
-/// `let name = ManagedMethod::new(import_well_known_method(wk)?, kind)` where
-/// `kind` is the explicit `CallKind` or — when omitted — derived from the catalog:
-/// a static method → `Static`; an instance method → `Instance` (`call`) when its
-/// declaring type is a value type (callvirt is illegal on a value-type receiver),
-/// else `Virtual` (`callvirt`).
-fn emit_wk_method(
-    name: &Ident,
-    kind: &Option<Ident>,
-    wk: &TokenStream,
-    method_arg_sigs: &[TokenStream],
-) -> syn::Result<TokenStream> {
-    let kind_toks = match kind {
-        Some(k) => {
-            let ck = call_kind(k)?;
-            quote!(#ck)
-        }
-        None => quote!(
-            ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).default_call_kind()
-        ),
-    };
-    // A generic method is imported instantiated (a `MethodSpec`).
-    let import = if method_arg_sigs.is_empty() {
-        quote!(__module.import_well_known_method(__wk)?)
-    } else {
-        quote!(__module.import_well_known_method_generic(__wk, &[], &[ #(#method_arg_sigs),* ])?)
-    };
-    Ok(quote! {
-        #[allow(non_snake_case, unused_variables)]
-        let #name: ::hao::dotnet::il::ManagedMethod = {
-            let __wk = #wk;
-            ::hao::dotnet::il::ManagedMethod::new(
-                #import,
-                #kind_toks,
-            )
-        };
-    })
-}
-
-/// Like [`emit_wk_method`], but for a method of a *generic instance*: the method is
-/// imported instantiated for `type_arg_sigs` via `import_well_known_method_generic`
-/// (a `MemberRef`/`MethodSpec` on the constructed type).
-fn emit_wk_method_generic(
-    name: &Ident,
-    kind: &Option<Ident>,
-    wk: &TokenStream,
-    type_arg_sigs: &[TokenStream],
-) -> syn::Result<TokenStream> {
-    let kind_toks = match kind {
-        Some(k) => {
-            let ck = call_kind(k)?;
-            quote!(#ck)
-        }
-        None => quote!(
-            ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).default_call_kind()
-        ),
-    };
-    Ok(quote! {
-        #[allow(non_snake_case, unused_variables)]
-        let #name: ::hao::dotnet::il::ManagedMethod = {
-            let __wk = #wk;
-            ::hao::dotnet::il::ManagedMethod::new(
-                __module.import_well_known_method_generic(
-                    __wk,
-                    &[ #(#type_arg_sigs),* ],
-                    &[],
-                )?,
-                #kind_toks,
-            )
-        };
-    })
 }
 
 /// Binds each pre-built import method forwarded by `dotnet_class!`: `let name = expr;`.

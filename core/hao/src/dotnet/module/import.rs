@@ -261,6 +261,40 @@ impl Module {
         }
     }
 
+    /// A callable reference to the method `name` of `declaring` (a type import's
+    /// `TypeSig`), instantiated the way a generic call needs: `type_args`
+    /// instantiate the declaring type (a `class`/`valuetype` generic instance,
+    /// following `declaring`), and `method_args` the method itself (a
+    /// `MethodSpec`). Either may be empty; with both empty this is
+    /// [`import_method_on`](Self::import_method_on) on the declaring type.
+    pub fn import_instantiated_method(
+        &mut self,
+        declaring: &TypeSig,
+        name: &str,
+        signature: MethodSig,
+        type_args: &[TypeSig],
+        method_args: &[TypeSig],
+    ) -> Result<MemberToken> {
+        let generic_type = declaring.type_def_or_ref().cloned().ok_or_else(|| {
+            HaoError::Import(format!(
+                "method {name}: its declaring type is not a class or value type"
+            ))
+        })?;
+        let parent = match declaring {
+            _ if type_args.is_empty() => generic_type,
+            TypeSig::ValueType(_) => {
+                self.import_generic_value_type_instance(generic_type, type_args.to_vec())
+            }
+            _ => self.import_generic_instance(generic_type, type_args.to_vec()),
+        };
+        let member = self.import_method_on(&parent, name, signature)?;
+        if method_args.is_empty() {
+            Ok(member)
+        } else {
+            self.import_method_spec(member, method_args.to_vec())
+        }
+    }
+
     /// A reference to the generic instantiation `generic_type<generic_args..>`,
     /// e.g. `IEnumerable<int>` — added to this module as a `TypeSpec`. `generic_type`
     /// is the open generic type (`IEnumerable`1`, from [`import_type`](Self::import_type)
@@ -360,20 +394,27 @@ impl Module {
         name: &str,
         signature: FieldSig,
     ) -> Result<MemberToken> {
-        match self.import_type_named(namespace, type_name)? {
+        let ty = self.import_type_named(namespace, type_name)?;
+        self.import_field_on(&ty, name, signature)
+    }
+
+    /// Like [`Module::import_field`] for a type you already have, such as a
+    /// nested type's reference or a generic instance [`TypeSpec`]: the field
+    /// itself when `ty` is defined here, else a field `MemberRef` on `ty`.
+    pub fn import_field_on(
+        &mut self,
+        ty: &TypeDefOrRef,
+        name: &str,
+        signature: FieldSig,
+    ) -> Result<MemberToken> {
+        match ty {
             TypeDefOrRef::TypeDef(def) => def
                 .get()
                 .find_field(name)
                 .map(MemberToken::Field)
-                .ok_or_else(|| {
-                    not_found(format!(
-                        "no {}::{}",
-                        display_name(namespace, type_name),
-                        name
-                    ))
-                }),
+                .ok_or_else(|| not_found(format!("no {}::{}", ty.full_name(), name))),
             parent => Ok(MemberToken::MemberRef(self.import_member_ref(
-                parent,
+                parent.clone(),
                 name,
                 MemberRefSig::Field(signature),
             ))),

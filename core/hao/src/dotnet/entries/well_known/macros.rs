@@ -181,6 +181,21 @@ macro_rules! well_known_methods_aggregate {
                 match self { $( Self::$group(m) => m.method_sig(module), )+ }
             }
 
+            /// Imports the method as a callable [`ManagedMethod`](crate::dotnet::il::ManagedMethod)
+            /// (with its catalog call kind), instantiated for `type_args` (the
+            /// declaring type's) and `method_args` (the method's own); either may
+            /// be empty. See [`Module::import_instantiated_method`](crate::Module::import_instantiated_method).
+            pub fn import_instantiated(
+                self,
+                module: &mut crate::Module,
+                type_args: &[crate::dotnet::signature::TypeSig],
+                method_args: &[crate::dotnet::signature::TypeSig],
+            ) -> crate::error::Result<crate::dotnet::il::ManagedMethod> {
+                match self {
+                    $( Self::$group(m) => m.import_instantiated(module, type_args, method_args), )+
+                }
+            }
+
             /// The well-known method declared on `declaring` with the given `name`
             /// and parameter types — the method-level analogue of
             /// [`WellKnown::from_full_name`]. `None` unless an overload's parameters

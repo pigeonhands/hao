@@ -299,3 +299,70 @@ fn primitive_registry_types_encode_as_primitives() {
         Some(NodeMethod::Wrap)
     ));
 }
+
+/// Two levels of sibling nesting: `Outer/Middle/Inner`, imported as a chain of
+/// nested references (each scoped to the one enclosing it).
+#[derive(TypeRegistry, Debug, Clone, Copy, PartialEq, Eq)]
+#[registry(namespace = "Godot", assembly = "GodotSharp")]
+enum DeepNestedType {
+    Outer,
+    #[registry(name = "Middle", nested_in = Outer)]
+    OuterMiddle,
+    #[registry(name = "Inner", nested_in = OuterMiddle, value_type)]
+    OuterMiddleInner,
+}
+
+#[derive(hao::FieldRegistry)]
+#[registry(on = DeepNestedType::OuterMiddle)]
+enum MiddleField {
+    #[field(static "Count" : i32)]
+    Count,
+}
+
+#[test]
+fn two_level_nested_registry_types() {
+    use hao::dotnet::entries::well_known::RegistryImport;
+    use hao::dotnet::entries::{MemberRefParent, ResolutionScope, TypeDefOrRef};
+    use hao::dotnet::il::MemberToken;
+    use hao::dotnet::module::{ModuleKind, TargetRuntime};
+
+    assert_eq!(
+        DeepNestedType::OuterMiddleInner.full_name(),
+        "Godot.Outer/Middle/Inner"
+    );
+    assert_eq!(
+        DeepNestedType::OuterMiddle.full_name(),
+        "Godot.Outer/Middle"
+    );
+
+    let mut module = hao::Module::new("Deep", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let inner = RegistryImport::import_into(DeepNestedType::OuterMiddleInner, &mut module).unwrap();
+    let inner = inner.type_def_or_ref().unwrap().clone();
+    assert_eq!(inner.full_name(), "Godot.Outer/Middle/Inner");
+    let TypeDefOrRef::TypeRef(inner) = inner else {
+        panic!("expected a TypeRef");
+    };
+    let Some(ResolutionScope::TypeRef(middle)) = inner.get().scope.clone() else {
+        panic!("Inner must be scoped to Middle");
+    };
+    assert_eq!(middle.get().name, "Middle");
+    assert_eq!(middle.get().namespace, "");
+    assert!(matches!(
+        middle.get().scope,
+        Some(ResolutionScope::TypeRef(_))
+    ));
+
+    // A field of a nested type is referenced on the nested reference, not on a
+    // flat top-level `Middle`.
+    let count = RegistryImport::import_into(MiddleField::Count, &mut module).unwrap();
+    let MemberToken::MemberRef(count) = count else {
+        panic!("expected a field MemberRef");
+    };
+    let MemberRefParent::TypeRef(parent) = count.get().parent.clone() else {
+        panic!("expected a TypeRef parent");
+    };
+    assert_eq!(
+        TypeDefOrRef::TypeRef(parent).full_name(),
+        "Godot.Outer/Middle"
+    );
+}

@@ -27,23 +27,25 @@ pub(crate) struct MethodDecl {
     pub(crate) expr: Expr,
 }
 
-/// A well-known dependency the macro imports itself (once), rather than the
-/// caller importing and passing a token in. A type resolves via
-/// `Module::corlib_type` (an `impl TypeName`), a method via
-/// `Module::import_well_known_method` (an `impl Into<WellKnownMethod>`). Both
-/// need a module in scope, so an `import { .. }` forces the fallible path.
+/// A registry dependency the macro imports itself (once), rather than the
+/// caller importing and passing a token in. A type resolves through its
+/// `RegistryImport` (a `TypeSig`: nested types scoped to their enclosing type,
+/// value types `valuetype`), a method through its `MethodRegistry` enum's import
+/// (a `ManagedMethod` with the registry's call kind). Both need a module in
+/// scope, so an `import { .. }` forces the fallible path.
 pub(crate) enum Import {
-    /// `type Name [: valuetype] = <impl TypeName>` — a type usable in signatures.
+    /// `type Name [: valuetype] = <registry type>` — a type usable in signatures.
+    /// An explicit `valuetype` forces a value-type reference.
     Type {
         name: Ident,
         value_type: bool,
         ty: Expr,
     },
-    /// `[kind] name[<Args>] = <impl Into<WellKnownMethod>>` — a callable method.
-    /// `kind` (`static`/`instance`/`virtual`) is optional; when `None` it is
-    /// derived from the catalog (static → `Static`, instance → `Virtual`).
-    /// `<Args>` instantiates a generic method (`IndexOf<i32> = ArrayMethod::IndexOf`
-    /// imports `Array.IndexOf<int>`, a `MethodSpec`).
+    /// `[kind] name[<Args>] = <registry method>` — a callable method. `kind`
+    /// (`static`/`instance`/`virtual`/`ctor`) is optional; when `None` the
+    /// registry's call kind is used. `<Args>` instantiates a generic method
+    /// (`IndexOf<i32> = ArrayMethod::IndexOf` imports `Array.IndexOf<int>`, a
+    /// `MethodSpec`).
     Method {
         name: Ident,
         kind: Option<Ident>,
@@ -62,11 +64,11 @@ pub(crate) enum Import {
         /// Type arguments for a generic-instance group
         /// (`class List<object> = List_1 { .. }`): empty for a plain group. When
         /// non-empty, `ty` is the *open* type and each method is imported
-        /// instantiated (via `import_well_known_method_generic`).
+        /// instantiated (via the registry method's `import_instantiated`).
         type_args: Vec<TypeToken>,
-        /// `(method name, optional explicit call kind, well-known path)`. The
-        /// call *form* (type-qualified vs receiver) is decided at the call site;
-        /// `None` kind is derived from the catalog.
+        /// `(method name, optional explicit call kind, registry method path)`.
+        /// The call *form* (type-qualified vs receiver) is decided at the call
+        /// site; a `None` kind is the registry's.
         methods: Vec<(Ident, Option<Ident>, syn::Path)>,
     },
     /// `<Path>;` — a bare registry import (a type *or* a method), bound via

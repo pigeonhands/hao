@@ -216,18 +216,43 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
     // (its enclosing's full name is not known at this expansion); a top-level type
     // is `<namespace>.<name>`. With a namespace-registry variant the namespace isn't
     // a literal here, so the parts are joined at compile time instead.
-    let full_name_arms = variants.iter().map(|v| {
-        let id = &v.ident;
-        let meta = v.metadata_name();
-        let parts: Vec<TokenStream> = match &v.nested_in {
-            Some(p) if is_sibling(p) => {
-                let encl_meta = &meta_by_ident[&p.get_ident().unwrap().to_string()];
-                vec![quote!(#encl_meta), quote!("/"), quote!(#meta)]
+    let by_ident: std::collections::HashMap<String, &RegVariant> =
+        variants.iter().map(|v| (v.ident.to_string(), v)).collect();
+    // A sibling-nested type's chain of enclosing siblings, outermost first
+    // (`A/B/C` for `C` in `B` in `A`), and whether that chain starts at a
+    // top-level type (else at a cross-enum-nested one, whose own enclosing
+    // name is not known here).
+    let sibling_chain = |v: &RegVariant| -> Result<(Vec<String>, bool), syn::Error> {
+        let mut chain = vec![v.metadata_name()];
+        let mut current = v;
+        loop {
+            match &current.nested_in {
+                Some(p) if is_sibling(p) => {
+                    let encl = by_ident[&p.get_ident().unwrap().to_string()];
+                    if chain.len() > variants.len() {
+                        return Err(syn::Error::new_spanned(p, "`nested_in` forms a cycle"));
+                    }
+                    chain.insert(0, encl.metadata_name());
+                    current = encl;
+                }
+                Some(_) => return Ok((chain, false)),
+                None => return Ok((chain, true)),
             }
-            Some(_) => vec![quote!(#meta)], // cross-enum: bare name
-            None => vec![quote!(#meta)],
-        };
-        let top_level_or_sibling = !matches!(&v.nested_in, Some(p) if !is_sibling(p));
+        }
+    };
+    let chains = match variants
+        .iter()
+        .map(&sibling_chain)
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(chains) => chains,
+        Err(e) => return e.to_compile_error(),
+    };
+    let full_name_arms = variants.iter().zip(&chains).map(|(v, (chain, top_level))| {
+        let id = &v.ident;
+        let joined = chain.join("/");
+        let parts: Vec<TokenStream> = vec![quote!(#joined)];
+        let top_level_or_sibling = *top_level;
         let full = match &namespace {
             Namespace::Literal(ns) => {
                 let joined: String = parts.iter().map(|t| {
@@ -247,7 +272,7 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
                     ::hao::dotnet::entries::well_known::const_str::concat(PARTS);
                 ::hao::dotnet::entries::well_known::const_str::as_str(&BYTES)
             }},
-            Namespace::Variant(_) => quote!(#meta),
+            Namespace::Variant(_) => quote!(#joined),
         };
         quote!(Self::#id => #full,)
     });
@@ -356,11 +381,20 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
             } else {
                 quote!(#encl)
             };
+            // The enclosing type resolves through its own `RegistryImport`, so an
+            // enclosing type that is itself nested is scoped correctly too.
             quote! {
                 Self::#id => {
-                    let __encl = #encl_expr;
-                    let __er = module.import_type_in(__encl, __encl.module())?;
-                    module.import_nested_type(__er, #meta)?
+                    let __encl = ::hao::dotnet::entries::well_known::RegistryImport::import_into(
+                        #encl_expr, module,
+                    )?;
+                    let __encl = ::hao::dotnet::signature::TypeSig::type_def_or_ref(&__encl)
+                        .cloned()
+                        .ok_or_else(|| ::hao::error::HaoError::Import(::std::format!(
+                            "nested type {}: its enclosing type is not a class or value type",
+                            #meta,
+                        )))?;
+                    module.import_nested_type(__encl, #meta)?
                 }
             }
         })

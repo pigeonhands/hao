@@ -1114,9 +1114,9 @@ fn parse_method_args(input: ParseStream) -> syn::Result<Vec<TypeToken>> {
     Ok(args)
 }
 
-/// A path as an expression (for `corlib_type(<path>)`), so a bare `class
+/// A path as an expression (for a registry import of `<path>`), so a bare `class
 /// <Path>;` type import reuses the `Import::Type` lowering.
-fn path_to_expr(path: syn::Path) -> Expr {
+pub(crate) fn path_to_expr(path: syn::Path) -> Expr {
     Expr::Path(syn::ExprPath {
         attrs: Vec::new(),
         qself: None,
