@@ -329,3 +329,126 @@ fn length_is_a_field_on_bound_objects() {
         assert_eq!(code, 42);
     }
 }
+
+/// constructor is declared first.
+#[test]
+fn construct_uses_parameterless_ctor() {
+    #[derive(DotnetObject)]
+    #[dotnet(name = "App.Box")]
+    struct BoxValue {
+        #[dotnet(rename = "Value")]
+        value: i32,
+    }
+
+    let mut module = console("CtorPick");
+    hao::dotnet_class! { &mut module =>
+        class "App".Box {
+            field Value: i32;
+            field Marker: i32;
+            ctor(v: i32) = managed {
+                body { this.Value = v; },
+            };
+            ctor() = managed {
+                body { this.Marker = 100; },
+            };
+        }
+    }
+    .unwrap();
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Main() -> i32 = managed {
+                body {
+                    let b: bind(BoxValue) = new(BoxValue { value: 7 });
+                    let v: i32 = b.Value;
+                    let m: i32 = b.Marker;
+                    let total: i32 = v + m;
+                    return total;
+                },
+            };
+        }
+    }
+    .unwrap();
+    if let Some(code) = run(module, &program.Main, "CtorPick") {
+        assert_eq!(code, 107);
+    }
+}
+
+/// `new(..)` of a bound value type zero-initializes the local in place
+/// (`initobj`, no constructor), and a `bind(T)` parameter of a value type is
+/// declared `valuetype`.
+#[test]
+fn construct_and_bind_value_types() {
+    use hao::dotnet::md::streams::tables_stream::{FieldFlags, TypeAttributes};
+    use hao::dotnet::signature::{FieldSig, TypeSig};
+    use hao::prelude::well_known::SystemType;
+
+    #[derive(DotnetObject)]
+    #[dotnet(name = "App.Pair")]
+    struct Pair {
+        #[dotnet(rename = "A")]
+        a: i32,
+        #[dotnet(rename = "B")]
+        b: i32,
+    }
+
+    let mut module = console("ValueConstruct");
+    let value_type = module.corlib_type(SystemType::ValueType).unwrap();
+    let pair = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Sealed | TypeAttributes::SequentialLayout,
+        "App",
+        "Pair",
+        Some(value_type),
+    ));
+    for name in ["A", "B"] {
+        pair.add_field(Field::new(
+            FieldFlags::Public,
+            name,
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+    }
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Sum(p: bind(Pair)) -> i32 = managed {
+                body {
+                    let a: i32 = p.A;
+                    let b: i32 = p.B;
+                    let s: i32 = a + b;
+                    return s;
+                },
+            };
+            fn Main() -> i32 = managed {
+                body {
+                    let p: bind(Pair) = new(Pair { a: 30, b: 12 });
+                    let a: i32 = p.A;
+                    let b: i32 = p.B;
+                    let s: i32 = a + b;
+                    return s;
+                },
+            };
+        }
+    }
+    .unwrap();
+    let MemberToken::Method(sum) = &program.Sum else {
+        panic!("Sum is a method definition");
+    };
+    assert!(
+        matches!(sum.get().signature.params[0], TypeSig::ValueType(_)),
+        "a bound value type is a valuetype parameter"
+    );
+    let MemberToken::Method(main) = &program.Main else {
+        panic!("Main is a method definition");
+    };
+    let ops: Vec<OpCode> = main
+        .get()
+        .body
+        .as_ref()
+        .unwrap()
+        .instructions
+        .iter()
+        .map(|i| i.opcode)
+        .collect();
+    assert!(ops.contains(&OpCode::Initobj) && !ops.contains(&OpCode::Newobj));
+    if let Some(code) = run(module, &program.Main, "ValueConstruct") {
+        assert_eq!(code, 42);
+    }
+}

@@ -129,26 +129,38 @@ impl RegVariant {
     /// The metadata name (arity suffix included): explicit `#[registry(name)]`,
     /// else a forwarded `#[strum(serialize = "..")]`, else the variant ident.
     fn metadata_name(&self) -> String {
+        self.try_metadata_name()
+            .unwrap_or_else(|_| self.ident.to_string())
+    }
+
+    /// [`Self::metadata_name`], reporting a malformed forwarded
+    /// `#[strum(serialize = ..)]` instead of falling back to the ident.
+    fn try_metadata_name(&self) -> syn::Result<String> {
         if let Some(name) = &self.name {
-            return name.clone();
+            return Ok(name.clone());
         }
         for attr in &self.attrs {
             if attr.path().is_ident("strum") {
                 let mut found = None;
-                let _ = attr.parse_nested_meta(|meta| {
+                attr.parse_nested_meta(|meta| {
                     if meta.path.is_ident("serialize") {
-                        if let Ok(lit) = meta.value().and_then(|v| v.parse::<LitStr>()) {
-                            found = Some(lit.value());
-                        }
+                        found = Some(meta.value()?.parse::<LitStr>()?.value());
+                    } else if meta.input.peek(syn::Token![=]) {
+                        // Another `key = value` strum option: skip its value.
+                        meta.value()?.parse::<syn::Expr>()?;
+                    } else if meta.input.peek(syn::token::Paren) {
+                        // A list option (`props(..)`): skip its contents.
+                        let _contents;
+                        syn::parenthesized!(_contents in meta.input);
                     }
                     Ok(())
-                });
+                })?;
                 if let Some(name) = found {
-                    return name;
+                    return Ok(name);
                 }
             }
         }
-        self.ident.to_string()
+        Ok(self.ident.to_string())
     }
 }
 
@@ -169,6 +181,9 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         ..
     } = container;
     let variants = data.take_enum().expect("supports(enum_unit)");
+    if let Some(e) = variants.iter().find_map(|v| v.try_metadata_name().err()) {
+        return e.to_compile_error();
+    }
 
     let all_idents: Vec<_> = variants.iter().map(|v| &v.ident).collect();
     // name ↔ variant, generated here (no `strum` dependency at the call site).

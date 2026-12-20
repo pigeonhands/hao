@@ -588,3 +588,30 @@ fn this_shifts_params_to_argument_one() {
     );
     assert!(!s.contains("ldarg(0u16)"), "no param reads argument 0: {s}");
 }
+
+#[test]
+fn catch_without_exception_is_an_error() {
+    let s = expand_str(quote! {
+        params(),
+        result: i32 = 0,
+        body { return; },
+        catch |e| { e.pop(); }
+    });
+    assert!(
+        s.contains("compile_error") && s.contains("exception"),
+        "a catch with nothing to catch is rejected: {s}"
+    );
+}
+
+#[test]
+fn malformed_strum_serialize_is_reported() {
+    let input: syn::DeriveInput = syn::parse_quote! {
+        #[registry(namespace = "Ns", assembly = "Lib")]
+        enum Broken {
+            #[strum(serialize = 5)]
+            Thing,
+        }
+    };
+    let s = crate::registry::expand_type_registry(&input).to_string();
+    assert!(s.contains("compile_error"), "{s}");
+}

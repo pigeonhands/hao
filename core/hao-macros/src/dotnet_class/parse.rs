@@ -300,6 +300,9 @@ pub struct DotnetClass {
     pub(super) type_name: Ident,
     /// `as RustName` → generate this binding type; `None` is the expression form.
     pub(super) rust_name: Option<Ident>,
+    /// The item form's visibility (`pub class .. as RustName`), applied to the
+    /// generated type and its `register`/`bind`/method functions.
+    pub(super) vis: syn::Visibility,
     /// Class-level `import {}`: well-known deps imported once and shared by every
     /// method body (reuses `managed_body!`'s import grammar).
     pub(super) imports: Vec<crate::managed_body::Import>,
@@ -310,7 +313,8 @@ impl Parse for DotnetClass {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         // The item form starts directly with `[static] [bind] class`; the
         // expression form starts with a `<module> =>` prefix.
-        let leads_item = input.peek(Token![static])
+        let leads_item = input.peek(Token![pub])
+            || input.peek(Token![static])
             || input
                 .fork()
                 .parse::<Ident>()
@@ -323,6 +327,13 @@ impl Parse for DotnetClass {
             input.parse::<Token![=>]>()?;
             Some(m)
         };
+        let vis: syn::Visibility = input.parse()?;
+        if module.is_some() && !matches!(vis, syn::Visibility::Inherited) {
+            return Err(syn::Error::new_spanned(
+                &vis,
+                "a visibility applies to the `as <Name>` item form only",
+            ));
+        }
         let is_static = input.peek(Token![static]);
         if is_static {
             input.parse::<Token![static]>()?;
@@ -353,6 +364,12 @@ impl Parse for DotnetClass {
                     name.span(),
                     "`as <Name>` generates a binding type with its own \
                      `register`/`bind` methods; drop the `<module> =>` prefix",
+                ))
+            }
+            (None, None) if !matches!(vis, syn::Visibility::Inherited) => {
+                return Err(syn::Error::new(
+                    type_name.span(),
+                    "a visibility needs the `as <Name>` item form (it generates a binding type)",
                 ))
             }
             (None, None) => {
@@ -391,6 +408,7 @@ impl Parse for DotnetClass {
             namespace,
             type_name,
             rust_name,
+            vis,
             imports,
             items,
         })

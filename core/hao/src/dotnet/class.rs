@@ -51,12 +51,18 @@
 //! let r = LogicRust::bind(&mut module)?;           // ...or resolve an existing one
 //! ```
 //!
+//! A leading visibility (`pub class "Game".Logic as LogicRust { .. }`) applies to
+//! the generated type and its functions, so the binding can be used from other
+//! modules.
+//!
 //! # `bind class` — resolve an existing type
 //!
 //! Prefix the class with `bind` to *resolve* an existing .NET type instead of
 //! registering a new one. Its members come from the resolved type, so they are
 //! **signature-only** (no `= body`): `field X: ty;`, `prop P: ty;`,
-//! `fn F(p: ty) -> ret;`. The expression form returns the resolved
+//! `fn F(p: ty) -> ret;` (with a leading `self` for an instance method). A
+//! method resolves by its name *and* this declared signature, so each overload
+//! binds to its own definition. The expression form returns the resolved
 //! `Entry<TypeDef>` (erroring if the type or a declared member is absent); the
 //! `as RustName` form generates a resolve-only binding — `RustName::bind(module)`
 //! plus a handle resolver per declared method — and no `register` (sig-only

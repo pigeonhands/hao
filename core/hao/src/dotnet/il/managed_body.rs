@@ -65,7 +65,9 @@
 //!   lacks it) resolves its .NET type against the module, so the body can
 //!   read (`let x: ty = obj.Field;`) and write (`obj.Field = v;` or
 //!   `obj.Field = a <op> b;`) its fields, or (also valid as the `result:` type)
-//!   `new` one (`let p: bind(T) = new(<a T value>);`). A module makes
+//!   `new` one (`let p: bind(T) = new(<a T value>);` — the parameterless
+//!   constructor of a class, an in-place `initobj` of a value type; a bound value
+//!   type is declared `valuetype`). A module makes
 //!   the macro expand to [`Result`](crate::error::Result)`<MethodBody>`.
 //!
 //! Anything not expressed by a form drops to the `raw | e | { ... }` escape

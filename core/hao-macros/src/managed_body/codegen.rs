@@ -935,7 +935,8 @@ fn emit_array_length(dst: &Ident, arr: &Ident) -> TokenStream {
 }
 
 /// `let dst: bind(T) = new(<value>);` — `newobj` the type's parameterless
-/// constructor, then `stfld` each (constant) field of `value.dotnet_object()`.
+/// constructor (`initobj` for a value type), then `stfld` each (constant) field
+/// of `value.dotnet_object()`.
 fn emit_construct(
     s: &Stmt,
     dst: &Ident,
@@ -961,8 +962,20 @@ fn emit_construct(
         #[allow(non_snake_case)]
         let #dst: ::hao::dotnet::il::ManagedLocal =
             ::hao::dotnet::il::ManagedLocal::declare(__e, #sig.clone());
-        __e.newobj(#ctor.clone());
-        #dst.store(__e);
+        match &#ctor {
+            ::core::option::Option::Some(__ctor) => {
+                __e.newobj(__ctor.clone());
+                #dst.store(__e);
+            }
+            ::core::option::Option::None => {
+                __e.ldloca(#dst.index);
+                __e.initobj(::hao::dotnet::il::MemberToken::from(
+                    ::hao::dotnet::signature::TypeSig::type_def_or_ref(&#sig)
+                        .expect("a bound value type has a type reference")
+                        .clone(),
+                ));
+            }
+        }
         for (__f, __c) in &#cfields {
             #dst.load_receiver(__e);
             __e.load_const(__c);
@@ -1512,8 +1525,8 @@ fn emit_new_objs(needs: &Needs, ctx: &LowerCtx) -> syn::Result<TokenStream> {
 /// The resolved `TypeSig` of the bound type `T` (after registering it first
 /// for `register(T)`).
 fn bound_type_sig(t: &Type) -> TokenStream {
-    quote!(::hao::dotnet::signature::TypeSig::class(
-        __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
+    quote!(::hao::dotnet::signature::TypeSig::of_type(
+        &__module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
     ))
 }
 
@@ -1578,11 +1591,30 @@ fn emit_preamble(mb: &ManagedBody, needs: &Needs, ctx: &LowerCtx) -> syn::Result
             #ensure
             #[allow(non_snake_case)]
             let #sig: ::hao::dotnet::signature::TypeSig = #type_sig;
+            // A class is `newobj`ed through its parameterless constructor; a
+            // value type is zero-initialized in place (`None`).
             #[allow(non_snake_case)]
-            let #ctor: ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Method> =
-                __module.find_method(#name, ".ctor").ok_or_else(|| {
-                    ::hao::error::HaoError::NotFound(::std::format!("parameterless `.ctor` on `{}`", #name))
-                })?;
+            let #ctor: ::core::option::Option<::hao::dotnet::entries::Entry<::hao::dotnet::entries::Method>> =
+                if ::core::matches!(#sig, ::hao::dotnet::signature::TypeSig::ValueType(_)) {
+                    ::core::option::Option::None
+                } else {
+                    let __ctor = __module
+                        .find_type_by_full_name(#name)
+                        .and_then(|__t| {
+                            __t.get().methods.iter().find(|__m| {
+                                let __m = __m.get();
+                                __m.name == ".ctor"
+                                    && __m.signature.params.is_empty()
+                                    && __m.signature.flags.contains(
+                                        ::hao::dotnet::signature::SignatureFlags::HAS_THIS,
+                                    )
+                            }).cloned()
+                        })
+                        .ok_or_else(|| {
+                            ::hao::error::HaoError::NotFound(::std::format!("parameterless `.ctor` on `{}`", #name))
+                        })?;
+                    ::core::option::Option::Some(__ctor)
+                };
             #[allow(non_snake_case)]
             let #cfields: ::std::vec::Vec<(
                 ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Field>,
@@ -1701,6 +1733,12 @@ pub(crate) fn expand(mb: &ManagedBody) -> TokenStream {
 }
 
 fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
+    if let (Some(catch), None) = (&mb.catch, &mb.exception) {
+        return Err(syn::Error::new(
+            catch.binding.span(),
+            "a `catch` handler needs an `exception: <type>` to catch",
+        ));
+    }
     let ctx = LowerCtx::new(mb);
     let types = emit_type_decls(&mb.types);
     let methods = emit_method_decls(&mb.methods)?;
