@@ -74,6 +74,11 @@ pub struct TablesStreamsHeader {
     pub valid_tables: TableExistsFlags,
     /// Row count, position and row size of every table.
     pub table_locations: TableLocations,
+    /// The row counts that size index columns *into* each table. The same as
+    /// the physical counts in `table_locations`, except in a standalone
+    /// Portable PDB, where they also carry the type-system tables its `#Pdb`
+    /// stream counts.
+    pub width_rows: TableRows,
     /// Heap index widths and other flags (the `HeapSizes` byte).
     pub flags: MDStreamFlags,
     /// Schema version, usually 2.0.
@@ -98,14 +103,15 @@ impl TablesStreamsHeader {
         let valid_tables = TableExistsFlags::from_bits_retain(reader.read()?);
         let sorted_tables = TableExistsFlags::from_bits_retain(reader.read()?);
 
-        if flags.contains(MDStreamFlags::ExtraData) {
-            let _extra: u32 = reader.read()?;
-        }
         let version = Version(major_version, minor_version);
 
         // Physical counts come from this stream; width counts additionally carry
         // any referenced-but-absent tables. For ordinary metadata they coincide.
         let physical_rows = TableRows::from_reader(reader, valid_tables)?;
+        // The extra dword sits after the row counts, just before the rows.
+        if flags.contains(MDStreamFlags::ExtraData) {
+            let _extra: u32 = reader.read()?;
+        }
         let width_rows = match external_rows {
             Some(external) => {
                 let mut rows = physical_rows.clone();
@@ -128,6 +134,7 @@ impl TablesStreamsHeader {
             valid_tables,
             coded_token_sizes,
             table_locations,
+            width_rows,
             flags,
             version,
             sorted_tables,
@@ -212,14 +219,95 @@ mod tests {
 
     /// A tables stream: the header for `valid` with these row counts, then `rows`.
     fn stream(valid: TableExistsFlags, counts: &[u32], rows: &[u8]) -> Vec<u8> {
-        let mut data = vec![0, 0, 0, 0, 2, 0, 0, 1];
+        stream_with_flags(MDStreamFlags::empty(), valid, counts, None, rows)
+    }
+
+    /// Like [`stream`], with `heap_flags` and, for `ExtraData`, the extra dword
+    /// that follows the row counts.
+    fn stream_with_flags(
+        heap_flags: MDStreamFlags,
+        valid: TableExistsFlags,
+        counts: &[u32],
+        extra_data: Option<u32>,
+        rows: &[u8],
+    ) -> Vec<u8> {
+        let mut data = vec![0, 0, 0, 0, 2, 0, heap_flags.bits(), 1];
         data.extend_from_slice(&valid.bits().to_le_bytes());
         data.extend_from_slice(&0u64.to_le_bytes());
         for count in counts {
             data.extend_from_slice(&count.to_le_bytes());
         }
+        if let Some(extra) = extra_data {
+            data.extend_from_slice(&extra.to_le_bytes());
+        }
         data.extend_from_slice(rows);
         data
+    }
+
+    /// One Module row with small heaps: generation, name, mvid, encid, encbaseid.
+    fn module_row(name: u16) -> Vec<u8> {
+        [0u16, name, 1, 0, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn extra_data_dword_follows_the_row_counts() {
+        let data = stream_with_flags(
+            MDStreamFlags::ExtraData,
+            TableExistsFlags::Module,
+            &[1],
+            Some(0xDEAD_BEEF),
+            &module_row(7),
+        );
+        let tables = TablesStreams::from_reader(DataReader::new(&data)).unwrap();
+        assert_eq!(tables.header.table_locations.module.rows.0, 1);
+        let modules: Vec<ModulesTableRow> =
+            tables.modules().unwrap().collect::<Result<_>>().unwrap();
+        assert_eq!(modules[0].name, StringsStreamOffset(7));
+    }
+
+    #[test]
+    fn unknown_tables_past_the_known_ones_are_ignored() {
+        // Bits 0x38 and 0x3F name no table; their counts follow the known ones
+        // and their rows take no space hao can see.
+        let valid = TableExistsFlags::from_bits_retain(
+            TableExistsFlags::Module.bits() | 1 << 0x38 | 1 << 0x3F,
+        );
+        let data = stream(valid, &[1, 5, 9], &module_row(3));
+        let tables = TablesStreams::from_reader(DataReader::new(&data)).unwrap();
+        let modules: Vec<ModulesTableRow> =
+            tables.modules().unwrap().collect::<Result<_>>().unwrap();
+        assert_eq!(modules[0].name, StringsStreamOffset(3));
+    }
+
+    #[test]
+    fn seeded_width_counts_size_simple_table_indexes() {
+        // A standalone PDB's LocalScope.Method points at a MethodDef table that
+        // only the `#Pdb` stream counts: 70000 rows make the column 4 bytes.
+        let external = TableRows {
+            method: metadata::TableRowCount(70_000),
+            ..TableRows::default()
+        };
+        let mut rows = Vec::new();
+        rows.extend_from_slice(&69_999u32.to_le_bytes()); // Method
+        for index in [0u16, 1, 1] {
+            rows.extend_from_slice(&index.to_le_bytes());
+        }
+        rows.extend_from_slice(&3u32.to_le_bytes()); // StartOffset
+        rows.extend_from_slice(&4u32.to_le_bytes()); // Length
+        let data = stream(TableExistsFlags::LocalScope, &[1], &rows);
+        let tables = TablesStreams::from_reader_seeded(DataReader::new(&data), &external).unwrap();
+        let location = tables.header.table_locations.local_scope;
+        assert_eq!(location.row_size, 18);
+        let read: Vec<LocalScopeTableRow> = tables
+            .row_iter(location)
+            .unwrap()
+            .collect::<Result<_>>()
+            .unwrap();
+        assert_eq!(read[0].method, MethodTableOffset(69_999));
+        assert_eq!((read[0].start_offset, read[0].length), (3, 4));
     }
 
     #[test]

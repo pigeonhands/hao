@@ -129,7 +129,7 @@ pub struct ModuleTableOffset(pub u32);
 
 impl<'a> ReadData<ModuleTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ModuleTableOffset> {
-        self.read_table_offset(self.header.table_locations.module)
+        self.read_table_offset(self.header.width_rows.module)
             .map(ModuleTableOffset)
     }
 }
@@ -147,7 +147,7 @@ pub struct TypeRefTableOffset(pub u32);
 
 impl<'a> ReadData<TypeRefTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<TypeRefTableOffset> {
-        self.read_table_offset(self.header.table_locations.type_ref)
+        self.read_table_offset(self.header.width_rows.type_ref)
             .map(TypeRefTableOffset)
     }
 }
@@ -165,7 +165,7 @@ pub struct TypeDefTableOffset(pub u32);
 
 impl<'a> ReadData<TypeDefTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<TypeDefTableOffset> {
-        self.read_table_offset(self.header.table_locations.type_def)
+        self.read_table_offset(self.header.width_rows.type_def)
             .map(TypeDefTableOffset)
     }
 }
@@ -183,7 +183,7 @@ pub struct FieldPtrTableOffset(pub u32);
 
 impl<'a> ReadData<FieldPtrTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<FieldPtrTableOffset> {
-        self.read_table_offset(self.header.table_locations.field_ptr)
+        self.read_table_offset(self.header.width_rows.field_ptr)
             .map(FieldPtrTableOffset)
     }
 }
@@ -201,7 +201,7 @@ pub struct FieldTableOffset(pub u32);
 
 impl<'a> ReadData<FieldTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<FieldTableOffset> {
-        self.read_table_offset(self.header.table_locations.field)
+        self.read_table_offset(self.header.width_rows.field)
             .map(FieldTableOffset)
     }
 }
@@ -219,7 +219,7 @@ pub struct MethodPtrTableOffset(pub u32);
 
 impl<'a> ReadData<MethodPtrTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<MethodPtrTableOffset> {
-        self.read_table_offset(self.header.table_locations.method_ptr)
+        self.read_table_offset(self.header.width_rows.method_ptr)
             .map(MethodPtrTableOffset)
     }
 }
@@ -237,7 +237,7 @@ pub struct MethodTableOffset(pub u32);
 
 impl<'a> ReadData<MethodTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<MethodTableOffset> {
-        self.read_table_offset(self.header.table_locations.method)
+        self.read_table_offset(self.header.width_rows.method)
             .map(MethodTableOffset)
     }
 }
@@ -255,7 +255,7 @@ pub struct ParamPtrTableOffset(pub u32);
 
 impl<'a> ReadData<ParamPtrTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ParamPtrTableOffset> {
-        self.read_table_offset(self.header.table_locations.param_ptr)
+        self.read_table_offset(self.header.width_rows.param_ptr)
             .map(ParamPtrTableOffset)
     }
 }
@@ -273,7 +273,7 @@ pub struct ParamTableOffset(pub u32);
 
 impl<'a> ReadData<ParamTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ParamTableOffset> {
-        self.read_table_offset(self.header.table_locations.param)
+        self.read_table_offset(self.header.width_rows.param)
             .map(ParamTableOffset)
     }
 }
@@ -291,7 +291,7 @@ pub struct InterfaceImplTableOffset(pub u32);
 
 impl<'a> ReadData<InterfaceImplTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<InterfaceImplTableOffset> {
-        self.read_table_offset(self.header.table_locations.interface_impl)
+        self.read_table_offset(self.header.width_rows.interface_impl)
             .map(InterfaceImplTableOffset)
     }
 }
@@ -309,7 +309,7 @@ pub struct MemberRefTableOffset(pub u32);
 
 impl<'a> ReadData<MemberRefTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<MemberRefTableOffset> {
-        self.read_table_offset(self.header.table_locations.member_ref)
+        self.read_table_offset(self.header.width_rows.member_ref)
             .map(MemberRefTableOffset)
     }
 }
@@ -327,7 +327,7 @@ pub struct ConstantTableOffset(pub u32);
 
 impl<'a> ReadData<ConstantTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ConstantTableOffset> {
-        self.read_table_offset(self.header.table_locations.constant)
+        self.read_table_offset(self.header.width_rows.constant)
             .map(ConstantTableOffset)
     }
 }
@@ -345,7 +345,7 @@ pub struct CustomAttributeTableOffset(pub u32);
 
 impl<'a> ReadData<CustomAttributeTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<CustomAttributeTableOffset> {
-        self.read_table_offset(self.header.table_locations.custom_attribute)
+        self.read_table_offset(self.header.width_rows.custom_attribute)
             .map(CustomAttributeTableOffset)
     }
 }
@@ -363,7 +363,7 @@ pub struct FieldMarshalTableOffset(pub u32);
 
 impl<'a> ReadData<FieldMarshalTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<FieldMarshalTableOffset> {
-        self.read_table_offset(self.header.table_locations.field_marshal)
+        self.read_table_offset(self.header.width_rows.field_marshal)
             .map(FieldMarshalTableOffset)
     }
 }
@@ -381,7 +381,7 @@ pub struct DeclSecurityTableOffset(pub u32);
 
 impl<'a> ReadData<DeclSecurityTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<DeclSecurityTableOffset> {
-        self.read_table_offset(self.header.table_locations.decl_security)
+        self.read_table_offset(self.header.width_rows.decl_security)
             .map(DeclSecurityTableOffset)
     }
 }
@@ -399,7 +399,7 @@ pub struct ClassLayoutTableOffset(pub u32);
 
 impl<'a> ReadData<ClassLayoutTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ClassLayoutTableOffset> {
-        self.read_table_offset(self.header.table_locations.class_layout)
+        self.read_table_offset(self.header.width_rows.class_layout)
             .map(ClassLayoutTableOffset)
     }
 }
@@ -417,7 +417,7 @@ pub struct FieldLayoutTableOffset(pub u32);
 
 impl<'a> ReadData<FieldLayoutTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<FieldLayoutTableOffset> {
-        self.read_table_offset(self.header.table_locations.field_layout)
+        self.read_table_offset(self.header.width_rows.field_layout)
             .map(FieldLayoutTableOffset)
     }
 }
@@ -435,7 +435,7 @@ pub struct StandAloneSigTableOffset(pub u32);
 
 impl<'a> ReadData<StandAloneSigTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<StandAloneSigTableOffset> {
-        self.read_table_offset(self.header.table_locations.stand_alone_sig)
+        self.read_table_offset(self.header.width_rows.stand_alone_sig)
             .map(StandAloneSigTableOffset)
     }
 }
@@ -453,7 +453,7 @@ pub struct EventMapTableOffset(pub u32);
 
 impl<'a> ReadData<EventMapTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<EventMapTableOffset> {
-        self.read_table_offset(self.header.table_locations.event_map)
+        self.read_table_offset(self.header.width_rows.event_map)
             .map(EventMapTableOffset)
     }
 }
@@ -471,7 +471,7 @@ pub struct EventPtrTableOffset(pub u32);
 
 impl<'a> ReadData<EventPtrTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<EventPtrTableOffset> {
-        self.read_table_offset(self.header.table_locations.event_ptr)
+        self.read_table_offset(self.header.width_rows.event_ptr)
             .map(EventPtrTableOffset)
     }
 }
@@ -489,7 +489,7 @@ pub struct EventTableOffset(pub u32);
 
 impl<'a> ReadData<EventTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<EventTableOffset> {
-        self.read_table_offset(self.header.table_locations.event)
+        self.read_table_offset(self.header.width_rows.event)
             .map(EventTableOffset)
     }
 }
@@ -507,7 +507,7 @@ pub struct PropertyMapTableOffset(pub u32);
 
 impl<'a> ReadData<PropertyMapTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<PropertyMapTableOffset> {
-        self.read_table_offset(self.header.table_locations.property_map)
+        self.read_table_offset(self.header.width_rows.property_map)
             .map(PropertyMapTableOffset)
     }
 }
@@ -525,7 +525,7 @@ pub struct PropertyPtrTableOffset(pub u32);
 
 impl<'a> ReadData<PropertyPtrTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<PropertyPtrTableOffset> {
-        self.read_table_offset(self.header.table_locations.property_ptr)
+        self.read_table_offset(self.header.width_rows.property_ptr)
             .map(PropertyPtrTableOffset)
     }
 }
@@ -543,7 +543,7 @@ pub struct PropertyTableOffset(pub u32);
 
 impl<'a> ReadData<PropertyTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<PropertyTableOffset> {
-        self.read_table_offset(self.header.table_locations.property)
+        self.read_table_offset(self.header.width_rows.property)
             .map(PropertyTableOffset)
     }
 }
@@ -561,7 +561,7 @@ pub struct MethodSemanticsTableOffset(pub u32);
 
 impl<'a> ReadData<MethodSemanticsTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<MethodSemanticsTableOffset> {
-        self.read_table_offset(self.header.table_locations.method_semantics)
+        self.read_table_offset(self.header.width_rows.method_semantics)
             .map(MethodSemanticsTableOffset)
     }
 }
@@ -579,7 +579,7 @@ pub struct MethodImplTableOffset(pub u32);
 
 impl<'a> ReadData<MethodImplTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<MethodImplTableOffset> {
-        self.read_table_offset(self.header.table_locations.method_impl)
+        self.read_table_offset(self.header.width_rows.method_impl)
             .map(MethodImplTableOffset)
     }
 }
@@ -597,7 +597,7 @@ pub struct ModuleRefTableOffset(pub u32);
 
 impl<'a> ReadData<ModuleRefTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ModuleRefTableOffset> {
-        self.read_table_offset(self.header.table_locations.module_ref)
+        self.read_table_offset(self.header.width_rows.module_ref)
             .map(ModuleRefTableOffset)
     }
 }
@@ -615,7 +615,7 @@ pub struct TypeSpecTableOffset(pub u32);
 
 impl<'a> ReadData<TypeSpecTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<TypeSpecTableOffset> {
-        self.read_table_offset(self.header.table_locations.type_spec)
+        self.read_table_offset(self.header.width_rows.type_spec)
             .map(TypeSpecTableOffset)
     }
 }
@@ -633,7 +633,7 @@ pub struct ImplMapTableOffset(pub u32);
 
 impl<'a> ReadData<ImplMapTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ImplMapTableOffset> {
-        self.read_table_offset(self.header.table_locations.impl_map)
+        self.read_table_offset(self.header.width_rows.impl_map)
             .map(ImplMapTableOffset)
     }
 }
@@ -651,7 +651,7 @@ pub struct FieldRVATableOffset(pub u32);
 
 impl<'a> ReadData<FieldRVATableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<FieldRVATableOffset> {
-        self.read_table_offset(self.header.table_locations.field_rva)
+        self.read_table_offset(self.header.width_rows.field_rva)
             .map(FieldRVATableOffset)
     }
 }
@@ -669,7 +669,7 @@ pub struct ENCLogTableOffset(pub u32);
 
 impl<'a> ReadData<ENCLogTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ENCLogTableOffset> {
-        self.read_table_offset(self.header.table_locations.enc_log)
+        self.read_table_offset(self.header.width_rows.enc_log)
             .map(ENCLogTableOffset)
     }
 }
@@ -687,7 +687,7 @@ pub struct ENCMapTableOffset(pub u32);
 
 impl<'a> ReadData<ENCMapTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ENCMapTableOffset> {
-        self.read_table_offset(self.header.table_locations.enc_map)
+        self.read_table_offset(self.header.width_rows.enc_map)
             .map(ENCMapTableOffset)
     }
 }
@@ -705,7 +705,7 @@ pub struct AssemblyTableOffset(pub u32);
 
 impl<'a> ReadData<AssemblyTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<AssemblyTableOffset> {
-        self.read_table_offset(self.header.table_locations.assembly)
+        self.read_table_offset(self.header.width_rows.assembly)
             .map(AssemblyTableOffset)
     }
 }
@@ -723,7 +723,7 @@ pub struct AssemblyProcessorTableOffset(pub u32);
 
 impl<'a> ReadData<AssemblyProcessorTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<AssemblyProcessorTableOffset> {
-        self.read_table_offset(self.header.table_locations.assembly_processor)
+        self.read_table_offset(self.header.width_rows.assembly_processor)
             .map(AssemblyProcessorTableOffset)
     }
 }
@@ -741,7 +741,7 @@ pub struct AssemblyOSTableOffset(pub u32);
 
 impl<'a> ReadData<AssemblyOSTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<AssemblyOSTableOffset> {
-        self.read_table_offset(self.header.table_locations.assembly_os)
+        self.read_table_offset(self.header.width_rows.assembly_os)
             .map(AssemblyOSTableOffset)
     }
 }
@@ -759,7 +759,7 @@ pub struct AssemblyRefTableOffset(pub u32);
 
 impl<'a> ReadData<AssemblyRefTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<AssemblyRefTableOffset> {
-        self.read_table_offset(self.header.table_locations.assembly_ref)
+        self.read_table_offset(self.header.width_rows.assembly_ref)
             .map(AssemblyRefTableOffset)
     }
 }
@@ -777,7 +777,7 @@ pub struct AssemblyRefProcessorTableOffset(pub u32);
 
 impl<'a> ReadData<AssemblyRefProcessorTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<AssemblyRefProcessorTableOffset> {
-        self.read_table_offset(self.header.table_locations.assembly_ref_processor)
+        self.read_table_offset(self.header.width_rows.assembly_ref_processor)
             .map(AssemblyRefProcessorTableOffset)
     }
 }
@@ -795,7 +795,7 @@ pub struct AssemblyRefOSTableOffset(pub u32);
 
 impl<'a> ReadData<AssemblyRefOSTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<AssemblyRefOSTableOffset> {
-        self.read_table_offset(self.header.table_locations.assembly_ref_os)
+        self.read_table_offset(self.header.width_rows.assembly_ref_os)
             .map(AssemblyRefOSTableOffset)
     }
 }
@@ -813,7 +813,7 @@ pub struct FileTableOffset(pub u32);
 
 impl<'a> ReadData<FileTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<FileTableOffset> {
-        self.read_table_offset(self.header.table_locations.file)
+        self.read_table_offset(self.header.width_rows.file)
             .map(FileTableOffset)
     }
 }
@@ -831,7 +831,7 @@ pub struct ExportedTypeTableOffset(pub u32);
 
 impl<'a> ReadData<ExportedTypeTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ExportedTypeTableOffset> {
-        self.read_table_offset(self.header.table_locations.exported_type)
+        self.read_table_offset(self.header.width_rows.exported_type)
             .map(ExportedTypeTableOffset)
     }
 }
@@ -849,7 +849,7 @@ pub struct ManifestResourceTableOffset(pub u32);
 
 impl<'a> ReadData<ManifestResourceTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ManifestResourceTableOffset> {
-        self.read_table_offset(self.header.table_locations.manifest_resource)
+        self.read_table_offset(self.header.width_rows.manifest_resource)
             .map(ManifestResourceTableOffset)
     }
 }
@@ -867,7 +867,7 @@ pub struct NestedClassTableOffset(pub u32);
 
 impl<'a> ReadData<NestedClassTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<NestedClassTableOffset> {
-        self.read_table_offset(self.header.table_locations.nested_class)
+        self.read_table_offset(self.header.width_rows.nested_class)
             .map(NestedClassTableOffset)
     }
 }
@@ -885,7 +885,7 @@ pub struct GenericParamTableOffset(pub u32);
 
 impl<'a> ReadData<GenericParamTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<GenericParamTableOffset> {
-        self.read_table_offset(self.header.table_locations.generic_param)
+        self.read_table_offset(self.header.width_rows.generic_param)
             .map(GenericParamTableOffset)
     }
 }
@@ -903,7 +903,7 @@ pub struct MethodSpecTableOffset(pub u32);
 
 impl<'a> ReadData<MethodSpecTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<MethodSpecTableOffset> {
-        self.read_table_offset(self.header.table_locations.method_spec)
+        self.read_table_offset(self.header.width_rows.method_spec)
             .map(MethodSpecTableOffset)
     }
 }
@@ -921,7 +921,7 @@ pub struct GenericParamConstraintTableOffset(pub u32);
 
 impl<'a> ReadData<GenericParamConstraintTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<GenericParamConstraintTableOffset> {
-        self.read_table_offset(self.header.table_locations.generic_param_constraint)
+        self.read_table_offset(self.header.width_rows.generic_param_constraint)
             .map(GenericParamConstraintTableOffset)
     }
 }
@@ -939,7 +939,7 @@ pub struct DocumentTableRowOffset(pub u32);
 
 impl<'a> ReadData<DocumentTableRowOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<DocumentTableRowOffset> {
-        self.read_table_offset(self.header.table_locations.document)
+        self.read_table_offset(self.header.width_rows.document)
             .map(DocumentTableRowOffset)
     }
 }
@@ -957,7 +957,7 @@ pub struct MethodDebugInformationTableOffset(pub u32);
 
 impl<'a> ReadData<MethodDebugInformationTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<MethodDebugInformationTableOffset> {
-        self.read_table_offset(self.header.table_locations.method_debug_information)
+        self.read_table_offset(self.header.width_rows.method_debug_information)
             .map(MethodDebugInformationTableOffset)
     }
 }
@@ -975,7 +975,7 @@ pub struct LocalScopeTableOffset(pub u32);
 
 impl<'a> ReadData<LocalScopeTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<LocalScopeTableOffset> {
-        self.read_table_offset(self.header.table_locations.local_scope)
+        self.read_table_offset(self.header.width_rows.local_scope)
             .map(LocalScopeTableOffset)
     }
 }
@@ -993,7 +993,7 @@ pub struct LocalVariableTableOffset(pub u32);
 
 impl<'a> ReadData<LocalVariableTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<LocalVariableTableOffset> {
-        self.read_table_offset(self.header.table_locations.local_variable)
+        self.read_table_offset(self.header.width_rows.local_variable)
             .map(LocalVariableTableOffset)
     }
 }
@@ -1011,7 +1011,7 @@ pub struct LocalConstantTableOffset(pub u32);
 
 impl<'a> ReadData<LocalConstantTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<LocalConstantTableOffset> {
-        self.read_table_offset(self.header.table_locations.local_constant)
+        self.read_table_offset(self.header.width_rows.local_constant)
             .map(LocalConstantTableOffset)
     }
 }
@@ -1029,7 +1029,7 @@ pub struct ImportScopeTableOffset(pub u32);
 
 impl<'a> ReadData<ImportScopeTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<ImportScopeTableOffset> {
-        self.read_table_offset(self.header.table_locations.import_scope)
+        self.read_table_offset(self.header.width_rows.import_scope)
             .map(ImportScopeTableOffset)
     }
 }
@@ -1047,7 +1047,7 @@ pub struct StateMachineMethodTableOffset(pub u32);
 
 impl<'a> ReadData<StateMachineMethodTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<StateMachineMethodTableOffset> {
-        self.read_table_offset(self.header.table_locations.state_machine_method)
+        self.read_table_offset(self.header.width_rows.state_machine_method)
             .map(StateMachineMethodTableOffset)
     }
 }
@@ -1065,7 +1065,7 @@ pub struct CustomDebugInformationTableOffset(pub u32);
 
 impl<'a> ReadData<CustomDebugInformationTableOffset> for TablesStreamReader<'a> {
     fn read(&mut self) -> Result<CustomDebugInformationTableOffset> {
-        self.read_table_offset(self.header.table_locations.custom_debug_information)
+        self.read_table_offset(self.header.width_rows.custom_debug_information)
             .map(CustomDebugInformationTableOffset)
     }
 }

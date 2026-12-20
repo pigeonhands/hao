@@ -270,111 +270,90 @@ pub struct TableRows {
 
 impl TableRows {
     /// Reads the row counts that follow the header: one `u32` for each table set in
-    /// `valid_rows`, in table order. Errors if `valid_rows` has a bit for a table
-    /// hao doesn't know, since its count can't be skipped.
+    /// `valid_rows`, in table order.
+    ///
+    /// A bit past the last known table (0x38 and up) is tolerated, as the
+    /// runtime does: its count is read and dropped, and since those tables come
+    /// after every known one they move no known table. An unknown table between
+    /// known ones (0x2D–0x2F) is accepted only when it has no rows, since hao
+    /// can't size rows it doesn't know and they would shift every later table.
     pub fn from_reader(reader: &mut DataReader, valid_rows: TableExistsFlags) -> Result<Self> {
-        fn read_if_flag(
-            reader: &mut DataReader,
-            valid_rows: TableExistsFlags,
-            flag: TableExistsFlags,
-        ) -> Result<TableRowCount> {
-            if valid_rows.contains(flag) {
-                reader.read().map(TableRowCount)
-            } else {
-                Ok(TableRowCount(0))
+        let mut counts = [0u32; 64];
+        for (table_number, count) in counts.iter_mut().enumerate() {
+            if valid_rows.bits() & (1u64 << table_number) != 0 {
+                *count = reader.read()?;
             }
         }
 
-        // A count is stored for every set bit, so an unknown table would shift
-        // every count after it.
-        if valid_rows.bits() & !TableExistsFlags::all().bits() != 0 {
+        let last_known_table = TableExistsFlags::CustomDebugInformation
+            .bits()
+            .trailing_zeros();
+        let unknown_with_rows = (0..=last_known_table as usize).any(|table_number| {
+            counts[table_number] != 0
+                && TableExistsFlags::all().bits() & (1u64 << table_number) == 0
+        });
+        if unknown_with_rows {
             return Err(HaoError::BadImageFormat(
-                "tables stream has a table hao doesn't know",
+                "tables stream has rows in a table hao doesn't know",
             ));
         }
 
+        let count_of =
+            |flag: TableExistsFlags| TableRowCount(counts[flag.bits().trailing_zeros() as usize]);
         Ok(Self {
-            module: read_if_flag(reader, valid_rows, TableExistsFlags::Module)?,
-            type_ref: read_if_flag(reader, valid_rows, TableExistsFlags::TypeRef)?,
-            type_def: read_if_flag(reader, valid_rows, TableExistsFlags::TypeDef)?,
-            field_ptr: read_if_flag(reader, valid_rows, TableExistsFlags::FieldPtr)?,
-            field: read_if_flag(reader, valid_rows, TableExistsFlags::Field)?,
-            method_ptr: read_if_flag(reader, valid_rows, TableExistsFlags::MethodPtr)?,
-            method: read_if_flag(reader, valid_rows, TableExistsFlags::Method)?,
-            param_ptr: read_if_flag(reader, valid_rows, TableExistsFlags::ParamPtr)?,
-            param: read_if_flag(reader, valid_rows, TableExistsFlags::Param)?,
-            interface_impl: read_if_flag(reader, valid_rows, TableExistsFlags::InterfaceImpl)?,
-            member_ref: read_if_flag(reader, valid_rows, TableExistsFlags::MemberRef)?,
-            constant: read_if_flag(reader, valid_rows, TableExistsFlags::Constant)?,
-            custom_attribute: read_if_flag(reader, valid_rows, TableExistsFlags::CustomAttribute)?,
-            field_marshal: read_if_flag(reader, valid_rows, TableExistsFlags::FieldMarshal)?,
-            decl_security: read_if_flag(reader, valid_rows, TableExistsFlags::DeclSecurity)?,
-            class_layout: read_if_flag(reader, valid_rows, TableExistsFlags::ClassLayout)?,
-            field_layout: read_if_flag(reader, valid_rows, TableExistsFlags::FieldLayout)?,
-            stand_alone_sig: read_if_flag(reader, valid_rows, TableExistsFlags::StandAloneSig)?,
-            event_map: read_if_flag(reader, valid_rows, TableExistsFlags::EventMap)?,
-            event_ptr: read_if_flag(reader, valid_rows, TableExistsFlags::EventPtr)?,
-            event: read_if_flag(reader, valid_rows, TableExistsFlags::Event)?,
-            property_map: read_if_flag(reader, valid_rows, TableExistsFlags::PropertyMap)?,
-            property_ptr: read_if_flag(reader, valid_rows, TableExistsFlags::PropertyPtr)?,
-            property: read_if_flag(reader, valid_rows, TableExistsFlags::Property)?,
-            method_semantics: read_if_flag(reader, valid_rows, TableExistsFlags::MethodSemantics)?,
-            method_impl: read_if_flag(reader, valid_rows, TableExistsFlags::MethodImpl)?,
-            module_ref: read_if_flag(reader, valid_rows, TableExistsFlags::ModuleRef)?,
-            type_spec: read_if_flag(reader, valid_rows, TableExistsFlags::TypeSpec)?,
-            impl_map: read_if_flag(reader, valid_rows, TableExistsFlags::ImplMap)?,
-            field_rva: read_if_flag(reader, valid_rows, TableExistsFlags::FieldRva)?,
-            enc_log: read_if_flag(reader, valid_rows, TableExistsFlags::EncLog)?,
-            enc_map: read_if_flag(reader, valid_rows, TableExistsFlags::EncMap)?,
-            assembly: read_if_flag(reader, valid_rows, TableExistsFlags::Assembly)?,
-            assembly_processor: read_if_flag(
-                reader,
-                valid_rows,
-                TableExistsFlags::AssemblyProcessor,
-            )?,
-            assembly_os: read_if_flag(reader, valid_rows, TableExistsFlags::AssemblyOs)?,
-            assembly_ref: read_if_flag(reader, valid_rows, TableExistsFlags::AssemblyRef)?,
-            assembly_ref_processor: read_if_flag(
-                reader,
-                valid_rows,
-                TableExistsFlags::AssemblyRefProcessor,
-            )?,
-            assembly_ref_os: read_if_flag(reader, valid_rows, TableExistsFlags::AssemblyRefOs)?,
-            file: read_if_flag(reader, valid_rows, TableExistsFlags::File)?,
-            exported_type: read_if_flag(reader, valid_rows, TableExistsFlags::ExportedType)?,
-            manifest_resource: read_if_flag(
-                reader,
-                valid_rows,
-                TableExistsFlags::ManifestResource,
-            )?,
-            nested_class: read_if_flag(reader, valid_rows, TableExistsFlags::NestedClass)?,
-            generic_param: read_if_flag(reader, valid_rows, TableExistsFlags::GenericParam)?,
-            method_spec: read_if_flag(reader, valid_rows, TableExistsFlags::MethodSpec)?,
-            generic_param_constraint: read_if_flag(
-                reader,
-                valid_rows,
-                TableExistsFlags::GenericParamConstraint,
-            )?,
-            document: read_if_flag(reader, valid_rows, TableExistsFlags::Document)?,
-            method_debug_information: read_if_flag(
-                reader,
-                valid_rows,
-                TableExistsFlags::MethodDebugInformation,
-            )?,
-            local_scope: read_if_flag(reader, valid_rows, TableExistsFlags::LocalScope)?,
-            local_variable: read_if_flag(reader, valid_rows, TableExistsFlags::LocalVariable)?,
-            local_constant: read_if_flag(reader, valid_rows, TableExistsFlags::LocalConstant)?,
-            import_scope: read_if_flag(reader, valid_rows, TableExistsFlags::ImportScope)?,
-            state_machine_method: read_if_flag(
-                reader,
-                valid_rows,
-                TableExistsFlags::StateMachineMethod,
-            )?,
-            custom_debug_information: read_if_flag(
-                reader,
-                valid_rows,
-                TableExistsFlags::CustomDebugInformation,
-            )?,
+            module: count_of(TableExistsFlags::Module),
+            type_ref: count_of(TableExistsFlags::TypeRef),
+            type_def: count_of(TableExistsFlags::TypeDef),
+            field_ptr: count_of(TableExistsFlags::FieldPtr),
+            field: count_of(TableExistsFlags::Field),
+            method_ptr: count_of(TableExistsFlags::MethodPtr),
+            method: count_of(TableExistsFlags::Method),
+            param_ptr: count_of(TableExistsFlags::ParamPtr),
+            param: count_of(TableExistsFlags::Param),
+            interface_impl: count_of(TableExistsFlags::InterfaceImpl),
+            member_ref: count_of(TableExistsFlags::MemberRef),
+            constant: count_of(TableExistsFlags::Constant),
+            custom_attribute: count_of(TableExistsFlags::CustomAttribute),
+            field_marshal: count_of(TableExistsFlags::FieldMarshal),
+            decl_security: count_of(TableExistsFlags::DeclSecurity),
+            class_layout: count_of(TableExistsFlags::ClassLayout),
+            field_layout: count_of(TableExistsFlags::FieldLayout),
+            stand_alone_sig: count_of(TableExistsFlags::StandAloneSig),
+            event_map: count_of(TableExistsFlags::EventMap),
+            event_ptr: count_of(TableExistsFlags::EventPtr),
+            event: count_of(TableExistsFlags::Event),
+            property_map: count_of(TableExistsFlags::PropertyMap),
+            property_ptr: count_of(TableExistsFlags::PropertyPtr),
+            property: count_of(TableExistsFlags::Property),
+            method_semantics: count_of(TableExistsFlags::MethodSemantics),
+            method_impl: count_of(TableExistsFlags::MethodImpl),
+            module_ref: count_of(TableExistsFlags::ModuleRef),
+            type_spec: count_of(TableExistsFlags::TypeSpec),
+            impl_map: count_of(TableExistsFlags::ImplMap),
+            field_rva: count_of(TableExistsFlags::FieldRva),
+            enc_log: count_of(TableExistsFlags::EncLog),
+            enc_map: count_of(TableExistsFlags::EncMap),
+            assembly: count_of(TableExistsFlags::Assembly),
+            assembly_processor: count_of(TableExistsFlags::AssemblyProcessor),
+            assembly_os: count_of(TableExistsFlags::AssemblyOs),
+            assembly_ref: count_of(TableExistsFlags::AssemblyRef),
+            assembly_ref_processor: count_of(TableExistsFlags::AssemblyRefProcessor),
+            assembly_ref_os: count_of(TableExistsFlags::AssemblyRefOs),
+            file: count_of(TableExistsFlags::File),
+            exported_type: count_of(TableExistsFlags::ExportedType),
+            manifest_resource: count_of(TableExistsFlags::ManifestResource),
+            nested_class: count_of(TableExistsFlags::NestedClass),
+            generic_param: count_of(TableExistsFlags::GenericParam),
+            method_spec: count_of(TableExistsFlags::MethodSpec),
+            generic_param_constraint: count_of(TableExistsFlags::GenericParamConstraint),
+            document: count_of(TableExistsFlags::Document),
+            method_debug_information: count_of(TableExistsFlags::MethodDebugInformation),
+            local_scope: count_of(TableExistsFlags::LocalScope),
+            local_variable: count_of(TableExistsFlags::LocalVariable),
+            local_constant: count_of(TableExistsFlags::LocalConstant),
+            import_scope: count_of(TableExistsFlags::ImportScope),
+            state_machine_method: count_of(TableExistsFlags::StateMachineMethod),
+            custom_debug_information: count_of(TableExistsFlags::CustomDebugInformation),
         })
     }
 
@@ -704,10 +683,25 @@ mod tests {
     }
 
     #[test]
-    fn unknown_table_bit_is_an_error() {
-        // Bit 0x2D names no table; its row count would shift every later one.
+    fn unknown_table_between_known_ones_needs_zero_rows() {
+        // Bit 0x2D names no table; rows there would shift every later table.
         let valid = TableExistsFlags::from_bits_retain(1 | 1 << 0x2D | 1 << 0x30);
         let data = counts(&[1, 7, 5]);
         assert!(TableRows::from_reader(&mut DataReader::new(&data), valid).is_err());
+
+        let data = counts(&[1, 0, 5]);
+        let rows = TableRows::from_reader(&mut DataReader::new(&data), valid).unwrap();
+        assert_eq!(rows.document, 5);
+    }
+
+    #[test]
+    fn unknown_tables_after_the_known_ones_are_skipped() {
+        let valid = TableExistsFlags::from_bits_retain(1 | 1 << 0x30 | 1 << 0x38 | 1 << 0x3F);
+        let data = counts(&[1, 5, 9, 11, 0xAA]);
+        let mut reader = DataReader::new(&data);
+        let rows = TableRows::from_reader(&mut reader, valid).unwrap();
+        assert_eq!((rows.module.0, rows.document.0), (1, 5));
+        // Every set bit's count was consumed.
+        assert_eq!(reader.remaining(), 4);
     }
 }

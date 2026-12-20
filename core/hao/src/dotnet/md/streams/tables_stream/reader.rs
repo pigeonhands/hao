@@ -1,6 +1,6 @@
 use std::{fmt::Debug, marker::PhantomData};
 
-use super::{TableLocation, TablesStreamsHeader};
+use super::{metadata::TableRowCount, TableLocation, TablesStreamsHeader};
 use crate::{
     error::{HaoError, Result},
     io::{DataReader, ReadData},
@@ -24,10 +24,12 @@ impl<'a> TablesStreamReader<'a> {
         }
     }
 
-    /// Reads a row index into the table at `target_table_size`: 2 bytes, or 4 if
-    /// it has more than 65535 rows.
-    pub fn read_table_offset(&mut self, target_table_size: TableLocation) -> Result<u32> {
-        if target_table_size.rows.is_large() {
+    /// Reads a row index into a table with `target_table_rows` rows: 2 bytes, or
+    /// 4 if it has more than 65535 rows. Pass the header's
+    /// [`width_rows`](TablesStreamsHeader::width_rows) count, not the physical
+    /// one, so a standalone PDB's references into absent tables are sized right.
+    pub fn read_table_offset(&mut self, target_table_rows: TableRowCount) -> Result<u32> {
+        if target_table_rows.is_large() {
             self.read()
         } else {
             let small_val: u16 = self.read()?;

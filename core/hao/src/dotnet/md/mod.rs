@@ -58,7 +58,7 @@ bitflags! {
         const Padding = 8;
         /// The stream holds only Edit and Continue deltas. Not in ECMA-335.
         const DeltaOnly = 0x20;
-        /// An extra 4-byte value follows the header's `Sorted` mask. Not in ECMA-335.
+        /// An extra 4-byte value follows the row counts. Not in ECMA-335.
         const ExtraData = 0x40;
         /// Some rows may be marked deleted. Not in ECMA-335.
         const HasDelete = 0x80;
