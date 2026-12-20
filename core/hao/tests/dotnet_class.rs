@@ -226,3 +226,55 @@ fn value_type_group_receiver_is_passed_by_address() {
         "{ops:?}"
     );
 }
+
+/// Class signatures accept the same primitive keywords as `managed_body!`
+/// (`f32`, `u8`, `char`, `u16`, `u64`, `i8`, `nuint`, …), and an `out`/`ref`
+/// parameter reaches an inline `managed {}` body as a byref local rather than
+/// being stripped to its element type.
+#[test]
+fn signature_types_match_managed_body_keywords() {
+    use hao::dotnet::signature::PrimitiveType;
+
+    let mut module = Module::new(
+        "Prims",
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    hao::dotnet_class! { &mut module =>
+        static class "Prims".Types {
+            field ratio: f32;
+            fn Mix(a: f32, b: u8, c: char, d: u16, e: u64, f: i8, g: nuint, h: u32) -> f32 = managed {
+                body { return a; },
+            };
+            fn Pass(ref slot: i32) -> () = managed {
+                body { return; },
+            };
+        }
+    }
+    .unwrap();
+    let mix = module.find_method("Prims.Types", "Mix").unwrap();
+    let prim = |p| TypeSig::Primitive(p);
+    assert_eq!(
+        mix.get().signature.params,
+        [
+            prim(PrimitiveType::R4),
+            prim(PrimitiveType::U1),
+            prim(PrimitiveType::Char),
+            prim(PrimitiveType::U2),
+            prim(PrimitiveType::U8),
+            prim(PrimitiveType::I1),
+            prim(PrimitiveType::U),
+            prim(PrimitiveType::U4),
+        ]
+    );
+    assert_eq!(mix.get().signature.ret, prim(PrimitiveType::R4));
+    let field = module.find_field("Prims.Types", "ratio").unwrap();
+    assert_eq!(field.get().signature.ty, prim(PrimitiveType::R4));
+
+    let pass = module.find_method("Prims.Types", "Pass").unwrap();
+    let by_ref = TypeSig::ByRef(Box::new(TypeSig::INT32));
+    assert_eq!(pass.get().signature.params, std::slice::from_ref(&by_ref));
+    // The body's copy of the parameter is typed `int&`, matching `ldarg.0`.
+    let body = pass.get().body.clone().unwrap();
+    assert_eq!(body.locals.first(), Some(&by_ref));
+}

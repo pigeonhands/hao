@@ -10,7 +10,7 @@ use super::model::{
     Arg, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
     TypeDecl, TypeKind,
 };
-use super::ty::LocalType;
+use crate::type_token::{Primitive, TypeToken};
 
 pub(super) mod kw {
     syn::custom_keyword!(exception);
@@ -211,7 +211,7 @@ fn peek_typeof(input: ParseStream) -> bool {
 }
 
 /// Consume `typeof(T)` and return `T`.
-fn parse_typeof(input: ParseStream) -> syn::Result<LocalType> {
+fn parse_typeof(input: ParseStream) -> syn::Result<TypeToken> {
     input.call(Ident::parse_any)?; // `typeof`
     let content;
     parenthesized!(content in input);
@@ -274,7 +274,7 @@ impl Parse for Stmt {
             input.parse::<Token![for]>()?;
             let x: Ident = input.parse()?;
             input.parse::<Token![:]>()?;
-            let ty: LocalType = input.parse()?;
+            let ty: TypeToken = input.parse()?;
             input.parse::<Token![in]>()?;
             let arr: Ident = input.parse()?;
             let body = parse_block_stmts(input)?;
@@ -479,7 +479,7 @@ fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
     }
     if input.peek(kw::is) {
         input.parse::<kw::is>()?;
-        let ty: LocalType = input.parse()?;
+        let ty: TypeToken = input.parse()?;
         return Ok(IfCond::IsInst {
             x: first,
             ty: Box::new(ty),
@@ -506,7 +506,7 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
     input.parse::<Token![let]>()?;
     let dst: Ident = input.parse()?;
     input.parse::<Token![:]>()?;
-    let ty: LocalType = input.parse()?;
+    let ty: TypeToken = input.parse()?;
     input.parse::<Token![=]>()?;
 
     if input.peek(kw::new) {
@@ -527,7 +527,7 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         if input.peek(Token![<]) {
             input.parse::<Token![<]>()?;
             while !input.peek(Token![>]) {
-                let _: LocalType = input.parse()?;
+                let _: TypeToken = input.parse()?;
                 if input.peek(Token![,]) {
                     input.parse::<Token![,]>()?;
                 }
@@ -572,7 +572,10 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         });
     }
     // `len(arr)` builtin, only for `: i32`.
-    if matches!(ty, LocalType::I32) && input.peek(kw::len) && input.peek2(syn::token::Paren) {
+    if matches!(ty, TypeToken::Primitive(Primitive::I32))
+        && input.peek(kw::len)
+        && input.peek2(syn::token::Paren)
+    {
         input.parse::<kw::len>()?;
         let content;
         parenthesized!(content in input);
@@ -700,7 +703,7 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
             if bang {
                 input.parse::<Token![!]>()?;
             }
-            let target: LocalType = input.parse()?;
+            let target: TypeToken = input.parse()?;
             input.parse::<Token![;]>()?;
             return Ok(Stmt::LetCast {
                 dst,
@@ -897,14 +900,14 @@ fn parse_compound(input: ParseStream) -> syn::Result<Option<Ident>> {
     Ok(Some(Ident::new(name, Span::call_site())))
 }
 
-fn parse_params(input: ParseStream) -> syn::Result<Vec<(Ident, LocalType)>> {
+fn parse_params(input: ParseStream) -> syn::Result<Vec<(Ident, TypeToken)>> {
     let content;
     parenthesized!(content in input);
     let mut out = Vec::new();
     while !content.is_empty() {
         let name: Ident = content.parse()?;
         content.parse::<Token![:]>()?;
-        let ty: LocalType = content.parse()?;
+        let ty: TypeToken = content.parse()?;
         out.push((name, ty));
         if content.peek(Token![,]) {
             content.parse::<Token![,]>()?;
@@ -1147,7 +1150,7 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
 }
 
 /// A generic method import's `<A, B>` type arguments, if present.
-fn parse_method_args(input: ParseStream) -> syn::Result<Vec<LocalType>> {
+fn parse_method_args(input: ParseStream) -> syn::Result<Vec<TypeToken>> {
     let mut args = Vec::new();
     if input.peek(Token![<]) {
         input.parse::<Token![<]>()?;
@@ -1214,7 +1217,7 @@ impl Parse for ManagedBody {
         let mut module: Option<Expr> = None;
         // A result type injected by `dotnet_class!` via `@from_class result(ty)`
         // (from the `fn … -> ty`), so the body omits the usual `result: ty`.
-        let mut injected_result: Option<LocalType> = None;
+        let mut injected_result: Option<TypeToken> = None;
         // Shared types/methods injected by `dotnet_class!`'s class-level
         // `import {}` via `@from_class … shared( types(..) methods(..) )`, so every
         // method body can reference the once-imported deps.
@@ -1343,7 +1346,7 @@ impl Parse for ManagedBody {
             // is needed (it wins over the injected type).
             input.parse::<kw::result>()?;
             input.parse::<Token![:]>()?;
-            let result: LocalType = input.parse()?;
+            let result: TypeToken = input.parse()?;
             let result_default = if input.peek(Token![=]) {
                 input.parse::<Token![=]>()?;
                 Some(input.parse::<LitInt>()?)

@@ -3,7 +3,7 @@
 use proc_macro2::TokenStream;
 use syn::{Block, Expr, Ident, LitInt};
 
-use super::ty::LocalType;
+use crate::type_token::TypeToken;
 
 #[derive(Clone)]
 pub(crate) enum TypeKind {
@@ -48,7 +48,7 @@ pub(crate) enum Import {
         name: Ident,
         kind: Option<Ident>,
         wk: Expr,
-        method_args: Vec<LocalType>,
+        method_args: Vec<TypeToken>,
     },
     /// `class <TypePath> { [kind] <WellKnownMethod>, .. }` — imports the type and
     /// its methods. A `static` method (the default) is callable type-qualified as
@@ -63,7 +63,7 @@ pub(crate) enum Import {
         /// (`class List<object> = List_1 { .. }`): empty for a plain group. When
         /// non-empty, `ty` is the *open* type and each method is imported
         /// instantiated (via `import_well_known_method_generic`).
-        type_args: Vec<LocalType>,
+        type_args: Vec<TypeToken>,
         /// `(method name, optional explicit call kind, well-known path)`. The
         /// call *form* (type-qualified vs receiver) is decided at the call site;
         /// `None` kind is derived from the catalog.
@@ -119,7 +119,7 @@ pub(crate) enum Arg {
     Box(Ident),
     /// `typeof(T)` — the `System.Type` for `T` (`ldtoken T; call
     /// Type.GetTypeFromHandle`). Boxed to keep [`Arg`] small.
-    Typeof(Box<LocalType>),
+    Typeof(Box<TypeToken>),
     /// `boxed_params()` — an `object[]` of all the method's params, each boxed.
     BoxedParams,
 }
@@ -127,7 +127,7 @@ pub(crate) enum Arg {
 pub(crate) enum Stmt {
     LetStr {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         s: Expr,
     },
     LetLen {
@@ -136,26 +136,26 @@ pub(crate) enum Stmt {
     },
     LetRecvCall {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         recv: Ident,
         m: Ident,
         args: Vec<Arg>,
     },
     LetCall {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         m: Ident,
         args: Vec<Arg>,
     },
     LetRaw {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         binding: Ident,
         body: Block,
     },
     LetArrayIndex {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         arr: Ident,
         idx: Operand,
     },
@@ -163,36 +163,36 @@ pub(crate) enum Stmt {
     /// `n` elements (`newarr`). `n` is a local or an integer literal.
     LetArrayAlloc {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         n: Operand,
     },
     /// `let o: object = box x;` — the value-type local `x` boxed (`box <x's type>`).
     LetBox {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         src: Ident,
     },
     /// `let v: T = x as T;` (`unbox.any`) or `let v: T = x as! T;` (`castclass`).
     /// `target` is the explicit cast type; `unbox` picks the opcode.
     LetCast {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         src: Ident,
-        target: LocalType,
+        target: TypeToken,
         unbox: bool,
     },
     /// `let t: Ty = typeof(T);` — materialize a `System.Type` (`ldtoken T; call
     /// Type.GetTypeFromHandle`).
     LetTypeof {
         dst: Ident,
-        ty: LocalType,
-        target: LocalType,
+        ty: TypeToken,
+        target: TypeToken,
     },
     /// `let a: [object] = boxed_params();` — an `object[]` of all the method's
     /// params, each boxed (the reflection-invoke marshal array).
     LetBoxedParams {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
     },
     /// `init_array(arr, Type::Field);` — fill the array `arr` from a static
     /// array-initializer data field (`ldtoken Type::Field; call
@@ -204,14 +204,14 @@ pub(crate) enum Stmt {
     },
     LetConst {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         /// A bare numeric constant RHS (an [`Operand::Int`] or [`Operand::Float`],
         /// never a local); pushed with a load matching the declared type.
         v: Operand,
     },
     LetBinop {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         a: Operand,
         op: Ident,
         b: Operand,
@@ -219,7 +219,7 @@ pub(crate) enum Stmt {
     /// `let dst: ty = obj.Field;` — load a field of a `bind(T)` local.
     LetField {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         obj: Ident,
         field: Ident,
     },
@@ -227,7 +227,7 @@ pub(crate) enum Stmt {
     /// (`ldflda`), e.g. to pass a field by reference. Mirrors [`LetField`].
     LetFieldAddr {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         obj: Ident,
         field: Ident,
     },
@@ -236,7 +236,7 @@ pub(crate) enum Stmt {
     /// the module in the preamble.
     LetStaticField {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         type_name: Ident,
         field: Ident,
     },
@@ -272,7 +272,7 @@ pub(crate) enum Stmt {
     /// and stfld each (constant) field from `expr.dotnet_object()`.
     Construct {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         value: Expr,
     },
     /// `let dst: ty = new <Type>(args);` — `newobj` via the `<Type>` group's
@@ -280,7 +280,7 @@ pub(crate) enum Stmt {
     /// `Ctor`, as the catalog declares it); `type_name` names that group.
     LetNewObj {
         dst: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         type_name: Ident,
         args: Vec<Arg>,
     },
@@ -307,7 +307,7 @@ pub(crate) enum Stmt {
     },
     For {
         x: Ident,
-        ty: LocalType,
+        ty: TypeToken,
         arr: Ident,
         body: Vec<Stmt>,
     },
@@ -438,7 +438,7 @@ pub(crate) enum IfCond {
     /// the (small) [`Cond::Leaf`] variant stays compact.
     IsInst {
         x: Ident,
-        ty: Box<LocalType>,
+        ty: Box<TypeToken>,
     },
     Truthy(Ident),
 }
@@ -462,8 +462,8 @@ pub(crate) struct ManagedBody {
     pub(crate) exception: Option<Expr>,
     pub(crate) types: Vec<TypeDecl>,
     pub(crate) methods: Vec<MethodDecl>,
-    pub(crate) params: Vec<(Ident, LocalType)>,
-    pub(crate) result: LocalType,
+    pub(crate) params: Vec<(Ident, TypeToken)>,
+    pub(crate) result: TypeToken,
     pub(crate) result_default: Option<LitInt>,
     pub(crate) body: Vec<Stmt>,
     pub(crate) catch: Option<Catch>,

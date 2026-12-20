@@ -22,6 +22,7 @@ mod dotnet_class;
 mod dotnet_object;
 mod managed_body;
 mod registry;
+mod type_token;
 
 /// `callchain!` — a `MethodBody` for an `[UnmanagedCallersOnly]` native-call
 /// chain run in one cooperative-GC scope. See `hao::callchain!` for the full

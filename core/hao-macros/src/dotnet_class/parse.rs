@@ -1,10 +1,11 @@
 //! `dotnet_class!` grammar: the parsed AST and its `syn` `Parse` impls.
 
 use proc_macro2::TokenStream;
-use quote::{quote, ToTokens};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
-use syn::{braced, parenthesized, Expr, Ident, LitStr, Token, Type};
+use syn::{braced, parenthesized, Expr, Ident, LitStr, Token};
+
+use crate::type_token::TypeToken;
 
 pub(super) mod kw {
     syn::custom_keyword!(import);
@@ -16,138 +17,6 @@ pub(super) mod kw {
     syn::custom_keyword!(ctor);
     syn::custom_keyword!(pinvoke);
     syn::custom_keyword!(out);
-}
-
-/// A Rust type token in a method signature (the `@ty` mapping).
-pub(super) enum TyTok {
-    /// `i32`/`i64`/`nint`/`f64`/`bool`/`object`/`string`.
-    Named(Ident),
-    /// `[T]` — a single-dimension array.
-    Array(Box<TyTok>),
-    /// `{ expr }` — an arbitrary `TypeSig` expression.
-    Expr(Expr),
-    /// `out T` / `ref T` — a by-reference parameter (`T&`), for a P/Invoke `out`
-    /// argument. Only meaningful in a parameter position; not forwarded as byref
-    /// into a managed body (P/Invoke methods have no body).
-    ByRef(Box<TyTok>),
-    /// `bind(T)` — a Rust type `T: DotnetType`, resolved to its .NET type against
-    /// the module (so a method can take a `#[derive(DotnetObject)]` value).
-    Bind(Box<Type>),
-    /// `register(T)` — like `bind(T)`, but registers `T`'s .NET type first if the
-    /// module lacks it (via its `as`-generated `T::register`).
-    Register(Box<Type>),
-    /// `()` — void (return type only).
-    Void,
-}
-
-impl Parse for TyTok {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        if input.peek(syn::token::Bracket) {
-            let inner;
-            syn::bracketed!(inner in input);
-            Ok(TyTok::Array(Box::new(inner.parse()?)))
-        } else if input.peek(syn::token::Brace) {
-            let inner;
-            braced!(inner in input);
-            Ok(TyTok::Expr(inner.parse()?))
-        } else if input.peek(syn::token::Paren) {
-            let inner;
-            parenthesized!(inner in input);
-            if !inner.is_empty() {
-                return Err(inner.error("expected `()` for void"));
-            }
-            Ok(TyTok::Void)
-        } else {
-            // `bind(T)` / `register(T)` — look ahead for the keyword + `(`.
-            let ahead = input.fork();
-            if let Ok(id) = ahead.call(Ident::parse_any) {
-                if (id == "bind" || id == "register") && ahead.peek(syn::token::Paren) {
-                    let is_register = id == "register";
-                    input.call(Ident::parse_any)?; // consume `bind`/`register`
-                    let inner;
-                    parenthesized!(inner in input);
-                    let t: Box<Type> = Box::new(inner.parse()?);
-                    return Ok(if is_register {
-                        TyTok::Register(t)
-                    } else {
-                        TyTok::Bind(t)
-                    });
-                }
-            }
-            Ok(TyTok::Named(input.parse()?))
-        }
-    }
-}
-
-impl TyTok {
-    /// The `TypeSig` this token denotes.
-    pub(super) fn type_sig(&self) -> syn::Result<TokenStream> {
-        Ok(match self {
-            TyTok::Bind(t) => quote!(::hao::dotnet::signature::TypeSig::class(
-                __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?
-            )),
-            TyTok::Register(t) => quote!({
-                if __module
-                    .find_type_by_full_name(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)
-                    .is_none()
-                {
-                    <#t>::register(__module)?;
-                }
-                ::hao::dotnet::signature::TypeSig::class(
-                    __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?
-                )
-            }),
-            TyTok::Named(id) => {
-                let path = quote!(::hao::dotnet::signature::TypeSig);
-                match id.to_string().as_str() {
-                    "i64" => quote!(#path::INT64),
-                    "i32" => quote!(#path::INT32),
-                    "nint" => quote!(#path::NATIVE_INT),
-                    "f64" => quote!(#path::FLOAT64),
-                    "bool" => quote!(#path::BOOL),
-                    "object" => quote!(#path::OBJECT),
-                    "string" => quote!(#path::STRING),
-                    "u4" => quote!(#path::Primitive(
-                        ::hao::dotnet::signature::PrimitiveType::U4
-                    )),
-                    other => {
-                        return Err(syn::Error::new(
-                            id.span(),
-                            format!("unsupported type token `{other}`"),
-                        ))
-                    }
-                }
-            }
-            TyTok::Array(elem) => {
-                let elem = elem.type_sig()?;
-                quote!(::hao::dotnet::signature::TypeSig::sz_array(#elem))
-            }
-            TyTok::ByRef(inner) => {
-                let inner = inner.type_sig()?;
-                quote!(::hao::dotnet::signature::TypeSig::ByRef(::std::boxed::Box::new(#inner)))
-            }
-            TyTok::Expr(e) => quote!(#e),
-            TyTok::Void => quote!(::hao::dotnet::signature::TypeSig::VOID),
-        })
-    }
-}
-
-impl ToTokens for TyTok {
-    /// Re-emit as the original surface tokens, for forwarding the parameter list
-    /// into `callchain!`/`managed_body!`.
-    fn to_tokens(&self, out: &mut TokenStream) {
-        match self {
-            TyTok::Named(id) => id.to_tokens(out),
-            TyTok::Array(elem) => out.extend(quote!([#elem])),
-            // Byref params occur only in P/Invoke sigs, which have no body to
-            // forward to; forward the inner type for completeness.
-            TyTok::ByRef(inner) => inner.to_tokens(out),
-            TyTok::Expr(e) => out.extend(quote!({ #e })),
-            TyTok::Bind(t) => out.extend(quote!(bind(#t))),
-            TyTok::Register(t) => out.extend(quote!(register(#t))),
-            TyTok::Void => out.extend(quote!(())),
-        }
-    }
 }
 
 /// How a method's body is written.
@@ -169,8 +38,8 @@ pub(super) enum Body {
 }
 
 /// Parse `[out|ref] name: ty, ..` inside already-entered parentheses. A leading
-/// `out`/`ref` makes the parameter by-reference (`ty&`).
-fn parse_params(content: ParseStream) -> syn::Result<Vec<(Ident, TyTok)>> {
+/// `out`/`ref` makes the parameter by-reference (`ty&`, the same as `&ty`).
+fn parse_params(content: ParseStream) -> syn::Result<Vec<(Ident, TypeToken)>> {
     let mut out = Vec::new();
     while !content.is_empty() {
         let byref = content.peek(Token![ref]) || content.peek(kw::out);
@@ -183,9 +52,9 @@ fn parse_params(content: ParseStream) -> syn::Result<Vec<(Ident, TyTok)>> {
         }
         let pname: Ident = content.parse()?;
         content.parse::<Token![:]>()?;
-        let mut pty: TyTok = content.parse()?;
+        let mut pty: TypeToken = content.parse()?;
         if byref {
-            pty = TyTok::ByRef(Box::new(pty));
+            pty = TypeToken::ByRef(Box::new(pty));
         }
         out.push((pname, pty));
         if content.peek(Token![,]) {
@@ -237,7 +106,7 @@ fn parse_body(input: ParseStream) -> syn::Result<Body> {
 /// `field N: ty;` — an instance (or, in a static class, static) field.
 pub(super) struct FieldDecl {
     pub(super) name: Ident,
-    pub(super) ty: TyTok,
+    pub(super) ty: TypeToken,
 }
 
 impl Parse for FieldDecl {
@@ -249,7 +118,7 @@ impl Parse for FieldDecl {
         }
         let name: Ident = input.parse()?;
         input.parse::<Token![:]>()?;
-        let ty: TyTok = input.parse()?;
+        let ty: TypeToken = input.parse()?;
         input.parse::<Token![;]>()?;
         Ok(FieldDecl { name, ty })
     }
@@ -258,7 +127,7 @@ impl Parse for FieldDecl {
 /// `prop N: ty;` | `prop N: ty { get; [set;] }` — an auto-property.
 pub(super) struct PropDecl {
     pub(super) name: Ident,
-    pub(super) ty: TyTok,
+    pub(super) ty: TypeToken,
     /// Whether a `set` accessor is generated (false for a read-only property).
     pub(super) has_set: bool,
 }
@@ -268,7 +137,7 @@ impl Parse for PropDecl {
         input.parse::<kw::prop>()?;
         let name: Ident = input.parse()?;
         input.parse::<Token![:]>()?;
-        let ty: TyTok = input.parse()?;
+        let ty: TypeToken = input.parse()?;
         let has_set = if input.peek(syn::token::Brace) {
             // `{ get; [set;] }`
             let block;
@@ -299,7 +168,7 @@ impl Parse for PropDecl {
 
 /// `ctor(params) = body;` — an instance constructor (`this` is arg 0).
 pub(super) struct CtorDecl {
-    pub(super) params: Vec<(Ident, TyTok)>,
+    pub(super) params: Vec<(Ident, TypeToken)>,
     pub(super) body: Body,
 }
 
@@ -321,8 +190,8 @@ pub(super) struct MethodDecl {
     /// Set when the method has a leading `self` receiver (an instance method).
     pub(super) instance: bool,
     pub(super) name: Ident,
-    pub(super) params: Vec<(Ident, TyTok)>,
-    pub(super) ret: TyTok,
+    pub(super) params: Vec<(Ident, TypeToken)>,
+    pub(super) ret: TypeToken,
     /// `Some` for a defined method (`= body`); `None` in a `bind class`, where
     /// the method is signature-only (`fn F(..) -> ret;`) and resolved, not built.
     pub(super) body: Option<Body>,
@@ -361,7 +230,7 @@ impl MethodDecl {
         }
         let params = parse_params(&content)?;
         input.parse::<Token![->]>()?;
-        let ret: TyTok = input.parse()?;
+        let ret: TypeToken = input.parse()?;
         let body = if bind {
             input.parse::<Token![;]>()?;
             None
@@ -383,7 +252,7 @@ impl MethodDecl {
 }
 
 /// A member of a class body.
-// Every decl embeds a `syn::Expr`/`TyTok`, so the variants are all large and of
+// Every decl embeds a `syn::Expr`/`TypeToken`, so the variants are all large and of
 // uneven size; this AST is built and matched once, so boxing buys nothing.
 #[allow(clippy::large_enum_variant)]
 pub(super) enum Item {

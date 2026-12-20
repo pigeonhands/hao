@@ -13,8 +13,57 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::Ident;
 
-use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, PropDecl, TyTok};
+use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, PropDecl};
 use crate::managed_body::{call_kind, group_method_ident, Import};
+use crate::type_token::TypeToken;
+
+/// The `TypeSig` a signature type denotes inside the registration closure. A
+/// `bind(T)`/`register(T)` resolves against `__module` (registering `T` first
+/// for `register`); a bare name or generic instance has nothing to resolve
+/// against in a class signature.
+fn signature_type(ty: &TypeToken) -> syn::Result<TokenStream> {
+    let bound_name = |t: &syn::Type| quote!(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME);
+    Ok(match ty {
+        TypeToken::Bind(t) => {
+            let name = bound_name(t);
+            quote!(::hao::dotnet::signature::TypeSig::class(__module.import_type(#name)?))
+        }
+        TypeToken::Register(t) => {
+            let name = bound_name(t);
+            quote!({
+                if __module.find_type_by_full_name(#name).is_none() {
+                    <#t>::register(__module)?;
+                }
+                ::hao::dotnet::signature::TypeSig::class(__module.import_type(#name)?)
+            })
+        }
+        TypeToken::Array(elem) => {
+            let elem = signature_type(elem)?;
+            quote!(::hao::dotnet::signature::TypeSig::sz_array(#elem))
+        }
+        TypeToken::Ptr(inner) => {
+            let inner = signature_type(inner)?;
+            quote!(::hao::dotnet::signature::TypeSig::ptr(#inner))
+        }
+        TypeToken::ByRef(inner) => {
+            let inner = signature_type(inner)?;
+            quote!(::hao::dotnet::signature::TypeSig::ByRef(::std::boxed::Box::new(#inner)))
+        }
+        TypeToken::Named(id) => {
+            return Err(syn::Error::new(
+                id.span(),
+                format!("unsupported type token `{id}` (use a primitive, `[T]`, `&T`, `*T`, `bind(T)` or `{{ TypeSig expr }}`)"),
+            ))
+        }
+        TypeToken::Generic { open_type, .. } => {
+            return Err(syn::Error::new(
+                open_type.span(),
+                "a generic instance needs `{ TypeSig expr }` in a class signature",
+            ))
+        }
+        TypeToken::Primitive(_) | TypeToken::Expr(_) | TypeToken::Void => ty.type_sig(),
+    })
+}
 
 /// The `CallKind` for an import method: the explicit kind, or — when omitted —
 /// derived from the catalog via `WellKnownMethod::default_call_kind` (static →
@@ -193,7 +242,7 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
 }
 
 /// Reconstruct `params(name: ty, ..)` for forwarding into the body macros.
-fn params_section(params: &[(Ident, TyTok)]) -> TokenStream {
+fn params_section(params: &[(Ident, TypeToken)]) -> TokenStream {
     let pairs = params.iter().map(|(n, t)| quote!(#n : #t));
     quote!(params(#(#pairs),*))
 }
@@ -251,7 +300,7 @@ fn op(op: TokenStream) -> TokenStream {
 fn emit_field(f: &FieldDecl, is_static: bool) -> syn::Result<TokenStream> {
     let name = &f.name;
     let name_str = name.to_string();
-    let ty = f.ty.type_sig()?;
+    let ty = signature_type(&f.ty)?;
     let flags = field_flags(is_static);
     Ok(quote! {
         #[allow(non_snake_case, unused_variables)]
@@ -267,7 +316,7 @@ fn emit_field(f: &FieldDecl, is_static: bool) -> syn::Result<TokenStream> {
 /// accessor pair (bodies emitted directly), and a `Property` metadata row.
 fn emit_prop(p: &PropDecl, is_static: bool) -> syn::Result<TokenStream> {
     let prop_name = p.name.to_string();
-    let ty = p.ty.type_sig()?;
+    let ty = signature_type(&p.ty)?;
     let backing = format_ident!("__backing_{}", p.name);
     let get_bind = format_ident!("__get_{}", p.name);
     let set_bind = format_ident!("__set_{}", p.name);
@@ -421,11 +470,11 @@ fn emit_method(
     }
     let name = &m.name;
     let name_str = name.to_string();
-    let ret = m.ret.type_sig()?;
+    let ret = signature_type(&m.ret)?;
     let param_tys = m
         .params
         .iter()
-        .map(|(_, t)| t.type_sig())
+        .map(|(_, t)| signature_type(t))
         .collect::<syn::Result<Vec<_>>>()?;
 
     // A P/Invoke (`extern`) method: no body, forwarded to a native entry point.
@@ -518,7 +567,7 @@ fn emit_ctor(c: &CtorDecl, idx: usize, shared: &TokenStream) -> syn::Result<Toke
     let param_tys = c
         .params
         .iter()
-        .map(|(_, t)| t.type_sig())
+        .map(|(_, t)| signature_type(t))
         .collect::<syn::Result<Vec<_>>>()?;
     let body_expr = match &c.body {
         Body::Managed(tokens) => {
