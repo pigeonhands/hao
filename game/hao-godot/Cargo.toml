@@ -1,11 +1,14 @@
 [package]
 name = "hao-godot"
+authors = ["Sam M."]
 version = "0.0.21"
 edition = "2021"
 description = "Attach to a Godot (CoreCLR / .NET) game's runtime for native mods"
 documentation = "https://docs.rs/hao-godot"
 license = "MIT"
+repository = "https://github.com/pigeonhands/hao"
 readme = "README.md"
+keywords = ["godot", "dotnet", "coreclr", "modding", "hooking"]
 
 [dependencies]
 hao = { version = "0.0.25", path = "../../core/hao" }

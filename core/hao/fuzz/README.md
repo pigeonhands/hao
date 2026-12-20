@@ -13,6 +13,10 @@ never touches it.
   closed on anything the reader accepts.
 - **`parse_pe`** — `io::PEFile::parse`: the low-level PE parser must not panic on
   bad offsets, sizes, or section math.
+- **`metadata`** — the fuzzer's bytes become the metadata region of an otherwise
+  well-formed assembly (`hao_roundtrip::fuzz::metadata`), so mutations reach the
+  table, heap, signature and method-body readers instead of being rejected at the
+  PE layer. The reader must return an error, never panic.
 
 ## Running
 

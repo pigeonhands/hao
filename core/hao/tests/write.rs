@@ -421,15 +421,15 @@ fn rewrite_and_patch_for_mono() {
     }
 }
 
-const GODOTSHARP_PATH: &str = "/games/SteamLibrary/steamapps/common/Slay the Spire 2/data_sts2_linuxbsd_x86_64/GodotSharp.dll";
-
+/// Reads the `GodotSharp.dll` named by `HAO_GODOTSHARP`, `None` (skip) when unset.
 fn read_godotsharp() -> Option<Vec<u8>> {
-    match std::fs::read(GODOTSHARP_PATH) {
+    let Some(path) = std::env::var_os("HAO_GODOTSHARP") else {
+        eprintln!("skipping: set HAO_GODOTSHARP to a GodotSharp.dll to run this test");
+        return None;
+    };
+    match std::fs::read(&path) {
         Ok(bytes) => Some(bytes),
-        Err(_) => {
-            eprintln!("skipping: {GODOTSHARP_PATH} not found");
-            None
-        }
+        Err(error) => panic!("HAO_GODOTSHARP={}: {error}", path.to_string_lossy()),
     }
 }
 
