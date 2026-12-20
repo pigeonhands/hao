@@ -163,7 +163,12 @@ fn parse_version(path: &Path) -> Vec<u32> {
 
 impl AssemblyResolver for PathAssemblyResolver {
     fn load(&mut self, assembly_name: &str) -> Result<AssemblyLoadResult> {
-        if let Some((_, module)) = self.loaded.iter().find(|(name, _)| name == assembly_name) {
+        // Assembly names compare case-insensitively, as references do.
+        if let Some((_, module)) = self
+            .loaded
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(assembly_name))
+        {
             return Ok(AssemblyLoadResult::Loaded(module.clone()));
         }
 
@@ -201,5 +206,27 @@ mod tests {
             Some(managed.join("Assembly-CSharp.dll"))
         );
         std::fs::remove_dir_all(game).unwrap();
+    }
+
+    #[test]
+    fn cached_assemblies_match_names_case_insensitively() {
+        let dir = std::env::temp_dir().join(format!("hao-resolver-case-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dependency = Module::new(
+            "Dep",
+            super::super::ModuleKind::Dll,
+            super::super::TargetRuntime::NetCore(9),
+        );
+        std::fs::write(dir.join("Dep.dll"), dependency.write().unwrap()).unwrap();
+
+        let mut resolver = PathAssemblyResolver::with_search_paths(vec![dir.clone()]);
+        let AssemblyLoadResult::Loaded(first) = resolver.load("Dep").unwrap() else {
+            panic!("Dep.dll should load");
+        };
+        let AssemblyLoadResult::Loaded(second) = resolver.load("DEP").unwrap() else {
+            panic!("the cached Dep should match DEP");
+        };
+        assert!(Shared::ptr_eq(&first, &second));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
