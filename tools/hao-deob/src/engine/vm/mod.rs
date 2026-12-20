@@ -163,7 +163,7 @@ pub fn remove_interpreter(module: &mut Module) -> bool {
             return false; // self-references vanish with the type
         }
         let mut refs = Vec::new();
-        crate::engine::deadcode::collect_type_refs(&t, &mut refs);
+        crate::engine::deadcode::collect_type_refs(module, &t, &mut refs);
         refs.into_iter().any(|r| r == haovm)
     });
     if referenced {

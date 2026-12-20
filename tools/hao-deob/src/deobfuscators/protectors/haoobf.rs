@@ -237,7 +237,7 @@ fn remove_dead_scaffolding(module: &mut Module) {
         .collect();
     while let Some(t) = work.pop() {
         let mut refs = Vec::new();
-        deadcode::collect_type_refs(&t, &mut refs);
+        deadcode::collect_type_refs(module, &t, &mut refs);
         for r in refs {
             if removable.contains(&r) && live.insert(r.clone()) {
                 work.push(r);

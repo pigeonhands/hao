@@ -90,7 +90,10 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       `callvirt` site keeps its null check, and a delegate field whose address is taken
       (`ldsflda`) is never treated as a constant dispatcher
 - [x] reachability-based dead-type removal (`engine::deadcode`): drops non-visible helper types
-      left unreferenced after inlining; never touches visible/referenced types
+      left unreferenced after inlining; never touches visible/referenced types. References
+      include attribute arguments (`typeof`, enum types), generic constraints, properties, events,
+      catch types and parameter/return/generic-parameter attributes; an assembly with
+      `[InternalsVisibleTo]` friends is left alone
 - [x] whole-assembly unpacking (`engine::compressor`), best-effort: recognizes a compressor/packer
       loader stub by its call sequence (`GetManifestResourceStream("payload")` → `DeflateStream`
       decompress → `Assembly.Load` → invoke) and, when the LCG `key` is a readable literal in the
