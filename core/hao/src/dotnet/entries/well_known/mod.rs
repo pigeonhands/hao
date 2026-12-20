@@ -34,7 +34,9 @@ mod framework;
 mod method;
 pub use method::*;
 
+mod runtime_methods;
 mod value_methods;
+pub use runtime_methods::*;
 pub use value_methods::*;
 
 /// Whether the signature type `sig` is the registry type `ty`: a class or value

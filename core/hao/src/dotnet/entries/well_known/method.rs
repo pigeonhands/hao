@@ -16,6 +16,13 @@
 //! type `{ <WellKnown> }`, a value type `(valuetype { <WellKnown> })` or an
 //! array `[..]`; `(byref T)` is a `ref`/`out` parameter.
 
+use super::{
+    ActivatorMethod, AsyncTaskMethodBuilderMethod, AsyncTaskMethodBuilderTMethod,
+    AsyncVoidMethodBuilderMethod, AwaitableNestedType, ConfiguredTaskAwaitableMethod,
+    ConfiguredTaskAwaitableTMethod, ConfiguredTaskAwaiterMethod, ConfiguredTaskAwaiterTMethod,
+    DelegateMethod, IAsyncStateMachineMethod, TaskAwaiterMethod, TaskAwaiterTMethod,
+    TaskCompletionSourceTMethod, YieldAwaitableMethod, YieldAwaiterMethod,
+};
 use super::{DateTimeMethod, DecimalMethod, GuidMethod, TimeSpanMethod};
 use super::{
     ListNestedType, StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
@@ -93,6 +100,58 @@ pub enum TypeMethod {
     GetMethodBF,
     #[sig(instance "GetMethods" ({ SystemReflectionType::BindingFlags }) -> [{ SystemReflectionType::MethodInfo }])]
     GetMethodsBF,
+    #[sig(static "op_Equality" ({ SystemType::Type }, { SystemType::Type }) -> bool)]
+    op_Equality,
+    #[sig(static "op_Inequality" ({ SystemType::Type }, { SystemType::Type }) -> bool)]
+    op_Inequality,
+    #[sig(virtual "Equals" ({ SystemType::Type }) -> bool)]
+    EqualsType,
+    #[sig(virtual "Equals" (object) -> bool)]
+    EqualsObject,
+    #[sig(virtual "GetHashCode" () -> i32)]
+    GetHashCode,
+    #[sig(virtual "ToString" () -> string)]
+    ToString,
+    #[sig(virtual "get_Namespace" () -> string)]
+    GetNamespace,
+    #[sig(virtual "get_BaseType" () -> { SystemType::Type })]
+    GetBaseType,
+    #[sig(virtual "get_IsEnum" () -> bool)]
+    GetIsEnum,
+    #[sig(instance "get_IsValueType" () -> bool)]
+    GetIsValueType,
+    #[sig(instance "get_IsClass" () -> bool)]
+    GetIsClass,
+    #[sig(instance "get_IsInterface" () -> bool)]
+    GetIsInterface,
+    #[sig(instance "get_IsAbstract" () -> bool)]
+    GetIsAbstract,
+    #[sig(instance "get_IsSealed" () -> bool)]
+    GetIsSealed,
+    #[sig(instance "get_IsArray" () -> bool)]
+    GetIsArray,
+    #[sig(virtual "get_IsGenericType" () -> bool)]
+    GetIsGenericType,
+    #[sig(virtual "get_IsGenericTypeDefinition" () -> bool)]
+    GetIsGenericTypeDefinition,
+    #[sig(virtual "GetGenericTypeDefinition" () -> { SystemType::Type })]
+    GetGenericTypeDefinition,
+    #[sig(virtual "GetGenericArguments" () -> [{ SystemType::Type }])]
+    GetGenericArguments,
+    #[sig(virtual "IsAssignableFrom" ({ SystemType::Type }) -> bool)]
+    IsAssignableFrom,
+    #[sig(virtual "IsSubclassOf" ({ SystemType::Type }) -> bool)]
+    IsSubclassOf,
+    #[sig(virtual "IsInstanceOfType" (object) -> bool)]
+    IsInstanceOfType,
+    #[sig(virtual "MakeGenericType" ([{ SystemType::Type }]) -> { SystemType::Type })]
+    MakeGenericType,
+    #[sig(virtual "MakeArrayType" () -> { SystemType::Type })]
+    MakeArrayType,
+    #[sig(virtual "get_TypeHandle" () -> { SystemType::RuntimeTypeHandle })]
+    GetTypeHandle,
+    #[sig(virtual "get_Assembly" () -> { SystemReflectionType::Assembly })]
+    GetAssembly,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -951,6 +1010,36 @@ pub enum StackTMethod {
 pub enum TaskMethod {
     #[sig(instance "Wait" () -> void)]
     Wait,
+    #[sig(instance "GetAwaiter" () -> { SystemRuntimeCompilerServicesType::TaskAwaiter })]
+    GetAwaiter,
+    #[sig(instance "ConfigureAwait" (bool) -> { SystemRuntimeCompilerServicesType::ConfiguredTaskAwaitable })]
+    ConfigureAwait,
+    #[sig(instance "get_IsCompleted" () -> bool)]
+    get_IsCompleted,
+    #[sig(instance "get_IsCompletedSuccessfully" () -> bool)]
+    get_IsCompletedSuccessfully,
+    #[sig(instance "get_IsFaulted" () -> bool)]
+    get_IsFaulted,
+    #[sig(instance "get_IsCanceled" () -> bool)]
+    get_IsCanceled,
+    #[sig(instance "get_Status" () -> { SystemThreadingTasksType::TaskStatus })]
+    get_Status,
+    #[sig(instance "get_Exception" () -> { SystemType::AggregateException })]
+    get_Exception,
+    #[sig(static "get_CompletedTask" () -> { SystemThreadingTasksType::Task })]
+    get_CompletedTask,
+    #[sig(static <TResult> "FromResult" ((generic TResult)) -> (inst { SystemThreadingTasksType::Task_1 } (generic TResult)))]
+    FromResult,
+    #[sig(static "FromException" ({ SystemType::Exception }) -> { SystemThreadingTasksType::Task })]
+    FromException,
+    #[sig(static "FromCanceled" ({ SystemThreadingType::CancellationToken }) -> { SystemThreadingTasksType::Task })]
+    FromCanceled,
+    #[sig(static "Delay" (i32) -> { SystemThreadingTasksType::Task })]
+    Delay,
+    #[sig(static "Delay" ({ SystemType::TimeSpan }) -> { SystemThreadingTasksType::Task })]
+    DelayTimeSpan,
+    #[sig(static "Yield" () -> { SystemRuntimeCompilerServicesType::YieldAwaitable })]
+    Yield,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -960,6 +1049,10 @@ pub enum TaskMethod {
 pub enum TaskTMethod {
     #[sig(instance "get_Result" () -> (typegeneric T))]
     GetResult,
+    #[sig(instance "GetAwaiter" () -> (inst { SystemRuntimeCompilerServicesType::TaskAwaiter_1 } (typegeneric T)))]
+    GetAwaiter,
+    #[sig(instance "ConfigureAwait" (bool) -> (inst { SystemRuntimeCompilerServicesType::ConfiguredTaskAwaitable_1 } (typegeneric T)))]
+    ConfigureAwait,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -2306,6 +2399,21 @@ well_known_methods_aggregate! {
     StackT(StackTMethod) on SystemCollectionsGenericType::Stack_1,
     Task(TaskMethod) on SystemThreadingTasksType::Task,
     TaskT(TaskTMethod) on SystemThreadingTasksType::Task_1,
+    TaskCompletionSourceT(TaskCompletionSourceTMethod) on SystemThreadingTasksType::TaskCompletionSource_1,
+    AsyncTaskMethodBuilder(AsyncTaskMethodBuilderMethod) on SystemRuntimeCompilerServicesType::AsyncTaskMethodBuilder,
+    AsyncTaskMethodBuilderT(AsyncTaskMethodBuilderTMethod) on SystemRuntimeCompilerServicesType::AsyncTaskMethodBuilder_1,
+    AsyncVoidMethodBuilder(AsyncVoidMethodBuilderMethod) on SystemRuntimeCompilerServicesType::AsyncVoidMethodBuilder,
+    IAsyncStateMachine(IAsyncStateMachineMethod) on SystemRuntimeCompilerServicesType::IAsyncStateMachine,
+    TaskAwaiter(TaskAwaiterMethod) on SystemRuntimeCompilerServicesType::TaskAwaiter,
+    TaskAwaiterT(TaskAwaiterTMethod) on SystemRuntimeCompilerServicesType::TaskAwaiter_1,
+    ConfiguredTaskAwaitable(ConfiguredTaskAwaitableMethod) on SystemRuntimeCompilerServicesType::ConfiguredTaskAwaitable,
+    ConfiguredTaskAwaitableT(ConfiguredTaskAwaitableTMethod) on SystemRuntimeCompilerServicesType::ConfiguredTaskAwaitable_1,
+    ConfiguredTaskAwaiter(ConfiguredTaskAwaiterMethod) on AwaitableNestedType::ConfiguredTaskAwaiter,
+    ConfiguredTaskAwaiterT(ConfiguredTaskAwaiterTMethod) on AwaitableNestedType::ConfiguredTaskAwaiter_1,
+    YieldAwaitable(YieldAwaitableMethod) on SystemRuntimeCompilerServicesType::YieldAwaitable,
+    YieldAwaiter(YieldAwaiterMethod) on AwaitableNestedType::YieldAwaiter,
+    Activator(ActivatorMethod) on SystemType::Activator,
+    Delegate(DelegateMethod) on SystemType::Delegate,
     ArgIterator(ArgIteratorMethod) on SystemType::ArgIterator,
     Monitor(MonitorMethod) on SystemThreadingType::Monitor,
     Interlocked(InterlockedMethod) on SystemThreadingType::Interlocked,

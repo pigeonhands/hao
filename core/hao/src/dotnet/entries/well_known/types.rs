@@ -341,6 +341,18 @@ pub enum SystemRuntimeCompilerServicesType {
     #[registry(name = "AsyncTaskMethodBuilder`1")]
     #[registry(value_type)]
     AsyncTaskMethodBuilder_1,
+    #[registry(value_type)]
+    TaskAwaiter,
+    #[registry(name = "TaskAwaiter`1")]
+    #[registry(value_type)]
+    TaskAwaiter_1,
+    #[registry(value_type)]
+    ConfiguredTaskAwaitable,
+    #[registry(name = "ConfiguredTaskAwaitable`1")]
+    #[registry(value_type)]
+    ConfiguredTaskAwaitable_1,
+    #[registry(value_type)]
+    YieldAwaitable,
     AsyncStateMachineAttribute,
     IteratorStateMachineAttribute,
     TupleElementNamesAttribute,
@@ -981,6 +993,26 @@ pub enum StringBuilderNestedType {
     #[registry(nested_in = SystemTextType::StringBuilder)]
     #[registry(value_type)]
     AppendInterpolatedStringHandler,
+}
+
+/// Well-known awaiters nested inside the `System.Runtime.CompilerServices`
+/// awaitables: what `ConfigureAwait(…)` and `Task.Yield()` hand to `await`.
+#[allow(non_camel_case_types, missing_docs)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[registry(namespace = WellKnownNamespace::SystemRuntimeCompilerServices, member_of = WellKnown, module = SystemRuntime)]
+pub enum AwaitableNestedType {
+    #[registry(nested_in = SystemRuntimeCompilerServicesType::ConfiguredTaskAwaitable)]
+    #[registry(value_type)]
+    ConfiguredTaskAwaiter,
+    /// `ConfiguredTaskAwaitable<TResult>.ConfiguredTaskAwaiter`.
+    #[registry(name = "ConfiguredTaskAwaiter")]
+    #[registry(nested_in = SystemRuntimeCompilerServicesType::ConfiguredTaskAwaitable_1)]
+    #[registry(value_type)]
+    ConfiguredTaskAwaiter_1,
+    #[registry(nested_in = SystemRuntimeCompilerServicesType::YieldAwaitable)]
+    #[registry(value_type)]
+    YieldAwaiter,
 }
 
 /// Well-known types nested inside `System.Collections.Generic.List<T>`.

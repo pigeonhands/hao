@@ -38,7 +38,7 @@ pub enum WellKnownNamespace {
     #[registry(name = "System", types = SystemType)]
     System,
     /// `System.Runtime.CompilerServices`.
-    #[registry(name = "System.Runtime.CompilerServices", types = SystemRuntimeCompilerServicesType)]
+    #[registry(name = "System.Runtime.CompilerServices", types = SystemRuntimeCompilerServicesType, nested(AwaitableNested(AwaitableNestedType)))]
     SystemRuntimeCompilerServices,
     /// `System.Collections.Generic`.
     #[registry(name = "System.Collections.Generic", types = SystemCollectionsGenericType, nested(ListNested(ListNestedType)))]
