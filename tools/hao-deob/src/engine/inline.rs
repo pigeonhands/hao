@@ -83,9 +83,11 @@ fn try_resolve(
 /// arguments — including methods with branches and (bounded) loops, as numeric
 /// constant decoders use.
 ///
-/// Side-effect freedom is enforced by [`interp::is_interpretable`]: no calls,
-/// field/array access or exception handling, so inlining the returned value is
-/// semantics-preserving.
+/// The body runs in strict purity mode ([`interp::eval_pure`]): a run that
+/// reaches a call with an effect (console output, …), an environment reader
+/// (`Environment.ProcessorCount`, the clock, …), an unmodeled BCL call or a
+/// P/Invoke yields nothing, so a call is only replaced by a value that is a
+/// function of its arguments alone.
 #[derive(Default)]
 pub struct PureMethodResolver;
 
@@ -98,7 +100,7 @@ impl CallResolver for PureMethodResolver {
         if !method.is_static() {
             return None;
         }
-        interp::eval(method.body.as_ref()?, args)
+        interp::eval_pure(method.body.as_ref()?, args)
     }
 }
 

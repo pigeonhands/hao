@@ -16,17 +16,16 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
-use hao::dotnet::entries::{
-    Entry, Field, MemberRefParent, Method, ResourceData, TypeDef, TypeDefOrRef,
-};
+use hao::dotnet::entries::{Entry, Field, MemberRefParent, Method, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Const, Instruction, MemberToken, MethodBody, OpCode, Operand};
 use hao::dotnet::signature::MemberRefSig;
 
 use crate::engine::interp::{self, Host, ResourceProvider, StaticStore, VmOptions};
+use crate::engine::module_host::{ModuleIntrinsics, ModuleResources};
 use crate::engine::{blocks::Blocks, inline};
 use crate::prelude::*;
 use hao_vm::debug::{DebugAction, DebugHook, Frame};
-use hao_vm::DefaultIntrinsics;
+use hao_vm::Purity;
 
 /// Decrypts ConfuserEx constants in `module`: populate the static buffer by
 /// running the initializers, then inline every resolvable decrypter call.
@@ -38,7 +37,7 @@ use hao_vm::DefaultIntrinsics;
 // positive here — the key's observable hash never changes.
 #[allow(clippy::mutable_key_type)]
 pub fn decrypt(module: &Module) -> usize {
-    let resources = ModuleResources { module };
+    let resources = ModuleResources::new(module);
     let mut statics = StaticStore::new();
 
     // The method set is walked by every pass below; compute it once.
@@ -293,7 +292,7 @@ fn fold_readonly_static_scalars(
                     };
                     let opts = VmOptions {
                         host: Host {
-                            intrinsics: &DefaultIntrinsics::default().with_resources(resources),
+                            intrinsics: &ModuleIntrinsics::new(resources),
                             ..Host::default()
                         },
                         ..VmOptions::default()
@@ -358,7 +357,7 @@ fn fold_static_array_reads(
                         };
                         let opts = VmOptions {
                             host: Host {
-                                intrinsics: &DefaultIntrinsics::default().with_resources(resources),
+                                intrinsics: &ModuleIntrinsics::new(resources),
                                 ..Host::default()
                             },
                             ..VmOptions::default()
@@ -433,7 +432,7 @@ fn run_initializers(
             if let Some(body) = method.body.as_ref() {
                 let opts = VmOptions {
                     host: Host {
-                        intrinsics: &DefaultIntrinsics::default().with_resources(resources),
+                        intrinsics: &ModuleIntrinsics::new(resources),
                         ..Host::default()
                     },
                     ..VmOptions::default()
@@ -458,7 +457,7 @@ fn run_initializers(
         let completion = CctorCompletion::default();
         let opts = VmOptions {
             host: Host {
-                intrinsics: &DefaultIntrinsics::default().with_resources(resources),
+                intrinsics: &ModuleIntrinsics::new(resources),
                 debug: Some(&completion),
                 ..Host::default()
             },
@@ -520,11 +519,14 @@ impl inline::CallResolver for DecrypterResolver<'_> {
         if !method.is_static() || writes_static(body) {
             return None;
         }
+        // Strict: a decrypter that prints, reads the environment or reaches an
+        // unmodeled call can't be replaced by the value one run computed.
         let opts = VmOptions {
             host: Host {
-                intrinsics: &DefaultIntrinsics::default().with_resources(&self.resources),
+                intrinsics: &ModuleIntrinsics::new(&self.resources),
                 ..Host::default()
             },
+            purity: Purity::Strict,
             ..VmOptions::default()
         };
         let result =
@@ -533,24 +535,6 @@ impl inline::CallResolver for DecrypterResolver<'_> {
             self.folded.set(self.folded.get() + 1);
         }
         result
-    }
-}
-
-/// A [`ResourceProvider`] backed by the module's embedded manifest resources, so
-/// a decrypter (or its `.cctor`) can read a key/blob from a resource while it runs.
-struct ModuleResources<'a> {
-    module: &'a Module,
-}
-
-impl ResourceProvider for ModuleResources<'_> {
-    fn resource(&self, name: &str) -> Option<Vec<u8>> {
-        self.module.resources.iter().find_map(|res| {
-            let res = res.get();
-            match &res.data {
-                ResourceData::Embedded(bytes) if res.name == name => Some(bytes.clone()),
-                _ => None,
-            }
-        })
     }
 }
 
@@ -700,7 +684,7 @@ mod tests {
 
         let methods = module.all_methods();
         let mut statics = StaticStore::new();
-        let resources = ModuleResources { module: &module };
+        let resources = ModuleResources::new(&module);
         let incomplete = run_initializers(&methods, &mut statics, &resources);
 
         assert!(

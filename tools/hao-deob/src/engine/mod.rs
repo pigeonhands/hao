@@ -24,6 +24,7 @@ pub mod deadcode;
 pub mod faint;
 pub mod inline;
 pub mod locals;
+pub mod module_host;
 pub mod proxies;
 pub mod rename;
 pub mod simplify_expr;

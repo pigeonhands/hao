@@ -49,7 +49,9 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       per block/edge)
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
-      stores, push/pop)
+      stores, push/pop). Inlining and string decryption run the callee in `hao-vm`'s strict
+      purity mode: a call whose run prints, reads the environment, or reaches an unmodeled BCL
+      call or P/Invoke is left in place
 - [x] faint-local elimination (`engine::faint`): removes a local whose value is never observed —
       a control-flow-flattening **state register** left behind as a dead self-referential chain
       (`num ^= c; …`, read only to compute its own next value). A dependency-graph (not flow-
