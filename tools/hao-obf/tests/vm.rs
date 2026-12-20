@@ -2014,3 +2014,141 @@ fn narrow_field_access_is_not_virtualized() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A console app where a virtualized method calls a (native) method that throws,
+/// and `Main` catches the *specific* exception type in a long loop. This tests
+/// two coupled fixes:
+///  * the exception must reach `Main` as its own type, not wrapped in a
+///    `TargetInvocationException` (reflection's default) — else the typed
+///    `catch` misses it and the process dies;
+///  * `Sp` must be restored on the exceptional path — else each caught throw
+///    leaks the virtualized frame's operands and the shared stack eventually
+///    overflows.
+///
+/// `Main` loops 2000 times; each iteration calls `Caller()` (which throws via
+/// `Boom`) inside `try/catch (InvalidOperationException)` and counts the catch.
+/// It prints the count (2000) at the end.
+fn throwing_call_module() -> Module {
+    let mut module = Module::new("VmThrow", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let ioe = module
+        .corlib_type(("System", "InvalidOperationException"))
+        .unwrap();
+    let ioe_ctor = module
+        .import_method_on(
+            &ioe,
+            ".ctor",
+            MethodSig::new_instance(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    // int Boom() => throw new InvalidOperationException();  (has `throw`, so it
+    // is not virtualized and stays native).
+    let boom = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Boom",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.newobj(ioe_ctor.clone()).op(OpCode::Throw);
+        })),
+    );
+    // int Caller() => 1 + Boom();  (virtualized; the throw propagates out of the
+    // VM through a live operand on the stack).
+    let caller = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Caller",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(1)
+                .emit(Instruction::call(boom.clone()))
+                .op(OpCode::Add)
+                .ret();
+        })),
+    );
+
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            let count = e.declare_local(TypeSig::INT32);
+            let i = e.declare_local(TypeSig::INT32);
+            let body = e.label();
+            let cond = e.label();
+            e.ldc_i4(0).stloc(count);
+            e.ldc_i4(0).stloc(i);
+            e.branch(OpCode::Br, cond);
+            e.mark(body);
+            e.try_catch(
+                ioe.clone(),
+                |e| {
+                    e.emit(Instruction::call(caller.clone())).op(OpCode::Pop);
+                },
+                |e| {
+                    // exception is on the stack at handler entry.
+                    e.op(OpCode::Pop);
+                    e.ldloc(count).ldc_i4(1).op(OpCode::Add).stloc(count);
+                },
+            );
+            e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
+            e.mark(cond);
+            e.ldloc(i).ldc_i4(2000).branch(OpCode::Blt, body);
+            e.ldloc(count).emit(Instruction::call(wl_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// A throw crossing the VM reaches the caller as its own type (not
+/// `TargetInvocationException`) and `Sp` is restored each time, so 2000 caught
+/// throws neither miss the typed catch nor overflow the shared stack.
+#[test]
+fn exception_through_vm_is_unwrapped_and_restores_sp() {
+    let reference = throwing_call_module();
+    let mut module = throwing_call_module();
+    Obfuscator::new()
+        .add_protection_for(Vm::new(), Scope::named("Caller"))
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Caller was virtualized");
+
+    let expected = run_named(&reference, "VmThrow", "vm_throw_reference");
+    match (run_named(&module, "VmThrow", "vm_throw"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "2000\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}

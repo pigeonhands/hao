@@ -36,6 +36,13 @@ pub const STACK_SIZE: i32 = 1024;
 /// Max locals a virtualized method may declare (the per-call `locals` array).
 pub const MAX_LOCALS: i32 = 256;
 
+/// `System.Reflection.BindingFlags.DoNotWrapExceptions`. Passed to
+/// `MethodBase`/`ConstructorInfo` `Invoke` so an exception thrown by the
+/// invoked method propagates as itself, rather than being wrapped in a
+/// `TargetInvocationException` that the (virtualized) caller's `catch` would
+/// miss.
+const DO_NOT_WRAP_EXCEPTIONS: i32 = 0x0200_0000;
+
 /// Multiplier of the LCG keystream that encrypts the bytecode blob. The blob is
 /// stored xor'd with the keystream byte `(state >> 24)` — the LCG's high byte,
 /// whose period is the full state rather than the short cycle of the low bits —
@@ -122,15 +129,33 @@ pub fn emit(
     let method_base_sig = TypeSig::class(method_base.clone());
     let field_info_sig = TypeSig::class(field_info.clone());
     let obj_array = TypeSig::sz_array(TypeSig::OBJECT);
+    // The 5-/4-arg Invoke overloads take a `BindingFlags`, so the dispatcher can
+    // pass `DoNotWrapExceptions` and let a thrown exception propagate unwrapped.
+    let binding_flags =
+        TypeSig::value_type(module.corlib_type(("System.Reflection", "BindingFlags"))?);
+    let binder = TypeSig::class(module.corlib_type(("System.Reflection", "Binder"))?);
+    let culture = TypeSig::class(module.corlib_type(("System.Globalization", "CultureInfo"))?);
     let mb_invoke = module.import_method(
         ("System.Reflection", "MethodBase"),
         "Invoke",
-        MethodSig::new_instance(TypeSig::OBJECT, vec![TypeSig::OBJECT, obj_array.clone()]),
+        MethodSig::new_instance(
+            TypeSig::OBJECT,
+            vec![
+                TypeSig::OBJECT,
+                binding_flags.clone(),
+                binder.clone(),
+                obj_array.clone(),
+                culture.clone(),
+            ],
+        ),
     )?;
     let ctor_invoke = module.import_method(
         ("System.Reflection", "ConstructorInfo"),
         "Invoke",
-        MethodSig::new_instance(TypeSig::OBJECT, vec![obj_array.clone()]),
+        MethodSig::new_instance(
+            TypeSig::OBJECT,
+            vec![binding_flags, binder, obj_array.clone(), culture],
+        ),
     )?;
     let field_get = module.import_method(
         ("System.Reflection", "FieldInfo"),
@@ -1012,16 +1037,26 @@ pub fn emit(
                 .ldc_i4(call_flags::IS_CTOR as i32)
                 .op(OpCode::And)
                 .branch(OpCode::Brfalse, not_ctor);
-            // ((ConstructorInfo)mb).Invoke(a); push(result);
+            // ((ConstructorInfo)mb).Invoke(DoNotWrapExceptions, null, a, null); push(result);
             e.ldloc(mb)
                 .castclass(ctor_info.clone())
+                .ldc_i4(DO_NOT_WRAP_EXCEPTIONS)
+                .ldnull()
                 .ldloc(a)
+                .ldnull()
                 .callvirt(ctor_invoke.clone())
                 .call(push.clone());
             e.branch(OpCode::Br, done);
             e.mark(not_ctor);
-            // r = mb.Invoke(recv, a); if (flags & PUSH_RESULT) push(r);
-            e.ldloc(mb).ldloc(recv).ldloc(a).callvirt(mb_invoke.clone());
+            // r = mb.Invoke(recv, DoNotWrapExceptions, null, a, null);
+            // if (flags & PUSH_RESULT) push(r);
+            e.ldloc(mb)
+                .ldloc(recv)
+                .ldc_i4(DO_NOT_WRAP_EXCEPTIONS)
+                .ldnull()
+                .ldloc(a)
+                .ldnull()
+                .callvirt(mb_invoke.clone());
             let r = e.declare_local(TypeSig::OBJECT);
             e.stloc(r);
             let no_push = e.label();
@@ -1104,13 +1139,13 @@ pub fn emit(
         }),
     );
 
-    // ── the dispatcher, Run(int methodId, object[] args) -> object ──
+    // ── the dispatcher worker, Exec(int methodId, object[] args) -> object ──
+    // `Run` (below) brackets this with EnsureStack + a try/finally that restores
+    // `Sp`, so an exception thrown out of a virtualized method (now unwrapped,
+    // see DoNotWrapExceptions) cannot leave the per-thread stack pointer raised.
     let object_for_locals = object.clone();
-    let run_body = hao::managed_body! {
+    let exec_body = hao::managed_body! {
         methods {
-            ensure_stack: static ensure_stack.clone(),
-            get_sp: static get_sp.clone(),
-            set_sp: static set_sp.clone(),
             entry_of: static entry_of.clone(),
             read_byte: static read_byte.clone(),
             map_op: static map_op.clone(),
@@ -1168,8 +1203,6 @@ pub fn emit(
         params(method_id: i32, args: [object]),
         result: object,
         body {
-            ensure_stack();
-            let base: i32 = get_sp();
             let ip: i32 = entry_of(method_id);
             let locals: [object] = raw |e| {
                 e.ldc_i4(MAX_LOCALS);
@@ -1285,7 +1318,6 @@ pub fn emit(
                     }
                     case {                                                      // 43 Ret
                         let r: object = pop();
-                        set_sp(base);
                         return r;
                     }
                     case {                                                      // 44 Call
@@ -1337,16 +1369,40 @@ pub fn emit(
             }
         },
     };
-    let run = holder.add_method(
-        Method::public_static(
-            "Run",
-            MethodSig::new_static(
-                TypeSig::OBJECT,
-                vec![TypeSig::INT32, TypeSig::sz_array(TypeSig::OBJECT)],
-            ),
+    let run_sig = || {
+        MethodSig::new_static(
+            TypeSig::OBJECT,
+            vec![TypeSig::INT32, TypeSig::sz_array(TypeSig::OBJECT)],
         )
-        .with_body(run_body),
-    );
+    };
+    let exec = holder.add_method(Method::public_static("Exec", run_sig()).with_body(exec_body));
+
+    // Run(methodId, args): ensure this thread's stack, remember `Sp`, run the
+    // dispatcher, and restore `Sp` in a finally so that an exception thrown out
+    // of a virtualized method does not leak the per-thread stack pointer (which
+    // would corrupt every later Run on the thread). On the normal path the
+    // finally simply resets `Sp` to where this frame started.
+    let run_body = Emitter::build(|e| {
+        let result = e.declare_local(TypeSig::OBJECT);
+        let base = e.declare_local(TypeSig::INT32);
+        e.call(ensure_stack.clone());
+        e.call(get_sp.clone()).stloc(base);
+        let try_start = e.label();
+        let finally_start = e.label();
+        let end = e.label();
+        e.mark(try_start);
+        e.ldarg(0)
+            .ldarg(1)
+            .call(exec.clone())
+            .stloc(result)
+            .branch(OpCode::Leave, end);
+        e.mark(finally_start);
+        e.ldloc(base).call(set_sp.clone()).op(OpCode::Endfinally);
+        e.mark(end);
+        e.ldloc(result).ret();
+        e.exception_handler(None, try_start, finally_start, finally_start, end);
+    });
+    let run = holder.add_method(Method::public_static("Run", run_sig()).with_body(run_body));
 
     // The declaring-type token each method/field needs for GetXFromHandle.
     fn declaring(tok: &MemberToken) -> Result<MemberToken> {
