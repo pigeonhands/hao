@@ -1,0 +1,99 @@
+//! Calls an intrinsic makes back into the interpreter: a delegate it was
+//! handed (a `Where` predicate, a `Sort` comparison), or an in-module
+//! override of a virtual it models (`ToString`, `Equals`, `GetHashCode`).
+//! Each runs as the `call` it amounts to, through the same routing as a call
+//! in IL, on a stack of its own, under the run's static store, budget and
+//! depth limit.
+
+use hao::prelude::well_known::{ObjectMethod, WellKnownMethod};
+use hao::prelude::TypeSig;
+
+use super::*;
+use crate::intrinsics::{Invoked, Thrown};
+
+/// What a callback borrows from the run the intrinsic was called in.
+pub(crate) struct Reentry<'c> {
+    pub(crate) opts: VmOptions<'c>,
+    pub(crate) statics: &'c mut StaticStore,
+    pub(crate) report: &'c mut VmReport,
+    pub(crate) depth: usize,
+    pub(crate) generics: &'c Instantiation,
+}
+
+impl Reentry<'_> {
+    /// Calls `method` on `receiver` (for an instance method) with `args`.
+    fn call(&mut self, method: MemberToken, receiver: Option<Value>, args: &[Value]) -> Invoked {
+        let returns = method.method_sig().is_some_and(|sig| !sig.ret.is_void());
+        let mut emu = Emulator::with_max_stack(0, 0, args.len() + 1);
+        for value in receiver.into_iter().chain(args.iter().cloned()) {
+            emu.push(value.value_copy());
+        }
+        let insn = Instruction::new(OpCode::Call, Operand::Token(method));
+        let mut pending = Vec::new();
+        let mut ctx = Ctx {
+            opts: self.opts,
+            statics: self.statics,
+            depth: self.depth,
+            report: self.report,
+            code: &[],
+            pc: 0,
+            generics: self.generics,
+            pending: &mut pending,
+        };
+        match route::dispatch_call(&insn, &mut emu, &mut ctx) {
+            Some(Step::Advance) if returns => Invoked::Value(emu.pop()),
+            Some(Step::Advance) => Invoked::Void,
+            Some(Step::Throw(exception)) => Invoked::Threw(Thrown { exception, pending }),
+            // The routing of a call only advances, throws or bails.
+            Some(
+                Step::Jump(_)
+                | Step::Return(_)
+                | Step::Rethrow
+                | Step::Leave(_)
+                | Step::EndFinally
+                | Step::EndFilter(_)
+                | Step::Bail,
+            )
+            | None => Invoked::Unevaluable,
+        }
+    }
+
+    /// Runs `delegate` (or a function pointer) on `args`.
+    pub(crate) fn invoke_delegate(&mut self, delegate: &Value, args: &[Value]) -> Invoked {
+        match delegates::callee(delegate) {
+            Some((method, target)) => self.call(method, target, args),
+            None => Invoked::Unevaluable,
+        }
+    }
+
+    /// Runs `receiver`'s in-module override of `method`.
+    pub(crate) fn call_override(
+        &mut self,
+        receiver: &Value,
+        method: WellKnownMethod,
+        args: &[Value],
+    ) -> Invoked {
+        let (name, params, ret) = match method {
+            WellKnownMethod::Object(ObjectMethod::ToString) => {
+                ("ToString", vec![], TypeSig::STRING)
+            }
+            WellKnownMethod::Object(ObjectMethod::GetHashCode) => {
+                ("GetHashCode", vec![], TypeSig::INT32)
+            }
+            WellKnownMethod::Object(ObjectMethod::EqualsObj) => {
+                ("Equals", vec![TypeSig::OBJECT], TypeSig::BOOL)
+            }
+            // Not a virtual an override is looked up for.
+            _ => return Invoked::Unevaluable,
+        };
+        let Some(found) = dispatch::override_named(receiver, name, &params, &ret) else {
+            return Invoked::NoOverride;
+        };
+        // A boxed struct's method runs on the struct inside the box.
+        let this = match receiver.boxed_object() {
+            Some(object) => Value::Object(object.clone()),
+            None => receiver.clone(),
+        };
+        self.call(MemberToken::Method(found), Some(this), args)
+    }
+}

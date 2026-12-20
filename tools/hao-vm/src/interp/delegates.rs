@@ -82,6 +82,17 @@ pub(super) fn construct(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     Some(())
 }
 
+/// The method a delegate or function pointer calls, and the receiver it
+/// calls it on (the delegate's target, for an instance method).
+pub(super) fn callee(value: &Value) -> Option<(MemberToken, Option<Value>)> {
+    if let Some(method) = pointer_of(value) {
+        return Some((method, None));
+    }
+    let delegate = delegate_of(value)?;
+    let has_this = delegate.method.method_sig()?.has_this();
+    Some((delegate.method, has_this.then_some(delegate.target)))
+}
+
 /// A call through a delegate or function pointer, as the `call` of its
 /// method it amounts to: the stack is rearranged for that call (the
 /// delegate's target as the receiver of an instance method), and the call

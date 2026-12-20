@@ -9,7 +9,7 @@ mod handler;
 
 pub(crate) use default::{arg_iterator, exceptions};
 pub use default::{DefaultIntrinsics, Dictionary, HashSet, List, Queue, Stack};
-pub use handler::{Intrinsic, IntrinsicCall, Intrinsics};
+pub use handler::{Intrinsic, IntrinsicCall, Intrinsics, Invoked, Thrown};
 
 use hao::dotnet::il::{Instruction, MemberToken, Operand};
 use hao::dotnet::signature::MemberRefSig;

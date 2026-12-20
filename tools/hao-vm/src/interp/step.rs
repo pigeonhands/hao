@@ -1,7 +1,6 @@
 //! One instruction's built-in semantics, and the branch/compare helpers it uses.
 
 use super::*;
-use route::check_depth;
 
 /// Executes one instruction's default semantics over the machine state (`emu`)
 /// and the run context (`ctx`), returning the [`Step`] the driver takes next.
@@ -141,7 +140,8 @@ pub(super) fn builtin_step_inner(
                 let value = match token.well_known_field() {
                     Some(field) => match opts.host.intrinsics.static_field(field) {
                         Intrinsic::Value(value) => value,
-                        Intrinsic::Unevaluable => return None,
+                        // A field read makes no callback to throw from.
+                        Intrinsic::Unevaluable | Intrinsic::Threw(_) => return None,
                         Intrinsic::Applied | Intrinsic::Unhandled => Value::Unknown,
                     },
                     None => Value::Unknown,
@@ -278,19 +278,18 @@ pub(super) fn builtin_step_inner(
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
             if let Some(method) = token.well_known_method() {
-                let base = emu.mark_args(insn.arg_count().unwrap_or(0));
-                let mut call = IntrinsicCall::new(emu, token, code, pc);
-                let answer = opts.host.intrinsics.construct(method, &mut call);
-                check_depth(emu, base, &answer, true, method, report);
-                match answer {
-                    Intrinsic::Value(value) => {
-                        emu.push(value);
-                        return Some(Step::Advance);
-                    }
-                    Intrinsic::Applied => return Some(Step::Advance),
-                    Intrinsic::Unevaluable => return None,
-                    // Undo whatever the handler popped or pushed.
-                    Intrinsic::Unhandled => emu.restore_args(base),
+                let call = IntrinsicCall::new(emu, token, code, pc);
+                let reentry = reentry::Reentry {
+                    opts,
+                    statics: &mut *statics,
+                    report: &mut *report,
+                    depth,
+                    generics,
+                };
+                let ask = route::Ask::Construct;
+                let asked = route::ask_intrinsic(ask, method, insn, call, reentry, true);
+                if let Some(step) = asked.finish(emu, pending, report) {
+                    return step;
                 }
             }
             if callee_method(token).is_some() {

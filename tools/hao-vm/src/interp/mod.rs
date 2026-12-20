@@ -40,6 +40,7 @@ mod gate;
 mod generics;
 mod indirect;
 mod options;
+pub(crate) mod reentry;
 mod route;
 mod step;
 #[cfg(test)]
@@ -259,6 +260,13 @@ pub enum VmWarning {
         /// The depth it left.
         actual: usize,
     },
+    /// An intrinsics handler answered [`Intrinsic::Unhandled`] after calling
+    /// back into the run (a delegate, an override), whose effects can't be
+    /// undone: the call then ran as unmodeled on top of them.
+    UnhandledAfterCallback {
+        /// The called method.
+        method: WellKnownMethod,
+    },
 }
 
 impl std::fmt::Display for VmWarning {
@@ -272,6 +280,11 @@ impl std::fmt::Display for VmWarning {
                 f.write_str("intrinsic for ")?;
                 write_method(f, method)?;
                 write!(f, " left the stack at depth {actual}, expected {expected}")
+            }
+            VmWarning::UnhandledAfterCallback { method } => {
+                f.write_str("intrinsic for ")?;
+                write_method(f, method)?;
+                f.write_str(" declined the call after calling back into the run")
             }
         }
     }

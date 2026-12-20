@@ -163,8 +163,8 @@ pub use interp::{
     VmReport, VmWarning,
 };
 pub use intrinsics::{
-    DefaultIntrinsics, Dictionary, HashSet, Intrinsic, IntrinsicCall, Intrinsics, List, Queue,
-    Stack,
+    DefaultIntrinsics, Dictionary, HashSet, Intrinsic, IntrinsicCall, Intrinsics, Invoked, List,
+    Queue, Stack, Thrown,
 };
 pub use pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 #[cfg(feature = "native")]

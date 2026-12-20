@@ -4,7 +4,7 @@
 
 use hao::dotnet::entries::{Entry, MemberRef, Method, MethodDefOrRef, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
-use hao::dotnet::signature::MethodSig;
+use hao::dotnet::signature::{MethodSig, TypeSig};
 use hao::prelude::MethodFlags;
 
 use crate::emul::Emulator;
@@ -128,6 +128,39 @@ pub(super) fn override_for(insn: &Instruction, emu: &mut Emulator) -> Option<Ent
         emu.stack[receiver] = Value::Object(object);
     }
     Some(method)
+}
+
+/// The in-module method `receiver` runs for the virtual `name` with these
+/// parameter and return types: an override of a BCL virtual
+/// (`ToString`, `Equals(object)`), found by name and signature. `None` when
+/// the receiver's types don't override it.
+pub(super) fn override_named(
+    receiver: &Value,
+    name: &str,
+    params: &[TypeSig],
+    ret: &TypeSig,
+) -> Option<Entry<Method>> {
+    let named = Named {
+        name: name.to_owned(),
+        signature: MethodSig::new_instance(ret.clone(), params.to_vec()),
+        def: None,
+        owner: None,
+        reference: None,
+    };
+    let object = match receiver {
+        Value::Object(object) => object,
+        boxed => boxed.boxed_object()?,
+    };
+    let types = chain(object.borrow().ty.clone());
+    types.iter().find_map(|ty| {
+        let explicit = ty.get().method_impls.iter().find_map(|i| {
+            match (&i.body, named.is_declared_by(&i.declaration)) {
+                (MethodDefOrRef::Method(body), true) => Some(body.clone()),
+                _ => None,
+            }
+        });
+        explicit.or_else(|| declared(ty, &named))
+    })
 }
 
 /// The override of the method `token` names that `receiver` runs, when it

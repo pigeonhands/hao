@@ -2,6 +2,7 @@
 //! the step and by intrinsics that call back into the interpreter.
 
 use super::*;
+use reentry::Reentry;
 
 /// A `call`, `callvirt` or `calli`: through a delegate or function pointer
 /// to the method it holds, then to the receiver's override, an intrinsic, an
@@ -32,24 +33,22 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     }
     if let Some(method) = token.well_known_method() {
         let cells = static_cells(emu, insn, statics);
-        let base = emu.mark_args(insn.arg_count().unwrap_or(0));
-        let mut call = IntrinsicCall::new(emu, token, code, pc);
-        let answer = opts.host.intrinsics.call(method, &mut call);
+        let call = IntrinsicCall::new(emu, token, code, pc);
+        let reentry = Reentry {
+            opts,
+            statics: &mut *statics,
+            report: &mut *report,
+            depth,
+            generics,
+        };
+        let returns = token.method_sig().is_some_and(|s| !s.ret.is_void());
+        let asked = ask_intrinsic(Ask::Call, method, insn, call, reentry, returns);
         for (field, cell) in cells {
             let value = cell.borrow().first().cloned()?;
             statics.set_field(&field, value);
         }
-        let returns = token.method_sig().is_some_and(|s| !s.ret.is_void());
-        check_depth(emu, base, &answer, returns, method, report);
-        match answer {
-            Intrinsic::Value(value) => {
-                emu.push(value);
-                return Some(Step::Advance);
-            }
-            Intrinsic::Applied => return Some(Step::Advance),
-            Intrinsic::Unevaluable => return None,
-            // Undo whatever the handler popped or pushed.
-            Intrinsic::Unhandled => emu.restore_args(base),
+        if let Some(step) = asked.finish(emu, pending, report) {
+            return step;
         }
     }
     match callee_method(token) {
@@ -65,6 +64,94 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         None => intrinsics::unmodeled_call(insn, emu, false, report)?,
     }
     Some(Step::Advance)
+}
+
+/// Which [`Intrinsics`] method a call asks.
+pub(super) enum Ask {
+    /// [`Intrinsics::call`].
+    Call,
+    /// [`Intrinsics::construct`], for a `newobj`.
+    Construct,
+}
+
+/// An intrinsics handler's answer, before the step applies it.
+pub(super) struct Asked {
+    answer: Intrinsic,
+    method: WellKnownMethod,
+    /// The stack depth beneath the call's arguments.
+    base: usize,
+    /// Whether the call leaves a value.
+    returns: bool,
+    called_back: bool,
+}
+
+/// Asks the run's intrinsics handler about `insn`, a call of the catalog
+/// `method`, able to call back into the run through `reentry`.
+pub(super) fn ask_intrinsic<'c>(
+    ask: Ask,
+    method: WellKnownMethod,
+    insn: &Instruction,
+    call: IntrinsicCall<'c>,
+    reentry: Reentry<'c>,
+    returns: bool,
+) -> Asked {
+    let intrinsics = reentry.opts.host.intrinsics;
+    let base = call.emu.mark_args(insn.arg_count().unwrap_or(0));
+    let mut call = call.with_reentry(reentry);
+    let answer = match ask {
+        Ask::Call => intrinsics.call(method, &mut call),
+        Ask::Construct => intrinsics.construct(method, &mut call),
+    };
+    Asked {
+        answer,
+        method,
+        base,
+        returns,
+        called_back: call.called_back,
+    }
+}
+
+impl Asked {
+    /// Applies the answer to the stack: the step it ends in, or `None` when
+    /// the handler didn't handle the call (its stack effect undone) and the
+    /// call goes on to the next way of running it.
+    pub(super) fn finish(
+        self,
+        emu: &mut Emulator,
+        pending: &mut Vec<Suspended>,
+        report: &mut VmReport,
+    ) -> Option<Option<Step>> {
+        check_depth(
+            emu,
+            self.base,
+            &self.answer,
+            self.returns,
+            self.method,
+            report,
+        );
+        match self.answer {
+            Intrinsic::Value(value) => {
+                emu.push(value);
+                Some(Some(Step::Advance))
+            }
+            Intrinsic::Applied => Some(Some(Step::Advance)),
+            Intrinsic::Unevaluable => Some(None),
+            Intrinsic::Threw(thrown) => {
+                *pending = thrown.pending;
+                Some(Some(Step::Throw(thrown.exception)))
+            }
+            // Undo whatever the handler popped or pushed.
+            Intrinsic::Unhandled => {
+                if self.called_back {
+                    report.warnings.push(VmWarning::UnhandledAfterCallback {
+                        method: self.method,
+                    });
+                }
+                emu.restore_args(self.base);
+                None
+            }
+        }
+    }
 }
 
 /// The step after an in-module call: its result pushed, or its exception
@@ -132,7 +219,7 @@ pub(super) fn check_depth(
         // were taken and can't be put back.
         Intrinsic::Unhandled if actual >= base => return,
         Intrinsic::Unhandled => base,
-        Intrinsic::Unevaluable => return,
+        Intrinsic::Unevaluable | Intrinsic::Threw(_) => return,
     };
     if actual != expected {
         report.warnings.push(VmWarning::IntrinsicStackDepth {

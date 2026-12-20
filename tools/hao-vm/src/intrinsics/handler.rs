@@ -11,6 +11,8 @@ use hao::dotnet::signature::{MethodSig, TypeSig};
 use hao::prelude::well_known::{WellKnownField, WellKnownMethod};
 
 use crate::emul::Emulator;
+use crate::interp::reentry::Reentry;
+use crate::interp::Suspended;
 use crate::value::Value;
 
 /// How an intrinsics handler answered.
@@ -25,9 +27,53 @@ pub enum Intrinsic {
     /// call takes the unmodeled-call path (its arguments consumed, an
     /// `Unknown` result). A handler can pop first and decide after, but must
     /// not have made another change (a write through a reference, to a static)
-    /// before answering this.
+    /// before answering this. A callback it made
+    /// ([`IntrinsicCall::invoke_delegate`], [`IntrinsicCall::call_override`])
+    /// is such a change: answering this after one is recorded as a
+    /// [`VmWarning::UnhandledAfterCallback`](crate::VmWarning::UnhandledAfterCallback).
     Unhandled,
     /// Handled, but an argument it needs isn't known: the run is abandoned.
+    Unevaluable,
+    /// A callback threw, and the exception leaves the call: the handler passes
+    /// on what [`Invoked::Threw`] gave it.
+    Threw(Thrown),
+}
+
+/// An exception a callback threw, on its way out of the intrinsic that made
+/// the call.
+pub struct Thrown {
+    /// The exception object.
+    pub exception: Value,
+    /// The frames it left inside the callback, whose `finally` blocks run once
+    /// a handler takes it.
+    pub(crate) pending: Vec<Suspended>,
+}
+
+impl std::fmt::Debug for Thrown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Thrown")
+            .field("exception", &self.exception)
+            .field("frames_left", &self.pending.len())
+            .finish()
+    }
+}
+
+/// How a callback into the interpreter ended.
+#[derive(Debug)]
+pub enum Invoked {
+    /// It returned this value.
+    Value(Value),
+    /// It returned, with no value (a `void` method).
+    Void,
+    /// [`IntrinsicCall::call_override`]: the receiver's type doesn't override
+    /// the method, so the handler's own model of it applies.
+    NoOverride,
+    /// It threw: answer [`Intrinsic::Threw`] with this, or catch it as the
+    /// modeled method would.
+    Threw(Thrown),
+    /// It couldn't be run to the end (an unknown value, a limit, no callback
+    /// support in this call): the handler answers
+    /// [`Intrinsic::Unevaluable`].
     Unevaluable,
 }
 
@@ -43,6 +89,10 @@ pub struct IntrinsicCall<'c> {
     pub token: &'c MemberToken,
     pub(crate) code: &'c [Instruction],
     pub(crate) pc: usize,
+    /// The run a callback goes into; `None` where none can be made.
+    pub(crate) reentry: Option<Reentry<'c>>,
+    /// Whether the handler made a callback.
+    pub(crate) called_back: bool,
 }
 
 impl<'c> IntrinsicCall<'c> {
@@ -57,7 +107,49 @@ impl<'c> IntrinsicCall<'c> {
             token,
             code,
             pc,
+            reentry: None,
+            called_back: false,
         }
+    }
+
+    /// This call, able to call back into the run it was made in.
+    pub(crate) fn with_reentry(self, reentry: Reentry<'c>) -> Self {
+        Self {
+            reentry: Some(reentry),
+            ..self
+        }
+    }
+
+    /// Runs `delegate` (a delegate or function pointer) on `args`, the way
+    /// its `Invoke` would: an in-module method's IL is interpreted, a BCL
+    /// method reaches its intrinsic. The callback shares the run's statics,
+    /// step budget and call depth.
+    pub fn invoke_delegate(&mut self, delegate: &Value, args: &[Value]) -> Invoked {
+        let Some(reentry) = self.reentry.as_mut() else {
+            return Invoked::Unevaluable;
+        };
+        self.called_back = true;
+        reentry.invoke_delegate(delegate, args)
+    }
+
+    /// Runs `receiver`'s in-module override of the virtual `method`
+    /// (`Object.ToString`, `Object.GetHashCode`, `Object.Equals(object)`) on
+    /// `args`, or answers [`Invoked::NoOverride`] when its type has none.
+    /// Another method answers [`Invoked::Unevaluable`].
+    pub fn call_override(
+        &mut self,
+        receiver: &Value,
+        method: WellKnownMethod,
+        args: &[Value],
+    ) -> Invoked {
+        let Some(reentry) = self.reentry.as_mut() else {
+            return Invoked::Unevaluable;
+        };
+        let invoked = reentry.call_override(receiver, method, args);
+        if !matches!(invoked, Invoked::NoOverride) {
+            self.called_back = true;
+        }
+        invoked
     }
 
     /// The callee's signature as the call site references it.

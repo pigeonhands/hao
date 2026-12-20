@@ -242,6 +242,17 @@ its type arguments, and `pop_args()`. All of a BCL exception type's constructors
 `ExceptionConstructor { exception, kind }` (`ExceptionConstructor::try_from(method)`), so a
 handler can treat every exception type alike.
 
+A handler can call back into the run. `call.invoke_delegate(&delegate, &args)` runs a
+delegate it was handed as its `Invoke` would: an in-module method's IL is interpreted, and a
+BCL method reaches its intrinsic. `call.call_override(&receiver, method, &args)` runs the
+receiver's in-module override of `Object.ToString`, `GetHashCode` or `Equals(object)`, or
+answers `Invoked::NoOverride`. A callback shares the run's statics, step budget and call depth.
+When it throws, the handler answers `Intrinsic::Threw` with the `Invoked::Threw` it got, and
+the exception leaves the call as one thrown in IL would: a `catch` around the call takes it,
+after the `finally` blocks inside the callback run. A callback's effects can't be undone, so
+a handler that made one must not then answer `Unhandled`; doing so is recorded as
+`VmWarning::UnhandledAfterCallback`.
+
 ## Extern / P-Invoke hook
 
 A `[DllImport]`/`extern` method has no IL, so a `call` to one can't be interpreted. Register an

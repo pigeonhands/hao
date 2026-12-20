@@ -123,6 +123,7 @@ impl Intrinsics for DefaultIntrinsics<'_> {
             token: callee,
             code,
             pc,
+            ..
         } = call;
         let (emu, callee, code, pc) = (&mut **emu, *callee, *code, *pc);
         // An in-module exception's call to its BCL base constructor.
