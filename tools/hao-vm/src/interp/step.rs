@@ -32,6 +32,9 @@ pub(super) fn builtin_step_inner(
     // for here.
     let resolved = generics.resolve_instruction(insn);
     let insn = resolved.as_ref().unwrap_or(insn);
+    if let Some(exception) = faults::dereference_fault(insn, emu) {
+        return Some(Step::Throw(exception));
+    }
     let next = match insn.opcode {
         // Reaching `ret` is a successful completion: return the value on the
         // stack (possibly `Unknown`, e.g. for a `void` method). A `Bail` is

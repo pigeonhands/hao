@@ -36,6 +36,7 @@ mod constrained;
 mod delegates;
 mod dispatch;
 mod eh;
+mod faults;
 mod gate;
 mod generics;
 mod indirect;

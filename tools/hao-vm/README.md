@@ -534,7 +534,9 @@ from the runtime and stop the run instead:
 BCL exceptions are modeled: `new InvalidOperationException("…")`, `Exception.Message`, and the
 hierarchy a `catch (ArgumentException)` matches against. An in-module exception type keeps the
 message its base constructor got. The runtime's own faults throw too: a failed cast, `throw
-null`, integer division by zero, and overflow in checked arithmetic and conversions.
+null`, integer division by zero, overflow in checked arithmetic and conversions, a field,
+virtual call or array element of `null` (`NullReferenceException`), and an array index out of
+range (`IndexOutOfRangeException`).
 
 `catch (Exception)` and `catch (object)` take any exception, even one whose value the VM doesn't
 know, such as the result of an unmodeled call. A more specific `catch` stops the run on such an
