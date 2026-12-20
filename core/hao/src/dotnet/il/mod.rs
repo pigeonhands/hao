@@ -502,8 +502,10 @@ impl Instruction {
     }
 
     /// A single-target branch: `opcode` (e.g. [`OpCode::Br`], [`OpCode::Brtrue`],
-    /// [`OpCode::Beq`]) jumping to `target`. The long/short form is chosen when the
-    /// body is written, so use the long opcode here.
+    /// [`OpCode::Beq`]) jumping to `target`. The writer keeps the form given,
+    /// widening a short form whose offset doesn't fit a byte but never
+    /// shrinking a long one, so pass the long opcode unless the short encoding
+    /// is wanted.
     pub fn branch(opcode: OpCode, target: Label) -> Self {
         Self::new(opcode, Operand::Target(target))
     }

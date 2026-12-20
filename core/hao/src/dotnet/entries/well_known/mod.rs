@@ -186,7 +186,7 @@ pub trait TypeName {
     }
 }
 
-/// Importing a *registry entry* — a type or a method — into a [`Module`], adding
+/// Importing a *registry entry* — a type or a method — into a [`Module`](crate::Module), adding
 /// the references it needs. Implemented by `#[derive(TypeRegistry)]` (binds a
 /// [`TypeSig`](crate::dotnet::signature::TypeSig), `class`/`valuetype` chosen from
 /// [`is_value_type`](TypeName::is_value_type)) and, later, `#[derive(MethodRegistry)]`

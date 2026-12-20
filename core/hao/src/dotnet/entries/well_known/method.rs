@@ -7,14 +7,13 @@
 //! sub-enum, all static metadata. Import a member into a module with
 //! [`Module::import_well_known_method`](crate::Module::import_well_known_method).
 //!
-//! The whole vocabulary is declared by the [`well_known_methods!`] table below
-//! (see the macro for the full syntax): a group per declaring type,
-//! `Group(SubEnum) = <WellKnown> => { .. }`, and in it
-//! a line per method, `Variant = Static|Instance "<.NET name>" (params) -> ret`,
-//! where a type is a primitive (`void`, `bool`, `char`, `i8`/`i16`/`i32`/`i64`,
-//! `u8`/`u16`/`u32`/`u64`, `f32`, `f64`, `nint`), `string`, `object`, a class
-//! type `{ <WellKnown> }`, a value type `(valuetype { <WellKnown> })` or an
-//! array `[..]`; `(byref T)` is a `ref`/`out` parameter.
+//! Each group is an enum deriving [`MethodRegistry`](crate::MethodRegistry),
+//! `#[registry(on = <WellKnown>, member_of = WellKnownMethod::Group)]`, with a
+//! line per method, `#[sig(static|instance|ctor "<.NET name>" (params) -> ret)]`
+//! (see the derive for the full type syntax: primitives such as `void`, `i32`
+//! or `string`, a named type `{ <WellKnown> }`, arrays, by-refs and generic
+//! instances). The groups are folded into [`WellKnownMethod`] by the
+//! `well_known_methods_aggregate!` invocation.
 
 use super::{DateTimeMethod, DecimalMethod, GuidMethod, TimeSpanMethod};
 use super::{

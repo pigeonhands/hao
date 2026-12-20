@@ -185,7 +185,7 @@ impl Module {
     }
 
     /// The [`TargetRuntime`] this module's corlib reference implies — the inverse
-    /// of what [`Module::new`] stamps (see [`TargetRuntime::corlib`]). `None` if
+    /// of what [`Module::new`] stamps. `None` if
     /// the module has no recognizable corlib reference.
     pub fn target_runtime(&self) -> Option<TargetRuntime> {
         let corlib = self.corlib()?;
