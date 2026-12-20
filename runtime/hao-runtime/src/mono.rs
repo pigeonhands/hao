@@ -35,6 +35,7 @@ struct Api {
     domain_assembly_open: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
     image_open_from_data_with_name:
         unsafe extern "C" fn(*const c_char, u32, c_int, *mut c_int, c_int, *const c_char) -> Ptr,
+    image_close: unsafe extern "C" fn(Ptr),
     assembly_load_from_full: unsafe extern "C" fn(Ptr, *const c_char, *mut c_int, c_int) -> Ptr,
     assembly_get_image: unsafe extern "C" fn(Ptr) -> Ptr,
     class_from_name: unsafe extern "C" fn(Ptr, *const c_char, *const c_char) -> Ptr,
@@ -117,6 +118,20 @@ fn default_library() -> Option<PathBuf> {
         .find(|p| p.exists())
 }
 
+/// The file names a game's Mono library goes by, for finding one already
+/// loaded when [`MonoOptions::library`] is unset.
+const LOADED_LIBRARY_NAMES: &[&str] = &[
+    "libmonosgen-2.0.so",
+    "libmonosgen-2.0.so.1",
+    "libmonobdwgc-2.0.so",
+    "libmono-2.0.so",
+    "libmonosgen-2.0.dylib",
+    "libmonobdwgc-2.0.dylib",
+    "mono-2.0-bdwgc.dll",
+    "mono-2.0-sgen.dll",
+    "mono.dll",
+];
+
 /// Copies a Mono-owned C string into an owned `String`. The memory belongs to
 /// Mono (interned class/method names), so it is read but never freed. A null
 /// pointer, or one holding invalid UTF-8, yields an empty string.
@@ -131,7 +146,6 @@ fn cstr(ptr: *const c_char) -> String {
 
 impl Mono {
     /// Opens the Mono library and resolves its symbols, without initialising it.
-    /// On `attach` the library is already loaded, so this hands back the same one.
     fn open(options: &MonoOptions) -> Result<(Library, Api)> {
         let path = options
             .library
@@ -140,7 +154,30 @@ impl Mono {
             .ok_or_else(|| Error::NotFound("the Mono runtime library".into()))?;
         let library = unsafe { Library::open(&path) }
             .map_err(|e| Error::Library(path.display().to_string(), e))?;
+        Self::resolve_api(library)
+    }
 
+    /// The Mono library the process has already loaded — `options.library`, or
+    /// else any of the usual Mono library names — without loading one.
+    fn find_loaded(options: &MonoOptions) -> Result<(Library, Api)> {
+        let library = match &options.library {
+            Some(path) => {
+                Library::loaded(path).map_err(|e| Error::Library(path.display().to_string(), e))?
+            }
+            None => LOADED_LIBRARY_NAMES
+                .iter()
+                .find_map(|name| Library::loaded(name).ok())
+                .ok_or_else(|| {
+                    Error::NotFound(
+                        "a loaded Mono runtime library (set MonoOptions::library)".into(),
+                    )
+                })?,
+        };
+        Self::resolve_api(library)
+    }
+
+    /// Resolves the embedding API from an opened Mono library.
+    fn resolve_api(library: Library) -> Result<(Library, Api)> {
         macro_rules! symbol {
             ($name:literal) => {
                 *unsafe { library.get($name) }.map_err(|e| Error::Library($name.into(), e))?
@@ -152,6 +189,7 @@ impl Mono {
             thread_attach: symbol!("mono_thread_attach"),
             domain_assembly_open: symbol!("mono_domain_assembly_open"),
             image_open_from_data_with_name: symbol!("mono_image_open_from_data_with_name"),
+            image_close: symbol!("mono_image_close"),
             assembly_load_from_full: symbol!("mono_assembly_load_from_full"),
             assembly_get_image: symbol!("mono_assembly_get_image"),
             class_from_name: symbol!("mono_class_from_name"),
@@ -186,11 +224,12 @@ impl Mono {
     }
 
     /// Attaches to a Mono runtime already running in this process, for a mod
-    /// loaded into a Unity Mono game. `options.library` should point at the
-    /// game's own Mono (e.g. `MonoBleedingEdge/.../libmonobdwgc-2.0.so`); loading
-    /// it by name returns the already-loaded instance rather than a fresh copy.
+    /// loaded into a Unity Mono game. `options.library` names the game's own
+    /// Mono (e.g. `MonoBleedingEdge/.../libmonobdwgc-2.0.so`); without it the
+    /// usual Mono library names are tried. Only an already-loaded library is
+    /// used: attaching never loads a Mono, so it fails when none is running.
     pub fn attach(options: &MonoOptions) -> Result<Self> {
-        let (library, api) = Self::open(options)?;
+        let (library, api) = Self::find_loaded(options)?;
         let domain = unsafe { (api.get_root_domain)() };
         if domain.is_null() {
             return Err(Error::Other(
@@ -306,6 +345,9 @@ impl Mono {
             }
             let assembly =
                 (self.api.assembly_load_from_full)(image, c_name.as_ptr(), &mut status, 0);
+            // A loaded assembly holds its own reference to the image; drop the
+            // one `mono_image_open_from_data_with_name` gave us.
+            (self.api.image_close)(image);
             if assembly.is_null() {
                 return Err(Error::Other(format!(
                     "could not load assembly {} ({})",

@@ -65,9 +65,11 @@ let runtime = Runtime::mono(&MonoOptions {
 - CoreCLR is configured in memory: nothing is written to disk, and no `.runtimeconfig.json` is
   needed.
 - `Runtime::mono_attach` attaches to a Mono runtime already running in the process, for a mod
-  loaded into a Unity Mono game (point `MonoOptions.library` at the game's own Mono). Loading
-  assemblies and calling methods then work as usual. Attaching to a foreign CoreCLR is not
-  supported.
+  loaded into a Unity Mono game (point `MonoOptions.library` at the game's own Mono, or leave it
+  unset to find a loaded Mono by its usual names). It never loads a Mono itself, so it fails when
+  none is running. Loading assemblies and calling methods then work as usual. For a CoreCLR game,
+  `attach::on_clr_init` captures the game's host as it starts (or once it has started) and
+  `ClrHost::attach` builds a `Runtime` on it.
 - Only one runtime of each kind can run per process, so `Runtime::coreclr()` and
   `Runtime::mono()` return the existing instance when called again.
 - On Mono, threads have to be attached before running managed code. `attach_thread` does this,
