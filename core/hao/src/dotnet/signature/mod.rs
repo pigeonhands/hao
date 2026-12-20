@@ -189,6 +189,32 @@ impl PrimitiveType {
         name.parse().ok()
     }
 
+    /// The BCL simple type name in `System`, e.g. `"Int32"` for
+    /// [`I4`](Self::I4): the inverse of [`from_clr_name`](Self::from_clr_name).
+    /// `None` for `void`, which names no type.
+    pub fn clr_name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Void => return None,
+            Self::Boolean => "Boolean",
+            Self::Char => "Char",
+            Self::I1 => "SByte",
+            Self::U1 => "Byte",
+            Self::I2 => "Int16",
+            Self::U2 => "UInt16",
+            Self::I4 => "Int32",
+            Self::U4 => "UInt32",
+            Self::I8 => "Int64",
+            Self::U8 => "UInt64",
+            Self::R4 => "Single",
+            Self::R8 => "Double",
+            Self::String => "String",
+            Self::TypedByRef => "TypedReference",
+            Self::I => "IntPtr",
+            Self::U => "UIntPtr",
+            Self::Object => "Object",
+        })
+    }
+
     /// Size in bytes for fixed size value types.
     pub fn size(self) -> Option<usize> {
         match self {
@@ -898,6 +924,38 @@ mod tests {
             .read_field_sig()
             .unwrap();
         assert_eq!(field.ty, TypeSig::Primitive(PrimitiveType::U));
+    }
+
+    #[test]
+    fn clr_names_round_trip() {
+        use PrimitiveType as P;
+        for primitive in [
+            P::Boolean,
+            P::Char,
+            P::I1,
+            P::U1,
+            P::I2,
+            P::U2,
+            P::I4,
+            P::U4,
+            P::I8,
+            P::U8,
+            P::R4,
+            P::R8,
+            P::String,
+            P::TypedByRef,
+            P::I,
+            P::U,
+            P::Object,
+        ] {
+            let name = primitive.clr_name().unwrap();
+            assert_eq!(
+                PrimitiveType::from_clr_name(name),
+                Some(primitive),
+                "{name}"
+            );
+        }
+        assert_eq!(P::Void.clr_name(), None);
     }
 
     #[test]
