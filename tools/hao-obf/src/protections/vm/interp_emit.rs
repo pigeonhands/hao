@@ -37,8 +37,10 @@ pub const STACK_SIZE: i32 = 1024;
 pub const MAX_LOCALS: i32 = 256;
 
 /// Multiplier of the LCG keystream that encrypts the bytecode blob. The blob is
-/// stored xor'd with `(state & 0xff)`, `state` advancing `state = state*A + C`
-/// (32-bit wrapping) per byte; the `.cctor` decrypts it at VM startup. Shared by
+/// stored xor'd with the keystream byte `(state >> 24)` — the LCG's high byte,
+/// whose period is the full state rather than the short cycle of the low bits —
+/// `state` advancing `state = state*A + C` (32-bit wrapping) per byte; the
+/// `.cctor` decrypts it at VM startup. Shared by
 /// the Rust-side encryption and the emitted decrypt loop so they stay in step.
 ///
 /// `pub` so the compressor's loader-stub decrypt loop emits the *same* recurrence
@@ -70,7 +72,7 @@ pub fn encrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
     let mut state = key as u32;
     blob.iter()
         .map(|&b| {
-            let ks = (state & 0xff) as u8;
+            let ks = (state >> 24) as u8;
             state = state.wrapping_mul(LCG_A as u32).wrapping_add(LCG_C as u32);
             b ^ ks
         })
@@ -1334,7 +1336,7 @@ pub fn emit(
         }
         e.stsfld(code.clone());
         // Decrypt Code in place: for (i=0; i<Code.Length; i++) {
-        //   Code[i] ^= (byte)(state & 0xff); state = state*A + C; }
+        //   Code[i] ^= (byte)(state >> 24); state = state*A + C; }
         let state = e.declare_local(TypeSig::INT32);
         let di = e.declare_local(TypeSig::INT32);
         e.ldc_i4(key).stloc(state);
@@ -1347,10 +1349,10 @@ pub fn emit(
             .op(OpCode::Ldlen)
             .op(OpCode::Conv_I4)
             .branch(OpCode::Bge, done);
-        // Code[di] = (Code[di] ^ (state & 0xff))
+        // Code[di] = (Code[di] ^ (state >> 24))
         e.ldsfld(code.clone()).ldloc(di); // array, index
         e.ldsfld(code.clone()).ldloc(di).op(OpCode::Ldelem_U1); // Code[di]
-        e.ldloc(state).ldc_i4(0xff).op(OpCode::And);
+        e.ldloc(state).ldc_i4(24).op(OpCode::Shr_Un);
         e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
         // state = state * A + C
         e.ldloc(state)
@@ -1433,12 +1435,12 @@ mod tests {
         let enc = encrypt_blob(&blob, key);
         assert_ne!(enc, blob, "stored bytes are encrypted");
 
-        // The decrypt the cctor emits: Code[i] ^= state & 0xff; state = state*A + C.
+        // The decrypt the cctor emits: Code[i] ^= state >> 24; state = state*A + C.
         let mut state = key as u32;
         let dec: Vec<u8> = enc
             .iter()
             .map(|&b| {
-                let out = b ^ (state & 0xff) as u8;
+                let out = b ^ (state >> 24) as u8;
                 state = state.wrapping_mul(LCG_A as u32).wrapping_add(LCG_C as u32);
                 out
             })
