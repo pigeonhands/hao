@@ -106,7 +106,13 @@ pub(crate) fn write_module_and_pdb(
     // RIDs just assigned, so build it now (before the metadata seam mutates the
     // PE-side tables). Its 20-byte id is echoed into the PE's debug directory.
     let pdb = match &options.pdb_path {
-        Some(_) => writer.write_portable_pdb(0)?,
+        Some(_) => {
+            let entry_point = match &module.entry_point {
+                Some(method) => 0x0600_0000 | writer.method_rid(method)?,
+                None => 0,
+            };
+            writer.write_portable_pdb(entry_point)?
+        }
         None => None,
     };
     let debug_id = match (&options.pdb_path, &pdb) {
