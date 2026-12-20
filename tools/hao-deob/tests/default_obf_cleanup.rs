@@ -88,9 +88,18 @@ fn default_obf() -> Obfuscator {
 /// (→ flattening → a dead state local), a static-field read (→ field proxy) and a
 /// string literal (→ the constants pass, whose injected `HaoStrings` lets the
 /// pipeline recognise hao-obf).
+///
+/// `Program` is internal (reached from a public `Api.Find`): the field proxies
+/// hao-obf adds to it are then invisible to other assemblies, so the
+/// deobfuscator may delete them (on a public type they would be public API and
+/// stay).
 fn module_with_field_branch_and_string() -> Module {
     let mut m = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
     let program = m.add_static_class("", "Program").unwrap();
+    {
+        let mut td = program.get_mut();
+        td.flags = (td.flags & !TypeAttributes::VisibilityMask) | TypeAttributes::NotPublic;
+    }
     let messages = program.add_field(Field::new(
         FieldFlags::Private | FieldFlags::Static,
         "Messages",
@@ -98,7 +107,7 @@ fn module_with_field_branch_and_string() -> Module {
             ty: TypeSig::sz_array(TypeSig::STRING),
         },
     ));
-    program.add_method(
+    let lookup = program.add_method(
         Method::public_static(
             "Lookup",
             MethodSig::new_static(TypeSig::STRING, vec![TypeSig::INT32]),
@@ -114,6 +123,19 @@ fn module_with_field_branch_and_string() -> Module {
             e.ret();
             e.mark(neg);
             e.ldstr("nope");
+            e.ret();
+        })),
+    );
+    // The public surface that keeps `Program` alive.
+    let api = m.add_static_class("", "Api").unwrap();
+    api.add_method(
+        Method::public_static(
+            "Find",
+            MethodSig::new_static(TypeSig::STRING, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldarg(0);
+            e.call(lookup.clone());
             e.ret();
         })),
     );

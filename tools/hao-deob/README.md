@@ -78,7 +78,11 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       `ldsfld`/`stsfld`/`ldfld`/`stfld`), all rewritten back to the direct call or field
       instruction — including delegate-based reference proxies, where the call site is folded
       through the forwarder and its hidden delegate all the way to the real target. A field proxy
-      left dead on the user's own type (where no whole-type removal would reach it) is then dropped
+      left dead on the user's own type (where no whole-type removal would reach it) is then dropped,
+      unless another assembly could call it (public API is kept). A call site is redirected only
+      when its type may access the target (no `MethodAccessException` for a private target), a
+      `callvirt` site keeps its null check, and a delegate field whose address is taken
+      (`ldsflda`) is never treated as a constant dispatcher
 - [x] reachability-based dead-type removal (`engine::deadcode`): drops non-visible helper types
       left unreferenced after inlining; never touches visible/referenced types
 - [x] whole-assembly unpacking (`engine::compressor`), best-effort: recognizes a compressor/packer

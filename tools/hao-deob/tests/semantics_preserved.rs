@@ -95,6 +95,33 @@ fn deobfuscate_and_compare(name: &str, build: impl Fn() -> Module) -> Module {
     Module::from_bytes(&after).unwrap()
 }
 
+/// Like [`deobfuscate_and_compare`], for one engine pass run on its own
+/// (passes a module's detected protector would run, but the protector-agnostic
+/// cleanup doesn't).
+fn transform_and_compare(
+    name: &str,
+    build: impl Fn() -> Module,
+    pass: impl Fn(&mut Module),
+) -> Module {
+    let before = build().write().unwrap();
+    let mut module = build();
+    pass(&mut module);
+    let after = module.write().unwrap();
+    match run(name, &before) {
+        Some(expected) => {
+            let actual = run(name, &after).unwrap();
+            assert_eq!(expected, actual, "{name}: the pass changed what it prints");
+        }
+        None => eprintln!("skipping run: dotnet not installed"),
+    }
+    Module::from_bytes(&after).unwrap()
+}
+
+/// Proxy inlining, run on its own.
+fn inline_proxies(module: &mut Module) {
+    hao_deob::engine::proxies::inline_forwarders(module);
+}
+
 /// The names of the methods `method` calls, in order.
 fn callees(module: &Module, class: &str, method: &str) -> Vec<String> {
     let method = module.find_method(class, method).unwrap();
@@ -608,4 +635,209 @@ fn dispatcher_with_a_store() -> Module {
 #[test]
 fn dispatcher_prefix_with_a_store_is_not_skipped() {
     deobfuscate_and_compare("DispatchStore", dispatcher_with_a_store);
+}
+
+/// `static int Fwd(int a) => Secret(a);` forwards to a `private` method of its
+/// own type: a caller in another type can't call `Secret` directly
+/// (`MethodAccessException`).
+fn forwarder_to_a_private_method() -> Module {
+    let mut program = Program::new("PrivateTarget");
+    let holder = program
+        .module
+        .add_static_class("PrivateTarget", "Holder")
+        .unwrap();
+    let secret = holder.add_method(
+        Method::new(
+            MethodFlags::Private | MethodFlags::Static | MethodFlags::HideBySig,
+            "Secret",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0);
+            e.ldc_i4(1);
+            e.op(OpCode::Add);
+            e.ret();
+        })),
+    );
+    let forwarder = holder.add_method(
+        Method::public_static(
+            "Fwd",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldarg(0);
+            e.call(secret.clone());
+            e.ret();
+        })),
+    );
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        e.ldc_i4(41);
+        e.call(forwarder.clone());
+        e.call(&write_line);
+        e.ret();
+    }))
+}
+
+#[test]
+fn forwarder_to_an_inaccessible_target_is_kept() {
+    let clean = transform_and_compare(
+        "PrivateTarget",
+        forwarder_to_a_private_method,
+        inline_proxies,
+    );
+    assert_eq!(
+        callees(&clean, "PrivateTarget.Program", "Main"),
+        ["Fwd", "WriteLine"]
+    );
+}
+
+/// `callvirt` of an instance forwarder `int Get() => Impl();` on `null` throws;
+/// a direct `call Impl` (which never reads `this`) would return 5.
+///
+/// ```text
+/// try { Console.WriteLine(((C)null).Get()); } catch (Exception) { Console.WriteLine(-1); }
+/// ```
+fn forwarder_called_on_null() -> Module {
+    let mut program = Program::new("NullForwarder");
+    let object = program.module.corlib_type(SystemType::Object).unwrap();
+    let exception = program.module.corlib_type(SystemType::Exception).unwrap();
+    let class = program.module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "NullForwarder",
+        "C",
+        Some(object),
+    ));
+    let instance = |name: &str, body: MethodBody| {
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig,
+            name,
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .with_body(body)
+    };
+    let implementation = class.add_method(instance(
+        "Impl",
+        Emitter::build(|e| {
+            e.ldc_i4(5);
+            e.ret();
+        }),
+    ));
+    let get = class.add_method(instance(
+        "Get",
+        Emitter::build(move |e| {
+            e.ldarg(0);
+            e.call(implementation.clone());
+            e.ret();
+        }),
+    ));
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        e.try_catch(
+            exception.clone(),
+            |e| {
+                e.ldnull();
+                e.callvirt(get.clone());
+                e.call(&write_line);
+            },
+            |e| {
+                e.op(OpCode::Pop);
+                e.ldc_i4(-1);
+                e.call(&write_line);
+            },
+        );
+        e.ret();
+    }))
+}
+
+#[test]
+fn forwarder_keeps_the_null_check_of_callvirt() {
+    transform_and_compare("NullForwarder", forwarder_called_on_null, inline_proxies);
+}
+
+/// A delegate field bound once in the `.cctor` but replaced through its
+/// address: `F = A` there, then `ref F = G` (G bound to B), then `F()` is 2.
+fn delegate_field_written_through_its_address() -> Module {
+    let mut program = Program::new("DelegateAddress");
+    let delegate = program
+        .module
+        .add_delegate(
+            "DelegateAddress",
+            "D",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .unwrap();
+    let (ctor, invoke) = {
+        let d = delegate.get();
+        let find = |name: &str| {
+            d.methods
+                .iter()
+                .find(|m| m.get().name == name)
+                .unwrap()
+                .clone()
+        };
+        (find(".ctor"), find("Invoke"))
+    };
+    let holder = program
+        .module
+        .add_static_class("DelegateAddress", "Holder")
+        .unwrap();
+    let constant = |name: &str, value: i32| {
+        holder.add_method(
+            Method::public_static(name, MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+                Emitter::build(move |e| {
+                    e.ldc_i4(value);
+                    e.ret();
+                }),
+            ),
+        )
+    };
+    let (a, b) = (constant("A", 1), constant("B", 2));
+    let field = |name: &str| {
+        holder.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            name,
+            FieldSig {
+                ty: TypeSig::Class(TypeDefOrRef::TypeDef(delegate.clone())),
+            },
+        ))
+    };
+    let (f, g) = (field("F"), field("G"));
+    holder.add_method(Method::new_cctor().with_body(Emitter::build({
+        let (f, g, ctor) = (f.clone(), g.clone(), ctor.clone());
+        move |e| {
+            for (field, target) in [(&f, &a), (&g, &b)] {
+                e.ldnull();
+                e.emit(Instruction::new(
+                    OpCode::Ldftn,
+                    Operand::Token(target.clone().into()),
+                ));
+                e.newobj(ctor.clone());
+                e.stsfld(field.clone());
+            }
+            e.ret();
+        }
+    })));
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        e.emit(Instruction::new(
+            OpCode::Ldsflda,
+            Operand::Token(f.clone().into()),
+        ));
+        e.ldsfld(g.clone());
+        e.op(OpCode::Stind_Ref);
+        e.ldsfld(f.clone());
+        e.callvirt(invoke.clone());
+        e.call(&write_line);
+        e.ret();
+    }))
+}
+
+#[test]
+fn delegate_field_with_its_address_taken_is_not_folded() {
+    transform_and_compare(
+        "DelegateAddress",
+        delegate_field_written_through_its_address,
+        inline_proxies,
+    );
 }

@@ -13,6 +13,7 @@
 //! [`Deobfuscator`](crate::deobfuscators::Deobfuscator) units in
 //! [`crate::deobfuscators`] wrap and drive these algorithms.
 
+pub mod access;
 pub mod blocks;
 pub mod cflow;
 pub mod cleanup;
