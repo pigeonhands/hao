@@ -736,26 +736,38 @@ pub enum TextEncoding {
 }
 
 impl TextEncoding {
-    /// Decodes `bytes` to a string (lossily), per the encoding.
+    /// Decodes `bytes` to a string (lossily), per the encoding, replacing
+    /// what it can't decode as the encoding's replacement fallback does:
+    /// ASCII turns each byte above 0x7F into `?`; UTF-8 and UTF-16 use
+    /// U+FFFD, including for a trailing odd byte of UTF-16.
     pub fn decode(self, bytes: &[u8]) -> String {
         match self {
-            TextEncoding::Utf8 | TextEncoding::Ascii => String::from_utf8_lossy(bytes).into_owned(),
+            TextEncoding::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+            TextEncoding::Ascii => bytes
+                .iter()
+                .map(|&b| if b.is_ascii() { b as char } else { '?' })
+                .collect(),
             TextEncoding::Utf16Le => {
-                let (pairs, _) = bytes.as_chunks::<2>();
+                let (pairs, odd) = bytes.as_chunks::<2>();
                 let units: Vec<u16> = pairs.iter().map(|&c| u16::from_le_bytes(c)).collect();
-                String::from_utf16_lossy(&units)
+                let mut text = String::from_utf16_lossy(&units);
+                if !odd.is_empty() {
+                    text.push(char::REPLACEMENT_CHARACTER);
+                }
+                text
             }
         }
     }
 
-    /// Encodes `s` to bytes, per the encoding. ASCII maps non-ASCII to `?`, as
-    /// `Encoding.ASCII` does.
+    /// Encodes `s` to bytes, per the encoding. ASCII maps each non-ASCII
+    /// UTF-16 code unit to `?` (so a character outside the BMP becomes `??`),
+    /// as `Encoding.ASCII` does.
     pub fn encode(self, s: &str) -> Vec<u8> {
         match self {
             TextEncoding::Utf8 => s.as_bytes().to_vec(),
             TextEncoding::Ascii => s
-                .chars()
-                .map(|c| if c.is_ascii() { c as u8 } else { b'?' })
+                .encode_utf16()
+                .map(|unit| u8::try_from(unit).ok().filter(u8::is_ascii).unwrap_or(b'?'))
                 .collect(),
             TextEncoding::Utf16Le => s.encode_utf16().flat_map(u16::to_le_bytes).collect(),
         }
@@ -1022,6 +1034,13 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encodings_replace_what_they_cannot_represent() {
+        assert_eq!(TextEncoding::Ascii.decode(&[b'a', 0xC3, 0xA9]), "a??");
+        assert_eq!(TextEncoding::Ascii.encode("é😀"), b"???");
+        assert_eq!(TextEncoding::Utf16Le.decode(&[b'a', 0, b'b']), "a\u{FFFD}");
+    }
 
     #[test]
     fn with_native_downcasts_or_gives_none() {
