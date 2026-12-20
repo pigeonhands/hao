@@ -26,6 +26,12 @@ pub(super) fn builtin_step_inner(
     let statics = &mut *ctx.statics;
     let report = &mut *ctx.report;
     let pending = &mut *ctx.pending;
+    let generics = ctx.generics;
+    // In a generic frame, a type the instruction names in terms of the
+    // frame's type parameters (`box !T`, `newarr !!0`) is the type they stand
+    // for here.
+    let resolved = generics.resolve_instruction(insn);
+    let insn = resolved.as_ref().unwrap_or(insn);
     let next = match insn.opcode {
         // Reaching `ret` is a successful completion: return the value on the
         // stack (possibly `Unknown`, e.g. for a `void` method). A `Bail` is
@@ -241,10 +247,17 @@ pub(super) fn builtin_step_inner(
             emu.push(result);
             pc + 1
         }
-        // `sizeof` of a generic/unmodeled type: unknown (used only on paths
-        // we don't fold, e.g. the array branch of a generic decrypter).
+        // `sizeof T`: a primitive's size (`T` resolved through the frame's
+        // instantiation). A struct's layout isn't modeled: unknown.
         OpCode::Sizeof => {
-            emu.push(Value::Unknown);
+            use hao::dotnet::signature::TypeSig;
+            let size = casts::cast_target(insn)
+                .and_then(|ty| match TypeSig::of_type(&ty) {
+                    TypeSig::Primitive(p) => p.size(),
+                    _ => None,
+                })
+                .map_or(Value::Unknown, |n| Value::I32(n as i32));
+            emu.push(size);
             pc + 1
         }
         // `newobj` of an in-module type: allocate the instance and run its
@@ -280,7 +293,7 @@ pub(super) fn builtin_step_inner(
                 }
             }
             if callee_method(token).is_some() {
-                match construct(insn, emu, opts, statics, depth, report) {
+                match construct(insn, emu, generics, opts, statics, depth, report) {
                     CallEval::Threw(exception, left) => {
                         *pending = left;
                         return Some(Step::Throw(exception));
@@ -301,13 +314,14 @@ pub(super) fn builtin_step_inner(
                 return None;
             }
             let insn = redirected.as_ref().unwrap_or(insn);
-            if let Some(method) = dispatch::override_for(insn, emu) {
-                let result = invoke(&method, emu, opts, statics, depth, report);
-                return called(result, emu, pending);
-            }
             let Operand::Token(token) = &insn.operand else {
                 return None;
             };
+            if let Some(method) = dispatch::override_for(insn, emu) {
+                let site = CallSite::of(token, &method, emu, generics);
+                let result = invoke(&method, site, emu, opts, statics, depth, report);
+                return called(result, emu, pending);
+            }
             if let Some(method) = token.well_known_method() {
                 let cells = static_cells(emu, insn, statics);
                 let base = emu.mark_args(insn.arg_count().unwrap_or(0));
@@ -334,9 +348,8 @@ pub(super) fn builtin_step_inner(
                 // An in-module method: interpret its body recursively,
                 // sharing the static store (so a cctor can run a decoder).
                 Some(method) => {
-                    let varargs = token.method_sig().map(|s| s.varargs).unwrap_or_default();
-                    let result =
-                        invoke_with_varargs(&method, &varargs, emu, opts, statics, depth, report);
+                    let site = CallSite::of(token, &method, emu, generics);
+                    let result = invoke(&method, site, emu, opts, statics, depth, report);
                     return called(result, emu, pending);
                 }
                 // A BCL method with no IL to interpret: consume its
@@ -399,21 +412,15 @@ pub(super) fn builtin_step_inner(
             for arg in emu.args().to_vec() {
                 emu.push(arg);
             }
+            let mut site = CallSite::of(token, &method, emu, generics);
             // A vararg method passes its extra arguments on as well.
             let (vararg_types, vararg_values): (Vec<_>, Vec<_>) =
                 emu.varargs().iter().cloned().unzip();
             for value in vararg_values {
                 emu.push(value);
             }
-            return match invoke_with_varargs(
-                &method,
-                &vararg_types,
-                emu,
-                opts,
-                statics,
-                depth,
-                report,
-            ) {
+            site.vararg_types = vararg_types;
+            return match invoke(&method, site, emu, opts, statics, depth, report) {
                 CallEval::Value(value) => Some(Step::Return(value)),
                 CallEval::Void => Some(Step::Return(Value::Unknown)),
                 CallEval::Unevaluable => None,

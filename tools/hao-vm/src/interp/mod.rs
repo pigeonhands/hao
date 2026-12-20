@@ -37,6 +37,7 @@ mod delegates;
 mod dispatch;
 mod eh;
 mod gate;
+mod generics;
 mod indirect;
 mod options;
 mod step;
@@ -47,6 +48,7 @@ pub use call::callee_method;
 use call::*;
 pub use delegates::{Delegate, FunctionPointer};
 pub use gate::{is_interpretable, is_interpretable_with_statics};
+pub use generics::Instantiation;
 pub use options::*;
 pub use step::builtin_step;
 
@@ -437,6 +439,8 @@ pub struct Ctx<'c, 'm> {
     pub report: &'c mut VmReport,
     pub code: &'c [Instruction],
     pub pc: usize,
+    /// The type arguments the frame runs under.
+    pub generics: &'c Instantiation,
     /// The frames an exception thrown by this step's call already left, for
     /// the frame's handlers to finish once one takes it.
     pub(crate) pending: &'c mut Vec<Suspended>,
@@ -451,6 +455,15 @@ pub(crate) struct FrameState<'b> {
     eh: eh::FrameEh,
     pc: usize,
     depth: usize,
+    generics: Instantiation,
+}
+
+/// What a frame is started with beyond its arguments: a vararg call's extra
+/// arguments, and the type arguments it runs under.
+#[derive(Debug, Default)]
+pub(crate) struct FrameSetup {
+    pub(crate) varargs: Vec<(hao::dotnet::signature::TypeSig, Value)>,
+    pub(crate) generics: Instantiation,
 }
 
 /// A frame an exception left, thrown at `throw_pc`, before its `finally` and
@@ -551,17 +564,17 @@ pub(crate) fn run_frame(
     depth: usize,
     report: &mut VmReport,
 ) -> Exit {
-    run_frame_with_varargs(method, body, args, Vec::new(), opts, statics, depth, report)
+    let setup = FrameSetup::default();
+    run_frame_with(method, body, args, setup, opts, statics, depth, report)
 }
 
-/// [`run_frame`] for a vararg call, with the arguments it passed after the
-/// declared parameters.
+/// [`run_frame`] with what the frame starts with beyond its arguments.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn run_frame_with_varargs(
+pub(crate) fn run_frame_with(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
     args: &[Value],
-    varargs: Vec<(hao::dotnet::signature::TypeSig, Value)>,
+    setup: FrameSetup,
     opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
@@ -583,7 +596,7 @@ pub(crate) fn run_frame_with_varargs(
     for (i, a) in args.iter().enumerate() {
         emu.set_arg(i, a.clone());
     }
-    emu.varargs = varargs;
+    emu.varargs = setup.varargs;
     let frame = FrameState {
         method: method.cloned(),
         body: std::borrow::Cow::Borrowed(body),
@@ -591,6 +604,7 @@ pub(crate) fn run_frame_with_varargs(
         eh: eh::FrameEh::default(),
         pc: 0,
         depth,
+        generics: setup.generics,
     };
     drive(frame, opts, statics, report)
 }
@@ -647,6 +661,7 @@ fn drive(
             report,
             code,
             pc,
+            generics: &frame.generics,
             pending: &mut pending,
         };
         let emu = &mut frame.emu;
@@ -724,6 +739,7 @@ impl FrameState<'_> {
             eh: self.eh,
             pc: self.pc,
             depth: self.depth,
+            generics: self.generics,
         }
     }
 }

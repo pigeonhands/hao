@@ -46,9 +46,10 @@ pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
             } else if matches!(target, TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeSpec(_))
                 || target.resolve().is_some()
                 || target.is_system_type(SystemType::Array)
+                || matches!(boxing::boxed_type(target), Some(BoxedType::Primitive(_)))
             {
-                // `string` is sealed: not an array, and implementing no
-                // in-module interface.
+                // `string` is sealed: not an array, not a primitive, and
+                // implementing no in-module interface.
                 Some(false)
             } else {
                 // A BCL interface `string` may implement.

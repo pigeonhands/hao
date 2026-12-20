@@ -153,10 +153,6 @@ pub(super) enum CallEval {
     Threw(Value, Vec<Suspended>),
 }
 
-/// Runs an in-module `method` recursively: pops its arguments (and receiver, for
-/// an instance method) off the stack, runs its body against the shared static
-/// store, and reports the result. An instance method receives its receiver as
-/// argument 0, per ECMA-335.
 /// Maps an [`ExternHandler`]'s [`ExternOutcome`] onto a [`CallEval`], folding the
 /// `void`/value distinction: a `Value` on a void method is discarded, and an
 /// `Unknown` result pushes `Unknown` (as any unmodeled call does).
@@ -170,33 +166,65 @@ pub(super) fn extern_outcome(outcome: ExternOutcome, returns_value: bool) -> Cal
     }
 }
 
-pub(super) fn invoke(
-    method: &Entry<Method>,
-    emu: &mut Emulator,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
-    depth: usize,
-    report: &mut VmReport,
-) -> CallEval {
-    invoke_with_varargs(method, &[], emu, opts, statics, depth, report)
+/// How a call site calls its method, beyond the declared arguments.
+#[derive(Debug, Default)]
+pub(super) struct CallSite {
+    /// The types of a vararg call's extra arguments, which sit on the stack
+    /// above the declared ones and go to the callee's `arglist`.
+    pub(super) vararg_types: Vec<hao::dotnet::signature::TypeSig>,
+    /// The type arguments the callee runs under.
+    pub(super) generics: Instantiation,
 }
 
-/// [`invoke`] for a vararg call site: the arguments of the types in
-/// `vararg_types`, on top of the stack above the declared ones, go to the
-/// callee's `arglist`.
-pub(super) fn invoke_with_varargs(
+impl CallSite {
+    /// The call site of `token` calling `callee`, from the frame `ctx` runs:
+    /// its vararg types, and the instantiation the callee runs under.
+    pub(super) fn of(
+        token: &MemberToken,
+        callee: &Entry<Method>,
+        emu: &Emulator,
+        caller: &Instantiation,
+    ) -> CallSite {
+        let sig = token.method_sig();
+        let vararg_types = sig.as_ref().map(|s| s.varargs.clone()).unwrap_or_default();
+        let receiver = callee
+            .get()
+            .signature
+            .has_this()
+            .then(|| {
+                let above = callee.get().signature.params.len() + vararg_types.len();
+                emu.stack
+                    .len()
+                    .checked_sub(above + 1)
+                    .map(|i| &emu.stack[i])
+            })
+            .flatten();
+        let generics = Instantiation::of_call(token, callee, caller, receiver);
+        CallSite {
+            vararg_types,
+            generics,
+        }
+    }
+}
+
+/// Runs an in-module `method` called from `site`: pops its arguments (and
+/// receiver, for an instance method, as argument 0 per ECMA-335) off the
+/// stack, runs its body against the shared static store under the site's
+/// instantiation, and reports the result.
+pub(super) fn invoke(
     method: &Entry<Method>,
-    vararg_types: &[hao::dotnet::signature::TypeSig],
+    site: CallSite,
     emu: &mut Emulator,
     opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
     report: &mut VmReport,
 ) -> CallEval {
-    let varargs: Vec<_> = vararg_types
-        .iter()
-        .cloned()
-        .zip(emu.pop_many(vararg_types.len()))
+    let count = site.vararg_types.len();
+    let varargs: Vec<_> = site
+        .vararg_types
+        .into_iter()
+        .zip(emu.pop_many(count))
         .collect();
     if depth >= opts.limits.call_depth {
         report.limit_hit = Some(Limit::CallDepth);
@@ -274,11 +302,15 @@ pub(super) fn invoke_with_varargs(
             };
         }
     }
-    let result = run_frame_with_varargs(
+    let setup = FrameSetup {
+        varargs,
+        generics: site.generics,
+    };
+    let result = run_frame_with(
         Some(method),
         body,
         &call_args,
-        varargs,
+        setup,
         opts,
         statics,
         depth + 1,
@@ -318,6 +350,7 @@ pub(super) fn invoke_with_varargs(
 pub(super) fn construct(
     insn: &Instruction,
     emu: &mut Emulator,
+    caller: &Instantiation,
     opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
@@ -327,12 +360,14 @@ pub(super) fn construct(
         report.limit_hit = Some(Limit::CallDepth);
         return CallEval::Unevaluable;
     }
-    construct_object(insn, emu, opts, statics, depth, report).unwrap_or(CallEval::Unevaluable)
+    construct_object(insn, emu, caller, opts, statics, depth, report)
+        .unwrap_or(CallEval::Unevaluable)
 }
 
 fn construct_object(
     insn: &Instruction,
     emu: &mut Emulator,
+    caller: &Instantiation,
     opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
@@ -351,7 +386,11 @@ fn construct_object(
     let nparams = m.signature.params.len();
     let ty = m.declaring_type.upgrade()?;
 
-    let obj = Rc::new(RefCell::new(ObjectState::new(ty)));
+    // A generic type's instance keeps the arguments it was made with.
+    let generics = Instantiation::of_call(token, &ctor, caller, None);
+    let mut state = ObjectState::new(ty);
+    state.type_args = generics.type_args.clone();
+    let obj = Rc::new(RefCell::new(state));
     // The receiver is the freshly-made object (argument 0); only the declared
     // parameters are on the stack, so pop them into `call_args[1..]`.
     let mut call_args = vec![Value::Unknown; nparams + 1];
@@ -362,10 +401,15 @@ fn construct_object(
     // Run the constructor over the new object. A bail means it couldn't be fully
     // interpreted, so the instance is only partially initialized — abandon rather
     // than push a half-built object whose fields would read as misleading defaults.
-    match run_frame(
+    let setup = FrameSetup {
+        varargs: Vec::new(),
+        generics,
+    };
+    match run_frame_with(
         Some(&ctor),
         body,
         &call_args,
+        setup,
         opts,
         statics,
         depth + 1,

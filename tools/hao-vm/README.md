@@ -389,8 +389,19 @@ for `null`. A boxed primitive renders by its own type through `ToString`, `Strin
 `Concat(object)` and `StringBuilder.Append(object)`, and `Convert.ToInt32(object)` and the like
 read it the same way.
 
-A `box` of a generic `T` keeps the bare value, since which type `T` is isn't known there. A box
-is never folded to a constant, because it can't be loaded with one instruction.
+A box is never folded to a constant, because it can't be loaded with one instruction.
+
+## Generics
+
+A generic method runs under the type arguments of its call: those of its method spec
+(`Default<int>()`) for `!!0`, and for `!0` those of its declaring type, taken from the receiver
+object (`new Box<int>()` remembers `int`) or from the type the call names (`Box<int>::Get`). A
+type argument passed on from a generic caller is the caller's own (`Unwrap<T>(Box<T> b)` called
+as `Unwrap<long>` gets `long`). So `default(T)`, `initobj`, `box`, `unbox.any`, `isinst`,
+`castclass`, `newarr`, `sizeof` and `constrained.` on `!0`/`!!0` act on the real type, an unset
+field of type `T` reads as that type's zero, and a BCL call on `List<T>` reaches its intrinsic
+as a call on `List<int>`. A frame's arguments are in `Ctx::generics`
+([`Instantiation`](https://docs.rs/hao-vm/latest/hao_vm/interp/struct.Instantiation.html)).
 
 `==` on references (`ceq`, `beq`, `bne.un`) compares identity, as the runtime does: a box is
 itself, but two boxes of `1` are different objects, and `o != null` (`cgt.un` against `null`)

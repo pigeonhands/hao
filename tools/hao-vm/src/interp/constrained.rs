@@ -11,17 +11,27 @@
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
+use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::TypeName;
 
 use super::*;
 
 /// Whether `ty` is a value type; `None` when that isn't known here (a
-/// generic `T`, or a type of an assembly that isn't loaded and isn't in the
-/// catalog).
+/// generic parameter the frame has no argument for, or a type of an assembly
+/// that isn't loaded and isn't in the catalog).
 fn is_value_type(ty: &TypeDefOrRef) -> Option<bool> {
     match ty {
         TypeDefOrRef::TypeDef(def) => Some(def.get().is_value_type()),
-        TypeDefOrRef::TypeSpec(_) => None,
+        TypeDefOrRef::TypeSpec(spec) => match &spec.get().signature {
+            TypeSig::GenericInst { generic, .. } => match &**generic {
+                TypeSig::ValueType(_) => Some(true),
+                TypeSig::Class(_) => Some(false),
+                _ => None,
+            },
+            TypeSig::SzArray(_) | TypeSig::Array { .. } => Some(false),
+            // A generic parameter not resolved by the frame's instantiation.
+            _ => None,
+        },
         other => match other.resolve() {
             Some(def) => Some(def.get().is_value_type()),
             None => other.well_known().map(|known| known.is_value_type()),

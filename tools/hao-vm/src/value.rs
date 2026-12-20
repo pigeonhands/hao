@@ -445,6 +445,9 @@ pub struct ObjectState {
     /// (an in-module exception's `System.Exception` state), set by its base
     /// constructor.
     pub native_base: Option<Native>,
+    /// The type arguments of a generic type's instance (`int` of a
+    /// `Box<int>`), which its methods run under; empty otherwise.
+    pub type_args: Vec<TypeSig>,
 }
 
 impl ObjectState {
@@ -454,6 +457,7 @@ impl ObjectState {
             ty,
             fields: Vec::new(),
             native_base: None,
+            type_args: Vec::new(),
         }
     }
 
@@ -466,7 +470,10 @@ impl ObjectState {
             .iter()
             .find(|(f, _)| f.ptr_eq(field))
             .map(|(_, v)| v.clone())
-            .unwrap_or_else(|| zero_default(&field.get().signature.ty))
+            .unwrap_or_else(|| {
+                let ty = &field.get().signature.ty;
+                zero_default(&ty.instantiate(&self.type_args, &[]))
+            })
     }
 
     /// Writes an instance field.
@@ -502,6 +509,7 @@ impl ObjectState {
                 .map(|(field, value)| (field.clone(), value.clone().value_copy()))
                 .collect(),
             native_base: self.native_base.clone(),
+            type_args: self.type_args.clone(),
         }
     }
 
@@ -916,15 +924,9 @@ pub(crate) fn element_default(ty: &TypeDefOrRef) -> Value {
 }
 
 /// The zero value `initobj <ty>` stores: a fresh instance of an in-module
-/// struct, otherwise the type's zero as [`element_default`] gives it.
+/// struct, otherwise the type's zero (see [`zero_default`]).
 pub(crate) fn type_default(ty: &TypeDefOrRef) -> Value {
-    match ty {
-        TypeDefOrRef::TypeDef(td) if td.get().is_value_type() && !td.get().is_enum() => {
-            ObjectState::new(td.clone()).into_object()
-        }
-        TypeDefOrRef::TypeDef(td) if td.get().is_enum() => Value::I32(0),
-        other => element_default(other),
-    }
+    zero_default(&TypeSig::of_type(ty))
 }
 
 /// The CLR zero-initialized default for a field of type `ty`: `0` for integers
@@ -945,9 +947,24 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
         // An in-module value-type field zero-initializes to a fresh struct whose
         // own fields default lazily — modeled as an object, like a value-type
         // array element. (An external struct can't be modeled: `Unknown`.)
-        TypeSig::ValueType(TypeDefOrRef::TypeDef(td)) => Value::Object(std::rc::Rc::new(
-            std::cell::RefCell::new(ObjectState::new(td.clone())),
-        )),
+        // An in-module enum is its underlying integer.
+        TypeSig::ValueType(ty @ TypeDefOrRef::TypeDef(td)) if td.get().is_enum() => {
+            crate::enums::underlying(ty)
+                .map(|p| zero_default(&TypeSig::Primitive(p)))
+                .unwrap_or(Value::Unknown)
+        }
+        TypeSig::ValueType(TypeDefOrRef::TypeDef(td)) => ObjectState::new(td.clone()).into_object(),
+        // An instance of an in-module generic struct, which keeps its
+        // arguments for its fields' defaults and its methods.
+        TypeSig::GenericInst { generic, args } => match &**generic {
+            TypeSig::ValueType(TypeDefOrRef::TypeDef(td)) if !td.get().is_enum() => {
+                let mut state = ObjectState::new(td.clone());
+                state.type_args = args.clone();
+                state.into_object()
+            }
+            TypeSig::Class(_) => Value::Null,
+            _ => Value::Unknown,
+        },
         _ => Value::Unknown,
     }
 }
