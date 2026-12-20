@@ -36,7 +36,9 @@ pub(super) struct Regions {
 }
 
 impl Regions {
-    pub(super) fn build(handlers: &[ExceptionHandler], cfg: &Cfg) -> Self {
+    /// Groups `handlers` by protected range; an error when two regions
+    /// overlap without one holding the other.
+    pub(super) fn build(handlers: &[ExceptionHandler], cfg: &Cfg) -> Result<Self, String> {
         let mut groups: Vec<Group> = Vec::new();
         for h in handlers {
             let try_range = (h.try_start.0, h.try_end.0);
@@ -68,6 +70,17 @@ impl Regions {
                 }
             }
         }
+        for (i, &((s1, e1), r1)) in ranges.iter().enumerate() {
+            for &((s2, e2), r2) in &ranges[i + 1..] {
+                let disjoint = e1 <= s2 || e2 <= s1;
+                let nested = (s1 <= s2 && e2 <= e1) || (s2 <= s1 && e1 <= e2);
+                if !disjoint && (!nested || (s1, e1) == (s2, e2)) {
+                    return Err(format!(
+                        "exception regions {r1:?} ({s1}..{e1}) and {r2:?} ({s2}..{e2}) overlap without nesting"
+                    ));
+                }
+            }
+        }
         let innermost = |at: usize| -> Region {
             ranges
                 .iter()
@@ -91,11 +104,11 @@ impl Regions {
                     .map_or(Region::Root, |(_, r)| *r)
             })
             .collect();
-        Self {
+        Ok(Self {
             groups,
             of_block,
             group_parent,
-        }
+        })
     }
 
     /// The node of block `b` in region `r`: the block itself, the nested group

@@ -24,6 +24,25 @@ use crate::dotnet::il::ExceptionHandler;
 
 use regions::{Region, Regions};
 use structurer::{Ctx, Structurer};
+/// Whether following empty `goto` blocks from `from` comes back to `back_to`
+/// (or loops anywhere), so threading through them would never end.
+fn empty_goto_cycle(code: &[Option<BlockCode>], from: usize, back_to: usize) -> bool {
+    let mut seen = HashSet::new();
+    let mut at = from;
+    loop {
+        if at == back_to || !seen.insert(at) {
+            return true;
+        }
+        match code.get(at) {
+            Some(Some(block)) if block.stmts.is_empty() => match block.term {
+                Term::Goto(next) => at = next,
+                _ => return false,
+            },
+            _ => return false,
+        }
+    }
+}
+
 /// Threads empty `goto` blocks and collapses `&&`, `||` and `?:` in the
 /// block graph.
 fn simplify_blocks(code: &mut [Option<BlockCode>], regions: &Regions, entries: &HashSet<usize>) {
@@ -54,7 +73,7 @@ fn simplify_blocks(code: &mut [Option<BlockCode>], regions: &Regions, entries: &
                 };
                 if let (true, Term::Goto(u)) = (target.stmts.is_empty(), &target.term) {
                     let u = *u;
-                    if u != t && same(t, u) {
+                    if u != t && same(t, u) && !empty_goto_cycle(code, u, t) {
                         if let Some(c) = code[b].as_mut() {
                             c.term.retarget(t, u);
                         }
@@ -160,8 +179,8 @@ pub(crate) fn structure(
     blocks: Vec<Option<BlockCode>>,
     cfg: &Cfg,
     handlers: &[ExceptionHandler],
-) -> Vec<Stmt> {
-    let regions = Regions::build(handlers, cfg);
+) -> Result<Vec<Stmt>, String> {
+    let regions = Regions::build(handlers, cfg)?;
     let mut entries: HashSet<usize> = HashSet::new();
     entries.insert(0);
     for g in &regions.groups {
@@ -195,7 +214,7 @@ pub(crate) fn structure(
     let mut stmts = s.region(Region::Root, &Ctx::default());
     let gotos: HashSet<u32> = s.labels.iter().map(|&b| s.offset(b)).collect();
     cleanup(&mut stmts, &gotos);
-    stmts
+    Ok(stmts)
 }
 
 /// Drops unused labels, `else` after jumps and empty arms, and shapes loops.
@@ -371,7 +390,7 @@ pub(crate) mod tests {
         let cfg = Cfg::build(&insns, &body.exception_handlers).unwrap();
         let offsets = instruction_offsets(&body.instructions);
         let lifted = lift(&m, body, &insns, &cfg, &offsets).unwrap();
-        structure(lifted.blocks, &cfg, &body.exception_handlers)
+        structure(lifted.blocks, &cfg, &body.exception_handlers).unwrap()
     }
 
     fn br(op: OpCode, to: usize) -> Instruction {

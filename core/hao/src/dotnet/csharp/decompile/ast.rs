@@ -379,6 +379,24 @@ impl Expr {
         }
     }
 
+    /// A stable expression with nothing inside it worth evaluating twice:
+    /// a variable, a constant, or the address of a local or argument.
+    pub fn is_stable_leaf(&self) -> bool {
+        match self {
+            Self::Arg(_)
+            | Self::Local(_)
+            | Self::Temp(_)
+            | Self::Exception
+            | Self::Const(_)
+            | Self::Token(_)
+            | Self::SizeOf(_)
+            | Self::Default(_)
+            | Self::FnPtr(_) => true,
+            Self::AddrOf(e) => matches!(**e, Self::Local(_) | Self::Arg(_)),
+            _ => false,
+        }
+    }
+
     /// Whether it reads `var` (a local, argument or temp).
     pub fn reads(&self, var: &Expr) -> bool {
         self.any(&mut |e| e == var)

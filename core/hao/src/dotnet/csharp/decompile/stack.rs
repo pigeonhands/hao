@@ -431,7 +431,9 @@ impl Lifter<'_> {
             }
             Dup => {
                 let v = self.pop(at)?;
-                let v = if v.is_stable() {
+                // Only leaves are copied: copying a tree per `dup` grows it
+                // exponentially along a chain of them.
+                let v = if v.is_stable_leaf() {
                     v
                 } else {
                     let t = self.new_temp(&v);
@@ -476,14 +478,14 @@ impl Lifter<'_> {
                 let Operand::Target(t) = insn.operand else {
                     return Err("br".into());
                 };
-                return Ok(Some(Term::Goto(target(t.0))));
+                return Ok(Some(Term::Goto(target(t.0)?)));
             }
             Leave => {
                 let Operand::Target(t) = insn.operand else {
                     return Err("leave".into());
                 };
                 self.stack.clear();
-                return Ok(Some(Term::Leave(target(t.0))));
+                return Ok(Some(Term::Leave(target(t.0)?)));
             }
             Brfalse | Brtrue => {
                 let Operand::Target(t) = insn.operand else {
@@ -492,7 +494,7 @@ impl Lifter<'_> {
                 let v = self.pop(at)?;
                 let c = self.types.truthy(v);
                 let c = if insn.opcode == Brfalse { c.not() } else { c };
-                return Ok(Some(Term::Cond(c, target(t.0), target(at + 1))));
+                return Ok(Some(Term::Cond(c, target(t.0)?, target(at + 1)?)));
             }
             Beq | Bne_Un | Bge | Bge_Un | Bgt | Bgt_Un | Ble | Ble_Un | Blt | Blt_Un => {
                 let Operand::Target(t) = insn.operand else {
@@ -509,15 +511,15 @@ impl Lifter<'_> {
                     _ => BinOp::Lt,
                 };
                 let c = self.types.compare(op, a, b);
-                return Ok(Some(Term::Cond(c, target(t.0), target(at + 1))));
+                return Ok(Some(Term::Cond(c, target(t.0)?, target(at + 1)?)));
             }
             Switch => {
                 let Operand::Switch(ts) = &insn.operand else {
                     return Err("switch".into());
                 };
                 let v = self.pop(at)?;
-                let ts = ts.iter().map(|t| target(t.0)).collect();
-                return Ok(Some(Term::Switch(v, ts, target(at + 1))));
+                let ts = ts.iter().map(|t| target(t.0)).collect::<Result<_, _>>()?;
+                return Ok(Some(Term::Switch(v, ts, target(at + 1)?)));
             }
             Ldind_I1 | Ldind_U1 | Ldind_I2 | Ldind_U2 | Ldind_I4 | Ldind_U4 | Ldind_I8
             | Ldind_I | Ldind_R4 | Ldind_R8 | Ldind_Ref | Ldobj => {
@@ -730,8 +732,14 @@ struct BlockMap<'a> {
 }
 
 impl BlockMap<'_> {
-    fn block_of(&self, insn: usize) -> usize {
-        self.cfg.block_of[insn]
+    /// The block starting at instruction `insn`; an error past the end,
+    /// where a conditional branch or `switch` ending the body falls through to.
+    fn block_of(&self, insn: usize) -> Result<usize, String> {
+        self.cfg
+            .block_of
+            .get(insn)
+            .copied()
+            .ok_or_else(|| format!("control falls off the end of the body at {insn}"))
     }
 }
 

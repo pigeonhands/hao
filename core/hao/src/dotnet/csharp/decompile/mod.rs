@@ -88,7 +88,8 @@ pub(crate) fn decompile_body(method: &Method) -> Result<Body, DecompileError> {
     let insns = normalize::normalize(&body.instructions);
     let cfg = Cfg::build(&insns, &body.exception_handlers).map_err(err)?;
     let lifted = stack::lift(method, body, &insns, &cfg, &offsets).map_err(err)?;
-    let mut stmts = structure::structure(lifted.blocks, &cfg, &body.exception_handlers);
+    let mut stmts =
+        structure::structure(lifted.blocks, &cfg, &body.exception_handlers).map_err(err)?;
     let types = Types {
         method,
         locals: &body.locals,
