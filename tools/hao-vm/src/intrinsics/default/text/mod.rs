@@ -58,14 +58,18 @@ pub(super) fn call(
         W::AppendInterpolatedStringHandler(Nested::New) => interp::new_builder(emu)?,
         // `DefaultInterpolatedStringHandler(int, int, ..)`: a handler that
         // accumulates its own string (interpolation whose result is a `string`).
-        W::DefaultInterpolatedStringHandler(Flat::New) => interp::new_owned(emu, callee)?,
+        W::DefaultInterpolatedStringHandler(
+            Flat::New | Flat::NewProvider | Flat::NewProviderBuffer,
+        ) => interp::new_owned(emu, callee)?,
         W::AppendInterpolatedStringHandler(Nested::AppendLiteral)
         | W::DefaultInterpolatedStringHandler(Flat::AppendLiteral) => interp::append_literal(emu)?,
         // Both the `object` and the generic `<T>` overloads append.
-        W::AppendInterpolatedStringHandler(Nested::AppendFormatted | Nested::AppendFormattedT)
-        | W::DefaultInterpolatedStringHandler(Flat::AppendFormatted | Flat::AppendFormattedT) => {
-            interp::append_formatted(emu, callee)?
-        }
+        W::AppendInterpolatedStringHandler(
+            Nested::AppendFormatted | Nested::AppendFormattedT | Nested::AppendFormattedStr,
+        )
+        | W::DefaultInterpolatedStringHandler(
+            Flat::AppendFormatted | Flat::AppendFormattedT | Flat::AppendFormattedStr,
+        ) => interp::append_formatted(emu, callee)?,
         W::DefaultInterpolatedStringHandler(Flat::ToStringAndClear) => interp::to_string(emu)?,
         _ => return Some(Intrinsic::Unhandled),
     }

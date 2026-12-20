@@ -17,24 +17,22 @@ use super::super::render::render;
 use super::integer::{parse_integer, Kind, NumberStyles};
 use super::number::{Number, Scalar};
 
-/// The scalar a `Convert.ToX` method converts to.
+/// The scalar a `Convert.ToX` method converts to, named by the method; the
+/// overload's parameter types give the source.
 fn target(m: ConvertMethod) -> Option<Scalar> {
-    use ConvertMethod as C;
     let int = Scalar::Int;
-    Some(match m {
-        C::ToInt32Str | C::ToInt32F64 | C::ToInt32I64 | C::ToInt32Base | C::ToInt32Obj => {
-            int(Kind::I32)
-        }
-        C::ToInt64Str | C::ToInt64Base | C::ToInt64Obj => int(Kind::I64),
-        C::ToByteStr | C::ToByteI32 => int(Kind::U8),
-        C::ToSByteStr => int(Kind::I8),
-        C::ToInt16Str => int(Kind::I16),
-        C::ToUInt16Str => int(Kind::U16),
-        C::ToUInt32Str => int(Kind::U32),
-        C::ToUInt64Str => int(Kind::U64),
-        C::ToBooleanStr => Scalar::Bool,
-        C::ToCharI32 => Scalar::Char,
-        C::ToDoubleI32 => Scalar::R8,
+    Some(match m.method_name() {
+        "ToBoolean" => Scalar::Bool,
+        "ToChar" => Scalar::Char,
+        "ToSByte" => int(Kind::I8),
+        "ToByte" => int(Kind::U8),
+        "ToInt16" => int(Kind::I16),
+        "ToUInt16" => int(Kind::U16),
+        "ToInt32" => int(Kind::I32),
+        "ToUInt32" => int(Kind::U32),
+        "ToInt64" => int(Kind::I64),
+        "ToUInt64" => int(Kind::U64),
+        "ToDouble" => Scalar::R8,
         _ => return None,
     })
 }
@@ -46,7 +44,7 @@ pub(super) fn call(
 ) -> Option<Intrinsic> {
     use ConvertMethod as C;
     let out = match m {
-        C::ToStringObj | C::ToStringI32 | C::ToStringBase => to_string(emu, callee)?,
+        _ if m.method_name() == "ToString" => to_string(emu, callee)?,
         C::FromBase64String => {
             let text = emu.pop();
             Value::byte_array(&base64_decode(text.as_str()?)?)

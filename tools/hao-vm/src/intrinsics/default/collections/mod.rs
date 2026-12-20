@@ -137,11 +137,15 @@ pub(super) fn construct(
         W::HashSetT(HashSetTMethod::New) if super::member_param_count(callee) == 0 => {
             Native::new(HashSet::default())
         }
-        W::QueueT(QueueTMethod::New) if list::empty_or_capacity(callee) => {
+        W::QueueT(QueueTMethod::New | QueueTMethod::NewCapacity)
+            if list::empty_or_capacity(callee) =>
+        {
             list::pop_capacity(callee, emu)?;
             Native::new(Queue::default())
         }
-        W::StackT(StackTMethod::New) if list::empty_or_capacity(callee) => {
+        W::StackT(StackTMethod::New | StackTMethod::NewCapacity)
+            if list::empty_or_capacity(callee) =>
+        {
             list::pop_capacity(callee, emu)?;
             Native::new(Stack::default())
         }

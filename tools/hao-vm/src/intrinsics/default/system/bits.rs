@@ -58,7 +58,7 @@ pub(super) fn call(
             };
             kind.value(kind.number(rotated as i64))
         }
-        (B::IsPow2, 1) => {
+        (B::IsPow2 | B::IsPow2U32 | B::IsPow2I64 | B::IsPow2U64, 1) => {
             let n = kind.number(bits as i64);
             Value::I32((n > 0 && n & (n - 1) == 0).into())
         }

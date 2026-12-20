@@ -84,7 +84,7 @@ pub(super) fn call_queue(
     let arg = match m {
         // The constructor runs through `newobj`; a `base(...)` call's receiver
         // isn't a modeled queue.
-        Q::New => return Some(Intrinsic::Unhandled),
+        Q::New | Q::NewCapacity => return Some(Intrinsic::Unhandled),
         Q::Enqueue | Q::Contains => Some(emu.pop()),
         _ => None,
     };
@@ -124,7 +124,7 @@ pub(super) fn call_stack(
     let arg = match m {
         // The constructor runs through `newobj`; a `base(...)` call's receiver
         // isn't a modeled stack.
-        S::New => return Some(Intrinsic::Unhandled),
+        S::New | S::NewCapacity => return Some(Intrinsic::Unhandled),
         S::Push | S::Contains => Some(emu.pop()),
         _ => None,
     };

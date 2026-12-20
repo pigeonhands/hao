@@ -32,11 +32,21 @@ fn search_of(m: StringMethod) -> Option<Search> {
         | S::IndexOfChar
         | S::IndexOfCharFrom
         | S::IndexOfStrFrom
-        | S::IndexOfStrComparison => Search::IndexOf,
-        S::LastIndexOfStr | S::LastIndexOfChar => Search::LastIndexOf,
+        | S::IndexOfStrComparison
+        | S::IndexOfCharRange
+        | S::IndexOfStrRange
+        | S::IndexOfStrFromComparison
+        | S::IndexOfStrRangeComparison
+        | S::IndexOfCharComparison => Search::IndexOf,
+        S::LastIndexOfStr
+        | S::LastIndexOfChar
+        | S::LastIndexOfCharFrom
+        | S::LastIndexOfStrComparison => Search::LastIndexOf,
         S::StartsWith | S::StartsWithChar | S::StartsWithComparison => Search::StartsWith,
         S::EndsWith | S::EndsWithChar | S::EndsWithComparison => Search::EndsWith,
-        S::ContainsStr | S::ContainsChar | S::ContainsComparison => Search::Contains,
+        S::ContainsStr | S::ContainsChar | S::ContainsComparison | S::ContainsCharComparison => {
+            Search::Contains
+        }
         _ => return None,
     })
 }
@@ -93,7 +103,10 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         | S::FormatObj2
         | S::FormatObj3
         | S::FormatObjects
-        | S::FormatProviderObjects => Value::Str(pop_format_call(emu, callee)?),
+        | S::FormatProviderObjects
+        | S::FormatProviderObj
+        | S::FormatProviderObj2
+        | S::FormatProviderObj3 => Value::Str(pop_format_call(emu, callee)?),
         S::Trim
         | S::TrimChar
         | S::TrimChars
@@ -112,16 +125,21 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         S::SplitChars | S::SplitChar | S::SplitCharsOptions | S::SplitString | S::SplitStrings => {
             edit::split(emu, &params)?
         }
-        S::JoinStrings | S::JoinObjects | S::JoinCharStrings => edit::join(emu, &params)?,
-        S::EqualsStr | S::EqualsStatic | S::EqualsComparison | S::OpEquality => {
-            equals(false, emu, callee)?
+        S::JoinStrings | S::JoinObjects | S::JoinCharStrings | S::JoinCharObjects => {
+            edit::join(emu, &params)?
         }
+        S::EqualsStr
+        | S::EqualsStatic
+        | S::EqualsComparison
+        | S::EqualsStaticComparison
+        | S::OpEquality => equals(false, emu, callee)?,
         S::OpInequality => equals(true, emu, callee)?,
         S::Concat2
         | S::Concat3
         | S::Concat4
         | S::ConcatObj
         | S::ConcatObj2
+        | S::ConcatObj3
         | S::ConcatStrings
         | S::ConcatObjects => {
             let args = emu.pop_many(params.len());

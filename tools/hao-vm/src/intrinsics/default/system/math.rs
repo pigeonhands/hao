@@ -29,10 +29,22 @@ pub(super) fn call(m: MathMethod, emu: &mut Emulator, callee: &MemberToken) -> O
         | M::MaxI64
         | M::MaxF64
         | M::MaxU32
+        | M::MaxI8
+        | M::MaxU8
+        | M::MaxI16
+        | M::MaxU16
+        | M::MaxU64
+        | M::MaxF32
         | M::MinI32
         | M::MinI64
         | M::MinF64
         | M::MinU32
+        | M::MinI8
+        | M::MinU8
+        | M::MinI16
+        | M::MinU16
+        | M::MinU64
+        | M::MinF32
             if same_type(2) =>
         {
             let args = emu.pop_many(2);
@@ -41,18 +53,34 @@ pub(super) fn call(m: MathMethod, emu: &mut Emulator, callee: &MemberToken) -> O
                 ty,
                 a,
                 b,
-                matches!(m, M::MaxI32 | M::MaxI64 | M::MaxF64 | M::MaxU32),
+                matches!(
+                    m,
+                    M::MaxI32
+                        | M::MaxI64
+                        | M::MaxF64
+                        | M::MaxU32
+                        | M::MaxI8
+                        | M::MaxU8
+                        | M::MaxI16
+                        | M::MaxU16
+                        | M::MaxU64
+                        | M::MaxF32
+                ),
             )?
         }
-        M::AbsI32 | M::AbsI64 | M::AbsF64 if same_type(1) => match (ty, ty.read(&emu.pop())?) {
-            // `Abs(int.MinValue)` throws OverflowException.
-            (Scalar::Int(kind), Number::Int(n)) if kind.signed() && n != kind.range().0 => {
-                kind.value(n.abs())
+        M::AbsI32 | M::AbsI64 | M::AbsF64 | M::AbsI8 | M::AbsI16 | M::AbsF32 if same_type(1) => {
+            match (ty, ty.read(&emu.pop())?) {
+                // `Abs(int.MinValue)` throws OverflowException.
+                (Scalar::Int(kind), Number::Int(n)) if kind.signed() && n != kind.range().0 => {
+                    kind.value(n.abs())
+                }
+                (_, Number::Float(v)) => ty.float(v.abs())?,
+                _ => return None,
             }
-            (_, Number::Float(v)) => ty.float(v.abs())?,
-            _ => return None,
-        },
-        M::SignI32 | M::SignF64 if same_type(1) => {
+        }
+        M::SignI32 | M::SignF64 | M::SignI8 | M::SignI16 | M::SignI64 | M::SignF32
+            if same_type(1) =>
+        {
             let sign = match ty.read(&emu.pop())? {
                 Number::Int(n) => n.signum() as i32,
                 // `Sign(NaN)` throws ArithmeticException.
@@ -61,7 +89,18 @@ pub(super) fn call(m: MathMethod, emu: &mut Emulator, callee: &MemberToken) -> O
             };
             Value::I32(sign)
         }
-        M::ClampI32 | M::ClampF64 if same_type(3) => {
+        M::ClampI32
+        | M::ClampF64
+        | M::ClampI8
+        | M::ClampU8
+        | M::ClampI16
+        | M::ClampU16
+        | M::ClampU32
+        | M::ClampI64
+        | M::ClampU64
+        | M::ClampF32
+            if same_type(3) =>
+        {
             let args = emu.pop_many(3);
             let [value, min, max] = [0, 1, 2].map(|i| ty.read(&args[i]));
             clamp(ty, value?, min?, max?)?

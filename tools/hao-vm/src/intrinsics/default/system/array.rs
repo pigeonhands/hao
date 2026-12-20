@@ -65,7 +65,7 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
                 *slot = zero.as_ref().map_or(Value::Unknown, zero_default);
             }
         }
-        A::Reverse => {
+        A::Reverse | A::ReverseRange => {
             let range = if params == 3 {
                 let length = index(emu.pop())?;
                 Some((index(emu.pop())?, length))
@@ -77,7 +77,7 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
             let (at, length) = range.unwrap_or((0, a.len()));
             a.get_mut(at..at.checked_add(length)?)?.reverse();
         }
-        A::IndexOf => {
+        A::IndexOf | A::IndexOfObject => {
             if params != 2 {
                 return None;
             }
