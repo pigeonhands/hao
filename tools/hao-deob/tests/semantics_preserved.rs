@@ -841,3 +841,157 @@ fn delegate_field_with_its_address_taken_is_not_folded() {
         inline_proxies,
     );
 }
+
+/// Static-field folding, run on its own (the string-decryption pass folds
+/// reads of statics its `.cctor`s initialized).
+fn fold_statics(module: &mut Module) {
+    hao_deob::engine::constants::decrypt(module);
+}
+
+/// Loads of the static `field` left in `class::method`.
+fn loads_of(module: &Module, class: &str, method: &str, field: &str) -> usize {
+    let method = module.find_method(class, method).unwrap();
+    let method = method.get();
+    method
+        .body
+        .as_ref()
+        .unwrap()
+        .instructions
+        .iter()
+        .filter(|i| i.opcode == OpCode::Ldsfld)
+        .filter(|i| matches!(&i.operand, Operand::Token(t) if t.name() == field))
+        .count()
+}
+
+/// Statics whose `.cctor`-time value is not what every read sees:
+///
+/// ```text
+/// static int Counter, Value;          // .cctor: Counter += 1; Value = Counter * 10;
+/// static readonly int Cpus;           // .cctor: Cpus = Environment.ProcessorCount;
+/// static int[] Table;                 // .cctor: Table = new int[2] { 1, .. };
+/// static void Mutate(int[] a) => a[0] = 9;
+/// Main: print(Value); print(Cpus); Mutate(Table); print(Table[0]);   // 10, cpus, 9
+/// ```
+///
+/// Running the `.cctor` more than once makes `Value` 20 or 30; `Cpus` depends
+/// on the machine; `Table` escapes into a call that writes it.
+fn statics_with_unstable_values() -> Module {
+    let mut program = Program::new("Statics");
+    let int32 = program.module.corlib_type(SystemType::Int32).unwrap();
+    let cpus_reader = program
+        .module
+        .import_well_known_method(WellKnownMethod::Environment(
+            EnvironmentMethod::GetProcessorCount,
+        ))
+        .unwrap();
+    let field = |name: &str, ty: TypeSig, extra: FieldFlags| {
+        program.class.add_field(Field::new(
+            FieldFlags::Private | FieldFlags::Static | extra,
+            name,
+            FieldSig { ty },
+        ))
+    };
+    let counter = field("Counter", TypeSig::INT32, FieldFlags::empty());
+    let value = field("Value", TypeSig::INT32, FieldFlags::empty());
+    let cpus = field("Cpus", TypeSig::INT32, FieldFlags::InitOnly);
+    let table = field(
+        "Table",
+        TypeSig::sz_array(TypeSig::INT32),
+        FieldFlags::empty(),
+    );
+    program
+        .class
+        .add_method(Method::new_cctor().with_body(Emitter::build({
+            let (counter, value, cpus, table) =
+                (counter.clone(), value.clone(), cpus.clone(), table.clone());
+            move |e| {
+                e.ldsfld(counter.clone());
+                e.ldc_i4(1);
+                e.op(OpCode::Add);
+                e.stsfld(counter.clone());
+                e.ldsfld(counter.clone());
+                e.ldc_i4(10);
+                e.op(OpCode::Mul);
+                e.stsfld(value.clone());
+                e.call(&cpus_reader);
+                e.stsfld(cpus.clone());
+                e.ldc_i4(2);
+                e.newarr(int32.clone());
+                e.op(OpCode::Dup);
+                e.ldc_i4(0);
+                e.ldc_i4(1);
+                e.op(OpCode::Stelem_I4);
+                e.stsfld(table.clone());
+                e.ret();
+            }
+        })));
+    let mutate = program.add_static(
+        "Mutate",
+        MethodSig::new_static(TypeSig::VOID, vec![TypeSig::sz_array(TypeSig::INT32)]),
+        Emitter::build(|e| {
+            e.ldarg(0);
+            e.ldc_i4(0);
+            e.ldc_i4(9);
+            e.op(OpCode::Stelem_I4);
+            e.ret();
+        }),
+    );
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        e.ldsfld(value.clone());
+        e.call(&write_line);
+        e.ldsfld(cpus.clone());
+        e.call(&write_line);
+        e.ldsfld(table.clone());
+        e.call(mutate.clone());
+        e.ldsfld(table.clone());
+        e.ldc_i4(0);
+        e.op(OpCode::Ldelem_I4);
+        e.call(&write_line);
+        e.ret();
+    }))
+}
+
+#[test]
+fn statics_are_folded_only_when_stable() {
+    let clean = transform_and_compare("Statics", statics_with_unstable_values, fold_statics);
+    for field in ["Cpus", "Table"] {
+        assert!(
+            loads_of(&clean, "Statics.Program", "Main", field) > 0,
+            "{field} folded"
+        );
+    }
+}
+
+/// `public static int Limit;` on a public type, set to 3 in the `.cctor`:
+/// another assembly may assign it, so its reads are not constants.
+fn public_mutable_static() -> Module {
+    let program = Program::new("PublicStatic");
+    let limit = program.class.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "Limit",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    program
+        .class
+        .add_method(Method::new_cctor().with_body(Emitter::build({
+            let limit = limit.clone();
+            move |e| {
+                e.ldc_i4(3);
+                e.stsfld(limit.clone());
+                e.ret();
+            }
+        })));
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        e.ldsfld(limit.clone());
+        e.call(&write_line);
+        e.ret();
+    }))
+}
+
+#[test]
+fn public_mutable_static_is_not_folded() {
+    let clean = transform_and_compare("PublicStatic", public_mutable_static, fold_statics);
+    assert_eq!(loads_of(&clean, "PublicStatic.Program", "Main", "Limit"), 1);
+}

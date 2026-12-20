@@ -32,8 +32,9 @@ fn program() -> Module {
         .unwrap();
 
     let holder = module.add_static_class("Cst", "Holder").unwrap();
+    // Internal, as a protector's buffer is: no other assembly can rewrite it.
     let buffer = holder.add_field(Field::new(
-        FieldFlags::Public | FieldFlags::Static,
+        FieldFlags::Assembly | FieldFlags::Static,
         "Buffer",
         FieldSig {
             ty: TypeSig::SzArray(Box::new(TypeSig::Primitive(PrimitiveType::U1))),

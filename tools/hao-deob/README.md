@@ -56,6 +56,12 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       stores, push/pop). Inlining and string decryption run the callee in `hao-vm`'s strict
       purity mode: a call whose run prints, reads the environment, or reaches an unmodeled BCL
       call or P/Invoke is left in place
+- [x] static folding (`engine::constants`): every `.cctor` runs once, in CLR order (a type is
+      initialized on first use, so a dependency's `.cctor` runs first and is not rerun), in
+      strict purity mode. A static is folded only when its initializer completed, nothing writes
+      it at runtime, and no other assembly can assign it (public statics of visible types are left
+      alone, except on a recognised protector's own injected types); a static array is folded
+      only when its reference is used for nothing but element reads and `ldlen`
 - [x] faint-local elimination (`engine::faint`): removes a local whose value is never observed —
       a control-flow-flattening **state register** left behind as a dead self-referential chain
       (`num ^= c; …`, read only to compute its own next value). A dependency-graph (not flow-

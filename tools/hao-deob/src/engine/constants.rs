@@ -18,8 +18,10 @@ use std::collections::HashSet;
 
 use hao::dotnet::entries::{Entry, Field, MemberRefParent, Method, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Const, Instruction, MemberToken, MethodBody, OpCode, Operand};
+use hao::dotnet::md::streams::tables_stream::FieldFlags;
 use hao::dotnet::signature::MemberRefSig;
 
+use crate::engine::access::field_externally_visible;
 use crate::engine::interp::{self, Host, ResourceProvider, StaticStore, VmOptions};
 use crate::engine::module_host::{ModuleIntrinsics, ModuleResources};
 use crate::engine::{blocks::Blocks, inline};
@@ -35,8 +37,17 @@ use hao_vm::Purity;
 // `Entry<Field>` keys below carry interior mutability but hash/compare purely by
 // pointer identity (see hao's `Entry` impls), so `mutable_key_type` is a false
 // positive here — the key's observable hash never changes.
-#[allow(clippy::mutable_key_type)]
 pub fn decrypt(module: &Module) -> usize {
+    decrypt_trusting(module, |_| false)
+}
+
+/// [`decrypt`], treating the statics of every type `protector_type` accepts
+/// as private to the module even when they are public: a protector's own
+/// injected scaffolding (a public constant pool) is written only by the
+/// protector's code, whatever its visibility. Any other public static of a
+/// visible type may be assigned by another assembly and is never folded.
+#[allow(clippy::mutable_key_type)]
+pub fn decrypt_trusting(module: &Module, protector_type: fn(&TypeDef) -> bool) -> usize {
     let resources = ModuleResources::new(module);
     let mut statics = StaticStore::new();
 
@@ -55,7 +66,16 @@ pub fn decrypt(module: &Module) -> usize {
     // declaring cctor ran to `ret` and no bailing cctor wrote it.
     let mut written = runtime_written_statics(&methods);
     written.extend(incomplete);
-    let array_mutated = runtime_mutated_array_statics(&methods);
+    // Another assembly may assign a visible static (unless it is readonly) or
+    // write the elements of a visible array.
+    let visible = externally_visible_statics(module, protector_type);
+    let mut array_mutated = runtime_mutated_array_statics(&methods);
+    array_mutated.extend(visible.iter().cloned());
+    written.extend(
+        visible
+            .into_iter()
+            .filter(|f| !f.get().flags.contains(FieldFlags::InitOnly)),
+    );
 
     // Fold constant-pool reads (`ldsfld pool; ldc idx; ldelem`) and reads of
     // cctor-only (effectively readonly) static scalars against the now populated
@@ -69,6 +89,7 @@ pub fn decrypt(module: &Module) -> usize {
         statics: RefCell::new(statics),
         folded: Cell::new(0),
         resources,
+        unstable: written,
     };
     for method in &methods {
         method.edit_body(|body| {
@@ -113,21 +134,18 @@ fn runtime_written_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
     written
 }
 
-/// Static *array* fields whose elements are mutated at runtime (outside any
-/// `.cctor`): an element store (`stelem`/`stelem.*`) or an element address
-/// (`ldelema`, which can be stored through) applied to the array the field
-/// holds. Their cctor-time contents are not invariant, so a `ldsfld arr; idx;
-/// ldelem` read must not be folded to the cctor-time element.
+/// Static *array* fields whose elements may be changed at runtime (outside any
+/// `.cctor`): every array a `ldsfld F` loads whose reference is used for
+/// anything but reading an element (`ldelem*`) or the length (`ldlen`). An
+/// element store or address (`stelem`/`ldelema`), a call it is passed to, a
+/// local or field it is stored in, a `dup` that is then used so, or a block
+/// boundary it crosses on the stack all let the array be written; the
+/// cctor-time contents of such a field are not invariant, so a `ldsfld arr;
+/// idx; ldelem` read must not be folded to the cctor-time element.
 ///
 /// Reassignment of the field itself (`stsfld`/`ldsflda`) is handled by
 /// [`runtime_written_statics`]; this pass covers the orthogonal case where the
 /// field is never reassigned but the array object it points at is written into.
-///
-/// Detected with a per-block symbolic stack tracking which slots hold a `ldsfld F`
-/// reference: when an element store consumes such a slot as its array operand, F
-/// is recorded. If the array operand cannot be resolved to a specific field (an
-/// unknown source, or a cross-block value), every static field the method loads
-/// via `ldsfld` is recorded instead, so a real mutation is never missed.
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 fn runtime_mutated_array_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
     let mut mutated: HashSet<Entry<Field>> = HashSet::new();
@@ -140,28 +158,28 @@ fn runtime_mutated_array_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Fie
             continue;
         };
         let blocks = Blocks::from_body(body);
-        let mut unresolved = false;
         for block in &blocks.blocks {
             // `stack[k] = Some(F)` means that evaluation-stack slot holds the
             // array reference loaded by `ldsfld F`.
             let mut stack: Vec<Option<Entry<Field>>> = Vec::new();
             for insn in &block.instructions {
+                if insn.opcode == OpCode::Dup {
+                    let top = stack.last().cloned().flatten();
+                    stack.push(top);
+                    continue;
+                }
                 let (pop, push) = insn.stack_delta(false);
                 let pop = pop.max(0) as usize;
-                if is_element_store(insn.opcode) {
-                    // The array operand is the deepest of the popped slots.
-                    match stack.len().checked_sub(pop) {
-                        Some(i) => match &stack[i] {
-                            Some(f) => {
-                                mutated.insert(f.clone());
-                            }
-                            None => unresolved = true,
-                        },
-                        None => unresolved = true, // stack underflow (cross-block value)
+                let popped = stack.split_off(stack.len().saturating_sub(pop));
+                // Only an element read or `ldlen` may consume the array without
+                // letting it be written.
+                let reads_only = is_element_read(insn.opcode) || insn.opcode == OpCode::Ldlen;
+                for (k, slot) in popped.into_iter().enumerate() {
+                    if let Some(field) = slot {
+                        if !(reads_only && k == 0) {
+                            mutated.insert(field);
+                        }
                     }
-                }
-                for _ in 0..pop.min(stack.len()) {
-                    stack.pop();
                 }
                 for k in 0..push.max(0) as usize {
                     let slot = if k == 0 && insn.opcode == OpCode::Ldsfld {
@@ -172,20 +190,47 @@ fn runtime_mutated_array_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Fie
                     stack.push(slot);
                 }
             }
-        }
-        if unresolved {
-            // Conservative fallback: any static array this method loads could be
-            // the one mutated through the unresolved store.
-            for insn in &body.instructions {
-                if insn.opcode == OpCode::Ldsfld {
-                    if let Some(f) = static_field(insn) {
-                        mutated.insert(f);
-                    }
-                }
-            }
+            // Left on the stack for a successor: what it does there is not
+            // tracked.
+            mutated.extend(stack.into_iter().flatten());
         }
     }
     mutated
+}
+
+/// Whether `op` loads an array element by value.
+fn is_element_read(op: OpCode) -> bool {
+    matches!(
+        op,
+        OpCode::Ldelem
+            | OpCode::Ldelem_I
+            | OpCode::Ldelem_I1
+            | OpCode::Ldelem_I2
+            | OpCode::Ldelem_I4
+            | OpCode::Ldelem_I8
+            | OpCode::Ldelem_U1
+            | OpCode::Ldelem_U2
+            | OpCode::Ldelem_U4
+            | OpCode::Ldelem_R4
+            | OpCode::Ldelem_R8
+            | OpCode::Ldelem_Ref
+    )
+}
+
+/// The module's static fields another assembly can reach (see
+/// [`field_externally_visible`]).
+#[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
+fn externally_visible_statics(
+    module: &Module,
+    protector_type: fn(&TypeDef) -> bool,
+) -> HashSet<Entry<Field>> {
+    module
+        .all_types()
+        .iter()
+        .filter(|t| !protector_type(&t.get()))
+        .flat_map(|t| t.get().fields.clone())
+        .filter(|f| f.get().flags.contains(FieldFlags::Static) && field_externally_visible(f))
+        .collect()
 }
 
 /// The static field an `ldsfld`/`ldsflda` loads, if its operand resolves to one.
@@ -239,24 +284,6 @@ fn member_ref_owner(parent: &MemberRefParent) -> Option<Entry<TypeDef>> {
     }
 }
 
-/// Whether `op` stores into an array element (`stelem.*`) or takes an element's
-/// address (`ldelema`), which can then be stored through.
-fn is_element_store(op: OpCode) -> bool {
-    matches!(
-        op,
-        OpCode::Stelem
-            | OpCode::Stelem_I
-            | OpCode::Stelem_I1
-            | OpCode::Stelem_I2
-            | OpCode::Stelem_I4
-            | OpCode::Stelem_I8
-            | OpCode::Stelem_R4
-            | OpCode::Stelem_R8
-            | OpCode::Stelem_Ref
-            | OpCode::Ldelema
-    )
-}
-
 /// Folds `ldsfld F` to the literal `F` holds, for a static *scalar* field that is
 /// only written by a `.cctor` (so its value is invariant) and whose `.cctor`-time
 /// value is a known `i32` in `statics`. This reverses field-keyed opaque
@@ -295,6 +322,8 @@ fn fold_readonly_static_scalars(
                             intrinsics: &ModuleIntrinsics::new(resources),
                             ..Host::default()
                         },
+                        purity: Purity::Strict,
+                        init_types: true,
                         ..VmOptions::default()
                     };
                     if let Some(Value::I32(v)) =
@@ -360,6 +389,8 @@ fn fold_static_array_reads(
                                 intrinsics: &ModuleIntrinsics::new(resources),
                                 ..Host::default()
                             },
+                            purity: Purity::Strict,
+                            init_types: true,
                             ..VmOptions::default()
                         };
                         if let Some(Value::I32(v)) =
@@ -396,83 +427,76 @@ fn is_int_ldelem(op: OpCode) -> bool {
     )
 }
 
-/// Runs every interpretable static constructor (`.cctor`) against the shared
-/// static store — this is what fills ConfuserEx's constant buffer and hao-obf's
+/// Runs every static constructor (`.cctor`) once against the shared static
+/// store — this is what fills ConfuserEx's constant buffer and hao-obf's
 /// `HaoPool`/`HaoGuard`.
 ///
-/// Repeated to a fixpoint: a `.cctor` can depend on a static another `.cctor`
-/// sets (e.g. hao-obf pools the opaque-field guard's value, so `HaoGuard::.cctor`
-/// reads `HaoPool.Values[..]`), and method order need not place the producer
-/// first. Each pass propagates one more dependency level; the store only grows,
-/// so iterate until it stops (capped, for safety).
+/// As the CLR does, a type is initialized at most once, on first use: the
+/// runs initialize types lazily ([`VmOptions::init_types`]), so a `.cctor`
+/// reading another type's static runs that type's `.cctor` first, wherever it
+/// sits in metadata order; a `.cctor` already run that way isn't run again.
+/// Running one twice against the same store would be wrong for any that isn't
+/// idempotent (`Counter += 1`, an in-place decrypt of a buffer).
 ///
-/// Returns the static fields written by a `.cctor` that did **not** run to
-/// completion. The interpreter's `run` reaches `ret` only on a clean finish and
-/// bails (leaving a partial store) on an unknown branch or unsupported op, so a
-/// value left by such a cctor is not a sound constant — folding a read of it
-/// would substitute whatever the half-run cctor happened to store. The caller
-/// treats these like runtime-written statics and never folds them.
+/// The runs are strictly pure ([`Purity::Strict`]): a `.cctor` that reads the
+/// environment (`Cpus = Environment.ProcessorCount`) or reaches an unmodeled
+/// call stops there.
+///
+/// Returns the static fields of every type whose `.cctor` did **not** run to
+/// completion (stopped on an unknown branch, an unsupported op, an impure
+/// call, or a throw), plus the fields such a `.cctor` writes: their values in
+/// the store are not sound constants, and the caller never folds them.
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 fn run_initializers(
     methods: &[Entry<Method>],
     statics: &mut StaticStore,
     resources: &dyn ResourceProvider,
 ) -> HashSet<Entry<Field>> {
-    // Which methods are `.cctor`s never changes across passes, so find them once
-    // rather than re-scanning (and cloning each type's method list) every pass.
     let cctors: Vec<&Entry<Method>> = methods.iter().filter(|m| m.get().is_cctor()).collect();
-
-    // Iterate until the store stops growing (a fixpoint); capped so a pathological
-    // `.cctor` can never spin forever.
-    const MAX_PASSES: usize = 16;
-    for _ in 0..MAX_PASSES {
-        let before = statics.iter().count();
-        for method in &cctors {
-            let method = method.get();
-            if let Some(body) = method.body.as_ref() {
-                let opts = VmOptions {
-                    host: Host {
-                        intrinsics: &ModuleIntrinsics::new(resources),
-                        ..Host::default()
-                    },
-                    ..VmOptions::default()
-                };
-                interp::eval_with_statics_options(body, &[], statics, opts);
-            }
-        }
-        if statics.iter().count() == before {
-            break;
-        }
-    }
-
-    // Classify completion against the settled store (dependencies are now filled,
-    // so a cctor that *can* finish will): a run that reaches `ret` at depth 0
-    // completed; otherwise it bailed, and every static it writes is tainted.
+    let intrinsics = ModuleIntrinsics::new(resources);
     let mut incomplete: HashSet<Entry<Field>> = HashSet::new();
-    for method in &cctors {
-        let m = method.get();
-        let Some(body) = m.body.as_ref() else {
-            continue;
-        };
-        let completion = CctorCompletion::default();
-        let opts = VmOptions {
-            host: Host {
-                intrinsics: &ModuleIntrinsics::new(resources),
-                debug: Some(&completion),
-                ..Host::default()
-            },
-            ..VmOptions::default()
-        };
-        interp::eval_with_statics_options(body, &[], statics, opts);
-        if !completion.completed.get() {
+    let mut taint = |owner: &Entry<TypeDef>, cctor: &Entry<Method>| {
+        incomplete.extend(owner.get().fields.iter().cloned());
+        if let Some(body) = cctor.get().body.as_ref() {
             for insn in &body.instructions {
                 if insn.opcode == OpCode::Stsfld {
                     if let Operand::Token(token) = &insn.operand {
-                        if let Some(f) = resolve_field(token) {
-                            incomplete.insert(f);
-                        }
+                        incomplete.extend(resolve_field(token));
                     }
                 }
+            }
+        }
+    };
+
+    for cctor in &cctors {
+        let Some(owner) = cctor.get().declaring_type.upgrade() else {
+            continue;
+        };
+        if statics.is_initialized(&owner) {
+            continue; // already run, as another `.cctor`'s dependency
+        }
+        statics.mark_initialized(&owner);
+        let completion = CctorCompletion::default();
+        let opts = VmOptions {
+            host: Host {
+                intrinsics: &intrinsics,
+                debug: Some(&completion),
+                ..Host::default()
+            },
+            purity: Purity::Strict,
+            init_types: true,
+            ..VmOptions::default()
+        };
+        interp::run_method_with_options(cctor, &[], statics, opts);
+        if !completion.completed.get() {
+            taint(&owner, cctor);
+        }
+    }
+    // A `.cctor` run as a dependency records its own failure in the store.
+    for cctor in &cctors {
+        if let Some(owner) = cctor.get().declaring_type.upgrade() {
+            if statics.initializer_failed_in(&owner, &[]) {
+                taint(&owner, cctor);
             }
         }
     }
@@ -483,8 +507,8 @@ fn run_initializers(
 /// (`depth == 0`) — i.e. the `.cctor` ran to completion rather than bailing
 /// partway. The interpreter calls [`step`](DebugHook::step) with each instruction
 /// *before* it executes, so seeing a depth-0 `ret` means it is about to return
-/// cleanly. (With `init_types` off, as here, the cctor is the only depth-0 frame;
-/// its in-module calls run deeper.)
+/// cleanly. (The `.cctor` is the only depth-0 frame; its in-module calls, and
+/// the `.cctor`s of the types it initializes, run deeper.)
 #[derive(Default)]
 struct CctorCompletion {
     completed: Cell<bool>,
@@ -505,6 +529,9 @@ struct DecrypterResolver<'a> {
     statics: RefCell<StaticStore>,
     folded: Cell<usize>,
     resources: ModuleResources<'a>,
+    /// Statics whose value at a call isn't the initialized one (written at
+    /// runtime, by another assembly, or left by an incomplete `.cctor`).
+    unstable: HashSet<Entry<Field>>,
 }
 
 impl inline::CallResolver for DecrypterResolver<'_> {
@@ -519,6 +546,14 @@ impl inline::CallResolver for DecrypterResolver<'_> {
         if !method.is_static() || writes_static(body) {
             return None;
         }
+        // Nor one whose result depends on a static that changes at runtime.
+        let reads_unstable = body.instructions.iter().any(|i| {
+            i.opcode == OpCode::Ldsfld
+                && static_field(i).is_some_and(|f| self.unstable.contains(&f))
+        });
+        if reads_unstable {
+            return None;
+        }
         // Strict: a decrypter that prints, reads the environment or reaches an
         // unmodeled call can't be replaced by the value one run computed.
         let opts = VmOptions {
@@ -527,6 +562,7 @@ impl inline::CallResolver for DecrypterResolver<'_> {
                 ..Host::default()
             },
             purity: Purity::Strict,
+            init_types: true,
             ..VmOptions::default()
         };
         let result =
@@ -650,18 +686,22 @@ mod tests {
     fn bailed_cctor_taints_its_partial_stores_but_completed_does_not() {
         let mut module = bare_module();
 
-        // H::.cctor: F = 999; if (G) {} else { F = 42; }  — G is never written, so
-        // the interpreter cannot resolve the `brtrue` and bails, leaving F = 999.
+        // H::.cctor: F = 999; if (Environment.ProcessorCount != 0) {} else { F = 42; }
+        // — the strict run stops at the environment read, leaving F = 999.
+        let cpus = module
+            .import_well_known_method(hao::prelude::well_known::WellKnownMethod::Environment(
+                hao::prelude::well_known::EnvironmentMethod::GetProcessorCount,
+            ))
+            .unwrap();
         let holder = module.add_static_class("", "H").unwrap();
         let f = int_static(&holder, "F");
-        let g = int_static(&holder, "G");
         holder.add_method(cctor_method(Emitter::build({
-            let (f, g) = (f.clone(), g.clone());
+            let f = f.clone();
             move |e| {
                 let done = e.label();
                 e.ldc_i4(999);
                 e.stsfld(f.clone());
-                e.ldsfld(g.clone()); // unknown -> `brtrue` cannot be decided
+                e.call(&cpus); // impure -> the run stops here
                 e.branch(OpCode::Brtrue, done);
                 e.ldc_i4(42);
                 e.stsfld(f.clone());

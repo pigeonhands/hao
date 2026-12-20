@@ -17,11 +17,12 @@
 //! changes nothing (bounded by [`max_rounds`](Group::max_rounds)), so one member's
 //! work (unflattening, decryption) can unlock another's (MBA folding).
 
+use hao::dotnet::entries::TypeDef;
 use hao::Module;
 
 use crate::deobfuscators::generic::{
-    Cflow, Cleanup, DeadCode, Inline, Mba, ProxyInline, PruneLocals, StringDecrypt, Unflatten,
-    Unpack,
+    Cflow, Cleanup, DeadCode, Inline, Mba, ProxyInline, PruneLocals, StringDecrypt,
+    StringDecryptTrusting, Unflatten, Unpack,
 };
 use crate::deobfuscators::Deobfuscator;
 use crate::engine::blocks::{method_arg_types, Blocks, FIXPOINT_ROUND_LIMIT};
@@ -250,7 +251,21 @@ pub fn simplify_methods(module: &Module) -> bool {
 /// stand-alone pipeline built-in (even on a module no protector claims) rather
 /// than inside this per-protector engine.
 pub fn generic_engine() -> Group {
-    let mut group = Group::new("generic").with(Unpack).with(StringDecrypt);
+    generic_engine_from(Group::new("generic").with(Unpack).with(StringDecrypt))
+}
+
+/// [`generic_engine`] for a protector whose injected scaffolding types
+/// `protector_type` recognises: string decryption folds their statics even
+/// when public ([`StringDecryptTrusting`]).
+pub fn generic_engine_trusting(protector_type: fn(&TypeDef) -> bool) -> Group {
+    generic_engine_from(
+        Group::new("generic")
+            .with(Unpack)
+            .with(StringDecryptTrusting { protector_type }),
+    )
+}
+
+fn generic_engine_from(mut group: Group) -> Group {
     for leaf in default_block_leaves() {
         group = group.with_boxed(leaf);
     }

@@ -11,6 +11,7 @@
 //!   (`engine::proxies`).
 
 use hao::dotnet::il::OpCode;
+use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::pipeline::Protection;
 use hao_obf::{BuiltinProtection, Obfuscator};
@@ -83,8 +84,9 @@ fn default_obf() -> Obfuscator {
         .with_seed(1)
 }
 
-/// `static class Program { static string[] Messages; static string Lookup(int
-/// code) { if (code < 0) return "nope"; return Messages[code]; } }` — a branch
+/// `static class Program { static string[] Messages = new string[1]; static
+/// string Lookup(int code) { if (code < 0) return "nope"; return
+/// Messages[code]; } }` — a branch
 /// (→ flattening → a dead state local), a static-field read (→ field proxy) and a
 /// string literal (→ the constants pass, whose injected `HaoStrings` lets the
 /// pipeline recognise hao-obf).
@@ -107,6 +109,18 @@ fn module_with_field_branch_and_string() -> Module {
             ty: TypeSig::sz_array(TypeSig::STRING),
         },
     ));
+    // Assigned, so the read is not of a never-written static (which is null
+    // for good, and folded as such).
+    let string = m.corlib_type(SystemType::String).unwrap();
+    program.add_method(Method::new_cctor().with_body(Emitter::build({
+        let messages = messages.clone();
+        move |e| {
+            e.ldc_i4(1);
+            e.newarr(string.clone());
+            e.stsfld(messages.clone());
+            e.ret();
+        }
+    })));
     let lookup = program.add_method(
         Method::public_static(
             "Lookup",
