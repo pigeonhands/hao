@@ -84,7 +84,10 @@ fn default_to_string(ty: &Entry<TypeDef>) -> Option<String> {
         if overrides {
             return None;
         }
-        next = def.extends.as_ref().and_then(|base| base.resolve());
+        next = def
+            .extends
+            .as_ref()
+            .and_then(|base| base.resolve_definition());
     }
     Some(name)
 }

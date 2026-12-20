@@ -366,7 +366,7 @@ assert_eq!(result, Some(Value::I32(42)));
 ```
 
 A `callvirt` runs the override for the receiver's own type. It is found through the receiver's
-base types, its interface implementations (by name or by explicit `.override`) and the slots a
+base types (a generic one too, as in `class Leaf : Mid<int>`), its interface implementations (by name or by explicit `.override`) and the slots a
 `newslot` method starts. That includes an in-module override of a BCL virtual, such as
 `ToString` or `Exception.Message`.
 

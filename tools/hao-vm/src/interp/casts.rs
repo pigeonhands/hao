@@ -118,7 +118,15 @@ fn derives_from(ty: &Entry<TypeDef>, target: &TypeDefOrRef) -> Option<bool> {
         level = match &def.extends {
             Some(base) if same(base) => return Some(true),
             Some(base) => {
-                let next = base.resolve();
+                // A generic base written with the type's own parameters
+                // (`class D<T> : B<T>`) can't be compared by name with a
+                // target instance (`B<int>`), so a miss decides nothing.
+                if let TypeDefOrRef::TypeSpec(spec) = base {
+                    if spec.get().signature.is_open() {
+                        unresolved = true;
+                    }
+                }
+                let next = base.resolve_definition();
                 if next.is_none() && !base.is_system_type(SystemType::Object) {
                     match bcl_exception(base) {
                         // A BCL exception base: its ancestors are known.

@@ -973,7 +973,14 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
         // An instance of an in-module generic struct, which keeps its
         // arguments for its fields' defaults and its methods.
         TypeSig::GenericInst { generic, args } => match &**generic {
-            TypeSig::ValueType(TypeDefOrRef::TypeDef(td)) if !td.get().is_enum() => {
+            // An enum nested in a generic type is generic itself
+            // (`Outer<T>.Flags`): still its underlying integer.
+            TypeSig::ValueType(ty @ TypeDefOrRef::TypeDef(td)) if td.get().is_enum() => {
+                crate::enums::underlying(ty)
+                    .map(|p| zero_default(&TypeSig::Primitive(p)))
+                    .unwrap_or(Value::Unknown)
+            }
+            TypeSig::ValueType(TypeDefOrRef::TypeDef(td)) => {
                 let mut state = ObjectState::new(td.clone());
                 state.type_args = args.clone();
                 state.into_object()

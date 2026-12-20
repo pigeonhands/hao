@@ -288,10 +288,10 @@ pub(super) fn identity_equality(
         if overrides {
             return false;
         }
-        current = match &td.extends {
-            Some(TypeDefOrRef::TypeDef(base)) => Some(base.clone()),
-            _ => None,
-        };
+        current = td
+            .extends
+            .as_ref()
+            .and_then(TypeDefOrRef::resolve_definition);
     }
     true
 }

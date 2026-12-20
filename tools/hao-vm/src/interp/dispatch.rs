@@ -79,13 +79,16 @@ impl Named {
     }
 }
 
-/// The receiver's type and its in-module base types, most derived first.
+/// The receiver's type and its in-module base types, most derived first,
+/// generic bases (`class NetInt : NetField<int>`) included.
 fn chain(ty: Entry<TypeDef>) -> Vec<Entry<TypeDef>> {
     let mut chain = vec![ty];
-    while let Some(base) = chain
-        .last()
-        .and_then(|t| t.get().extends.as_ref().and_then(TypeDefOrRef::resolve))
-    {
+    while let Some(base) = chain.last().and_then(|t| {
+        t.get()
+            .extends
+            .as_ref()
+            .and_then(TypeDefOrRef::resolve_definition)
+    }) {
         if chain.contains(&base) {
             break;
         }
