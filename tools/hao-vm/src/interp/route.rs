@@ -97,6 +97,16 @@ pub(super) fn ask_intrinsic<'c>(
 ) -> Asked {
     let intrinsics = reentry.opts.host.intrinsics;
     let base = call.emu.mark_args(insn.arg_count().unwrap_or(0));
+    // A struct passed by value is the callee's own copy: a handler that keeps
+    // it (a collection's `Add`) mustn't share the caller's storage. The
+    // receiver of an instance method is passed by reference.
+    let receiver = matches!(ask, Ask::Call) && insn.call_sig().is_some_and(|s| s.has_this());
+    let first_copied = base + usize::from(receiver);
+    for arg in call.emu.stack.iter_mut().skip(first_copied) {
+        if matches!(arg, Value::Object(_)) {
+            *arg = std::mem::replace(arg, Value::Unknown).value_copy();
+        }
+    }
     let mut call = call.with_reentry(reentry);
     let answer = match ask {
         Ask::Call => intrinsics.call(method, &mut call),

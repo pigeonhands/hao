@@ -44,10 +44,13 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
             if !copyable(&src.borrow(), &dst.borrow()) {
                 return None;
             }
-            let slice = src
+            // Each struct element is copied, not shared between the arrays.
+            let slice: Vec<Value> = src
                 .borrow()
                 .get(src_at..src_at.checked_add(length)?)?
-                .to_vec();
+                .iter()
+                .map(|item| item.clone().value_copy())
+                .collect();
             dst.borrow_mut()
                 .get_mut(dst_at..dst_at.checked_add(length)?)?
                 .clone_from_slice(&slice);
@@ -116,14 +119,19 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
             }
             let value = emu.pop();
             let a = array(emu.pop())?;
-            a.borrow_mut().fill(value);
+            for slot in a.borrow_mut().iter_mut() {
+                *slot = value.clone().value_copy();
+            }
         }
         A::Clone => {
             let a = array(pop_deref(emu))?;
-            if is_struct(&a.borrow()) {
-                return None;
+            // An array of unknown element type isn't cloned.
+            a.borrow().elem.as_ref()?;
+            // A shallow copy: references are shared, structs copied.
+            let mut copy = a.borrow().clone();
+            for item in copy.iter_mut() {
+                *item = std::mem::replace(item, Value::Unknown).value_copy();
             }
-            let copy = a.borrow().clone();
             emu.push(Value::Array(std::rc::Rc::new(std::cell::RefCell::new(
                 copy,
             ))));
@@ -134,11 +142,14 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
 
 /// Whether `Array.Copy` moves elements between these arrays unchanged: the same
 /// element type, or either side not a primitive (references copy as they are).
-/// Structs are excluded: their elements are objects here, and copying one must
-/// not leave both arrays sharing it.
+/// Struct arrays copy between arrays of the same struct (each element
+/// copied, not shared).
 fn copyable(src: &ArrayData, dst: &ArrayData) -> bool {
     if is_struct(src) || is_struct(dst) {
-        return false;
+        return match (&src.elem, &dst.elem) {
+            (Some(a), Some(b)) => crate::member_resolve::same_type_sig(a, b),
+            _ => false,
+        };
     }
     match (&src.elem, &dst.elem) {
         (Some(TypeSig::Primitive(a)), Some(TypeSig::Primitive(b))) => {
