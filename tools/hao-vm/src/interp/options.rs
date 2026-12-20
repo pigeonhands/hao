@@ -65,6 +65,32 @@ pub trait EnvProvider {
     fn new_line(&self) -> String {
         "\n".to_owned()
     }
+
+    /// The UTC time `DateTime.UtcNow` reads (and `Now` and `Today`, through
+    /// [`local_utc_offset_ticks`](Self::local_utc_offset_ticks)), in ticks
+    /// since 0001-01-01: 2000-01-01T00:00:00Z by default, so a run is
+    /// repeatable.
+    fn utc_now_ticks(&self) -> i64 {
+        630_822_816_000_000_000
+    }
+
+    /// How far local time is ahead of UTC, in ticks: `Now`, `ToLocalTime`
+    /// and `ToUniversalTime` apply it. 0 by default, a machine on UTC.
+    fn local_utc_offset_ticks(&self) -> i64 {
+        0
+    }
+
+    /// The bytes (`ToByteArray`'s order) of the `sequence`th `Guid.NewGuid`
+    /// of a run, counting from 0. By default a version-4 GUID holding
+    /// `sequence + 1` in its last bytes, so the first is
+    /// `00000000-0000-4000-8000-000000000001`: distinct and repeatable.
+    fn new_guid(&self, sequence: u64) -> [u8; 16] {
+        let mut bytes = [0; 16];
+        bytes[7] = 0x40;
+        bytes[8] = 0x80;
+        bytes[10..].copy_from_slice(&(sequence + 1).to_be_bytes()[2..]);
+        bytes
+    }
 }
 
 /// The environment [`DefaultIntrinsics::default`] uses: every [`EnvProvider`]

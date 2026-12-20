@@ -36,6 +36,7 @@ mod constrained;
 mod delegates;
 mod dispatch;
 mod eh;
+mod faults;
 mod gate;
 mod generics;
 mod indirect;
@@ -215,6 +216,53 @@ pub struct VmReport {
     /// Things the run did that are allowed but likely mistakes, in the order
     /// encountered. They don't stop the run.
     pub warnings: Vec<VmWarning>,
+    /// Where the run stopped: the first instruction that couldn't be
+    /// interpreted, in the innermost frame (its callers stop because it did).
+    pub stop: Option<Box<StopSite>>,
+}
+
+/// The instruction a run stopped on (see [`VmReport::stop`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct StopSite {
+    /// The method it is in, as `Namespace.Type::Name`; empty for a body run
+    /// without a method.
+    pub method: String,
+    /// Its index in the method body's instructions.
+    pub index: usize,
+    /// Its opcode.
+    pub opcode: OpCode,
+    /// For an instruction that names a member (`call`, `newobj`, `ldfld`,
+    /// `ldsfld`, …), that member as `Namespace.Type::Name`: the call that
+    /// couldn't be run, or the field that couldn't be read.
+    pub callee: Option<String>,
+}
+
+impl StopSite {
+    fn at(method: Option<&Entry<Method>>, index: usize, insn: &Instruction) -> Self {
+        let callee = match &insn.operand {
+            Operand::Token(token) => Some(token.display_name()),
+            _ => None,
+        };
+        StopSite {
+            method: method.map_or_else(String::new, |m| {
+                MemberToken::Method(m.clone()).display_name()
+            }),
+            index,
+            opcode: insn.opcode,
+            callee,
+        }
+    }
+}
+
+impl std::fmt::Display for StopSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} [{}] {:?}", self.method, self.index, self.opcode)?;
+        match &self.callee {
+            Some(callee) => write!(f, " {callee}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A BCL call the run had no model for (see [`VmReport::unmodeled_calls`]).
@@ -769,7 +817,12 @@ fn drive(
             Step::Advance => eh::Resume::At(pc + 1),
             Step::Jump(to) => eh::Resume::At(to),
             Step::Return(v) => return Exit::Return(v),
-            Step::Bail => return Exit::Bail,
+            Step::Bail => {
+                if report.stop.is_none() {
+                    report.stop = Some(Box::new(StopSite::at(frame.method.as_ref(), pc, insn)));
+                }
+                return Exit::Bail;
+            }
             Step::Throw(exception) => {
                 eh.throw(handlers, pc, exception, std::mem::take(&mut pending), emu)
             }

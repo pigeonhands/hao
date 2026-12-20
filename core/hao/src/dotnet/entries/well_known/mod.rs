@@ -34,6 +34,9 @@ mod framework;
 mod method;
 pub use method::*;
 
+mod value_methods;
+pub use value_methods::*;
+
 /// Whether the signature type `sig` is the registry type `ty`: a class or value
 /// type of that namespace and name, its generic arity (`` List`1 ``) ignored.
 /// The derived `matches_params` of a method registry compares named parameter

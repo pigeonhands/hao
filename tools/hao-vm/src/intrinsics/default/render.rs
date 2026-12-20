@@ -49,6 +49,8 @@ pub(super) fn render_object(value: &Value) -> Option<String> {
         Value::Str(s) => Some(s.clone()),
         Value::Null => Some(String::new()),
         Value::Boxed(b) if matches!(b.value, Value::Object(_)) => render_object(&b.value),
+        Value::Boxed(b) if matches!(b.value, Value::Bcl(_)) => render_object(&b.value),
+        Value::Bcl(value) => super::system::render_value_struct(value),
         Value::Boxed(b) => match &b.ty {
             BoxedType::Primitive(p) => render(&b.value, &TypeSig::Primitive(*p)),
             BoxedType::ValueType(ty) => crate::enums::to_string(ty, &b.value),
@@ -84,7 +86,10 @@ fn default_to_string(ty: &Entry<TypeDef>) -> Option<String> {
         if overrides {
             return None;
         }
-        next = def.extends.as_ref().and_then(|base| base.resolve());
+        next = def
+            .extends
+            .as_ref()
+            .and_then(|base| base.resolve_definition());
     }
     Some(name)
 }

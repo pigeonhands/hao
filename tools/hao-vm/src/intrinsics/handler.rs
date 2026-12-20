@@ -49,6 +49,17 @@ pub struct Thrown {
     pub(crate) pending: Vec<Suspended>,
 }
 
+impl Thrown {
+    /// An exception the handler throws itself, as the modeled method would
+    /// (an `ArgumentOutOfRangeException` for a date out of range, …).
+    pub fn new(exception: Value) -> Self {
+        Thrown {
+            exception,
+            pending: Vec::new(),
+        }
+    }
+}
+
 impl std::fmt::Debug for Thrown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Thrown")
@@ -118,6 +129,13 @@ impl<'c> IntrinsicCall<'c> {
             reentry: Some(reentry),
             ..self
         }
+    }
+
+    /// The sequence number of this run's next `Guid.NewGuid`, for
+    /// [`EnvProvider::new_guid`](crate::EnvProvider::new_guid); `None`
+    /// outside a run.
+    pub(crate) fn next_guid_sequence(&mut self) -> Option<u64> {
+        Some(self.reentry.as_mut()?.statics.next_guid_sequence())
     }
 
     /// Runs `delegate` (a delegate or function pointer) on `args`, the way

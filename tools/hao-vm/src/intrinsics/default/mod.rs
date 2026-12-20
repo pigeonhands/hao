@@ -32,8 +32,8 @@ pub use collections::{Dictionary, HashSet, List, Queue, Stack};
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{
-    ArrayMethod, ExceptionConstructor, MemoryStreamMethod, StringBuilderMethod, StringMethod,
-    WellKnownField, WellKnownMethod, WellKnownNamespace,
+    ArrayMethod, ExceptionConstructor, GuidMethod, MemoryStreamMethod, StringBuilderMethod,
+    StringMethod, WellKnownField, WellKnownMethod, WellKnownNamespace,
 };
 
 use crate::emul::Emulator;
@@ -127,6 +127,10 @@ impl Intrinsics for DefaultIntrinsics<'_> {
         if let WellKnownMethod::Enumerable(method) = method {
             return linq::call(method, call);
         }
+        // NewGuid counts the GUIDs the run made, which only the call reaches.
+        if let WellKnownMethod::Guid(GuidMethod::NewGuid) = method {
+            return system::new_guid(call, self.env);
+        }
         if let Some(answer) = linq::enumeration(method, call) {
             return answer;
         }
@@ -194,6 +198,9 @@ impl Intrinsics for DefaultIntrinsics<'_> {
             return answer(
                 exceptions::construct(ctor.exception, callee, emu).map(|()| Intrinsic::Applied),
             );
+        }
+        if let Some(answered) = system::construct(method, emu, self) {
+            return answer(answered);
         }
         let effect = match method {
             W::MemoryStream(

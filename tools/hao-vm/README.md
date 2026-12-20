@@ -48,7 +48,9 @@ it. A vararg P/Invoke isn't made.
 
 BCL methods have no IL to run, so the run's intrinsics handler answers for them (see
 [Intrinsics](#intrinsics--change-how-bcl-members-behave)); by default the environment is fixed
-(`Environment.ProcessorCount` is 1, `Environment.NewLine` is `"\n"`) and nothing reads files.
+(`Environment.ProcessorCount` is 1, `Environment.NewLine` is `"\n"`, the clock reads
+2000-01-01T00:00:00Z on a machine set to UTC, `Guid.NewGuid()` counts up from
+`00000000-0000-4000-8000-000000000001`) and nothing reads files.
 
 ## Abstract emulation — fold a straight-line run
 
@@ -138,6 +140,40 @@ let body = Emitter::build(|e| {
 assert_eq!(eval(&body, &[Value::I32(5)]), Some(Value::I32(10))); // 0+1+2+3+4
 ```
 
+A run that stops says where. `VmReport::stop` is the first instruction that couldn't be
+interpreted, in the innermost frame: a branch on a value that isn't known, or a call the model
+can't answer, with the member it names.
+
+```rust
+use hao::dotnet::il::{Emitter, OpCode};
+use hao::prelude::*;
+use hao_vm::{run_method_reported_with, StaticStore, Value, VmOptions};
+
+// static int Branch(bool flag) => flag ? 2 : 1;
+let mut module = Module::new("Stops", ModuleKind::Dll, TargetRuntime::NetCore(9));
+let holder = module.add_static_class("Stops", "Holder").unwrap();
+let body = Emitter::build(|e| {
+    let taken = e.label();
+    e.ldarg(0).branch(OpCode::Brtrue, taken);
+    e.ldc_i4(1).ret();
+    e.mark(taken);
+    e.ldc_i4(2).ret();
+});
+let method = holder.add_method(
+    Method::public_static("Branch", MethodSig::new_static(TypeSig::INT32, vec![TypeSig::BOOL]))
+        .with_body(body),
+);
+let (_, report) =
+    run_method_reported_with(&method, &[Value::Unknown], &mut StaticStore::new(), VmOptions::default())
+        .unwrap();
+let stop = report.stop.unwrap();
+assert_eq!(stop.to_string(), "Stops.Holder::Branch [1] Brtrue");
+```
+
+A value that isn't known doesn't stop a run by itself. An unmodeled call's result, or an
+in-module method's result that isn't known, is pushed as `Unknown`, and the run goes on until
+something depends on it: a branch on it, an index from it, a call it is the receiver of.
+
 ## Capabilities — sandbox, override, trace
 
 A `Vm` decides, per opcode, how a run handles it, and you install it through
@@ -204,7 +240,8 @@ let opts = VmOptions {
 To model a member differently, or one the default doesn't, implement `Intrinsics`: answer
 what you handle, pass the rest to a `DefaultIntrinsics`. An answer is an `Intrinsic`: a
 `Value` to push, `Applied` (the handler did its own stack effect), `Unhandled` (the call
-takes the unmodeled path and yields `Unknown`), or `Unevaluable` (the run stops). An
+takes the unmodeled path and yields `Unknown`), `Unevaluable` (the run stops), or `Threw` with
+a `Thrown` (`Thrown::new(exception)` for an exception the handler throws itself). An
 `Unhandled` answer undoes whatever the handler popped or pushed, so a handler can take its
 arguments first and decide after. The handler gets the whole stack; one that leaves it at a
 depth the call's signature doesn't account for is not stopped, but recorded in
@@ -332,7 +369,7 @@ assert_eq!(result, Some(Value::I32(42)));
 ```
 
 A `callvirt` runs the override for the receiver's own type. It is found through the receiver's
-base types, its interface implementations (by name or by explicit `.override`) and the slots a
+base types (a generic one too, as in `class Leaf : Mid<int>`), its interface implementations (by name or by explicit `.override`) and the slots a
 `newslot` method starts. That includes an in-module override of a BCL virtual, such as
 `ToString` or `Exception.Message`.
 
@@ -407,7 +444,9 @@ A run is single-threaded:
 ## Static fields of the BCL
 
 An `ldsfld` of a well-known BCL field reads its value: `String.Empty`, `Boolean.TrueString`/
-`FalseString`, `BitConverter.IsLittleEndian`, `IntPtr.Zero`/`UIntPtr.Zero` and `Type.EmptyTypes`.
+`FalseString`, `BitConverter.IsLittleEndian`, `IntPtr.Zero`/`UIntPtr.Zero`, `Type.EmptyTypes`,
+`decimal.Zero`/`One`/`MinusOne`/`MinValue`/`MaxValue`, `DateTime.MinValue`/`MaxValue`/`UnixEpoch`,
+`TimeSpan.Zero`/`MinValue`/`MaxValue` and `Guid.Empty`.
 A static field of any other type outside the module reads as unknown, as an unmodeled call's
 result does. Neither needs a static store, so pure evaluation reads them too.
 
@@ -428,7 +467,8 @@ a type the VM can't see, such as a BCL interface. An unknown value passes throug
 `isinst` tells a boxed `int` from a boxed `char` or `bool`, as the runtime does. `unbox.any`
 gives the value back when the box holds that type, or an enum's underlying type (the runtime
 allows both). It throws `InvalidCastException` for any other type, and `NullReferenceException`
-for `null`. A boxed primitive renders by its own type through `ToString`, `String.Format`,
+for `null`. A `decimal`, `DateTime`, `TimeSpan` or `Guid` boxes the same way. A boxed primitive renders by its
+own type through `ToString`, `String.Format`,
 `Concat(object)` and `StringBuilder.Append(object)`, and `Convert.ToInt32(object)` and the like
 read it the same way.
 
@@ -504,7 +544,9 @@ from the runtime and stop the run instead:
 BCL exceptions are modeled: `new InvalidOperationException("…")`, `Exception.Message`, and the
 hierarchy a `catch (ArgumentException)` matches against. An in-module exception type keeps the
 message its base constructor got. The runtime's own faults throw too: a failed cast, `throw
-null`, integer division by zero, and overflow in checked arithmetic and conversions.
+null`, integer division by zero, overflow in checked arithmetic and conversions, a field,
+virtual call or array element of `null` (`NullReferenceException`), and an array index out of
+range (`IndexOutOfRangeException`).
 
 `catch (Exception)` and `catch (object)` take any exception, even one whose value the VM doesn't
 know, such as the result of an unmodeled call. A more specific `catch` stops the run on such an
@@ -515,7 +557,8 @@ exception, since the VM can't tell whether it matches. An exception nothing catc
 ## Math and conversions
 
 `Math` covers `Max`, `Min`, `Abs`, `Sign`, `Clamp`, `DivRem`, `BigMul`, `Floor`, `Ceiling`,
-`Truncate`, `Sqrt` and `Round` (with digits and `MidpointRounding`). `Convert` covers the
+`Truncate`, `Sqrt` and `Round` (with digits and `MidpointRounding`), with their `decimal`
+overloads (see [Decimals, dates, time spans and GUIDs](#decimals-dates-time-spans-and-guids)). `Convert` covers the
 checked integer, `char`, `bool` and `double` conversions, plus base 2/8/16 text and base64.
 `BitConverter` covers `GetBytes`, the `To*` readers, `ToString(byte[])` and the
 `DoubleToInt64Bits` family. `System.Numerics.BitOperations` covers counts, `Log2` and
@@ -581,6 +624,50 @@ reaches any of these:
 - `Char` classification or case mapping of a non-ASCII character, which .NET decides by
   Unicode category.
 
+## Decimals, dates, time spans and GUIDs
+
+`decimal`, `DateTime`, `TimeSpan` and `Guid` are values (`Value::Bcl(BclValue)`), copied on assignment
+like the structs they stand for. A local of any of them starts at its `default`, and a
+constructor works as `newobj` or on the local's address, as C# calls it. A `decimal` literal
+works too: C# emits it as `new decimal(lo, mid, hi, isNegative, scale)` or a read of
+`decimal.Zero`/`One`/`MinusOne`.
+
+`decimal` arithmetic, comparison, rounding (`Round` with places and `MidpointRounding`,
+`Floor`, `Ceiling`, `Truncate`), the conversions to and from the integer types, `double` and
+`float`, `GetBits`, `GetHashCode` and `Parse`/`TryParse` (the invariant culture's
+`NumberStyles.Number`) match .NET 9 result for result, scales included: `1.10m + 2.205m` is
+`3.305`, `10m / 4` is `2.5`, `4.00m / 2` is `2.00`, and `(decimal)(1.0 / 3)` keeps 15 digits.
+Past the range they throw `OverflowException`, and dividing by zero `DivideByZeroException`.
+`ToString()` writes every place of the scale; a format other than `G` depends on the culture,
+so its text is unknown.
+
+For dates and spans: Their constructors, components,
+`Add…`/`Subtract`, operators, `Compare`/`Equals`/`GetHashCode`, `DaysInMonth`/`IsLeapYear`,
+`ToBinary`/`FromBinary`, `SpecifyKind` and `ToLocalTime`/`ToUniversalTime` of `DateTime` and
+`TimeSpan` compute what .NET 9 computes, down to how `AddDays(1.5)` truncates and which
+exception a date out of range throws.
+
+The clock comes from the `EnvProvider`: `utc_now_ticks` for `UtcNow`, and
+`local_utc_offset_ticks` for `Now`, `Today` and the conversions. Their defaults,
+2000-01-01T00:00:00Z and an offset of 0, keep a run repeatable.
+
+Formatting writes what doesn't depend on the culture: `TimeSpan`'s constant format (`c`, and
+`ToString()`), its custom formats, `DateTime`'s `o`, `s`, `u` and `R` formats, and custom date
+formats built from numbers (`yyyy-MM-dd HH:mm:ss.fff`, with the invariant `:` and `/`). The
+culture's own patterns (`DateTime.ToString()`, `"d"`, `"G"`), month and day names and AM/PM give
+an `Unknown` string, and the run goes on. A format .NET rejects throws `FormatException`.
+
+A `Guid` holds its 16 bytes in `ToByteArray`'s order. Its constructors (from a string, bytes,
+or the integer groups), `Parse`/`TryParse` of the `D`, `N`, `B`, `P` and `X` forms,
+`ToString` in each of them, `ToByteArray`, `CompareTo` (the groups as unsigned numbers),
+`Equals` and `GetHashCode` give what .NET 9 gives. `NewGuid` asks the `EnvProvider`'s
+`new_guid(sequence)`, where `sequence` counts the GUIDs made since the static store was
+created, so each call differs and a run repeats; by default it is a version-4 GUID holding
+`sequence + 1`.
+
+Each member is a pure function of its inputs, so an unknown value gives an unknown result and
+the run goes on until something depends on it.
+
 ## Running a decoder with shared static state
 
 [`eval_with_statics`] runs a method against a persistent static-field store, so a type's
@@ -616,6 +703,9 @@ are not modeled.
 Runnable, each building its module in memory with `hao`:
 
 - `cargo run -p hao-vm --example evaluate` — abstract emulation and concrete interpretation.
+- `cargo run -p hao-vm --release --example corpus -- <assembly.dll>` — run every method of an
+  assembly on default arguments, sandboxed, and rank why runs stop: a measured list of what to
+  model next. `--method Type::Name` prints one method's report.
 - `cargo run -p hao-vm --example objects` — construct, mutate and read an in-module object.
 - `cargo run -p hao-vm --example capabilities` — sandbox by disabling opcodes, override/trace an
   opcode, and resolve a P/Invoke through an `ExternHandler` (add `--features native` to see

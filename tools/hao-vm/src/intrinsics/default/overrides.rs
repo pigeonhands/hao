@@ -34,10 +34,10 @@ pub(super) fn implements(ty: &Entry<TypeDef>, interface: SystemType) -> bool {
         if td.interfaces.iter().any(|i| named(&i.interface)) {
             return true;
         }
-        current = match &td.extends {
-            Some(TypeDefOrRef::TypeDef(base)) => Some(base.clone()),
-            _ => None,
-        };
+        current = td
+            .extends
+            .as_ref()
+            .and_then(TypeDefOrRef::resolve_definition);
     }
     false
 }

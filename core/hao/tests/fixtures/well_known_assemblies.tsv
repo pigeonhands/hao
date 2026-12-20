@@ -118,6 +118,7 @@ System.DBNull	System.Runtime	mscorlib
 System.DateTime	System.Runtime	mscorlib
 System.DateTimeKind	System.Runtime	mscorlib
 System.DateTimeOffset	System.Runtime	mscorlib
+System.DayOfWeek	System.Runtime	mscorlib
 System.Decimal	System.Runtime	mscorlib
 System.Delegate	System.Runtime	mscorlib
 System.Diagnostics.ConditionalAttribute	System.Runtime	mscorlib

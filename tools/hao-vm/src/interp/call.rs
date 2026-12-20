@@ -367,15 +367,10 @@ pub(super) fn invoke(
         // frame's locals would miss the copy back above.
         Exit::Throw(_, pending) if !pending.is_empty() && has_write_back => CallEval::Unevaluable,
         Exit::Throw(exception, pending) => CallEval::Threw(exception, pending),
-        // Reached `ret`: fold a known return value; an unknown return can't be
-        // folded. A void method that completed ran purely for its side effects.
-        Exit::Return(v) if returns_value => {
-            if v.is_known() {
-                CallEval::Value(v)
-            } else {
-                CallEval::Unevaluable
-            }
-        }
+        // Reached `ret`. A result that isn't known is pushed as `Unknown`, as
+        // an unmodeled call's is: whatever depends on it (a branch, an index)
+        // stops there, and whatever doesn't runs on.
+        Exit::Return(v) if returns_value => CallEval::Value(v),
         Exit::Return(_) => CallEval::Void,
     }
 }

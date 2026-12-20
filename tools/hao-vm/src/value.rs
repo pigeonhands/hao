@@ -241,6 +241,9 @@ pub enum Value {
     /// that remembers the type it was boxed as, for `unbox.any`, `isinst` and
     /// `ToString`. Equal to another box of the same type and value.
     Boxed(Rc<Boxed>),
+    /// A value of a BCL struct held by value (`DateTime`, `TimeSpan`),
+    /// copied on assignment like the struct it stands for.
+    Bcl(crate::BclValue),
 }
 
 /// The contents of a [`Value::TypedRef`].
@@ -271,6 +274,21 @@ pub enum BoxedType {
 }
 
 impl Value {
+    /// `default(T)` for `T` = `ty`, as the CLR zero-initializes a field or
+    /// local of that type: `0`, `0.0`, `null`, or a fresh instance of an
+    /// in-module struct. [`Value::Unknown`] for a type not modeled.
+    ///
+    /// ```
+    /// use hao::dotnet::signature::TypeSig;
+    /// use hao_vm::Value;
+    ///
+    /// assert_eq!(Value::default_of(&TypeSig::INT32), Value::I32(0));
+    /// assert_eq!(Value::default_of(&TypeSig::STRING), Value::Null);
+    /// ```
+    pub fn default_of(ty: &TypeSig) -> Value {
+        zero_default(ty)
+    }
+
     /// This value as assigning it stores it: an instance of a struct is
     /// copied, so a later write to one copy isn't seen through the other;
     /// anything else (a scalar, or a reference) is itself.
@@ -878,6 +896,7 @@ impl Value {
             | Value::TypedRef(_)
             | Value::StaticRef(_)
             | Value::Boxed(_)
+            | Value::Bcl(_)
             | Value::Unknown => return None,
         })
     }
@@ -911,7 +930,9 @@ pub(crate) fn element_default(ty: &TypeDefOrRef) -> Value {
                 S::Int64 | S::UInt64 | S::IntPtr | S::UIntPtr => Value::I64(0),
                 S::Single => Value::F64(0.0, FloatWidth::R4),
                 S::Double => Value::F64(0.0, FloatWidth::R8),
-                other if other.is_value_type() => Value::Unknown,
+                other if other.is_value_type() => {
+                    crate::BclValue::zero_of(ty).map_or(Value::Unknown, Value::Bcl)
+                }
                 _ => Value::Null,
             },
             Some(wk) if !wk.is_value_type() => Value::Null,
@@ -958,7 +979,14 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
         // An instance of an in-module generic struct, which keeps its
         // arguments for its fields' defaults and its methods.
         TypeSig::GenericInst { generic, args } => match &**generic {
-            TypeSig::ValueType(TypeDefOrRef::TypeDef(td)) if !td.get().is_enum() => {
+            // An enum nested in a generic type is generic itself
+            // (`Outer<T>.Flags`): still its underlying integer.
+            TypeSig::ValueType(ty @ TypeDefOrRef::TypeDef(td)) if td.get().is_enum() => {
+                crate::enums::underlying(ty)
+                    .map(|p| zero_default(&TypeSig::Primitive(p)))
+                    .unwrap_or(Value::Unknown)
+            }
+            TypeSig::ValueType(TypeDefOrRef::TypeDef(td)) => {
                 let mut state = ObjectState::new(td.clone());
                 state.type_args = args.clone();
                 state.into_object()
@@ -966,6 +994,8 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
             TypeSig::Class(_) => Value::Null,
             _ => Value::Unknown,
         },
+        // A BCL struct held by value: `DateTime`, `TimeSpan`.
+        TypeSig::ValueType(ty) => crate::BclValue::zero_of(ty).map_or(Value::Unknown, Value::Bcl),
         _ => Value::Unknown,
     }
 }

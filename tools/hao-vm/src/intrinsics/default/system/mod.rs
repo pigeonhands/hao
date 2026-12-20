@@ -1,6 +1,6 @@
 //! Core `System` intrinsics: `Math`, `Buffer`, `Array`, `String`, `Convert`,
-//! `BitConverter`, `Object`, `Char`, `Enum`, `Environment`, `Exception` and the
-//! integer types, plus `System.Numerics.BitOperations`. `IDisposable.Dispose` is
+//! `BitConverter`, `Object`, `Char`, `Enum`, `Environment`, `Exception`,
+//! `DateTime`, `TimeSpan` and the integer types, plus `System.Numerics.BitOperations`. `IDisposable.Dispose` is
 //! modeled by the collections module, with the enumerators it disposes.
 //!
 //! Overloads that share an implementation share an arm, which reads the call's
@@ -24,13 +24,34 @@ mod bits;
 mod buffer;
 mod char;
 mod convert;
+mod decimal;
 mod environment;
+mod guid;
 mod integer;
 mod math;
 mod number;
 mod string;
+mod time;
+mod value_struct;
 
+pub(crate) use guid::new_guid;
 pub(crate) use string::{newobj_string, pop_format_call};
+pub(crate) use value_struct::render as render_value_struct;
+
+/// A `newobj` of a `System` struct held by value (`new DateTime(…)`).
+pub(super) fn construct(
+    method: WellKnownMethod,
+    emu: &mut Emulator,
+    intrinsics: &DefaultIntrinsics,
+) -> Option<Option<Intrinsic>> {
+    Some(match method {
+        WellKnownMethod::Decimal(m) => decimal::call(m, emu, true),
+        WellKnownMethod::DateTime(m) => time::date_time::call(m, emu, true, intrinsics.env),
+        WellKnownMethod::TimeSpan(m) => time::time_span::call(m, emu, true),
+        WellKnownMethod::Guid(m) => guid::call(m, emu, true),
+        _ => return None,
+    })
+}
 
 /// A `System` (or `System.Numerics`) method.
 pub(super) fn call(
@@ -45,7 +66,10 @@ pub(super) fn call(
         integer::call(kind, member, emu, callee).map(|()| Intrinsic::Applied)
     };
     match method {
-        W::Math(m) => math::call(m, emu, callee),
+        W::Math(m) => match decimal::math(m, emu) {
+            Some(answer) => answer,
+            None => math::call(m, emu, callee),
+        },
         W::ArgIterator(m) => super::arg_iterator::call(m, emu),
         W::Environment(m) => Some(environment::call(m, intrinsics)),
         W::Exception(ExceptionMethod::GetMessage) => {
@@ -59,6 +83,10 @@ pub(super) fn call(
         W::Array(m) => array::call(m, emu, callee),
         W::String(m) => string::call(m, emu, callee),
         W::Char(m) => char::call(m, emu, callee),
+        W::Decimal(m) => decimal::call(m, emu, false),
+        W::DateTime(m) => time::date_time::call(m, emu, false, intrinsics.env),
+        W::TimeSpan(m) => time::time_span::call(m, emu, false),
+        W::Guid(m) => guid::call(m, emu, false),
         W::Int32(m) => integer(Kind::I32, member_of!(Int32Method, m), emu),
         W::Int64(m) => integer(Kind::I64, member_of!(Int64Method, m), emu),
         W::UInt32(m) => integer(Kind::U32, member_of!(UInt32Method, m), emu),
@@ -81,6 +109,7 @@ pub(super) fn call(
             Value::I32(n) => Value::Str(n.to_string()),
             Value::I64(n) => Value::Str(n.to_string()),
             Value::F64(n, _) => Value::Str(n.to_string()),
+            Value::Bcl(value) => value_struct::render(&value).map_or(Value::Unknown, Value::Str),
             _ => Value::Unknown,
         })),
         // `HasFlag(flag)`: (this & flag) == flag. Enum values model as integers.

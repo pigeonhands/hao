@@ -145,13 +145,15 @@ impl MemberToken {
 
     /// The method of registry `R` this token refers to, if any: its declaring
     /// type is one of `R::Declaring`'s, and its name (and, among overloads, its
-    /// parameters) one of the type's methods in `R`.
+    /// parameters and return type) one of the type's methods in `R`.
     pub fn registry_method<R: crate::dotnet::entries::well_known::MethodRegistry>(
         &self,
     ) -> Option<R> {
-        self.with_method_ref(|name, declaring: R::Declaring, sig| {
-            let params = sig.map_or(&[][..], |sig| &sig.params);
-            R::from_declaring_name_and_params(declaring, name, params)
+        self.with_method_ref(|name, declaring: R::Declaring, sig| match sig {
+            Some(sig) => {
+                R::from_declaring_name_and_signature(declaring, name, &sig.params, &sig.ret)
+            }
+            None => R::from_declaring_name_and_params(declaring, name, &[]),
         })?
     }
 

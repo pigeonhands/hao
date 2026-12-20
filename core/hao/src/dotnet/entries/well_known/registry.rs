@@ -124,4 +124,17 @@ pub trait MethodRegistry: Sized {
         name: &str,
         params: &[TypeSig],
     ) -> Option<Self>;
+
+    /// As [`Self::from_declaring_name_and_params`], and among overloads that
+    /// differ only in their return type, the one returning `ret`. By default
+    /// the return type isn't looked at; the derive overrides this.
+    fn from_declaring_name_and_signature(
+        declaring: Self::Declaring,
+        name: &str,
+        params: &[TypeSig],
+        ret: &TypeSig,
+    ) -> Option<Self> {
+        let _ = ret;
+        Self::from_declaring_name_and_params(declaring, name, params)
+    }
 }

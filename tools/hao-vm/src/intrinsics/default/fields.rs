@@ -2,12 +2,14 @@
 //! an `ldsfld` of one reads.
 
 use hao::dotnet::entries::well_known::{
-    BitConverterField, BooleanField, IntPtrField, StringField, TypeField, UIntPtrField,
-    WellKnownField,
+    BitConverterField, BooleanField, DateTimeField, DecimalField, GuidField, IntPtrField,
+    StringField, TimeSpanField, TypeField, UIntPtrField, WellKnownField,
 };
 
 use crate::intrinsics::Intrinsic;
 use crate::value::Value;
+use crate::BclValue;
+use rust_decimal::Decimal;
 
 /// The value of a catalog static field.
 pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
@@ -22,5 +24,29 @@ pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
             Value::I32(0)
         }
         WellKnownField::Type(TypeField::EmptyTypes) => Value::array(None, Vec::new()),
+        WellKnownField::DateTime(DateTimeField::MinValue) => Value::Bcl(BclValue::DateTime(0)),
+        WellKnownField::DateTime(DateTimeField::MaxValue) => {
+            Value::Bcl(BclValue::DateTime(3_155_378_975_999_999_999))
+        }
+        // 1970-01-01, a UTC time.
+        WellKnownField::DateTime(DateTimeField::UnixEpoch) => {
+            Value::Bcl(BclValue::DateTime(621_355_968_000_000_000 | 1 << 62))
+        }
+        WellKnownField::TimeSpan(TimeSpanField::Zero) => Value::Bcl(BclValue::TimeSpan(0)),
+        WellKnownField::TimeSpan(TimeSpanField::MaxValue) => {
+            Value::Bcl(BclValue::TimeSpan(i64::MAX))
+        }
+        WellKnownField::TimeSpan(TimeSpanField::MinValue) => {
+            Value::Bcl(BclValue::TimeSpan(i64::MIN))
+        }
+        // C# reads `0m`, `1m` and `-1m` from these.
+        WellKnownField::Decimal(field) => Value::Bcl(BclValue::Decimal(match field {
+            DecimalField::Zero => Decimal::ZERO,
+            DecimalField::One => Decimal::ONE,
+            DecimalField::MinusOne => Decimal::NEGATIVE_ONE,
+            DecimalField::MaxValue => Decimal::MAX,
+            DecimalField::MinValue => Decimal::MIN,
+        })),
+        WellKnownField::Guid(GuidField::Empty) => Value::Bcl(BclValue::Guid([0; 16])),
     })
 }
