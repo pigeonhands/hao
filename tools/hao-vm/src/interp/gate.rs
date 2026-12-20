@@ -22,6 +22,7 @@ pub fn is_interpretable_with_statics(body: &MethodBody) -> bool {
 pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
     body.instructions.iter().all(|i| {
         opcodes::is_value(i.opcode)
+                || opcodes::is_checked_conversion(i.opcode)
                 || opcodes::is_exception_flow(i.opcode)
                 || opcodes::is_array(i.opcode)
                 || opcodes::is_branch(i.opcode)

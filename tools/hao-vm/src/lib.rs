@@ -153,7 +153,7 @@ pub use ::native;
 pub use bcl_value::BclValue;
 pub use convert::{into_vm, IntoVmObject, IntoVmValue};
 pub use debug::{DebugAction, DebugHook, Frame};
-pub use emul::Emulator;
+pub use emul::{Emulator, Fault};
 #[cfg(feature = "std-fs")]
 pub use interp::StdFileIo;
 pub use interp::{

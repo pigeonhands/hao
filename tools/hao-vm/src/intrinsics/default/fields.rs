@@ -19,9 +19,9 @@ pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
         WellKnownField::Boolean(BooleanField::FalseString) => Value::Str("False".into()),
         // Every platform .NET runs on is little-endian.
         WellKnownField::BitConverter(BitConverterField::IsLittleEndian) => Value::I32(1),
-        // Native integers are modeled at 32 bits.
+        // Native integers are 64-bit.
         WellKnownField::IntPtr(IntPtrField::Zero) | WellKnownField::UIntPtr(UIntPtrField::Zero) => {
-            Value::I32(0)
+            Value::I64(0)
         }
         WellKnownField::Type(TypeField::EmptyTypes) => Value::array(None, Vec::new()),
         WellKnownField::DateTime(DateTimeField::MinValue) => Value::Bcl(BclValue::DateTime(0)),

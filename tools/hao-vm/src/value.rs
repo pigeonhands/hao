@@ -994,8 +994,12 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
             TypeSig::Class(_) => Value::Null,
             _ => Value::Unknown,
         },
-        // A BCL struct held by value: `DateTime`, `TimeSpan`.
-        TypeSig::ValueType(ty) => crate::BclValue::zero_of(ty).map_or(Value::Unknown, Value::Bcl),
+        // A primitive named by its type (`valuetype System.IntPtr`), or a BCL
+        // struct held by value: `DateTime`, `TimeSpan`.
+        TypeSig::ValueType(ty) => match elem_sig(ty) {
+            Some(primitive @ TypeSig::Primitive(_)) => zero_default(&primitive),
+            _ => crate::BclValue::zero_of(ty).map_or(Value::Unknown, Value::Bcl),
+        },
         _ => Value::Unknown,
     }
 }

@@ -1,6 +1,7 @@
 //! One instruction's built-in semantics, and the branch/compare helpers it uses.
 
 use super::*;
+use crate::emul::Fault;
 
 /// Executes one instruction's default semantics over the machine state (`emu`)
 /// and the run context (`ctx`), returning the [`Step`] the driver takes next.
@@ -254,9 +255,13 @@ pub(super) fn builtin_step_inner(
         // `sizeof T`: a primitive's size (`T` resolved through the frame's
         // instantiation). A struct's layout isn't modeled: unknown.
         OpCode::Sizeof => {
-            use hao::dotnet::signature::TypeSig;
+            use hao::dotnet::signature::{PrimitiveType, TypeSig};
             let size = casts::cast_target(insn)
                 .and_then(|ty| match TypeSig::of_type(&ty) {
+                    // Native integers and pointers are 64-bit.
+                    TypeSig::Primitive(PrimitiveType::I | PrimitiveType::U) | TypeSig::Ptr(_) => {
+                        Some(8)
+                    }
                     TypeSig::Primitive(p) => p.size(),
                     _ => None,
                 })
@@ -393,9 +398,6 @@ pub(super) fn builtin_step_inner(
                 report.not_modeled = Some(insn.opcode);
                 return None;
             }
-            if let Some(exception) = eh::arithmetic_fault(insn, emu) {
-                return Some(Step::Throw(exception));
-            }
             // Through a pointer into bytes, at the access's width.
             if let Some(done) = indirect::byte_access(insn, emu) {
                 done?;
@@ -419,7 +421,15 @@ pub(super) fn builtin_step_inner(
             {
                 return None;
             }
-            emu.emulate(insn);
+            if let Err(fault) = emu.try_emulate(insn) {
+                let exception = match fault {
+                    Fault::DivideByZero => SystemType::DivideByZeroException,
+                    Fault::Overflow => SystemType::OverflowException,
+                    // No exception and no value: the run can't go on.
+                    Fault::Unspecified => return None,
+                };
+                return Some(Step::Throw(intrinsics::exceptions::runtime(exception)));
+            }
             // A `newarr` past the array-length limit degrades to `Unknown` in
             // the emulator; surface it as a hard limit here so a huge-alloc
             // input is reported, not silently folded away.
@@ -470,8 +480,10 @@ pub(super) fn compare(a: &Value, b: &Value, cmp: Cmp, unsigned: bool) -> Option<
     match (a, b) {
         (Value::I32(x), Value::I32(y)) => Some(cmp_int(*x as i64, *y as i64, cmp, unsigned, 32)),
         (Value::I64(x), Value::I64(y)) => Some(cmp_int(*x, *y, cmp, unsigned, 64)),
-        (Value::I32(x), Value::I64(y)) => Some(cmp_int(*x as i64, *y, cmp, unsigned, 64)),
-        (Value::I64(x), Value::I32(y)) => Some(cmp_int(*x, *y as i64, cmp, unsigned, 64)),
+        // An `int32` against a native or 64-bit integer widens first: zero-
+        // extended for the unsigned comparisons, sign-extended otherwise.
+        (Value::I32(x), Value::I64(y)) => Some(cmp_int(widen(*x, unsigned), *y, cmp, unsigned, 64)),
+        (Value::I64(x), Value::I32(y)) => Some(cmp_int(*x, widen(*y, unsigned), cmp, unsigned, 64)),
         // Float branches: the `.un` forms (`bge.un`/`bgt.un`/`ble.un`/`blt.un`)
         // are *unordered*, so a NaN operand makes them branch; the ordered forms
         // stay false on NaN (Rust's comparisons already give that). `beq`/`bne.un`
@@ -493,6 +505,14 @@ pub(super) fn compare(a: &Value, b: &Value, cmp: Cmp, unsigned: bool) -> Option<
             Cmp::Ne => a.same_reference(b).map(|same| !same),
             _ => None,
         },
+    }
+}
+
+fn widen(value: i32, unsigned: bool) -> i64 {
+    if unsigned {
+        value as u32 as i64
+    } else {
+        value as i64
     }
 }
 

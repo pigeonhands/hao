@@ -6,10 +6,9 @@
 //! terminates and never runs the target — it exists to fold constant arithmetic
 //! so branch conditions and decrypter arguments collapse to literals.
 //!
-//! This mirrors de4dot's `InstructionEmulator`, minus its per-bit "valid mask"
-//! precision (a later upgrade): here a value is all-known or wholly unknown,
-//! which is conservative (never wrong, only less precise) and enough for the
-//! fully-concrete argument chains ConfuserEx produces after folding.
+//! A value is all-known or wholly unknown, which is conservative (never wrong,
+//! only less precise) and enough for the fully-concrete argument chains
+//! obfuscators produce after folding.
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::dotnet::signature::TypeSig;
@@ -17,7 +16,8 @@ use hao::dotnet::signature::TypeSig;
 use crate::value::{FloatWidth, Value};
 
 mod arith;
-use arith::{Cmp, Conv};
+pub use arith::Fault;
+use arith::{Cmp, Conv, Widen};
 
 /// The largest `newarr` length the emulator will actually allocate. The length
 /// is a constant folded from attacker/obfuscator-controlled IL, so an unbounded
@@ -190,11 +190,24 @@ impl Emulator {
         self.locals.get(index).cloned().unwrap_or(Value::Unknown)
     }
 
-    /// Emulates a single instruction, updating the stack/locals/args.
+    /// Emulates a single instruction, updating the stack/locals/args. An
+    /// operation that would fault on its known operands (a division by zero,
+    /// a checked overflow, an unspecified conversion) is declined: it pushes
+    /// [`Value::Unknown`]. See [`try_emulate`](Self::try_emulate) for the fault.
     pub fn emulate(&mut self, insn: &Instruction) {
+        if self.try_emulate(insn).is_err() {
+            self.push(Value::Unknown);
+        }
+    }
+
+    /// Emulates a single instruction like [`emulate`](Self::emulate), but
+    /// returns the [`Fault`] an operation raises on its known operands
+    /// instead of declining it. On a fault the operands have been popped and
+    /// nothing is pushed.
+    pub fn try_emulate(&mut self, insn: &Instruction) -> Result<(), Fault> {
         use OpCode as O;
         if self.pointer_arithmetic(insn.opcode) {
-            return;
+            return Ok(());
         }
         match insn.opcode {
             // The prefixes change nothing in a single-threaded run, and a
@@ -293,58 +306,87 @@ impl Emulator {
                 self.set_local(operand_index(&insn.operand), Value::Unknown);
                 self.push(Value::Unknown);
             }
-            // The `.ovf` forms trap on overflow in .NET, so a faithful evaluator
-            // must *decline to fold* (push `Unknown`) rather than wrap — otherwise a
-            // folded constant would differ from what the CLR produces (it throws).
-            O::Add => self.bin(
-                |a, b| Some(a.wrapping_add(b)),
-                |a, b| Some(a.wrapping_add(b)),
-                |a, b| Some(a + b),
-            ),
-            O::Add_Ovf => self.bin(i32::checked_add, i64::checked_add, |_, _| None),
-            O::Add_Ovf_Un => self.bin(
-                |a, b| (a as u32).checked_add(b as u32).map(|v| v as i32),
-                |a, b| (a as u64).checked_add(b as u64).map(|v| v as i64),
-                |_, _| None,
-            ),
-            O::Sub => self.bin(
-                |a, b| Some(a.wrapping_sub(b)),
-                |a, b| Some(a.wrapping_sub(b)),
-                |a, b| Some(a - b),
-            ),
-            O::Sub_Ovf => self.bin(i32::checked_sub, i64::checked_sub, |_, _| None),
-            O::Sub_Ovf_Un => self.bin(
-                |a, b| (a as u32).checked_sub(b as u32).map(|v| v as i32),
-                |a, b| (a as u64).checked_sub(b as u64).map(|v| v as i64),
-                |_, _| None,
-            ),
-            O::Mul => self.bin(
-                |a, b| Some(a.wrapping_mul(b)),
-                |a, b| Some(a.wrapping_mul(b)),
-                |a, b| Some(a * b),
-            ),
-            O::Mul_Ovf => self.bin(i32::checked_mul, i64::checked_mul, |_, _| None),
-            O::Mul_Ovf_Un => self.bin(
-                |a, b| (a as u32).checked_mul(b as u32).map(|v| v as i32),
-                |a, b| (a as u64).checked_mul(b as u64).map(|v| v as i64),
-                |_, _| None,
-            ),
-            // Signed `div`/`rem` trap on both `b == 0` and `MIN / -1` in .NET
-            // (`DivideByZeroException`/`OverflowException`), so fold via
-            // `checked_div`/`checked_rem`, which decline (return `None`) in exactly
-            // those cases — matching the `.ovf` ops above rather than wrapping.
-            O::Div => self.bin(i32::checked_div, i64::checked_div, |a, b| Some(a / b)),
-            O::Div_Un => self.bin(
-                |a, b| (b != 0).then(|| ((a as u32) / (b as u32)) as i32),
-                |a, b| (b != 0).then(|| ((a as u64) / (b as u64)) as i64),
-                |a, b| Some(a / b),
-            ),
-            O::Rem => self.bin(i32::checked_rem, i64::checked_rem, |a, b| Some(a % b)),
-            O::Rem_Un => self.bin(
-                |a, b| (b != 0).then(|| ((a as u32) % (b as u32)) as i32),
-                |a, b| (b != 0).then(|| ((a as u64) % (b as u64)) as i64),
-                |a, b| Some(a % b),
-            ),
+            // The `.ovf` forms trap on overflow and the integer divisions on
+            // a zero divisor or `MIN / -1`: a `Fault` the caller declines or
+            // throws, never a wrapped value.
+            O::Add => self.binary(
+                Widen::Signed,
+                |a, b| Ok(a.wrapping_add(b)),
+                |a, b| Ok(a.wrapping_add(b)),
+                |a, b| Ok(a + b),
+            )?,
+            O::Add_Ovf => self.binary(
+                Widen::Signed,
+                |a, b| a.checked_add(b).ok_or(Fault::Overflow),
+                |a, b| a.checked_add(b).ok_or(Fault::Overflow),
+                |_, _| Err(Fault::Unspecified),
+            )?,
+            O::Add_Ovf_Un => self.binary(
+                Widen::Unsigned,
+                |a, b| unsigned32(a, b, u32::checked_add),
+                |a, b| unsigned64(a, b, u64::checked_add),
+                |_, _| Err(Fault::Unspecified),
+            )?,
+            O::Sub => self.binary(
+                Widen::Signed,
+                |a, b| Ok(a.wrapping_sub(b)),
+                |a, b| Ok(a.wrapping_sub(b)),
+                |a, b| Ok(a - b),
+            )?,
+            O::Sub_Ovf => self.binary(
+                Widen::Signed,
+                |a, b| a.checked_sub(b).ok_or(Fault::Overflow),
+                |a, b| a.checked_sub(b).ok_or(Fault::Overflow),
+                |_, _| Err(Fault::Unspecified),
+            )?,
+            O::Sub_Ovf_Un => self.binary(
+                Widen::Unsigned,
+                |a, b| unsigned32(a, b, u32::checked_sub),
+                |a, b| unsigned64(a, b, u64::checked_sub),
+                |_, _| Err(Fault::Unspecified),
+            )?,
+            O::Mul => self.binary(
+                Widen::Signed,
+                |a, b| Ok(a.wrapping_mul(b)),
+                |a, b| Ok(a.wrapping_mul(b)),
+                |a, b| Ok(a * b),
+            )?,
+            O::Mul_Ovf => self.binary(
+                Widen::Signed,
+                |a, b| a.checked_mul(b).ok_or(Fault::Overflow),
+                |a, b| a.checked_mul(b).ok_or(Fault::Overflow),
+                |_, _| Err(Fault::Unspecified),
+            )?,
+            O::Mul_Ovf_Un => self.binary(
+                Widen::Unsigned,
+                |a, b| unsigned32(a, b, u32::checked_mul),
+                |a, b| unsigned64(a, b, u64::checked_mul),
+                |_, _| Err(Fault::Unspecified),
+            )?,
+            O::Div => self.binary(
+                Widen::Signed,
+                |a, b| divide(a, b, i32::checked_div),
+                |a, b| divide(a, b, i64::checked_div),
+                |a, b| Ok(a / b),
+            )?,
+            O::Div_Un => self.binary(
+                Widen::Unsigned,
+                |a, b| divide(a as u32, b as u32, u32::checked_div).map(|v| v as i32),
+                |a, b| divide(a as u64, b as u64, u64::checked_div).map(|v| v as i64),
+                |a, b| Ok(a / b),
+            )?,
+            O::Rem => self.binary(
+                Widen::Signed,
+                |a, b| divide(a, b, i32::checked_rem),
+                |a, b| divide(a, b, i64::checked_rem),
+                |a, b| Ok(a % b),
+            )?,
+            O::Rem_Un => self.binary(
+                Widen::Unsigned,
+                |a, b| divide(a as u32, b as u32, u32::checked_rem).map(|v| v as i32),
+                |a, b| divide(a as u64, b as u64, u64::checked_rem).map(|v| v as i64),
+                |a, b| Ok(a % b),
+            )?,
             O::And => self.bitwise(|a, b| a & b, |a, b| a & b),
             O::Or => self.bitwise(|a, b| a | b, |a, b| a | b),
             O::Xor => self.bitwise(|a, b| a ^ b, |a, b| a ^ b),
@@ -368,34 +410,34 @@ impl Emulator {
                     _ => Value::Unknown,
                 });
             }
-            O::Conv_I1 => self.conv(Conv::I1),
-            O::Conv_Ovf_I1 => self.conv_ovf(Conv::I1, false),
-            O::Conv_Ovf_I1_Un => self.conv_ovf(Conv::I1, true),
-            O::Conv_U1 => self.conv(Conv::U1),
-            O::Conv_Ovf_U1 => self.conv_ovf(Conv::U1, false),
-            O::Conv_Ovf_U1_Un => self.conv_ovf(Conv::U1, true),
-            O::Conv_I2 => self.conv(Conv::I2),
-            O::Conv_Ovf_I2 => self.conv_ovf(Conv::I2, false),
-            O::Conv_Ovf_I2_Un => self.conv_ovf(Conv::I2, true),
-            O::Conv_U2 => self.conv(Conv::U2),
-            O::Conv_Ovf_U2 => self.conv_ovf(Conv::U2, false),
-            O::Conv_Ovf_U2_Un => self.conv_ovf(Conv::U2, true),
-            // `conv.i`/`conv.u` (native int) are modeled as 32-bit, as elsewhere here.
-            O::Conv_I4 | O::Conv_I => self.conv(Conv::I4),
-            O::Conv_Ovf_I4 | O::Conv_Ovf_I => self.conv_ovf(Conv::I4, false),
-            O::Conv_Ovf_I4_Un | O::Conv_Ovf_I_Un => self.conv_ovf(Conv::I4, true),
-            O::Conv_U4 | O::Conv_U => self.conv(Conv::U4),
-            O::Conv_Ovf_U4 | O::Conv_Ovf_U => self.conv_ovf(Conv::U4, false),
-            O::Conv_Ovf_U4_Un | O::Conv_Ovf_U_Un => self.conv_ovf(Conv::U4, true),
-            O::Conv_I8 => self.conv(Conv::I8),
-            O::Conv_Ovf_I8 => self.conv_ovf(Conv::I8, false),
-            O::Conv_Ovf_I8_Un => self.conv_ovf(Conv::I8, true),
-            O::Conv_U8 => self.conv(Conv::U8),
-            O::Conv_Ovf_U8 => self.conv_ovf(Conv::U8, false),
-            O::Conv_Ovf_U8_Un => self.conv_ovf(Conv::U8, true),
-            O::Conv_R4 => self.conv(Conv::R4),
-            O::Conv_R8 => self.conv(Conv::R8),
-            O::Conv_R_Un => self.conv(Conv::RUn),
+            O::Conv_I1 => self.conv(Conv::I1)?,
+            O::Conv_Ovf_I1 => self.conv_ovf(Conv::I1, false)?,
+            O::Conv_Ovf_I1_Un => self.conv_ovf(Conv::I1, true)?,
+            O::Conv_U1 => self.conv(Conv::U1)?,
+            O::Conv_Ovf_U1 => self.conv_ovf(Conv::U1, false)?,
+            O::Conv_Ovf_U1_Un => self.conv_ovf(Conv::U1, true)?,
+            O::Conv_I2 => self.conv(Conv::I2)?,
+            O::Conv_Ovf_I2 => self.conv_ovf(Conv::I2, false)?,
+            O::Conv_Ovf_I2_Un => self.conv_ovf(Conv::I2, true)?,
+            O::Conv_U2 => self.conv(Conv::U2)?,
+            O::Conv_Ovf_U2 => self.conv_ovf(Conv::U2, false)?,
+            O::Conv_Ovf_U2_Un => self.conv_ovf(Conv::U2, true)?,
+            O::Conv_I4 => self.conv(Conv::I4)?,
+            O::Conv_Ovf_I4 => self.conv_ovf(Conv::I4, false)?,
+            O::Conv_Ovf_I4_Un => self.conv_ovf(Conv::I4, true)?,
+            O::Conv_U4 => self.conv(Conv::U4)?,
+            O::Conv_Ovf_U4 => self.conv_ovf(Conv::U4, false)?,
+            O::Conv_Ovf_U4_Un => self.conv_ovf(Conv::U4, true)?,
+            // Native integers are 64-bit: `conv.i`/`conv.u` are `conv.i8`/`conv.u8`.
+            O::Conv_I8 | O::Conv_I => self.conv(Conv::I8)?,
+            O::Conv_Ovf_I8 | O::Conv_Ovf_I => self.conv_ovf(Conv::I8, false)?,
+            O::Conv_Ovf_I8_Un | O::Conv_Ovf_I_Un => self.conv_ovf(Conv::I8, true)?,
+            O::Conv_U8 | O::Conv_U => self.conv(Conv::U8)?,
+            O::Conv_Ovf_U8 | O::Conv_Ovf_U => self.conv_ovf(Conv::U8, false)?,
+            O::Conv_Ovf_U8_Un | O::Conv_Ovf_U_Un => self.conv_ovf(Conv::U8, true)?,
+            O::Conv_R4 => self.conv(Conv::R4)?,
+            O::Conv_R8 => self.conv(Conv::R8)?,
+            O::Conv_R_Un => self.conv(Conv::RUn)?,
             O::Ceq => self.compare(Cmp::Eq, false),
             O::Cgt => self.compare(Cmp::Gt, false),
             O::Cgt_Un => self.compare(Cmp::Gt, true),
@@ -555,6 +597,7 @@ impl Emulator {
             // TypedReference): only the stack effect.
             other => self.stack_effect(other),
         }
+        Ok(())
     }
 
     /// Arithmetic on an unmanaged pointer into bytes: a pointer plus or minus
@@ -621,6 +664,30 @@ impl Emulator {
             self.push(Value::Unknown);
         }
     }
+}
+
+/// An unsigned checked operation on two `int32`s' bits.
+fn unsigned32(a: i32, b: i32, op: impl Fn(u32, u32) -> Option<u32>) -> Result<i32, Fault> {
+    op(a as u32, b as u32)
+        .map(|v| v as i32)
+        .ok_or(Fault::Overflow)
+}
+
+/// An unsigned checked operation on two `int64`s' bits.
+fn unsigned64(a: i64, b: i64, op: impl Fn(u64, u64) -> Option<u64>) -> Result<i64, Fault> {
+    op(a as u64, b as u64)
+        .map(|v| v as i64)
+        .ok_or(Fault::Overflow)
+}
+
+/// An integer division or remainder: a zero divisor faults with
+/// [`Fault::DivideByZero`], and the only other failure, `MIN / -1`, with
+/// [`Fault::Overflow`].
+fn divide<T: Default + PartialEq>(a: T, b: T, op: impl Fn(T, T) -> Option<T>) -> Result<T, Fault> {
+    if b == T::default() {
+        return Err(Fault::DivideByZero);
+    }
+    op(a, b).ok_or(Fault::Overflow)
 }
 
 fn operand_index(operand: &Operand) -> usize {
@@ -1004,5 +1071,160 @@ mod tests {
             e.op(OpCode::Conv_I4);
         });
         assert_eq!(top, Value::Unknown);
+    }
+
+    /// Runs a straight-line body with `try_emulate`, stopping at the first fault.
+    fn try_eval(build: impl FnOnce(&mut Emitter)) -> Result<Value, Fault> {
+        let body = Emitter::build(build);
+        let mut e = Emulator::new(0, body.locals.len());
+        for insn in &body.instructions {
+            e.try_emulate(insn)?;
+        }
+        Ok(e.peek())
+    }
+
+    fn r8(e: &mut Emitter, v: f64) {
+        e.emit(Instruction::new(OpCode::Ldc_R8, Operand::Float64(v)));
+    }
+
+    #[test]
+    fn integer_faults_are_reported_by_kind() {
+        let div_zero = try_eval(|e| {
+            e.ldc_i4(1).ldc_i4(0).op(OpCode::Div);
+        });
+        assert_eq!(div_zero, Err(Fault::DivideByZero));
+        let rem_zero = try_eval(|e| {
+            e.ldc_i8(1).ldc_i8(0).op(OpCode::Rem_Un);
+        });
+        assert_eq!(rem_zero, Err(Fault::DivideByZero));
+        let min_over_minus_one = try_eval(|e| {
+            e.ldc_i4(i32::MIN).ldc_i4(-1).op(OpCode::Div);
+        });
+        assert_eq!(min_over_minus_one, Err(Fault::Overflow));
+        let checked = try_eval(|e| {
+            e.ldc_i4(i32::MAX).ldc_i4(1).op(OpCode::Add_Ovf);
+        });
+        assert_eq!(checked, Err(Fault::Overflow));
+        // A float division by zero is infinity, not a fault.
+        let float = try_eval(|e| {
+            r8(e, 1.0);
+            r8(e, 0.0);
+            e.op(OpCode::Div);
+        });
+        assert_eq!(float, Ok(Value::F64(f64::INFINITY, FloatWidth::R8)));
+    }
+
+    #[test]
+    fn checked_float_conversions_range_check() {
+        let conv = |v: f64, op: OpCode| {
+            try_eval(|e| {
+                r8(e, v);
+                e.op(op);
+            })
+        };
+        assert_eq!(conv(3.9, OpCode::Conv_Ovf_I4), Ok(Value::I32(3)));
+        assert_eq!(conv(-3.9, OpCode::Conv_Ovf_I1), Ok(Value::I32(-3)));
+        assert_eq!(conv(255.5, OpCode::Conv_Ovf_U1_Un), Ok(Value::I32(255)));
+        assert_eq!(conv(-0.5, OpCode::Conv_Ovf_U8), Ok(Value::I64(0)));
+        assert_eq!(
+            conv(4e9, OpCode::Conv_Ovf_U4),
+            Ok(Value::I32(4e9 as u32 as i32))
+        );
+        assert_eq!(conv(3e9, OpCode::Conv_Ovf_I4), Err(Fault::Overflow));
+        assert_eq!(conv(-1.0, OpCode::Conv_Ovf_U1), Err(Fault::Overflow));
+        assert_eq!(conv(f64::NAN, OpCode::Conv_Ovf_I8), Err(Fault::Overflow));
+        assert_eq!(
+            conv(f64::INFINITY, OpCode::Conv_Ovf_U),
+            Err(Fault::Overflow)
+        );
+        assert_eq!(conv(1e30, OpCode::Conv_I4), Err(Fault::Unspecified));
+    }
+
+    #[test]
+    fn unchecked_float_to_unsigned_conversions_use_the_unsigned_range() {
+        let conv = |v: f64, op: OpCode| {
+            try_eval(|e| {
+                r8(e, v);
+                e.op(op);
+            })
+        };
+        assert_eq!(
+            conv(3e9, OpCode::Conv_U4),
+            Ok(Value::I32(3e9 as u32 as i32))
+        );
+        assert_eq!(
+            conv(1e19, OpCode::Conv_U8),
+            Ok(Value::I64(1e19 as u64 as i64))
+        );
+        assert_eq!(
+            conv(1e19, OpCode::Conv_U),
+            Ok(Value::I64(1e19 as u64 as i64))
+        );
+        assert_eq!(conv(-1.0, OpCode::Conv_U4), Err(Fault::Unspecified));
+        assert_eq!(
+            conv(5e18, OpCode::Conv_I),
+            Ok(Value::I64(5_000_000_000_000_000_000))
+        );
+    }
+
+    #[test]
+    fn native_integers_are_64_bit_and_mix_with_int32() {
+        // (nint)5 + 3
+        let sum = try_eval(|e| {
+            e.ldc_i4(5).op(OpCode::Conv_I).ldc_i4(3).op(OpCode::Add);
+        });
+        assert_eq!(sum, Ok(Value::I64(8)));
+        // (nuint)(-1) zero-extends the 32 bits.
+        let unsigned = try_eval(|e| {
+            e.ldc_i4(-1).op(OpCode::Conv_U);
+        });
+        assert_eq!(unsigned, Ok(Value::I64(0xFFFF_FFFF)));
+        // A checked add of an int32 and a native int doesn't overflow.
+        let checked = try_eval(|e| {
+            e.ldc_i4(1).op(OpCode::Conv_I).ldc_i4(2).op(OpCode::Add_Ovf);
+        });
+        assert_eq!(checked, Ok(Value::I64(3)));
+        // The unsigned forms zero-extend the int32: 0xFFFFFFFF + 1 fits.
+        let unsigned_checked = try_eval(|e| {
+            e.ldc_i4(1)
+                .op(OpCode::Conv_U)
+                .ldc_i4(-1)
+                .op(OpCode::Add_Ovf_Un);
+        });
+        assert_eq!(unsigned_checked, Ok(Value::I64(0x1_0000_0000)));
+        let compare = try_eval(|e| {
+            e.ldc_i4(-1).ldc_i4(0).op(OpCode::Conv_I).op(OpCode::Clt);
+        });
+        assert_eq!(compare, Ok(Value::I32(1)));
+        // conv.ovf.i of a value that needs 64 bits fits a native int.
+        let wide = try_eval(|e| {
+            e.ldc_i8(1 << 40).op(OpCode::Conv_Ovf_I);
+        });
+        assert_eq!(wide, Ok(Value::I64(1 << 40)));
+    }
+
+    #[test]
+    fn float32_results_are_rounded_to_float32() {
+        let r4 = |e: &mut Emitter, v: f32| {
+            e.emit(Instruction::new(OpCode::Ldc_R4, Operand::Float32(v)));
+        };
+        let sum = try_eval(|e| {
+            r4(e, 0.1);
+            r4(e, 0.2);
+            e.op(OpCode::Add);
+        });
+        assert_eq!(
+            sum,
+            Ok(Value::F64((0.1f32 + 0.2f32) as f64, FloatWidth::R4))
+        );
+        let from_int = try_eval(|e| {
+            e.ldc_i4(16_777_217).op(OpCode::Conv_R4);
+        });
+        assert_eq!(from_int, Ok(Value::F64(16_777_216.0, FloatWidth::R4)));
+        let narrowed = try_eval(|e| {
+            r8(e, 0.1);
+            e.op(OpCode::Conv_R4);
+        });
+        assert_eq!(narrowed, Ok(Value::F64(0.1f32 as f64, FloatWidth::R4)));
     }
 }

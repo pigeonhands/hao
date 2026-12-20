@@ -82,6 +82,13 @@ for insn in &body.instructions {
 assert_eq!(emu.peek(), Value::I32(45));
 ```
 
+An operation that faults on its known operands (an integer division by zero, a checked overflow
+or out-of-range `conv.ovf`, an unchecked float conversion whose result ECMA-335 leaves
+unspecified) is declined: `emulate` pushes `Unknown`. `try_emulate` returns the `Fault` instead,
+which is how the interpreter throws `DivideByZeroException` or `OverflowException`. Native
+integers are 64-bit (`conv.i` gives an `I64`), and an `int32` combined with one is widened first,
+as the JIT does. `float32` results are rounded to `float32`.
+
 ## Concrete interpretation — run a whole method
 
 [`eval`] runs a side-effect-free method with concrete arguments and returns the value it
