@@ -271,6 +271,21 @@ pub enum BoxedType {
 }
 
 impl Value {
+    /// `default(T)` for `T` = `ty`, as the CLR zero-initializes a field or
+    /// local of that type: `0`, `0.0`, `null`, or a fresh instance of an
+    /// in-module struct. [`Value::Unknown`] for a type not modeled.
+    ///
+    /// ```
+    /// use hao::dotnet::signature::TypeSig;
+    /// use hao_vm::Value;
+    ///
+    /// assert_eq!(Value::default_of(&TypeSig::INT32), Value::I32(0));
+    /// assert_eq!(Value::default_of(&TypeSig::STRING), Value::Null);
+    /// ```
+    pub fn default_of(ty: &TypeSig) -> Value {
+        zero_default(ty)
+    }
+
     /// This value as assigning it stores it: an instance of a struct is
     /// copied, so a later write to one copy isn't seen through the other;
     /// anything else (a scalar, or a reference) is itself.
