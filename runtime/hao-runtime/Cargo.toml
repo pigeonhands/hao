@@ -25,7 +25,7 @@ iced-x86 = "1.21"
 
 # `alloc_console` gives a windowed game (no console) somewhere for logs to go.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.59", features = ["Win32_System_Com", "Win32_System_Console"] }
 
 [target."cfg(unix)".dependencies]
 libc = "0.2.191"

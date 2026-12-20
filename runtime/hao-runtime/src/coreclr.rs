@@ -754,9 +754,6 @@ fn invoke_slots(args: &[u64]) -> Result<[u64; 6]> {
 /// pointer and frees the memory.  `Marshal.StringToCoTaskMemUni` always
 /// writes UTF-16 on all platforms.
 fn read_cotask_utf16(ptr: *mut CharT) -> String {
-    extern "C" {
-        fn free(ptr: *mut c_void);
-    }
     unsafe {
         let mut len = 0usize;
         let base = ptr as *const u16;
@@ -765,8 +762,27 @@ fn read_cotask_utf16(ptr: *mut CharT) -> String {
         }
         let slice = std::slice::from_raw_parts(base, len);
         let result = String::from_utf16_lossy(slice);
-        free(ptr as *mut c_void);
+        free_cotask(ptr as *mut c_void);
         result
+    }
+}
+
+/// Frees memory from `Marshal.AllocCoTaskMem` (and the `StringToCoTaskMem*`
+/// family): the COM task allocator on Windows, `malloc` elsewhere.
+///
+/// # Safety
+/// `ptr` must come from that allocator and not have been freed.
+unsafe fn free_cotask(ptr: *mut c_void) {
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::System::Com::CoTaskMemFree(ptr)
+    };
+    #[cfg(not(windows))]
+    {
+        extern "C" {
+            fn free(ptr: *mut c_void);
+        }
+        unsafe { free(ptr) };
     }
 }
 
