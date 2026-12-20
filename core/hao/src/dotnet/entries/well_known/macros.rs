@@ -200,6 +200,24 @@ macro_rules! well_known_methods_aggregate {
                 None
             }
 
+            /// As [`Self::from_declaring_name_and_params`], and among overloads
+            /// differing only in their return type, the one returning `ret`.
+            pub fn from_declaring_name_and_signature(
+                declaring: WellKnown,
+                name: &str,
+                params: &[crate::dotnet::signature::TypeSig],
+                ret: &crate::dotnet::signature::TypeSig,
+            ) -> Option<WellKnownMethod> {
+                $(
+                    if declaring == $declaring.into() {
+                        if let Some(m) = $sub::from_name_and_signature(name, params, ret) {
+                            return Some(WellKnownMethod::$group(m));
+                        }
+                    }
+                )+
+                None
+            }
+
             /// The first method of `declaring` named `name` (overloads collapse
             /// to the first declared; see [`Self::from_declaring_name_and_params`]).
             pub fn from_declaring_and_name(
@@ -252,6 +270,15 @@ macro_rules! well_known_methods_aggregate {
                 params: &[crate::dotnet::signature::TypeSig],
             ) -> Option<WellKnownMethod> {
                 WellKnownMethod::from_declaring_name_and_params(declaring, name, params)
+            }
+
+            fn from_declaring_name_and_signature(
+                declaring: WellKnown,
+                name: &str,
+                params: &[crate::dotnet::signature::TypeSig],
+                ret: &crate::dotnet::signature::TypeSig,
+            ) -> Option<WellKnownMethod> {
+                WellKnownMethod::from_declaring_name_and_signature(declaring, name, params, ret)
             }
         }
 

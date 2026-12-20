@@ -386,6 +386,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let mut from_name_arms = Vec::new();
     let mut params_arms = Vec::new();
     let mut overload_arms = Vec::new();
+    let mut return_arms = Vec::new();
+    let mut signature_arms = Vec::new();
     for variant in &data.variants {
         let vname = &variant.ident;
         let sig_attr = variant
@@ -441,6 +443,18 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         });
         overload_arms.push(quote! {
             if name == #name_lit && Self::#vname.matches_params(params) {
+                return ::core::option::Option::Some(Self::#vname);
+            }
+        });
+        let return_check = sig.ret.to_type_check(&sig.generics, &type_generics)?;
+        return_arms.push(quote! {
+            Self::#vname => { let __sig: &::hao::dotnet::signature::TypeSig = ret; #return_check },
+        });
+        signature_arms.push(quote! {
+            if name == #name_lit
+                && Self::#vname.matches_params(params)
+                && Self::#vname.matches_return(ret)
+            {
                 return ::core::option::Option::Some(Self::#vname);
             }
         });
@@ -506,6 +520,18 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                         return ::core::option::Option::None;
                     }
                     <#name>::from_name_and_params(name, params)
+                }
+
+                fn from_declaring_name_and_signature(
+                    declaring: #ty,
+                    name: &str,
+                    params: &[::hao::dotnet::signature::TypeSig],
+                    ret: &::hao::dotnet::signature::TypeSig,
+                ) -> ::core::option::Option<Self> {
+                    if ::core::mem::discriminant(&declaring) != ::core::mem::discriminant(&#on) {
+                        return ::core::option::Option::None;
+                    }
+                    <#name>::from_name_and_signature(name, params, ret)
                 }
             }
         }
@@ -585,6 +611,27 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             ) -> ::core::option::Option<Self> {
                 #(#overload_arms)*
                 Self::from_name(name)
+            }
+
+            /// Whether `ret` is this method's return type.
+            pub fn matches_return(&self, ret: &::hao::dotnet::signature::TypeSig) -> bool {
+                #[allow(unused_variables)]
+                match self {
+                    #(#return_arms)*
+                }
+            }
+
+            /// The overload named `name` whose parameters are `params` and whose
+            /// return type is `ret`, which tells apart overloads differing only in
+            /// what they return (`op_Explicit`). Short of that, as
+            /// [`Self::from_name_and_params`].
+            pub fn from_name_and_signature(
+                name: &str,
+                params: &[::hao::dotnet::signature::TypeSig],
+                ret: &::hao::dotnet::signature::TypeSig,
+            ) -> ::core::option::Option<Self> {
+                #(#signature_arms)*
+                Self::from_name_and_params(name, params)
             }
 
             /// The method's call kind (`static`/`instance`/`virtual`/`ctor`).

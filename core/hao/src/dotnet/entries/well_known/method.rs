@@ -16,6 +16,7 @@
 //! type `{ <WellKnown> }`, a value type `(valuetype { <WellKnown> })` or an
 //! array `[..]`; `(byref T)` is a `ref`/`out` parameter.
 
+use super::{DateTimeMethod, DecimalMethod, GuidMethod, TimeSpanMethod};
 use super::{
     ListNestedType, StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
     SystemDiagnosticsType, SystemGlobalizationType, SystemIoCompressionType, SystemIoType,
@@ -1023,6 +1024,30 @@ pub enum MathMethod {
     RoundMode,
     #[sig(static "Round" (f64, i32, { SystemType::MidpointRounding }) -> f64)]
     RoundDigitsMode,
+    #[sig(static "Min" ({ SystemType::Decimal }, { SystemType::Decimal }) -> { SystemType::Decimal })]
+    MinDecimal,
+    #[sig(static "Max" ({ SystemType::Decimal }, { SystemType::Decimal }) -> { SystemType::Decimal })]
+    MaxDecimal,
+    #[sig(static "Abs" ({ SystemType::Decimal }) -> { SystemType::Decimal })]
+    AbsDecimal,
+    #[sig(static "Sign" ({ SystemType::Decimal }) -> i32)]
+    SignDecimal,
+    #[sig(static "Round" ({ SystemType::Decimal }) -> { SystemType::Decimal })]
+    RoundDecimal,
+    #[sig(static "Round" ({ SystemType::Decimal }, i32) -> { SystemType::Decimal })]
+    RoundDecimalDigits,
+    #[sig(static "Round" ({ SystemType::Decimal }, { SystemType::MidpointRounding }) -> { SystemType::Decimal })]
+    RoundDecimalMode,
+    #[sig(static "Round" ({ SystemType::Decimal }, i32, { SystemType::MidpointRounding }) -> { SystemType::Decimal })]
+    RoundDecimalDigitsMode,
+    #[sig(static "Floor" ({ SystemType::Decimal }) -> { SystemType::Decimal })]
+    FloorDecimal,
+    #[sig(static "Ceiling" ({ SystemType::Decimal }) -> { SystemType::Decimal })]
+    CeilingDecimal,
+    #[sig(static "Truncate" ({ SystemType::Decimal }) -> { SystemType::Decimal })]
+    TruncateDecimal,
+    #[sig(static "Clamp" ({ SystemType::Decimal }, { SystemType::Decimal }, { SystemType::Decimal }) -> { SystemType::Decimal })]
+    ClampDecimal,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1740,6 +1765,10 @@ well_known_methods_aggregate! {
     Volatile(VolatileMethod) on SystemThreadingType::Volatile,
     Encoding(EncodingMethod) on SystemTextType::Encoding,
     Math(MathMethod) on SystemType::Math,
+    Decimal(DecimalMethod) on SystemType::Decimal,
+    DateTime(DateTimeMethod) on SystemType::DateTime,
+    TimeSpan(TimeSpanMethod) on SystemType::TimeSpan,
+    Guid(GuidMethod) on SystemType::Guid,
     Convert(ConvertMethod) on SystemType::Convert,
     Environment(EnvironmentMethod) on SystemType::Environment,
     Gc(GcMethod) on SystemType::GC,

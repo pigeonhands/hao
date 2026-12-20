@@ -22,5 +22,11 @@ pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
             Value::I32(0)
         }
         WellKnownField::Type(TypeField::EmptyTypes) => Value::array(None, Vec::new()),
+        // Values of BCL structs the VM doesn't hold yet: read like an
+        // unmodeled field.
+        WellKnownField::Decimal(_)
+        | WellKnownField::DateTime(_)
+        | WellKnownField::TimeSpan(_)
+        | WellKnownField::Guid(_) => return Intrinsic::Unhandled,
     })
 }

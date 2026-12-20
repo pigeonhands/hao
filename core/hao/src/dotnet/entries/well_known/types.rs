@@ -258,6 +258,8 @@ pub enum SystemType {
     #[registry(value_type)]
     DateTimeKind,
     #[registry(value_type)]
+    DayOfWeek,
+    #[registry(value_type)]
     MidpointRounding,
     ArgumentException,
     ArgumentNullException,

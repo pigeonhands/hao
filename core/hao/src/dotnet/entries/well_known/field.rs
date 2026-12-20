@@ -65,6 +65,58 @@ pub enum TypeField {
     EmptyTypes,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq, FieldRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(missing_docs)]
+#[registry(on = SystemType::Decimal)]
+pub enum DecimalField {
+    #[field(static "Zero" : { SystemType::Decimal })]
+    Zero,
+    #[field(static "One" : { SystemType::Decimal })]
+    One,
+    #[field(static "MinusOne" : { SystemType::Decimal })]
+    MinusOne,
+    #[field(static "MaxValue" : { SystemType::Decimal })]
+    MaxValue,
+    #[field(static "MinValue" : { SystemType::Decimal })]
+    MinValue,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, FieldRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(missing_docs)]
+#[registry(on = SystemType::DateTime)]
+pub enum DateTimeField {
+    #[field(static "MinValue" : { SystemType::DateTime })]
+    MinValue,
+    #[field(static "MaxValue" : { SystemType::DateTime })]
+    MaxValue,
+    #[field(static "UnixEpoch" : { SystemType::DateTime })]
+    UnixEpoch,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, FieldRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(missing_docs)]
+#[registry(on = SystemType::TimeSpan)]
+pub enum TimeSpanField {
+    #[field(static "Zero" : { SystemType::TimeSpan })]
+    Zero,
+    #[field(static "MaxValue" : { SystemType::TimeSpan })]
+    MaxValue,
+    #[field(static "MinValue" : { SystemType::TimeSpan })]
+    MinValue,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, FieldRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(missing_docs)]
+#[registry(on = SystemType::Guid)]
+pub enum GuidField {
+    #[field(static "Empty" : { SystemType::Guid })]
+    Empty,
+}
+
 /// Builds [`WellKnownField`] from the per-type field enums.
 macro_rules! well_known_fields {
     ( $( $group:ident($sub:ident) on $declaring:expr ),+ $(,)? ) => {
@@ -135,4 +187,8 @@ well_known_fields! {
     IntPtr(IntPtrField) on SystemType::IntPtr,
     UIntPtr(UIntPtrField) on SystemType::UIntPtr,
     Type(TypeField) on SystemType::Type,
+    Decimal(DecimalField) on SystemType::Decimal,
+    DateTime(DateTimeField) on SystemType::DateTime,
+    TimeSpan(TimeSpanField) on SystemType::TimeSpan,
+    Guid(GuidField) on SystemType::Guid,
 }
