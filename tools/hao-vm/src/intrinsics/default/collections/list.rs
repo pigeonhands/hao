@@ -20,6 +20,11 @@ pub struct List {
 }
 
 impl List {
+    /// A list of `items`.
+    pub(crate) fn with_items(items: Vec<Value>) -> Self {
+        List { items, version: 0 }
+    }
+
     fn touch(&mut self) {
         self.version += 1;
     }

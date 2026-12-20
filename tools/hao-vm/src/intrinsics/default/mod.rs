@@ -9,6 +9,7 @@
 //! live here and an in-module method can never be mistaken for a BCL call.
 
 pub(crate) mod arg_iterator;
+mod callback;
 mod collections;
 mod compiler_services;
 #[cfg(feature = "hashing")]
@@ -16,6 +17,8 @@ mod crypto;
 pub(crate) mod exceptions;
 mod fields;
 mod io;
+mod linq;
+mod order;
 mod reflection;
 mod render;
 mod system;
@@ -118,6 +121,13 @@ fn answer(outcome: Option<Intrinsic>) -> Intrinsic {
 impl Intrinsics for DefaultIntrinsics<'_> {
     fn call(&self, method: WellKnownMethod, call: &mut IntrinsicCall<'_>) -> Intrinsic {
         use WellKnownNamespace as N;
+        // Linq runs the delegates it is handed, so it takes the whole call.
+        if let WellKnownMethod::Enumerable(method) = method {
+            return linq::call(method, call);
+        }
+        if let Some(answer) = linq::enumeration(method, call) {
+            return answer;
+        }
         let IntrinsicCall {
             emu,
             token: callee,

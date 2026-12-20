@@ -38,6 +38,16 @@ impl Dictionary {
         Some(None)
     }
 
+    /// Adds `key` with `value` unless the key is there already: whether it
+    /// was added, or `None` when the keys' equality can't be decided.
+    pub(crate) fn add_new(&mut self, key: Value, value: Value) -> Option<bool> {
+        if self.find(&key)?.is_some() {
+            return Some(false);
+        }
+        self.insert_new(key, value);
+        Some(true)
+    }
+
     fn insert_new(&mut self, key: Value, value: Value) {
         match self.free.pop() {
             Some(i) => self.slots[i] = Some((key, value)),

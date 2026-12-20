@@ -122,6 +122,14 @@ pub(crate) fn runtime(ty: SystemType) -> Value {
     Value::Native(Native::new(ExceptionObject { ty, message: None }))
 }
 
+/// A BCL exception the runtime throws with this message.
+pub(crate) fn with_message(ty: SystemType, message: &str) -> Value {
+    Value::Native(Native::new(ExceptionObject {
+        ty,
+        message: Some(message.to_owned()),
+    }))
+}
+
 /// `newobj` of a BCL exception type.
 pub(crate) fn construct(ty: SystemType, callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
     let exception = pop_exception(ty, emu, callee)?;

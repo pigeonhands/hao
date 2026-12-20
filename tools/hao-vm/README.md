@@ -361,6 +361,25 @@ if let Some(Value::Native(list)) = result {
 }
 ```
 
+## Linq
+
+`Where`, `Select`, `OrderBy`, `OrderByDescending`, `ThenBy` and `ThenByDescending` are
+deferred, as in .NET: they make a query, and its lambdas run while something enumerates it. A
+`foreach` over `src.Where(p).Select(f)` calls `p`, then `f` for an element `p` keeps, then runs
+the loop body, element by element. A change to `src` made before the loop starts is seen.
+`OrderBy` reads its whole source when first enumerated, computes every key (all first keys, then
+all second keys), and sorts stably. Keys compare as `Comparer<T>.Default` does: numbers by value
+and type, `null` first, and strings in culture order (digits before letters, case ignored, then
+lowercase first). That order is modeled for ASCII letters and digits, and a key with any other
+character stops the run.
+
+`ToList`, `ToArray`, `ToDictionary`, `Count`, `Any`, `All`, `First`, `FirstOrDefault` and `Sum`
+run the query as far as they need: `First` stops at the first match. `Count()` and `Any()` take
+the shortcuts .NET takes: `Count()` doesn't compute ordering keys, and `Any()` without a `Where`
+reads only the source's length. `First` of nothing throws `InvalidOperationException` ("Sequence
+contains no elements"), and an exception thrown inside a lambda leaves the operator for the
+caller's `catch`.
+
 ## Threading
 
 A run is single-threaded:
