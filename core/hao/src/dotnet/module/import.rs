@@ -710,12 +710,16 @@ impl Module {
     /// Deep-imports a custom attribute that belongs to `source` so it can be
     /// applied to an entry of this module, returning a `self`-owned copy.
     ///
-    /// Only the [`constructor`](CustomAttribute::constructor) is rewritten: its
-    /// method or member reference is imported through the `import_foreign_*`
-    /// family (so its attribute type and assembly are pulled in). The encoded
-    /// [`value`](CustomAttribute::value) blob is copied verbatim — it stores any
-    /// type references as reflection type-name strings (II.23.3), not metadata
-    /// tokens, so it needs no rewriting.
+    /// The [`constructor`](CustomAttribute::constructor)'s method or member
+    /// reference is imported through the `import_foreign_*` family (so its
+    /// attribute type and assembly are pulled in). The
+    /// [`value`](CustomAttribute::value) blob names types as reflection
+    /// type-name strings (II.23.3), and a name without an assembly resolves
+    /// against the attribute's own assembly; so the blob is decoded in
+    /// `source`, the names of `source`'s own types are qualified with its
+    /// assembly, and it is re-encoded (a blob with nothing to qualify is
+    /// copied as it is). A blob that doesn't decode in `source`
+    /// (e.g. an enum from a dependency that isn't loaded) is copied verbatim.
     ///
     /// Like the rest of the family, this must run before `source` is dropped.
     pub fn import_foreign_custom_attribute(
@@ -748,9 +752,19 @@ impl Module {
                 CustomAttributeCtor::MemberRef(self.import_member_ref(parent, &name, signature))
             }
         };
+        let value = match attribute.decode(source) {
+            Ok(mut decoded) => {
+                if super::foreign_attribute::qualify_source_type_names(&mut decoded, source) {
+                    decoded.encode()?
+                } else {
+                    attribute.value.clone()
+                }
+            }
+            Err(_) => attribute.value.clone(),
+        };
         Ok(CustomAttribute {
             constructor,
-            value: attribute.value.clone(),
+            value,
             decoded: Default::default(),
         })
     }
@@ -867,8 +881,8 @@ mod tests {
         );
     }
 
-    /// Deep-importing an attribute rewrites its constructor into `dest` while the
-    /// encoded value blob is carried over byte for byte.
+    /// Deep-importing an attribute rewrites its constructor into `dest`; a blob
+    /// naming no types comes over byte for byte.
     #[test]
     fn import_foreign_custom_attribute_rewrites_ctor_keeps_blob() {
         // Source: an attribute type with a `(string)` ctor, applied to a target.
@@ -918,5 +932,90 @@ mod tests {
             other => panic!("expected a member ref ctor, got {:?}", other),
         }
         assert!(dest.find_assembly_ref("Lib").is_some());
+    }
+
+    /// Type names in an attribute blob resolve against the attribute's own
+    /// assembly when unqualified, so importing one qualifies the names of the
+    /// source assembly's types; core library names stay as they are.
+    #[test]
+    fn import_foreign_custom_attribute_qualifies_source_type_names() {
+        let mut source = Module::new("Lib", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let attribute_base = source.corlib_type(SystemType::Attribute).unwrap();
+        let enum_base = source.corlib_type(SystemType::Enum).unwrap();
+        let object = source.corlib_type(SystemType::Object).unwrap();
+        let system_type = source.corlib_type(SystemType::Type).unwrap();
+        let color = source.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Sealed,
+            "Lib",
+            "Color",
+            Some(enum_base),
+        ));
+        color.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::SpecialName | FieldFlags::RTSpecialName,
+            "value__",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        source.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Lib",
+            "Thing",
+            Some(object),
+        ));
+        let mark = source.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Lib",
+            "MarkAttribute",
+            Some(attribute_base),
+        ));
+        let ctor = mark.add_method(Method::new_ctor(vec![
+            TypeSig::Class(system_type.clone()),
+            TypeSig::Class(system_type),
+        ]));
+
+        let lib = "Lib, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null";
+        let value = CustomAttributeValue::default()
+            .arg(CAValue::Type(Some(
+                "System.Collections.Generic.List`1[[Lib.Thing]]".into(),
+            )))
+            .arg(CAValue::Type(Some("System.String".into())))
+            .property(
+                "Shade",
+                CAValue::Enum {
+                    type_name: "Lib.Color".into(),
+                    value: Box::new(CAValue::I4(2)),
+                },
+            );
+        let attribute = CustomAttribute::new(CustomAttributeCtor::Method(ctor), &value).unwrap();
+
+        let mut dest = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let imported = dest
+            .import_foreign_custom_attribute(&attribute, &source)
+            .unwrap();
+        // Decoded where the qualified names resolve: in the source assembly.
+        let decoded = imported.decode(&source).unwrap();
+        assert_eq!(
+            decoded.fixed,
+            [
+                CAValue::Type(Some(format!(
+                    "System.Collections.Generic.List`1[[Lib.Thing, {lib}]]"
+                ))),
+                CAValue::Type(Some("System.String".into())),
+            ]
+        );
+        let shade = &decoded.named[0];
+        assert_eq!(
+            shade.ty,
+            CAType::Enum {
+                type_name: format!("Lib.Color, {lib}"),
+                underlying: PrimitiveType::I4,
+            }
+        );
+        assert_eq!(
+            shade.value,
+            CAValue::Enum {
+                type_name: format!("Lib.Color, {lib}"),
+                value: Box::new(CAValue::I4(2)),
+            }
+        );
     }
 }

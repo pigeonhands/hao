@@ -30,6 +30,7 @@
 //! Loading resolves dependencies through a [`resolver::AssemblyResolver`];
 //! see [`Module::from_path`] and [`Module::load_dependencies`].
 
+mod foreign_attribute;
 mod import;
 mod loaded;
 mod loader;

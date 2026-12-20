@@ -36,7 +36,7 @@ mod constant;
 mod handle;
 mod members;
 mod refs;
-mod serialized_type_name;
+pub(crate) mod serialized_type_name;
 mod type_def;
 mod type_sig_name;
 pub mod well_known;
