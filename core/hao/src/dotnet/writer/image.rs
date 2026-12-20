@@ -236,7 +236,7 @@ fn assemble_section_data(
     data.extend_from_slice(&writer.resources);
     data.resize(align_up(data.len(), 4), 0);
 
-    let metadata = writer.metadata();
+    let metadata = writer.metadata()?;
     let metadata_rva = section_rva + data.len() as u32;
     let metadata_len = metadata.len() as u32;
     data.extend_from_slice(&metadata);

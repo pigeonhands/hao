@@ -14,12 +14,22 @@ pub(crate) struct RowWriter<'a> {
     pub rows: &'a TableRows,
     pub flags: MDStreamFlags,
     pub coded: &'a CodedTokenSizes,
+    /// The first value too large for the 2-byte column it was written to.
+    /// Column widths follow the row counts and heap sizes, so this is only hit
+    /// by a run-list start one past a table of exactly 0xFFFF rows, or by a
+    /// hook writing an out-of-range value.
+    pub overflow: Option<u32>,
 }
 
 impl RowWriter<'_> {
     fn sized(&mut self, size: ValueSize, value: u32) {
         match size {
-            ValueSize::Small => self.buf.extend_from_slice(&(value as u16).to_le_bytes()),
+            ValueSize::Small => {
+                if value > 0xFFFF && self.overflow.is_none() {
+                    self.overflow = Some(value);
+                }
+                self.buf.extend_from_slice(&(value as u16).to_le_bytes())
+            }
             ValueSize::Big => self.buf.extend_from_slice(&value.to_le_bytes()),
         }
     }
