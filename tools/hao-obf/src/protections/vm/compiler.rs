@@ -116,12 +116,15 @@ pub fn compile_with(
         vm.push(translate(insn, tables)?);
     }
 
-    // Prologue: zero-initialize each non-reference local to its typed default
-    // (boxed `0`/`0L`/`0f`/`0d`). A `.locals init` slot read before assignment
-    // must be a typed zero, not the `object[]`'s null (which the value handlers
-    // cannot unbox). Reference locals already default to null. Prepending shifts
-    // every real instruction, so branch/switch target indices shift to match.
-    let prologue = typed_zero_prologue(&body.locals);
+    // Prologue: zero-initialize each non-reference local that may be *read before
+    // it is assigned* to its typed default (boxed `0`/`0L`/`0f`/`0d`). Such a slot
+    // must read as a typed zero, not the `object[]`'s null (which the value
+    // handlers cannot unbox). A local that is always assigned before use needs no
+    // init (the store establishes its value), and a reference local's null default
+    // is already correct. Prepending shifts every real instruction, so branch and
+    // switch target indices shift to match.
+    let needs_init = locals_read_before_write(body);
+    let prologue = typed_zero_prologue(&body.locals, &needs_init);
     if !prologue.is_empty() {
         let shift = prologue.len() as u32;
         for instr in &mut vm {
@@ -157,13 +160,17 @@ pub fn compile_with(
     Ok(out)
 }
 
-/// Instructions that zero-initialize each non-reference local to its typed
-/// default (boxed `0`/`0L`/`0f`/`0d`). Reference locals keep the `object[]`'s
-/// null default, which is already their correct zero.
-fn typed_zero_prologue(locals: &[TypeSig]) -> Vec<VmInstr> {
+/// Instructions that zero-initialize to its typed default (boxed
+/// `0`/`0L`/`0f`/`0d`) each non-reference local for which `needs_init[i]` is set.
+/// Reference locals keep the `object[]`'s null default, which is already their
+/// correct zero.
+fn typed_zero_prologue(locals: &[TypeSig], needs_init: &[bool]) -> Vec<VmInstr> {
     use PrimitiveType as P;
     let mut out = Vec::new();
     for (i, ty) in locals.iter().enumerate() {
+        if !needs_init.get(i).copied().unwrap_or(false) {
+            continue;
+        }
         let init = match ty.unmodified() {
             TypeSig::Primitive(
                 P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 | P::U4,
@@ -177,6 +184,120 @@ fn typed_zero_prologue(locals: &[TypeSig]) -> Vec<VmInstr> {
         out.push(VmInstr::Stloc(i as u16));
     }
     out
+}
+
+/// For each local, whether it may be *read before it is assigned* on some path
+/// from the method entry — a forward definite-assignment analysis over the CIL.
+///
+/// A local is flagged when a load of it is reachable without an assignment that
+/// dominates every path to that load (the meet is intersection, so a local
+/// counts as assigned at a point only if it is assigned on *all* paths reaching
+/// it). `ldloca` (taking a local's address) counts as a read, conservatively, and
+/// is not treated as an assignment. Sound: it never misses a genuine
+/// read-before-write, so the VM never leaves such a slot as the unboxable null.
+fn locals_read_before_write(body: &MethodBody) -> Vec<bool> {
+    let instrs = &body.instructions;
+    let num_locals = body.locals.len();
+    let mut needs = vec![false; num_locals];
+    if instrs.is_empty() || num_locals == 0 {
+        return needs;
+    }
+
+    // `assigned_in[i]` is the set of locals assigned on *every* path reaching
+    // instruction `i`; `None` until `i` is first reached.
+    let mut assigned_in: Vec<Option<Vec<bool>>> = vec![None; instrs.len()];
+    assigned_in[0] = Some(vec![false; num_locals]);
+    let mut work = std::collections::VecDeque::from([0usize]);
+
+    while let Some(i) = work.pop_front() {
+        let a_in = match &assigned_in[i] {
+            Some(a) => a.clone(),
+            None => continue,
+        };
+        let insn = &instrs[i];
+        if let Some(l) = local_loaded(insn) {
+            let l = l as usize;
+            if l < num_locals && !a_in[l] {
+                needs[l] = true;
+            }
+        }
+        let mut a_out = a_in;
+        if let Some(l) = local_stored(insn) {
+            let l = l as usize;
+            if l < num_locals {
+                a_out[l] = true;
+            }
+        }
+        for succ in instruction_successors(instrs, i) {
+            if succ >= instrs.len() {
+                continue;
+            }
+            let merged = match &assigned_in[succ] {
+                None => a_out.clone(),
+                Some(existing) => existing
+                    .iter()
+                    .zip(&a_out)
+                    .map(|(x, y)| *x && *y)
+                    .collect::<Vec<_>>(),
+            };
+            if assigned_in[succ].as_ref() != Some(&merged) {
+                assigned_in[succ] = Some(merged);
+                work.push_back(succ);
+            }
+        }
+    }
+    needs
+}
+
+/// The instruction indices control may reach directly after instruction `i`
+/// (fall-through and/or branch targets), by its opcode's flow control.
+fn instruction_successors(instrs: &[Instruction], i: usize) -> Vec<usize> {
+    use hao::dotnet::il::FlowControl;
+    let insn = &instrs[i];
+    let targets = || match &insn.operand {
+        Operand::Target(label) => vec![label.0],
+        Operand::Switch(labels) => labels.iter().map(|l| l.0).collect(),
+        _ => Vec::new(),
+    };
+    match insn.opcode.flow_control() {
+        FlowControl::Return | FlowControl::Throw => Vec::new(),
+        FlowControl::Branch => targets(),
+        FlowControl::CondBranch => {
+            let mut succ = targets();
+            succ.push(i + 1);
+            succ
+        }
+        FlowControl::Next | FlowControl::Call | FlowControl::Break | FlowControl::Meta => {
+            vec![i + 1]
+        }
+    }
+}
+
+/// The local slot a `ldloc`/`ldloc.N`/`ldloca` reads (or addresses), if any.
+fn local_loaded(insn: &Instruction) -> Option<u16> {
+    Some(match (insn.opcode, &insn.operand) {
+        (
+            OpCode::Ldloc | OpCode::Ldloc_S | OpCode::Ldloca | OpCode::Ldloca_S,
+            Operand::Local(n),
+        ) => *n,
+        (OpCode::Ldloc_0, _) => 0,
+        (OpCode::Ldloc_1, _) => 1,
+        (OpCode::Ldloc_2, _) => 2,
+        (OpCode::Ldloc_3, _) => 3,
+        _ => return None,
+    })
+}
+
+/// The local slot a `stloc`/`stloc.N` assigns, if any.
+fn local_stored(insn: &Instruction) -> Option<u16> {
+    Some(match (insn.opcode, &insn.operand) {
+        (OpCode::Stloc | OpCode::Stloc_S, Operand::Local(n)) => *n,
+        (OpCode::Stloc_0, _) => 0,
+        (OpCode::Stloc_1, _) => 1,
+        (OpCode::Stloc_2, _) => 2,
+        (OpCode::Stloc_3, _) => 3,
+        _ => return None,
+    })
 }
 
 /// Adds `by` to every branch/switch target *index* of `instr`, to account for a
