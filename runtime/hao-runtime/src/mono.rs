@@ -597,7 +597,8 @@ impl Mono {
         if text.is_null() || !inner.is_null() {
             return "<exception without a readable message>".into();
         }
-        crate::memory::read_managed_string(text as usize, crate::Backend::Mono)
+        // `mono_object_to_string` returned a live `System.String`.
+        unsafe { crate::memory::read_managed_string(text as usize, crate::Backend::Mono) }
             .unwrap_or_else(|_| "<exception without a readable message>".into())
     }
 

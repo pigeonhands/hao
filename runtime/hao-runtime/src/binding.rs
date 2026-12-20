@@ -47,25 +47,19 @@ use crate::{InvokeArg, MethodHandle, Result, Runtime};
 
 /// One managed method, found by type, name and parameter count the first time
 /// it is called and cached after that. Declare these with a `bindings!` macro.
+///
+/// The `call*` methods are safe to call because constructing a binding is not:
+/// [`new`](Self::new) (and the overload-narrowing
+/// [`with_first_param`](Self::with_first_param)/[`with_params`](Self::with_params))
+/// carry the promise that the named method has the signature its calls use.
+/// The fields are private so a binding can't be retargeted afterwards.
 pub struct Binding {
-    /// The assembly the declaring type lives in, e.g. `"GodotSharp"` or
-    /// `"UnityEngine.CoreModule"`.
-    pub assembly: &'static str,
-    /// Full name of the declaring managed type, e.g. `"Godot.Node2D"` or
-    /// `"UnityEngine.Transform"`.
-    pub type_name: &'static str,
-    /// Method name; property accessors are `get_X`/`set_X`.
-    pub method: &'static str,
-    /// Number of parameters, not counting `this` and including optional
-    /// ones; picks the overload.
-    pub param_count: i32,
-    /// The first parameter's type full name, e.g. `"System.String"`, for
-    /// overloads with the same count; `None` matches any.
-    pub first_param: Option<&'static str>,
-    /// Every parameter's type full name, for overloads that differ past the
-    /// first parameter; `None` matches by count (and `first_param`) alone.
-    /// Takes precedence over `first_param` when set.
-    pub params: Option<&'static [&'static str]>,
+    assembly: &'static str,
+    type_name: &'static str,
+    method: &'static str,
+    param_count: i32,
+    first_param: Option<&'static str>,
+    params: Option<&'static [&'static str]>,
     cache: OnceLock<usize>,
     // The resolved method itself, for the reflective `invoke` path; separate
     // from `cache` (the native code pointer) since each is resolved on demand.
@@ -76,7 +70,19 @@ impl Binding {
     /// A binding that isn't resolved yet; usable in a `static`. Prefer a
     /// `bindings!` macro, which fills `assembly` and `type_name` from a
     /// `hao::TypeRegistry` type.
-    pub const fn new(
+    ///
+    /// `assembly` is the declaring type's assembly (e.g. `"GodotSharp"`),
+    /// `type_name` its full name (e.g. `"Godot.Node2D"`), `method` the method
+    /// name (property accessors are `get_X`/`set_X`), and `param_count` the
+    /// number of parameters, not counting `this` and including optional ones.
+    ///
+    /// # Safety
+    /// Every overload the binding can resolve to (see
+    /// [`with_first_param`](Self::with_first_param)/[`with_params`](Self::with_params))
+    /// must have the signature its `call*` calls assume — argument and return
+    /// kinds, and `this` first for an instance method — and the arguments
+    /// passed to those calls (object addresses included) must be valid for it.
+    pub const unsafe fn new(
         assembly: &'static str,
         type_name: &'static str,
         method: &'static str,
@@ -97,7 +103,10 @@ impl Binding {
     /// A binding that also requires the first parameter's type (a full name
     /// such as `"System.String"`), to pick between overloads with the same
     /// parameter count.
-    pub const fn with_first_param(mut self, first_param: &'static str) -> Self {
+    ///
+    /// # Safety
+    /// As for [`new`](Self::new), for the overload this selects.
+    pub const unsafe fn with_first_param(mut self, first_param: &'static str) -> Self {
         self.first_param = Some(first_param);
         self
     }
@@ -107,9 +116,43 @@ impl Binding {
     /// between overloads that differ in any parameter. `param_count` must equal
     /// `params.len()`. Mono only past the first parameter (see
     /// [`Runtime::find_method_from_loaded_sig`]).
-    pub const fn with_params(mut self, params: &'static [&'static str]) -> Self {
+    ///
+    /// # Safety
+    /// As for [`new`](Self::new), for the overload this selects.
+    pub const unsafe fn with_params(mut self, params: &'static [&'static str]) -> Self {
         self.params = Some(params);
         self
+    }
+
+    /// The assembly the declaring type lives in, e.g. `"GodotSharp"` or
+    /// `"UnityEngine.CoreModule"`.
+    pub fn assembly(&self) -> &'static str {
+        self.assembly
+    }
+
+    /// Full name of the declaring managed type, e.g. `"Godot.Node2D"`.
+    pub fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
+    /// The method name; property accessors are `get_X`/`set_X`.
+    pub fn method_name(&self) -> &'static str {
+        self.method
+    }
+
+    /// The number of parameters, not counting `this`; picks the overload.
+    pub fn param_count(&self) -> i32 {
+        self.param_count
+    }
+
+    /// The first parameter's type full name, if the overload is picked by it.
+    pub fn first_param(&self) -> Option<&'static str> {
+        self.first_param
+    }
+
+    /// Every parameter's type full name, if the overload is picked by them.
+    pub fn params(&self) -> Option<&'static [&'static str]> {
+        self.params
     }
 
     /// The method's native entry point, looked up in the loaded assembly on the

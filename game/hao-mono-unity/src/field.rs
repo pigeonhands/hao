@@ -4,8 +4,8 @@
 //! offset once (via [`Runtime::field_offset`], Mono's
 //! `mono_field_get_offset`), caching it in a [`OnceLock`]. [`bind`](FieldOf::bind)
 //! then produces a [`Field<T>`](hao_runtime::memory::Field) pointing at that
-//! field inside a given object, so a mod reads and writes it like a normal
-//! field (`*f.bind(rt, obj)? = value`) instead of hand-picking `read_u32` /
+//! field inside a given object, so a mod reads and writes it as a typed value
+//! (`f.bind(rt, obj)?.set(value)`) instead of hand-picking `read_u32` /
 //! `write_u32` against a raw offset.
 //!
 //! Declare one with the [`field!`](crate::field) macro, naming the declaring
@@ -22,9 +22,10 @@
 //!
 //! static LOCAL_SCALE: FieldOf<Vector3> = field!(UnityType::Transform, "m_LocalScale");
 //!
-//! pub fn set_scale(rt: &Runtime, transform: usize, scale: Vector3) -> Result<()> {
-//!     *LOCAL_SCALE.bind(rt, transform)? = scale;
-//!     Ok(())
+//! /// # Safety
+//! /// `transform` must be a live `UnityEngine.Transform`.
+//! pub unsafe fn set_scale(rt: &Runtime, transform: usize, scale: Vector3) -> Result<()> {
+//!     unsafe { LOCAL_SCALE.bind(rt, transform) }?.set(scale)
 //! }
 //! # }
 //! ```
@@ -76,10 +77,15 @@ impl<T: Copy> FieldOf<T> {
     }
 
     /// A [`Field<T>`](hao_runtime::memory::Field) pointing at this field inside
-    /// `object` (a managed object address). Deref it for raw access, or use its
-    /// guarded `get`/`set` for a speculative pointer.
-    pub fn bind(&self, rt: &Runtime, object: usize) -> Result<Field<T>> {
-        Ok(Field::new(object, self.offset(rt)?))
+    /// `object` (a managed object address). Use its guarded `get`/`set`, or its
+    /// unguarded `read`/`write` when the object is known live.
+    ///
+    /// # Safety
+    /// `object` must be an instance of the declaring type (or a stale, unmapped
+    /// address, which the guarded accessors report), as for
+    /// [`Field::new`](hao_runtime::memory::Field::new).
+    pub unsafe fn bind(&self, rt: &Runtime, object: usize) -> Result<Field<T>> {
+        Ok(unsafe { Field::new(object, self.offset(rt)?) })
     }
 }
 

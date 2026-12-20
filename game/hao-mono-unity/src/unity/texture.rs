@@ -114,12 +114,14 @@ pub struct Sprite(pub usize);
 
 /// Reads an `int` from a boxed invoke return.
 fn unbox_i32(rt: &Runtime, boxed: usize) -> Result<i32> {
-    hao_runtime::memory::read_at::<i32>(rt.unbox(boxed)?)
+    // SAFETY: the callers pass the boxed `int` an invoke returned.
+    unsafe { hao_runtime::memory::read_at::<i32>(rt.unbox(boxed)?) }
 }
 
 /// Reads a `bool` from a boxed invoke return.
 fn unbox_bool(rt: &Runtime, boxed: usize) -> Result<bool> {
-    Ok(hao_runtime::memory::read_at::<u8>(rt.unbox(boxed)?)? != 0)
+    // SAFETY: the callers pass the boxed `bool` an invoke returned.
+    Ok(unsafe { hao_runtime::memory::read_at::<u8>(rt.unbox(boxed)?) }? != 0)
 }
 
 fn non_null(addr: usize, what: &str) -> Result<usize> {
@@ -218,9 +220,12 @@ impl Texture2D {
     pub fn pixels32(&self, rt: &Runtime) -> Result<Vec<u8>> {
         let array = TEXTURE2D_PIXELS32.invoke(rt, non_null(self.0, "texture")?, &[])?;
         let array = non_null(array, "GetPixels32 result")?;
-        let len = hao_runtime::memory::read_at::<u64>(array + ARRAY_LENGTH_OFFSET)? as usize;
-        // Color32 is 4 bytes (r, g, b, a).
-        hao_runtime::memory::read_bytes_at(array, ARRAY_DATA_OFFSET as i64, len * 4)
+        // SAFETY: `GetPixels32` returned a live `Color32[]`; Color32 is 4
+        // bytes (r, g, b, a).
+        unsafe {
+            let len = hao_runtime::memory::read_at::<u64>(array + ARRAY_LENGTH_OFFSET)? as usize;
+            hao_runtime::memory::read_bytes_at(array, ARRAY_DATA_OFFSET as i64, len * 4)
+        }
     }
 
     /// The pixels as top-down RGBA8: straight from the CPU copy when the
@@ -329,7 +334,8 @@ impl Sprite {
     /// bottom-up (`Sprite.textureRect`).
     pub fn texture_rect(&self, rt: &Runtime) -> Result<Rect> {
         let boxed = SPRITE_GET_RECT.invoke(rt, non_null(self.0, "sprite")?, &[])?;
-        hao_runtime::memory::read_at::<Rect>(rt.unbox(non_null(boxed, "textureRect")?)?)
+        // SAFETY: `textureRect` returned a boxed `Rect`.
+        unsafe { hao_runtime::memory::read_at::<Rect>(rt.unbox(non_null(boxed, "textureRect")?)?) }
     }
 
     /// The sprite's pixels as top-down RGBA8: its texture read back (see

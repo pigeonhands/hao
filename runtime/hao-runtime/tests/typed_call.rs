@@ -92,14 +92,15 @@ fn typed_call_marshals_mixed_and_bool_arguments() {
         .unwrap() as usize;
     // The raw `invoke` can't pass the double/float arguments; the typed `call`
     // routes them through the correct registers.
-    let r: f64 = runtime.call(mix, (2i32, 3.5f64, 1.25f32)).unwrap();
+    // SAFETY (each call): the argument and return types match the method.
+    let r: f64 = unsafe { runtime.call(mix, (2i32, 3.5f64, 1.25f32)) }.unwrap();
     assert_eq!(r, 6.75);
 
     let id = runtime
         .method_pointer("CalcMixed", "CalcMixed.Ops", "Id")
         .unwrap() as usize;
-    assert!(runtime.call::<_, bool>(id, (true,)).unwrap());
-    assert!(!runtime.call::<_, bool>(id, (false,)).unwrap());
+    assert!(unsafe { runtime.call::<_, bool>(id, (true,)) }.unwrap());
+    assert!(!unsafe { runtime.call::<_, bool>(id, (false,)) }.unwrap());
 }
 
 #[test]
@@ -120,7 +121,8 @@ fn typed_call_round_trips_a_managed_string() {
     // Rust &str -> managed string -> through the method -> back to a Rust String,
     // with no managed allocation between the make and the call to move it.
     let argument = runtime.new_managed_string("hello from rust").unwrap();
-    let returned: ClrObject = runtime.call(echo, (argument,)).unwrap();
+    // SAFETY: `Echo(string) -> string`, passed a just-made string.
+    let returned: ClrObject = unsafe { runtime.call(echo, (argument,)) }.unwrap();
     assert_eq!(
         runtime.read_managed_string(returned).unwrap().as_deref(),
         Some("hello from rust")

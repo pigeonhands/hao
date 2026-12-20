@@ -6,14 +6,15 @@
 //! guarded by a readability probe, so a stale or unmapped pointer yields a
 //! recoverable [`Error::Memory`] rather than a segfault.
 //!
-//! [`Field<T>`] is the ergonomic handle: it both [`Deref`]s to the live value
-//! (raw, for code that knows the object is valid) and offers guarded
-//! [`get`](Field::get)/[`set`](Field::set) (for speculative offsets, where a
-//! stale pointer must stay recoverable).
+//! The probe catches unmapped memory, not a wrong type, a misaligned offset or a
+//! page that is readable but not writable, so the address-taking functions are
+//! `unsafe`. [`Field<T>`] is the typed handle: made `unsafe`ly from an object and
+//! an offset, it then offers guarded [`get`](Field::get)/[`set`](Field::set)
+//! (where a stale pointer stays recoverable) and unguarded
+//! [`read`](Field::read)/[`write`](Field::write).
 
 use std::marker::PhantomData;
 use std::mem::size_of;
-use std::ops::{Deref, DerefMut};
 #[cfg(unix)]
 use std::sync::{Mutex, OnceLock};
 
@@ -152,16 +153,21 @@ pub fn check_readable(addr: usize, len: usize) -> Result<(), Error> {
 /// value type (`Copy`, no padding invariants) — the managed field types this is
 /// used for (`i32`, `f32`, pointers, …) all qualify.
 ///
-/// # Safety-relevant contract
-/// `addr` must point at a `T` of the managed object; the probe catches unmapped
-/// addresses but not a wrong-typed offset.
-pub fn read_at<T: Copy>(addr: usize) -> Result<T, Error> {
+/// # Safety
+/// `addr` must be null, unmapped (both reported as [`Error::Memory`]), or point
+/// at a valid `T` — the probe catches unmapped addresses but not a wrong-typed
+/// offset or a concurrent write.
+pub unsafe fn read_at<T: Copy>(addr: usize) -> Result<T, Error> {
     check_readable(addr, size_of::<T>())?;
     Ok(unsafe { std::ptr::read_unaligned(addr as *const T) })
 }
 
 /// Writes a `T` at `addr` after a readability probe.
-pub fn write_at<T: Copy>(addr: usize, value: T) -> Result<(), Error> {
+///
+/// # Safety
+/// `addr` must be null, unmapped (both reported as [`Error::Memory`]), or point
+/// at a writable `T` that nothing else is reading or writing.
+pub unsafe fn write_at<T: Copy>(addr: usize, value: T) -> Result<(), Error> {
     check_readable(addr, size_of::<T>())?;
     unsafe { std::ptr::write_unaligned(addr as *mut T, value) };
     Ok(())
@@ -169,12 +175,18 @@ pub fn write_at<T: Copy>(addr: usize, value: T) -> Result<(), Error> {
 
 /// Reads the pointer stored at `base + offset` (for following a reference field
 /// to the object it points at).
-pub fn deref_at(base: usize, offset: i64) -> Result<usize, Error> {
-    read_at::<usize>((base as isize + offset as isize) as usize)
+///
+/// # Safety
+/// As for [`read_at`], at `base + offset`.
+pub unsafe fn deref_at(base: usize, offset: i64) -> Result<usize, Error> {
+    unsafe { read_at::<usize>((base as isize + offset as isize) as usize) }
 }
 
 /// Reads `count` bytes at `base + offset`.
-pub fn read_bytes_at(base: usize, offset: i64, count: usize) -> Result<Vec<u8>, Error> {
+///
+/// # Safety
+/// As for [`read_at`], for the `count` bytes at `base + offset`.
+pub unsafe fn read_bytes_at(base: usize, offset: i64, count: usize) -> Result<Vec<u8>, Error> {
     let addr = (base as isize + offset as isize) as usize;
     check_readable(addr, count.max(1))?;
     Ok(unsafe { std::slice::from_raw_parts(addr as *const u8, count).to_vec() })
@@ -188,7 +200,11 @@ pub fn read_bytes_at(base: usize, offset: i64, count: usize) -> Result<Vec<u8>, 
 /// layout is picked from `backend`: CoreCLR stores
 /// `[MethodTable:8][length:i32][UTF-16…]`; Mono stores a 16-byte `MonoObject`
 /// header then `[length:i32][UTF-16…]`.
-pub fn read_managed_string(addr: usize, backend: crate::Backend) -> Result<String, Error> {
+///
+/// # Safety
+/// `addr` must be null, unmapped (both reported as [`Error::Memory`]), or a
+/// live `System.String` of `backend`'s runtime.
+pub unsafe fn read_managed_string(addr: usize, backend: crate::Backend) -> Result<String, Error> {
     if addr == 0 {
         return Err(Error::Memory("read_string on null".into()));
     }
@@ -196,7 +212,7 @@ pub fn read_managed_string(addr: usize, backend: crate::Backend) -> Result<Strin
         crate::Backend::Mono => (16, 20),
         _ => (8, 12),
     };
-    let len = read_at::<i32>(addr + len_off)?;
+    let len = unsafe { read_at::<i32>(addr + len_off) }?;
     if len <= 0 || len > 1_000_000 {
         return Ok(String::new());
     }
@@ -214,11 +230,10 @@ pub fn read_managed_string(addr: usize, backend: crate::Backend) -> Result<Strin
 /// A typed handle to an instance field at a fixed address (`object + offset`),
 /// resolved via [`Runtime::field_offset`](crate::Runtime::field_offset).
 ///
-/// It [`Deref`]s / [`DerefMut`]s straight to the `T` living in the object, so
-/// field access reads like a normal field (`*body.hp`, `*body.hp = 500.0`) —
-/// raw, for when the object is known valid (e.g. on the engine's main thread).
-/// For speculative offsets, [`get`](Self::get)/[`set`](Self::set) probe first
-/// and return [`Error::Memory`] on a stale pointer instead of crashing.
+/// [`get`](Self::get)/[`set`](Self::set) probe first and return
+/// [`Error::Memory`] on a stale pointer instead of crashing;
+/// [`read`](Self::read)/[`write`](Self::write) skip the probe, for when the
+/// object is known valid (e.g. on the engine's main thread).
 #[derive(Clone, Copy)]
 pub struct Field<T> {
     addr: usize,
@@ -227,7 +242,13 @@ pub struct Field<T> {
 
 impl<T: Copy> Field<T> {
     /// Binds a field handle at `object + offset`.
-    pub fn new(object: usize, offset: usize) -> Self {
+    ///
+    /// # Safety
+    /// `object + offset` must be a `T` field of a managed object for as long as
+    /// the handle is used — or, for the guarded [`get`](Self::get)/
+    /// [`set`](Self::set), unmapped (a stale object). The GC moving the object
+    /// leaves the handle pointing at the old address.
+    pub unsafe fn new(object: usize, offset: usize) -> Self {
         Self {
             addr: object + offset,
             _marker: PhantomData,
@@ -241,25 +262,29 @@ impl<T: Copy> Field<T> {
 
     /// Reads the field, probing readability first.
     pub fn get(&self) -> Result<T, Error> {
-        read_at::<T>(self.addr)
+        unsafe { read_at::<T>(self.addr) }
     }
 
     /// Writes the field, probing readability first.
     pub fn set(&self, value: T) -> Result<(), Error> {
-        write_at::<T>(self.addr, value)
+        unsafe { write_at::<T>(self.addr, value) }
     }
-}
 
-impl<T> Deref for Field<T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        unsafe { &*(self.addr as *const T) }
+    /// Reads the field without the readability probe.
+    ///
+    /// # Safety
+    /// The object must be live and mapped (not merely stale-but-recoverable).
+    pub unsafe fn read(&self) -> T {
+        unsafe { std::ptr::read_unaligned(self.addr as *const T) }
     }
-}
 
-impl<T> DerefMut for Field<T> {
-    fn deref_mut(&mut self) -> &mut T {
-        unsafe { &mut *(self.addr as *mut T) }
+    /// Writes the field without the readability probe.
+    ///
+    /// # Safety
+    /// The object must be live and mapped, and nothing else may be reading or
+    /// writing the field.
+    pub unsafe fn write(&self, value: T) {
+        unsafe { std::ptr::write_unaligned(self.addr as *mut T, value) }
     }
 }
 
@@ -298,10 +323,12 @@ mod tests {
     fn unmapped_addresses_are_unreadable() {
         let addr = inaccessible_page();
         assert!(check_readable(addr, 4).is_err());
-        assert!(read_at::<u64>(addr).is_err());
-        assert!(write_at::<u64>(addr, 1).is_err());
-        assert!(read_bytes_at(addr, 0, 16).is_err());
-        assert!(read_managed_string(addr, crate::Backend::Mono).is_err());
+        unsafe {
+            assert!(read_at::<u64>(addr).is_err());
+            assert!(write_at::<u64>(addr, 1).is_err());
+            assert!(read_bytes_at(addr, 0, 16).is_err());
+            assert!(read_managed_string(addr, crate::Backend::Mono).is_err());
+        }
     }
 
     #[cfg(unix)]
@@ -343,22 +370,23 @@ mod tests {
     fn typed_read_write_roundtrips() {
         let mut buf = [0u8; 16];
         let base = buf.as_mut_ptr() as usize;
-        write_at::<i32>(base + 4, 0x1234_5678).unwrap();
-        assert_eq!(read_at::<i32>(base + 4).unwrap(), 0x1234_5678);
-        write_at::<f32>(base + 8, 2.5).unwrap();
-        assert_eq!(read_at::<f32>(base + 8).unwrap(), 2.5);
+        unsafe {
+            write_at::<i32>(base + 4, 0x1234_5678).unwrap();
+            assert_eq!(read_at::<i32>(base + 4).unwrap(), 0x1234_5678);
+            write_at::<f32>(base + 8, 2.5).unwrap();
+            assert_eq!(read_at::<f32>(base + 8).unwrap(), 2.5);
+        }
     }
 
     #[test]
-    fn field_get_set_and_deref() {
+    fn field_get_set_read_write() {
         let mut buf = [0u8; 16];
         let base = buf.as_mut_ptr() as usize;
-        let hp = Field::<i32>::new(base, 8);
+        let hp = unsafe { Field::<i32>::new(base, 8) };
         hp.set(500).unwrap();
         assert_eq!(hp.get().unwrap(), 500);
-        assert_eq!(*hp, 500);
-        let mut hp = hp;
-        *hp = 999;
+        assert_eq!(unsafe { hp.read() }, 500);
+        unsafe { hp.write(999) };
         assert_eq!(hp.get().unwrap(), 999);
     }
 }

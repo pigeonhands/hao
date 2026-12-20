@@ -150,8 +150,9 @@ fn binding_calls_attach_the_calling_thread() {
     runtime
         .load_assembly_bytes("MonoBindingAttach", &exports_assembly("MonoBindingAttach"))
         .unwrap();
+    // SAFETY: `Native.Exports::Add(int, int) -> int`, called with two integers.
     static ADD: hao_runtime::Binding =
-        hao_runtime::Binding::new("MonoBindingAttach", "Native.Exports", "Add", 2);
+        unsafe { hao_runtime::Binding::new("MonoBindingAttach", "Native.Exports", "Add", 2) };
     // Resolved (and cached) here, so the call below does no lookup of its own.
     ADD.resolve(&runtime).unwrap();
 
