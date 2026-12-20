@@ -721,15 +721,12 @@ impl Instruction {
     /// parameters and varargs, plus the receiver for an instance `call`/`callvirt`
     /// (but not for `newobj`, whose object is produced, not popped). `None` for
     /// non-calls — this is the count [`MethodBody::call_arguments`] recovers.
+    /// The function pointer `calli` pops after its arguments is not an argument.
     ///
     /// [`MethodBody::call_arguments`]: MethodBody::call_arguments
     pub fn arg_count(&self) -> Option<usize> {
         let sig = self.call_sig()?;
-        let mut count = sig.params.len() + sig.varargs.len();
-        if self.opcode != OpCode::Newobj && sig.has_this() {
-            count += 1;
-        }
-        Some(count)
+        Some(sig.stack_argument_count(self.opcode != OpCode::Newobj))
     }
 
     /// How many values this instruction pops and pushes, as `(pop, push)`. `ret`

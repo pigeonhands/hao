@@ -348,14 +348,12 @@ pub(crate) fn stack_effect(instruction: &Instruction, returns_value: bool) -> (i
         Operand::Sig(sig) => Some(Cow::Borrowed(sig)),
         _ => None,
     };
-    let param_count = |sig: &MethodSig| (sig.params.len() + sig.varargs.len()) as i32;
-
     let pop = match (behaviour.pop, instruction.opcode, &sig) {
         (Some(n), _, _) => n as i32,
         (None, OpCode::Ret, _) => returns_value as i32,
-        (None, OpCode::Newobj, Some(sig)) => param_count(sig),
-        (None, OpCode::Calli, Some(sig)) => param_count(sig) + sig.has_this() as i32 + 1,
-        (None, _, Some(sig)) => param_count(sig) + sig.has_this() as i32,
+        (None, OpCode::Newobj, Some(sig)) => sig.stack_argument_count(false) as i32,
+        (None, OpCode::Calli, Some(sig)) => sig.stack_argument_count(true) as i32 + 1,
+        (None, _, Some(sig)) => sig.stack_argument_count(true) as i32,
         (None, _, None) => 0,
     };
     let push = match (behaviour.push, &sig) {

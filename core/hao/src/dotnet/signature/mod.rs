@@ -623,6 +623,18 @@ impl MethodSig {
         self.flags.contains(SignatureFlags::HAS_THIS)
     }
 
+    /// The number of values a call with this signature takes from the stack,
+    /// not counting a `calli` function pointer: the parameters and varargs,
+    /// plus the receiver of an instance method when `with_receiver` (it is not
+    /// popped by `newobj`). With [`SignatureFlags::EXPLICIT_THIS`] the receiver
+    /// is already listed as the first parameter, so it is counted only once.
+    pub(crate) fn stack_argument_count(&self, with_receiver: bool) -> usize {
+        let explicit_this = self.has_this() && self.flags.contains(SignatureFlags::EXPLICIT_THIS);
+        let declared =
+            (self.params.len() + self.varargs.len()).saturating_sub(explicit_this as usize);
+        declared + (with_receiver && self.has_this()) as usize
+    }
+
     /// A static managed method.
     pub fn new_static(ret: TypeSig, params: Vec<TypeSig>) -> Self {
         Self {
