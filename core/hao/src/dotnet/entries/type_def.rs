@@ -423,7 +423,7 @@ impl Entry<TypeDef> {
 
     /// Removes `field` from this type (the inverse of [`add_field`](Self::add_field)),
     /// returning whether it was present. Compared by identity. The field's
-    /// `declaring_type` is cleared if it pointed here.
+    /// `declaring_type` is cleared if it pointed here (and isn't borrowed).
     pub fn remove_field(&self, field: &Entry<Field>) -> bool {
         let removed = {
             let mut this = self.get_mut();
@@ -431,8 +431,9 @@ impl Entry<TypeDef> {
             this.fields.retain(|f| !f.ptr_eq(field));
             this.fields.len() != before
         };
-        if removed {
-            let mut field = field.get_mut();
+        // Skipped if the caller is borrowing it right now (e.g. it read the
+        // declaring type through it to call this).
+        if let Some(mut field) = removed.then(|| field.try_get_mut()).flatten() {
             if field
                 .declaring_type
                 .upgrade()
@@ -446,7 +447,7 @@ impl Entry<TypeDef> {
 
     /// Removes `method` from this type (the inverse of [`add_method`](Self::add_method)),
     /// returning whether it was present. Compared by identity. The method's
-    /// `declaring_type` is cleared if it pointed here.
+    /// `declaring_type` is cleared if it pointed here (and isn't borrowed).
     pub fn remove_method(&self, method: &Entry<Method>) -> bool {
         let removed = {
             let mut this = self.get_mut();
@@ -454,8 +455,9 @@ impl Entry<TypeDef> {
             this.methods.retain(|m| !m.ptr_eq(method));
             this.methods.len() != before
         };
-        if removed {
-            let mut method = method.get_mut();
+        // Skipped if the caller is borrowing it right now (e.g. it read the
+        // declaring type through it to call this).
+        if let Some(mut method) = removed.then(|| method.try_get_mut()).flatten() {
             if method
                 .declaring_type
                 .upgrade()
@@ -469,7 +471,7 @@ impl Entry<TypeDef> {
 
     /// Removes nested type `ty` (the inverse of [`add_nested_type`](Self::add_nested_type)),
     /// returning whether it was present. Compared by identity. The type's
-    /// `declaring_type` is cleared if it pointed here.
+    /// `declaring_type` is cleared if it pointed here (and isn't borrowed).
     pub fn remove_nested_type(&self, ty: &Entry<TypeDef>) -> bool {
         let removed = {
             let mut this = self.get_mut();
@@ -477,9 +479,9 @@ impl Entry<TypeDef> {
             this.nested_types.retain(|t| !t.ptr_eq(ty));
             this.nested_types.len() != before
         };
-        // A type nested in itself is already borrowed; leave it be.
-        if removed && !ty.ptr_eq(self) {
-            let mut ty = ty.get_mut();
+        // Skipped if it is borrowed right now (by the caller, or as `self` when
+        // a type was nested in itself).
+        if let Some(mut ty) = removed.then(|| ty.try_get_mut()).flatten() {
             if ty.declaring_type.upgrade().is_some_and(|t| t.ptr_eq(self)) {
                 ty.declaring_type = WeakEntry::new();
             }
