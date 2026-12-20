@@ -275,6 +275,8 @@ pub enum SystemType {
     TimeoutException,
     DivideByZeroException,
     ArithmeticException,
+    IConvertible,
+    ISpanFormattable,
 }
 
 /// Well-known types in the `System.Runtime.CompilerServices` namespace. Each variant is the .NET
