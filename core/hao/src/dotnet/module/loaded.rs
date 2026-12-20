@@ -2,6 +2,7 @@ use pewter::pe::sections::cor20::ImageCor20Header;
 
 use super::{
     loader::{Loader, Tables},
+    original_rows::OriginalRows,
     resolver::{AssemblyLoadResult, AssemblyResolver, PathAssemblyResolver},
 };
 use crate::{
@@ -74,6 +75,13 @@ pub struct Module {
     /// Used when writing a module that wasn't loaded from an image.
     #[cfg_attr(feature = "reflect", facet(skip))]
     pub(crate) kind: super::ModuleKind,
+    /// The entries each image row was loaded as, for re-reading bodies and
+    /// attaching a PDB; empty for a new module.
+    #[cfg_attr(feature = "reflect", facet(skip))]
+    pub(crate) original_rows: OriginalRows,
+    /// The options the module was loaded with, reused when re-reading bodies.
+    #[cfg_attr(feature = "reflect", facet(skip))]
+    pub(crate) load_options: ModuleLoadOptions,
 }
 
 /// The modules a [`Module`] owns through
@@ -282,6 +290,8 @@ impl Module {
         metadata: &Metadata,
         options: ModuleLoadOptions,
     ) -> Result<Self> {
+        let tables = Loader::new_with_options(metadata, options)?.load()?;
+        let original_rows = OriginalRows::capture(&tables);
         let Tables {
             module,
             type_refs,
@@ -297,7 +307,7 @@ impl Module {
             resources,
             entry_point,
             ..
-        } = Loader::new_with_options(metadata, options)?.load()?;
+        } = tables;
 
         Ok(Self {
             module: module
@@ -321,18 +331,21 @@ impl Module {
             cor20: metadata.cor20_header.clone(),
             dependencies: Dependencies::default(),
             kind: super::ModuleKind::of_image(&metadata.pe_image.pe),
+            original_rows,
+            load_options: options,
         })
     }
 
     /// Reads the IL method body at `rva` from the image this module was loaded
     /// from, resolving tokens against this module's own entries. Returns the
     /// decoded body (owned). Errors if the module was not loaded from an image.
+    /// The image is re-parsed with the options the module was loaded with.
     ///
     /// This is the building block behind [`load_body`](Self::load_body) and
     /// [`load_all_bodies`](Self::load_all_bodies); reach for it to decode a body
     /// at a known RVA without storing it on a method.
     pub fn read_body_at_rva(&self, rva: u32) -> Result<crate::dotnet::il::MethodBody> {
-        self.read_body_at_rva_with_options(rva, ModuleLoadOptions::default())
+        self.read_body_at_rva_with_options(rva, self.load_options)
     }
 
     /// Like [`read_body_at_rva`](Self::read_body_at_rva) with explicit options
@@ -349,9 +362,11 @@ impl Module {
     /// to loading with [`skip_method_bodies`](ModuleLoadOptions::skip_method_bodies).
     /// Bodies already present (including in-memory edits) are left untouched.
     /// Returns how many bodies were filled; a no-op (`Ok(0)`) for a module not
-    /// loaded from an image.
+    /// loaded from an image. Only methods still in the module that were loaded
+    /// from its image are filled; the image is re-parsed with the options the
+    /// module was loaded with.
     pub fn load_all_bodies(&self) -> Result<usize> {
-        self.load_all_bodies_with_options(ModuleLoadOptions::default())
+        self.load_all_bodies_with_options(self.load_options)
     }
 
     /// Like [`load_all_bodies`](Self::load_all_bodies) with explicit options for
@@ -360,16 +375,20 @@ impl Module {
         if self.image.is_empty() {
             return Ok(0);
         }
-        self.with_body_loader(options, |loader| loader.reload_missing())
+        let current_methods = self.iter_methods().map(|m| m.key()).collect();
+        self.with_body_loader(options, |loader| loader.reload_missing(&current_methods))
     }
 
     /// (Re)loads one method's body from the original image, overwriting the
     /// current body. Returns whether a body was set (`false` for an abstract,
-    /// extern or runtime method, or if this module was not loaded from an
-    /// image). Use it to re-read a body after an edit, or to pull in a single
+    /// extern or runtime method, a method not loaded from this module's image,
+    /// or if this module was not loaded from an image). Use it to re-read a body after an edit, or to pull in a single
     /// body skipped by [`skip_method_bodies`](ModuleLoadOptions::skip_method_bodies).
+    /// The method is matched to the row it was loaded from, whatever its
+    /// [`rid`](Entry::rid) says now, and the image is re-parsed with the options
+    /// the module was loaded with.
     pub fn load_body(&self, method: &Entry<Method>) -> Result<bool> {
-        self.load_body_with_options(method, ModuleLoadOptions::default())
+        self.load_body_with_options(method, self.load_options)
     }
 
     /// Like [`load_body`](Self::load_body) with explicit options for the re-parse.
@@ -722,6 +741,8 @@ impl Module {
 
 impl Drop for Module {
     fn drop(&mut self) {
+        // `original_rows` holds only weak handles, so it needs no clearing: an
+        // entry since moved to another module must not be cleared from here.
         for ty in self.all_types() {
             let (fields, methods, properties, events, generic_params) = {
                 let t = ty.get();
@@ -777,6 +798,19 @@ mod tests {
     };
     use crate::dotnet::signature::{FieldSig, MethodSig, TypeSig};
     use crate::Module;
+
+    #[test]
+    fn load_options_are_kept_for_reloading_bodies() {
+        let module = Module::new("Opts", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let options = super::ModuleLoadOptions::default()
+            .with_skip_method_bodies(true)
+            .with_max_table_rows(None)
+            .with_strict_stream_bounds(true);
+        let loaded = Module::from_bytes_with_options(&module.write().unwrap(), options).unwrap();
+        assert!(loaded.load_options.skip_method_bodies);
+        assert_eq!(loaded.load_options.max_table_rows, None);
+        assert!(loaded.load_options.metadata.strict_stream_bounds);
+    }
 
     #[test]
     fn remove_type_method_and_field_round_trip_and_are_not_written() {
