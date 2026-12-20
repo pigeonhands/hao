@@ -15,7 +15,8 @@ use crate::pipeline::{Context, Protection};
 use crate::rng::Random;
 use crate::Result;
 use hao::prelude::well_known::{
-    BitConverterMethod, BufferMethod, EncodingMethod, StringMethod, SystemType,
+    BitConverterMethod, BufferMethod, EncodingMethod, RuntimeHelpersMethod, StringMethod,
+    SystemType, WellKnownMethod,
 };
 use hao::prelude::*;
 
@@ -618,14 +619,23 @@ fn inject_decoders(
     })
 }
 
-/// Whether an instruction calls `RuntimeHelpers.InitializeArray`.
+/// Whether an instruction calls the well-known
+/// `System.Runtime.CompilerServices.RuntimeHelpers.InitializeArray`.
+///
+/// Matched through the well-known catalog (declaring type + name + signature),
+/// not a bare name comparison, so an unrelated method that happens to be called
+/// `InitializeArray` is not mistaken for it.
 fn is_initialize_array(instr: &Instruction) -> bool {
     if !matches!(instr.opcode, OpCode::Call | OpCode::Callvirt) {
         return false;
     }
     match &instr.operand {
-        Operand::Token(MemberToken::MemberRef(m)) => m.get().name == "InitializeArray",
-        Operand::Token(MemberToken::Method(m)) => m.get().name == "InitializeArray",
+        Operand::Token(token) => {
+            token.well_known_method()
+                == Some(WellKnownMethod::RuntimeHelpers(
+                    RuntimeHelpersMethod::InitializeArray,
+                ))
+        }
         _ => false,
     }
 }
@@ -643,4 +653,41 @@ fn init_array_fields(instructions: &[Instruction]) -> Vec<Entry<Field>> {
         }
     }
     fields
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hao::prelude::well_known::RuntimeHelpersMethod;
+
+    /// `is_initialize_array` recognizes the real well-known
+    /// `RuntimeHelpers.InitializeArray`, but not an unrelated user method that
+    /// merely shares the name.
+    #[test]
+    fn initialize_array_matched_by_catalog_not_name() {
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+
+        // The real BCL method.
+        let real = module
+            .import_well_known_method(RuntimeHelpersMethod::InitializeArray)
+            .unwrap();
+        assert!(is_initialize_array(&Instruction::call(real)));
+
+        // A decoy static method named InitializeArray on a user type.
+        let decoy_type = module.add_type(TypeDef::new(
+            TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+            "My",
+            "RuntimeHelpers",
+            Some(object),
+        ));
+        let decoy = decoy_type.add_method(Method::public_static(
+            "InitializeArray",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::OBJECT, TypeSig::OBJECT]),
+        ));
+        assert!(
+            !is_initialize_array(&Instruction::call(decoy)),
+            "a same-named method on another type is not the well-known InitializeArray"
+        );
+    }
 }
