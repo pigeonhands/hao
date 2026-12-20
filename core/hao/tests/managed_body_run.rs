@@ -49,6 +49,59 @@ fn console(name: &str) -> Module {
 
 /// Instance methods and constructors with `managed {}` bodies read their
 /// parameters from `ldarg 1..` (arg 0 is `this`), and `this` names the receiver
+/// for field access and calls.
+#[test]
+fn instance_bodies_load_params_after_this() {
+    let mut module = console("InstanceArgs");
+    let counter = hao::dotnet_class! { &mut module =>
+        class "App".Counter {
+            field total: i32;
+            ctor(start: i32) = managed {
+                body { this.total = start; },
+            };
+            fn Add(self, a: i32, b: i32) -> i32 = managed {
+                body {
+                    let sum: i32 = a + b;
+                    let before: i32 = this.total;
+                    let after: i32 = before + sum;
+                    this.total = after;
+                    return after;
+                },
+            };
+            fn Twice(self, a: i32) -> i32 = managed {
+                methods { add: virtual Add },
+                body {
+                    let r: i32 = this.add(a, a);
+                    return r;
+                },
+            };
+        }
+    }
+    .unwrap();
+    let ctor = counter.get().find_method(".ctor").unwrap();
+    let add = counter.Add.clone();
+    let twice = counter.Twice.clone();
+
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Main() -> i32 = managed {
+                methods { make: ctor ctor, add: virtual add, twice: virtual twice },
+                body {
+                    let c: object = make(const 10);
+                    let first: i32 = c.add(const 3, const 4);
+                    let second: i32 = c.twice(const 5);
+                    return second;
+                },
+            };
+        }
+    }
+    .unwrap();
+    // 10 + (3 + 4) = 17, then + (5 + 5) = 27.
+    if let Some(code) = run(module, &program.Main, "InstanceArgs") {
+        assert_eq!(code, 27);
+    }
+}
+
 /// `for x in arr` loads each element with the array's own `ldelem` (not
 /// `ldelem.ref`), so an `[i32]` and an `[f64]` iterate their values.
 #[test]

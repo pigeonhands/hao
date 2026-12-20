@@ -568,3 +568,23 @@ fn literals_take_the_operand_width() {
         "unsigned ops: {s}"
     );
 }
+
+#[test]
+fn this_shifts_params_to_argument_one() {
+    let s = expand_str(quote! {
+        module: m,
+        this: object,
+        params(a: i32, b: i32),
+        result: i32 = 0,
+        body {
+            let o: object = boxed_params();
+            result = b;
+        }
+    });
+    assert!(s.contains("ldarg(0)"), "this from argument 0: {s}");
+    assert!(
+        s.contains("ldarg(1u16)") && s.contains("ldarg(2u16)"),
+        "params from argument 1 on: {s}"
+    );
+    assert!(!s.contains("ldarg(0u16)"), "no param reads argument 0: {s}");
+}

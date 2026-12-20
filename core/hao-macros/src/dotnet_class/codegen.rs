@@ -460,6 +460,7 @@ fn pinvoke_flags(flags: &[Ident]) -> syn::Result<TokenStream> {
 fn emit_method(
     m: &MethodDecl,
     is_static_class: bool,
+    this_bridge: &TokenStream,
     shared: &TokenStream,
 ) -> syn::Result<TokenStream> {
     if is_static_class && m.instance {
@@ -510,8 +511,10 @@ fn emit_method(
             // `construct`) and the `fn … -> ty` return type (so it never repeats
             // `result:`). A module makes `managed_body!` fallible, hence `?`.
             let ret_ty = &m.ret;
+            // An instance method's body reads `this` from argument 0.
+            let this = m.instance.then_some(this_bridge);
             quote!(::hao::managed_body! {
-                @from_class module(&mut *__module) result(#ret_ty) #params #shared, #tokens
+                @from_class module(&mut *__module) result(#ret_ty) #this #params #shared, #tokens
             }?)
         }
         // chain/expr: use the phase-1 binding.
@@ -563,7 +566,12 @@ fn emit_method(
 }
 
 /// Register a constructor. `idx` selects its phase-1 body binding.
-fn emit_ctor(c: &CtorDecl, idx: usize, shared: &TokenStream) -> syn::Result<TokenStream> {
+fn emit_ctor(
+    c: &CtorDecl,
+    idx: usize,
+    this_bridge: &TokenStream,
+    shared: &TokenStream,
+) -> syn::Result<TokenStream> {
     let param_tys = c
         .params
         .iter()
@@ -575,7 +583,7 @@ fn emit_ctor(c: &CtorDecl, idx: usize, shared: &TokenStream) -> syn::Result<Toke
             // A constructor returns void; inject `result(())`, and forward the
             // module (fallible → `?`) so the body can use bound args/fields.
             quote!(::hao::managed_body! {
-                @from_class module(&mut *__module) result(()) #params #shared, #tokens
+                @from_class module(&mut *__module) result(()) #this_bridge #params #shared, #tokens
             }?)
         }
         Body::Chain(_) | Body::Expr(_) => {
@@ -678,15 +686,39 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
     // Class-level `import {}`: resolve once, share with every managed body.
     let (import_resolution, shared_bridge) = emit_shared_imports(&class.imports)?;
 
-    // Phase 2: register each member in declaration order.
+    // The receiver an instance `managed {}` body binds as `this`: the class
+    // being defined, named so `this.Field` resolves against it.
+    let full_name = if namespace.value().is_empty() {
+        type_name.clone()
+    } else {
+        format!("{}.{}", namespace.value(), type_name)
+    };
+    let this_bridge = quote!(this(
+        {
+            ::hao::dotnet::signature::TypeSig::class(
+                ::hao::dotnet::entries::TypeDefOrRef::TypeDef(__class.clone()),
+            )
+        },
+        #full_name
+    ));
+
+    // Phase 2: register the fields first (so any method body can resolve
+    // `this.Field`), then every other member in declaration order.
     let mut members = TokenStream::new();
+    for item in &class.items {
+        if let Item::Field(f) = item {
+            members.extend(emit_field(f, is_static)?);
+        }
+    }
     let mut has_ctor = false;
     let mut ctor_idx = 0usize;
     for item in &class.items {
         match item {
-            Item::Field(f) => members.extend(emit_field(f, is_static)?),
+            Item::Field(_) => {}
             Item::Prop(p) => members.extend(emit_prop(p, is_static)?),
-            Item::Method(m) => members.extend(emit_method(m, is_static, &shared_bridge)?),
+            Item::Method(m) => {
+                members.extend(emit_method(m, is_static, &this_bridge, &shared_bridge)?)
+            }
             Item::Ctor(c) => {
                 if is_static {
                     return Err(syn::Error::new(
@@ -695,7 +727,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
                     ));
                 }
                 has_ctor = true;
-                members.extend(emit_ctor(c, ctor_idx, &shared_bridge)?);
+                members.extend(emit_ctor(c, ctor_idx, &this_bridge, &shared_bridge)?);
                 ctor_idx += 1;
             }
         }
@@ -782,7 +814,6 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
         // Item form: generate the binding type (its .NET name + field names) plus
         // `register(module)`, which runs the same registration as the expression
         // form but takes the module as a parameter.
-        let full_name = format!("{}.{}", namespace.value(), type_name);
         let field_names: Vec<String> = class
             .items
             .iter()

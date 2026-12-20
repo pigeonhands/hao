@@ -47,6 +47,10 @@
 //!   as a `let` source or argument, and `init_array(arr, Type::Field)` (`ldtoken
 //!   Type::Field; call RuntimeHelpers.InitializeArray`) for the array-initializer
 //!   decrypt-stub shape;
+//! - **instance methods** — `this: <type>,` before `params(..)` binds argument
+//!   0 as the local `this` and loads the params from argument 1 on (a
+//!   `bind(T)` receiver also gets `this.Field` access); `dotnet_class!`
+//!   supplies it for instance methods and constructors;
 //! - **reflection marshal** — `boxed_params()` builds an `object[]` of all the
 //!   method's params, each value type boxed, for the box-args → invoke → unbox
 //!   reflection-call stub (as a `let` source or a call argument);

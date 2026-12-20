@@ -478,6 +478,15 @@ pub(crate) enum IfCond {
     Truthy(Ident),
 }
 
+/// An instance method's receiver: `this: <type>` (standalone) or
+/// `this(<type>, <type full name>)` (injected by `dotnet_class!`).
+pub(crate) struct ThisParam {
+    pub(crate) ty: TypeToken,
+    /// The full name of the receiver's .NET type, resolving `this.Field`; for a
+    /// `bind(T)` receiver it comes from `T` instead.
+    pub(crate) type_name: Option<Expr>,
+}
+
 pub(crate) struct ManagedBody {
     /// A `&mut Module` the body resolves bound types/fields against. `Some` makes
     /// the expansion fallible (`Result<MethodBody>`); `None` keeps today's
@@ -497,6 +506,9 @@ pub(crate) struct ManagedBody {
     pub(crate) exception: Option<Expr>,
     pub(crate) types: Vec<TypeDecl>,
     pub(crate) methods: Vec<MethodDecl>,
+    /// The receiver of an instance method, bound as the `this` local (from
+    /// argument 0); the parameters then start at argument 1.
+    pub(crate) this: Option<ThisParam>,
     pub(crate) params: Vec<(Ident, TypeToken)>,
     pub(crate) result: TypeToken,
     pub(crate) result_default: Option<LitInt>,

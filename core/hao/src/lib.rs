@@ -238,7 +238,10 @@ pub use hao_macros::managed_body;
 /// Method bodies are any [`MethodBody`](dotnet::il::MethodBody) expression, an
 /// inline `managed { .. }` ([`managed_body!`](macro@managed_body)) or a
 /// `chain { .. }` ([`callchain!`](macro@callchain)); a leading `self` parameter
-/// makes a method an instance method. Parameter/return/field/property types use
+/// makes a method an instance method. In an instance method's or constructor's
+/// `managed { .. }` body the receiver is the local `this` (argument 0, so the
+/// parameters keep their names), and `this.Field` / `this.Field = v;` read and
+/// write the class's own fields. Parameter/return/field/property types use
 /// the same type tokens as `managed_body!` (`bool`, `char`, `i8`/`u8` … `i64`/`u64`,
 /// `nint`/`nuint`, `f32`/`f64`, `object`, `string`, `[T]`, `&T`, `*T`, `bind(T)`,
 /// `{ expr }`, `()`; an `out`/`ref` parameter is `&T`), and

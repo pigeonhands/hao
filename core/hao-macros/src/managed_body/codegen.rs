@@ -16,7 +16,7 @@ use syn::{Expr, Ident, Type};
 
 use super::model::{
     Arg, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
-    TypeDecl, TypeKind,
+    ThisParam, TypeDecl, TypeKind,
 };
 use super::typing::{binop_opcodes, emit_binop, push_operand, Scope};
 use crate::type_token::{Primitive, TypeToken};
@@ -143,9 +143,10 @@ fn group_key(ty: &TypeToken) -> Option<String> {
 }
 
 /// One `obj.Field` access on a bound local, resolved in the preamble.
+/// `owner` evaluates to the full name of the type declaring the field.
 struct FieldNeed {
     token: Ident,
-    owner: Type,
+    owner: TokenStream,
     field: Ident,
 }
 
@@ -195,6 +196,10 @@ pub(crate) struct LowerCtx {
     members: HashMap<String, Vec<String>>,
     /// The method's params, in order, for `boxed_params()`.
     params: Vec<(Ident, TypeToken)>,
+    /// Whether argument 0 is `this`, shifting the params to `ldarg 1..`.
+    has_this: bool,
+    /// The full name of `this`'s type, for `this.Field`.
+    this_type_name: Option<TokenStream>,
     scope: Scope,
     /// Each statement's position in a pre-order walk, naming its preamble
     /// bindings uniquely.
@@ -230,13 +235,22 @@ impl LowerCtx {
             stmt_ids.insert(s as *const Stmt, next);
         });
         let scope = Scope::default();
+        if let Some(this) = &mb.this {
+            scope.declare(&this_ident(), this.ty.clone());
+        }
         for (name, ty) in &mb.params {
             scope.declare(name, ty.clone());
         }
+        let this_type_name = mb.this.as_ref().and_then(|this| match &this.type_name {
+            Some(name) => Some(quote!(#name)),
+            None => this.ty.bind_type().map(bound_type_name),
+        });
         Self {
             groups,
             members,
             params: mb.params.clone(),
+            has_this: mb.this.is_some(),
+            this_type_name,
             scope,
             stmt_ids,
             needs: RefCell::new(Needs::default()),
@@ -302,11 +316,18 @@ impl LowerCtx {
     /// The field token for a field access in statement `s` on the bound local
     /// `obj` (a `bind(T)`/`register(T)` param or `new` target in scope).
     fn field_token(&self, s: &Stmt, obj: &Ident, field: &Ident) -> TokenStream {
-        let owner = self.scope.lookup(obj).and_then(|t| t.bind_type().cloned());
+        let owner = match self.scope.lookup(obj) {
+            Some(TypeToken::Bind(t) | TypeToken::Register(t)) => Some(bound_type_name(&t)),
+            Some(_) if *obj == this_ident() => self.this_type_name.clone(),
+            Some(_) | None => None,
+        };
         let Some(owner) = owner else {
             self.error(
                 obj.span(),
-                format!("field access `{obj}.{field}` requires `{obj}` to be a `bind(T)` local"),
+                format!(
+                    "field access `{obj}.{field}` requires `{obj}` to be a `bind(T)` local \
+                     or the `this` of a `dotnet_class!` instance method"
+                ),
             );
             return quote!(::core::unreachable!());
         };
@@ -334,6 +355,16 @@ impl LowerCtx {
     fn uses_type_of(&self) {
         self.needs.borrow_mut().type_of = true;
     }
+}
+
+/// The name the receiver of an instance method is bound to in the body.
+fn this_ident() -> Ident {
+    format_ident!("this")
+}
+
+/// `<T as DotnetType>::DOTNET_NAME` — the full name of a bound type.
+fn bound_type_name(t: &Type) -> TokenStream {
+    quote!(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)
 }
 
 /// The preamble `let`s for a `new(..)` target: its resolved `TypeSig`, its
@@ -1372,10 +1403,30 @@ fn emit_method_decls(methods: &[MethodDecl]) -> syn::Result<TokenStream> {
     Ok(out)
 }
 
-fn emit_params(params: &[(Ident, TypeToken)]) -> TokenStream {
+/// Copy each argument into a named local: `this` (argument 0 of an instance
+/// method) first, then the params from the next argument on.
+fn emit_params(this: Option<&ThisParam>, params: &[(Ident, TypeToken)]) -> TokenStream {
     let mut out = TokenStream::new();
+    if let Some(this) = this {
+        let sig = if this.ty.bind_type().is_some() {
+            quote!(__boundsig_this.clone())
+        } else {
+            this.ty.type_sig()
+        };
+        let name = this_ident();
+        out.extend(quote! {
+            #[allow(unused_variables)]
+            let #name: ::hao::dotnet::il::ManagedLocal = {
+                let __local = ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);
+                __e.ldarg(0);
+                __local.store(__e);
+                __local
+            };
+        });
+    }
+    let first_param = u16::from(this.is_some());
     for (i, (name, ty)) in params.iter().enumerate() {
-        let idx = i as u16;
+        let idx = i as u16 + first_param;
         // A `bind(T)`/`register(T)` param's TypeSig is resolved in the preamble;
         // others inline.
         let sig = if ty.bind_type().is_some() {
@@ -1473,7 +1524,7 @@ fn emit_boxed_params(ctx: &LowerCtx) -> TokenStream {
     let mut out = quote! { __e.ldc_i4(#n); __e.newarr(#obj_tok); };
     for (i, (_, pty)) in ctx.params.iter().enumerate() {
         let idx = i as i32;
-        let arg = i as u16;
+        let arg = i as u16 + u16::from(ctx.has_this);
         let box_ = if boxes_as_value(pty) {
             let tok = ctx.type_token(pty);
             quote!(__e.box_(#tok);)
@@ -1563,6 +1614,19 @@ fn emit_preamble(mb: &ManagedBody, needs: &Needs, ctx: &LowerCtx) -> syn::Result
         });
     }
 
+    // A `bind(T)`/`register(T)` receiver → a resolved `TypeSig` for `this`.
+    if let Some(this) = &mb.this {
+        if let Some(t) = this.ty.bind_type() {
+            let ensure = ensure_registered(t, this.ty.is_ensure());
+            let sig = bound_type_sig(t);
+            out.extend(quote! {
+                #ensure
+                #[allow(non_snake_case)]
+                let __boundsig_this: ::hao::dotnet::signature::TypeSig = #sig;
+            });
+        }
+    }
+
     // A `bind(T)`/`register(T)` result type → a resolved `TypeSig` for the slot.
     if let Some(t) = mb.result.bind_type() {
         let ensure = ensure_registered(t, mb.result.is_ensure());
@@ -1621,16 +1685,14 @@ fn emit_preamble(mb: &ManagedBody, needs: &Needs, ctx: &LowerCtx) -> syn::Result
 
     // Field tokens for every `obj.Field` access, resolved on the obj's bound type.
     for f in &needs.fields {
-        let (token, t) = (&f.token, &f.owner);
+        let (token, owner) = (&f.token, &f.owner);
         let field_str = f.field.to_string();
         out.extend(quote! {
             #[allow(non_snake_case)]
             let #token: ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Field> =
-                __module.find_field(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME, #field_str)
+                __module.find_field(#owner, #field_str)
                     .ok_or_else(|| ::hao::error::HaoError::NotFound(::std::format!(
-                        "field `{}` on `{}`",
-                        #field_str,
-                        <#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME,
+                        "field `{}` on `{}`", #field_str, #owner,
                     )))?;
         });
     }
@@ -1716,7 +1778,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     let ctx = LowerCtx::new(mb);
     let types = emit_type_decls(&mb.types);
     let methods = emit_method_decls(&mb.methods)?;
-    let params = emit_params(&mb.params);
+    let params = emit_params(mb.this.as_ref(), &mb.params);
     let result_decl = emit_result_decl(mb);
     let result_ret = emit_result_ret(&mb.result);
 
@@ -1761,8 +1823,12 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         return Err(combined);
     }
 
-    let uses_bind =
-        mb.params.iter().any(|(_, t)| t.bind_type().is_some()) || mb.result.bind_type().is_some();
+    let uses_bind = mb.params.iter().any(|(_, t)| t.bind_type().is_some())
+        || mb.result.bind_type().is_some()
+        || mb
+            .this
+            .as_ref()
+            .is_some_and(|this| this.ty.bind_type().is_some());
     let Some(module) = &mb.module else {
         if uses_bind || needs.any() || !mb.imports.is_empty() {
             return Err(syn::Error::new(

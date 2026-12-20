@@ -7,7 +7,7 @@ use syn::{braced, bracketed, parenthesized, Block, Expr, Ident, LitInt, Token};
 
 use super::model::{
     Arg, BinOp, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
-    TypeDecl, TypeKind,
+    ThisParam, TypeDecl, TypeKind,
 };
 use crate::type_token::{Primitive, TypeToken};
 
@@ -16,6 +16,7 @@ pub(super) mod kw {
     syn::custom_keyword!(types);
     syn::custom_keyword!(methods);
     syn::custom_keyword!(params);
+    syn::custom_keyword!(this);
     syn::custom_keyword!(result);
     syn::custom_keyword!(body);
     syn::custom_keyword!(catch);
@@ -1159,6 +1160,7 @@ pub(super) fn parse_method_entries(content: ParseStream) -> syn::Result<Vec<Meth
 impl Parse for ManagedBody {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut params = Vec::new();
+        let mut this: Option<ThisParam> = None;
         let mut from_class = false;
         // A `&mut Module` to resolve bound types/fields against. Either a leading
         // `module: <expr>,` (standalone) or injected via `@from_class module(..)`.
@@ -1186,6 +1188,19 @@ impl Parse for ManagedBody {
                 let content;
                 parenthesized!(content in input);
                 injected_result = Some(content.parse()?);
+            }
+            // `this(<type>, <type full name>)` — the receiver of an instance method.
+            if input.peek(kw::this) {
+                input.parse::<kw::this>()?;
+                let content;
+                parenthesized!(content in input);
+                let ty: TypeToken = content.parse()?;
+                content.parse::<Token![,]>()?;
+                let type_name: Expr = content.parse()?;
+                this = Some(ThisParam {
+                    ty,
+                    type_name: Some(type_name),
+                });
             }
             input.parse::<kw::params>()?;
             params = parse_params(input)?;
@@ -1282,6 +1297,16 @@ impl Parse for ManagedBody {
             methods.extend(parse_methods(input)?);
             input.parse::<Token![,]>()?;
         }
+        // `this: <type>,` — an instance method's receiver (`ldarg.0`).
+        if !from_class && input.peek(kw::this) && input.peek2(Token![:]) {
+            input.parse::<kw::this>()?;
+            input.parse::<Token![:]>()?;
+            this = Some(ThisParam {
+                ty: input.parse()?,
+                type_name: None,
+            });
+            input.parse::<Token![,]>()?;
+        }
         if !from_class && input.peek(kw::params) {
             input.parse::<kw::params>()?;
             params = parse_params(input)?;
@@ -1347,6 +1372,7 @@ impl Parse for ManagedBody {
             exception,
             types,
             methods,
+            this,
             params,
             result,
             result_default,
