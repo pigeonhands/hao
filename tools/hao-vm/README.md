@@ -348,9 +348,13 @@ direct call.
 `List<T>`, `Dictionary<K,V>`, `HashSet<T>`, `Queue<T>` and `Stack<T>` are modeled as native
 objects: construction, the common mutators and queries, `foreach` (including `List<T>`'s struct
 enumerator called through `&local`), and `TryGetValue`'s `out` write. Elements compare by the
-CLR's default equality; when that can't be decided (an unknown value, a struct, a type that
-overrides `Equals`) the run stops rather than guess. So does anything that would throw: a missing
-key, a duplicate `Add`, an empty `Pop`, or modifying a collection while enumerating it.
+CLR's default equality. An in-module class that overrides `Equals` is compared by running its
+overrides, as .NET does. A dictionary or set asks the element's `GetHashCode` once, then the
+stored element's `Equals` for each stored element with the same hash. A list asks each stored
+element's `Equals` in turn. When equality can't be decided (an unknown value, a struct, a class
+that overrides `Equals` but not `GetHashCode`, or one that implements `IEquatable<T>`), the run
+stops rather than guess. So does anything that would throw: a missing key, a duplicate `Add`, an
+empty `Pop`, or modifying a collection while enumerating it.
 
 `List<T>`'s delegate members (`Find`, `FindIndex`, `FindAll`, `Exists`, `TrueForAll`,
 `RemoveAll`, `ForEach`, `ConvertAll`) call their delegate on the elements in .NET's order.
@@ -542,11 +546,18 @@ Indices and lengths count UTF-16 code units, as in .NET. Each call's declared pa
 pick its overload, and they also decide how a value prints: an `I32` on the stack might be an
 `int`, a `char`, a `bool` or a `uint`.
 
+An in-module object whose class overrides `ToString` renders by running the override, in the
+order .NET calls it. `Concat` and `Join` go left to right, and `Format` follows the order its
+placeholders name the arguments. This covers `String.Concat`, `Join`, `Format`,
+`StringBuilder.Append(object)` and `AppendFormat`, `Convert.ToString(object)` and string
+interpolation.
+
 A run stops instead of guessing when it reaches any of these:
-- An object reached through `object` whose `ToString` is overridden, a generic type's instance,
+- An object whose class implements `IFormattable` or `IConvertible`, which .NET's formatting calls
+  instead of `ToString()`; a generic type's instance; an unboxed struct passed as a generic `T`;
   or an enum or struct of another assembly. A boxed primitive formats as its type does, a boxed
   in-module enum as `Enum.ToString()` does (`[Flags]` included), and any other in-module object
-  as its type's name.
+  without a `ToString` override as its type's name.
 - A culture-sensitive comparison (the default for `IndexOf(string)`, `StartsWith` and `EndsWith`)
   on text that culture rules treat differently from ordinal. That means control characters,
   which ICU ignores, and `-` or `'`, which .NET Framework weights specially. Printable ASCII

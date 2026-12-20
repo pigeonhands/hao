@@ -19,6 +19,7 @@ mod fields;
 mod io;
 mod linq;
 mod order;
+mod overrides;
 mod reflection;
 mod render;
 mod sort;
@@ -127,6 +128,15 @@ impl Intrinsics for DefaultIntrinsics<'_> {
             return linq::call(method, call);
         }
         if let Some(answer) = linq::enumeration(method, call) {
+            return answer;
+        }
+        // An argument rendered through its class's own `ToString` is rendered
+        // first, by running it.
+        if let Some(answer) = overrides::render_arguments(method, call) {
+            return answer;
+        }
+        // So does a collection lookup that asks an element's own `Equals`.
+        if let Some(answer) = collections::keyed::call(method, call) {
             return answer;
         }
         // So do the collection members that take a delegate, and sorting.

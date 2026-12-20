@@ -142,7 +142,7 @@ fn convert_reads_a_boxed_enum_as_its_underlying_type() {
 }
 
 #[test]
-fn an_object_without_a_to_string_override_renders_its_type_name() {
+fn an_object_renders_its_type_name_or_its_to_string_override() {
     // class Plain {}   class Custom { public override string ToString() => "x"; }
     let mut module = module();
     let object = module.corlib_type(SystemType::Object).unwrap();
@@ -187,6 +187,6 @@ fn an_object_without_a_to_string_override_renders_its_type_name() {
         render(&mut module, plain, "RenderPlain"),
         text("Enums.Plain")
     );
-    // An override would have to run, which the intrinsics can't do.
-    assert_eq!(render(&mut module, custom, "RenderCustom"), None);
+    // An override runs.
+    assert_eq!(render(&mut module, custom, "RenderCustom"), text("x"));
 }

@@ -8,7 +8,7 @@ use crate::intrinsics::Intrinsic;
 use crate::value::{zero_default, NativeObject, Value};
 
 use super::super::{member_param_count, type_arg, write_ref};
-use super::{clr_equals, with_receiver};
+use super::{clr_equals, with_receiver, Located};
 
 /// A modeled `Dictionary<TKey, TValue>`. Entries live in slots; a removed slot
 /// goes on a free list that the next insertion reuses (most recently freed
@@ -16,6 +16,9 @@ use super::{clr_equals, with_receiver};
 #[derive(Debug, Default)]
 pub struct Dictionary {
     slots: Vec<Option<(Value, Value)>>,
+    /// Each slot's key's hash, when the key's class has its own
+    /// `GetHashCode` (as .NET keeps it beside the entry).
+    hashes: Vec<Option<i32>>,
     free: Vec<usize>,
 }
 
@@ -38,20 +41,44 @@ impl Dictionary {
         Some(None)
     }
 
+    /// The slot holding `key`, as [`find`](Self::find) or as `located`
+    /// already found it.
+    fn locate(&self, key: &Value, located: Option<&Located>) -> Option<Option<usize>> {
+        match located {
+            Some(located) => Some(located.slot),
+            None => self.find(key),
+        }
+    }
+
+    /// Each live slot's index, key and stored hash.
+    pub(crate) fn keyed_slots(&self) -> Vec<(usize, Value, Option<i32>)> {
+        let slots = self.slots.iter().zip(&self.hashes).enumerate();
+        slots
+            .filter_map(|(i, (slot, hash))| Some((i, slot.as_ref()?.0.clone(), *hash)))
+            .collect()
+    }
+
     /// Adds `key` with `value` unless the key is there already: whether it
     /// was added, or `None` when the keys' equality can't be decided.
     pub(crate) fn add_new(&mut self, key: Value, value: Value) -> Option<bool> {
         if self.find(&key)?.is_some() {
             return Some(false);
         }
-        self.insert_new(key, value);
+        self.insert_new(key, value, None);
         Some(true)
     }
 
-    fn insert_new(&mut self, key: Value, value: Value) {
+    /// Adds `key` (with its stored `hash`) as a new entry.
+    pub(crate) fn insert_new(&mut self, key: Value, value: Value, hash: Option<i32>) {
         match self.free.pop() {
-            Some(i) => self.slots[i] = Some((key, value)),
-            None => self.slots.push(Some((key, value))),
+            Some(i) => {
+                self.slots[i] = Some((key, value));
+                self.hashes[i] = hash;
+            }
+            None => {
+                self.slots.push(Some((key, value)));
+                self.hashes.push(hash);
+            }
         }
     }
 }
@@ -66,18 +93,20 @@ pub(super) fn call(
     m: DictionaryTMethod,
     emu: &mut Emulator,
     callee: &MemberToken,
+    located: Option<&Located>,
 ) -> Option<Intrinsic> {
     use DictionaryTMethod as D;
+    let hash = located.and_then(|l| l.hash);
     match m {
         // A null key throws; so does `Add` of a key already present.
         D::Add | D::SetItem => {
             let value = emu.pop();
             let key = non_null(emu.pop())?;
             with_receiver::<Dictionary, _>(emu, |d| {
-                match d.find(&key)? {
+                match d.locate(&key, located)? {
                     Some(i) if matches!(m, D::SetItem) => d.slots[i] = Some((key, value)),
                     Some(_) => return None,
-                    None => d.insert_new(key, value),
+                    None => d.insert_new(key, value, hash),
                 }
                 Some(())
             })?;
@@ -86,14 +115,14 @@ pub(super) fn call(
         D::GetItem => {
             let key = non_null(emu.pop())?;
             let value = with_receiver::<Dictionary, _>(emu, |d| {
-                let i = d.find(&key)??;
+                let i = d.locate(&key, located)??;
                 d.slots[i].as_ref().map(|(_, v)| v.clone())
             })?;
             emu.push(value);
         }
         D::ContainsKey => {
             let key = non_null(emu.pop())?;
-            let found = with_receiver::<Dictionary, _>(emu, |d| d.find(&key))?;
+            let found = with_receiver::<Dictionary, _>(emu, |d| d.locate(&key, located))?;
             emu.push(Value::I32(found.is_some() as i32));
         }
         // `TryGetValue(key, out value)`: on a miss the out slot gets
@@ -103,7 +132,7 @@ pub(super) fn call(
             let key = non_null(emu.pop())?;
             let found = with_receiver::<Dictionary, _>(emu, |d| {
                 Some(
-                    d.find(&key)?
+                    d.locate(&key, located)?
                         .and_then(|i| d.slots[i].as_ref().map(|(_, v)| v.clone())),
                 )
             })?;
@@ -122,9 +151,10 @@ pub(super) fn call(
             }
             let key = non_null(emu.pop())?;
             let removed = with_receiver::<Dictionary, _>(emu, |d| {
-                let found = d.find(&key)?;
+                let found = d.locate(&key, located)?;
                 if let Some(i) = found {
                     d.slots[i] = None;
+                    d.hashes[i] = None;
                     d.free.push(i);
                 }
                 Some(found.is_some())

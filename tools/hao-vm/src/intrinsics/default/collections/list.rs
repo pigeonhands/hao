@@ -9,7 +9,7 @@ use crate::intrinsics::Intrinsic;
 use crate::value::{Collection, Native, NativeObject, Value};
 
 use super::super::{first_param_is, member_param_count, pop_deref, type_arg};
-use super::{clr_equals, items_of, with_receiver, CollectionEnumerator};
+use super::{clr_equals, items_of, with_receiver, CollectionEnumerator, Located};
 
 /// A modeled `List<T>`.
 #[derive(Debug, Default)]
@@ -98,8 +98,17 @@ pub(super) fn construct(callee: &MemberToken, emu: &mut Emulator) -> Option<()> 
     Some(())
 }
 
-pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> Option<Intrinsic> {
+pub(super) fn call(
+    m: ListTMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+    located: Option<&Located>,
+) -> Option<Intrinsic> {
     use ListTMethod as L;
+    let position = |l: &List, value: &Value| match located {
+        Some(located) => Some(located.slot),
+        None => l.position(value),
+    };
     match m {
         L::Add => {
             let value = emu.pop();
@@ -132,7 +141,7 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
         L::Remove => {
             let value = emu.pop();
             let removed = with_receiver::<List, _>(emu, |l| {
-                let found = l.position(&value)?;
+                let found = position(l, &value)?;
                 if let Some(i) = found {
                     l.items.remove(i);
                     l.touch();
@@ -173,7 +182,7 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
         }
         L::Contains | L::IndexOf => {
             let value = emu.pop();
-            let found = with_receiver::<List, _>(emu, |l| l.position(&value))?;
+            let found = with_receiver::<List, _>(emu, |l| position(l, &value))?;
             emu.push(Value::I32(match (m, found) {
                 (L::Contains, found) => found.is_some() as i32,
                 (_, Some(i)) => i as i32,

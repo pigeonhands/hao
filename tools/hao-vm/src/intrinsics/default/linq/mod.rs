@@ -12,7 +12,7 @@ use hao::prelude::well_known::{
 };
 
 use super::callback::{function, holds, known, throw, Stop};
-use super::collections::{Dictionary, List};
+use super::collections::{keyed, Dictionary, List};
 use super::exceptions;
 use crate::intrinsics::{Intrinsic, IntrinsicCall};
 use crate::value::{zero_default, Native, Value};
@@ -171,7 +171,7 @@ fn to_dictionary(
                 SystemType::ArgumentNullException,
             )));
         }
-        if !known(dictionary.add_new(key, item))? {
+        if !keyed::add_new_with(&mut dictionary, key, item, call)? {
             return Err(throw(exceptions::runtime(SystemType::ArgumentException)));
         }
     }

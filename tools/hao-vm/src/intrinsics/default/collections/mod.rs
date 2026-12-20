@@ -9,6 +9,7 @@
 //! guess.
 
 mod dictionary;
+pub(crate) mod keyed;
 mod list;
 pub(crate) mod list_callbacks;
 mod queue_stack;
@@ -34,16 +35,37 @@ pub use set::HashSet;
 
 /// A collection or enumerator method: `List<T>`, `Dictionary<K,V>`,
 /// `HashSet<T>`, `Queue<T>`, `Stack<T>`, and enumeration over them or an array.
+/// Where an element compares equal in a collection, found ahead of the call
+/// by asking an in-module class's own `Equals` and `GetHashCode` (see
+/// [`keyed`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Located {
+    /// The slot or index of the equal element, if there is one.
+    pub(crate) slot: Option<usize>,
+    /// The element's hash, kept with it when it is added.
+    pub(crate) hash: Option<i32>,
+}
+
 pub(super) fn call(
     method: WellKnownMethod,
     emu: &mut Emulator,
     callee: &MemberToken,
 ) -> Option<Intrinsic> {
+    call_located(method, emu, callee, None)
+}
+
+/// [`call`], with the equal element already `located`.
+pub(crate) fn call_located(
+    method: WellKnownMethod,
+    emu: &mut Emulator,
+    callee: &MemberToken,
+    located: Option<&Located>,
+) -> Option<Intrinsic> {
     use WellKnownMethod as W;
     match method {
-        W::ListT(m) => return list::call(m, emu, callee),
-        W::DictionaryT(m) => return dictionary::call(m, emu, callee),
-        W::HashSetT(m) => return set::call(m, emu),
+        W::ListT(m) => return list::call(m, emu, callee, located),
+        W::DictionaryT(m) => return dictionary::call(m, emu, callee, located),
+        W::HashSetT(m) => return set::call(m, emu, located),
         W::QueueT(m) => return queue_stack::call_queue(m, emu, callee),
         W::StackT(m) => return queue_stack::call_stack(m, emu, callee),
         // `GetEnumerator()` over a known array or modeled collection.
@@ -244,7 +266,9 @@ pub(super) fn clr_equals(a: &Value, b: &Value) -> Option<bool> {
 
 /// Whether instances of an in-module type compare by identity: a reference type
 /// that neither it nor an in-module base overrides `Equals(object)`.
-fn identity_equality(ty: &hao::dotnet::entries::Entry<hao::dotnet::entries::TypeDef>) -> bool {
+pub(super) fn identity_equality(
+    ty: &hao::dotnet::entries::Entry<hao::dotnet::entries::TypeDef>,
+) -> bool {
     use hao::dotnet::entries::TypeDefOrRef;
     use hao::dotnet::md::streams::tables_stream::MethodFlags;
     let mut current = Some(ty.clone());
