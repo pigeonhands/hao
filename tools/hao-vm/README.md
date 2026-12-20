@@ -704,6 +704,30 @@ Reflection lookups (`GetMethod`, `GetField`, `Assembly`) aren't modeled.
 `Activator.CreateInstance(type)` and `CreateInstance<T>()` run an in-module class's
 parameterless constructor, and give a value type's default.
 
+## Tasks and async methods
+
+An async method runs as .NET runs it with no synchronization context. Its stub's
+`AsyncTaskMethodBuilder.Start` runs the state machine's `MoveNext` up to the first await that
+isn't done. Awaiting a finished task carries straight on, so a chain that completes
+synchronously returns a finished `Task` with its result. An await that isn't done parks the
+machine on the task and the method returns its unfinished task. Completing that task
+(an awaited async method finishing, `TaskCompletionSource.SetResult`) resumes it inline,
+before the completing call returns. A struct state machine is resumed through a box that
+shares its fields, as .NET boxes it on the first suspension.
+
+`Task.Delay(n > 0)` and `Task.Yield()` wait on time and the scheduler, which a run doesn't
+have: a method awaiting one stays suspended and the run goes on. Blocking on an unfinished
+task (`Result`, `Wait()`, an awaiter's `GetResult`) would wait forever, so the run stops there.
+
+`Task.FromResult`, `FromException`, `FromCanceled`, `CompletedTask`, `Delay(0)`, the
+`IsCompleted`/`IsFaulted`/`IsCanceled`/`Status` members, `ConfigureAwait` and
+`TaskCompletionSource<T>` (`SetResult`, `SetException`, `SetCanceled` and their `TrySet`
+forms) give what .NET 9 gives. An awaiter's `GetResult` rethrows a faulted task's exception
+itself, while `Result` and `Wait()` throw an `AggregateException`. `GetResult` on a canceled
+task stops the run, since `TaskCanceledException` isn't modeled. An awaiter the VM doesn't model
+(an engine's signal awaiter) has an unknown `IsCompleted`, so the run stops at the branch on
+it. `ValueTask`, `WhenAll`/`WhenAny`, `ContinueWith` and `Task.Run` aren't modeled.
+
 ## Running a decoder with shared static state
 
 [`eval_with_statics`] runs a method against a persistent static-field store, so a type's

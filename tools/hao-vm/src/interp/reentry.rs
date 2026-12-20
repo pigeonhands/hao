@@ -22,7 +22,12 @@ pub(crate) struct Reentry<'c> {
 
 impl Reentry<'_> {
     /// Calls `method` on `receiver` (for an instance method) with `args`.
-    fn call(&mut self, method: MemberToken, receiver: Option<Value>, args: &[Value]) -> Invoked {
+    pub(crate) fn call(
+        &mut self,
+        method: MemberToken,
+        receiver: Option<Value>,
+        args: &[Value],
+    ) -> Invoked {
         let returns = method.method_sig().is_some_and(|sig| !sig.ret.is_void());
         let mut emu = Emulator::with_max_stack(0, 0, args.len() + 1);
         for value in receiver.into_iter().chain(args.iter().cloned()) {

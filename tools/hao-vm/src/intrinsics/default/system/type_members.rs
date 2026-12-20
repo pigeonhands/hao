@@ -7,9 +7,9 @@
 //! metadata the VM doesn't load (a BCL type's interfaces, its base) is unknown
 //! too. Reflection lookups (`GetMethod`, `GetField`, …) aren't modeled.
 
-use hao::dotnet::entries::{Entry, MemberRef, MemberRefParent, TypeDefOrRef, TypeSpec};
+use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::MemberToken;
-use hao::dotnet::signature::{MemberRefSig, MethodSig, TypeSig};
+use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{ActivatorMethod, SystemType, TypeMethod};
 
 use crate::emul::Emulator;
@@ -361,16 +361,5 @@ fn parameterless_constructor(ty: &RuntimeType) -> Option<MemberToken> {
             m.name == ".ctor" && !m.is_static() && m.signature.params.is_empty()
         })?
         .clone();
-    if ty.type_args().is_empty() {
-        return Some(MemberToken::Method(ctor));
-    }
-    Some(MemberToken::MemberRef(Entry::new(MemberRef {
-        parent: MemberRefParent::TypeSpec(Entry::new(TypeSpec {
-            signature: ty.sig().clone(),
-            custom_attributes: Vec::new(),
-        })),
-        name: ".ctor".into(),
-        signature: MemberRefSig::Method(MethodSig::new_instance(TypeSig::VOID, Vec::new())),
-        custom_attributes: Vec::new(),
-    })))
+    Some(ty.method_token(ctor))
 }

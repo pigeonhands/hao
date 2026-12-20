@@ -24,6 +24,7 @@ mod reflection;
 mod render;
 mod sort;
 mod system;
+pub(crate) mod tasks;
 mod text;
 mod threading;
 
@@ -127,6 +128,10 @@ impl Intrinsics for DefaultIntrinsics<'_> {
         if let WellKnownMethod::Enumerable(method) = method {
             return linq::call(method, call);
         }
+        // Tasks run continuations, which takes the whole call.
+        if let Some(answered) = tasks::call(method, call) {
+            return answered;
+        }
         // Activator runs a constructor, which takes the whole call.
         if let WellKnownMethod::Activator(method) = method {
             return system::activator(method, call);
@@ -205,6 +210,11 @@ impl Intrinsics for DefaultIntrinsics<'_> {
         }
         if let Some(answered) = system::construct(method, emu, self) {
             return answer(answered);
+        }
+        if let Some(source) = tasks::construct(method) {
+            call.pop_args();
+            call.emu.push(source);
+            return Intrinsic::Applied;
         }
         let effect = match method {
             W::MemoryStream(

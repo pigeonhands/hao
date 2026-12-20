@@ -150,6 +150,22 @@ impl<'c> IntrinsicCall<'c> {
         reentry.invoke_delegate(delegate, args)
     }
 
+    /// Calls `method` on `receiver` (for an instance method; a struct's by
+    /// a pointer to it) with `args`, as a `call` would: how an async
+    /// builder runs its state machine's `MoveNext`.
+    pub(crate) fn call_method(
+        &mut self,
+        method: MemberToken,
+        receiver: Option<Value>,
+        args: &[Value],
+    ) -> Invoked {
+        let Some(reentry) = self.reentry.as_mut() else {
+            return Invoked::Unevaluable;
+        };
+        self.called_back = true;
+        reentry.call(method, receiver, args)
+    }
+
     /// Runs `newobj constructor` on `args` (an in-module type's constructor,
     /// interpreted), as `Activator.CreateInstance` makes an object: the new
     /// object, or how the constructor ended.

@@ -12,7 +12,12 @@
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use hao::dotnet::entries::{Entry, ResolutionScope, TypeDef, TypeDefOrRef, TypeRef};
+use hao::dotnet::entries::{
+    Entry, MemberRef, MemberRefParent, Method, ResolutionScope, TypeDef, TypeDefOrRef, TypeRef,
+    TypeSpec,
+};
+use hao::dotnet::il::MemberToken;
+use hao::dotnet::signature::MemberRefSig;
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 use hao::prelude::well_known::{SystemType, TypeName, WellKnown};
 use hao::prelude::TypeAttributes;
@@ -293,6 +298,27 @@ impl RuntimeType {
 
     fn is_primitive(&self) -> bool {
         matches!(self.sig(), TypeSig::Primitive(_))
+    }
+
+    /// A token for `method`, one of this in-module type's own: the method
+    /// itself, or a reference to it on this generic instance.
+    pub(crate) fn method_token(&self, method: Entry<Method>) -> MemberToken {
+        if self.type_args().is_empty() {
+            return MemberToken::Method(method);
+        }
+        let (name, signature) = {
+            let method = method.get();
+            (method.name.clone(), method.signature.clone())
+        };
+        MemberToken::MemberRef(Entry::new(MemberRef {
+            parent: MemberRefParent::TypeSpec(Entry::new(TypeSpec {
+                signature: self.sig().clone(),
+                custom_attributes: Vec::new(),
+            })),
+            name,
+            signature: MemberRefSig::Method(signature),
+            custom_attributes: Vec::new(),
+        }))
     }
 
     /// `read` of the in-module definition, for a named in-module type or an

@@ -999,8 +999,11 @@ pub(crate) fn zero_default(ty: &TypeSig) -> Value {
                 state.into_object()
             }
             TypeSig::Class(_) => Value::Null,
+            TypeSig::ValueType(ty) if crate::intrinsics::wraps_task(ty) => Value::Null,
             _ => Value::Unknown,
         },
+        // A builder, awaiter or awaitable wraps a task: `default` wraps none.
+        TypeSig::ValueType(ty) if crate::intrinsics::wraps_task(ty) => Value::Null,
         // A BCL struct held by value: `DateTime`, `TimeSpan`.
         TypeSig::ValueType(ty) => crate::BclValue::zero_of(ty).map_or(Value::Unknown, Value::Bcl),
         _ => Value::Unknown,
