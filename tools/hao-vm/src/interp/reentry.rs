@@ -58,6 +58,13 @@ impl Reentry<'_> {
         }
     }
 
+    /// Takes `thrown` as a `catch` in the intrinsic would: the `finally`
+    /// blocks it left run, and the exception is the caller's. `None` when one
+    /// of them couldn't be run to the end.
+    pub(crate) fn catch(&mut self, thrown: Thrown) -> Option<Value> {
+        finish_all(thrown.pending, self.opts, self.statics, self.report).then_some(thrown.exception)
+    }
+
     /// Runs `delegate` (or a function pointer) on `args`.
     pub(crate) fn invoke_delegate(&mut self, delegate: &Value, args: &[Value]) -> Invoked {
         match delegates::callee(delegate) {

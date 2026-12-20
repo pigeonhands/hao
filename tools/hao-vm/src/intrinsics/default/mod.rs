@@ -21,6 +21,7 @@ mod linq;
 mod order;
 mod reflection;
 mod render;
+mod sort;
 mod system;
 mod text;
 mod threading;
@@ -30,8 +31,8 @@ pub use collections::{Dictionary, HashSet, List, Queue, Stack};
 use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{
-    ExceptionConstructor, MemoryStreamMethod, StringBuilderMethod, StringMethod, WellKnownField,
-    WellKnownMethod, WellKnownNamespace,
+    ArrayMethod, ExceptionConstructor, MemoryStreamMethod, StringBuilderMethod, StringMethod,
+    WellKnownField, WellKnownMethod, WellKnownNamespace,
 };
 
 use crate::emul::Emulator;
@@ -127,6 +128,18 @@ impl Intrinsics for DefaultIntrinsics<'_> {
         }
         if let Some(answer) = linq::enumeration(method, call) {
             return answer;
+        }
+        // So do the collection members that take a delegate, and sorting.
+        match method {
+            WellKnownMethod::ListT(method)
+                if collections::list_callbacks::takes_delegate(method) =>
+            {
+                return collections::list_callbacks::call(method, call);
+            }
+            WellKnownMethod::Array(method @ (ArrayMethod::Sort | ArrayMethod::SortComparison)) => {
+                return sort::array(method, call);
+            }
+            _ => {}
         }
         let IntrinsicCall {
             emu,

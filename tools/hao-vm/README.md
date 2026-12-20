@@ -350,8 +350,17 @@ objects: construction, the common mutators and queries, `foreach` (including `Li
 enumerator called through `&local`), and `TryGetValue`'s `out` write. Elements compare by the
 CLR's default equality; when that can't be decided (an unknown value, a struct, a type that
 overrides `Equals`) the run stops rather than guess. So does anything that would throw: a missing
-key, a duplicate `Add`, an empty `Pop`, or modifying a collection while enumerating it. A
-collection a method returns can be read back from Rust:
+key, a duplicate `Add`, an empty `Pop`, or modifying a collection while enumerating it.
+
+`List<T>`'s delegate members (`Find`, `FindIndex`, `FindAll`, `Exists`, `TrueForAll`,
+`RemoveAll`, `ForEach`, `ConvertAll`) call their delegate on the elements in .NET's order.
+`List<T>.Sort` and `Array.Sort` with a `Comparison<T>` run .NET's introspective sort: the same
+comparisons happen in the same order. Elements the comparison calls equal end up where .NET puts
+them, even though that sort isn't stable. An exception from the comparison comes out as .NET's
+`InvalidOperationException`, after the comparison's own `finally` blocks have run. `Sort()` with
+no argument uses the default order (see [Linq](#linq)).
+
+A collection a method returns can be read back from Rust:
 
 ```rust
 use hao_vm::{List, Value};

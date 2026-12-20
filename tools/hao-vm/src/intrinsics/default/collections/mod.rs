@@ -10,6 +10,7 @@
 
 mod dictionary;
 mod list;
+pub(crate) mod list_callbacks;
 mod queue_stack;
 mod set;
 

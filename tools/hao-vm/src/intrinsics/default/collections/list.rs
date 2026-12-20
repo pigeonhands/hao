@@ -25,6 +25,12 @@ impl List {
         List { items, version: 0 }
     }
 
+    /// Replaces the elements, as a change to the list.
+    pub(crate) fn replace_items(&mut self, items: Vec<Value>) {
+        self.items = items;
+        self.touch();
+    }
+
     fn touch(&mut self) {
         self.version += 1;
     }
@@ -194,8 +200,7 @@ pub(super) fn call(m: ListTMethod, emu: &mut Emulator, callee: &MemberToken) -> 
         }
         // The constructors run through `newobj`.
         L::New | L::NewCapacity | L::NewFrom => return Some(Intrinsic::Unhandled),
-        // The members taking a delegate are not modeled yet: the call runs as
-        // unmodeled.
+        // The members taking a delegate run in `list_callbacks`, before this.
         L::Sort
         | L::SortComparison
         | L::Find

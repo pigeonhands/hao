@@ -132,6 +132,14 @@ impl<'c> IntrinsicCall<'c> {
         reentry.invoke_delegate(delegate, args)
     }
 
+    /// Catches an exception a callback threw, as a `catch` inside the modeled
+    /// method would (`List.Sort` wraps a comparison's exception in its own):
+    /// the `finally` blocks it left inside the callback run now, and the
+    /// exception object comes back. `None` when one of them couldn't be run.
+    pub fn catch_thrown(&mut self, thrown: Thrown) -> Option<Value> {
+        self.reentry.as_mut()?.catch(thrown)
+    }
+
     /// Runs `receiver`'s in-module override of the virtual `method`
     /// (`Object.ToString`, `Object.GetHashCode`, `Object.Equals(object)`) on
     /// `args`, or answers [`Invoked::NoOverride`] when its type has none.
