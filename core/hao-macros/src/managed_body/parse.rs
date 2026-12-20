@@ -1,13 +1,12 @@
 //! The `syn` grammar: `Parse` impls and `parse_*` helpers.
 
-use proc_macro2::Span;
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{braced, bracketed, parenthesized, Block, Expr, Ident, LitInt, Token};
 
 use super::model::{
-    Arg, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
+    Arg, BinOp, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
     TypeDecl, TypeKind,
 };
 use crate::type_token::{Primitive, TypeToken};
@@ -69,51 +68,25 @@ impl Parse for Operand {
     }
 }
 
-/// Parse a binop operator token into its `OpCode` ident (`@binop_code`).
-pub(super) fn parse_binop(input: ParseStream) -> syn::Result<Ident> {
-    let name = if input.peek(Token![<<]) {
-        input.parse::<Token![<<]>()?;
-        "Shl"
-    } else if input.peek(Token![>>]) {
-        input.parse::<Token![>>]>()?;
-        "Shr"
-    } else if input.peek(Token![==]) {
-        input.parse::<Token![==]>()?;
-        "Ceq"
-    } else if input.peek(Token![+]) {
-        input.parse::<Token![+]>()?;
-        "Add"
-    } else if input.peek(Token![-]) {
-        input.parse::<Token![-]>()?;
-        "Sub"
-    } else if input.peek(Token![*]) {
-        input.parse::<Token![*]>()?;
-        "Mul"
-    } else if input.peek(Token![/]) {
-        input.parse::<Token![/]>()?;
-        "Div"
-    } else if input.peek(Token![%]) {
-        input.parse::<Token![%]>()?;
-        "Rem"
-    } else if input.peek(Token![&]) {
-        input.parse::<Token![&]>()?;
-        "And"
-    } else if input.peek(Token![|]) {
-        input.parse::<Token![|]>()?;
-        "Or"
-    } else if input.peek(Token![^]) {
-        input.parse::<Token![^]>()?;
-        "Xor"
-    } else if input.peek(Token![<]) {
-        input.parse::<Token![<]>()?;
-        "Clt"
-    } else if input.peek(Token![>]) {
-        input.parse::<Token![>]>()?;
-        "Cgt"
-    } else {
-        return Err(input.error("expected a binary operator"));
-    };
-    Ok(Ident::new(name, Span::call_site()))
+/// Parse a binary operator. Multi-character operators are tried before their
+/// one-character prefixes (`<<`/`<=` before `<`).
+pub(super) fn parse_binop(input: ParseStream) -> syn::Result<BinOp> {
+    macro_rules! try_op {
+        ($($tok:tt => $op:ident),* $(,)?) => {
+            $(
+                if input.peek(Token![$tok]) {
+                    input.parse::<Token![$tok]>()?;
+                    return Ok(BinOp::$op);
+                }
+            )*
+        };
+    }
+    try_op! {
+        << => Shl, >> => Shr, == => Eq, != => Ne, <= => Le, >= => Ge,
+        + => Add, - => Sub, * => Mul, / => Div, % => Rem,
+        & => And, | => Or, ^ => Xor, < => Lt, > => Gt,
+    }
+    Err(input.error("expected a binary operator"))
 }
 
 pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
@@ -449,33 +422,21 @@ fn parse_cond_leaf(input: ParseStream) -> syn::Result<Cond> {
 
 fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
     let first: Ident = input.parse()?;
-    if input.peek(Token![==]) {
-        input.parse::<Token![==]>()?;
+    // `a <cmp> b` — a comparison of two locals. `&&`/`||` join conditions, so
+    // only the comparison operators are accepted here.
+    let is_comparison = [
+        input.peek(Token![==]),
+        input.peek(Token![!=]),
+        input.peek(Token![<=]),
+        input.peek(Token![>=]),
+        input.peek(Token![<]) && !input.peek(Token![<<]),
+        input.peek(Token![>]) && !input.peek(Token![>>]),
+    ]
+    .contains(&true);
+    if is_comparison {
+        let op = parse_binop(input)?;
         let b: Ident = input.parse()?;
-        return Ok(IfCond::Eq { a: first, b });
-    }
-    if input.peek(Token![!=]) {
-        input.parse::<Token![!=]>()?;
-        let b: Ident = input.parse()?;
-        return Ok(IfCond::Ne { a: first, b });
-    }
-    if input.peek(Token![<]) {
-        input.parse::<Token![<]>()?;
-        let b: Ident = input.parse()?;
-        return Ok(IfCond::Cmp {
-            a: first,
-            op: Ident::new("Clt", Span::call_site()),
-            b,
-        });
-    }
-    if input.peek(Token![>]) {
-        input.parse::<Token![>]>()?;
-        let b: Ident = input.parse()?;
-        return Ok(IfCond::Cmp {
-            a: first,
-            op: Ident::new("Cgt", Span::call_site()),
-            b,
-        });
+        return Ok(IfCond::Cmp { a: first, op, b });
     }
     if input.peek(kw::is) {
         input.parse::<kw::is>()?;
@@ -662,13 +623,10 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
                     args,
                 });
             }
-            // `let x: ty = obj.Field;` — field read (no call parens).
+            // `let x: ty = obj.Field;` — field read (no call parens). On an array
+            // local, `arr.Length` is its length instead (decided when lowering,
+            // where the local's type is known).
             input.parse::<Token![;]>()?;
-            // `obj.Length` is an array's length (`ldlen`) — the property form of
-            // `len(obj)`.
-            if m == "Length" {
-                return Ok(Stmt::LetLen { dst, arr: first });
-            }
             return Ok(Stmt::LetField {
                 dst,
                 ty,
@@ -875,29 +833,19 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
 }
 
 /// Parse a compound-assignment operator (`+=` etc.), if present.
-fn parse_compound(input: ParseStream) -> syn::Result<Option<Ident>> {
-    let name = if input.peek(Token![+=]) {
-        input.parse::<Token![+=]>()?;
-        "Add"
-    } else if input.peek(Token![-=]) {
-        input.parse::<Token![-=]>()?;
-        "Sub"
-    } else if input.peek(Token![*=]) {
-        input.parse::<Token![*=]>()?;
-        "Mul"
-    } else if input.peek(Token![&=]) {
-        input.parse::<Token![&=]>()?;
-        "And"
-    } else if input.peek(Token![|=]) {
-        input.parse::<Token![|=]>()?;
-        "Or"
-    } else if input.peek(Token![^=]) {
-        input.parse::<Token![^=]>()?;
-        "Xor"
-    } else {
-        return Ok(None);
-    };
-    Ok(Some(Ident::new(name, Span::call_site())))
+fn parse_compound(input: ParseStream) -> syn::Result<Option<BinOp>> {
+    macro_rules! try_op {
+        ($($tok:tt => $op:ident),* $(,)?) => {
+            $(
+                if input.peek(Token![$tok]) {
+                    input.parse::<Token![$tok]>()?;
+                    return Ok(Some(BinOp::$op));
+                }
+            )*
+        };
+    }
+    try_op! { += => Add, -= => Sub, *= => Mul, &= => And, |= => Or, ^= => Xor }
+    Ok(None)
 }
 
 fn parse_params(input: ParseStream) -> syn::Result<Vec<(Ident, TypeToken)>> {

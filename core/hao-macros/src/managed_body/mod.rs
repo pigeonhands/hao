@@ -47,6 +47,8 @@ mod model;
 mod parse;
 #[cfg(test)]
 mod tests;
+mod typing;
+mod walk;
 
 pub(crate) use codegen::{call_kind, expand, group_method_ident};
 pub(crate) use model::{Import, ManagedBody};

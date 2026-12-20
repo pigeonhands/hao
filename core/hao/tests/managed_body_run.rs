@@ -1,0 +1,278 @@
+//! `managed_body!` / `dotnet_class!` semantics proven by execution: each test
+//! builds a console module whose `Main` (an inline `managed {}` body) computes a
+//! small exit code, then runs it under `dotnet` (skipped when the runtime is
+//! absent). Covers the forms whose IL depends on operand types — instance
+//! parameters and `this`, typed literals, unsigned arithmetic and comparisons,
+//! `for` element loads, result conversions — plus constructor selection.
+
+use hao::dotnet::bind::DotnetObject;
+use hao::dotnet::il::{MemberToken, OpCode};
+use hao::prelude::*;
+use std::process::Command;
+
+/// Make `main` the entry point, write the module, and run it under `dotnet`,
+/// returning the process exit code (`None` when `dotnet` is not installed).
+fn run(mut module: Module, main: &MemberToken, name: &str) -> Option<i32> {
+    let MemberToken::Method(main) = main else {
+        panic!("Main is not a method definition");
+    };
+    module.entry_point = Some(main.clone());
+    let bytes = module.write().expect("write module");
+    // The written image must parse back before it is run.
+    Module::from_bytes(&bytes).expect("reload written module");
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("managed_body_run")
+        .join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dll = dir.join(format!("{name}.dll"));
+    std::fs::write(&dll, &bytes).unwrap();
+    std::fs::write(
+        dir.join(format!("{name}.runtimeconfig.json")),
+        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+    )
+    .unwrap();
+    let Ok(output) = Command::new("dotnet").arg(&dll).output() else {
+        eprintln!("skipping run: dotnet not installed");
+        return None;
+    };
+    assert!(
+        output.stderr.is_empty(),
+        "{name} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.status.code()
+}
+
+fn console(name: &str) -> Module {
+    Module::new(name, ModuleKind::Console, TargetRuntime::NetCore(9))
+}
+
+/// Instance methods and constructors with `managed {}` bodies read their
+/// parameters from `ldarg 1..` (arg 0 is `this`), and `this` names the receiver
+/// `for x in arr` loads each element with the array's own `ldelem` (not
+/// `ldelem.ref`), so an `[i32]` and an `[f64]` iterate their values.
+#[test]
+fn for_loop_uses_element_load() {
+    let mut module = console("ForElem");
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Main() -> i32 = managed {
+                body {
+                    let xs: [i32] = array(3);
+                    xs[0] = 5;
+                    xs[1] = 6;
+                    xs[2] = 7;
+                    let acc: i32 = 0;
+                    for x: i32 in xs {
+                        acc += x;
+                    }
+                    let ds: [f64] = array(2);
+                    ds[0] = 1.5;
+                    ds[1] = 2.5;
+                    let dsum: f64 = 0.0;
+                    for d: f64 in ds {
+                        dsum += d;
+                    }
+                    let four: f64 = 4.0;
+                    if dsum == four {
+                        acc += 100;
+                    }
+                    return acc;
+                },
+            };
+        }
+    }
+    .unwrap();
+    let body = module
+        .find_method("App.Program", "Main")
+        .unwrap()
+        .get()
+        .body
+        .clone()
+        .unwrap();
+    assert!(
+        !body
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Ldelem_Ref),
+        "no value-type array is read with ldelem.ref"
+    );
+    if let Some(code) = run(module, &program.Main, "ForElem") {
+        assert_eq!(code, 118);
+    }
+}
+
+/// Integer literals take the width of what they combine with: `ldc.i8` beside
+/// an `i64`, `ldc.r8`/`ldc.r4` beside a float, in binops, compound and plain
+/// assignment, array stores and constant results.
+#[test]
+fn literals_are_typed_by_their_destination() {
+    let mut module = console("TypedLiterals");
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Half() -> f64 = managed {
+                body { return const 2; },
+            };
+            fn Wide() -> i64 = managed {
+                body { return const 3; },
+            };
+            fn Main() -> i32 = managed {
+                methods { half: static Half, wide: static Wide },
+                body {
+                    let score: i32 = 0;
+                    // i64: binop, compound, assignment, array store.
+                    let big: i64 = 4000000000;
+                    let bigger: i64 = big + 1;
+                    bigger += 2;
+                    if bigger > big {
+                        score += 1;
+                    }
+                    let reset: i64 = 0;
+                    reset = 9;
+                    let longs: [i64] = array(1);
+                    longs[0] = 9;
+                    let stored: i64 = longs[0];
+                    if stored == reset {
+                        score += 2;
+                    }
+                    // f64 / f32: binop and compound with integer literals.
+                    let d: f64 = 1.5;
+                    let e: f64 = d + 2;
+                    e *= 2;
+                    let seven: f64 = 7.0;
+                    if e == seven {
+                        score += 4;
+                    }
+                    let f: f32 = 0.5;
+                    let g: f32 = f + 1;
+                    let threehalves: f32 = 1.5;
+                    if g == threehalves {
+                        score += 8;
+                    }
+                    // Constant results converted to the declared return type.
+                    let h: f64 = half();
+                    let two: f64 = 2.0;
+                    if h == two {
+                        score += 16;
+                    }
+                    let w: i64 = wide();
+                    let three: i64 = 3;
+                    if w == three {
+                        score += 32;
+                    }
+                    return score;
+                },
+            };
+        }
+    }
+    .unwrap();
+    if let Some(code) = run(module, &program.Main, "TypedLiterals") {
+        assert_eq!(code, 63);
+    }
+}
+
+/// Unsigned operands pick the `.un` opcodes (`div.un`, `rem.un`, `shr.un`,
+/// `clt.un`, `cgt.un`), and `<=`, `>=`, `!=` work in conditions and binops.
+#[test]
+fn unsigned_ops_and_extra_comparisons() {
+    let mut module = console("Unsigned");
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Main() -> i32 = managed {
+                body {
+                    let score: i32 = 0;
+                    let a: u32 = 4294967280;
+                    let b: u32 = 16;
+                    if a > b {
+                        score += 1;
+                    }
+                    let q: u32 = a / b;
+                    let expected_q: u32 = 268435455;
+                    if q == expected_q {
+                        score += 2;
+                    }
+                    let r: u32 = a % 7;
+                    let expected_r: u32 = 2;
+                    if r == expected_r {
+                        score += 4;
+                    }
+                    let s: u32 = a >> 28;
+                    let fifteen: u32 = 15;
+                    if s == fifteen {
+                        score += 8;
+                    }
+                    let lo: i32 = 3;
+                    let hi: i32 = 5;
+                    if lo <= hi && hi >= lo && lo != hi {
+                        score += 16;
+                    }
+                    let same: i32 = 5;
+                    let le: bool = hi <= same;
+                    let ge: bool = lo >= same;
+                    let ne: bool = lo != same;
+                    if le && !ge && ne {
+                        score += 32;
+                    }
+                    return score;
+                },
+            };
+        }
+    }
+    .unwrap();
+    if let Some(code) = run(module, &program.Main, "Unsigned") {
+        assert_eq!(code, 63);
+    }
+}
+
+/// `new(..)` constructs through the parameterless constructor even when another
+/// `obj.Length` on a bound object reads its `Length` field; only an array's
+/// `.Length` is `ldlen`.
+#[test]
+fn length_is_a_field_on_bound_objects() {
+    #[derive(DotnetObject)]
+    #[dotnet(name = "App.Rope")]
+    struct Rope {
+        #[dotnet(rename = "Length")]
+        length: i32,
+    }
+
+    let mut module = console("LengthField");
+    hao::dotnet_class! { &mut module =>
+        class "App".Rope {
+            field Length: i32;
+        }
+    }
+    .unwrap();
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Main() -> i32 = managed {
+                body {
+                    let rope: bind(Rope) = new(Rope { length: 40 });
+                    let n: i32 = rope.Length;
+                    let xs: [i32] = array(2);
+                    let m: i32 = xs.Length;
+                    let total: i32 = n + m;
+                    return total;
+                },
+            };
+        }
+    }
+    .unwrap();
+    let body = module
+        .find_method("App.Program", "Main")
+        .unwrap()
+        .get()
+        .body
+        .clone()
+        .unwrap();
+    let count = |op: OpCode| body.instructions.iter().filter(|i| i.opcode == op).count();
+    assert_eq!(count(OpCode::Ldlen), 1, "only the array's Length is ldlen");
+    assert_eq!(
+        count(OpCode::Ldfld),
+        1,
+        "the bound object's Length is ldfld"
+    );
+    if let Some(code) = run(module, &program.Main, "LengthField") {
+        assert_eq!(code, 42);
+    }
+}

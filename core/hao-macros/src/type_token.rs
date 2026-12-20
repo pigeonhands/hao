@@ -30,6 +30,25 @@ pub(crate) enum Primitive {
     Object,
 }
 
+/// How a numeric literal is pushed for a given destination type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LiteralWidth {
+    /// `ldc.i4` (every integer type up to 32 bits, `bool`, `char`).
+    Int32,
+    /// `ldc.i4` of the unsigned value, reinterpreted (`uint` above `int.MaxValue`).
+    UInt32,
+    /// `ldc.i8`.
+    Int64,
+    /// `ldc.i8` of the unsigned value, reinterpreted.
+    UInt64,
+    /// `ldc.i4` then `conv.i` / `conv.u`.
+    Native { unsigned: bool },
+    /// `ldc.r4`.
+    Float32,
+    /// `ldc.r8`.
+    Float64,
+}
+
 impl Primitive {
     /// The primitive named by a type keyword. `u4` is accepted as an older
     /// spelling of `u32`.
@@ -125,6 +144,36 @@ impl Primitive {
     /// and `object`), so `box` boxes it.
     pub(crate) fn is_value_type(self) -> bool {
         !matches!(self, Self::String | Self::Object)
+    }
+
+    /// Whether arithmetic and comparisons on this type use the unsigned
+    /// (`.un`) opcodes.
+    pub(crate) fn is_unsigned(self) -> bool {
+        matches!(
+            self,
+            Self::Bool | Self::Char | Self::U8 | Self::U16 | Self::U32 | Self::U64 | Self::Nuint
+        )
+    }
+
+    pub(crate) fn is_float(self) -> bool {
+        matches!(self, Self::F32 | Self::F64)
+    }
+
+    /// How a numeric literal is pushed into this type; `None` for `string`/`object`.
+    pub(crate) fn literal_width(self) -> Option<LiteralWidth> {
+        Some(match self {
+            Self::Bool | Self::Char | Self::I8 | Self::U8 | Self::I16 | Self::U16 | Self::I32 => {
+                LiteralWidth::Int32
+            }
+            Self::U32 => LiteralWidth::UInt32,
+            Self::I64 => LiteralWidth::Int64,
+            Self::U64 => LiteralWidth::UInt64,
+            Self::Nint => LiteralWidth::Native { unsigned: false },
+            Self::Nuint => LiteralWidth::Native { unsigned: true },
+            Self::F32 => LiteralWidth::Float32,
+            Self::F64 => LiteralWidth::Float64,
+            Self::String | Self::Object => return None,
+        })
     }
 
     /// `TypeSig::Primitive(PrimitiveType::…)`.

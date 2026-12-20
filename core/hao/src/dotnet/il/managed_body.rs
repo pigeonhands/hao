@@ -20,12 +20,16 @@
 //! Beyond straight-line calls the DSL also covers the imperative forms an
 //! emitted helper (e.g. a bytecode interpreter) needs:
 //!
-//! - **arithmetic/bitwise** — `let c: Ty = a + b;`, `x = a ^ b;`, compound
-//!   `x += b;` (operators `+ - * / % & | ^ << >>`, each operand a local or an
-//!   integer literal);
+//! - **arithmetic/bitwise/comparison** — `let c: Ty = a + b;`, `x = a ^ b;`,
+//!   compound `x += b;` (operators `+ - * / % & | ^ << >>` and the comparisons
+//!   `== != < > <= >=`, each operand a local or a literal). Opcodes follow the
+//!   operand types: unsigned locals use `div.un`/`rem.un`/`shr.un`/`clt.un`/
+//!   `cgt.un`, and a literal is loaded at the width of what it combines with or
+//!   is stored into (`ldc.i8` beside an `i64`, `ldc.r4`/`ldc.r8` beside a float);
 //! - **arrays** — `[u8]`/`[i32]`/`[i64]`/`[object]` locals with element load
-//!   `let v: Ty = arr[i];` and store `arr[i] = v;` (the right `ldelem`/`stelem`
-//!   comes from the array local's [`ElemKind`]); `*T`/`&T` name a pointer /
+//!   `let v: Ty = arr[i];`, store `arr[i] = v;` and `for x: Ty in arr { .. }`
+//!   (the right `ldelem`/`stelem` comes from the array local's [`ElemKind`]);
+//!   `arr.Length` / `len(arr)` is the length; `*T`/`&T` name a pointer /
 //!   managed-reference local;
 //! - **references** — the `null` literal (`ldnull`) as any operand/argument/result
 //!   source, and `&obj.Field` for a field's address (`ldflda`, the byref mirror of

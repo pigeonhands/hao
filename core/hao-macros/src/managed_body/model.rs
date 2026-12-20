@@ -102,6 +102,48 @@ pub(crate) enum Operand {
     Null,
 }
 
+/// A binary operator. Its opcode depends on the operand type: `/`, `%`, `>>`
+/// and the ordering comparisons use the unsigned (`.un`) forms for unsigned
+/// operands, and `<=`/`>=` on floats compare unordered so a NaN operand makes
+/// them false. `!=`, `<=` and `>=` have no single opcode; they negate the
+/// opposite comparison (`ceq`/`cgt`/`clt`, then `ldc.i4.0; ceq`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    And,
+    Or,
+    Xor,
+    Shl,
+    Shr,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+}
+
+impl BinOp {
+    /// Whether the result is a 0/1 `int32` comparing the operands, rather than
+    /// a value of the operands' type.
+    pub(crate) fn is_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Eq | Self::Ne | Self::Lt | Self::Gt | Self::Le | Self::Ge
+        )
+    }
+
+    /// Whether the right operand is a shift count (an `int32`) rather than a
+    /// value of the left operand's type.
+    pub(crate) fn is_shift(self) -> bool {
+        matches!(self, Self::Shl | Self::Shr)
+    }
+}
+
 /// Comma-separated call arguments: a local, `const expr`, `str expr`, or a
 /// by-reference local (`out x` / `ref x`).
 pub(crate) enum Arg {
@@ -213,7 +255,7 @@ pub(crate) enum Stmt {
         dst: Ident,
         ty: TypeToken,
         a: Operand,
-        op: Ident,
+        op: BinOp,
         b: Operand,
     },
     /// `let dst: ty = obj.Field;` — load a field of a `bind(T)` local.
@@ -251,7 +293,7 @@ pub(crate) enum Stmt {
         type_name: Ident,
         field: Ident,
         a: Operand,
-        op: Ident,
+        op: BinOp,
         b: Operand,
     },
     /// `obj.Field = val;` — store into a field of a `bind(T)` local.
@@ -265,7 +307,7 @@ pub(crate) enum Stmt {
         obj: Ident,
         field: Ident,
         a: Operand,
-        op: Ident,
+        op: BinOp,
         b: Operand,
     },
     /// `let dst: bind(T) = new(<expr: T value>);` — `newobj` the .NET type
@@ -352,12 +394,12 @@ pub(crate) enum Stmt {
     AssignBinop {
         x: Ident,
         a: Operand,
-        op: Ident,
+        op: BinOp,
         b: Operand,
     },
     Compound {
         x: Ident,
-        op: Ident,
+        op: BinOp,
         b: Operand,
     },
     ArrayStore {
@@ -410,18 +452,11 @@ pub(crate) enum Cond {
 }
 
 pub(crate) enum IfCond {
-    Eq {
-        a: Ident,
-        b: Ident,
-    },
-    /// `a != b` — emitted as `ceq; ldc.i4.0; ceq` (there is no `cne` opcode).
-    Ne {
-        a: Ident,
-        b: Ident,
-    },
+    /// `a <op> b` — a comparison of two locals (`==`, `!=`, `<`, `>`, `<=`,
+    /// `>=`); the opcodes come from the operands' types (see [`BinOp`]).
     Cmp {
         a: Ident,
-        op: Ident,
+        op: BinOp,
         b: Ident,
     },
     RecvCall {

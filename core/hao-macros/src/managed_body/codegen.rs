@@ -1,29 +1,63 @@
 //! The `emit_*` token builders that [`expand`] composes into the final
 //! `Emitter::build(..)` body.
+//!
+//! Lowering walks the statements in order with a lexical [`Scope`], so every
+//! form sees the declared type of the locals it names (for literal widths,
+//! unsigned opcodes, boxing and receiver dispatch). While emitting, it records
+//! what the fallible preamble must resolve against the module ([`Needs`]); the
+//! preamble is generated from that record afterwards.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Ident, Type};
+use syn::{Expr, Ident, Type};
 
 use super::model::{
     Arg, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
     TypeDecl, TypeKind,
 };
+use super::typing::{binop_opcodes, emit_binop, push_operand, Scope};
 use crate::type_token::{Primitive, TypeToken};
 
-/// The preamble `let` binding a bound local's resolved `TypeSig`.
-fn boundsig_ident(name: &Ident) -> Ident {
-    format_ident!("__boundsig_{}", name)
+/// A generated binding name built from user-chosen parts. Each part is
+/// prefixed with its length, so distinct part lists never produce the same
+/// identifier (`a_b` + `c` and `a` + `b_c` stay apart).
+fn mangled(prefix: &str, parts: &[&str]) -> Ident {
+    let mut name = format!("__{prefix}");
+    for part in parts {
+        name.push_str(&format!("_{}{}", part.len(), part));
+    }
+    format_ident!("{}", name)
 }
 
-/// The preamble `let` binding a resolved field token for `obj.field`.
-fn field_token_ident(obj: &Ident, field: &Ident) -> Ident {
-    format_ident!("__field_{}_{}", obj, field)
+/// The preamble binding of a `bind(T)` parameter's resolved `TypeSig`.
+fn param_boundsig_ident(name: &Ident) -> Ident {
+    mangled("boundsig_param", &[&name.to_string()])
 }
 
-/// The preamble `let` binding a resolved static field token for `Type::field`.
+/// The preamble binding of a resolved static field token for `Type::field`.
 fn static_field_token_ident(type_name: &Ident, field: &Ident) -> Ident {
-    format_ident!("__sfield_{}_{}", type_name, field)
+    mangled("sfield", &[&type_name.to_string(), &field.to_string()])
+}
+
+/// The preamble binding of a resolved type token (`box`/`newarr`/cast target).
+fn type_token_ident(key: &str) -> Ident {
+    mangled("tt", &[key])
+}
+
+/// The preamble binding for `new <Type>(..)` with `arity` arguments: the
+/// group's constructor taking that many, picked by its catalog call kind.
+fn new_obj_ident(type_name: &str, arity: usize) -> Ident {
+    mangled("new", &[type_name, &arity.to_string()])
+}
+
+/// The local bound for a grouped method, mangled by type so that same-named
+/// methods of different grouped types (e.g. three `GetName`s) coexist. Shared
+/// with `dotnet_class!`'s bridge so the forwarded name matches the body's.
+pub(crate) fn group_method_ident(type_name: &str, m: &str) -> Ident {
+    mangled("g", &[type_name, m])
 }
 
 /// A stable key for a [`TypeToken`] usable as a type-token preamble binding name;
@@ -33,41 +67,28 @@ fn type_token_key(ty: &TypeToken) -> Option<String> {
     Some(match ty {
         TypeToken::Primitive(p) => p.keyword().into(),
         TypeToken::Named(id) => format!("named_{id}"),
-        _ => return None,
+        TypeToken::Array(_)
+        | TypeToken::Ptr(_)
+        | TypeToken::ByRef(_)
+        | TypeToken::Expr(_)
+        | TypeToken::Generic { .. }
+        | TypeToken::Bind(_)
+        | TypeToken::Register(_)
+        | TypeToken::Void => return None,
     })
-}
-
-/// The preamble `let` binding a resolved type token (`box`/`newarr`/cast target).
-fn type_token_ident(key: &str) -> Ident {
-    format_ident!("__tt_{}", key)
-}
-
-/// `#__tt_<key>.clone()` — a reference to the preamble-resolved type token.
-fn type_token_ref(ty: &TypeToken) -> TokenStream {
-    match type_token_key(ty) {
-        Some(key) => {
-            let id = type_token_ident(&key);
-            quote!(#id.clone())
-        }
-        None => quote!(::core::compile_error!(
-            "this type has no resolvable type token here (arrays, generics and \
-             `bind(T)` are not supported as a box/cast/`typeof`/`newarr` element)"
-        )),
-    }
 }
 
 /// The fallible preamble expression resolving `ty` to a [`MemberToken`] type token:
 /// a corlib type for a primitive, or the `TypeDefOrRef` of a `types`/`import`-bound
 /// `TypeSig` for a `Named` one. `None` for unsupported shapes.
 fn type_token_resolve(ty: &TypeToken) -> Option<TokenStream> {
-    let sys = |name: &str| {
-        let id = format_ident!("{}", name);
-        quote!(::hao::dotnet::il::MemberToken::from(
-            __module.corlib_type(::hao::dotnet::entries::well_known::SystemType::#id)?,
-        ))
-    };
     Some(match ty {
-        TypeToken::Primitive(p) => sys(p.system_type()),
+        TypeToken::Primitive(p) => {
+            let id = format_ident!("{}", p.system_type());
+            quote!(::hao::dotnet::il::MemberToken::from(
+                __module.corlib_type(::hao::dotnet::entries::well_known::SystemType::#id)?,
+            ))
+        }
         TypeToken::Named(id) => quote!(::hao::dotnet::il::MemberToken::from(
             ::hao::dotnet::signature::TypeSig::type_def_or_ref(&#id)
                 .ok_or_else(|| ::hao::error::HaoError::NotFound(::std::format!(
@@ -75,7 +96,14 @@ fn type_token_resolve(ty: &TypeToken) -> Option<TokenStream> {
                 )))?
                 .clone(),
         )),
-        _ => return None,
+        TypeToken::Array(_)
+        | TypeToken::Ptr(_)
+        | TypeToken::ByRef(_)
+        | TypeToken::Expr(_)
+        | TypeToken::Generic { .. }
+        | TypeToken::Bind(_)
+        | TypeToken::Register(_)
+        | TypeToken::Void => return None,
     })
 }
 
@@ -86,134 +114,238 @@ fn boxes_as_value(ty: &TypeToken) -> bool {
     match ty {
         TypeToken::Primitive(p) => p.is_value_type(),
         TypeToken::Named(_) => true,
-        _ => false,
+        TypeToken::Array(_)
+        | TypeToken::Ptr(_)
+        | TypeToken::ByRef(_)
+        | TypeToken::Expr(_)
+        | TypeToken::Generic { .. }
+        | TypeToken::Bind(_)
+        | TypeToken::Register(_)
+        | TypeToken::Void => false,
     }
 }
 
-/// The preamble `let`s for a `new(..)` target: its `.ctor` token and the
-/// resolved (field token, constant) pairs.
-fn construct_ctor_ident(dst: &Ident) -> Ident {
-    format_ident!("__ctor_{}", dst)
-}
-fn construct_fields_ident(dst: &Ident) -> Ident {
-    format_ident!("__cfields_{}", dst)
-}
-
-/// Every `new(..)` statement (walked into nested bodies).
-fn collect_constructs<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
-    collect_matching(stmts, |s| matches!(s, Stmt::Construct { .. }), out);
-}
-
-/// Every `let dst: ty = new <Type>(args);`, at any depth.
-fn collect_new_objs<'a>(stmts: &'a [Stmt], out: &mut Vec<&'a Stmt>) {
-    collect_matching(stmts, |s| matches!(s, Stmt::LetNewObj { .. }), out);
-}
-
-/// Every statement `keep` accepts, walking into loop, `switch` and `if` bodies.
-fn collect_matching<'a>(stmts: &'a [Stmt], keep: fn(&Stmt) -> bool, out: &mut Vec<&'a Stmt>) {
-    for s in stmts {
-        if keep(s) {
-            out.push(s);
-            continue;
-        }
-        match s {
-            Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {
-                collect_matching(body, keep, out)
-            }
-            Stmt::Switch { cases, default, .. } => {
-                for c in cases {
-                    collect_matching(c, keep, out);
-                }
-                collect_matching(default, keep, out);
-            }
-            Stmt::If { then, els, .. } => {
-                collect_matching(then, keep, out);
-                if let Some(els) = els {
-                    collect_matching(els, keep, out);
-                }
-            }
-            _ => {}
-        }
+/// The group a receiver of this declared type dispatches grouped calls through:
+/// a `types`/`import` name, or a generic instance's open type.
+fn group_key(ty: &TypeToken) -> Option<String> {
+    match ty {
+        TypeToken::Named(id) => Some(id.to_string()),
+        TypeToken::Generic { open_type, .. } => Some(open_type.to_string()),
+        TypeToken::Primitive(_)
+        | TypeToken::Array(_)
+        | TypeToken::Ptr(_)
+        | TypeToken::ByRef(_)
+        | TypeToken::Expr(_)
+        | TypeToken::Bind(_)
+        | TypeToken::Register(_)
+        | TypeToken::Void => None,
     }
 }
 
-/// The preamble binding for `new <Type>(..)` with `arity` arguments: the
-/// group's constructor taking that many, picked by its catalog call kind.
-fn new_obj_ident(type_name: &str, arity: usize) -> Ident {
-    format_ident!("__new_{}_{}", type_name, arity)
+/// One `obj.Field` access on a bound local, resolved in the preamble.
+struct FieldNeed {
+    token: Ident,
+    owner: Type,
+    field: Ident,
 }
 
-/// For each `new <Type>(..)` arity used, the group's constructor to `newobj`:
-/// the member whose call kind (from the catalog, or a `ctor` keyword) is
-/// [`Ctor`](hao::dotnet::il::CallKind::Ctor) and whose signature takes that
-/// many parameters (the first imported, among several). The kind is the
-/// catalog's, known only once the members are imported, so the choice is made
-/// here rather than at expansion.
-fn emit_new_objs(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
-    let mut news = Vec::new();
-    collect_new_objs(&mb.body, &mut news);
-    let mut seen = std::collections::HashSet::new();
-    let mut out = TokenStream::new();
-    for s in news {
-        let Stmt::LetNewObj {
-            type_name, args, ..
-        } = s
-        else {
-            continue;
+/// One `new(<value>)` construction, resolved in the preamble.
+struct ConstructNeed {
+    id: usize,
+    owner: Type,
+    is_ensure: bool,
+    value: Expr,
+}
+
+/// What the lowered body references that the preamble resolves against the
+/// module, recorded while emitting.
+#[derive(Default)]
+struct Needs {
+    type_tokens: BTreeMap<String, TypeToken>,
+    fields: Vec<FieldNeed>,
+    static_fields: Vec<(Ident, Ident, Ident)>,
+    constructs: Vec<ConstructNeed>,
+    new_objs: Vec<(Ident, usize)>,
+    type_of: bool,
+    init_array: bool,
+    errors: Vec<syn::Error>,
+}
+
+impl Needs {
+    /// Whether anything needs a module to resolve.
+    fn any(&self) -> bool {
+        !self.type_tokens.is_empty()
+            || !self.fields.is_empty()
+            || !self.static_fields.is_empty()
+            || !self.constructs.is_empty()
+            || !self.new_objs.is_empty()
+            || self.type_of
+            || self.init_array
+    }
+}
+
+/// Lowering state: grouped-call resolution, the lexical scope, and the record
+/// of preamble needs. `Type.M(..)` resolves to the group's method with no
+/// receiver; `recv.M(..)` resolves to the group method of `recv`'s declared
+/// type in scope (an instance call); anything else is a flat method call.
+pub(crate) struct LowerCtx {
+    groups: HashSet<(String, String)>,
+    /// type name → every member its group imports, in order: `new <Type>(..)`
+    /// picks the constructor among them by catalog call kind and arity.
+    members: HashMap<String, Vec<String>>,
+    /// The method's params, in order, for `boxed_params()`.
+    params: Vec<(Ident, TypeToken)>,
+    scope: Scope,
+    /// Each statement's position in a pre-order walk, naming its preamble
+    /// bindings uniquely.
+    stmt_ids: HashMap<*const Stmt, usize>,
+    needs: RefCell<Needs>,
+}
+
+impl LowerCtx {
+    fn new(mb: &ManagedBody) -> Self {
+        let mut groups = HashSet::new();
+        let mut members: HashMap<String, Vec<String>> = HashMap::new();
+        let mut add = |t: String, m: String| {
+            if groups.insert((t.clone(), m.clone())) {
+                members.entry(t).or_default().push(m);
+            }
         };
-        let (t, arity) = (type_name.to_string(), args.len());
-        if !seen.insert((t.clone(), arity)) {
-            continue;
+        for im in &mb.imports {
+            if let Import::Group {
+                type_name, methods, ..
+            } = im
+            {
+                for (m, _, _) in methods {
+                    add(type_name.to_string(), m.to_string());
+                }
+            }
         }
-        let Some(members) = ctx.members.get(&t) else {
-            return Err(syn::Error::new(
-                type_name.span(),
-                format!("`new {t}(..)` needs a `{t}` group in `import {{ .. }}`"),
-            ));
-        };
-        let candidates = members.iter().map(|m| group_method_ident(&t, m));
-        let name = new_obj_ident(&t, arity);
-        let missing = format!(
-            "`new {t}(..)`: the `{t}` group imports no constructor taking {arity} argument(s)"
-        );
-        out.extend(quote! {
-            #[allow(non_snake_case)]
-            // A member is a `ManagedMethod`, or a reference to one when
-            // `dotnet_class!` forwards it; the typed `let` derefs either.
-            let #name: ::hao::dotnet::il::ManagedMethod = [#({
-                let __c: &::hao::dotnet::il::ManagedMethod = &#candidates;
-                __c
-            }),*]
-                .into_iter()
-                .find(|__m| {
-                    __m.kind == ::hao::dotnet::il::CallKind::Ctor
-                        && __m.token.method_sig().is_some_and(|__s| __s.params.len() == #arity)
-                })
-                .cloned()
-                .ok_or_else(|| ::hao::error::HaoError::NotFound(#missing.to_owned()))?;
+        for (t, m) in &mb.bridged_groups {
+            add(t.to_string(), m.to_string());
+        }
+        let mut stmt_ids = HashMap::new();
+        Stmt::walk(&mb.body, &mut |s| {
+            let next = stmt_ids.len();
+            stmt_ids.insert(s as *const Stmt, next);
         });
-    }
-    Ok(out)
-}
-
-/// Every bound local (`bind(T)`): the `params` plus `construct(..)` targets,
-/// paired with their Rust type `T` (for resolving `.NET` type/fields).
-fn bound_locals(mb: &ManagedBody) -> Vec<(&Ident, &Type, bool)> {
-    let mut out: Vec<(&Ident, &Type, bool)> = mb
-        .params
-        .iter()
-        .filter_map(|(n, ty)| ty.bind_type().map(|t| (n, t, ty.is_ensure())))
-        .collect();
-    let mut constructs = Vec::new();
-    collect_constructs(&mb.body, &mut constructs);
-    for s in constructs {
-        if let Stmt::Construct { dst, ty, .. } = s {
-            if let Some(t) = ty.bind_type() {
-                out.push((dst, t, ty.is_ensure()));
-            }
+        let scope = Scope::default();
+        for (name, ty) in &mb.params {
+            scope.declare(name, ty.clone());
+        }
+        Self {
+            groups,
+            members,
+            params: mb.params.clone(),
+            scope,
+            stmt_ids,
+            needs: RefCell::new(Needs::default()),
         }
     }
-    out
+
+    fn stmt_id(&self, s: &Stmt) -> usize {
+        self.stmt_ids[&(s as *const Stmt)]
+    }
+
+    fn error(&self, span: proc_macro2::Span, message: impl std::fmt::Display) {
+        self.needs
+            .borrow_mut()
+            .errors
+            .push(syn::Error::new(span, message));
+    }
+
+    /// `__tt_<key>.clone()` — the preamble-resolved type token for `ty`
+    /// (recorded as needed), or a `compile_error!` for a shape that has none.
+    fn type_token(&self, ty: &TypeToken) -> TokenStream {
+        match type_token_key(ty) {
+            Some(key) => {
+                let id = type_token_ident(&key);
+                self.needs
+                    .borrow_mut()
+                    .type_tokens
+                    .entry(key)
+                    .or_insert_with(|| ty.clone());
+                quote!(#id.clone())
+            }
+            None => quote!(::core::compile_error!(
+                "this type has no resolvable type token here (arrays, generics and \
+                 `bind(T)` are not supported as a box/cast/`typeof`/`newarr` element)"
+            )),
+        }
+    }
+
+    /// The value type to `box` the local `name` with, or `None` when it is a
+    /// reference or unknown (so no `box`).
+    fn box_type(&self, name: &Ident) -> Option<TypeToken> {
+        self.scope.lookup(name).filter(boxes_as_value)
+    }
+
+    /// `#x.load(__e); box T` for a value-type local, or a plain load.
+    fn load_boxed(&self, x: &Ident) -> TokenStream {
+        match self.box_type(x) {
+            Some(t) => {
+                let tok = self.type_token(&t);
+                quote! { #x.load(__e); __e.box_(#tok); }
+            }
+            None => quote!(#x.load(__e);),
+        }
+    }
+
+    /// The element type of the array local `arr`, if known.
+    fn element_type(&self, arr: &Ident) -> Option<TypeToken> {
+        match self.scope.lookup(arr) {
+            Some(TypeToken::Array(inner)) => Some(*inner),
+            _ => None,
+        }
+    }
+
+    /// The field token for a field access in statement `s` on the bound local
+    /// `obj` (a `bind(T)`/`register(T)` param or `new` target in scope).
+    fn field_token(&self, s: &Stmt, obj: &Ident, field: &Ident) -> TokenStream {
+        let owner = self.scope.lookup(obj).and_then(|t| t.bind_type().cloned());
+        let Some(owner) = owner else {
+            self.error(
+                obj.span(),
+                format!("field access `{obj}.{field}` requires `{obj}` to be a `bind(T)` local"),
+            );
+            return quote!(::core::unreachable!());
+        };
+        let token = format_ident!("__field_{}", self.stmt_id(s));
+        self.needs.borrow_mut().fields.push(FieldNeed {
+            token: token.clone(),
+            owner,
+            field: field.clone(),
+        });
+        quote!(#token.clone())
+    }
+
+    /// The static field token for `Type::field`.
+    fn static_field_token(&self, type_name: &Ident, field: &Ident) -> TokenStream {
+        let token = static_field_token_ident(type_name, field);
+        let mut needs = self.needs.borrow_mut();
+        if !needs.static_fields.iter().any(|(t, _, _)| *t == token) {
+            needs
+                .static_fields
+                .push((token.clone(), type_name.clone(), field.clone()));
+        }
+        quote!(#token.clone())
+    }
+
+    fn uses_type_of(&self) {
+        self.needs.borrow_mut().type_of = true;
+    }
+}
+
+/// The preamble `let`s for a `new(..)` target: its resolved `TypeSig`, its
+/// parameterless `.ctor` token and the resolved (field token, constant) pairs.
+fn construct_sig_ident(id: usize) -> Ident {
+    format_ident!("__csig_{}", id)
+}
+fn construct_ctor_ident(id: usize) -> Ident {
+    format_ident!("__ctor_{}", id)
+}
+fn construct_fields_ident(id: usize) -> Ident {
+    format_ident!("__cfields_{}", id)
 }
 
 /// The `register(T)` ensure step: create `T`'s .NET type if the module lacks it.
@@ -228,57 +360,6 @@ fn ensure_registered(t: &Type, is_ensure: bool) -> TokenStream {
         {
             <#t>::register(__module)?;
         }
-    }
-}
-
-impl Operand {
-    pub(super) fn emit_push(&self) -> TokenStream {
-        match self {
-            Operand::Local(id) => quote!(#id.load(__e);),
-            Operand::Int(toks) => quote!(__e.ldc_i4(#toks);),
-            // `const <expr>`: a Rust-evaluated constant, pushed with `ldc.i4`
-            // (identical to the `const` call argument / result-source lowering).
-            Operand::Const(e) => quote!(__e.ldc_i4(#e);),
-            // A float operand pushes an `r8` constant; the stack's unified `F`
-            // type lets it mix with `r4`/`r8` locals in arithmetic.
-            Operand::Float(toks) => {
-                quote!(__e.load_const(&::hao::dotnet::il::Const::R8(#toks as f64));)
-            }
-            Operand::Null => quote!(__e.ldnull();),
-        }
-    }
-}
-
-/// Push a bare numeric constant into a local of declared type `ty`: an `r4`/`r8`
-/// load for a float target, `ldc.i8`/`ldc.i4` for an integer one. The operand is
-/// a literal (never a local — the parser guarantees it for a bare constant).
-fn emit_const(ty: &TypeToken, v: &Operand) -> TokenStream {
-    let toks = match v {
-        Operand::Int(toks) | Operand::Float(toks) => toks,
-        // `let x: object = null;` — a null reference, independent of the type.
-        Operand::Null => return quote!(__e.ldnull();),
-        // A bare `let` RHS is a literal; a local or `const <expr>` never reaches
-        // here (both are parsed only at the operand sites that accept them).
-        Operand::Local(_) | Operand::Const(_) => {
-            return quote!(::core::compile_error!("a bare constant is a literal");)
-        }
-    };
-    match (ty, v) {
-        (TypeToken::Primitive(Primitive::F32), _) => {
-            quote!(__e.load_const(&::hao::dotnet::il::Const::R4(#toks as f32));)
-        }
-        (TypeToken::Primitive(Primitive::F64), _) => {
-            quote!(__e.load_const(&::hao::dotnet::il::Const::R8(#toks as f64));)
-        }
-        // A float literal with an integer target still narrows through the `as`.
-        (TypeToken::Primitive(Primitive::I64), Operand::Int(_)) => quote!(__e.ldc_i8(#toks);),
-        (_, Operand::Int(_)) => quote!(__e.ldc_i4(#toks);),
-        // A float literal assigned to an integer local: push `r8` (user error is
-        // caught by the verifier rather than silently truncated here).
-        (_, Operand::Float(_)) => {
-            quote!(__e.load_const(&::hao::dotnet::il::Const::R8(#toks as f64));)
-        }
-        (_, Operand::Local(_) | Operand::Null | Operand::Const(_)) => unreachable!(),
     }
 }
 
@@ -297,7 +378,7 @@ pub(crate) fn call_kind(kind: &Ident) -> syn::Result<TokenStream> {
     })
 }
 
-fn emit_args(args: &[Arg], ctx: &GroupCtx) -> TokenStream {
+fn emit_args(args: &[Arg], ctx: &LowerCtx) -> TokenStream {
     let mut out = TokenStream::new();
     for a in args {
         out.extend(match a {
@@ -308,16 +389,11 @@ fn emit_args(args: &[Arg], ctx: &GroupCtx) -> TokenStream {
             Arg::Null => quote!(__e.ldnull();),
             // `box x`: load the local, and `box` it when it is a value type (a
             // reference-typed local is already an `object`, so load it as-is).
-            Arg::Box(id) => match ctx.box_type(id) {
-                Some(t) => {
-                    let tok = type_token_ref(t);
-                    quote! { #id.load(__e); __e.box_(#tok); }
-                }
-                None => quote!(#id.load(__e);),
-            },
+            Arg::Box(id) => ctx.load_boxed(id),
             // `typeof(T)`: `ldtoken T; call Type.GetTypeFromHandle`.
             Arg::Typeof(t) => {
-                let tok = type_token_ref(t.as_ref());
+                ctx.uses_type_of();
+                let tok = ctx.type_token(t.as_ref());
                 quote! { __e.ldtoken(#tok); __e.call(__gettypefromhandle.clone()); }
             }
             // `boxed_params()`: the object[] of boxed params, left on the stack.
@@ -345,7 +421,7 @@ fn emit_call(m: &Ident) -> TokenStream {
 /// Push a [`ResultSource`] and store it into the `__result` slot, applying the
 /// return type's conversion. Shared by `result = <source>;` (store only) and
 /// `return <source>;` (store, then branch to the epilogue).
-fn emit_result_store(src: &ResultSource, conv: &TokenStream, ctx: &GroupCtx) -> TokenStream {
+fn emit_result_store(src: &ResultSource, conv: &TokenStream, ctx: &LowerCtx) -> TokenStream {
     match src {
         ResultSource::Local(s) => quote! { #s.load(__e); #conv __result.store(__e); },
         ResultSource::Const(c) => quote! { __e.ldc_i4(#c); #conv __result.store(__e); },
@@ -362,20 +438,29 @@ fn emit_result_store(src: &ResultSource, conv: &TokenStream, ctx: &GroupCtx) -> 
     }
 }
 
-/// `in_loop` is true when these statements are (transitively) inside a `for`/
-/// `while`/`loop` body, so `continue;` has a `__continue` label to branch to.
+/// Lower one block: a nested scope whose `let`s become visible to the
+/// statements after them. `in_loop` is true when these statements are
+/// (transitively) inside a `for`/`while`/`loop` body, so `continue;` has a
+/// `__continue` label to branch to.
 fn emit_stmts(
     stmts: &[Stmt],
     rty: &TypeToken,
     leave: &TokenStream,
     in_loop: bool,
-    ctx: &GroupCtx,
+    ctx: &LowerCtx,
 ) -> TokenStream {
-    let mut out = TokenStream::new();
-    for s in stmts {
-        out.extend(emit_stmt(s, rty, leave, in_loop, ctx));
-    }
-    out
+    ctx.scope.nested(|| {
+        let mut out = TokenStream::new();
+        for s in stmts {
+            out.extend(emit_stmt(s, rty, leave, in_loop, ctx));
+            // Declared after its right-hand side is lowered, so the RHS still
+            // sees a shadowed outer local of the same name.
+            if let Some((dst, ty)) = s.declared_local() {
+                ctx.scope.declare(dst, ty);
+            }
+        }
+        out
+    })
 }
 
 fn emit_stmt(
@@ -383,7 +468,7 @@ fn emit_stmt(
     rty: &TypeToken,
     leave: &TokenStream,
     in_loop: bool,
-    ctx: &GroupCtx,
+    ctx: &LowerCtx,
 ) -> TokenStream {
     let conv = rty.result_conv();
     match s {
@@ -391,13 +476,7 @@ fn emit_stmt(
             let decl = declare_local(dst, ty);
             quote! { __e.ldstr(#s); #decl #dst.store(__e); }
         }
-        Stmt::LetLen { dst, arr } => quote! {
-            let #dst: ::hao::dotnet::il::ManagedLocal =
-                ::hao::dotnet::il::ManagedLocal::declare(__e, ::hao::dotnet::signature::TypeSig::INT32);
-            #arr.load(__e);
-            __e.op(::hao::dotnet::il::OpCode::Ldlen).op(::hao::dotnet::il::OpCode::Conv_I4);
-            #dst.store(__e);
-        },
+        Stmt::LetLen { dst, arr } => emit_array_length(dst, arr),
         Stmt::LetRecvCall {
             dst,
             ty,
@@ -425,6 +504,11 @@ fn emit_stmt(
             // many arguments, resolved in the preamble (see `emit_new_objs`).
             let decl = declare_local(dst, ty);
             let a = emit_args(args, ctx);
+            let entry = (type_name.clone(), args.len());
+            let mut needs = ctx.needs.borrow_mut();
+            if !needs.new_objs.contains(&entry) {
+                needs.new_objs.push(entry);
+            }
             let call = emit_call(&new_obj_ident(&type_name.to_string(), args.len()));
             quote! { #a #call #decl #dst.store(__e); }
         }
@@ -442,7 +526,7 @@ fn emit_stmt(
         }
         Stmt::LetArrayIndex { dst, ty, arr, idx } => {
             let decl = declare_local(dst, ty);
-            let push = idx.emit_push();
+            let push = push_operand(idx, Some(Primitive::I32));
             quote! { #arr.load(__e); #push #arr.load_elem(__e); #decl #dst.store(__e); }
         }
         Stmt::LetArrayAlloc { dst, ty, n } => {
@@ -452,19 +536,13 @@ fn emit_stmt(
                 };
             };
             let decl = declare_local(dst, ty);
-            let push = n.emit_push();
-            let tok = type_token_ref(elem);
+            let push = push_operand(n, Some(Primitive::I32));
+            let tok = ctx.type_token(elem);
             quote! { #push __e.newarr(#tok); #decl #dst.store(__e); }
         }
         Stmt::LetBox { dst, ty, src } => {
             let decl = declare_local(dst, ty);
-            let push = match ctx.box_type(src) {
-                Some(t) => {
-                    let tok = type_token_ref(t);
-                    quote! { #src.load(__e); __e.box_(#tok); }
-                }
-                None => quote!(#src.load(__e);),
-            };
+            let push = ctx.load_boxed(src);
             quote! { #push #decl #dst.store(__e); }
         }
         Stmt::LetCast {
@@ -475,7 +553,7 @@ fn emit_stmt(
             unbox,
         } => {
             let decl = declare_local(dst, ty);
-            let tok = type_token_ref(target);
+            let tok = ctx.type_token(target);
             let cast = if *unbox {
                 quote!(__e.unbox_any(#tok);)
             } else {
@@ -485,7 +563,8 @@ fn emit_stmt(
         }
         Stmt::LetTypeof { dst, ty, target } => {
             let decl = declare_local(dst, ty);
-            let tok = type_token_ref(target);
+            ctx.uses_type_of();
+            let tok = ctx.type_token(target);
             quote! {
                 __e.ldtoken(#tok);
                 __e.call(__gettypefromhandle.clone());
@@ -502,23 +581,24 @@ fn emit_stmt(
             type_name,
             field,
         } => {
-            let push = arr.emit_push();
-            let token = static_field_token_ident(type_name, field);
+            let push = push_operand(arr, None);
+            let token = ctx.static_field_token(type_name, field);
+            ctx.needs.borrow_mut().init_array = true;
             quote! {
                 #push
-                __e.ldtoken(#token.clone());
+                __e.ldtoken(#token);
                 __e.call(__init_array.clone());
             }
         }
         Stmt::LetConst { dst, ty, v } => {
             let decl = declare_local(dst, ty);
-            let push = emit_const(ty, v);
+            let push = push_operand(v, ty.primitive());
             quote! { #push #decl #dst.store(__e); }
         }
         Stmt::LetBinop { dst, ty, a, op, b } => {
             let decl = declare_local(dst, ty);
-            let (pa, pb) = (a.emit_push(), b.emit_push());
-            quote! { #pa #pb __e.op(::hao::dotnet::il::OpCode::#op); #decl #dst.store(__e); }
+            let value = emit_binop(&ctx.scope, a, *op, b, ty.primitive());
+            quote! { #value #decl #dst.store(__e); }
         }
         Stmt::LetField {
             dst,
@@ -527,8 +607,13 @@ fn emit_stmt(
             field,
         } => {
             let decl = declare_local(dst, ty);
-            let token = field_token_ident(obj, field);
-            quote! { #obj.load(__e); __e.ldfld(#token.clone()); #decl #dst.store(__e); }
+            // `arr.Length` on an array local is its length (`ldlen`); on a bound
+            // object it is an ordinary field named `Length`.
+            if field == "Length" && ctx.element_type(obj).is_some() {
+                return emit_array_length(dst, obj);
+            }
+            let token = ctx.field_token(s, obj, field);
+            quote! { #obj.load_receiver(__e); __e.ldfld(#token); #decl #dst.store(__e); }
         }
         Stmt::LetFieldAddr {
             dst,
@@ -537,8 +622,8 @@ fn emit_stmt(
             field,
         } => {
             let decl = declare_local(dst, ty);
-            let token = field_token_ident(obj, field);
-            quote! { #obj.load(__e); __e.ldflda(#token.clone()); #decl #dst.store(__e); }
+            let token = ctx.field_token(s, obj, field);
+            quote! { #obj.load_receiver(__e); __e.ldflda(#token); #decl #dst.store(__e); }
         }
         Stmt::LetStaticField {
             dst,
@@ -547,17 +632,17 @@ fn emit_stmt(
             field,
         } => {
             let decl = declare_local(dst, ty);
-            let token = static_field_token_ident(type_name, field);
-            quote! { __e.ldsfld(#token.clone()); #decl #dst.store(__e); }
+            let token = ctx.static_field_token(type_name, field);
+            quote! { __e.ldsfld(#token); #decl #dst.store(__e); }
         }
         Stmt::StaticFieldStore {
             type_name,
             field,
             val,
         } => {
-            let token = static_field_token_ident(type_name, field);
-            let push = val.emit_push();
-            quote! { #push __e.stsfld(#token.clone()); }
+            let token = ctx.static_field_token(type_name, field);
+            let push = push_operand(val, None);
+            quote! { #push __e.stsfld(#token); }
         }
         Stmt::StaticFieldStoreBinop {
             type_name,
@@ -566,17 +651,14 @@ fn emit_stmt(
             op,
             b,
         } => {
-            let token = static_field_token_ident(type_name, field);
-            let (pa, pb) = (a.emit_push(), b.emit_push());
-            quote! {
-                #pa #pb __e.op(::hao::dotnet::il::OpCode::#op);
-                __e.stsfld(#token.clone());
-            }
+            let token = ctx.static_field_token(type_name, field);
+            let value = emit_binop(&ctx.scope, a, *op, b, None);
+            quote! { #value __e.stsfld(#token); }
         }
         Stmt::FieldStore { obj, field, val } => {
-            let token = field_token_ident(obj, field);
-            let push = val.emit_push();
-            quote! { #obj.load(__e); #push __e.stfld(#token.clone()); }
+            let token = ctx.field_token(s, obj, field);
+            let push = push_operand(val, None);
+            quote! { #obj.load_receiver(__e); #push __e.stfld(#token); }
         }
         Stmt::FieldStoreBinop {
             obj,
@@ -585,31 +667,11 @@ fn emit_stmt(
             op,
             b,
         } => {
-            let token = field_token_ident(obj, field);
-            let (pa, pb) = (a.emit_push(), b.emit_push());
-            quote! {
-                #obj.load(__e);
-                #pa #pb __e.op(::hao::dotnet::il::OpCode::#op);
-                __e.stfld(#token.clone());
-            }
+            let token = ctx.field_token(s, obj, field);
+            let value = emit_binop(&ctx.scope, a, *op, b, None);
+            quote! { #obj.load_receiver(__e); #value __e.stfld(#token); }
         }
-        Stmt::Construct { dst, .. } => {
-            let boundsig = boundsig_ident(dst);
-            let ctor = construct_ctor_ident(dst);
-            let cfields = construct_fields_ident(dst);
-            quote! {
-                #[allow(non_snake_case)]
-                let #dst: ::hao::dotnet::il::ManagedLocal =
-                    ::hao::dotnet::il::ManagedLocal::declare(__e, #boundsig.clone());
-                __e.newobj(#ctor.clone());
-                #dst.store(__e);
-                for (__f, __c) in &#cfields {
-                    #dst.load(__e);
-                    __e.load_const(__c);
-                    __e.stfld(__f.clone());
-                }
-            }
-        }
+        Stmt::Construct { dst, ty, value } => emit_construct(s, dst, ty, value, ctx),
         Stmt::SetResult(src) => emit_result_store(src, &conv, ctx),
         Stmt::ReturnValue(src) => {
             let store = emit_result_store(src, &conv, ctx);
@@ -633,7 +695,7 @@ fn emit_stmt(
             }
         }
         Stmt::Assign { x, src } => {
-            let push = src.emit_push();
+            let push = push_operand(src, ctx.scope.primitive(x));
             quote! { #push #x.store(__e); }
         }
         // Loops are emitted manually (not via `Emitter::while_loop`) so each has a
@@ -642,7 +704,10 @@ fn emit_stmt(
         // `__continue` precedes the index bump, so `continue;` still advances.
         Stmt::For { x, ty, arr, body } => {
             let xdecl = ty.type_sig();
-            let b = emit_stmts(body, rty, leave, true, ctx);
+            let b = ctx.scope.nested(|| {
+                ctx.scope.declare(x, ty.clone());
+                emit_stmts(body, rty, leave, true, ctx)
+            });
             quote! {{
                 let __continue = __e.label();
                 let __top = __e.label();
@@ -661,7 +726,7 @@ fn emit_stmt(
                 __e.branch(::hao::dotnet::il::OpCode::Brfalse, __end);
                 #arr.load(__e);
                 __idx.load(__e);
-                __e.op(::hao::dotnet::il::OpCode::Ldelem_Ref);
+                #arr.load_elem(__e);
                 #x.store(__e);
                 #b
                 __e.mark(__continue);
@@ -700,7 +765,7 @@ fn emit_stmt(
                     }}
                 }
                 // A composed condition short-circuits to the loop exit when false.
-                _ => {
+                Cond::Not(_) | Cond::And(..) | Cond::Or(..) => {
                     let mut n: u32 = 0;
                     let end = cond_label(&mut n);
                     let bf = emit_branch_if_false(cond, &end, ctx, &mut n);
@@ -721,17 +786,21 @@ fn emit_stmt(
             cases,
             default,
         } => {
-            let push = idx.emit_push();
+            let push = push_operand(idx, Some(Primitive::I32));
             let labels = cases.iter().map(|_| quote!(__e.label()));
             let dflt = emit_stmts(default, rty, leave, in_loop, ctx);
-            let arms = cases.iter().enumerate().map(|(i, case)| {
-                let body = emit_stmts(case, rty, leave, in_loop, ctx);
-                quote! {
-                    __e.mark(__cases[#i]);
-                    #body
-                    __e.branch(::hao::dotnet::il::OpCode::Br, __end);
-                }
-            });
+            let arms: Vec<TokenStream> = cases
+                .iter()
+                .enumerate()
+                .map(|(i, case)| {
+                    let body = emit_stmts(case, rty, leave, in_loop, ctx);
+                    quote! {
+                        __e.mark(__cases[#i]);
+                        #body
+                        __e.branch(::hao::dotnet::il::OpCode::Br, __end);
+                    }
+                })
+                .collect();
             quote! {{
                 let __end = __e.label();
                 let __cases: ::std::vec::Vec<::hao::dotnet::il::EmitLabel> =
@@ -755,7 +824,9 @@ fn emit_stmt(
                 };
                 emit_leaf_if(leaf, true, then, els, rty, leave, in_loop, ctx)
             }
-            _ => emit_composed_if(cond, then, els, rty, leave, in_loop, ctx),
+            Cond::Not(_) | Cond::And(..) | Cond::Or(..) => {
+                emit_composed_if(cond, then, els, rty, leave, in_loop, ctx)
+            }
         },
         Stmt::Raw {
             binding,
@@ -783,20 +854,31 @@ fn emit_stmt(
             quote! { #a #call #x.store(__e); }
         }
         Stmt::AssignArrayIndex { x, arr, idx } => {
-            let push = idx.emit_push();
+            let push = push_operand(idx, Some(Primitive::I32));
             quote! { #arr.load(__e); #push #arr.load_elem(__e); #x.store(__e); }
         }
         Stmt::AssignBinop { x, a, op, b } => {
-            let (pa, pb) = (a.emit_push(), b.emit_push());
-            quote! { #pa #pb __e.op(::hao::dotnet::il::OpCode::#op); #x.store(__e); }
+            let value = emit_binop(&ctx.scope, a, *op, b, ctx.scope.primitive(x));
+            quote! { #value #x.store(__e); }
         }
         Stmt::Compound { x, op, b } => {
-            let push = b.emit_push();
-            quote! { #x.load(__e); #push __e.op(::hao::dotnet::il::OpCode::#op); #x.store(__e); }
+            let ty = ctx.scope.primitive(x);
+            let push = push_operand(
+                b,
+                if op.is_shift() {
+                    Some(Primitive::I32)
+                } else {
+                    ty
+                },
+            );
+            let code = binop_opcodes(*op, ty);
+            quote! { #x.load(__e); #push #code #x.store(__e); }
         }
         Stmt::ArrayStore { arr, idx, val } => {
-            let (pi, pv) = (idx.emit_push(), val.emit_push());
-            let boxing = autobox_for_object_array(arr, val, ctx);
+            let element = ctx.element_type(arr);
+            let pi = push_operand(idx, Some(Primitive::I32));
+            let pv = push_operand(val, element.as_ref().and_then(TypeToken::primitive));
+            let boxing = autobox_for_object_array(element.as_ref(), val, ctx);
             quote! { #arr.load(__e); #pi #pv #boxing #arr.store_elem(__e); }
         }
         Stmt::VoidRecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
@@ -808,21 +890,64 @@ fn emit_stmt(
     }
 }
 
+/// `let dst: i32 = len(arr);` / `arr.Length` — `ldlen; conv.i4`.
+fn emit_array_length(dst: &Ident, arr: &Ident) -> TokenStream {
+    quote! {
+        let #dst: ::hao::dotnet::il::ManagedLocal =
+            ::hao::dotnet::il::ManagedLocal::declare(__e, ::hao::dotnet::signature::TypeSig::INT32);
+        #arr.load(__e);
+        __e.op(::hao::dotnet::il::OpCode::Ldlen).op(::hao::dotnet::il::OpCode::Conv_I4);
+        #dst.store(__e);
+    }
+}
+
+/// `let dst: bind(T) = new(<value>);` — `newobj` the type's parameterless
+/// constructor, then `stfld` each (constant) field of `value.dotnet_object()`.
+fn emit_construct(
+    s: &Stmt,
+    dst: &Ident,
+    ty: &TypeToken,
+    value: &Expr,
+    ctx: &LowerCtx,
+) -> TokenStream {
+    let Some(owner) = ty.bind_type() else {
+        ctx.error(dst.span(), "`new(..)` requires a `bind(T)` target type");
+        return TokenStream::new();
+    };
+    let id = ctx.stmt_id(s);
+    ctx.needs.borrow_mut().constructs.push(ConstructNeed {
+        id,
+        owner: owner.clone(),
+        is_ensure: ty.is_ensure(),
+        value: value.clone(),
+    });
+    let sig = construct_sig_ident(id);
+    let ctor = construct_ctor_ident(id);
+    let cfields = construct_fields_ident(id);
+    quote! {
+        #[allow(non_snake_case)]
+        let #dst: ::hao::dotnet::il::ManagedLocal =
+            ::hao::dotnet::il::ManagedLocal::declare(__e, #sig.clone());
+        __e.newobj(#ctor.clone());
+        #dst.store(__e);
+        for (__f, __c) in &#cfields {
+            #dst.load_receiver(__e);
+            __e.load_const(__c);
+            __e.stfld(__f.clone());
+        }
+    }
+}
+
 /// Emit the IL that pushes a leaf condition's truth value onto the stack (an
 /// `i4` 0/1 for a comparison, or the raw call/local result for a truthiness
 /// test). Shared by the single-condition lowering and the short-circuit chains.
-fn emit_cond_value(cond: &IfCond, ctx: &GroupCtx) -> TokenStream {
+fn emit_cond_value(cond: &IfCond, ctx: &LowerCtx) -> TokenStream {
     match cond {
-        IfCond::Eq { a, b } => quote! {
-            #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
-        },
-        IfCond::Ne { a, b } => quote! {
-            #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::Ceq);
-            __e.ldc_i4(0); __e.op(::hao::dotnet::il::OpCode::Ceq);
-        },
-        IfCond::Cmp { a, op, b } => quote! {
-            #a.load(__e); #b.load(__e); __e.op(::hao::dotnet::il::OpCode::#op);
-        },
+        IfCond::Cmp { a, op, b } => {
+            let ty = ctx.scope.primitive(a).or_else(|| ctx.scope.primitive(b));
+            let code = binop_opcodes(*op, ty);
+            quote! { #a.load(__e); #b.load(__e); #code }
+        }
         IfCond::RecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
         IfCond::Call { m, args } => {
             let a = emit_args(args, ctx);
@@ -830,7 +955,7 @@ fn emit_cond_value(cond: &IfCond, ctx: &GroupCtx) -> TokenStream {
             quote! { #a #call }
         }
         IfCond::IsInst { x, ty } => {
-            let tok = type_token_ref(ty.as_ref());
+            let tok = ctx.type_token(ty.as_ref());
             quote! { #x.load(__e); __e.isinst(#tok); }
         }
         IfCond::Truthy(x) => quote!(#x.load(__e);),
@@ -838,27 +963,27 @@ fn emit_cond_value(cond: &IfCond, ctx: &GroupCtx) -> TokenStream {
 }
 
 /// The `box` to insert before a `store_elem` when storing into an `[object]`
-/// array (`T == object`): the array holds references, so a value-type element is
-/// boxed first. Empty for non-object arrays and reference/null values.
-fn autobox_for_object_array(arr: &Ident, val: &Operand, ctx: &GroupCtx) -> TokenStream {
-    let is_object_array = matches!(
-        ctx.full_types.get(&arr.to_string()),
-        Some(Some(TypeToken::Array(inner))) if matches!(**inner, TypeToken::Primitive(Primitive::Object))
-    );
-    if !is_object_array {
+/// array: the array holds references, so a value-type element is boxed first.
+/// Empty for non-object arrays and reference/null values.
+fn autobox_for_object_array(
+    element: Option<&TypeToken>,
+    val: &Operand,
+    ctx: &LowerCtx,
+) -> TokenStream {
+    if !matches!(element, Some(TypeToken::Primitive(Primitive::Object))) {
         return TokenStream::new();
     }
     let ty = match val {
-        // A value-type local is boxed; a reference/ambiguous local is not.
+        // A value-type local is boxed; a reference/unknown local is not.
         Operand::Local(x) => match ctx.box_type(x) {
-            Some(t) => t.clone(),
+            Some(t) => t,
             None => return TokenStream::new(),
         },
         Operand::Int(_) | Operand::Const(_) => TypeToken::Primitive(Primitive::I32),
         Operand::Float(_) => TypeToken::Primitive(Primitive::F64),
         Operand::Null => return TokenStream::new(),
     };
-    let tok = type_token_ref(&ty);
+    let tok = ctx.type_token(&ty);
     quote!(__e.box_(#tok);)
 }
 
@@ -874,10 +999,10 @@ fn emit_leaf_if(
     rty: &TypeToken,
     leave: &TokenStream,
     in_loop: bool,
-    ctx: &GroupCtx,
+    ctx: &LowerCtx,
 ) -> TokenStream {
-    let t = emit_stmts(then, rty, leave, in_loop, ctx);
     let condtoks = emit_cond_value(leaf, ctx);
+    let t = emit_stmts(then, rty, leave, in_loop, ctx);
     match (not, els) {
         // `if cond { t } else { e }`
         (false, Some(els)) => {
@@ -914,7 +1039,7 @@ fn cond_label(n: &mut u32) -> Ident {
 
 /// Emit code that evaluates `cond` with short-circuit semantics and branches to
 /// `target` when the whole condition is **false** (falling through when true).
-fn emit_branch_if_false(cond: &Cond, target: &Ident, ctx: &GroupCtx, n: &mut u32) -> TokenStream {
+fn emit_branch_if_false(cond: &Cond, target: &Ident, ctx: &LowerCtx, n: &mut u32) -> TokenStream {
     match cond {
         Cond::Leaf(leaf) => {
             let v = emit_cond_value(leaf, ctx);
@@ -945,7 +1070,7 @@ fn emit_branch_if_false(cond: &Cond, target: &Ident, ctx: &GroupCtx, n: &mut u32
 
 /// The dual of [`emit_branch_if_false`]: branch to `target` when `cond` is
 /// **true**, falling through when false.
-fn emit_branch_if_true(cond: &Cond, target: &Ident, ctx: &GroupCtx, n: &mut u32) -> TokenStream {
+fn emit_branch_if_true(cond: &Cond, target: &Ident, ctx: &LowerCtx, n: &mut u32) -> TokenStream {
     match cond {
         Cond::Leaf(leaf) => {
             let v = emit_cond_value(leaf, ctx);
@@ -983,14 +1108,14 @@ fn emit_composed_if(
     rty: &TypeToken,
     leave: &TokenStream,
     in_loop: bool,
-    ctx: &GroupCtx,
+    ctx: &LowerCtx,
 ) -> TokenStream {
-    let t = emit_stmts(then, rty, leave, in_loop, ctx);
     let mut n: u32 = 0;
     let elsel = cond_label(&mut n);
     match els {
         None => {
             let bf = emit_branch_if_false(cond, &elsel, ctx, &mut n);
+            let t = emit_stmts(then, rty, leave, in_loop, ctx);
             quote! {{
                 let #elsel = __e.label();
                 #bf
@@ -999,9 +1124,10 @@ fn emit_composed_if(
             }}
         }
         Some(els) => {
-            let e = emit_stmts(els, rty, leave, in_loop, ctx);
             let endl = cond_label(&mut n);
             let bf = emit_branch_if_false(cond, &elsel, ctx, &mut n);
+            let t = emit_stmts(then, rty, leave, in_loop, ctx);
+            let e = emit_stmts(els, rty, leave, in_loop, ctx);
             quote! {{
                 let #elsel = __e.label();
                 let #endl = __e.label();
@@ -1201,253 +1327,23 @@ fn emit_imported(imported: &[(Ident, syn::Expr)]) -> TokenStream {
     out
 }
 
-/// Grouped-call resolution: the `(type, method)` name pairs of every grouped
-/// method, plus each local/param's declared (`Named`) type. `Type.M(..)` resolves
-/// to the group's method with no receiver; `recv.M(..)` resolves to the group
-/// method of `recv`'s *own declared type* (an instance call); anything else is a
-/// flat method call on the receiver.
-pub(crate) struct GroupCtx {
-    groups: std::collections::HashSet<(String, String)>,
-    local_types: std::collections::HashMap<String, String>,
-    /// type name → every member its group imports, in order: `new <Type>(..)`
-    /// picks the constructor among them by catalog call kind and arity.
-    members: std::collections::HashMap<String, Vec<String>>,
-    /// Every local/param → its declared [`TypeToken`], so `box x` and the
-    /// object-array auto-box can tell a value type from a reference. `None` marks
-    /// a name declared with *different* types across disjoint scopes (e.g. a `v`
-    /// reused as `object` in one `switch` case and `i64` in another): such a name
-    /// is ambiguous, so it is never auto-boxed (its store keeps `stelem.ref`).
-    full_types: std::collections::HashMap<String, Option<TypeToken>>,
-    /// The method's params, in order, for `boxed_params()`.
-    params: Vec<(Ident, TypeToken)>,
-}
-
-impl GroupCtx {
-    /// The unambiguous value type to `box` a local of name `name` with, or `None`
-    /// when the local is a reference, ambiguous, or unknown (so no `box`).
-    fn box_type(&self, name: &Ident) -> Option<&TypeToken> {
-        match self.full_types.get(&name.to_string()) {
-            Some(Some(t)) if boxes_as_value(t) => Some(t),
-            _ => None,
-        }
-    }
-}
-
-impl GroupCtx {
-    fn new(mb: &ManagedBody) -> Self {
-        let mut groups = std::collections::HashSet::new();
-        let mut members: std::collections::HashMap<String, Vec<String>> =
-            std::collections::HashMap::new();
-        let mut add = |t: String, m: String| {
-            if groups.insert((t.clone(), m.clone())) {
-                members.entry(t).or_default().push(m);
-            }
-        };
-        for im in &mb.imports {
-            if let Import::Group {
-                type_name, methods, ..
-            } = im
-            {
-                for (m, _, _) in methods {
-                    add(type_name.to_string(), m.to_string());
-                }
-            }
-        }
-        for (t, m) in &mb.bridged_groups {
-            add(t.to_string(), m.to_string());
-        }
-        let mut local_types = std::collections::HashMap::new();
-        for (name, ty) in &mb.params {
-            note_named(name, ty, &mut local_types);
-        }
-        collect_stmts_local_types(&mb.body, &mut local_types);
-        let mut full_types = std::collections::HashMap::new();
-        for (name, ty) in &mb.params {
-            note_full(name, ty, &mut full_types);
-        }
-        collect_full_local_types(&mb.body, &mut full_types);
-        Self {
-            groups,
-            local_types,
-            members,
-            full_types,
-            params: mb.params.clone(),
-        }
-    }
-}
-
-/// The `object[]` of every param, each boxed, left on the stack: `ldc.i4 n;
-/// newarr object;` then per param `dup; ldc.i4 i; ldarg i; [box <type>];
-/// stelem.ref`. Shared by `let a = boxed_params();` and the `boxed_params()` arg.
-fn emit_boxed_params(ctx: &GroupCtx) -> TokenStream {
-    let n = ctx.params.len() as i32;
-    let obj_tok = type_token_ref(&TypeToken::Primitive(Primitive::Object));
-    let mut out = quote! { __e.ldc_i4(#n); __e.newarr(#obj_tok); };
-    for (i, (_, pty)) in ctx.params.iter().enumerate() {
-        let idx = i as i32;
-        let arg = i as u16;
-        let box_ = if boxes_as_value(pty) {
-            let tok = type_token_ref(pty);
-            quote!(__e.box_(#tok);)
-        } else {
-            TokenStream::new()
-        };
-        out.extend(quote! {
-            __e.dup();
-            __e.ldc_i4(#idx);
-            __e.ldarg(#arg);
-            #box_
-            __e.stelem_ref();
-        });
-    }
-    out
-}
-
-/// Records `dst: ty`, marking the name ambiguous (`None`) if it was already
-/// recorded with a differently-boxing type. Only the boxability key matters, so
-/// two `object` declarations agree while `object` vs `i64` conflict.
-fn note_full(
-    dst: &Ident,
-    ty: &TypeToken,
-    map: &mut std::collections::HashMap<String, Option<TypeToken>>,
-) {
-    let key = type_token_key(ty);
-    match map.get(&dst.to_string()) {
-        None => {
-            map.insert(dst.to_string(), Some(ty.clone()));
-        }
-        Some(Some(prev)) if type_token_key(prev) == key => {}
-        Some(_) => {
-            map.insert(dst.to_string(), None);
-        }
-    }
-}
-
-/// Collects every `let`/`for` local's declared [`TypeToken`] (recursing into
-/// nested bodies), for `box`/auto-box value-vs-reference decisions.
-fn collect_full_local_types(
-    stmts: &[Stmt],
-    map: &mut std::collections::HashMap<String, Option<TypeToken>>,
-) {
-    let note = note_full;
-    for s in stmts {
-        match s {
-            Stmt::LetStr { dst, ty, .. }
-            | Stmt::LetRecvCall { dst, ty, .. }
-            | Stmt::LetCall { dst, ty, .. }
-            | Stmt::LetRaw { dst, ty, .. }
-            | Stmt::LetArrayIndex { dst, ty, .. }
-            | Stmt::LetArrayAlloc { dst, ty, .. }
-            | Stmt::LetBox { dst, ty, .. }
-            | Stmt::LetCast { dst, ty, .. }
-            | Stmt::LetTypeof { dst, ty, .. }
-            | Stmt::LetBoxedParams { dst, ty }
-            | Stmt::LetConst { dst, ty, .. }
-            | Stmt::LetBinop { dst, ty, .. }
-            | Stmt::LetField { dst, ty, .. }
-            | Stmt::LetFieldAddr { dst, ty, .. }
-            | Stmt::LetStaticField { dst, ty, .. }
-            | Stmt::Construct { dst, ty, .. }
-            | Stmt::LetNewObj { dst, ty, .. } => note(dst, ty, map),
-            Stmt::For { x, ty, body, .. } => {
-                note(x, ty, map);
-                collect_full_local_types(body, map);
-            }
-            Stmt::Loop { body } | Stmt::While { body, .. } => collect_full_local_types(body, map),
-            Stmt::Switch { cases, default, .. } => {
-                for c in cases {
-                    collect_full_local_types(c, map);
-                }
-                collect_full_local_types(default, map);
-            }
-            Stmt::If { then, els, .. } => {
-                collect_full_local_types(then, map);
-                if let Some(e) = els {
-                    collect_full_local_types(e, map);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Records `dst: T` when `T` is a `types`/`import`-declared (`Named`) type.
-fn note_named(dst: &Ident, ty: &TypeToken, map: &mut std::collections::HashMap<String, String>) {
-    match ty {
-        TypeToken::Named(t) => {
-            map.insert(dst.to_string(), t.to_string());
-        }
-        // A generic-instance local (`list: List<object>`) resolves receiver calls
-        // through its open type's group (keyed by the open name, e.g. `List`).
-        TypeToken::Generic { open_type, .. } => {
-            map.insert(dst.to_string(), open_type.to_string());
-        }
-        _ => {}
-    }
-}
-
-/// Walks every `let`/`for` declaration (including nested loop/if/switch bodies)
-/// collecting each local's declared `Named` type, so a grouped instance call can
-/// be resolved by its receiver's type.
-fn collect_stmts_local_types(stmts: &[Stmt], map: &mut std::collections::HashMap<String, String>) {
-    for s in stmts {
-        match s {
-            Stmt::LetStr { dst, ty, .. }
-            | Stmt::LetRecvCall { dst, ty, .. }
-            | Stmt::LetCall { dst, ty, .. }
-            | Stmt::LetRaw { dst, ty, .. }
-            | Stmt::LetArrayIndex { dst, ty, .. }
-            | Stmt::LetConst { dst, ty, .. }
-            | Stmt::LetBinop { dst, ty, .. }
-            | Stmt::LetField { dst, ty, .. }
-            | Stmt::LetFieldAddr { dst, ty, .. }
-            | Stmt::Construct { dst, ty, .. }
-            | Stmt::LetNewObj { dst, ty, .. } => note_named(dst, ty, map),
-            Stmt::For { x, ty, body, .. } => {
-                note_named(x, ty, map);
-                collect_stmts_local_types(body, map);
-            }
-            Stmt::Loop { body } | Stmt::While { body, .. } => collect_stmts_local_types(body, map),
-            Stmt::Switch { cases, default, .. } => {
-                for c in cases {
-                    collect_stmts_local_types(c, map);
-                }
-                collect_stmts_local_types(default, map);
-            }
-            Stmt::If { then, els, .. } => {
-                collect_stmts_local_types(then, map);
-                if let Some(e) = els {
-                    collect_stmts_local_types(e, map);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The local bound for a grouped method: `__g_<Type>_<M>`, mangled by type so that
-/// same-named methods of different grouped types (e.g. three `GetName`s) coexist.
-/// Shared with `dotnet_class!`'s bridge so the forwarded name matches the body's.
-pub(crate) fn group_method_ident(type_name: &str, m: &str) -> Ident {
-    format_ident!("__g_{}_{}", type_name, m)
-}
-
 /// A receiver-method call, resolved three ways:
 /// - `(recv, m)` is a grouped `(type, method)` → `recv` names the type; emit the
-///   grouped method `__g_recv_m` with no receiver (a type-qualified static call).
-/// - else `recv`'s declared type `T` has a grouped method `m` → emit `__g_T_m` and
+///   grouped method with no receiver (a type-qualified static call).
+/// - else `recv`'s declared type in scope has a grouped method `m` → emit it and
 ///   load the receiver (a grouped instance call, resolved by the receiver's type).
 /// - else → the flat method `m`, receiver loaded (a non-group / inherited call).
-fn emit_recv_call(recv: &Ident, m: &Ident, args: &[Arg], ctx: &GroupCtx) -> TokenStream {
+fn emit_recv_call(recv: &Ident, m: &Ident, args: &[Arg], ctx: &LowerCtx) -> TokenStream {
     let a = emit_args(args, ctx);
     let (recv_s, m_s) = (recv.to_string(), m.to_string());
-    if ctx.groups.contains(&(recv_s.clone(), m_s.clone())) {
+    let declared = ctx.scope.lookup(recv);
+    if declared.is_none() && ctx.groups.contains(&(recv_s.clone(), m_s.clone())) {
         let call = emit_call(&group_method_ident(&recv_s, &m_s));
         return quote! { #a #call };
     }
-    if let Some(t) = ctx.local_types.get(&recv_s) {
+    if let Some(t) = declared.as_ref().and_then(group_key) {
         if ctx.groups.contains(&(t.clone(), m_s.clone())) {
-            let call = emit_call(&group_method_ident(t, &m_s));
+            let call = emit_call(&group_method_ident(&t, &m_s));
             return quote! { #recv.load_receiver(__e); #a #call };
         }
     }
@@ -1483,7 +1379,7 @@ fn emit_params(params: &[(Ident, TypeToken)]) -> TokenStream {
         // A `bind(T)`/`register(T)` param's TypeSig is resolved in the preamble;
         // others inline.
         let sig = if ty.bind_type().is_some() {
-            let b = boundsig_ident(name);
+            let b = param_boundsig_ident(name);
             quote!(#b.clone())
         } else {
             ty.type_sig()
@@ -1568,310 +1464,130 @@ fn emit_catch(catch: &Option<Catch>) -> TokenStream {
     }
 }
 
-/// Collect every `obj.Field` read/write, so the preamble can pre-resolve each
-/// field token against the module.
-fn collect_field_refs<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Ident, &'a Ident)>) {
-    for s in stmts {
-        match s {
-            Stmt::LetField { obj, field, .. }
-            | Stmt::LetFieldAddr { obj, field, .. }
-            | Stmt::FieldStore { obj, field, .. }
-            | Stmt::FieldStoreBinop { obj, field, .. } => {
-                out.push((obj, field));
-            }
-            Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {
-                collect_field_refs(body, out);
-            }
-            Stmt::Switch { cases, default, .. } => {
-                for c in cases {
-                    collect_field_refs(c, out);
-                }
-                collect_field_refs(default, out);
-            }
-            Stmt::If { then, els, .. } => {
-                collect_field_refs(then, out);
-                if let Some(els) = els {
-                    collect_field_refs(els, out);
-                }
-            }
-            _ => {}
-        }
+/// The `object[]` of every param, each boxed, left on the stack: `ldc.i4 n;
+/// newarr object;` then per param `dup; ldc.i4 i; ldarg i; [box <type>];
+/// stelem.ref`. Shared by `let a = boxed_params();` and the `boxed_params()` arg.
+fn emit_boxed_params(ctx: &LowerCtx) -> TokenStream {
+    let n = ctx.params.len() as i32;
+    let obj_tok = ctx.type_token(&TypeToken::Primitive(Primitive::Object));
+    let mut out = quote! { __e.ldc_i4(#n); __e.newarr(#obj_tok); };
+    for (i, (_, pty)) in ctx.params.iter().enumerate() {
+        let idx = i as i32;
+        let arg = i as u16;
+        let box_ = if boxes_as_value(pty) {
+            let tok = ctx.type_token(pty);
+            quote!(__e.box_(#tok);)
+        } else {
+            TokenStream::new()
+        };
+        out.extend(quote! {
+            __e.dup();
+            __e.ldc_i4(#idx);
+            __e.ldarg(#arg);
+            #box_
+            __e.stelem_ref();
+        });
     }
+    out
 }
 
-/// Collect every `Type::Field` static read/write, so the preamble can pre-resolve
-/// each static field token against the module.
-fn collect_static_field_refs<'a>(stmts: &'a [Stmt], out: &mut Vec<(&'a Ident, &'a Ident)>) {
-    for s in stmts {
-        match s {
-            Stmt::LetStaticField {
-                type_name, field, ..
-            }
-            | Stmt::StaticFieldStore {
-                type_name, field, ..
-            }
-            | Stmt::StaticFieldStoreBinop {
-                type_name, field, ..
-            }
-            | Stmt::InitArray {
-                type_name, field, ..
-            } => {
-                out.push((type_name, field));
-            }
-            Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {
-                collect_static_field_refs(body, out);
-            }
-            Stmt::Switch { cases, default, .. } => {
-                for c in cases {
-                    collect_static_field_refs(c, out);
-                }
-                collect_static_field_refs(default, out);
-            }
-            Stmt::If { then, els, .. } => {
-                collect_static_field_refs(then, out);
-                if let Some(els) = els {
-                    collect_static_field_refs(els, out);
-                }
-            }
-            _ => {}
-        }
+/// For each `new <Type>(..)` arity used, the group's constructor to `newobj`:
+/// the member whose call kind (from the catalog, or a `ctor` keyword) is
+/// [`Ctor`](hao::dotnet::il::CallKind::Ctor) and whose signature takes that
+/// many parameters (the first imported, among several). The kind is the
+/// catalog's, known only once the members are imported, so the choice is made
+/// here rather than at expansion.
+fn emit_new_objs(needs: &Needs, ctx: &LowerCtx) -> syn::Result<TokenStream> {
+    let mut out = TokenStream::new();
+    for (type_name, arity) in &needs.new_objs {
+        let t = type_name.to_string();
+        let Some(members) = ctx.members.get(&t) else {
+            return Err(syn::Error::new(
+                type_name.span(),
+                format!("`new {t}(..)` needs a `{t}` group in `import {{ .. }}`"),
+            ));
+        };
+        let candidates = members.iter().map(|m| group_method_ident(&t, m));
+        let name = new_obj_ident(&t, *arity);
+        let missing = format!(
+            "`new {t}(..)`: the `{t}` group imports no constructor taking {arity} argument(s)"
+        );
+        out.extend(quote! {
+            #[allow(non_snake_case)]
+            // A member is a `ManagedMethod`, or a reference to one when
+            // `dotnet_class!` forwards it; the typed `let` derefs either.
+            let #name: ::hao::dotnet::il::ManagedMethod = [#({
+                let __c: &::hao::dotnet::il::ManagedMethod = &#candidates;
+                __c
+            }),*]
+                .into_iter()
+                .find(|__m| {
+                    __m.kind == ::hao::dotnet::il::CallKind::Ctor
+                        && __m.token.method_sig().is_some_and(|__s| __s.params.len() == #arity)
+                })
+                .cloned()
+                .ok_or_else(|| ::hao::error::HaoError::NotFound(#missing.to_owned()))?;
+        });
     }
+    Ok(out)
 }
 
-/// Collect every [`TypeToken`] whose type token a form needs resolved in the
-/// preamble (`box`/`newarr`/`as`/`as!`/`is`/object-array auto-box), keyed stably
-/// so each is bound once. Walks nested bodies and `if`/`while` conditions.
-fn collect_type_tokens(
-    stmts: &[Stmt],
-    ctx: &GroupCtx,
-    out: &mut std::collections::BTreeMap<String, TypeToken>,
-) {
-    let add = |out: &mut std::collections::BTreeMap<String, TypeToken>, ty: &TypeToken| {
-        if let Some(k) = type_token_key(ty) {
-            out.entry(k).or_insert_with(|| ty.clone());
-        }
-    };
-    let add_box_local = |out: &mut std::collections::BTreeMap<String, TypeToken>, id: &Ident| {
-        if let Some(t) = ctx.box_type(id) {
-            add(out, t);
-        }
-    };
-    let add_boxed_params = |out: &mut std::collections::BTreeMap<String, TypeToken>| {
-        add(out, &TypeToken::Primitive(Primitive::Object));
-        for (_, pty) in &ctx.params {
-            if boxes_as_value(pty) {
-                add(out, pty);
-            }
-        }
-    };
-    let add_args = |out: &mut std::collections::BTreeMap<String, TypeToken>, args: &[Arg]| {
-        for a in args {
-            match a {
-                Arg::Box(id) => add_box_local(out, id),
-                Arg::Typeof(t) => add(out, t.as_ref()),
-                Arg::BoxedParams => add_boxed_params(out),
-                _ => {}
-            }
-        }
-    };
-    let add_ifcond = |out: &mut std::collections::BTreeMap<String, TypeToken>, c: &IfCond| match c {
-        IfCond::IsInst { ty, .. } => add(out, ty.as_ref()),
-        IfCond::RecvCall { args, .. } | IfCond::Call { args, .. } => add_args(out, args),
-        _ => {}
-    };
-    fn add_cond(
-        out: &mut std::collections::BTreeMap<String, TypeToken>,
-        c: &Cond,
-        leaf: &impl Fn(&mut std::collections::BTreeMap<String, TypeToken>, &IfCond),
-    ) {
-        match c {
-            Cond::Leaf(l) => leaf(out, l),
-            Cond::Not(inner) => add_cond(out, inner, leaf),
-            Cond::And(a, b) | Cond::Or(a, b) => {
-                add_cond(out, a, leaf);
-                add_cond(out, b, leaf);
-            }
-        }
-    }
-    let add_result = |out: &mut std::collections::BTreeMap<String, TypeToken>,
-                      src: &ResultSource| match src {
-        ResultSource::Call { args, .. } | ResultSource::RecvCall { args, .. } => {
-            add_args(out, args)
-        }
-        _ => {}
-    };
-    for s in stmts {
-        match s {
-            Stmt::LetArrayAlloc {
-                ty: TypeToken::Array(inner),
-                ..
-            } => add(out, inner),
-            Stmt::LetBox { src, .. } => add_box_local(out, src),
-            Stmt::LetCast { target, .. } => add(out, target),
-            Stmt::LetTypeof { target, .. } => add(out, target),
-            Stmt::LetBoxedParams { .. } => add_boxed_params(out),
-            Stmt::ArrayStore { arr, val, .. } => {
-                let is_object_array = matches!(
-                    ctx.full_types.get(&arr.to_string()),
-                    Some(Some(TypeToken::Array(inner))) if matches!(**inner, TypeToken::Primitive(Primitive::Object))
-                );
-                if is_object_array {
-                    match val {
-                        Operand::Local(x) => add_box_local(out, x),
-                        Operand::Int(_) | Operand::Const(_) => {
-                            add(out, &TypeToken::Primitive(Primitive::I32))
-                        }
-                        Operand::Float(_) => add(out, &TypeToken::Primitive(Primitive::F64)),
-                        Operand::Null => {}
-                    }
-                }
-            }
-            Stmt::LetCall { args, .. }
-            | Stmt::AssignCall { args, .. }
-            | Stmt::VoidCall { args, .. }
-            | Stmt::DiscardCall { args, .. }
-            | Stmt::LetRecvCall { args, .. }
-            | Stmt::AssignRecvCall { args, .. }
-            | Stmt::VoidRecvCall { args, .. }
-            | Stmt::DiscardRecvCall { args, .. }
-            | Stmt::LetNewObj { args, .. } => add_args(out, args),
-            Stmt::SetResult(src) | Stmt::ReturnValue(src) => add_result(out, src),
-            Stmt::For { body, .. } | Stmt::Loop { body } => collect_type_tokens(body, ctx, out),
-            Stmt::While { cond, body } => {
-                add_cond(out, cond, &add_ifcond);
-                collect_type_tokens(body, ctx, out);
-            }
-            Stmt::Switch { cases, default, .. } => {
-                for c in cases {
-                    collect_type_tokens(c, ctx, out);
-                }
-                collect_type_tokens(default, ctx, out);
-            }
-            Stmt::If { cond, then, els } => {
-                add_cond(out, cond, &add_ifcond);
-                collect_type_tokens(then, ctx, out);
-                if let Some(e) = els {
-                    collect_type_tokens(e, ctx, out);
-                }
-            }
-            _ => {}
-        }
-    }
+/// The resolved `TypeSig` of the bound type `T` (after registering it first
+/// for `register(T)`).
+fn bound_type_sig(t: &Type) -> TokenStream {
+    quote!(::hao::dotnet::signature::TypeSig::class(
+        __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
+    ))
 }
 
-/// Whether any `typeof(T)` appears (as a `let` source or a call argument), so the
-/// preamble imports `Type.GetTypeFromHandle`.
-fn uses_typeof(stmts: &[Stmt]) -> bool {
-    fn args(a: &[Arg]) -> bool {
-        a.iter().any(|a| matches!(a, Arg::Typeof(_)))
-    }
-    fn ifcond(c: &IfCond) -> bool {
-        matches!(c, IfCond::Call { args: a, .. } | IfCond::RecvCall { args: a, .. } if args(a))
-    }
-    fn cond(c: &Cond) -> bool {
-        match c {
-            Cond::Leaf(l) => ifcond(l),
-            Cond::Not(x) => cond(x),
-            Cond::And(a, b) | Cond::Or(a, b) => cond(a) || cond(b),
-        }
-    }
-    fn result(src: &ResultSource) -> bool {
-        matches!(src, ResultSource::Call { args: a, .. } | ResultSource::RecvCall { args: a, .. } if args(a))
-    }
-    stmts.iter().any(|s| match s {
-        Stmt::LetTypeof { .. } => true,
-        Stmt::LetCall { args: a, .. }
-        | Stmt::AssignCall { args: a, .. }
-        | Stmt::VoidCall { args: a, .. }
-        | Stmt::DiscardCall { args: a, .. }
-        | Stmt::LetRecvCall { args: a, .. }
-        | Stmt::AssignRecvCall { args: a, .. }
-        | Stmt::VoidRecvCall { args: a, .. }
-        | Stmt::DiscardRecvCall { args: a, .. }
-        | Stmt::LetNewObj { args: a, .. } => args(a),
-        Stmt::SetResult(src) | Stmt::ReturnValue(src) => result(src),
-        Stmt::For { body, .. } | Stmt::Loop { body } => uses_typeof(body),
-        Stmt::While { cond: c, body } => cond(c) || uses_typeof(body),
-        Stmt::If { cond: c, then, els } => {
-            cond(c) || uses_typeof(then) || els.as_ref().is_some_and(|e| uses_typeof(e))
-        }
-        Stmt::Switch { cases, default, .. } => {
-            cases.iter().any(|c| uses_typeof(c)) || uses_typeof(default)
-        }
-        _ => false,
-    })
-}
+/// The preamble that resolves everything the lowered body recorded in
+/// [`Needs`] — bound params/results, `new(..)` constructors and fields,
+/// `obj.Field`/`Type::Field` tokens, cast/box/`newarr` type tokens and the
+/// data-init helper methods — against `__module` (fallible — `?`).
+fn emit_preamble(mb: &ManagedBody, needs: &Needs, ctx: &LowerCtx) -> syn::Result<TokenStream> {
+    let mut out = emit_new_objs(needs, ctx)?;
 
-/// Whether any `init_array(..)` appears, so the preamble imports
-/// `RuntimeHelpers.InitializeArray`.
-fn uses_init_array(stmts: &[Stmt]) -> bool {
-    stmts.iter().any(|s| match s {
-        Stmt::InitArray { .. } => true,
-        Stmt::For { body, .. } | Stmt::Loop { body } | Stmt::While { body, .. } => {
-            uses_init_array(body)
-        }
-        Stmt::If { then, els, .. } => {
-            uses_init_array(then) || els.as_ref().is_some_and(|e| uses_init_array(e))
-        }
-        Stmt::Switch { cases, default, .. } => {
-            cases.iter().any(|c| uses_init_array(c)) || uses_init_array(default)
-        }
-        _ => false,
-    })
-}
-
-/// The preamble that resolves bound locals' type signatures, `construct(..)`
-/// ctors/fields, `obj.Field`/`Type::Field` and cast/box/`newarr` type tokens
-/// against `__module` (fallible — `?`).
-fn emit_preamble(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
-    let mut out = emit_new_objs(mb, ctx)?;
-    let bound = bound_locals(mb);
-
-    // Every bound local (param or `construct` target) → a resolved `TypeSig`,
-    // first registering the type (register(T)) if the module lacks it.
-    for (name, t, is_ensure) in &bound {
-        let b = boundsig_ident(name);
-        let ensure = ensure_registered(t, *is_ensure);
+    // Every bound param → a resolved `TypeSig`, first registering the type
+    // (register(T)) if the module lacks it.
+    for (name, ty) in &mb.params {
+        let Some(t) = ty.bind_type() else {
+            continue;
+        };
+        let b = param_boundsig_ident(name);
+        let ensure = ensure_registered(t, ty.is_ensure());
+        let sig = bound_type_sig(t);
         out.extend(quote! {
             #ensure
             #[allow(non_snake_case)]
-            let #b: ::hao::dotnet::signature::TypeSig = ::hao::dotnet::signature::TypeSig::class(
-                __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
-            );
+            let #b: ::hao::dotnet::signature::TypeSig = #sig;
         });
     }
 
     // A `bind(T)`/`register(T)` result type → a resolved `TypeSig` for the slot.
     if let Some(t) = mb.result.bind_type() {
         let ensure = ensure_registered(t, mb.result.is_ensure());
+        let sig = bound_type_sig(t);
         out.extend(quote! {
             #ensure
             #[allow(non_snake_case)]
-            let __boundsig_result: ::hao::dotnet::signature::TypeSig =
-                ::hao::dotnet::signature::TypeSig::class(
-                    __module.import_type(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)?,
-                );
+            let __boundsig_result: ::hao::dotnet::signature::TypeSig = #sig;
         });
     }
 
-    // Each `construct(dst)`: its `.ctor` token + (field token, constant) pairs
-    // from `value.dotnet_object()`.
-    let mut constructs = Vec::new();
-    collect_constructs(&mb.body, &mut constructs);
-    for s in constructs {
-        let Stmt::Construct { dst, ty, value } = s else {
-            continue;
-        };
-        let t = ty.bind_type().ok_or_else(|| {
-            syn::Error::new(
-                dst.span(),
-                "`construct(..)` requires a `bind(T)` target type",
-            )
-        })?;
-        let ctor = construct_ctor_ident(dst);
-        let cfields = construct_fields_ident(dst);
+    // Each `new(..)`: the target's `TypeSig`, its parameterless `.ctor` and the
+    // (field token, constant) pairs from `value.dotnet_object()`.
+    for c in &needs.constructs {
+        let (t, value) = (&c.owner, &c.value);
+        let sig = construct_sig_ident(c.id);
+        let ctor = construct_ctor_ident(c.id);
+        let cfields = construct_fields_ident(c.id);
+        let ensure = ensure_registered(t, c.is_ensure);
+        let type_sig = bound_type_sig(t);
         let name = quote!(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME);
         out.extend(quote! {
+            #ensure
+            #[allow(non_snake_case)]
+            let #sig: ::hao::dotnet::signature::TypeSig = #type_sig;
             #[allow(non_snake_case)]
             let #ctor: ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Method> =
                 __module.find_method(#name, ".ctor").ok_or_else(|| {
@@ -1904,26 +1620,9 @@ fn emit_preamble(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
     }
 
     // Field tokens for every `obj.Field` access, resolved on the obj's bound type.
-    let mut refs = Vec::new();
-    collect_field_refs(&mb.body, &mut refs);
-    let mut seen = std::collections::HashSet::new();
-    for (obj, field) in refs {
-        if !seen.insert((obj.to_string(), field.to_string())) {
-            continue;
-        }
-        let t = bound
-            .iter()
-            .find_map(|(n, t, _)| (*n == obj).then_some(*t))
-            .ok_or_else(|| {
-                syn::Error::new(
-                    obj.span(),
-                    format!(
-                        "field access `{obj}.{field}` requires `{obj}` to be a `bind(T)` local"
-                    ),
-                )
-            })?;
-        let token = field_token_ident(obj, field);
-        let field_str = field.to_string();
+    for f in &needs.fields {
+        let (token, t) = (&f.token, &f.owner);
+        let field_str = f.field.to_string();
         out.extend(quote! {
             #[allow(non_snake_case)]
             let #token: ::hao::dotnet::entries::Entry<::hao::dotnet::entries::Field> =
@@ -1939,14 +1638,7 @@ fn emit_preamble(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
     // Static field tokens for every `Type::Field`, resolved on the bound type's
     // `TypeSig` (a `types`/`import` name): its `TypeDefOrRef` → full name →
     // `find_field` (an in-module type defines the field).
-    let mut sfields = Vec::new();
-    collect_static_field_refs(&mb.body, &mut sfields);
-    let mut seen_static = std::collections::HashSet::new();
-    for (type_name, field) in sfields {
-        if !seen_static.insert((type_name.to_string(), field.to_string())) {
-            continue;
-        }
-        let token = static_field_token_ident(type_name, field);
+    for (token, type_name, field) in &needs.static_fields {
         let field_str = field.to_string();
         let type_str = type_name.to_string();
         out.extend(quote! {
@@ -1970,17 +1662,11 @@ fn emit_preamble(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
     // Type tokens for `box`/`newarr`/`as`/`as!`/`is`/object-array auto-box: one
     // `MemberToken` per distinct type (a corlib type for a primitive, a bound
     // `TypeSig`'s `TypeDefOrRef` for a named type).
-    let mut tt = std::collections::BTreeMap::new();
-    collect_type_tokens(&mb.body, ctx, &mut tt);
-    for (key, ty) in &tt {
+    for (key, ty) in &needs.type_tokens {
         let id = type_token_ident(key);
-        let resolve = type_token_resolve(ty).ok_or_else(|| {
-            syn::Error::new(
-                proc_macro2::Span::call_site(),
-                "this type has no resolvable type token here (arrays, generics and \
-                 `bind(T)` are not supported as a box/cast/`newarr` element)",
-            )
-        })?;
+        let Some(resolve) = type_token_resolve(ty) else {
+            continue;
+        };
         out.extend(quote! {
             #[allow(non_snake_case, unused_variables)]
             let #id: ::hao::dotnet::il::MemberToken = #resolve;
@@ -1988,7 +1674,7 @@ fn emit_preamble(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
     }
 
     // Well-known method tokens for the data-init forms, imported once when used.
-    if uses_typeof(&mb.body) {
+    if needs.type_of {
         out.extend(quote! {
             #[allow(non_snake_case, unused_variables)]
             let __gettypefromhandle: ::hao::dotnet::il::MemberToken =
@@ -1999,7 +1685,7 @@ fn emit_preamble(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
                 )?;
         });
     }
-    if uses_init_array(&mb.body) {
+    if needs.init_array {
         out.extend(quote! {
             #[allow(non_snake_case, unused_variables)]
             let __init_array: ::hao::dotnet::il::MemberToken =
@@ -2017,53 +1703,25 @@ fn emit_preamble(mb: &ManagedBody, ctx: &GroupCtx) -> syn::Result<TokenStream> {
 pub(crate) fn expand(mb: &ManagedBody) -> TokenStream {
     match expand_inner(mb) {
         Ok(t) => t,
-        Err(e) => e.to_compile_error(),
+        // Several errors expand to several `compile_error!`s; a block keeps them
+        // one expression (diverging, so it fits any expected type).
+        Err(e) => {
+            let errors = e.to_compile_error();
+            quote!({ #errors ::core::unreachable!() })
+        }
     }
 }
 
 fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
-    let module_present = mb.module.is_some();
-
-    // `bind(T)` params, field access and `construct(..)` need a module.
-    let uses_bind = mb.params.iter().any(|(_, t)| t.bind_type().is_some());
-    let mut refs = Vec::new();
-    collect_field_refs(&mb.body, &mut refs);
-    let mut constructs = Vec::new();
-    collect_constructs(&mb.body, &mut constructs);
-    let mut sfields = Vec::new();
-    collect_static_field_refs(&mb.body, &mut sfields);
-    let result_bind = mb.result.bind_type().is_some();
-
-    // Grouped-call resolution (`Type.M(..)` / `recv.M(..)` by the receiver's type).
-    let ctx = GroupCtx::new(mb);
-    // `box`/cast/`newarr`/auto-box type tokens also live in the fallible preamble.
-    let mut type_tokens = std::collections::BTreeMap::new();
-    collect_type_tokens(&mb.body, &ctx, &mut type_tokens);
-
-    if !module_present
-        && (uses_bind
-            || result_bind
-            || !refs.is_empty()
-            || !constructs.is_empty()
-            || !sfields.is_empty()
-            || !type_tokens.is_empty()
-            || !mb.imports.is_empty())
-    {
-        return Err(syn::Error::new(
-            proc_macro2::Span::call_site(),
-            "`import { .. }`, `bind(T)` parameters/results, `obj.Field`/`Type::Field` access, \
-             `box`/`as`/`as!`/`is`/`array(..)` and `construct(..)` require a `module: <expr>` \
-             (or a `dotnet_class!` method, which supplies one)",
-        ));
-    }
-
+    let ctx = LowerCtx::new(mb);
     let types = emit_type_decls(&mb.types);
     let methods = emit_method_decls(&mb.methods)?;
     let params = emit_params(&mb.params);
     let result_decl = emit_result_decl(mb);
     let result_ret = emit_result_ret(&mb.result);
 
-    // The `Emitter::build(..)` expression (the body itself).
+    // The `Emitter::build(..)` expression (the body itself). Lowering records
+    // what the preamble must resolve.
     let build = if let Some(exc) = &mb.exception {
         let leave = quote!(::hao::dotnet::il::OpCode::Leave);
         let stmts = emit_stmts(&mb.body, &mb.result, &leave, false, &ctx);
@@ -2094,28 +1752,47 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         }
     };
 
-    if let Some(module) = &mb.module {
-        // Module present → resolve bound tokens in a fallible preamble, so the
-        // whole expansion is `Result<MethodBody>`.
-        let preamble = emit_preamble(mb, &ctx)?;
-        let import_decls = emit_import_decls(&mb.imports)?;
-        let imported = emit_imported(&mb.imported);
-        Ok(quote! {{
-            (|| -> ::hao::error::Result<::hao::dotnet::il::MethodBody> {
-                let __module = #module;
-                #import_decls
-                #imported
-                #types
-                #methods
-                #preamble
-                ::core::result::Result::Ok(#build)
-            })()
-        }})
-    } else {
-        Ok(quote! {{
+    let needs = ctx.needs.take();
+    if let Some(first) = needs.errors.first() {
+        let mut combined = first.clone();
+        for e in &needs.errors[1..] {
+            combined.combine(e.clone());
+        }
+        return Err(combined);
+    }
+
+    let uses_bind =
+        mb.params.iter().any(|(_, t)| t.bind_type().is_some()) || mb.result.bind_type().is_some();
+    let Some(module) = &mb.module else {
+        if uses_bind || needs.any() || !mb.imports.is_empty() {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "`import { .. }`, `bind(T)` parameters/results, `obj.Field`/`Type::Field` access, \
+                 `box`/`as`/`as!`/`is`/`array(..)`/`typeof(..)`/`init_array(..)` and `new(..)` \
+                 require a `module: <expr>` (or a `dotnet_class!` method, which supplies one)",
+            ));
+        }
+        return Ok(quote! {{
             #types
             #methods
             #build
-        }})
-    }
+        }});
+    };
+
+    // Module present → resolve bound tokens in a fallible preamble, so the whole
+    // expansion is `Result<MethodBody>`.
+    let preamble = emit_preamble(mb, &needs, &ctx)?;
+    let import_decls = emit_import_decls(&mb.imports)?;
+    let imported = emit_imported(&mb.imported);
+    Ok(quote! {{
+        (|| -> ::hao::error::Result<::hao::dotnet::il::MethodBody> {
+            let __module = #module;
+            #import_decls
+            #imported
+            #types
+            #methods
+            #preamble
+            ::core::result::Result::Ok(#build)
+        })()
+    }})
 }
