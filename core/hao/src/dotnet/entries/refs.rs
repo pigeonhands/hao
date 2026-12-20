@@ -248,6 +248,12 @@ impl TypeRef {
     }
 
     /// Finds the matching [`TypeDef`] in the referenced module, if it was loaded.
+    ///
+    /// A reference scoped to its own module, to another module of the
+    /// assembly, or with no scope (found through the exported types) can't be
+    /// resolved from the reference alone; use
+    /// [`Module::resolve_type_ref`](crate::Module::resolve_type_ref) on the
+    /// module that owns it.
     pub fn resolve(&self) -> Option<Entry<TypeDef>> {
         self.resolve_at_depth(0)
     }
@@ -265,7 +271,7 @@ impl TypeRef {
                     .find(|t| t.get().name == self.name)
                     .cloned();
             }
-            _ => return None,
+            Some(ResolutionScope::Module(_) | ResolutionScope::ModuleRef(_)) | None => return None,
         };
         module.resolve_type(&self.namespace, &self.name)
     }

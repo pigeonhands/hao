@@ -525,7 +525,42 @@ impl Module {
                 let module = asm.get().resolved.clone()?;
                 module.resolve_type_depth(namespace, name, depth + 1)
             }
-            _ => None,
+            // Another file of this assembly: netmodules are not loaded.
+            Some(Implementation::File(_)) => None,
+            // A nested exported type isn't a top-level name; a missing
+            // implementation is malformed.
+            Some(Implementation::ExportedType(_)) | None => None,
+        }
+    }
+
+    /// The definition a type reference of this module points at. Unlike
+    /// [`TypeRef::resolve`], which only sees the reference, this also follows
+    /// references scoped to this module itself and ones found through this
+    /// module's exported types (no scope). A reference into another module of
+    /// this assembly (a module ref) doesn't resolve, as netmodules aren't loaded.
+    pub fn resolve_type_ref(&self, type_ref: &TypeRef) -> Option<Entry<TypeDef>> {
+        self.resolve_type_ref_depth(type_ref, 0)
+    }
+
+    fn resolve_type_ref_depth(&self, type_ref: &TypeRef, depth: usize) -> Option<Entry<TypeDef>> {
+        match &type_ref.scope {
+            Some(ResolutionScope::Module(_)) | None => {
+                self.resolve_type(&type_ref.namespace, &type_ref.name)
+            }
+            Some(ResolutionScope::TypeRef(parent)) => {
+                if depth > 64 {
+                    return None;
+                }
+                let parent = self.resolve_type_ref_depth(&parent.get(), depth + 1)?;
+                let parent = parent.get();
+                parent
+                    .nested_types
+                    .iter()
+                    .find(|t| t.get().name == type_ref.name)
+                    .cloned()
+            }
+            Some(ResolutionScope::AssemblyRef(_)) => type_ref.resolve(),
+            Some(ResolutionScope::ModuleRef(_)) => None,
         }
     }
 

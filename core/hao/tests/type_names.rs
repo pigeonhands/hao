@@ -104,3 +104,24 @@ fn generic_attributes_match_by_their_generic_type() {
     }));
     assert_eq!(array.full_name(), "!!0&[]");
 }
+
+#[test]
+fn type_refs_scoped_to_this_module_resolve_through_it() {
+    let (module, generic, inner, _) = library();
+    let own_scope = ResolutionScope::Module(module.module.clone());
+    let generic_ref = Entry::new(TypeRef::new(own_scope.clone(), "Lib", "Box`1"));
+    let outer_ref = Entry::new(TypeRef::new(own_scope, "Lib", "Outer"));
+    let inner_ref = TypeRef {
+        scope: Some(ResolutionScope::TypeRef(outer_ref)),
+        name: "Inner".into(),
+        ..Default::default()
+    };
+    assert_eq!(module.resolve_type_ref(&generic_ref.get()), Some(generic));
+    assert_eq!(module.resolve_type_ref(&inner_ref), Some(inner));
+    let missing = TypeRef::new(
+        ResolutionScope::Module(module.module.clone()),
+        "Lib",
+        "Missing",
+    );
+    assert_eq!(module.resolve_type_ref(&missing), None);
+}
