@@ -1772,13 +1772,14 @@ fn a_callee_using_an_opcode_not_modeled_yet_stops_the_run() {
             }),
         )
     };
-    // `x` read directly, and used as the size of a `localloc`.
+    // `x` read directly, and after an `arglist`.
     let direct = callee("Direct", vec![Instruction::simple(OpCode::Ldarg_0)]);
     let through_ref = callee(
         "ThroughRef",
         vec![
+            Instruction::simple(OpCode::Arglist),
+            Instruction::simple(OpCode::Pop),
             Instruction::simple(OpCode::Ldarg_0),
-            Instruction::simple(OpCode::Localloc),
         ],
     );
     let caller = |callee| MethodBody {
@@ -1799,7 +1800,7 @@ fn a_callee_using_an_opcode_not_modeled_yet_stops_the_run() {
     );
     assert!(matches!(
         run_method_explained(&entry, &[]),
-        Err(VmError::NotModeled(OpCode::Localloc))
+        Err(VmError::NotModeled(OpCode::Arglist))
     ));
 }
 

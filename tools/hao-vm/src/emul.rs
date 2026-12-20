@@ -378,6 +378,9 @@ impl Emulator {
     /// Emulates a single instruction, updating the stack/locals/args.
     pub fn emulate(&mut self, insn: &Instruction) {
         use OpCode as O;
+        if self.pointer_arithmetic(insn.opcode) {
+            return;
+        }
         match insn.opcode {
             // The prefixes change nothing in a single-threaded run.
             O::Nop | O::Volatile | O::Readonly | O::Unaligned | O::Tail => {}
@@ -728,12 +731,64 @@ impl Emulator {
                     self.push(Value::Unknown);
                 }
             }
-            // Not modeled yet: only the stack effect.
-            op @ crate::opcodes::not_yet_modeled!() => self.stack_effect(op),
             // Done by the interpreter's step (control flow, fields, casts,
-            // boxing, …), or never emitted by C# (varargs, `jmp`, `break`,
-            // `ckfinite`, `no.`): only the stack effect.
+            // boxing, raw memory, …), or not modeled yet (varargs, `jmp`,
+            // `break`, `ckfinite`, `no.`): only the stack effect.
             other => self.stack_effect(other),
+        }
+    }
+
+    /// Arithmetic on an unmanaged pointer into bytes: a pointer plus or minus
+    /// an integer moves it, two pointers into one block subtract to their
+    /// distance, and a conversion to a native or 64-bit integer keeps it a
+    /// pointer (the address of a byte array's element becomes a `byte*`).
+    /// `false` when `op` isn't one of these on a pointer.
+    fn pointer_arithmetic(&mut self, op: OpCode) -> bool {
+        use OpCode as O;
+        let integer = |v: &Value| match v {
+            Value::I32(n) => Some(*n as i64),
+            Value::I64(n) => Some(*n),
+            _ => None,
+        };
+        match op {
+            O::Conv_I | O::Conv_U | O::Conv_I8 | O::Conv_U8 => {
+                let Some(top) = self.stack.last() else {
+                    return false;
+                };
+                let Some((array, at)) = crate::raw::byte_pointer(top) else {
+                    return false;
+                };
+                *self.stack.last_mut().unwrap() = Value::BytePtr(array, at);
+                true
+            }
+            O::Add | O::Sub => {
+                let [a, b] = match self.stack.as_slice() {
+                    [.., a, b] => [a, b],
+                    _ => return false,
+                };
+                let moved = match (a, b) {
+                    (Value::BytePtr(..), n) if integer(n).is_some() => {
+                        let delta = integer(n).unwrap();
+                        let delta = if op == O::Sub { -delta } else { delta };
+                        crate::raw::offset(a, delta).unwrap_or(Value::Unknown)
+                    }
+                    (n, Value::BytePtr(..)) if op == O::Add && integer(n).is_some() => {
+                        crate::raw::offset(b, integer(n).unwrap()).unwrap_or(Value::Unknown)
+                    }
+                    (Value::BytePtr(x, i), Value::BytePtr(y, j)) if op == O::Sub => {
+                        if std::rc::Rc::ptr_eq(x, y) {
+                            Value::I64(*i as i64 - *j as i64)
+                        } else {
+                            Value::Unknown
+                        }
+                    }
+                    _ => return false,
+                };
+                self.stack.truncate(self.stack.len() - 2);
+                self.push(moved);
+                true
+            }
+            _ => false,
         }
     }
 

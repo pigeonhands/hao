@@ -36,6 +36,7 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                     OpCode::Box
                         | OpCode::Unbox
                         | OpCode::Constrained
+                        | OpCode::Localloc
                         | OpCode::Unbox_Any
                         | OpCode::Isinst
                         | OpCode::Castclass
@@ -60,7 +61,8 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 || (allow_statics
                     && ((matches!(i.opcode, OpCode::Ldsfld | OpCode::Stsfld | OpCode::Ldsflda)
                         && field_operand(i).is_some())
-                        || opcodes::is_pointer_write(i.opcode)))
+                        || opcodes::is_pointer_write(i.opcode)
+                        || matches!(i.opcode, OpCode::Cpblk | OpCode::Initblk)))
     })
 }
 

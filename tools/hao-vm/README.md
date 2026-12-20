@@ -35,8 +35,7 @@ limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` nam
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
 
-A called method may use an opcode the VM doesn't model yet:
-`localloc`/`cpblk`/`initblk`, `jmp`, `ckfinite`, `break`, `no.`, the TypedReference opcodes
+A called method may use an opcode the VM doesn't model yet: `jmp`, `ckfinite`, `break`, `no.`, the TypedReference opcodes
 (`mkrefany`/`refanyval`/`refanytype`) or `arglist`. The run stops there, and the `*_explained` entry points return
 `VmError::NotModeled` naming the opcode.
 
@@ -298,6 +297,12 @@ box: a boxed struct's fields can be read and written in place, a boxed scalar on
 `constrained. T` calls run as the runtime makes them: on the object for a reference `T`, on the
 value in place when the value type implements the method, and on a box of it otherwise
 (`ToString` on an `int`).
+
+Raw memory is a block of bytes: `localloc` allocates one (`stackalloc`), bounded by the
+array-length limit, and a pointer into it, or into a byte array (`fixed (byte* p = buffer)`),
+moves with pointer arithmetic. `ldind`/`stind`/`ldobj`/`stobj` through it read and write
+little-endian at their width, and `cpblk`/`initblk` copy and fill. Reading or writing outside
+the block, or reading a byte not known, stops the run.
 
 ```rust
 use hao_vm::{eval_with_statics, StaticStore, Value};

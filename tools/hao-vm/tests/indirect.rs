@@ -249,3 +249,100 @@ fn unbox_of_a_scalar_reads_and_checks_the_type() {
     });
     assert_eq!(run_method(&wrong, &[]), Some(Value::I32(-1)));
 }
+
+/// `int*` element `i` of the pointer in `local`: `p + i * 4`.
+fn element(e: &mut Emitter, pointer: u16, index: impl FnOnce(&mut Emitter)) {
+    e.ldloc(pointer);
+    index(e);
+    e.op(OpCode::Conv_I)
+        .ldc_i4(4)
+        .op(OpCode::Mul)
+        .op(OpCode::Add);
+}
+
+#[test]
+fn a_stackalloc_buffer_sums() {
+    // int* p = stackalloc int[4]; for (i = 0; i < 4; i++) p[i] = i + 1;
+    // return p[0] + p[1] + p[2] + p[3];
+    let mut module = module();
+    let m = method(&mut module, "Stack", TypeSig::INT32, move |e| {
+        let p = e.declare_local(TypeSig::NATIVE_INT);
+        let i = e.declare_local(TypeSig::INT32);
+        e.ldc_i4(16)
+            .op(OpCode::Conv_U)
+            .op(OpCode::Localloc)
+            .stloc(p);
+        e.ldc_i4(0).stloc(i);
+        let top = e.label();
+        let done = e.label();
+        e.mark(top);
+        e.ldloc(i).ldc_i4(4).branch(OpCode::Bge, done);
+        element(e, p, |e| {
+            e.ldloc(i);
+        });
+        e.ldloc(i).ldc_i4(1).op(OpCode::Add).op(OpCode::Stind_I4);
+        e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
+        e.branch(OpCode::Br, top);
+        e.mark(done);
+        e.ldc_i4(0);
+        for n in 0..4 {
+            element(e, p, |e| {
+                e.ldc_i4(n);
+            });
+            e.op(OpCode::Ldind_I4).op(OpCode::Add);
+        }
+        e.ret();
+    });
+    assert_eq!(run_method(&m, &[]), Some(Value::I32(10)));
+}
+
+#[test]
+fn initblk_and_cpblk() {
+    // byte* p = stackalloc byte[8]; initblk(p, 0xAB, 4); cpblk(p + 4, p, 4);
+    // return *(int*)(p + 4);
+    let mut module = module();
+    let m = method(&mut module, "Blk", TypeSig::INT32, move |e| {
+        let p = e.declare_local(TypeSig::NATIVE_INT);
+        e.ldc_i4(8).op(OpCode::Conv_U).op(OpCode::Localloc).stloc(p);
+        e.ldloc(p).ldc_i4(0xAB).ldc_i4(4).op(OpCode::Initblk);
+        e.ldloc(p)
+            .ldc_i4(4)
+            .op(OpCode::Add)
+            .ldloc(p)
+            .ldc_i4(4)
+            .op(OpCode::Cpblk);
+        e.ldloc(p)
+            .ldc_i4(4)
+            .op(OpCode::Add)
+            .op(OpCode::Ldind_I4)
+            .ret();
+    });
+    assert_eq!(run_method(&m, &[]), Some(Value::I32(0xABAB_ABABu32 as i32)));
+}
+
+#[test]
+fn a_fixed_byte_array_reads_as_an_int_and_out_of_range_stops() {
+    // byte[] b = {1, 2, 3, 4}; fixed (byte* p = b) return *(int*)p;
+    let mut module = module();
+    let byte = module.corlib_type(SystemType::Byte).unwrap();
+    let int = module.corlib_type(SystemType::Int32).unwrap();
+    let byte2 = byte.clone();
+    let fixed = method(&mut module, "Fixed", TypeSig::INT32, move |e| {
+        let b = e.declare_local(TypeSig::sz_array(TypeSig::U1));
+        e.ldc_i4(4).newarr(byte.clone()).stloc(b);
+        for n in 0..4 {
+            e.ldloc(b).ldc_i4(n).ldc_i4(n + 1).op(OpCode::Stelem_I1);
+        }
+        e.ldloc(b).ldc_i4(0).ldelema(byte).op(OpCode::Conv_U);
+        e.ldobj(int).ret();
+    });
+    assert_eq!(run_method(&fixed, &[]), Some(Value::I32(0x0403_0201)));
+    // Reading 4 bytes at offset 2 of a 4-byte array runs off its end.
+    let past = method(&mut module, "Past", TypeSig::INT32, move |e| {
+        let b = e.declare_local(TypeSig::sz_array(TypeSig::U1));
+        e.ldc_i4(4).newarr(byte2.clone()).stloc(b);
+        e.ldloc(b).ldc_i4(0).ldelema(byte2).op(OpCode::Conv_U);
+        e.ldc_i4(2).op(OpCode::Add).op(OpCode::Ldind_I4).ret();
+    });
+    assert_eq!(run_method(&past, &[]), None);
+}

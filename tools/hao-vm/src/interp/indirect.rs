@@ -2,11 +2,16 @@
 //! written through a managed pointer of any kind, a static field's address
 //! included. A struct read or written this way is copied, as any assignment
 //! of one is.
+//!
+//! Also raw memory: `localloc`, `cpblk`, `initblk`, and `ldind`/`stind`/
+//! `ldobj`/`stobj` through an unmanaged pointer into bytes (see [`crate::raw`]).
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 
+use super::{Limit, VmLimits, VmReport};
 use crate::emul::Emulator;
+use crate::raw::{self, Width};
 use crate::statics::StaticStore;
 use crate::value::Value;
 
@@ -60,6 +65,9 @@ pub(super) fn typed(
     statics: &mut StaticStore,
 ) -> Option<()> {
     let ty = operand_type(insn)?;
+    if let Some(done) = typed_bytes(insn, &ty, emu) {
+        return done;
+    }
     match insn.opcode {
         OpCode::Ldobj => {
             let pointer = emu.pop();
@@ -76,6 +84,91 @@ pub(super) fn typed(
             let destination = emu.pop();
             let value = as_read(load(&source, emu, statics)?, &ty);
             store(&destination, value, emu, statics)?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// An `ldobj`/`stobj` of a primitive through a pointer into bytes:
+/// `Some(outcome)` when it is one.
+fn typed_bytes(insn: &Instruction, ty: &TypeDefOrRef, emu: &mut Emulator) -> Option<Option<()>> {
+    let at = match insn.opcode {
+        OpCode::Ldobj => 1,
+        OpCode::Stobj => 2,
+        _ => return None,
+    };
+    let pointer = emu.stack.len().checked_sub(at).map(|i| &emu.stack[i])?;
+    raw::byte_pointer(pointer)?;
+    let Some(width) = Width::of_type(ty) else {
+        return Some(None);
+    };
+    Some(match insn.opcode {
+        OpCode::Ldobj => {
+            let pointer = emu.pop();
+            raw::read(&pointer, width).map(|value| emu.push(value))
+        }
+        _ => {
+            let value = emu.pop();
+            let pointer = emu.pop();
+            raw::write(&pointer, width, &value)
+        }
+    })
+}
+
+/// An `ldind.*`/`stind.*` through a pointer into bytes: `Some(outcome)`
+/// when it is one. A read or write out of the block, or of a byte not
+/// known, stops the run.
+pub(super) fn byte_access(insn: &Instruction, emu: &mut Emulator) -> Option<Option<()>> {
+    if let Some(width) = Width::of_load(insn.opcode) {
+        raw::byte_pointer(emu.stack.last()?)?;
+        let pointer = emu.pop();
+        return Some(raw::read(&pointer, width).map(|value| emu.push(value)));
+    }
+    let width = Width::of_store(insn.opcode)?;
+    raw::byte_pointer(emu.stack.iter().rev().nth(1)?)?;
+    let value = emu.pop();
+    let pointer = emu.pop();
+    Some(raw::write(&pointer, width, &value))
+}
+
+/// A byte count off the stack: a non-negative integer.
+fn pop_len(emu: &mut Emulator) -> Option<usize> {
+    match emu.pop() {
+        Value::I32(n) => usize::try_from(n as u32).ok(),
+        Value::I64(n) => usize::try_from(n).ok(),
+        _ => None,
+    }
+}
+
+/// `localloc`, `cpblk` or `initblk`. A block larger than the array-length
+/// limit stops the run with [`Limit::ArrayLen`].
+pub(super) fn raw_memory(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    limits: &VmLimits,
+    report: &mut VmReport,
+) -> Option<()> {
+    match insn.opcode {
+        OpCode::Localloc => {
+            let len = pop_len(emu)?;
+            if len > limits.array_len.max(0) as usize {
+                report.limit_hit = Some(Limit::ArrayLen);
+                return None;
+            }
+            emu.push(raw::allocate(len));
+        }
+        OpCode::Cpblk => {
+            let len = pop_len(emu)?;
+            let source = emu.pop();
+            let destination = emu.pop();
+            raw::copy(&destination, &source, len)?;
+        }
+        OpCode::Initblk => {
+            let len = pop_len(emu)?;
+            let byte = emu.pop().as_i32()? as u8;
+            let destination = emu.pop();
+            raw::fill(&destination, byte, len)?;
         }
         _ => return None,
     }

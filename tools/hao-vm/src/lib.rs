@@ -141,6 +141,7 @@ pub mod vm;
 mod enums;
 mod intrinsics;
 mod opcodes;
+mod raw;
 mod statics;
 
 /// The [`native`](https://crates.io/crates/native) crate, re-exported so an

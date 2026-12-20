@@ -343,6 +343,11 @@ pub(super) fn builtin_step_inner(
             }
             pc + 1
         }
+        // Raw memory: allocate, copy and fill blocks of bytes.
+        OpCode::Localloc | OpCode::Cpblk | OpCode::Initblk => {
+            indirect::raw_memory(insn, emu, &opts.limits, report)?;
+            pc + 1
+        }
         // `constrained. T`, run with the `callvirt` it prefixes.
         OpCode::Constrained => return constrained::step(insn, emu, ctx),
         // A typed read or write through a pointer.
@@ -352,25 +357,24 @@ pub(super) fn builtin_step_inner(
         }
         // Prefixes that change nothing in a single-threaded run.
         OpCode::Volatile | OpCode::Readonly | OpCode::Unaligned | OpCode::Tail => pc + 1,
-        // Not modeled yet. Only a callee's body can reach these (the entry gate
-        // rejects them); stop rather than continue on wrong state.
-        opcodes::not_yet_modeled!() => {
-            report.not_modeled = Some(insn.opcode);
-            return None;
-        }
         _ => {
             // Everything left goes to the emulator, which models the value,
-            // array and pointer ops. What remains stops the run: varargs and
-            // `TypedReference` (`arglist`, `mkrefany`, `refanyval`,
-            // `refanytype`), `jmp`, `break`, `ckfinite` and the `no.` prefix,
-            // which C# never emits. An operation that faults on known operands
-            // throws instead.
+            // array and pointer ops. What remains isn't modeled yet and stops
+            // the run: varargs and `TypedReference` (`arglist`, `mkrefany`,
+            // `refanyval`, `refanytype`), `jmp`, `break`, `ckfinite` and the
+            // `no.` prefix. An operation that faults on known operands throws
+            // instead.
             if !opcodes::is_emulated(insn.opcode) {
                 report.not_modeled = Some(insn.opcode);
                 return None;
             }
             if let Some(exception) = eh::arithmetic_fault(insn, emu) {
                 return Some(Step::Throw(exception));
+            }
+            // Through a pointer into bytes, at the access's width.
+            if let Some(done) = indirect::byte_access(insn, emu) {
+                done?;
+                return Some(Step::Advance);
             }
             // Through a static field's address: the static store.
             if static_pointer_access(insn, emu, statics) {

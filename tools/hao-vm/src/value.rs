@@ -225,6 +225,11 @@ pub enum Value {
     /// Reads see the boxed value; a struct inside is reached in place, so a
     /// write to its fields changes the box, but a boxed scalar is read-only.
     BoxRef(Rc<Boxed>),
+    /// An unmanaged pointer into a block of bytes: what `localloc` returns, or
+    /// the address of a byte array's element converted to a `byte*`. Pointer
+    /// arithmetic moves the offset; `ldind`/`stind` read and write bytes
+    /// little-endian at their width.
+    BytePtr(Array, usize),
     /// A managed pointer to a static field (`&Type.field`), as produced by
     /// `ldsflda`: read and written through the run's static store.
     StaticRef(Entry<Field>),
@@ -815,6 +820,7 @@ impl Value {
             | Value::LocalRef(_)
             | Value::ArgRef(_)
             | Value::BoxRef(_)
+            | Value::BytePtr(..)
             | Value::StaticRef(_)
             | Value::ElemRef(..)
             | Value::Encoding(_) => Some(true),
@@ -845,6 +851,7 @@ impl Value {
             | Value::LocalRef(_)
             | Value::ArgRef(_)
             | Value::BoxRef(_)
+            | Value::BytePtr(..)
             | Value::StaticRef(_)
             | Value::Boxed(_)
             | Value::Unknown => return None,
