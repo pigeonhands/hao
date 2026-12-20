@@ -170,6 +170,7 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
     } = container;
     let variants = data.take_enum().expect("supports(enum_unit)");
 
+    let all_idents: Vec<_> = variants.iter().map(|v| &v.ident).collect();
     // name ↔ variant, generated here (no `strum` dependency at the call site).
     let metadata_arms = variants.iter().map(|v| {
         let id = &v.ident;
@@ -460,6 +461,9 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
         }
 
         impl #name {
+            /// Every type of the registry, in declaration order.
+            pub const ALL: &'static [Self] = &[#(Self::#all_idents),*];
+
             /// The .NET namespace these types live in (a nested type's is its
             /// enclosing type's; see [`metadata_namespace`](Self::metadata_namespace)).
             pub const NAMESPACE: &'static str = #namespace_value;

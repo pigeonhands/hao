@@ -31,6 +31,29 @@ well_known_modules! {
     MicrosoftCSharp                => "Microsoft.CSharp"              : Microsoft,
     MicrosoftVisualBasic           => "Microsoft.VisualBasic.Core"    : Microsoft,
     SystemWindowsForms             => "System.Windows.Forms"          : Ecma,
+    SystemThreadingThread          => "System.Threading.Thread"       : Microsoft,
+    SystemThreadingThreadPool      => "System.Threading.ThreadPool"   : Microsoft,
+    SystemThreadingTasksParallel   => "System.Threading.Tasks.Parallel" : Microsoft,
+    SystemCollectionsNonGeneric    => "System.Collections.NonGeneric" : Microsoft,
+    SystemDiagnosticsProcess       => "System.Diagnostics.Process"    : Microsoft,
+    SystemDiagnosticsTraceSource   => "System.Diagnostics.TraceSource" : Microsoft,
+    SystemDiagnosticsStackTrace    => "System.Diagnostics.StackTrace" : Microsoft,
+    SystemTextEncodingExtensions   => "System.Text.Encoding.Extensions" : Microsoft,
+    // Facades older .NET (Core) and .NET Standard libraries reference: listed
+    // so their type references are recognized as BCL types.
+    SystemDiagnosticsDebug         => "System.Diagnostics.Debug"      : Microsoft,
+    SystemReflection               => "System.Reflection"             : Microsoft,
+    SystemIo                       => "System.IO"                     : Microsoft,
+    SystemTextEncoding             => "System.Text.Encoding"          : Microsoft,
+    SystemGlobalization            => "System.Globalization"          : Microsoft,
+    SystemRuntimeCompilerServicesUnsafe => "System.Runtime.CompilerServices.Unsafe" : Microsoft,
+    SystemMemory                   => "System.Memory"                 : NetStandard,
+    SystemThreadingTasksExtensions => "System.Threading.Tasks.Extensions" : NetStandard,
+    // .NET Framework assemblies (see `WellKnown::framework_module`).
+    System                         => "System"                        : Ecma,
+    SystemCore                     => "System.Core"                   : Ecma,
+    SystemXmlLinqFramework         => "System.Xml.Linq"               : Ecma,
+    MicrosoftVisualBasicFramework  => "Microsoft.VisualBasic"         : Microsoft,
 }
 
 /// An assembly reference, named by any of the forms below. The counterpart to
@@ -180,6 +203,26 @@ mod tests {
             (MicrosoftCSharp, MICROSOFT),
             (MicrosoftVisualBasic, MICROSOFT),
             (SystemWindowsForms, ECMA),
+            (SystemThreadingThread, MICROSOFT),
+            (SystemThreadingThreadPool, MICROSOFT),
+            (SystemThreadingTasksParallel, MICROSOFT),
+            (SystemCollectionsNonGeneric, MICROSOFT),
+            (SystemDiagnosticsProcess, MICROSOFT),
+            (SystemDiagnosticsTraceSource, MICROSOFT),
+            (SystemDiagnosticsStackTrace, MICROSOFT),
+            (SystemTextEncodingExtensions, MICROSOFT),
+            (SystemDiagnosticsDebug, MICROSOFT),
+            (SystemReflection, MICROSOFT),
+            (SystemIo, MICROSOFT),
+            (SystemTextEncoding, MICROSOFT),
+            (SystemGlobalization, MICROSOFT),
+            (SystemRuntimeCompilerServicesUnsafe, MICROSOFT),
+            (SystemMemory, NET_STANDARD),
+            (SystemThreadingTasksExtensions, NET_STANDARD),
+            (System, ECMA),
+            (SystemCore, ECMA),
+            (SystemXmlLinqFramework, ECMA),
+            (MicrosoftVisualBasicFramework, MICROSOFT),
         ] {
             assert_eq!(module.public_key_token(), token, "{module:?}");
         }

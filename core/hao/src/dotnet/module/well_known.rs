@@ -81,10 +81,9 @@ impl Module {
     }
 
     /// Imports a well-known type: an already-referenced type if present, else
-    /// from the assembly it lives in ([`WellKnown::module`]) for a .NET (Core)
-    /// module, else from corlib (every type on .NET Framework, and anything in
-    /// `System.Runtime`).
-    fn import_type_or_corlib(&mut self, ty: WellKnown) -> Result<TypeDefOrRef> {
+    /// from the assembly it lives in for this module's runtime (see
+    /// [`import_type_in`](Self::import_type_in)).
+    pub(crate) fn import_type_or_corlib(&mut self, ty: WellKnown) -> Result<TypeDefOrRef> {
         // A nested well-known type is referenced through its enclosing type: import
         // that type first, then a `TypeRef` scoped to it. Handled before the flat
         // path so a nested type never collapses to an assembly-scoped, empty-namespace
@@ -125,11 +124,14 @@ impl Module {
     }
 
     /// Resolve a registry type's reference, adding it if needed: an existing
-    /// reference (or one from a loaded dependency) if present; otherwise, for a
-    /// .NET (Core) module, from `assembly` (the type's own assembly — anything but
-    /// `System.Runtime`, which corlib provides); otherwise from corlib (every type
-    /// on .NET Framework, and `System.Runtime` types). This is the non-nested core
-    /// of [`import_type_or_corlib`](Self::import_type_or_corlib), generalized to any
+    /// reference (or one from a loaded dependency) if present; otherwise from the
+    /// assembly the type lives in for this module's runtime. A custom assembly is
+    /// referenced as given. A BCL `assembly` ([`WellKnownModule`]) is the type's
+    /// .NET reference assembly: on .NET that assembly is referenced (corlib for
+    /// `System.Runtime`); on .NET Framework the type's Framework assembly is
+    /// ([`WellKnown::framework_module`]: `mscorlib`, `System`, `System.Core`, …);
+    /// with a `netstandard` (or unrecognized) corlib, corlib provides it. This is
+    /// the non-nested core of well-known type imports, generalized to any
     /// [`TypeName`] so `#[derive(TypeRegistry)]` types — BCL or a custom DLL's —
     /// resolve the same way.
     pub fn import_type_in(
@@ -140,20 +142,33 @@ impl Module {
         if let Ok(existing) = self.import_type(ty) {
             return Ok(existing);
         }
-        let net_core = self.corlib().is_some_and(|corlib| {
-            matches!(
-                WellKnownModule::from_assembly_name(&corlib.get().name),
-                Some(WellKnownModule::SystemRuntime | WellKnownModule::SystemPrivateCoreLib)
-            )
-        });
-        // On .NET (Core), a type from any assembly other than corlib's
-        // `System.Runtime` (a BCL assembly OR a custom DLL) is referenced from that
-        // assembly; corlib provides the rest (and everything on .NET Framework).
-        if net_core && assembly.assembly_ref().name != "System.Runtime" {
+        let Some(bcl_assembly) = WellKnownModule::from_assembly_name(&assembly.assembly_ref().name)
+        else {
             self.add_assembly_ref(assembly);
-            self.import_type_from(assembly, ty)
-        } else {
+            return self.import_type_from(assembly, ty);
+        };
+        let corlib = self
+            .corlib()
+            .and_then(|corlib| WellKnownModule::from_assembly_name(&corlib.get().name));
+        let home = match corlib {
+            Some(WellKnownModule::SystemRuntime | WellKnownModule::SystemPrivateCoreLib) => {
+                bcl_assembly
+            }
+            Some(WellKnownModule::Mscorlib) => {
+                let (namespace, name) = ty.type_name();
+                WellKnown::from_full_name(&namespace, &name)
+                    .map_or(WellKnownModule::Mscorlib, WellKnown::framework_module)
+            }
+            _ => return self.corlib_type(ty),
+        };
+        if matches!(
+            home,
+            WellKnownModule::SystemRuntime | WellKnownModule::Mscorlib
+        ) {
             self.corlib_type(ty)
+        } else {
+            self.add_assembly_ref(home);
+            self.import_type_from(home, ty)
         }
     }
 }
