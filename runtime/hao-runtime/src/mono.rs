@@ -246,9 +246,17 @@ impl Mono {
         })
     }
 
-    /// Attaches the calling thread so it can run managed code.
+    /// Attaches the calling thread so it can run managed code. Each thread
+    /// calls `mono_thread_attach` once; later calls only check a thread-local
+    /// flag.
     pub fn attach_thread(&self) {
-        unsafe { (self.api.thread_attach)(self.domain) };
+        thread_local! {
+            static ATTACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        if !ATTACHED.with(std::cell::Cell::get) {
+            unsafe { (self.api.thread_attach)(self.domain) };
+            ATTACHED.with(|attached| attached.set(true));
+        }
     }
 
     fn register(&self, name: &str, assembly: Ptr) -> Result<()> {

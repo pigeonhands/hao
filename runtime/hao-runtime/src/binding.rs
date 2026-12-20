@@ -33,7 +33,11 @@
 //!   wrong register.
 //!
 //! For any other shape, transmute [`resolve`](Binding::resolve)'s address to
-//! an `extern "C" fn` with the real Rust types.
+//! an `extern "C" fn` with the real Rust types (and call
+//! [`Runtime::attach_thread`] first on a thread Mono didn't start).
+//!
+//! Every `call*` attaches the calling thread to the runtime before calling
+//! (once per thread on Mono; nothing on CoreCLR).
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -149,6 +153,14 @@ impl Binding {
         Ok(ptr)
     }
 
+    /// The native entry point to call on this thread: attaches the thread to
+    /// the runtime first (needed on Mono for threads it didn't start, a no-op
+    /// on CoreCLR), then [`resolve`](Self::resolve)s.
+    fn entry(&self, rt: &Runtime) -> Result<usize> {
+        rt.attach_thread();
+        self.resolve(rt)
+    }
+
     /// The method as a [`MethodHandle`] for the reflective invoke path, looked
     /// up on the first call and cached after that. Overload selection follows
     /// the same `param_count` / `first_param` / `params` rules as
@@ -186,26 +198,26 @@ impl Binding {
     /// Call a method with no arguments (a static method) and return the raw
     /// integer return register.
     pub fn call0(&self, rt: &Runtime) -> Result<u64> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { crate::jit::call_native(ptr, &[]) }?)
     }
 
     /// Call with one argument, usually `this` for an instance method, and
     /// return the raw integer return register.
     pub fn call1(&self, rt: &Runtime, a: u64) -> Result<u64> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { crate::jit::call_native(ptr, &[a]) }?)
     }
 
     /// Call with two arguments, usually `this` and one parameter.
     pub fn call2(&self, rt: &Runtime, a: u64, b: u64) -> Result<u64> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { crate::jit::call_native(ptr, &[a, b]) }?)
     }
 
     /// Call with three arguments, usually `this` and two parameters.
     pub fn call3(&self, rt: &Runtime, a: u64, b: u64, c: u64) -> Result<u64> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { crate::jit::call_native(ptr, &[a, b, c]) }?)
     }
 
@@ -237,7 +249,7 @@ impl Binding {
     /// For a `float`/`double`/`Vector*` return use the `call_f32`/`call_f64`/
     /// `call_vector*` calls instead — those travel in vector registers.
     pub fn call_as<R: FromReturnRegister>(&self, rt: &Runtime, args: &[u64]) -> Result<R> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(R::from_return_register(unsafe {
             crate::jit::call_native(ptr, args)
         }?))
@@ -253,7 +265,7 @@ impl Binding {
     /// from xmm0+xmm1, as x86-64 SysV returns it. Not correct on Windows,
     /// where a 16-byte struct comes back through a hidden buffer.
     pub fn call_f32x4(&self, rt: &Runtime, args: &[u64]) -> Result<[f32; 4]> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { crate::jit::call_native_f32x4(ptr, args) }?)
     }
 
@@ -268,7 +280,7 @@ impl Binding {
     /// Call an instance method that takes no parameters and returns a
     /// `float` (`f32`), such as `Node2D.get_Rotation`.
     pub fn call_f32(&self, rt: &Runtime, instance: u64) -> Result<f32> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { get_f32(ptr, instance) })
     }
 
@@ -276,28 +288,28 @@ impl Binding {
     /// three, including `this`) and that returns a `double` (`f64`), such as
     /// `Timer.get_TimeLeft` or the static `Performance.GetMonitor`.
     pub fn call_f64(&self, rt: &Runtime, args: &[u64]) -> Result<f64> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
     }
 
     /// Call an instance method that takes no parameters and returns a
     /// `Vector2`, such as `Node2D.get_Position`.
     pub fn call_vector2(&self, rt: &Runtime, instance: u64) -> Result<Vector2> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { get_vector2(ptr, instance) })
     }
 
     /// Call an instance method that takes no parameters and returns a
     /// `Vector3`, such as `Node3D.get_Position` or `Transform.get_position`.
     pub fn call_vector3(&self, rt: &Runtime, instance: u64) -> Result<Vector3> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         Ok(unsafe { get_vector3(ptr, instance) })
     }
 
     /// Call an instance method that takes one `float` (`f32`) and returns
     /// nothing, such as `Node2D.set_Rotation`.
     pub fn call_with_f32(&self, rt: &Runtime, instance: u64, value: f32) -> Result<()> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         unsafe { with_f32(ptr, instance, value) };
         Ok(())
     }
@@ -305,7 +317,7 @@ impl Binding {
     /// Call an instance method that takes one `double` (`f64`) and returns
     /// nothing, such as `Timer.set_WaitTime`.
     pub fn call_with_f64(&self, rt: &Runtime, instance: u64, value: f64) -> Result<()> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         unsafe { with_f64(ptr, instance, value) };
         Ok(())
     }
@@ -313,7 +325,7 @@ impl Binding {
     /// Call an instance method that takes one `Vector2` and returns nothing,
     /// such as `Node2D.set_Position`.
     pub fn call_with_vector2(&self, rt: &Runtime, instance: u64, value: Vector2) -> Result<()> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         unsafe { with_vector2(ptr, instance, value) };
         Ok(())
     }
@@ -321,7 +333,7 @@ impl Binding {
     /// Call an instance method that takes one `Vector3` and returns nothing,
     /// such as `Node3D.set_Position` or `Transform.set_position`.
     pub fn call_with_vector3(&self, rt: &Runtime, instance: u64, value: Vector3) -> Result<()> {
-        let ptr = self.resolve(rt)?;
+        let ptr = self.entry(rt)?;
         unsafe { with_vector3(ptr, instance, value) };
         Ok(())
     }
