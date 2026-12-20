@@ -44,6 +44,16 @@ pub struct Block {
     pub sources: Vec<BlockId>,
 }
 
+/// What the evaluation stack holds where an exception handler starts (see
+/// [`Blocks::handler_entries`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandlerEntryStack {
+    /// The exception object, at a `catch` handler or a filter.
+    Exception,
+    /// Nothing, at a `finally` or `fault` handler.
+    Empty,
+}
+
 #[derive(Debug, Clone)]
 enum HandlerClause {
     Catch(TypeDefOrRef),
@@ -307,6 +317,29 @@ impl Blocks {
             // Block-level reconstruction doesn't carry source debug info.
             debug: None,
         }
+    }
+
+    /// The blocks an exception handler starts at — entered by the runtime, not
+    /// by an edge — with what the evaluation stack holds there: the exception
+    /// object at a `catch` handler and a filter, nothing at a `finally` or
+    /// `fault` handler.
+    pub fn handler_entries(&self) -> Vec<(BlockId, HandlerEntryStack)> {
+        let mut entries = Vec::new();
+        for handler in &self.handlers {
+            match handler.clause {
+                HandlerClause::Catch(_) => {
+                    entries.push((handler.handler_start, HandlerEntryStack::Exception));
+                }
+                HandlerClause::Filter(filter_start) => {
+                    entries.push((filter_start, HandlerEntryStack::Exception));
+                    entries.push((handler.handler_start, HandlerEntryStack::Exception));
+                }
+                HandlerClause::Finally | HandlerClause::Fault => {
+                    entries.push((handler.handler_start, HandlerEntryStack::Empty));
+                }
+            }
+        }
+        entries
     }
 
     /// Removes blocks unreachable from the entry, renumbering the survivors and

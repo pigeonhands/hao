@@ -7,7 +7,9 @@
 use std::process::Command;
 
 use hao::dotnet::il::{Emitter, MethodBody, OpCode, Operand};
-use hao::prelude::well_known::{EnvironmentMethod, SystemType, WellKnownMethod};
+use hao::prelude::well_known::{
+    EnvironmentMethod, MemoryStreamMethod, StreamMethod, SystemType, WellKnownMethod,
+};
 use hao::prelude::*;
 
 /// A console module with `Console.WriteLine(int)` imported.
@@ -192,4 +194,221 @@ fn string_decryption_keeps_effects_and_environment_readers() {
         assert_eq!(hao_deob::engine::constants::decrypt(&module), 0);
         assert_eq!(callees(&module, class, "Main").len(), 2, "{class}");
     }
+}
+
+/// Main prints each of `checks()` in turn.
+fn print_each(program: Program, checks: &[Entry<Method>]) -> Module {
+    let write_line = program.write_line.clone();
+    let checks = checks.to_vec();
+    program.finish(Emitter::build(move |e| {
+        for check in &checks {
+            e.call(check.clone());
+            e.call(&write_line);
+        }
+        e.ret();
+    }))
+}
+
+/// `static int Check(int flag) { var b = new byte[1]; if (flag != 0) b[0] = 1;
+/// return b[0] == 1 ? 1 : 0; }`, printed for flag 0 and 5: the store happens
+/// on one path only, so `b[0]` is not known after the join.
+fn array_written_on_one_path() -> Module {
+    let mut program = Program::new("ArrayJoin");
+    let byte = program.module.corlib_type(SystemType::Byte).unwrap();
+    let check = program.add_static(
+        "Check",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        Emitter::build(|e| {
+            let b = e.declare_local(TypeSig::sz_array(TypeSig::BYTE));
+            let join = e.label();
+            let one = e.label();
+            e.ldc_i4(1);
+            e.newarr(byte.clone());
+            e.stloc(b);
+            e.ldarg(0);
+            e.branch(OpCode::Brfalse, join);
+            e.ldloc(b);
+            e.ldc_i4(0);
+            e.ldc_i4(1);
+            e.op(OpCode::Stelem_I1);
+            e.mark(join);
+            e.ldloc(b);
+            e.ldc_i4(0);
+            e.op(OpCode::Ldelem_U1);
+            e.ldc_i4(1);
+            e.branch(OpCode::Beq, one);
+            e.ldc_i4(0);
+            e.ret();
+            e.mark(one);
+            e.ldc_i4(1);
+            e.ret();
+        }),
+    );
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        for flag in [0, 5] {
+            e.ldc_i4(flag);
+            e.call(check.clone());
+            e.call(&write_line);
+        }
+        e.ret();
+    }))
+}
+
+#[test]
+fn array_store_on_one_path_is_not_seen_on_the_other() {
+    deobfuscate_and_compare("ArrayJoin", array_written_on_one_path);
+}
+
+/// `var b = new byte[4]; new MemoryStream(src).Read(b, 0, 4); return b[0] != 0
+/// ? 1 : 0;` with `src[0] = 9`, the check either in the reading block or, after
+/// a `br`, in the next one: the call fills `b`, so its zero is stale.
+fn array_filled_by_a_call() -> Module {
+    let mut program = Program::new("ArrayRead");
+    let byte = program.module.corlib_type(SystemType::Byte).unwrap();
+    let new_stream = program
+        .module
+        .import_well_known_method(MemoryStreamMethod::NewBytes)
+        .unwrap();
+    let read = program
+        .module
+        .import_well_known_method(StreamMethod::Read)
+        .unwrap();
+    let build = |split_block: bool| {
+        let (byte, new_stream, read) = (byte.clone(), new_stream.clone(), read.clone());
+        Emitter::build(move |e| {
+            let src = e.declare_local(TypeSig::sz_array(TypeSig::BYTE));
+            let b = e.declare_local(TypeSig::sz_array(TypeSig::BYTE));
+            let nonzero = e.label();
+            e.ldc_i4(4);
+            e.newarr(byte.clone());
+            e.stloc(src);
+            e.ldloc(src);
+            e.ldc_i4(0);
+            e.ldc_i4(9);
+            e.op(OpCode::Stelem_I1);
+            e.ldc_i4(4);
+            e.newarr(byte.clone());
+            e.stloc(b);
+            e.ldloc(src);
+            e.newobj(new_stream.clone());
+            e.ldloc(b);
+            e.ldc_i4(0);
+            e.ldc_i4(4);
+            e.callvirt(read.clone());
+            e.op(OpCode::Pop);
+            if split_block {
+                let next = e.label();
+                e.branch(OpCode::Br, next);
+                e.mark(next);
+            }
+            e.ldloc(b);
+            e.ldc_i4(0);
+            e.op(OpCode::Ldelem_U1);
+            e.branch(OpCode::Brtrue, nonzero);
+            e.ldc_i4(0);
+            e.ret();
+            e.mark(nonzero);
+            e.ldc_i4(1);
+            e.ret();
+        })
+    };
+    let sig = || MethodSig::new_static(TypeSig::INT32, vec![]);
+    let same = program.add_static("SameBlock", sig(), build(false));
+    let next = program.add_static("NextBlock", sig(), build(true));
+    print_each(program, &[same, next])
+}
+
+#[test]
+fn array_filled_by_a_call_is_not_folded() {
+    deobfuscate_and_compare("ArrayRead", array_filled_by_a_call);
+}
+
+/// Locals a `catch` or `finally` sees or changes:
+///
+/// ```text
+/// static int Caught() { int[] a = new int[1]; int x = 0;
+///     try { x = 1; a[5] = 0; x = 2; } catch (Exception) { }
+///     return x == 2 ? 2 : x; }          // 1: the store throws
+/// static int Finally() { int x = 0;
+///     try { x = 1; } finally { x = 2; }
+///     return x == 1 ? 10 : 20; }        // 20: finally runs last
+/// ```
+fn locals_across_handlers() -> Module {
+    let mut program = Program::new("Handlers");
+    let int32 = program.module.corlib_type(SystemType::Int32).unwrap();
+    let exception = program.module.corlib_type(SystemType::Exception).unwrap();
+    let caught = program.add_static(
+        "Caught",
+        MethodSig::new_static(TypeSig::INT32, vec![]),
+        Emitter::build(|e| {
+            let a = e.declare_local(TypeSig::sz_array(TypeSig::INT32));
+            let x = e.declare_local(TypeSig::INT32);
+            let not_two = e.label();
+            e.ldc_i4(1);
+            e.newarr(int32.clone());
+            e.stloc(a);
+            e.ldc_i4(0);
+            e.stloc(x);
+            e.try_catch(
+                exception.clone(),
+                |e| {
+                    e.ldc_i4(1);
+                    e.stloc(x);
+                    e.ldloc(a);
+                    e.ldc_i4(5);
+                    e.ldc_i4(0);
+                    e.op(OpCode::Stelem_I4);
+                    e.ldc_i4(2);
+                    e.stloc(x);
+                },
+                |e| {
+                    e.op(OpCode::Pop);
+                },
+            );
+            e.ldloc(x);
+            e.ldc_i4(2);
+            e.branch(OpCode::Bne_Un, not_two);
+            e.ldc_i4(2);
+            e.ret();
+            e.mark(not_two);
+            e.ldloc(x);
+            e.ret();
+        }),
+    );
+    let finally = program.add_static(
+        "Finally",
+        MethodSig::new_static(TypeSig::INT32, vec![]),
+        Emitter::build(|e| {
+            let x = e.declare_local(TypeSig::INT32);
+            let (try_start, handler_start, end, twenty) =
+                (e.label(), e.label(), e.label(), e.label());
+            e.ldc_i4(0);
+            e.stloc(x);
+            e.mark(try_start);
+            e.ldc_i4(1);
+            e.stloc(x);
+            e.branch(OpCode::Leave, end);
+            e.mark(handler_start);
+            e.ldc_i4(2);
+            e.stloc(x);
+            e.op(OpCode::Endfinally);
+            e.mark(end);
+            e.exception_handler(None, try_start, handler_start, handler_start, end);
+            e.ldloc(x);
+            e.ldc_i4(1);
+            e.branch(OpCode::Bne_Un, twenty);
+            e.ldc_i4(10);
+            e.ret();
+            e.mark(twenty);
+            e.ldc_i4(20);
+            e.ret();
+        }),
+    );
+    print_each(program, &[caught, finally])
+}
+
+#[test]
+fn handlers_are_part_of_the_dataflow() {
+    deobfuscate_and_compare("Handlers", locals_across_handlers);
 }

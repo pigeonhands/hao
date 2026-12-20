@@ -34,8 +34,12 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       reusing the `emul` emulator as the per-block transfer function. A sound value lattice over
       `Value` joins at merge points — equal constants survive, anything differing (or `⊔ Unknown`)
       collapses to `Unknown` — so a value is recovered only when provably constant on *all* paths
-      into a block. The lattice is the documented extension point for a future masked/symbolic
-      domain (only its `merge` and the emulator change; the worklist stays as-is)
+      into a block. Exception handlers start from unknown locals (the runtime enters them from
+      anywhere in their `try`), a `leave` target sees unknown locals (a `finally` may have run),
+      and references to arrays/objects never cross a block boundary (the emulator mutates them in
+      place, so one path's stores would leak into another's state). The lattice is the documented
+      extension point for a future masked/symbolic domain (only its `merge` and the emulator
+      change; the worklist stays as-is)
 - [x] control-flow simplification (`cflow`): resolve statically-known branches/switches —
       including two-operand comparison branches (`beq`/`bne.un`/`bge`/`bgt`/`ble`/`blt` and their
       unsigned forms) — and remove dead blocks, to a fixpoint; plus a **cross-block** constant-branch
