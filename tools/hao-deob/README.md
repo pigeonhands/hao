@@ -98,7 +98,8 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       loader stub by its call sequence (`GetManifestResourceStream("payload")` → `DeflateStream`
       decompress → `Assembly.Load` → invoke) and, when the LCG `key` is a readable literal in the
       loader's decrypt loop, XOR-**decrypts** the payload, raw-INFLATEs it and replaces the stub
-      with the recovered inner module. hao-obf now emits the key as a value-preserving arithmetic
+      with the recovered inner module (refusing a payload that inflates past
+      `DEFAULT_MAX_INFLATED_BYTES`, 512 MiB; `unpack_with_limit` takes another cap). hao-obf now emits the key as a value-preserving arithmetic
       chain rather than a plaintext `ldc.i4`, so static recovery no longer reads it and the stub is
       left intact — the obfuscator and deobfuscator are independent adversaries, and the obf is not
       shaped to be unpackable
@@ -125,8 +126,11 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       long arithmetic) — floating point (`ldc.r4`/`ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`), calls,
       `ldstr` and field access (`ldfld`/`stfld`/`ldsfld`/`stsfld`); each recovered local's width
       (`int32`/`int64`/`float32`/`float64`) is inferred by abstract interpretation of the lifted
-      stream. Recovery is all-or-nothing: a handler whose semantics can't be recovered, an unmodeled
-      opcode, or an out-of-range operand leaves the VM virtualized rather than mis-lifting it
+      stream. A handler whose semantics can't be recovered leaves the whole VM virtualized rather
+      than mis-lifting it; a single method whose bytecode doesn't decode or lift (an unmodeled
+      opcode, an out-of-range operand or offset) keeps its stub and is reported as a
+      `vm-method-skipped` progress event, while the other methods are still lifted (the interpreter
+      then stays, since a stub still uses it)
 - [x] symbol recovery (`engine::rename`): restore original names from an hao-obf `symbols.map`
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
 - [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, resource decryption,

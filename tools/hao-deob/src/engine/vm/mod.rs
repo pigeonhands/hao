@@ -93,31 +93,50 @@ struct VmTables {
 /// original CIL onto each stub. A no-op (returns 0) on a module with no VM
 /// interpreter ([`present`]). The now-dead interpreter type is left for the
 /// scaffolding cleanup (the [`VmDevirt`](crate::deobfuscators::generic::VmDevirt)
-/// leaf drops it).
+/// leaf drops it). A method that can't be decoded or lifted keeps its stub (see
+/// [`devirtualize_reporting`]).
 pub fn devirtualize(module: &mut Module) -> Result<usize> {
+    Ok(devirtualize_reporting(module).lifted)
+}
+
+/// The [`ProgressEvent::Custom`] kind reported for a virtualized method that
+/// was left as a stub.
+pub const SKIPPED_METHOD_EVENT: &str = "vm-method-skipped";
+
+/// What [`devirtualize_reporting`] did.
+#[derive(Debug, Default)]
+pub struct DevirtualizeReport {
+    /// How many stubs got their original CIL back.
+    pub lifted: usize,
+    /// The stubs left in place, with why: their bytecode didn't decode or
+    /// lift (malformed or of an unknown shape).
+    pub skipped: Vec<(Entry<Method>, String)>,
+}
+
+/// [`devirtualize`], reporting each method it had to leave virtualized
+/// instead of failing the whole run.
+pub fn devirtualize_reporting(module: &mut Module) -> DevirtualizeReport {
+    let mut report = DevirtualizeReport::default();
     let Some(haovm) = find_haovm(module) else {
-        return Ok(0);
+        return report;
     };
     let Some(tables) = recover_tables(&haovm) else {
-        return Ok(0);
+        return report;
     };
     // Soundness gate: only devirtualize a VM whose per-handler semantics we can
     // fully recover by analysing its dispatch (rather than assuming hao-obf's
     // opcode order). A single unrecognized handler leaves the whole VM
-    // virtualized rather than risking a mis-lift. The recovered model mirrors the
-    // canonical indices the hardcoded decoder uses, so this is a confidence check
-    // today and the decode source after the C3b switch-over.
+    // virtualized rather than risking a mis-lift.
     let Some(semantics) = model::recover_model(&haovm) else {
-        return Ok(0);
+        return report;
     };
     if !semantics.is_complete() {
-        return Ok(0);
+        return report;
     }
 
     let perm = TagPermutation::from_inverse_table(tables.opmap);
     let blob = tables.lcg.decrypt(&tables.code);
 
-    let mut count = 0;
     for (id, method) in find_stubs(module, &haovm) {
         let Some(&start) = tables.entries.get(id as usize) else {
             continue;
@@ -127,16 +146,25 @@ pub fn devirtualize(module: &mut Module) -> Result<usize> {
             .get(id as usize + 1)
             .copied()
             .unwrap_or(blob.len() as u32);
-        let slice = blob
+        let lifted = blob
             .get(start as usize..end as usize)
-            .ok_or_else(|| Error::Deob(format!("vm: method {id} blob range out of bounds")))?;
-        let decoded = model::decode_all(slice, &perm, &tables.cipher, &semantics)
-            .map_err(|e| Error::Deob(format!("vm: decoding method {id} failed: {e}")))?;
-        let body = lift(&decoded, start, &tables)?;
-        method.get_mut().body = Some(body);
-        count += 1;
+            .ok_or_else(|| format!("method {id}: blob range {start}..{end} out of bounds"))
+            .and_then(|slice| {
+                model::decode_all(slice, &perm, &tables.cipher, &semantics)
+                    .map_err(|e| format!("method {id}: decoding failed: {e}"))
+            })
+            .and_then(|decoded| {
+                lift(&decoded, start, &tables).map_err(|e| format!("method {id}: {e}"))
+            });
+        match lifted {
+            Ok(body) => {
+                method.get_mut().body = Some(body);
+                report.lifted += 1;
+            }
+            Err(why) => report.skipped.push((method, why)),
+        }
     }
-    Ok(count)
+    report
 }
 
 /// Whether a VM interpreter — hao-obf's or any structurally-equivalent one — is

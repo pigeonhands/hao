@@ -18,7 +18,7 @@
 
 use std::process::Command;
 
-use hao::dotnet::il::{Emitter, MethodBody, OpCode};
+use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode, Operand};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::vm::Vm;
@@ -462,5 +462,61 @@ fn devirtualized_assembly_runs_identically() {
     assert_eq!(
         got, baseline,
         "devirtualized program must match the original"
+    );
+}
+
+/// [`virtualized`], with the last method's `Entries` offset pointing past the
+/// bytecode blob, so that one method can't be decoded.
+fn virtualized_with_bad_entry() -> Module {
+    let module = virtualized();
+    let haovm = module.find_type(("", "HaoVm")).unwrap();
+    let cctor = haovm
+        .get()
+        .methods
+        .iter()
+        .find(|m| m.get().is_cctor())
+        .unwrap()
+        .clone();
+    cctor.edit_body(|body| {
+        let code = &mut body.instructions;
+        let stsfld = code
+            .iter()
+            .position(|i| {
+                i.opcode == OpCode::Stsfld
+                    && matches!(&i.operand, Operand::Token(t) if t.name() == "Entries")
+            })
+            .unwrap();
+        // The last element group's value is the `ldc` just before its stelem.
+        let last_store = code[..stsfld]
+            .iter()
+            .rposition(|i| i.opcode == OpCode::Stelem_I4)
+            .unwrap();
+        code[last_store - 1] = Instruction::ldc_i4(0x7fff_0000);
+    });
+    module
+}
+
+/// One virtualized method whose bytecode can't be decoded is skipped and
+/// reported; the others are still devirtualized, and the run doesn't fail.
+#[test]
+fn an_undecodable_method_is_skipped_not_fatal() {
+    let mut module = virtualized_with_bad_entry();
+    let report = hao_deob::engine::vm::devirtualize_reporting(&mut module);
+    // The bad offset ends the previous method's range too, so two are left.
+    assert_eq!(report.lifted, 2, "the other methods are lifted");
+    assert_eq!(report.skipped.len(), 2, "{:?}", report.skipped);
+
+    let mut events = Vec::new();
+    let module = Module::from_bytes(&virtualized_with_bad_entry().write().unwrap()).unwrap();
+    hao_deob::Pipeline::with_builtins()
+        .run_with(module, &mut |event: &hao_deob::ProgressEvent| {
+            events.push(format!("{event:?}"))
+        })
+        .unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e.contains(hao_deob::engine::vm::SKIPPED_METHOD_EVENT)),
+        "{events:?}"
     );
 }
