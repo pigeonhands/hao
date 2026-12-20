@@ -1600,3 +1600,127 @@ fn virtualized_reference_operands_run_the_same_under_dotnet() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A module with an eligible-looking method inside a *generic* type alongside a
+/// normal eligible method. The generic-type method's member tokens name the open
+/// generic type, which the VM's `.cctor` cannot `ldtoken`/resolve — virtualizing
+/// it would break the shared interpreter and so every virtualized method,
+/// including the normal one.
+fn generic_type_module() -> Module {
+    let mut module = Module::new("VmGen", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    // class Holder<T> { public int N; public int Read() => this.N; }
+    let holder = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "",
+        "Holder",
+        Some(object.clone()),
+    ));
+    holder.add_generic_param(GenericParam::new(0, "T"));
+    let n_field = holder.add_field(Field::new(
+        FieldFlags::Public,
+        "N",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    holder.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::HideBySig,
+            "Read",
+            MethodSig::new_instance(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldfld(n_field.clone()).ret();
+        })),
+    );
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    // static int Normal(int x) => x + 100;
+    let normal = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Normal",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldc_i4(100).op(OpCode::Add).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(5)
+                .emit(Instruction::call(normal.clone()))
+                .emit(Instruction::call(wl_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// Methods in a generic type are left unvirtualized (their tokens name the open
+/// type, which the interpreter cannot resolve), while a normal method is still
+/// virtualized and the program runs correctly.
+#[test]
+fn generic_type_methods_are_not_virtualized() {
+    let reference = generic_type_module();
+    let mut module = generic_type_module();
+    Obfuscator::new()
+        .add_protection(Vm::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Normal was virtualized");
+
+    // Holder<T>.Read keeps its original body (still has the ldfld).
+    let read = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Read")
+        .unwrap();
+    assert!(
+        read.get()
+            .body
+            .as_ref()
+            .unwrap()
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Ldfld),
+        "Read in a generic type is left unvirtualized"
+    );
+
+    let expected = run_named(&reference, "VmGen", "vm_gen_reference");
+    match (run_named(&module, "VmGen", "vm_gen"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "105\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
