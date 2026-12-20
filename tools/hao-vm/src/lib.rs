@@ -144,6 +144,7 @@ mod intrinsics;
 mod opcodes;
 mod raw;
 mod statics;
+mod storage;
 
 /// The [`native`](https://crates.io/crates/native) crate, re-exported so an
 /// embedder using the `native` feature can reach its `Library`/`Function`/`Value`

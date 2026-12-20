@@ -564,7 +564,7 @@ fn static_pointer_access(
     if reads {
         if let Some(Value::StaticRef(field)) = emu.stack.last().cloned() {
             emu.pop();
-            emu.push(statics.get_field(&field));
+            emu.push(crate::storage::loaded_by(op, statics.get_field(&field)));
             return true;
         }
     } else if writes {

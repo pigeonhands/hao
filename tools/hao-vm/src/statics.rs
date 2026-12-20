@@ -114,8 +114,17 @@ impl StaticStore {
     }
 
     /// Sets static `field` in the instantiation of its declaring type with
-    /// `type_args` to `value`.
+    /// `type_args` to `value`, as the field's type holds it (an `int32`
+    /// stored to a `byte` static keeps its low byte).
     pub fn set_in(&mut self, field: &Entry<Field>, type_args: &[TypeSig], value: Value) {
+        let value = {
+            let declared = &field.get().signature.ty;
+            if declared.is_open() {
+                crate::storage::stored_as(value, &declared.instantiate(type_args, &[]))
+            } else {
+                crate::storage::stored_as(value, declared)
+            }
+        };
         if type_args.is_empty() {
             match self.fields.get_mut(field) {
                 Some(slot) => *slot = value,

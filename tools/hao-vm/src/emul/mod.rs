@@ -13,11 +13,14 @@
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::dotnet::signature::TypeSig;
 
+use crate::storage;
 use crate::value::{FloatWidth, Value};
 
 mod arith;
+mod escape;
 pub use arith::Fault;
 use arith::{Cmp, Conv, Widen};
+use escape::havoc_array;
 
 /// The largest `newarr` length the emulator will actually allocate. The length
 /// is a constant folded from attacker/obfuscator-controlled IL, so an unbounded
@@ -50,6 +53,9 @@ pub struct Emulator {
     /// The arguments a vararg call passed after its declared parameters,
     /// with their types, which `arglist` hands to an `ArgIterator`.
     pub(crate) varargs: Vec<(TypeSig, Value)>,
+    /// Set by the concrete interpreter, which follows calls and fields
+    /// itself; the abstract emulator forgets an array that escapes to them.
+    pub(crate) concrete: bool,
 }
 
 impl Emulator {
@@ -69,6 +75,7 @@ impl Emulator {
             hit_array_cap: false,
             saved_args: Vec::new(),
             varargs: Vec::new(),
+            concrete: false,
         }
     }
 
@@ -500,14 +507,19 @@ impl Emulator {
             | O::Ldelem => {
                 let index = self.pop().as_i32();
                 let array = self.pop();
-                self.push(match (array, index) {
+                let value = match (array, index) {
                     (Value::Array(a), Some(i)) if i >= 0 => a
                         .borrow()
                         .get(i as usize)
                         .cloned()
                         .unwrap_or(Value::Unknown),
                     _ => Value::Unknown,
-                });
+                };
+                let value = match operand_type_sig(insn) {
+                    Some(ty) if insn.opcode == O::Ldelem => storage::stored_as(value, &ty),
+                    _ => storage::loaded_by(insn.opcode, value),
+                };
+                self.push(value);
             }
             O::Stelem_I1
             | O::Stelem_I2
@@ -519,14 +531,25 @@ impl Emulator {
             | O::Stelem_Ref
             | O::Stelem => {
                 let value = self.pop().value_copy();
-                let index = self.pop().as_i32();
+                let index = self.pop();
                 let array = self.pop();
-                if let (Value::Array(a), Some(i)) = (array, index) {
-                    if i >= 0 {
-                        if let Some(slot) = a.borrow_mut().get_mut(i as usize) {
-                            *slot = value;
-                        }
-                    }
+                let Value::Array(a) = array else {
+                    // Stored where the run can't follow it.
+                    self.escape(&value);
+                    return Ok(());
+                };
+                let Some(i) = index.as_i32() else {
+                    // Any element may be the one written, and the value is
+                    // now reachable through the array the run can't index.
+                    havoc_array(&a);
+                    self.escape(&value);
+                    return Ok(());
+                };
+                let token_type = operand_type_sig(insn).filter(|_| insn.opcode == O::Stelem);
+                let mut data = a.borrow_mut();
+                let location = token_type.as_ref().or(data.elem.as_ref()).cloned();
+                if let Some(slot) = usize::try_from(i).ok().and_then(|i| data.get_mut(i)) {
+                    *slot = storage::store_to(insn.opcode, location.as_ref(), value);
                 }
             }
             // `ldelema`: push a managed pointer to the element.
@@ -555,8 +578,11 @@ impl Emulator {
             | O::Ldobj => {
                 let pointer = self.pop();
                 let value = self.load_through(&pointer).unwrap_or(Value::Unknown);
-                let value = value.value_copy();
-                self.push(value);
+                let value = match operand_type_sig(insn) {
+                    Some(ty) if insn.opcode == O::Ldobj => storage::stored_as(value, &ty),
+                    _ => storage::loaded_by(insn.opcode, value),
+                };
+                self.push(value.value_copy());
             }
             // `stind.*`: write through a managed pointer.
             O::Stind_I1
@@ -570,9 +596,22 @@ impl Emulator {
             | O::Stobj => {
                 let value = self.pop().value_copy();
                 let pointer = self.pop();
-                // An unresolved pointer's write is dropped here; the
-                // interpreter stops before reaching this for one.
-                let _ = self.store_through(&pointer, value);
+                let value = match operand_type_sig(insn) {
+                    Some(ty) if insn.opcode == O::Stobj => storage::stored_as(value, &ty),
+                    _ => {
+                        let location = match &pointer {
+                            Value::ElemRef(a, _) => a.borrow().elem.clone(),
+                            _ => None,
+                        };
+                        storage::store_to(insn.opcode, location.as_ref(), value)
+                    }
+                };
+                // An unresolved pointer's write is dropped here (the
+                // interpreter stops before reaching this for one); what it
+                // stored has gone where the run can't follow it.
+                if self.store_through(&pointer, value.clone()).is_none() {
+                    self.escape(&value);
+                }
             }
             // `cpobj`: copy the value one pointer refers to into the other.
             O::Cpobj => {
@@ -583,13 +622,23 @@ impl Emulator {
             }
             // Calls consume their arguments (by signature) and yield an unknown
             // result; everything else uses its static stack behaviour.
+            // The callee may keep or change any array it is handed.
             O::Call | O::Callvirt | O::Newobj => {
                 let (pop, push) = call_stack_effect(insn);
-                for _ in 0..pop {
-                    self.pop();
+                for argument in self.pop_many(pop) {
+                    self.escape(&argument);
                 }
                 for _ in 0..push {
                     self.push(Value::Unknown);
+                }
+            }
+            // A value stored to a field is reachable from code the run
+            // doesn't follow. (The interpreter runs these itself.)
+            O::Stfld | O::Stsfld => {
+                let value = self.pop();
+                self.escape(&value);
+                if insn.opcode == O::Stfld {
+                    self.pop();
                 }
             }
             // Done by the interpreter's step (control flow, fields, casts,
@@ -688,6 +737,14 @@ fn divide<T: Default + PartialEq>(a: T, b: T, op: impl Fn(T, T) -> Option<T>) ->
         return Err(Fault::DivideByZero);
     }
     op(a, b).ok_or(Fault::Overflow)
+}
+
+/// The type an instruction's type token names (`ldelem T`, `stobj T`).
+fn operand_type_sig(insn: &Instruction) -> Option<TypeSig> {
+    match &insn.operand {
+        Operand::Token(token) => crate::value::elem_sig(&token.as_type()?),
+        _ => None,
+    }
 }
 
 fn operand_index(operand: &Operand) -> usize {

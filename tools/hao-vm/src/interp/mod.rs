@@ -720,6 +720,7 @@ pub(crate) fn run_frame_with(
     }
     let mut emu = Emulator::with_max_stack(args.len(), body.locals.len(), body.max_stack as usize);
     emu.max_array_len = Some(opts.limits.array_len);
+    emu.concrete = true;
     for (i, a) in args.iter().enumerate() {
         emu.set_arg(i, a.clone());
     }

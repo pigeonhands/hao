@@ -495,8 +495,18 @@ impl ObjectState {
             })
     }
 
-    /// Writes an instance field.
+    /// Writes an instance field, as the field's type holds the value: an
+    /// `int32` stored to a `byte` field keeps its low byte, a `float` field
+    /// rounds to `float32`.
     pub fn store(&mut self, field: &Entry<Field>, value: Value) {
+        let value = {
+            let declared = &field.get().signature.ty;
+            if declared.is_open() {
+                crate::storage::stored_as(value, &declared.instantiate(&self.type_args, &[]))
+            } else {
+                crate::storage::stored_as(value, declared)
+            }
+        };
         match self.fields.iter_mut().find(|(f, _)| f.ptr_eq(field)) {
             Some(slot) => slot.1 = value,
             None => self.fields.push((field.clone(), value)),
