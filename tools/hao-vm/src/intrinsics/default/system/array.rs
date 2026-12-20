@@ -109,6 +109,7 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
                 _ => return None,
             };
             let zero = elem.as_ref().map_or(Value::Unknown, zero_default);
+            emu.allocate(size.checked_mul(crate::emul::ELEMENT_BYTES)?)?;
             items.resize(size, zero);
             write_ref(emu, &target, Value::array(elem, items))?;
         }

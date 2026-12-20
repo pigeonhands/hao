@@ -141,10 +141,17 @@ impl Asked {
         );
         match self.answer {
             Intrinsic::Value(value) => {
+                charge_result(emu, &value);
                 emu.push(value);
                 Some(Some(Step::Advance))
             }
-            Intrinsic::Applied => Some(Some(Step::Advance)),
+            Intrinsic::Applied => {
+                if self.returns && emu.stack.len() > self.base {
+                    let result = emu.peek();
+                    charge_result(emu, &result);
+                }
+                Some(Some(Step::Advance))
+            }
             Intrinsic::Unevaluable => Some(None),
             Intrinsic::Threw(thrown) => {
                 *pending = thrown.pending;
@@ -162,6 +169,17 @@ impl Asked {
             }
         }
     }
+}
+
+/// Charges the heap budget for a string or array an intrinsic made; a
+/// refusal stops the run once the call is done.
+fn charge_result(emu: &mut Emulator, result: &Value) {
+    let bytes = match result {
+        Value::Str(s) => s.len(),
+        Value::Array(a) => a.borrow().items.len() * crate::emul::ELEMENT_BYTES,
+        _ => return,
+    };
+    let _ = emu.allocate(bytes);
 }
 
 /// The step after an in-module call: its result pushed, or its exception

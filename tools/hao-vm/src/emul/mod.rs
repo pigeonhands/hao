@@ -56,7 +56,19 @@ pub struct Emulator {
     /// Set by the concrete interpreter, which follows calls and fields
     /// itself; the abstract emulator forgets an array that escapes to them.
     pub(crate) concrete: bool,
+    /// How many more bytes of heap storage this frame may allocate before
+    /// the run's heap budget is spent (unbounded for an abstract run). The
+    /// interpreter refills it from the run's total before each instruction.
+    pub(crate) heap_left: usize,
+    /// Heap bytes allocated since the interpreter last collected them.
+    pub(crate) heap_spent: usize,
+    /// Set when an allocation was refused for want of budget.
+    pub(crate) heap_exhausted: bool,
 }
+
+/// The heap bytes one modeled array element is charged: what holding a
+/// [`Value`] costs the host.
+pub(crate) const ELEMENT_BYTES: usize = std::mem::size_of::<Value>();
 
 impl Emulator {
     /// A fresh emulator with `num_args` and `num_locals` unknown slots.
@@ -76,6 +88,9 @@ impl Emulator {
             saved_args: Vec::new(),
             varargs: Vec::new(),
             concrete: false,
+            heap_left: usize::MAX,
+            heap_spent: 0,
+            heap_exhausted: false,
         }
     }
 
@@ -94,6 +109,31 @@ impl Emulator {
     pub(crate) fn restore_args(&mut self, base: usize) {
         self.stack.truncate(base);
         self.stack.append(&mut self.saved_args);
+    }
+
+    /// Charges `bytes` of new heap storage to the run's heap budget
+    /// ([`VmLimits::heap_bytes`](crate::VmLimits::heap_bytes)). `None` when
+    /// the budget can't cover it: nothing is charged, and the run stops on
+    /// the limit once the current instruction is done.
+    pub(crate) fn allocate(&mut self, bytes: usize) -> Option<()> {
+        if bytes > self.heap_left {
+            self.heap_exhausted = true;
+            return None;
+        }
+        self.heap_left -= bytes;
+        self.heap_spent += bytes;
+        Some(())
+    }
+
+    /// Whether the heap budget could cover `bytes` more, without charging
+    /// them: a check before building something charged once it is made.
+    /// `None` (and the run stopped on the limit) when it couldn't.
+    pub(crate) fn can_allocate(&mut self, bytes: usize) -> Option<()> {
+        if bytes > self.heap_left {
+            self.heap_exhausted = true;
+            return None;
+        }
+        Some(())
     }
 
     /// Seeds a known argument value.
@@ -459,7 +499,10 @@ impl Emulator {
                     // allocate gigabytes and OOM while deobfuscating untrusted input.
                     // Model an over-cap array as `Unknown` instead of allocating;
                     // folding stops there rather than crashing the host.
-                    Some(n) if (0..=cap).contains(&n) => {
+                    Some(n)
+                        if (0..=cap).contains(&n)
+                            && self.allocate(n as usize * ELEMENT_BYTES).is_some() =>
+                    {
                         let zero = match &insn.operand {
                             Operand::Token(t) => t
                                 .as_type()

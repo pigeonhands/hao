@@ -165,6 +165,7 @@ pub(super) fn raw_memory(
                 report.limit_hit = Some(Limit::ArrayLen);
                 return None;
             }
+            emu.allocate(len.checked_mul(crate::emul::ELEMENT_BYTES)?)?;
             emu.push(raw::allocate(len));
         }
         OpCode::Cpblk => {

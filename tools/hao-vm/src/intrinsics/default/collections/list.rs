@@ -120,6 +120,7 @@ pub(super) fn call(
         }
         L::AddRange => {
             let items = items_of(&emu.pop())?;
+            emu.allocate(items.len() * crate::emul::ELEMENT_BYTES)?;
             with_receiver::<List, _>(emu, |l| {
                 l.items.extend(items);
                 l.touch();

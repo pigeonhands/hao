@@ -113,6 +113,9 @@ pub enum Limit {
     /// A `newarr` asked for more elements than [`VmLimits::array_len`] — a
     /// memory-exhaustion vector.
     ArrayLen,
+    /// The run's allocations together exceeded [`VmLimits::heap_bytes`]:
+    /// arrays, `localloc` blocks, strings, builders and collections.
+    HeapBytes,
 }
 
 /// Bounds on a single VM run, so a hostile or obfuscated input cannot exhaust
@@ -129,7 +132,17 @@ pub struct VmLimits {
     /// The largest `newarr` length still modeled as a real array; a larger known
     /// length bails rather than allocating.
     pub array_len: i32,
+    /// The bytes of host memory the run's allocations may take in all, across
+    /// nested calls: each array element, `localloc` byte, string byte and
+    /// builder or collection element is charged when it is made. Exceeding it
+    /// stops the run with [`Limit::HeapBytes`] — so a loop doubling a string,
+    /// or a `PadLeft(int.MaxValue)`, stops instead of exhausting the host.
+    /// Nothing is given back when storage becomes garbage.
+    pub heap_bytes: usize,
 }
+
+/// The default [`VmLimits::heap_bytes`]: 256 MiB.
+pub const DEFAULT_HEAP_BYTES: usize = 256 << 20;
 
 impl Default for VmLimits {
     fn default() -> Self {
@@ -137,6 +150,7 @@ impl Default for VmLimits {
             steps: DEFAULT_BUDGET,
             call_depth: MAX_CALL_DEPTH,
             array_len: crate::emul::MAX_MODELED_ARRAY_LEN,
+            heap_bytes: DEFAULT_HEAP_BYTES,
         }
     }
 }

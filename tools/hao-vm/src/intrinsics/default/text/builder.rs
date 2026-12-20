@@ -131,6 +131,10 @@ pub(super) fn call(
         let args = emu.pop_many(params.len());
         (args, emu.pop().into_native()?)
     };
+    // `Append(char, repeatCount)`: refuse an outsized run before building it.
+    if m == S::AppendCharRepeat {
+        emu.can_allocate(index(args.get(1)?)?)?;
+    }
     let result = match m {
         S::AppendStr
         | S::AppendChar
@@ -175,6 +179,7 @@ pub(super) fn call(
             ) {
                 text.push_str(&intrinsics.env.new_line());
             }
+            emu.allocate(text.len())?;
             builder.with_mut::<StringBuilder, _>(|b| b.text.push_str(&text))?;
             Some(Value::Native(builder))
         }
@@ -252,6 +257,7 @@ pub(super) fn call(
         }
         S::SetLength => {
             let len = index(args.first()?)?;
+            emu.can_allocate(len)?;
             // Growing pads with NUL characters.
             edit_units(&builder, |text| {
                 text.resize(len, 0);

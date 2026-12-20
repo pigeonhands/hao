@@ -199,6 +199,9 @@ pub struct VmReport {
     /// Total instructions executed so far — cumulative across nested calls, so
     /// this is what the step budget ([`VmLimits::steps`]) is checked against.
     pub steps: usize,
+    /// Heap bytes allocated so far, cumulative across nested calls: what the
+    /// heap budget ([`VmLimits::heap_bytes`]) is checked against.
+    pub heap_bytes: usize,
     /// Set when the run bailed on a resource limit (see [`VmError::LimitExceeded`]).
     pub limit_hit: Option<Limit>,
     /// Set when the run reached an opcode the installed [`Vm`] disables (no
@@ -371,6 +374,7 @@ impl std::fmt::Display for VmError {
                 Limit::Steps => f.write_str("exceeded the step budget"),
                 Limit::CallDepth => f.write_str("exceeded the call-depth limit"),
                 Limit::ArrayLen => f.write_str("exceeded the array-length limit"),
+                Limit::HeapBytes => f.write_str("exceeded the heap budget"),
             },
             VmError::Threw(exception) => write!(f, "threw {exception}"),
             VmError::MissingCapability(op) => {
@@ -840,6 +844,7 @@ fn drive(
             pending: &mut pending,
         };
         let emu = &mut frame.emu;
+        emu.heap_left = opts.limits.heap_bytes.saturating_sub(ctx.report.heap_bytes);
         // Dispatch through the VM's per-opcode handle when one is installed;
         // with none, every opcode uses its built-in semantics.
         let step = match opts.vm {
@@ -859,6 +864,7 @@ fn drive(
                 }
             }
         };
+        let step = collect_heap(emu, report, step);
         let handlers = &frame.body.exception_handlers;
         let eh = &mut frame.eh;
         let resume = match step {
@@ -907,6 +913,17 @@ fn drive(
         }
     }
     Exit::Bail
+}
+
+/// Adds what `emu` allocated during a step to the run's heap total. A step
+/// that was refused an allocation stops the run on the heap limit.
+pub(crate) fn collect_heap(emu: &mut Emulator, report: &mut VmReport, step: Step) -> Step {
+    report.heap_bytes += std::mem::take(&mut emu.heap_spent);
+    if std::mem::take(&mut emu.heap_exhausted) {
+        report.limit_hit = Some(Limit::HeapBytes);
+        return Step::Bail;
+    }
+    step
 }
 
 impl FrameState<'_> {

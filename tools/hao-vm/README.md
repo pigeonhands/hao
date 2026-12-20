@@ -30,7 +30,11 @@ and it models only the BCL surface analysis needs.
 Because the input IL is untrusted, resource use is bounded by `VmLimits` on `VmOptions`
 (`VmOptions::limits`): a **cumulative** step budget across nested calls (so a non-terminating
 loop or deep chain can't run away), a nested-call-depth cap (runaway recursion), and a `newarr`
-length cap (a hostile `ldc.i4 0x7FFFFFFF; newarr` can't OOM the host). When a run bails on a
+length cap (a hostile `ldc.i4 0x7FFFFFFF; newarr` can't OOM the host), and a cumulative heap
+budget (`heap_bytes`, 256 MiB by default) charged by every array, `localloc` block, string,
+builder and collection the run makes (so a string doubled in a loop, `PadLeft(int.MaxValue)` or
+an array allocated per iteration stops the run instead of exhausting memory; the total is in
+`VmReport::heap_bytes`). When a run bails on a
 limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` naming which one —
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
