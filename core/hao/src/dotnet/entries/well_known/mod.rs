@@ -45,6 +45,8 @@ pub use value_methods::*;
 pub fn sig_names_type(sig: &crate::dotnet::signature::TypeSig, ty: impl TypeName) -> bool {
     use crate::dotnet::signature::TypeSig;
     let (namespace, name) = ty.type_name();
+    // Custom modifiers (`modopt(IsConst) string`) don't change the type named.
+    let sig = sig.unmodified();
     // A primitive is encoded as its element type, not a named reference.
     if let TypeSig::Primitive(primitive) = sig {
         return namespace == "System"

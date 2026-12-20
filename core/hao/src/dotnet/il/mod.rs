@@ -145,22 +145,22 @@ impl MemberToken {
 
     /// The method of registry `R` this token refers to, if any: its declaring
     /// type is one of `R::Declaring`'s, and its name (and, among overloads, its
-    /// parameters and return type) one of the type's methods in `R`.
+    /// parameters and return type) one of the type's methods in `R`. `None`
+    /// for a member reference to a field.
     pub fn registry_method<R: crate::dotnet::entries::well_known::MethodRegistry>(
         &self,
     ) -> Option<R> {
-        self.with_method_ref(|name, declaring: R::Declaring, sig| match sig {
-            Some(sig) => {
-                R::from_declaring_name_and_signature(declaring, name, &sig.params, &sig.ret)
-            }
-            None => R::from_declaring_name_and_params(declaring, name, &[]),
+        self.with_method_ref(|name, declaring: R::Declaring, sig| {
+            let sig = sig?;
+            R::from_declaring_name_and_signature(declaring, name, &sig.params, &sig.ret)
         })?
     }
 
     /// The well-known BCL field this token refers to, if any, by the field's
     /// declaring type and name: an `ldsfld` of `System.String::Empty` gives
-    /// `Some(WellKnownField::String(StringField::Empty))`. `None` for a method
-    /// token or a field of a type that isn't well-known.
+    /// `Some(WellKnownField::String(StringField::Empty))`. A field of a
+    /// generic instance (a TypeSpec parent) is looked up on its open type.
+    /// `None` for a method token or a field of a type that isn't well-known.
     pub fn well_known_field(&self) -> Option<crate::dotnet::entries::well_known::WellKnownField> {
         use crate::dotnet::entries::well_known::WellKnownField;
         use crate::dotnet::signature::MemberRefSig;
@@ -172,7 +172,12 @@ impl MemberToken {
                 }
                 let declaring = match &m.parent {
                     MemberRefParent::TypeRef(t) => t.get().well_known()?,
-                    _ => return None,
+                    MemberRefParent::TypeSpec(t) => {
+                        WellKnown::from_type(&TypeDefOrRef::TypeSpec(t.clone()))?
+                    }
+                    MemberRefParent::TypeDef(_)
+                    | MemberRefParent::ModuleRef(_)
+                    | MemberRefParent::Method(_) => return None,
                 };
                 WellKnownField::from_declaring_and_name(declaring, &m.name)
             }
@@ -745,6 +750,11 @@ impl Instruction {
 
     /// The constant this instruction pushes, if it is a literal push (`ldc.*`,
     /// `ldstr`, `ldnull`), including the short `ldc.i4.*` forms. `None` otherwise.
+    ///
+    /// An `ldstr` whose literal isn't valid UTF-16 ([`Operand::RawString`], an
+    /// unpaired surrogate) is `None` too: [`Const::Str`] holds a `String`, which
+    /// can't represent it, and a lossy conversion would hand back a different
+    /// literal. Read the code units from the operand instead.
     pub fn const_value(&self) -> Option<Const> {
         Some(match (self.opcode, &self.operand) {
             (OpCode::Ldnull, _) => Const::Null,
