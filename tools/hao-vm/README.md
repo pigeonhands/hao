@@ -138,6 +138,36 @@ let body = Emitter::build(|e| {
 assert_eq!(eval(&body, &[Value::I32(5)]), Some(Value::I32(10))); // 0+1+2+3+4
 ```
 
+A run that stops says where. `VmReport::stop` is the first instruction that couldn't be
+interpreted, in the innermost frame: a branch on a value that isn't known, or a call the model
+can't answer, with the member it names.
+
+```rust
+use hao::dotnet::il::{Emitter, OpCode};
+use hao::prelude::*;
+use hao_vm::{run_method_reported_with, StaticStore, Value, VmOptions};
+
+// static int Branch(bool flag) => flag ? 2 : 1;
+let mut module = Module::new("Stops", ModuleKind::Dll, TargetRuntime::NetCore(9));
+let holder = module.add_static_class("Stops", "Holder").unwrap();
+let body = Emitter::build(|e| {
+    let taken = e.label();
+    e.ldarg(0).branch(OpCode::Brtrue, taken);
+    e.ldc_i4(1).ret();
+    e.mark(taken);
+    e.ldc_i4(2).ret();
+});
+let method = holder.add_method(
+    Method::public_static("Branch", MethodSig::new_static(TypeSig::INT32, vec![TypeSig::BOOL]))
+        .with_body(body),
+);
+let (_, report) =
+    run_method_reported_with(&method, &[Value::Unknown], &mut StaticStore::new(), VmOptions::default())
+        .unwrap();
+let stop = report.stop.unwrap();
+assert_eq!(stop.to_string(), "Stops.Holder::Branch [1] Brtrue");
+```
+
 ## Capabilities — sandbox, override, trace
 
 A `Vm` decides, per opcode, how a run handles it, and you install it through
