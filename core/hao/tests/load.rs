@@ -174,22 +174,21 @@ fn type_refs_resolve_to_corlib() {
     assert_eq!(extends.full_name(), "System.Object");
 }
 
-/// Loads every assembly in the installed shared framework.
+/// Loads every assembly in the newest installed shared framework.
 #[test]
 #[ignore]
 fn load_shared_framework() {
-    let root = std::path::Path::new("/usr/share/dotnet/shared/Microsoft.NETCore.App");
+    let framework_dir = hao::resolver::PathAssemblyResolver::find_framework_dir()
+        .expect("no shared framework found (set DOTNET_ROOT)");
     let mut failures = Vec::new();
     let mut count = 0;
-    for version in std::fs::read_dir(root).unwrap() {
-        for file in std::fs::read_dir(version.unwrap().path()).unwrap() {
-            let path = file.unwrap().path();
-            if path.extension().is_some_and(|e| e == "dll") {
-                match Module::from_path_no_resolve(&path) {
-                    Ok(_) => count += 1,
-                    Err(hao::error::HaoError::NotDotNetBinary) => {}
-                    Err(e) => failures.push(format!("{}: {}", path.display(), e)),
-                }
+    for file in std::fs::read_dir(&framework_dir).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|e| e == "dll") {
+            match Module::from_path_no_resolve(&path) {
+                Ok(_) => count += 1,
+                Err(hao::error::HaoError::NotDotNetBinary) => {}
+                Err(e) => failures.push(format!("{}: {}", path.display(), e)),
             }
         }
     }
