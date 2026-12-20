@@ -1,7 +1,7 @@
 //! The hao-obf deobfuscator.
 //!
 //! Reverses output from hao's own obfuscator (hao-obf): control-flow flattening
-//! and constant/string encryption via the shared [`generic_engine`], plus its
+//! and constant/string encryption via the shared generic engine ([`generic_engine_trusting`]), plus its
 //! guard/scaffolding strips. VM virtualization is undone by the producer-agnostic
 //! [`VmDevirt`](crate::deobfuscators::generic::VmDevirt) built-in, which recognizes
 //! the interpreter structurally and so needs no hao-obf-specific wiring here.
@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use crate::deobfuscators::group::generic_engine;
+use crate::deobfuscators::group::generic_engine_trusting;
 use crate::detect;
 use crate::engine::{compressor, deadcode};
 use crate::prelude::*;
@@ -89,7 +89,7 @@ impl Deobfuscator for HaoObf {
         // its `HaoStrings`/constant decoders. VM devirtualization is handled
         // separately by the `vm-devirt` built-in (structural recognition), so it is
         // not wired in here.
-        let changed = generic_engine().deobfuscate(module, progress)?;
+        let changed = generic_engine_trusting(is_injected_type).deobfuscate(module, progress)?;
         // Strip the runtime guards hao-obf injects into `<Module>::.cctor`
         // (anti-debug / integrity / anti-tamper): a fresh image has no tamper
         // trailer, so a surviving check would fail at runtime.
@@ -237,7 +237,7 @@ fn remove_dead_scaffolding(module: &mut Module) {
         .collect();
     while let Some(t) = work.pop() {
         let mut refs = Vec::new();
-        deadcode::collect_type_refs(&t, &mut refs);
+        deadcode::collect_type_refs(module, &t, &mut refs);
         for r in refs {
             if removable.contains(&r) && live.insert(r.clone()) {
                 work.push(r);

@@ -4,7 +4,7 @@
 //! is far easier on a block graph than on a flat instruction list, so the engine
 //! converts each [`MethodBody`] into [`Blocks`], rewrites it, and converts back.
 //!
-//! The model follows de4dot's `de4dot.blocks`: a method is a list of [`Block`]s,
+//! A method is a list of [`Block`]s,
 //! each ending in at most one control-flow instruction, with explicit `targets`
 //! and `fall_through` edges (and `sources` for predecessors). Branch *operands*
 //! are recomputed from the edges on [`Blocks::to_body`], so moving, merging or
@@ -16,7 +16,7 @@
 
 use std::collections::HashSet;
 
-use hao::dotnet::entries::TypeDefOrRef;
+use hao::dotnet::entries::{Method, TypeDefOrRef};
 use hao::dotnet::il::{
     ExceptionHandler, FlowControl, HandlerKind, Instruction, Label, MethodBody, OpCode, Operand,
 };
@@ -42,6 +42,16 @@ pub struct Block {
     pub targets: Vec<BlockId>,
     /// Predecessors, i.e. every block with an edge into this one.
     pub sources: Vec<BlockId>,
+}
+
+/// What the evaluation stack holds where an exception handler starts (see
+/// [`Blocks::handler_entries`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandlerEntryStack {
+    /// The exception object, at a `catch` handler or a filter.
+    Exception,
+    /// Nothing, at a `finally` or `fault` handler.
+    Empty,
 }
 
 #[derive(Debug, Clone)]
@@ -71,8 +81,22 @@ pub struct Blocks {
     pub locals: Vec<TypeSig>,
     /// Whether locals start zeroed.
     pub init_locals: bool,
+    /// The argument types in `ldarg` numbering (`this` first, for an instance
+    /// method), when the method is known: [`from_body`](Self::from_body)
+    /// leaves it `None`, [`with_arg_types`](Self::with_arg_types) fills it in. A
+    /// block hook that needs an argument's type treats `None` as unknown.
+    pub arg_types: Option<Vec<TypeSig>>,
     handlers: Vec<Handler>,
+    /// The fixpoints over these blocks that stopped at their round limit.
+    round_limits_hit: Vec<&'static str>,
 }
+
+/// How many rounds a fixpoint over one method's blocks may take before it
+/// stops: far more than any real input needs, so reaching it means the
+/// rewrites oscillate (or the input is built to make them), and the method
+/// is left as the last round produced. Recorded with
+/// [`Blocks::note_round_limit`].
+pub const FIXPOINT_ROUND_LIMIT: usize = 64;
 
 impl Blocks {
     /// Builds the block graph for a method body.
@@ -215,8 +239,31 @@ impl Blocks {
             blocks,
             locals: body.locals.clone(),
             init_locals: body.init_locals,
+            arg_types: None,
             handlers,
+            round_limits_hit: Vec::new(),
         }
+    }
+
+    /// Records that the fixpoint named `fixpoint` stopped at
+    /// [`FIXPOINT_ROUND_LIMIT`] rather than settling.
+    pub fn note_round_limit(&mut self, fixpoint: &'static str) {
+        if !self.round_limits_hit.contains(&fixpoint) {
+            self.round_limits_hit.push(fixpoint);
+        }
+    }
+
+    /// The fixpoints over these blocks that stopped at their round limit (see
+    /// [`note_round_limit`](Self::note_round_limit)).
+    pub fn round_limits_hit(&self) -> &[&'static str] {
+        &self.round_limits_hit
+    }
+
+    /// Records the argument types of the method these blocks belong to (see
+    /// [`method_arg_types`]), so block hooks can type its arguments.
+    pub fn with_arg_types(mut self, arg_types: Vec<TypeSig>) -> Self {
+        self.arg_types = Some(arg_types);
+        self
     }
 
     /// Flattens the graph back into a method body, recomputing branch operands
@@ -309,6 +356,29 @@ impl Blocks {
         }
     }
 
+    /// The blocks an exception handler starts at — entered by the runtime, not
+    /// by an edge — with what the evaluation stack holds there: the exception
+    /// object at a `catch` handler and a filter, nothing at a `finally` or
+    /// `fault` handler.
+    pub fn handler_entries(&self) -> Vec<(BlockId, HandlerEntryStack)> {
+        let mut entries = Vec::new();
+        for handler in &self.handlers {
+            match handler.clause {
+                HandlerClause::Catch(_) => {
+                    entries.push((handler.handler_start, HandlerEntryStack::Exception));
+                }
+                HandlerClause::Filter(filter_start) => {
+                    entries.push((filter_start, HandlerEntryStack::Exception));
+                    entries.push((handler.handler_start, HandlerEntryStack::Exception));
+                }
+                HandlerClause::Finally | HandlerClause::Fault => {
+                    entries.push((handler.handler_start, HandlerEntryStack::Empty));
+                }
+            }
+        }
+        entries
+    }
+
     /// Removes blocks unreachable from the entry, renumbering the survivors and
     /// remapping every edge and exception-handler range. Exception handlers are
     /// entered implicitly, so their `try`/`handler`/`filter` entries count as
@@ -378,11 +448,18 @@ impl Blocks {
             });
         }
 
+        // A region end is half-open: when its block is dropped, the region now
+        // ends where the next surviving block starts.
+        let remap_end = |b: BlockId| -> BlockId {
+            (b..n)
+                .find(|&old| reachable[old])
+                .map_or(new_n, |old| new_id[old])
+        };
         for h in &mut self.handlers {
             h.try_start = remap(h.try_start);
-            h.try_end = remap(h.try_end);
+            h.try_end = remap_end(h.try_end);
             h.handler_start = remap(h.handler_start);
-            h.handler_end = remap(h.handler_end);
+            h.handler_end = remap_end(h.handler_end);
             if let HandlerClause::Filter(f) = &mut h.clause {
                 *f = remap(*f);
             }
@@ -414,6 +491,30 @@ impl Blocks {
             }
         }
     }
+}
+
+/// The types of `method`'s arguments in `ldarg` numbering: `this` (a
+/// reference to its declaring type, by-ref for a value type) for an instance
+/// method, then the declared parameters.
+pub fn method_arg_types(method: &Method) -> Vec<TypeSig> {
+    let mut types = Vec::with_capacity(method.signature.params.len() + 1);
+    if method.signature.has_this() {
+        let this = match method.declaring_type.upgrade() {
+            Some(owner) => {
+                let is_value_type = owner.get().is_value_type();
+                let owner = TypeDefOrRef::TypeDef(owner);
+                if is_value_type {
+                    TypeSig::ByRef(Box::new(TypeSig::ValueType(owner)))
+                } else {
+                    TypeSig::Class(owner)
+                }
+            }
+            None => TypeSig::OBJECT,
+        };
+        types.push(this);
+    }
+    types.extend(method.signature.params.iter().cloned());
+    types
 }
 
 #[cfg(test)]
@@ -494,5 +595,39 @@ mod tests {
 
         let round = blocks.to_body();
         assert_eq!(round.instructions, body.instructions);
+    }
+
+    /// A handler whose end boundary block is dropped ends where the next
+    /// surviving block starts, not at the end of the method (which would pull
+    /// the code after it into the handler).
+    #[test]
+    fn dropped_region_end_moves_to_the_next_survivor() {
+        let body = Emitter::build(|e| {
+            let (try_start, handler_start, dead, after) =
+                (e.label(), e.label(), e.label(), e.label());
+            e.mark(try_start);
+            e.op(OpCode::Nop);
+            e.branch(OpCode::Leave, after);
+            e.mark(handler_start);
+            e.op(OpCode::Pop);
+            e.branch(OpCode::Leave, after);
+            e.mark(dead);
+            e.ldc_i4(1);
+            e.op(OpCode::Pop);
+            e.branch(OpCode::Br, after);
+            e.mark(after);
+            e.ret();
+            e.exception_handler(None, try_start, handler_start, handler_start, dead);
+        });
+        let mut blocks = Blocks::from_body(&body);
+        assert!(blocks.remove_unreachable());
+        let out = blocks.to_body();
+        let handler = &out.exception_handlers[0];
+        let ret = out
+            .instructions
+            .iter()
+            .position(|i| i.opcode == OpCode::Ret)
+            .unwrap();
+        assert_eq!(handler.handler_end.0, ret, "the handler ends before `ret`");
     }
 }

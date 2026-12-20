@@ -7,14 +7,20 @@
 //! injected-type name list to any protector's leftovers.
 //!
 //! It is deliberately conservative: a type is a *root* (always kept) if it is
-//! externally visible, the global `<Module>` type, the entry point's type, or
-//! referenced by a module/assembly attribute; and reachability then follows every
-//! reference a kept type makes — base types, interfaces, explicit overrides,
-//! nested types, attribute types, every type named by a method/field signature,
-//! a method's local-variable signatures, and every type named by an IL token
-//! (including the generic arguments of a `TypeSpec`/`MethodSpec`). Only a
-//! non-visible type that nothing reachable mentions is removed, so no public
-//! contract and nothing still referenced is ever dropped.
+//! externally visible (a protected nested type of a public type included), the
+//! global `<Module>` type, the entry point's type, or referenced by a
+//! module/assembly attribute; and reachability then follows every reference a
+//! kept type makes — base types, interfaces, explicit overrides, nested types,
+//! generic parameter constraints, properties and events, every type named by a
+//! method/field signature, a method's local-variable signatures and catch
+//! types, every type named by an IL token (including the generic arguments of
+//! a `TypeSpec`/`MethodSpec`), and every attribute (on the type, its members,
+//! parameters, return values and generic parameters) with the types its
+//! arguments name (`typeof(T)`, enum types). Only a non-visible type that
+//! nothing reachable mentions is removed, so no public contract and nothing
+//! still referenced is ever dropped. An assembly with friends
+//! (`[InternalsVisibleTo]`) exposes its internal types too, so the pass removes
+//! nothing there.
 //!
 //! Limitations (shared with every static remover): a type reached only through
 //! reflection is not seen as reachable. Because only non-visible types are ever
@@ -25,10 +31,15 @@
 use std::collections::HashSet;
 
 use hao::dotnet::entries::TypeDefOrRef;
-use hao::dotnet::entries::{CustomAttribute, CustomAttributeCtor, Entry, MethodDefOrRef, TypeDef};
-use hao::dotnet::il::MemberToken;
+use hao::dotnet::entries::{
+    CAValue, CustomAttribute, CustomAttributeCtor, Entry, GenericParam, MethodDefOrRef, TypeDef,
+};
+use hao::dotnet::il::{HandlerKind, MemberToken};
 use hao::dotnet::signature::{MethodSig, TypeSig};
+use hao::prelude::well_known::SystemRuntimeCompilerServicesType;
 use hao::Module;
+
+use crate::engine::access::type_externally_visible;
 
 /// Removes top-level types unreachable from the module's roots (see the module
 /// docs). Returns how many top-level types were removed. Never removes an
@@ -36,6 +47,10 @@ use hao::Module;
 /// type references.
 #[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
 pub fn remove_unreachable_types(module: &mut Module) -> usize {
+    // A friend assembly may use any internal type.
+    if has_friend_assemblies(module) {
+        return 0;
+    }
     let mut reachable: HashSet<Entry<TypeDef>> = HashSet::new();
     let mut work: Vec<Entry<TypeDef>> = Vec::new();
 
@@ -48,7 +63,7 @@ pub fn remove_unreachable_types(module: &mut Module) -> usize {
     // Roots: every visible type, the global type, the entry type, and the types
     // of any module/assembly custom attribute.
     for t in module.all_types() {
-        if t.get().is_visible() {
+        if type_externally_visible(&t) {
             mark(t, &mut reachable, &mut work);
         }
     }
@@ -60,23 +75,23 @@ pub fn remove_unreachable_types(module: &mut Module) -> usize {
             mark(dt, &mut reachable, &mut work);
         }
     }
+    let mut roots = Vec::new();
     for ca in &module.module.get().custom_attributes {
-        if let Some(t) = attribute_type(ca) {
-            mark(t, &mut reachable, &mut work);
-        }
+        push_attribute(module, ca, &mut roots);
     }
     if let Some(asm) = module.assembly.as_ref() {
         for ca in &asm.get().custom_attributes {
-            if let Some(t) = attribute_type(ca) {
-                mark(t, &mut reachable, &mut work);
-            }
+            push_attribute(module, ca, &mut roots);
         }
+    }
+    for t in roots {
+        mark(t, &mut reachable, &mut work);
     }
 
     // Propagate: follow every reference a reachable type makes.
     while let Some(t) = work.pop() {
         let mut refs = Vec::new();
-        collect_type_refs(&t, &mut refs);
+        collect_type_refs(module, &t, &mut refs);
         for r in refs {
             mark(r, &mut reachable, &mut work);
         }
@@ -95,11 +110,27 @@ fn attribute_type(ca: &CustomAttribute) -> Option<Entry<TypeDef>> {
     }
 }
 
+/// Whether the assembly names a friend (`[InternalsVisibleTo]`).
+fn has_friend_assemblies(module: &Module) -> bool {
+    module.assembly.as_ref().is_some_and(|asm| {
+        asm.get()
+            .custom_attributes
+            .iter()
+            .any(|ca| ca.is_type(SystemRuntimeCompilerServicesType::InternalsVisibleToAttribute))
+    })
+}
+
 /// Appends every in-module [`TypeDef`] that `ty` references through its metadata
-/// (base, interfaces, overrides, nested, attributes) and its members' signatures
-/// and IL. Shared with protector-specific scaffolding removal, which needs the
-/// same signature-and-IL-aware notion of "what a kept type references".
-pub(crate) fn collect_type_refs(ty: &Entry<TypeDef>, out: &mut Vec<Entry<TypeDef>>) {
+/// (base, interfaces, overrides, nested, generic parameters and their
+/// constraints, properties, events, attributes and the types their arguments
+/// name) and its members' signatures and IL (tokens and catch types). Shared
+/// with protector-specific scaffolding removal, which needs the same notion of
+/// "what a kept type references".
+pub(crate) fn collect_type_refs(
+    module: &Module,
+    ty: &Entry<TypeDef>,
+    out: &mut Vec<Entry<TypeDef>>,
+) {
     let td = ty.get();
 
     if let Some(base) = &td.extends {
@@ -107,6 +138,7 @@ pub(crate) fn collect_type_refs(ty: &Entry<TypeDef>, out: &mut Vec<Entry<TypeDef
     }
     for iface in &td.interfaces {
         push_tdr(&iface.interface, out);
+        push_attributes(module, &iface.custom_attributes, out);
     }
     for mi in &td.method_impls {
         push_mdor(&mi.body, out);
@@ -118,14 +150,15 @@ pub(crate) fn collect_type_refs(ty: &Entry<TypeDef>, out: &mut Vec<Entry<TypeDef
     if let Some(outer) = td.declaring_type.upgrade() {
         out.push(outer);
     }
-    for ca in &td.custom_attributes {
-        out.extend(attribute_type(ca));
-    }
+    push_attributes(module, &td.custom_attributes, out);
+    push_generic_params(module, &td.generic_params, out);
 
     for method in &td.methods {
         let md = method.get();
-        for ca in &md.custom_attributes {
-            out.extend(attribute_type(ca));
+        push_attributes(module, &md.custom_attributes, out);
+        push_generic_params(module, &md.generic_params, out);
+        for param in &md.params {
+            push_attributes(module, &param.get().custom_attributes, out);
         }
         push_method_sig(&md.signature, out);
         if let Some(body) = md.body.as_ref() {
@@ -137,16 +170,155 @@ pub(crate) fn collect_type_refs(ty: &Entry<TypeDef>, out: &mut Vec<Entry<TypeDef
                     push_token(tok, out);
                 }
             }
+            for handler in &body.exception_handlers {
+                match &handler.kind {
+                    HandlerKind::Catch(catch_type) => push_tdr(catch_type, out),
+                    HandlerKind::Filter(_) | HandlerKind::Finally | HandlerKind::Fault => {}
+                }
+            }
         }
     }
 
     for field in &td.fields {
         let fd = field.get();
         push_sig(&fd.signature.ty, out);
-        for ca in &fd.custom_attributes {
-            out.extend(attribute_type(ca));
+        push_attributes(module, &fd.custom_attributes, out);
+    }
+
+    for property in &td.properties {
+        let pd = property.get();
+        push_sig(&pd.signature.ty, out);
+        for param in &pd.signature.params {
+            push_sig(param, out);
+        }
+        push_attributes(module, &pd.custom_attributes, out);
+    }
+
+    for event in &td.events {
+        let ed = event.get();
+        if let Some(event_type) = &ed.event_type {
+            push_tdr(event_type, out);
+        }
+        push_attributes(module, &ed.custom_attributes, out);
+    }
+}
+
+/// Pushes the types generic parameters reference: their constraints and
+/// attributes.
+fn push_generic_params(
+    module: &Module,
+    params: &[Entry<GenericParam>],
+    out: &mut Vec<Entry<TypeDef>>,
+) {
+    for param in params {
+        let gp = param.get();
+        for constraint in &gp.constraints {
+            push_tdr(&constraint.constraint, out);
+            push_attributes(module, &constraint.custom_attributes, out);
+        }
+        push_attributes(module, &gp.custom_attributes, out);
+    }
+}
+
+fn push_attributes(module: &Module, attributes: &[CustomAttribute], out: &mut Vec<Entry<TypeDef>>) {
+    for ca in attributes {
+        push_attribute(module, ca, out);
+    }
+}
+
+/// Pushes an attribute's type and every in-module type its arguments name
+/// (`typeof(T)` arguments and enum types). An argument blob that doesn't
+/// decode names nothing that can be followed.
+fn push_attribute(module: &Module, ca: &CustomAttribute, out: &mut Vec<Entry<TypeDef>>) {
+    out.extend(attribute_type(ca));
+    let Ok(value) = ca.decode(module) else {
+        return;
+    };
+    for argument in value
+        .fixed
+        .iter()
+        .chain(value.named.iter().map(|n| &n.value))
+    {
+        push_attribute_value(module, argument, out);
+    }
+}
+
+fn push_attribute_value(module: &Module, value: &CAValue, out: &mut Vec<Entry<TypeDef>>) {
+    match value {
+        CAValue::Type(Some(name)) => push_serialized_type(module, name, out),
+        CAValue::Enum { type_name, value } => {
+            push_serialized_type(module, type_name, out);
+            push_attribute_value(module, value, out);
+        }
+        CAValue::Boxed(inner) => push_attribute_value(module, inner, out),
+        CAValue::Array {
+            values: Some(values),
+            ..
+        } => {
+            for value in values {
+                push_attribute_value(module, value, out);
+            }
+        }
+        CAValue::Array { values: None, .. }
+        | CAValue::Type(None)
+        | CAValue::Bool(_)
+        | CAValue::Char(_)
+        | CAValue::I1(_)
+        | CAValue::U1(_)
+        | CAValue::I2(_)
+        | CAValue::U2(_)
+        | CAValue::I4(_)
+        | CAValue::U4(_)
+        | CAValue::I8(_)
+        | CAValue::U8(_)
+        | CAValue::R4(_)
+        | CAValue::R8(_)
+        | CAValue::String(_) => {}
+    }
+}
+
+/// Pushes every in-module type a reflection type name mentions, generic
+/// arguments included (``Box`1[[Ns.Dead, App]]`` names ``Box`1`` and
+/// `Ns.Dead`). Each bracket- or comma-separated piece is tried as a type
+/// name; one that is an assembly name or qualifier resolves to nothing.
+fn push_serialized_type(module: &Module, name: &str, out: &mut Vec<Entry<TypeDef>>) {
+    let flush = |piece: &mut String, out: &mut Vec<Entry<TypeDef>>| {
+        let candidate = piece.trim().trim_end_matches(['*', '&']);
+        if !candidate.is_empty() && !candidate.contains('=') {
+            out.extend(
+                module
+                    .resolve_serialized_type(candidate)
+                    .filter(|t| defined_in(module, t)),
+            );
+        }
+        piece.clear();
+    };
+    let mut piece = String::new();
+    let mut chars = name.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                piece.push(c);
+                piece.extend(chars.next());
+            }
+            '[' | ']' | ',' => flush(&mut piece, out),
+            _ => piece.push(c),
         }
     }
+    flush(&mut piece, out);
+}
+
+/// Whether `ty` is defined in `module` (not in a loaded dependency).
+fn defined_in(module: &Module, ty: &Entry<TypeDef>) -> bool {
+    let mut top = ty.clone();
+    loop {
+        let outer = top.get().declaring_type.upgrade();
+        match outer {
+            Some(outer) => top = outer,
+            None => break,
+        }
+    }
+    module.types.contains(&top)
 }
 
 /// Pushes the in-module type(s) an IL token references (and its declaring type).
@@ -239,7 +411,11 @@ fn push_sig(sig: &TypeSig, out: &mut Vec<Entry<TypeDef>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hao::dotnet::entries::{
+        CustomAttributeValue, Event, GenericParamConstraint, Param, Property,
+    };
     use hao::dotnet::il::{Emitter, Instruction, OpCode, Operand};
+    use hao::dotnet::signature::PropertySig;
     use hao::prelude::well_known::SystemType;
     use hao::prelude::*;
 
@@ -516,5 +692,181 @@ mod tests {
         module
             .write()
             .expect("no dangling token — image stays writable");
+    }
+
+    /// A module with an internal `Dead` type and a public `App.P` to hang a
+    /// reference to it on.
+    fn module_with_unreferenced_helper() -> (Module, Entry<TypeDef>, Entry<TypeDef>) {
+        let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let dead = module.add_type(TypeDef::new(
+            TypeAttributes::NotPublic,
+            "Ns",
+            "Dead",
+            Some(object.clone()),
+        ));
+        let program = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "App",
+            "P",
+            Some(object),
+        ));
+        (module, dead, program)
+    }
+
+    fn void_method(name: &str) -> Method {
+        Method::public_static(name, MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ret();
+            }),
+        )
+    }
+
+    fn assert_kept(mut module: Module, what: &str) {
+        assert_eq!(remove_unreachable_types(&mut module), 0, "{what}");
+        assert!(has_type(&module, "Dead"), "{what}");
+        module.write().expect("no dangling reference");
+    }
+
+    /// An in-module attribute type `NsAttr(Type t)` applied as
+    /// `[NsAttr(typeof(Dead))]`: the blob names `Dead`.
+    fn type_argument_attribute(module: &mut Module) -> CustomAttribute {
+        let attribute_base = module.corlib_type(SystemType::Attribute).unwrap();
+        let system_type = module.corlib_type(SystemType::Type).unwrap();
+        let attribute = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "App",
+            "NsAttr",
+            Some(attribute_base),
+        ));
+        let ctor = attribute.add_method(Method::new_ctor(vec![TypeSig::class(system_type)]));
+        let value = CustomAttributeValue::default().arg(CAValue::Type(Some("Ns.Dead".into())));
+        CustomAttribute::new(CustomAttributeCtor::Method(ctor), &value).unwrap()
+    }
+
+    #[test]
+    fn keeps_a_type_named_by_an_attribute_argument() {
+        let (mut module, _, program) = module_with_unreferenced_helper();
+        let attribute = type_argument_attribute(&mut module);
+        program.get_mut().custom_attributes.push(attribute);
+        assert_kept(module, "typeof argument");
+    }
+
+    #[test]
+    fn keeps_a_generic_constraint_type() {
+        let (module, dead, program) = module_with_unreferenced_helper();
+        let method = program.add_method(void_method("M"));
+        method.get_mut().signature.generic_param_count = 1;
+        let mut param = GenericParam::new(0, "T");
+        param
+            .constraints
+            .push(GenericParamConstraint::new(TypeDefOrRef::TypeDef(dead)));
+        method.add_generic_param(param);
+        assert_kept(module, "generic constraint");
+    }
+
+    #[test]
+    fn keeps_property_and_event_types() {
+        let (module, dead, program) = module_with_unreferenced_helper();
+        program.add_property(Property {
+            name: "Value".into(),
+            signature: PropertySig {
+                has_this: true,
+                ty: TypeSig::class(TypeDefOrRef::TypeDef(dead.clone())),
+                params: vec![],
+            },
+            ..Property::default()
+        });
+        assert_kept(module, "property type");
+
+        let (module, dead, program) = module_with_unreferenced_helper();
+        program.add_event(Event {
+            name: "Changed".into(),
+            event_type: Some(TypeDefOrRef::TypeDef(dead)),
+            ..Event::default()
+        });
+        assert_kept(module, "event type");
+    }
+
+    #[test]
+    fn keeps_a_catch_type() {
+        let (module, dead, program) = module_with_unreferenced_helper();
+        program.add_method(
+            Method::public_static("M", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(move |e| {
+                    e.try_catch(
+                        TypeDefOrRef::TypeDef(dead.clone()),
+                        |e| {
+                            e.op(OpCode::Nop);
+                        },
+                        |e| {
+                            e.op(OpCode::Pop);
+                        },
+                    );
+                    e.ret();
+                }),
+            ),
+        );
+        assert_kept(module, "catch type");
+    }
+
+    #[test]
+    fn keeps_parameter_and_generic_parameter_attribute_types() {
+        type AttachAttribute = Box<dyn Fn(&Entry<Method>, CustomAttribute)>;
+        let mut attach: Vec<AttachAttribute> = vec![
+            Box::new(|method, attribute| {
+                let mut param = Param::new(1, "x");
+                param.custom_attributes.push(attribute);
+                method.get_mut().params.push(Entry::new(param));
+            }),
+            Box::new(|method, attribute| {
+                let mut param = Param::new(0, "");
+                param.custom_attributes.push(attribute);
+                method.get_mut().params.push(Entry::new(param));
+            }),
+            Box::new(|method, attribute| {
+                method.get_mut().signature.generic_param_count = 1;
+                let mut param = GenericParam::new(0, "T");
+                param.custom_attributes.push(attribute);
+                method.add_generic_param(param);
+            }),
+        ];
+        for (k, attach) in attach.drain(..).enumerate() {
+            let (mut module, dead, program) = module_with_unreferenced_helper();
+            // `Dead` is the attribute type itself here.
+            let attribute_base = module.corlib_type(SystemType::Attribute).unwrap();
+            dead.get_mut().extends = Some(attribute_base);
+            let ctor = dead.add_method(Method::new_ctor(vec![]));
+            let method = program.add_method(
+                Method::public_static(
+                    "M",
+                    MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+                )
+                .with_body(Emitter::build(|e| {
+                    e.ret();
+                })),
+            );
+            attach(
+                &method,
+                CustomAttribute::without_arguments(CustomAttributeCtor::Method(ctor)),
+            );
+            assert_kept(module, &format!("attribute site {k}"));
+        }
+    }
+
+    #[test]
+    fn friend_assemblies_turn_the_pass_off() {
+        let (mut module, _, _) = module_with_unreferenced_helper();
+        let friend = module
+            .corlib_attribute(SystemRuntimeCompilerServicesType::InternalsVisibleToAttribute)
+            .unwrap();
+        module
+            .assembly
+            .as_ref()
+            .unwrap()
+            .get_mut()
+            .custom_attributes
+            .push(CustomAttribute::without_arguments(friend));
+        assert_kept(module, "InternalsVisibleTo");
     }
 }

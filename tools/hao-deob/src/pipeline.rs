@@ -2,9 +2,8 @@
 //! outcome, the [`Pipeline`] that selects which deobfuscators run, and the
 //! [`deobfuscate`] convenience entry point.
 //!
-//! This mirrors de4dot's `IDeobfuscator` lifecycle: each protector contributes a
-//! [`Deobfuscator`] that first *detects* whether a module is its output and then
-//! *deobfuscates* it. A [`Pipeline`] runs each deobfuscator that detects the
+//! Each protector contributes a [`Deobfuscator`] that first *detects* whether a
+//! module is its output and then *deobfuscates* it. A [`Pipeline`] runs each deobfuscator that detects the
 //! module, then protector-agnostic cleanup over every method.
 //!
 //! ```no_run
@@ -20,7 +19,9 @@
 
 use hao::Module;
 
-use crate::deobfuscators::group::simplify_methods;
+use crate::deobfuscators::group::{
+    default_block_leaves, round_limit_event, simplify_methods_reporting,
+};
 use crate::deobfuscators::Deobfuscator;
 use crate::Result;
 
@@ -231,6 +232,9 @@ pub struct Pipeline {
     deobfuscators: Vec<Registered>,
     /// The ceiling on pipeline re-runs (see [`max_rounds`](Pipeline::max_rounds)).
     max_rounds: u32,
+    /// Whether each round ends with the protector-agnostic block cleanup (see
+    /// [`cleanup`](Pipeline::cleanup)).
+    cleanup: bool,
 }
 
 /// The default pipeline re-run ceiling: enough rounds for one deobfuscator's
@@ -242,6 +246,7 @@ impl Default for Pipeline {
         Self {
             deobfuscators: Vec::new(),
             max_rounds: DEFAULT_MAX_ROUNDS,
+            cleanup: true,
         }
     }
 }
@@ -317,6 +322,16 @@ impl Pipeline {
         self
     }
 
+    /// Whether each round ends with the protector-agnostic block cleanup
+    /// ([`simplify_methods`](crate::simplify_methods): constant folding, branch
+    /// and dispatcher simplification, dead-code and local pruning) over every
+    /// method, protected or not. On by default; turn it off to change only what
+    /// the selected deobfuscators touch (they still run their own cleanup).
+    pub fn cleanup(mut self, enabled: bool) -> Self {
+        self.cleanup = enabled;
+        self
+    }
+
     /// Runs the pipeline over `module`: each deobfuscator that detects the module
     /// (or was added with [`force`](Self::force)) runs in order, then
     /// protector-agnostic cleanup is applied to every method, and the cleaned
@@ -365,9 +380,20 @@ impl Pipeline {
                     changed |= did;
                 }
             }
-            changed |= simplify_methods(&module);
+            if self.cleanup {
+                changed |= simplify_methods_reporting(&module, &default_block_leaves(), progress);
+            }
             round += 1;
-            if !changed || round >= self.max_rounds {
+            if !changed {
+                break;
+            }
+            if round >= self.max_rounds {
+                if self.max_rounds > 1 {
+                    progress.event(&round_limit_event(
+                        format!("pipeline: still changing after {} rounds", self.max_rounds),
+                        "pipeline".to_owned(),
+                    ));
+                }
                 break;
             }
         }
@@ -408,6 +434,45 @@ pub fn deobfuscate(module: Module) -> Result<Module> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A module whose one method computes `1 + 2`, which cleanup folds to `3`.
+    fn module_with_foldable_arithmetic() -> Module {
+        use hao::dotnet::il::{Emitter, OpCode};
+        use hao::prelude::*;
+        let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let program = module.add_static_class("App", "P").unwrap();
+        program.add_method(
+            Method::public_static("M", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+                Emitter::build(|e| {
+                    e.ldc_i4(1).ldc_i4(2).op(OpCode::Add).ret();
+                }),
+            ),
+        );
+        module
+    }
+
+    fn has_add(module: &Module) -> bool {
+        module.all_methods().iter().any(|m| {
+            m.get().body.as_ref().is_some_and(|b| {
+                b.instructions
+                    .iter()
+                    .any(|i| i.opcode == hao::dotnet::il::OpCode::Add)
+            })
+        })
+    }
+
+    #[test]
+    fn cleanup_runs_by_default_and_can_be_turned_off() {
+        let cleaned = Pipeline::new()
+            .run(module_with_foldable_arithmetic())
+            .unwrap();
+        assert!(!has_add(&cleaned), "cleanup folds 1 + 2");
+        let untouched = Pipeline::new()
+            .cleanup(false)
+            .run(module_with_foldable_arithmetic())
+            .unwrap();
+        assert!(has_add(&untouched), "no cleanup, no folding");
+    }
 
     #[test]
     fn builtins_include_confuserex() {

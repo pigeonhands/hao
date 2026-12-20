@@ -1,6 +1,6 @@
 //! Local-variable and `nop` pruning over the [`blocks`](crate::engine::blocks)
 //! graph — the final cosmetic cleanup, run after the value/control-flow passes
-//! reach their fixpoint (de4dot does the same before writing a method back).
+//! reach their fixpoint, just before a method is written back.
 //!
 //! Once dead stores are demoted and dead blocks removed, a flattened method is
 //! typically left with locals nothing references any more (the dispatcher's state
@@ -49,7 +49,8 @@ fn remove_nops(blocks: &mut Blocks) -> bool {
 /// locals are always kept. Returns whether anything changed.
 fn compact_locals(blocks: &mut Blocks) -> bool {
     let n = blocks.locals.len();
-    if n == 0 {
+    // Slots are 16-bit; a body with more (or none) is left alone.
+    if n == 0 || n > usize::from(u16::MAX) {
         return false;
     }
 
@@ -58,6 +59,10 @@ fn compact_locals(blocks: &mut Blocks) -> bool {
     for block in &blocks.blocks {
         for insn in &block.instructions {
             if let Some((_, idx)) = local_ref(insn) {
+                // A slot past the declared locals: malformed, don't renumber.
+                if usize::from(idx) >= n {
+                    return false;
+                }
                 used.insert(idx);
             }
         }
@@ -225,5 +230,19 @@ mod tests {
         });
         let mut blocks = Blocks::from_body(&body);
         assert!(!prune_locals(&mut blocks));
+    }
+
+    /// A malformed body naming a local slot past the declared ones is left as
+    /// it is, not a panic.
+    #[test]
+    fn out_of_range_local_is_left_alone() {
+        let body = Emitter::build(|e| {
+            let _dead = e.declare_local(TypeSig::INT32);
+            e.ldloc(7);
+            e.ret();
+        });
+        let mut blocks = Blocks::from_body(&body);
+        prune_locals(&mut blocks);
+        assert_eq!(blocks.locals.len(), 1);
     }
 }

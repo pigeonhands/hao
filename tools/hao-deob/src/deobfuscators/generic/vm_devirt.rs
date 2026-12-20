@@ -36,7 +36,16 @@ impl Deobfuscator for VmDevirt {
     }
 
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
-        let count = vm::devirtualize(module)?;
+        let report = vm::devirtualize_reporting(module);
+        for (method, why) in &report.skipped {
+            let name = method.get().name.clone();
+            progress.event(&ProgressEvent::custom(
+                vm::SKIPPED_METHOD_EVENT,
+                format!("left {name} virtualized: {why}"),
+                1usize,
+            ));
+        }
+        let count = report.lifted;
         if count == 0 {
             return Ok(false);
         }

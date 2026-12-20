@@ -22,16 +22,21 @@
 //!
 //! Each is behaviour-preserving: a method (or delegate) that does nothing but
 //! forward its arguments to one call or field access is semantically equal to
-//! that access, so redirecting its callers is sound. Only non-virtual forwarders
-//! are recognized, so no virtual dispatch is lost.
+//! that access, so redirecting its callers is sound — when the caller may
+//! reference the target itself (a public forwarder to a private method is
+//! left alone), and keeping a `callvirt` site's null check. Only non-virtual
+//! forwarders are recognized, so no virtual dispatch is lost; a delegate field
+//! whose address is taken (`ldsflda`) is not a constant dispatcher.
 //!
-//! After inlining, a recognized proxy with no remaining token references anywhere
-//! in the module is itself removed ([`remove_dead_field_proxies`]) — a
-//! reference-proxy forwarder on an injected type is swept with that type, but a
-//! field proxy lives on the user's own type, so it must be dropped individually.
+//! After inlining, a recognized field proxy with no remaining token references
+//! anywhere in the module is itself removed ([`remove_dead_field_proxies`]) —
+//! unless another assembly could call it. A reference-proxy forwarder on an
+//! injected type is swept with that type, but a field proxy lives on the
+//! user's own type, so it must be dropped individually.
 
 use std::collections::{HashMap, HashSet};
 
+use crate::engine::access::{accessible_from, method_externally_visible};
 use crate::engine::blocks::Blocks;
 use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
@@ -97,25 +102,57 @@ fn inline_thin_forwarders(module: &Module) -> usize {
 
     let mut inlined = 0usize;
     for method in &methods {
+        let Some(caller_type) = method.get().declaring_type.upgrade() else {
+            continue;
+        };
         method.edit_body(|body| {
             for insn in &mut body.instructions {
-                // A forwarder is always non-virtual, so a `callvirt` to one is
-                // equivalent to a `call` — both call sites can be redirected.
                 if !matches!(insn.opcode, OpCode::Call | OpCode::Callvirt) {
                     continue;
                 }
                 let Operand::Token(MemberToken::Method(callee)) = &insn.operand else {
                     continue;
                 };
-                if let Some((op, target)) = forwarders.get(callee) {
-                    insn.opcode = *op;
-                    insn.operand = Operand::Token(target.clone());
-                    inlined += 1;
+                let Some((inner, target)) = forwarders.get(callee) else {
+                    continue;
+                };
+                // The caller must be allowed to reference the target itself: a
+                // public forwarder to a private method can't be bypassed from
+                // another type.
+                if !accessible_from(target, &caller_type) {
+                    continue;
                 }
+                let Some(opcode) = redirected_opcode(insn.opcode, *inner, target) else {
+                    continue;
+                };
+                insn.opcode = opcode;
+                insn.operand = Operand::Token(target.clone());
+                inlined += 1;
             }
         });
     }
     inlined
+}
+
+/// The opcode a call site `site` (`call`/`callvirt` of a forwarder) becomes
+/// when redirected to the forwarder's inner instruction `inner` on `target`,
+/// or `None` when no single instruction keeps the call's behaviour.
+///
+/// A `callvirt` site null-checks the receiver before the forwarder runs; a
+/// forwarder that reaches its target with `call` doesn't, so the site keeps
+/// `callvirt` — which is only the same call when the target can't be
+/// overridden (an in-module non-virtual method); otherwise it is left alone.
+fn redirected_opcode(site: OpCode, inner: OpCode, target: &MemberToken) -> Option<OpCode> {
+    let instance_target = target.method_sig().is_some_and(|sig| sig.has_this());
+    match (site, inner) {
+        (OpCode::Callvirt, OpCode::Call) if instance_target => match target {
+            MemberToken::Method(method) if !method.get().flags.contains(MethodFlags::Virtual) => {
+                Some(OpCode::Callvirt)
+            }
+            _ => None,
+        },
+        (_, inner) => Some(inner),
+    }
 }
 
 /// If `method` is a thin forwarder — body `ldarg.0 … ldarg.(total-1);
@@ -338,6 +375,11 @@ fn remove_dead_field_proxies(module: &Module, candidates: &[Entry<Method>]) -> u
         if referenced.contains(cand) {
             continue;
         }
+        // Another assembly may call it: it is part of the module's API, not
+        // provably the protector's.
+        if method_externally_visible(cand) {
+            continue;
+        }
         if entry.as_ref().is_some_and(|e| e.ptr_eq(cand)) {
             continue;
         }
@@ -361,11 +403,14 @@ fn inline_delegate_dispatch(module: &Module) -> usize {
     }
     let mut redirected = 0usize;
     for method in module.all_methods() {
+        let Some(caller_type) = method.get().declaring_type.upgrade() else {
+            continue;
+        };
         method.edit_body(|body| {
             let mut blocks = Blocks::from_body(body);
             let mut here = 0usize;
             for block in &mut blocks.blocks {
-                here += rewrite_delegate_calls(&mut block.instructions, &delegates);
+                here += rewrite_delegate_calls(&mut block.instructions, &delegates, &caller_type);
             }
             if here > 0 {
                 redirected += here;
@@ -398,6 +443,13 @@ fn static_delegate_targets(module: &Module) -> HashMap<Entry<Field>, MemberToken
         };
         let code = &body.instructions;
         for (k, insn) in code.iter().enumerate() {
+            // A field whose address is taken can be written through it.
+            if insn.opcode == OpCode::Ldsflda {
+                if let Operand::Token(MemberToken::Field(field)) = &insn.operand {
+                    ineligible.insert(field.clone());
+                }
+                continue;
+            }
             if insn.opcode != OpCode::Stsfld {
                 continue;
             }
@@ -455,6 +507,7 @@ fn delegate_binding(code: &[Instruction], k: usize) -> Option<MemberToken> {
 fn rewrite_delegate_calls(
     code: &mut Vec<Instruction>,
     delegates: &HashMap<Entry<Field>, MemberToken>,
+    caller_type: &Entry<TypeDef>,
 ) -> usize {
     let mut rewritten = 0usize;
     let mut i = 0;
@@ -470,6 +523,7 @@ fn rewrite_delegate_calls(
                 && matches!(code[j].opcode, OpCode::Call | OpCode::Callvirt)
                 && code[j].callee().map(|t| t.name()).as_deref() == Some("Invoke")
                 && code[j].arg_count() == Some(pushes + 1)
+                && accessible_from(&target, caller_type)
             {
                 // The field load is the receiver (bottom of the Invoke's args),
                 // so dropping it and calling the target statically is equivalent.
@@ -572,7 +626,7 @@ mod tests {
     /// get_0(); }`, returning `(module, use_method)`.
     fn module_with_static_field_getter() -> (Module, Entry<Method>) {
         let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
-        let holder = module.add_static_class("App", "P").unwrap();
+        let holder = internal_static_class(&mut module);
         let field = holder.add_field(Field::new(
             FieldFlags::Private | FieldFlags::Static,
             "F",
@@ -599,6 +653,31 @@ mod tests {
         (module, use_m)
     }
 
+    /// An internal `static class App.P`: no other assembly sees its members.
+    fn internal_static_class(module: &mut Module) -> Entry<TypeDef> {
+        let holder = module.add_static_class("App", "P").unwrap();
+        {
+            let mut td = holder.get_mut();
+            td.flags = (td.flags & !TypeAttributes::VisibilityMask) | TypeAttributes::NotPublic;
+        }
+        holder
+    }
+
+    /// A public accessor on a public type is API another assembly may call:
+    /// its callers here are redirected, but the method stays.
+    #[test]
+    fn keeps_an_externally_visible_accessor() {
+        let (module, use_m) = module_with_static_field_getter();
+        let holder = use_m.get().declaring_type.upgrade().unwrap();
+        {
+            let mut td = holder.get_mut();
+            td.flags = (td.flags & !TypeAttributes::VisibilityMask) | TypeAttributes::Public;
+        }
+        assert!(inline_forwarders(&module) >= 1);
+        assert!(method_named(&module, "get_0"), "public API is kept");
+        assert_valid(&module);
+    }
+
     fn method_named(module: &Module, name: &str) -> bool {
         module.all_methods().iter().any(|m| m.get().name == name)
     }
@@ -620,7 +699,7 @@ mod tests {
     fn inlines_and_removes_static_field_setter() {
         // static void set_0(int v) { F = v; }  caller: set_0(3).
         let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
-        let holder = module.add_static_class("App", "P").unwrap();
+        let holder = internal_static_class(&mut module);
         let field = holder.add_field(Field::new(
             FieldFlags::Private | FieldFlags::Static,
             "F",

@@ -26,7 +26,7 @@ pub use inline::Inline;
 pub use mba::Mba;
 pub use proxy_inline::ProxyInline;
 pub use prune_locals::PruneLocals;
-pub use string_decrypt::StringDecrypt;
+pub use string_decrypt::{StringDecrypt, StringDecryptTrusting};
 pub use unflatten::Unflatten;
 pub use unpack::Unpack;
 pub use vm_devirt::VmDevirt;

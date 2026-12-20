@@ -4,8 +4,7 @@
 //! When every argument to a call is known ([`crate::engine::emul`]) and a [`CallResolver`]
 //! recognizes the callee as a pure function, the call is replaced in place by
 //! `pop`s that discard the (now dead) arguments followed by a load of the result.
-//! This is de4dot's `MethodReturnValueInliner`/`StringInliner` mechanism, and the
-//! seam the ConfuserEx constant/string decrypters plug into: a protector-specific
+//! This is the seam the constant/string decrypters plug into: a protector-specific
 //! resolver reproduces the decryption, and this pass does the rewriting.
 
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
@@ -84,9 +83,11 @@ fn try_resolve(
 /// arguments — including methods with branches and (bounded) loops, as numeric
 /// constant decoders use.
 ///
-/// Side-effect freedom is enforced by [`interp::is_interpretable`]: no calls,
-/// field/array access or exception handling, so inlining the returned value is
-/// semantics-preserving.
+/// The body runs in strict purity mode ([`interp::eval_pure`]): a run that
+/// reaches a call with an effect (console output, …), an environment reader
+/// (`Environment.ProcessorCount`, the clock, …), an unmodeled BCL call or a
+/// P/Invoke yields nothing, so a call is only replaced by a value that is a
+/// function of its arguments alone.
 #[derive(Default)]
 pub struct PureMethodResolver;
 
@@ -99,7 +100,7 @@ impl CallResolver for PureMethodResolver {
         if !method.is_static() {
             return None;
         }
-        interp::eval(method.body.as_ref()?, args)
+        interp::eval_pure(method.body.as_ref()?, args)
     }
 }
 

@@ -37,14 +37,23 @@ use hao::dotnet::il::Const;
 
 use crate::prelude::*;
 
+/// The most bytes a packed payload may inflate to by default: far above any
+/// real assembly, far below what a decompression bomb would allocate.
+pub const DEFAULT_MAX_INFLATED_BYTES: usize = 512 << 20;
+
 /// Repeatedly unpacks `module` in place while it is a loader stub, returning how
 /// many layers were peeled (0 if it was never packed). A loop handles the
 /// (unusual) case of an assembly packed more than once.
 pub fn unpack_all(module: &mut Module) -> Result<usize> {
+    unpack_all_with_limit(module, DEFAULT_MAX_INFLATED_BYTES)
+}
+
+/// [`unpack_all`], refusing a payload that inflates past `max_inflated_bytes`.
+pub fn unpack_all_with_limit(module: &mut Module, max_inflated_bytes: usize) -> Result<usize> {
     let mut layers = 0;
     // A sane cap: a real packer nests once, if at all. The cap only guards
     // against a pathological self-referential chain.
-    while layers < 16 && unpack(module)? {
+    while layers < 16 && unpack_with_limit(module, max_inflated_bytes)? {
         layers += 1;
     }
     Ok(layers)
@@ -54,6 +63,11 @@ pub fn unpack_all(module: &mut Module) -> Result<usize> {
 /// recovered inner module and returns `true`; otherwise leaves it untouched and
 /// returns `false`.
 pub fn unpack(module: &mut Module) -> Result<bool> {
+    unpack_with_limit(module, DEFAULT_MAX_INFLATED_BYTES)
+}
+
+/// [`unpack`], refusing a payload that inflates past `max_inflated_bytes`.
+pub fn unpack_with_limit(module: &mut Module, max_inflated_bytes: usize) -> Result<bool> {
     let Some((resource_name, key)) = recognize(module) else {
         return Ok(false);
     };
@@ -63,7 +77,7 @@ pub fn unpack(module: &mut Module) -> Result<bool> {
     // The payload is `encrypt(deflate(module))`: undo the XOR keystream with the
     // recovered key (shared with the encrypt side), then raw-inflate.
     let compressed = lcg_decrypt(&encrypted, key);
-    let payload = raw_inflate(&compressed)?;
+    let payload = raw_inflate(&compressed, max_inflated_bytes)?;
     let inner = Module::from_bytes(&payload)?;
     *module = inner;
     Ok(true)
@@ -201,13 +215,19 @@ fn callee_type_named(callee: &MemberToken, name: &str) -> bool {
 }
 
 /// Raw INFLATE (no zlib/gzip framing, wbits -15), the inverse of hao-obf's
-/// `flate2::write::DeflateEncoder` and of .NET's `DeflateStream`.
-fn raw_inflate(data: &[u8]) -> Result<Vec<u8>> {
-    let mut decoder = DeflateDecoder::new(data);
+/// `flate2::write::DeflateEncoder` and of .NET's `DeflateStream`. Fails rather
+/// than produce more than `max_bytes`.
+fn raw_inflate(data: &[u8], max_bytes: usize) -> Result<Vec<u8>> {
+    let mut decoder = DeflateDecoder::new(data).take(max_bytes as u64 + 1);
     let mut out = Vec::new();
     decoder
         .read_to_end(&mut out)
         .map_err(|e| Error::Deob(format!("compressor: raw inflate failed: {e}")))?;
+    if out.len() > max_bytes {
+        return Err(Error::Deob(format!(
+            "compressor: payload inflates past {max_bytes} bytes"
+        )));
+    }
     Ok(out)
 }
 
@@ -233,6 +253,19 @@ mod tests {
         let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
         enc.write_all(&original).unwrap();
         let compressed = enc.finish().unwrap();
-        assert_eq!(raw_inflate(&compressed).unwrap(), original);
+        assert_eq!(
+            raw_inflate(&compressed, DEFAULT_MAX_INFLATED_BYTES).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn inflating_past_the_limit_fails() {
+        use std::io::Write;
+        let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&vec![0u8; 1 << 20]).unwrap();
+        let compressed = enc.finish().unwrap();
+        assert!(raw_inflate(&compressed, 1 << 16).is_err());
+        assert_eq!(raw_inflate(&compressed, 1 << 20).unwrap().len(), 1 << 20);
     }
 }

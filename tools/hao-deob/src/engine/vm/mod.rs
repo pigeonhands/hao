@@ -38,9 +38,10 @@
 //! and field access — instance (`ldfld`/`stfld`) and static (`ldsfld`/`stsfld`).
 //! Because the VM is type-erased (one `Add` serves every width),
 //! [`infer_local_types`] abstractly interprets the lifted stream to give each
-//! local its CIL width (`int32`/`int64`/`float32`/`float64`); a slot widens only
-//! when a wider value is provably stored into it, so references (which are not
-//! re-typed) keep their historic `int32` slot.
+//! local its CIL type: `int32`/`int64`/`float32`/`float64` for numbers (a slot
+//! widens only when a wider value is provably stored into it), and for
+//! references the type stored into it (a string literal, a constructed class,
+//! a call result, a field or argument), `object` when paths disagree.
 //!
 //! **Not yet handled:** arrays (`newarr`/`ldelem`/`stelem`/`ldlen`), `ldflda`,
 //! `box`/`unbox`, and exception regions. An emitted method that uses any of
@@ -61,8 +62,9 @@ pub(crate) mod isa;
 pub(crate) mod model;
 
 use self::isa::{call_flags, Lcg, OperandCipher, TagPermutation, VmInstr, OPCODE_COUNT};
+use crate::engine::blocks::method_arg_types;
 use crate::prelude::*;
-use hao::dotnet::entries::{Entry, Method, TypeDef};
+use hao::dotnet::entries::{Entry, Method, TypeDef, TypeDefOrRef};
 use hao::dotnet::il::{Const, EmitLabel, Emitter};
 use hao::dotnet::signature::TypeSig;
 
@@ -93,31 +95,50 @@ struct VmTables {
 /// original CIL onto each stub. A no-op (returns 0) on a module with no VM
 /// interpreter ([`present`]). The now-dead interpreter type is left for the
 /// scaffolding cleanup (the [`VmDevirt`](crate::deobfuscators::generic::VmDevirt)
-/// leaf drops it).
+/// leaf drops it). A method that can't be decoded or lifted keeps its stub (see
+/// [`devirtualize_reporting`]).
 pub fn devirtualize(module: &mut Module) -> Result<usize> {
+    Ok(devirtualize_reporting(module).lifted)
+}
+
+/// The [`ProgressEvent::Custom`] kind reported for a virtualized method that
+/// was left as a stub.
+pub const SKIPPED_METHOD_EVENT: &str = "vm-method-skipped";
+
+/// What [`devirtualize_reporting`] did.
+#[derive(Debug, Default)]
+pub struct DevirtualizeReport {
+    /// How many stubs got their original CIL back.
+    pub lifted: usize,
+    /// The stubs left in place, with why: their bytecode didn't decode or
+    /// lift (malformed or of an unknown shape).
+    pub skipped: Vec<(Entry<Method>, String)>,
+}
+
+/// [`devirtualize`], reporting each method it had to leave virtualized
+/// instead of failing the whole run.
+pub fn devirtualize_reporting(module: &mut Module) -> DevirtualizeReport {
+    let mut report = DevirtualizeReport::default();
     let Some(haovm) = find_haovm(module) else {
-        return Ok(0);
+        return report;
     };
     let Some(tables) = recover_tables(&haovm) else {
-        return Ok(0);
+        return report;
     };
     // Soundness gate: only devirtualize a VM whose per-handler semantics we can
     // fully recover by analysing its dispatch (rather than assuming hao-obf's
     // opcode order). A single unrecognized handler leaves the whole VM
-    // virtualized rather than risking a mis-lift. The recovered model mirrors the
-    // canonical indices the hardcoded decoder uses, so this is a confidence check
-    // today and the decode source after the C3b switch-over.
+    // virtualized rather than risking a mis-lift.
     let Some(semantics) = model::recover_model(&haovm) else {
-        return Ok(0);
+        return report;
     };
     if !semantics.is_complete() {
-        return Ok(0);
+        return report;
     }
 
     let perm = TagPermutation::from_inverse_table(tables.opmap);
     let blob = tables.lcg.decrypt(&tables.code);
 
-    let mut count = 0;
     for (id, method) in find_stubs(module, &haovm) {
         let Some(&start) = tables.entries.get(id as usize) else {
             continue;
@@ -127,16 +148,26 @@ pub fn devirtualize(module: &mut Module) -> Result<usize> {
             .get(id as usize + 1)
             .copied()
             .unwrap_or(blob.len() as u32);
-        let slice = blob
+        let lifted = blob
             .get(start as usize..end as usize)
-            .ok_or_else(|| Error::Deob(format!("vm: method {id} blob range out of bounds")))?;
-        let decoded = model::decode_all(slice, &perm, &tables.cipher, &semantics)
-            .map_err(|e| Error::Deob(format!("vm: decoding method {id} failed: {e}")))?;
-        let body = lift(&decoded, start, &tables)?;
-        method.get_mut().body = Some(body);
-        count += 1;
+            .ok_or_else(|| format!("method {id}: blob range {start}..{end} out of bounds"))
+            .and_then(|slice| {
+                model::decode_all(slice, &perm, &tables.cipher, &semantics)
+                    .map_err(|e| format!("method {id}: decoding failed: {e}"))
+            })
+            .and_then(|decoded| {
+                let arg_types = method_arg_types(&method.get());
+                lift(&decoded, start, &tables, &arg_types).map_err(|e| format!("method {id}: {e}"))
+            });
+        match lifted {
+            Ok(body) => {
+                method.get_mut().body = Some(body);
+                report.lifted += 1;
+            }
+            Err(why) => report.skipped.push((method, why)),
+        }
     }
-    Ok(count)
+    report
 }
 
 /// Whether a VM interpreter — hao-obf's or any structurally-equivalent one — is
@@ -163,7 +194,7 @@ pub fn remove_interpreter(module: &mut Module) -> bool {
             return false; // self-references vanish with the type
         }
         let mut refs = Vec::new();
-        crate::engine::deadcode::collect_type_refs(&t, &mut refs);
+        crate::engine::deadcode::collect_type_refs(module, &t, &mut refs);
         refs.into_iter().any(|r| r == haovm)
     });
     if referenced {
@@ -585,7 +616,12 @@ fn calls_run(insn: &Instruction, vm_ns: &str, vm_name: &str, run_names: &[String
 /// inverse of the compiler's `translate`. `start` is the method's base offset in
 /// the blob, so a branch's absolute blob-offset operand maps to the local
 /// instruction it targets.
-fn lift(decoded: &[(u32, VmInstr)], start: u32, tables: &VmTables) -> Result<MethodBody> {
+fn lift(
+    decoded: &[(u32, VmInstr)],
+    start: u32,
+    tables: &VmTables,
+    arg_types: &[TypeSig],
+) -> Result<MethodBody> {
     // Absolute blob offset -> instruction index within this method.
     let offset_to_index: HashMap<u32, usize> = decoded
         .iter()
@@ -594,10 +630,11 @@ fn lift(decoded: &[(u32, VmInstr)], start: u32, tables: &VmTables) -> Result<Met
         .collect();
     let n = decoded.len();
 
-    // Locals: declare max-index-plus-one slots. The modeled value types are
-    // int32 and int64, so infer each slot's width (`int`/`long`) by abstract
-    // interpretation of the lifted stream; anything that isn't provably a long
-    // falls back to `int32` (the historic behavior).
+    // Locals: declare max-index-plus-one slots, each typed by abstract
+    // interpretation of the lifted stream: `int32`/`int64`/`float32`/`float64`
+    // for numbers, the reference type stored into it for references (`object`
+    // when paths disagree or only `null` is stored), `int32` for a slot never
+    // stored.
     let num_locals = decoded
         .iter()
         .filter_map(|(_, vm)| match vm {
@@ -606,15 +643,18 @@ fn lift(decoded: &[(u32, VmInstr)], start: u32, tables: &VmTables) -> Result<Met
         })
         .max()
         .unwrap_or(0);
-    let local_types = infer_local_types(decoded, start, tables, num_locals);
+    let args: Vec<Abt> = arg_types.iter().map(abt_of_typesig).collect();
+    let local_types = infer_local_types(decoded, start, tables, &args, num_locals);
 
     let mut e = Emitter::new();
-    for kind in &local_types {
+    for kind in local_types {
         e.declare_local(match kind {
             Abt::I64 => TypeSig::INT64,
             Abt::R4 => TypeSig::FLOAT32,
             Abt::R8 => TypeSig::FLOAT64,
-            _ => TypeSig::INT32,
+            Abt::Ref(ty) => ty,
+            Abt::Null | Abt::Object => TypeSig::OBJECT,
+            Abt::Unset | Abt::I32 => TypeSig::INT32,
         });
     }
     let labels: Vec<EmitLabel> = (0..n).map(|_| e.label()).collect();
@@ -634,25 +674,44 @@ fn lift(decoded: &[(u32, VmInstr)], start: u32, tables: &VmTables) -> Result<Met
     Ok(e.finish())
 }
 
-/// The CIL stack width of a value, for local-type inference. The VM models two
-/// integer widths; a value that isn't provably a `long` is treated as `I32` (so
-/// references, which the devirtualizer does not yet re-type, keep their historic
-/// `int32` slot).
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The CIL stack type of a value, for local-type inference: the VM's numeric
+/// widths, or a reference.
+#[derive(Clone, PartialEq, Eq)]
 enum Abt {
+    /// Nothing stored yet (a local's starting point).
+    Unset,
     I32,
     I64,
     R4,
     R8,
+    /// The `null` literal: fits any reference type.
+    Null,
+    /// A reference of this type.
+    Ref(TypeSig),
+    /// A reference whose paths disagree on its type.
+    Object,
 }
 
 impl Abt {
-    /// The result width of a binary op. For well-typed CIL both operands share a
-    /// width, so a merge only matters at join points; the wider/floatier wins so
-    /// a slot written on one path as `long`/float keeps that width.
-    fn widen(self, other: Abt) -> Abt {
+    fn is_reference(&self) -> bool {
+        matches!(self, Abt::Null | Abt::Ref(_) | Abt::Object)
+    }
+
+    /// The type of a value that is `self` on one path and `other` on another.
+    /// For well-typed CIL both share a kind, so a merge only matters at join
+    /// points: the wider/floatier number wins, so a slot written on one path as
+    /// `long`/float keeps that width; references of different types meet at
+    /// `object`, and `null` takes the other side's type.
+    fn widen(&self, other: &Abt) -> Abt {
         use Abt::*;
         match (self, other) {
+            (Unset, x) | (x, Unset) => x.clone(),
+            (Null, x) | (x, Null) if x.is_reference() => x.clone(),
+            (Ref(a), Ref(b)) if a == b => Ref(a.clone()),
+            (a, b) if a.is_reference() && b.is_reference() => Object,
+            // A number meeting a reference is unbalanced IL; keep the number.
+            (a, b) if a.is_reference() => b.clone(),
+            (a, b) if b.is_reference() => a.clone(),
             (R8, _) | (_, R8) => R8,
             (R4, _) | (_, R4) => R4,
             (I64, _) | (_, I64) => I64,
@@ -661,15 +720,41 @@ impl Abt {
     }
 }
 
-/// The width of a `TypeSig`: `long`/`ulong` are 64-bit, everything else is
-/// treated as 32-bit (the only widths the VM distinguishes).
+/// The stack type of a value of `ty`: `long`/`ulong` are 64-bit, floats keep
+/// their width, references keep their type (a generic parameter is an
+/// `object`), and every other value is a 32-bit integer.
 fn abt_of_typesig(ty: &TypeSig) -> Abt {
     use hao::dotnet::signature::PrimitiveType as P;
     match ty {
         TypeSig::Primitive(P::I8) | TypeSig::Primitive(P::U8) => Abt::I64,
         TypeSig::Primitive(P::R4) => Abt::R4,
         TypeSig::Primitive(P::R8) => Abt::R8,
+        TypeSig::Primitive(P::String) | TypeSig::Primitive(P::Object) => Abt::Ref(ty.clone()),
+        TypeSig::Class(_) | TypeSig::SzArray(_) | TypeSig::Array { .. } => Abt::Ref(ty.clone()),
+        TypeSig::GenericInst { generic, .. } if matches!(**generic, TypeSig::Class(_)) => {
+            Abt::Ref(ty.clone())
+        }
+        TypeSig::Var(_) | TypeSig::MVar(_) => Abt::Object,
+        TypeSig::Modified { ty, .. } => abt_of_typesig(ty),
         _ => Abt::I32,
+    }
+}
+
+/// The type `newobj` of `ctor` pushes: its declaring type, a class unless it
+/// resolves to a value type; `object` when the type can't be named.
+fn constructed_abt(ctor: &MemberToken) -> Abt {
+    let Some(declaring) = ctor.declaring_type() else {
+        return Abt::Object;
+    };
+    let is_value_type = match &declaring {
+        TypeDefOrRef::TypeDef(t) => Some(t.get().is_value_type()),
+        TypeDefOrRef::TypeRef(r) => r.get().resolve().map(|t| t.get().is_value_type()),
+        TypeDefOrRef::TypeSpec(_) => None,
+    };
+    match is_value_type {
+        Some(false) => Abt::Ref(TypeSig::Class(declaring)),
+        Some(true) => Abt::Ref(TypeSig::ValueType(declaring)),
+        None => Abt::Object,
     }
 }
 
@@ -700,6 +785,7 @@ fn transfer(
     stack: &mut Vec<Abt>,
     vm: &VmInstr,
     tables: &VmTables,
+    args: &[Abt],
     locals: &mut [Abt],
 ) -> (bool, Vec<u32>) {
     use VmInstr as V;
@@ -710,25 +796,23 @@ fn transfer(
             pop(stack);
         }
         V::Dup => {
-            let t = *stack.last().unwrap_or(&Abt::I32);
+            let t = stack.last().cloned().unwrap_or(Abt::I32);
             stack.push(t);
         }
-        // A null reference is modeled as `int32` for slot purposes (references are
-        // not re-typed; this matches the historic all-`int32` behavior).
-        V::LdNull => stack.push(Abt::I32),
+        V::LdNull => stack.push(Abt::Null),
         V::LdcI4(_) => stack.push(Abt::I32),
         V::LdcI8(_) => stack.push(Abt::I64),
         V::LdcR4(_) => stack.push(Abt::R4),
         V::LdcR8(_) => stack.push(Abt::R8),
-        V::Ldarg(_) => stack.push(Abt::I32), // outer signature is int(int…)
+        V::Ldarg(n) => stack.push(args.get(*n as usize).cloned().unwrap_or(Abt::I32)),
         V::Starg(_) => {
             pop(stack);
         }
-        V::Ldloc(n) => stack.push(*locals.get(*n as usize).unwrap_or(&Abt::I32)),
+        V::Ldloc(n) => stack.push(locals.get(*n as usize).cloned().unwrap_or(Abt::I32)),
         V::Stloc(n) => {
             let t = pop(stack);
             if let Some(slot) = locals.get_mut(*n as usize) {
-                *slot = slot.widen(t);
+                *slot = slot.widen(&t);
             }
         }
         // Binary arithmetic/bitwise: result width is the wider operand's.
@@ -744,7 +828,7 @@ fn transfer(
         | V::Xor => {
             let b = pop(stack);
             let a = pop(stack);
-            stack.push(a.widen(b));
+            stack.push(a.widen(&b));
         }
         // Shifts: the count (int32) is discarded; the result width is the value's.
         V::Shl | V::Shr | V::ShrUn => {
@@ -819,7 +903,11 @@ fn transfer(
             }
             if flags & call_flags::PUSH_RESULT != 0 {
                 let width = if flags & call_flags::IS_CTOR != 0 {
-                    Abt::I32 // a constructed reference
+                    tables
+                        .methods
+                        .get(*method as usize)
+                        .map(constructed_abt)
+                        .unwrap_or(Abt::Object)
                 } else {
                     tables
                         .methods
@@ -855,8 +943,7 @@ fn transfer(
             pop(stack);
             pop(stack);
         }
-        // A string literal is a reference, modeled as int32 for slot purposes.
-        V::Ldstr(_) => stack.push(Abt::I32),
+        V::Ldstr(_) => stack.push(Abt::Ref(TypeSig::STRING)),
     }
     (true, vec![])
 }
@@ -870,24 +957,25 @@ fn merge_stacks(existing: &[Abt], incoming: &[Abt]) -> Option<Vec<Abt>> {
     let merged: Vec<Abt> = existing
         .iter()
         .zip(incoming)
-        .map(|(&a, &b)| a.widen(b))
+        .map(|(a, b)| a.widen(b))
         .collect();
     (merged != existing).then_some(merged)
 }
 
-/// Infers each local slot's width (`int32`/`int64`) by abstract interpretation of
-/// the decoded stream. A slot is `int64` only if a `long` is provably stored into
-/// it; everything else stays `int32`. The outer loop re-runs the stack dataflow
+/// Infers each local slot's type by abstract interpretation of the decoded
+/// stream: the merge ([`Abt::widen`]) of everything stored into it. The outer
+/// loop re-runs the stack dataflow
 /// until local widths stabilize, so a `ldloc` processed before the `stloc` that
 /// widens its slot still gets the widened type.
 fn infer_local_types(
     decoded: &[(u32, VmInstr)],
     start: u32,
     tables: &VmTables,
+    args: &[Abt],
     num_locals: usize,
 ) -> Vec<Abt> {
     let n = decoded.len();
-    let mut locals = vec![Abt::I32; num_locals];
+    let mut locals = vec![Abt::Unset; num_locals];
     if n == 0 {
         return locals;
     }
@@ -906,7 +994,8 @@ fn infer_local_types(
             let Some(mut stack) = entry[i].clone() else {
                 continue;
             };
-            let (fall_through, targets) = transfer(&mut stack, &decoded[i].1, tables, &mut locals);
+            let (fall_through, targets) =
+                transfer(&mut stack, &decoded[i].1, tables, args, &mut locals);
             let mut succs: Vec<usize> = Vec::new();
             if fall_through && i + 1 < n {
                 succs.push(i + 1);

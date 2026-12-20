@@ -26,8 +26,8 @@
 //!
 //! The analysis is parametric over the lattice only through [`Lattice::merge`] and
 //! the emulator transfer function; the worklist, the state threading and the
-//! join-at-edges logic are value-agnostic. A later precision upgrade — de4dot's
-//! per-bit "valid mask", or full symbolic expressions — slots in by enriching the
+//! join-at-edges logic are value-agnostic. A later precision upgrade — a per-bit
+//! "valid mask", or full symbolic expressions — slots in by enriching the
 //! value domain and its join *without touching the fixpoint*:
 //!
 //! - today a slot is concrete-or-`Unknown` ([`Value`]), and two differing
@@ -44,7 +44,9 @@
 
 use std::collections::VecDeque;
 
-use crate::engine::blocks::{Block, BlockId, Blocks};
+use hao::dotnet::il::OpCode;
+
+use crate::engine::blocks::{Block, BlockId, Blocks, HandlerEntryStack};
 use crate::engine::emul::Emulator;
 use crate::engine::value::Value;
 
@@ -199,14 +201,75 @@ impl State {
         e
     }
 
-    /// Reads an emulator's stack/args/locals back into an abstract state (every
-    /// concrete value becomes a `Reached` cell) — the exit state of a block.
+    /// Reads an emulator's stack/args/locals back into an abstract state — the
+    /// exit state of a block. A reference to shared mutable storage (an array,
+    /// object, native object or a pointer into one) becomes ⊤: the emulator
+    /// mutates such storage in place, so a block run later from the same
+    /// state would see, and change, what this path stored (see
+    /// [`opaque_if_shared`]).
     pub fn from_emulator(e: &Emulator) -> Self {
+        let cell = |v: &Value| Lattice::known(opaque_if_shared(v));
         Self {
-            stack: e.stack.iter().cloned().map(Lattice::known).collect(),
-            args: e.args().iter().cloned().map(Lattice::known).collect(),
-            locals: e.locals().iter().cloned().map(Lattice::known).collect(),
+            stack: e.stack.iter().map(cell).collect(),
+            args: e.args().iter().map(cell).collect(),
+            locals: e.locals().iter().map(cell).collect(),
         }
+    }
+
+    /// The state at a `leave` target: the stack is empty and every argument
+    /// and local is ⊤, since a `finally` handler the `leave` runs on its way
+    /// may have changed any of them.
+    fn after_leave(&self) -> Self {
+        Self {
+            stack: Vec::new(),
+            args: vec![Lattice::top(); self.args.len()],
+            locals: vec![Lattice::top(); self.locals.len()],
+        }
+    }
+}
+
+/// `value`, or [`Value::Unknown`] when it refers to storage the emulator
+/// mutates in place and shares by reference (its `Rc`): an array, an object, a
+/// native object, a box that can be written through, or a pointer into one.
+/// A state stored at a block boundary must not hold such a reference — it
+/// would alias the storage of every other state cloned from it, so a store on
+/// one path would show on another, and comparing two states by reference
+/// identity would miss the change. Immutable values (numbers, strings, a
+/// box of a number) and slot references (`LocalRef`/`ArgRef`/`StaticRef`,
+/// which name a slot of the state itself) are kept.
+fn opaque_if_shared(value: &Value) -> Value {
+    if is_shared_storage(value) {
+        Value::Unknown
+    } else {
+        value.clone()
+    }
+}
+
+/// Whether `value` refers to storage the emulator mutates in place (see
+/// [`opaque_if_shared`]).
+fn is_shared_storage(value: &Value) -> bool {
+    match value {
+        Value::Array(_)
+        | Value::ElemRef(..)
+        | Value::BytePtr(..)
+        | Value::Native(_)
+        | Value::Object(_)
+        | Value::FieldRef(..)
+        | Value::BoxRef(_)
+        | Value::TypedRef(_) => true,
+        // A box of a struct holds the struct's (mutable) object.
+        Value::Boxed(boxed) => is_shared_storage(&boxed.value),
+        Value::Unknown
+        | Value::Null
+        | Value::I32(_)
+        | Value::I64(_)
+        | Value::F64(..)
+        | Value::Str(_)
+        | Value::Encoding(_)
+        | Value::LocalRef(_)
+        | Value::ArgRef(_)
+        | Value::StaticRef(_)
+        | Value::Bcl(_) => false,
     }
 }
 
@@ -248,12 +311,37 @@ pub fn analyze(blocks: &Blocks, entry: State) -> Analysis {
     if n == 0 {
         return Analysis { entry_states };
     }
-    entry_states[0] = Some(entry);
-
     let mut queued = vec![false; n];
     let mut work: VecDeque<BlockId> = VecDeque::new();
-    work.push_back(0);
-    queued[0] = true;
+
+    // An exception handler is entered by the runtime from anywhere in its
+    // protected region, so it starts from ⊤ locals and arguments, with the
+    // exception object (⊤) on the stack where one is pushed.
+    for (handler, stack) in blocks.handler_entries() {
+        if handler >= n {
+            continue;
+        }
+        let mut seeded = State::entry(entry.args.len(), entry.locals.len());
+        if stack == HandlerEntryStack::Exception {
+            seeded.stack.push(Lattice::top());
+        }
+        entry_states[handler] = Some(match &entry_states[handler] {
+            Some(cur) => cur.merge(&seeded),
+            None => seeded,
+        });
+        if !queued[handler] {
+            queued[handler] = true;
+            work.push_back(handler);
+        }
+    }
+    entry_states[0] = Some(match &entry_states[0] {
+        Some(cur) => cur.merge(&entry),
+        None => entry,
+    });
+    if !queued[0] {
+        queued[0] = true;
+        work.push_front(0);
+    }
 
     while let Some(b) = work.pop_front() {
         queued[b] = false;
@@ -261,7 +349,10 @@ pub fn analyze(blocks: &Blocks, entry: State) -> Analysis {
         let state = entry_states[b]
             .clone()
             .expect("a queued block has an entry state");
-        let exit = transfer(&blocks.blocks[b], &state);
+        let mut exit = transfer(&blocks.blocks[b], &state);
+        if ends_in_leave(&blocks.blocks[b]) {
+            exit = exit.after_leave();
+        }
 
         for s in successors(&blocks.blocks[b]) {
             if s >= n {
@@ -295,6 +386,14 @@ fn transfer(block: &Block, entry: &State) -> State {
     State::from_emulator(&e)
 }
 
+/// Whether `block` exits its protected region with `leave`.
+fn ends_in_leave(block: &Block) -> bool {
+    block
+        .instructions
+        .last()
+        .is_some_and(|i| matches!(i.opcode, OpCode::Leave | OpCode::Leave_S))
+}
+
 /// A block's successors: its fall-through edge, then its explicit targets.
 fn successors(block: &Block) -> impl Iterator<Item = BlockId> + '_ {
     block
@@ -307,7 +406,7 @@ fn successors(block: &Block) -> impl Iterator<Item = BlockId> + '_ {
 mod tests {
     use super::*;
     use crate::engine::blocks::Blocks;
-    use hao::dotnet::il::{Emitter, OpCode};
+    use hao::dotnet::il::Emitter;
     use hao::dotnet::signature::TypeSig;
 
     #[test]
@@ -443,5 +542,70 @@ mod tests {
         let analysis = analyze(&blocks, State::entry(0, blocks.locals.len()));
         assert!(analysis.entry(0).is_some());
         assert!(analysis.entry(1).is_none(), "the dead block stays ⊥");
+    }
+
+    /// An array stored on one path must not show up on another: the state at a
+    /// block boundary holds no reference to emulator-owned storage.
+    #[test]
+    fn arrays_do_not_cross_block_boundaries() {
+        let body = Emitter::build(|e| {
+            let b = e.declare_local(TypeSig::sz_array(TypeSig::INT32));
+            let join = e.label();
+            // `new int[1]`; the emulator needs no element-type token.
+            e.ldc_i4(1);
+            e.emit(hao::dotnet::il::Instruction::new(
+                OpCode::Newarr,
+                hao::dotnet::il::Operand::None,
+            ));
+            e.stloc(b);
+            e.ldarg(0);
+            e.branch(OpCode::Brfalse, join);
+            e.ldloc(b);
+            e.ldc_i4(0);
+            e.ldc_i4(1);
+            e.op(OpCode::Stelem_I4);
+            e.mark(join);
+            e.ldloc(b);
+            e.op(OpCode::Pop);
+            e.ret();
+        });
+        let blocks = Blocks::from_body(&body);
+        let analysis = analyze(&blocks, State::entry(1, blocks.locals.len()));
+        let join = analysis
+            .entry(blocks.blocks.len() - 1)
+            .expect("join reached");
+        assert_eq!(join.locals[0], Lattice::top());
+    }
+
+    /// A catch handler starts from ⊤ locals with the exception on the stack,
+    /// and a `leave` target sees ⊤ locals (a `finally` may have run).
+    #[test]
+    fn handlers_and_leave_targets_start_from_top() {
+        let body = Emitter::build(|e| {
+            let x = e.declare_local(TypeSig::INT32);
+            let (try_start, handler_start, end) = (e.label(), e.label(), e.label());
+            e.ldc_i4(0);
+            e.stloc(x);
+            e.mark(try_start);
+            e.ldc_i4(1);
+            e.stloc(x);
+            e.branch(OpCode::Leave, end);
+            e.mark(handler_start);
+            e.ldc_i4(2);
+            e.stloc(x);
+            e.op(OpCode::Endfinally);
+            e.mark(end);
+            e.exception_handler(None, try_start, handler_start, handler_start, end);
+            e.ldloc(x);
+            e.ret();
+        });
+        let blocks = Blocks::from_body(&body);
+        let analysis = analyze(&blocks, State::entry(0, blocks.locals.len()));
+        // Blocks: 0 = `x = 0`, 1 = try, 2 = finally, 3 = after.
+        let handler = analysis.entry(2).expect("the finally handler is analyzed");
+        assert_eq!(handler.locals[0], Lattice::top());
+        assert!(handler.stack.is_empty());
+        let after = analysis.entry(3).expect("the leave target is reached");
+        assert_eq!(after.locals[0], Lattice::top());
     }
 }

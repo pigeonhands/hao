@@ -25,11 +25,8 @@ reflect = ["dep:facet", "hao/reflect"]
 # hao-obf is a *dev*-only dependency: the round-trip tests use it to produce
 # obfuscated sample assemblies to deobfuscate. The hao-deob library itself does
 # NOT depend on hao-obf — it reverse-engineers the formats it reverses (the VM
-# ISA in `passes::vm_isa`), so the two crates stay independent adversaries.
+# ISA in `engine::vm::isa`), so the two crates stay independent adversaries.
 hao-obf = { version = "0.0.5", path = "../hao-obf" }
-# For asserting the compressor's packed payload is encrypted (not a standalone
-# raw-DEFLATE stream) in the round-trip test.
-flate2 = "1"
 
 [package.metadata.docs.rs]
 all-features = true

@@ -34,8 +34,12 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       reusing the `emul` emulator as the per-block transfer function. A sound value lattice over
       `Value` joins at merge points — equal constants survive, anything differing (or `⊔ Unknown`)
       collapses to `Unknown` — so a value is recovered only when provably constant on *all* paths
-      into a block. The lattice is the documented extension point for a future masked/symbolic
-      domain (only its `merge` and the emulator change; the worklist stays as-is)
+      into a block. Exception handlers start from unknown locals (the runtime enters them from
+      anywhere in their `try`), a `leave` target sees unknown locals (a `finally` may have run),
+      and references to arrays/objects never cross a block boundary (the emulator mutates them in
+      place, so one path's stores would leak into another's state). The lattice is the documented
+      extension point for a future masked/symbolic domain (only its `merge` and the emulator
+      change; the worklist stays as-is)
 - [x] control-flow simplification (`cflow`): resolve statically-known branches/switches —
       including two-operand comparison branches (`beq`/`bne.un`/`bge`/`bgt`/`ble`/`blt` and their
       unsigned forms) — and remove dead blocks, to a fixpoint; plus a **cross-block** constant-branch
@@ -49,7 +53,15 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       per block/edge)
 - [x] the configurable `Pipeline` of `Deobfuscator`s (detect → per-method passes → cleanup)
 - [x] pure-call inlining (`inline`) and peephole cleanup (`cleanup`: constant folding, dead
-      stores, push/pop)
+      stores, push/pop). Inlining and string decryption run the callee in `hao-vm`'s strict
+      purity mode: a call whose run prints, reads the environment, or reaches an unmodeled BCL
+      call or P/Invoke is left in place
+- [x] static folding (`engine::constants`): every `.cctor` runs once, in CLR order (a type is
+      initialized on first use, so a dependency's `.cctor` runs first and is not rerun), in
+      strict purity mode. A static is folded only when its initializer completed, nothing writes
+      it at runtime, and no other assembly can assign it (public statics of visible types are left
+      alone, except on a recognised protector's own injected types); a static array is folded
+      only when its reference is used for nothing but element reads and `ldlen`
 - [x] faint-local elimination (`engine::faint`): removes a local whose value is never observed —
       a control-flow-flattening **state register** left behind as a dead self-referential chain
       (`num ^= c; …`, read only to compute its own next value). A dependency-graph (not flow-
@@ -61,7 +73,9 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       two-variable MBA identities structurally — `(a^b)+2(a&b)→a+b`, `(a&b)+(a^b)→a|b`,
       `(a|b)−(a^b)→a&b`, `(a|b)−(a&b)→a^b` — regardless of operand order or nesting, and re-emits
       minimal IL. Every rewrite is a mod-2³² identity, sound on any matching code (no obfuscator
-      cooperation assumed)
+      cooperation assumed); only `int32`-like arguments and locals are lifted (types come from the
+      method signature the engine records on `Blocks::arg_types`), so `long`, native-int and float
+      arithmetic is never rewritten
 - [x] local/`nop` pruning (`locals`): after the fixpoint, drop locals nothing references any
       more (renumbering the survivors) and remove residual `nop`s — pinned (`fixed`) locals kept
 - [x] proxy restoration (`engine::proxies`): static and non-virtual instance thin forwarders,
@@ -70,14 +84,22 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       `ldsfld`/`stsfld`/`ldfld`/`stfld`), all rewritten back to the direct call or field
       instruction — including delegate-based reference proxies, where the call site is folded
       through the forwarder and its hidden delegate all the way to the real target. A field proxy
-      left dead on the user's own type (where no whole-type removal would reach it) is then dropped
+      left dead on the user's own type (where no whole-type removal would reach it) is then dropped,
+      unless another assembly could call it (public API is kept). A call site is redirected only
+      when its type may access the target (no `MethodAccessException` for a private target), a
+      `callvirt` site keeps its null check, and a delegate field whose address is taken
+      (`ldsflda`) is never treated as a constant dispatcher
 - [x] reachability-based dead-type removal (`engine::deadcode`): drops non-visible helper types
-      left unreferenced after inlining; never touches visible/referenced types
+      left unreferenced after inlining; never touches visible/referenced types. References
+      include attribute arguments (`typeof`, enum types), generic constraints, properties, events,
+      catch types and parameter/return/generic-parameter attributes; an assembly with
+      `[InternalsVisibleTo]` friends is left alone
 - [x] whole-assembly unpacking (`engine::compressor`), best-effort: recognizes a compressor/packer
       loader stub by its call sequence (`GetManifestResourceStream("payload")` → `DeflateStream`
       decompress → `Assembly.Load` → invoke) and, when the LCG `key` is a readable literal in the
       loader's decrypt loop, XOR-**decrypts** the payload, raw-INFLATEs it and replaces the stub
-      with the recovered inner module. hao-obf now emits the key as a value-preserving arithmetic
+      with the recovered inner module (refusing a payload that inflates past
+      `DEFAULT_MAX_INFLATED_BYTES`, 512 MiB; `unpack_with_limit` takes another cap). hao-obf now emits the key as a value-preserving arithmetic
       chain rather than a plaintext `ldc.i4`, so static recovery no longer reads it and the stub is
       left intact — the obfuscator and deobfuscator are independent adversaries, and the obf is not
       shaped to be unpackable
@@ -103,9 +125,12 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       integer core — 32- and 64-bit (`ldc.i8`, `conv.*`,
       long arithmetic) — floating point (`ldc.r4`/`ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`), calls,
       `ldstr` and field access (`ldfld`/`stfld`/`ldsfld`/`stsfld`); each recovered local's width
-      (`int32`/`int64`/`float32`/`float64`) is inferred by abstract interpretation of the lifted
-      stream. Recovery is all-or-nothing: a handler whose semantics can't be recovered, an unmodeled
-      opcode, or an out-of-range operand leaves the VM virtualized rather than mis-lifting it
+      (`int32`/`int64`/`float32`/`float64`, or for a reference the type stored into it, `object`
+      when paths disagree) is inferred by abstract interpretation of the lifted stream. A handler whose semantics can't be recovered leaves the whole VM virtualized rather
+      than mis-lifting it; a single method whose bytecode doesn't decode or lift (an unmodeled
+      opcode, an out-of-range operand or offset) keeps its stub and is reported as a
+      `vm-method-skipped` progress event, while the other methods are still lifted (the interpreter
+      then stays, since a stub still uses it)
 - [x] symbol recovery (`engine::rename`): restore original names from an hao-obf `symbols.map`
 - [x] ConfuserEx: detection + switch control-flow unflattening (non-predicate mode)
 - [ ] ConfuserEx: string + constant decryption, predicate/keyed flattening, resource decryption,
@@ -147,7 +172,7 @@ Full strategies live under [`hao_deob::deobfuscators::protectors`](src/deobfusca
 `hao-deob` is both a library and a CLI:
 
 ```sh
-hao-deob <input> [-o <output>] [--only <name>]... [--symbols <path>] [--force]
+hao-deob <input> [-o <output>] [--only <name>]... [--symbols <path>] [--force] [--no-cleanup]
 hao-deob --list                 # list available deobfuscators
 hao-deob --help
 ```
@@ -157,6 +182,7 @@ hao-deob --help
 - `--symbols <path>` — restore original names from an hao-obf `symbols.map`
 - `--force` — run the selected deobfuscators even if they don't detect the module (for
   samples whose marker was stripped)
+- `--no-cleanup` — skip the generic cleanup of every method (see below)
 
 ```sh
 hao-deob Protected.dll -o Clean.dll
@@ -164,8 +190,10 @@ hao-deob Stripped.exe --only ConfuserEx --force
 hao-deob Obfuscated.dll --symbols symbols.map -o Clean.dll
 ```
 
-The engine cleanup (control-flow simplification, inlining, constant folding) always runs after
-any matching deobfuscator.
+The engine cleanup (control-flow simplification, inlining, constant folding) runs after any
+matching deobfuscator, over every method, by default. `--no-cleanup` (or
+`Pipeline::cleanup(false)` in the library) turns it off, so only what the selected deobfuscators
+touch changes.
 
 ## Usage (library)
 

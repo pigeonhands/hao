@@ -25,7 +25,7 @@
 //! [`crate::engine::cflow::simplify`]; the leftover state assignments become
 //! harmless dead stores.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::prelude::*;
 
@@ -39,6 +39,11 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
     // method the per-block/per-edge `Emulator::new` was O(D·N) heap churn.
     let mut emu = Emulator::new(0, blocks.locals.len());
     for disp in dispatchers {
+        // Rewiring a predecessor straight to its case skips the dispatcher's
+        // prefix, which is sound only when the prefix just computes the index.
+        if !prefix_only_computes_index(&blocks.blocks[disp]) {
+            continue;
+        }
         let cases = blocks.blocks[disp].targets.clone();
         // The state register the dispatcher switches on, and its compile-time
         // value on entry to each block (for the keyed transition, whose index
@@ -156,25 +161,144 @@ fn loaded_local(insn: &Instruction) -> Option<u16> {
     }
 }
 
+/// Whether everything before a dispatcher's `switch` only computes the index:
+/// loads, constants and arithmetic that cannot throw, consuming nothing the
+/// predecessor left on the stack and leaving exactly the index. Such a prefix
+/// can be skipped by an edge rewired past the dispatcher; one that stores a
+/// local, calls, or passes stack values through cannot.
+fn prefix_only_computes_index(disp: &Block) -> bool {
+    let Some((_switch, prefix)) = disp.instructions.split_last() else {
+        return false;
+    };
+    let mut depth: i64 = 0;
+    for insn in prefix {
+        if !is_index_computation(insn.opcode) {
+            return false;
+        }
+        let (pop, push) = insn.stack_delta(false);
+        depth -= i64::from(pop.max(0));
+        if depth < 0 {
+            return false;
+        }
+        depth += i64::from(push.max(0));
+    }
+    depth == 1
+}
+
+/// The opcodes a dispatcher prefix may use to compute its index: loads,
+/// constants, `dup`/`pop`, and arithmetic, bitwise and comparison operators
+/// that cannot throw.
+fn is_index_computation(opcode: OpCode) -> bool {
+    use OpCode::*;
+    matches!(
+        opcode,
+        Nop | Ldloc_0
+            | Ldloc_1
+            | Ldloc_2
+            | Ldloc_3
+            | Ldloc
+            | Ldloc_S
+            | Ldarg_0
+            | Ldarg_1
+            | Ldarg_2
+            | Ldarg_3
+            | Ldarg
+            | Ldarg_S
+            | Ldc_I4_M1
+            | Ldc_I4_0
+            | Ldc_I4_1
+            | Ldc_I4_2
+            | Ldc_I4_3
+            | Ldc_I4_4
+            | Ldc_I4_5
+            | Ldc_I4_6
+            | Ldc_I4_7
+            | Ldc_I4_8
+            | Ldc_I4_S
+            | Ldc_I4
+            | Ldc_I8
+            | Ldstr
+            | Ldnull
+            | Dup
+            | Pop
+            | Add
+            | Sub
+            | Mul
+            | And
+            | Or
+            | Xor
+            | Not
+            | Neg
+            | Shl
+            | Shr
+            | Shr_Un
+            | Ceq
+            | Cgt
+            | Cgt_Un
+            | Clt
+            | Clt_Un
+            | Conv_I1
+            | Conv_I2
+            | Conv_I4
+            | Conv_I8
+            | Conv_U1
+            | Conv_U2
+            | Conv_U4
+            | Conv_U8
+    )
+}
+
+/// The dispatcher's state register on entry to a block, as far as the
+/// propagation has seen: one constant on every path so far, or [`Varies`]
+/// (`⊤`) once two paths disagree or one carries an unknown value.
+///
+/// [`Varies`]: EntryState::Varies
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EntryState {
+    Constant(i32),
+    Varies,
+}
+
+impl EntryState {
+    fn of(value: &Value) -> Self {
+        value
+            .as_i32()
+            .map_or(EntryState::Varies, EntryState::Constant)
+    }
+
+    fn join(self, other: EntryState) -> EntryState {
+        if self == other {
+            self
+        } else {
+            EntryState::Varies
+        }
+    }
+
+    fn value(self) -> Value {
+        match self {
+            EntryState::Constant(v) => Value::I32(v),
+            EntryState::Varies => Value::Unknown,
+        }
+    }
+}
+
 /// Forward constant-propagation of the dispatcher's state register across the
-/// block graph, from the method entry (block 0). Returns the compile-time state
-/// value on entry to each block that is reached with a single constant.
+/// block graph, from the method entry (block 0) and every exception-handler
+/// entry. Returns the compile-time state value on entry to each block that is
+/// reached with a single constant on every path.
 ///
 /// The dispatcher merges many incoming states, so it is never traversed as an
-/// ordinary block: an edge into it is resolved to the *one* switch case the
-/// incoming state selects (the dispatcher only reads the state, passing it
-/// through). Every other block is emulated with its entry state seeded, yielding
-/// the exit state its edges carry on. A block reached with two differing
-/// constants is *poisoned* (not a valid flattening) so a later rewire never
-/// trusts an ambiguous value.
+/// ordinary block: an edge into it carrying a known state is resolved to the
+/// *one* switch case (or the default) that state selects, which inherits the
+/// state (the dispatcher only reads it); an edge carrying an unknown state
+/// could select any case, so every case and the default receive `⊤`. Every
+/// other block is emulated from its entry state, yielding the exit state its
+/// edges carry on.
 ///
-/// Poison is propagated transitively to everything downstream of a poisoned
-/// block: a block's body is emulated only on its first visit, so once its entry
-/// state is ambiguous every exit state derived from it — and, through the
-/// dispatcher, any case such a state could select — is equally untrustworthy.
-/// The closure only ever *drops* recoveries (conservative, so safe against an
-/// adversarial dispatcher) and is a no-op on well-formed output, which never
-/// poisons.
+/// Each block's entry state only rises (unreached → constant → `⊤`), and a
+/// block is re-emulated whenever it does, so a value seen on one path is never
+/// trusted when another path disagrees or is unknown — the method entry and
+/// handler entries start at `⊤`.
 fn propagate_state(
     blocks: &Blocks,
     disp: BlockId,
@@ -182,86 +306,86 @@ fn propagate_state(
     e: &mut Emulator,
 ) -> HashMap<BlockId, i32> {
     let n = blocks.blocks.len();
-    let mut state_of: HashMap<BlockId, i32> = HashMap::new();
-    let mut poisoned: HashSet<BlockId> = HashSet::new();
-    let mut processed: HashSet<BlockId> = HashSet::new();
-    // (block, state on entry); the entry's incoming state is unknown (it seeds a
-    // constant before reaching the dispatcher).
-    let mut work: Vec<(BlockId, Value)> = vec![(0, Value::Unknown)];
+    let mut entry_of: HashMap<BlockId, EntryState> = HashMap::new();
+    let mut work: Vec<BlockId> = Vec::new();
+    let arrive = |block: BlockId,
+                  state: EntryState,
+                  entry_of: &mut HashMap<BlockId, EntryState>,
+                  work: &mut Vec<BlockId>| {
+        if block >= n || block == disp {
+            return;
+        }
+        let joined = match entry_of.get(&block) {
+            Some(&current) => current.join(state),
+            None => state,
+        };
+        if entry_of.get(&block) != Some(&joined) {
+            entry_of.insert(block, joined);
+            work.push(block);
+        }
+    };
 
-    while let Some((b, sv)) = work.pop() {
-        if b >= n || b == disp {
-            continue;
-        }
-        // Record the single-valued entry state; a conflicting constant poisons it.
-        if let Some(v) = sv.as_i32() {
-            match state_of.get(&b) {
-                Some(&prev) if prev != v => {
-                    poisoned.insert(b);
-                }
-                Some(_) => {}
-                None => {
-                    state_of.insert(b, v);
-                }
-            }
-        }
-        if !processed.insert(b) {
-            continue; // body already walked (loops are finite over blocks)
-        }
+    arrive(0, EntryState::Varies, &mut entry_of, &mut work);
+    for (handler, _stack) in blocks.handler_entries() {
+        arrive(handler, EntryState::Varies, &mut entry_of, &mut work);
+    }
 
+    while let Some(b) = work.pop() {
+        let entry = entry_of[&b];
         reset(e, blocks.locals.len());
-        e.set_local(state_local as usize, sv);
+        e.set_local(state_local as usize, entry.value());
         for insn in &blocks.blocks[b].instructions {
             e.emulate(insn);
         }
         let exit = e.local(state_local as usize);
 
         for succ in successors(&blocks.blocks[b]) {
-            if succ == disp {
-                // Resolve the dispatcher per incoming state: the case it selects
-                // inherits the same (pass-through) state value. The block body is
-                // fully emulated above (`exit` already captured), so the shared
-                // emulator is free to reset and drive the dispatcher prefix.
-                reset(e, blocks.locals.len());
-                e.set_local(state_local as usize, exit.clone());
-                if let Some(sel) = dispatch_selector(blocks, disp, e) {
-                    if let Some(&case) = blocks.blocks[disp].targets.get(sel) {
-                        work.push((case, exit.clone()));
+            if succ != disp {
+                arrive(succ, EntryState::of(&exit), &mut entry_of, &mut work);
+                continue;
+            }
+            // Resolve the dispatcher for this incoming state. The block body is
+            // fully emulated above (`exit` captured), so the shared emulator is
+            // free to reset and drive the dispatcher prefix.
+            reset(e, blocks.locals.len());
+            e.set_local(state_local as usize, exit.clone());
+            let dispatcher = &blocks.blocks[disp];
+            let selected = exit
+                .is_known()
+                .then(|| dispatch_selector(blocks, disp, e))
+                .flatten();
+            match selected {
+                Some(sel) => {
+                    let case = dispatcher
+                        .targets
+                        .get(sel)
+                        .copied()
+                        .or(dispatcher.fall_through);
+                    if let Some(case) = case {
+                        arrive(case, EntryState::of(&exit), &mut entry_of, &mut work);
                     }
                 }
-            } else {
-                work.push((succ, exit.clone()));
+                None => {
+                    let every = dispatcher
+                        .targets
+                        .iter()
+                        .copied()
+                        .chain(dispatcher.fall_through);
+                    for case in every {
+                        arrive(case, EntryState::Varies, &mut entry_of, &mut work);
+                    }
+                }
             }
         }
     }
 
-    // Transitively taint everything reachable from a poisoned block. A poisoned
-    // state entering the dispatcher could select any case, so expand that edge
-    // to every switch target.
-    let mut tainted = poisoned;
-    let mut stack: Vec<BlockId> = tainted.iter().copied().collect();
-    while let Some(b) = stack.pop() {
-        if b >= n {
-            continue;
-        }
-        let mut reached: Vec<BlockId> = Vec::new();
-        for succ in successors(&blocks.blocks[b]) {
-            if succ == disp {
-                reached.extend(blocks.blocks[disp].targets.iter().copied());
-            } else {
-                reached.push(succ);
-            }
-        }
-        for r in reached {
-            if tainted.insert(r) {
-                stack.push(r);
-            }
-        }
-    }
-    for b in tainted {
-        state_of.remove(&b);
-    }
-    state_of
+    entry_of
+        .into_iter()
+        .filter_map(|(block, state)| match state {
+            EntryState::Constant(v) => Some((block, v)),
+            EntryState::Varies => None,
+        })
+        .collect()
 }
 
 /// A block's successors: its fall-through edge, then its explicit targets.
@@ -273,8 +397,12 @@ fn successors(block: &Block) -> Vec<BlockId> {
         .collect()
 }
 
-/// Redirects `block`'s edges from `from` to `to`. Returns whether it changed.
+/// Redirects `block`'s edges from `from` to `to`. Returns whether it changed
+/// (never when `from == to`, which would leave the edge as it is).
 fn rewire(block: &mut Block, from: BlockId, to: BlockId) -> bool {
+    if from == to {
+        return false;
+    }
     let mut changed = false;
     if block.fall_through == Some(from) {
         block.fall_through = Some(to);
@@ -567,5 +695,59 @@ mod tests {
             .any(|i| matches!(i.operand, Operand::Int32(10))));
         assert!(out.instructions.iter().any(|i| i.opcode == OpCode::Add));
         assert!(out.instructions.iter().any(|i| i.opcode == OpCode::Ret));
+    }
+
+    /// A case that points back at the dispatcher: "rewiring" the predecessor
+    /// to it changes nothing, so it must not report a change (which would spin
+    /// the enclosing fixpoint).
+    #[test]
+    fn self_targeting_case_is_not_a_change() {
+        let body = Emitter::build(|e| {
+            let state = e.declare_local(TypeSig::INT32);
+            let (dispatch, exit) = (e.label(), e.label());
+            e.ldc_i4(0);
+            e.stloc(state);
+            e.branch(OpCode::Br, dispatch);
+            e.mark(dispatch);
+            e.ldloc(state);
+            e.switch(vec![dispatch, exit]);
+            e.mark(exit);
+            e.ret();
+        });
+        let mut blocks = Blocks::from_body(&body);
+        assert!(!unflatten(&mut blocks));
+    }
+
+    /// A dispatcher prefix that stores, or consumes a value its predecessor
+    /// left, can't be skipped.
+    #[test]
+    fn only_index_computing_prefixes_are_skippable() {
+        let block = |instructions: Vec<Instruction>| Block {
+            instructions,
+            fall_through: None,
+            targets: Vec::new(),
+            sources: Vec::new(),
+        };
+        let switch = Instruction::new(OpCode::Switch, Operand::Switch(Vec::new()));
+        let pure = block(vec![
+            Instruction::ldloc(1),
+            Instruction::ldc_i4(7),
+            Instruction::simple(OpCode::Xor),
+            switch.clone(),
+        ]);
+        assert!(prefix_only_computes_index(&pure));
+        let store = block(vec![
+            Instruction::ldc_i4(1),
+            Instruction::stloc(0),
+            Instruction::ldloc(1),
+            switch.clone(),
+        ]);
+        assert!(!prefix_only_computes_index(&store));
+        let consumes = block(vec![
+            Instruction::ldc_i4(1),
+            Instruction::simple(OpCode::Add),
+            switch,
+        ]);
+        assert!(!prefix_only_computes_index(&consumes));
     }
 }

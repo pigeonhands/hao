@@ -2,9 +2,8 @@
 //! not yet *deobfuscate*.
 //!
 //! Each entry is a [`MarkerProtector`] with a pure-metadata [`detect`](crate::detect)
-//! fingerprint ported from de4dot and a no-op `deobfuscate` (the protector-agnostic
-//! engine cleanup in the pipeline still runs). This gives `hao-deob` de4dot-style
-//! *identification* across many protectors cheaply; when one gains real undo work it
+//! fingerprint and a no-op `deobfuscate` (the protector-agnostic engine cleanup in
+//! the pipeline still runs). This gives `hao-deob` *identification* across many protectors cheaply; when one gains real undo work it
 //! graduates to its own module like [`confuserex`](super::confuserex).
 //!
 //! Only obfuscators with a clean, low-false-positive metadata tell live here.
@@ -158,8 +157,8 @@ fn phoenix(m: &Module) -> Detection {
 }
 
 fn virtual_guard(m: &Module) -> Detection {
-    // VirtualGuard's VM resources. (de4dot also matches a styled-unicode module
-    // name; that exact codepoint string is deferred, so this stays Heuristic.)
+    // VirtualGuard's VM resources. (A styled-unicode module name is another tell;
+    // matching it is deferred, so this stays Heuristic.)
     heuristic_if(detect::has_resource(m, "crocodile") || detect::has_resource(m, "spider"))
 }
 
