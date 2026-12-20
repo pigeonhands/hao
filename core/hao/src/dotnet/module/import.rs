@@ -100,18 +100,43 @@ impl Module {
         self.import_type_named(&namespace, &name)
     }
 
+    /// The type defined here as `namespace`.`name`, compared exactly (either
+    /// may contain dots). A `name` of the form `Outer/Inner` names a nested
+    /// type.
+    fn find_type_named(&self, namespace: &str, name: &str) -> Option<Entry<TypeDef>> {
+        if let Some(def) = self.find_type((namespace, name)) {
+            return Some(def);
+        }
+        let mut parts = name.split('/');
+        let mut ty = self.find_type((namespace, parts.next()?))?;
+        let mut nested = false;
+        for part in parts {
+            nested = true;
+            let next = ty
+                .get()
+                .nested_types
+                .iter()
+                .find(|t| t.get().name == part)
+                .cloned()?;
+            ty = next;
+        }
+        nested.then_some(ty)
+    }
+
     /// Non-generic core of [`Module::import_type`]: compiled once, regardless of
     /// how many `TypeName` types call it.
     fn import_type_named(&mut self, namespace: &str, name: &str) -> Result<TypeDefOrRef> {
         let full_name = display_name(namespace, name);
-        if let Some(def) = self.find_type_by_full_name(&full_name) {
+        if let Some(def) = self.find_type_named(namespace, name) {
             return Ok(TypeDefOrRef::TypeDef(def));
         }
-        if let Some(existing) = self
-            .type_refs
-            .iter()
-            .find(|t| t.get().full_name_is((namespace, name)))
-        {
+        // A nested reference has an empty namespace and could share a
+        // top-level name, so only top-level references are reused.
+        if let Some(existing) = self.type_refs.iter().find(|t| {
+            let t = t.get();
+            t.full_name_is((namespace, name))
+                && !matches!(t.scope, Some(ResolutionScope::TypeRef(_)))
+        }) {
             return Ok(TypeDefOrRef::TypeRef(existing.clone()));
         }
         let assembly = self
@@ -266,7 +291,15 @@ impl Module {
         self.add_type_spec(TypeSig::generic_value_type(generic_type, generic_args))
     }
 
+    /// The type spec for `signature`, reusing an equal one already here.
     fn add_type_spec(&mut self, signature: TypeSig) -> TypeDefOrRef {
+        if let Some(existing) = self
+            .type_specs
+            .iter()
+            .find(|t| t.get().signature == signature)
+        {
+            return TypeDefOrRef::TypeSpec(existing.clone());
+        }
         let spec = Entry::new(TypeSpec {
             signature,
             custom_attributes: Vec::new(),
@@ -279,7 +312,7 @@ impl Module {
     /// the operand a call to a generic method uses. `method` must be a method token
     /// (a [`MemberRef`](MemberToken::MemberRef) or in-module
     /// [`Method`](MemberToken::Method)); `generic_args` are the method's type
-    /// arguments, in order.
+    /// arguments, in order. An equal instance already here is reused.
     pub fn import_method_spec(
         &mut self,
         method: MemberToken,
@@ -294,6 +327,12 @@ impl Module {
                 ))
             }
         };
+        if let Some(existing) = self.method_specs.iter().find(|s| {
+            let s = s.get();
+            s.method == method && s.instantiation == generic_args
+        }) {
+            return Ok(MemberToken::MethodSpec(existing.clone()));
+        }
         let spec = Entry::new(MethodSpec {
             method,
             instantiation: generic_args,
@@ -489,6 +528,10 @@ impl Module {
     }
 
     /// Imports a type that belongs to `source` so it can be used in this module.
+    ///
+    /// A type `source` refers to in this module's own assembly imports as this
+    /// module's definition, not as a reference to itself. An equal type spec
+    /// already here is reused.
     pub fn import_foreign_type(
         &mut self,
         ty: &TypeDefOrRef,
@@ -497,17 +540,57 @@ impl Module {
         match ty {
             TypeDefOrRef::TypeSpec(spec) => {
                 let signature = spec.get().signature.clone();
-                let spec = Entry::new(TypeSpec {
-                    signature: self.import_foreign_signature(&signature, source)?,
-                    custom_attributes: Vec::new(),
-                });
-                self.type_specs.push(spec.clone());
-                Ok(TypeDefOrRef::TypeSpec(spec))
+                let signature = self.import_foreign_signature(&signature, source)?;
+                Ok(self.add_type_spec(signature))
             }
-            _ => self
-                .import_foreign_type_ref(ty, source)
-                .map(TypeDefOrRef::TypeRef),
+            TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeRef(_) => {
+                if let Some(own) = self.own_definition_of(ty, source)? {
+                    return Ok(TypeDefOrRef::TypeDef(own));
+                }
+                self.import_foreign_type_ref(ty, source)
+                    .map(TypeDefOrRef::TypeRef)
+            }
         }
+    }
+
+    /// When `ty` (a type of `source`) lives in this module's assembly, this
+    /// module's definition of it; an error if this module doesn't define it.
+    fn own_definition_of(
+        &self,
+        ty: &TypeDefOrRef,
+        source: &Module,
+    ) -> Result<Option<Entry<TypeDef>>> {
+        let Some(own_assembly) = self.assembly.as_ref().map(|a| a.get().name.clone()) else {
+            return Ok(None);
+        };
+        let Some((assembly, namespace, names)) = foreign_type_home(ty, source) else {
+            return Ok(None);
+        };
+        if !assembly.eq_ignore_ascii_case(&own_assembly) {
+            return Ok(None);
+        }
+        let not_defined = || {
+            HaoError::Import(format!(
+                "{} refers back to {own_assembly}, which doesn't define it",
+                ty.full_name()
+            ))
+        };
+        let mut names = names.iter();
+        let top = names.next().ok_or_else(not_defined)?;
+        let mut own = self
+            .find_type((namespace.as_str(), top.as_str()))
+            .ok_or_else(not_defined)?;
+        for nested in names {
+            let next = own
+                .get()
+                .nested_types
+                .iter()
+                .find(|t| t.get().name == *nested)
+                .cloned()
+                .ok_or_else(not_defined)?;
+            own = next;
+        }
+        Ok(Some(own))
     }
 
     /// Imports every type in a signature from `source`.
@@ -687,6 +770,63 @@ impl Module {
             .iter()
             .map(|a| self.import_foreign_custom_attribute(a, source))
             .collect()
+    }
+}
+
+/// Where a type of `source` is defined: its assembly's simple name, the
+/// top-level type's namespace, and the names from the top-level type down to
+/// it. `None` when that isn't an assembly (a module ref, an exported type, a
+/// netmodule without a manifest) or the scope chain is broken.
+fn foreign_type_home(ty: &TypeDefOrRef, source: &Module) -> Option<(String, String, Vec<String>)> {
+    /// Scope chains this long are forged cycles.
+    const MAX_DEPTH: usize = 64;
+    let source_assembly = || source.assembly.as_ref().map(|a| a.get().name.clone());
+    let mut names = Vec::new();
+    match ty {
+        TypeDefOrRef::TypeDef(def) => {
+            let mut current = def.clone();
+            loop {
+                let parent = {
+                    let t = current.get();
+                    names.push(t.name.clone());
+                    t.declaring_type.upgrade()
+                };
+                match parent {
+                    Some(parent) if names.len() < MAX_DEPTH => current = parent,
+                    Some(_) => return None,
+                    None => break,
+                }
+            }
+            let namespace = current.get().namespace.clone();
+            names.reverse();
+            Some((source_assembly()?, namespace, names))
+        }
+        TypeDefOrRef::TypeRef(r) => {
+            let mut current = r.clone();
+            loop {
+                let (name, scope) = {
+                    let t = current.get();
+                    (t.name.clone(), t.scope.clone())
+                };
+                names.push(name);
+                if names.len() > MAX_DEPTH {
+                    return None;
+                }
+                let assembly = match scope? {
+                    ResolutionScope::TypeRef(parent) => {
+                        current = parent;
+                        continue;
+                    }
+                    ResolutionScope::AssemblyRef(assembly) => assembly.get().name.clone(),
+                    ResolutionScope::Module(_) => source_assembly()?,
+                    ResolutionScope::ModuleRef(_) => return None,
+                };
+                let namespace = current.get().namespace.clone();
+                names.reverse();
+                return Some((assembly, namespace, names));
+            }
+        }
+        TypeDefOrRef::TypeSpec(_) => None,
     }
 }
 
