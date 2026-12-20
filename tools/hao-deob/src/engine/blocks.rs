@@ -87,7 +87,16 @@ pub struct Blocks {
     /// block hook that needs an argument's type treats `None` as unknown.
     pub arg_types: Option<Vec<TypeSig>>,
     handlers: Vec<Handler>,
+    /// The fixpoints over these blocks that stopped at their round limit.
+    round_limits_hit: Vec<&'static str>,
 }
+
+/// How many rounds a fixpoint over one method's blocks may take before it
+/// stops: far more than any real input needs, so reaching it means the
+/// rewrites oscillate (or the input is built to make them), and the method
+/// is left as the last round produced. Recorded with
+/// [`Blocks::note_round_limit`].
+pub const FIXPOINT_ROUND_LIMIT: usize = 64;
 
 impl Blocks {
     /// Builds the block graph for a method body.
@@ -232,7 +241,22 @@ impl Blocks {
             init_locals: body.init_locals,
             arg_types: None,
             handlers,
+            round_limits_hit: Vec::new(),
         }
+    }
+
+    /// Records that the fixpoint named `fixpoint` stopped at
+    /// [`FIXPOINT_ROUND_LIMIT`] rather than settling.
+    pub fn note_round_limit(&mut self, fixpoint: &'static str) {
+        if !self.round_limits_hit.contains(&fixpoint) {
+            self.round_limits_hit.push(fixpoint);
+        }
+    }
+
+    /// The fixpoints over these blocks that stopped at their round limit (see
+    /// [`note_round_limit`](Self::note_round_limit)).
+    pub fn round_limits_hit(&self) -> &[&'static str] {
+        &self.round_limits_hit
     }
 
     /// Records the argument types of the method these blocks belong to (see

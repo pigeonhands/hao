@@ -24,8 +24,8 @@ use crate::deobfuscators::generic::{
     Unpack,
 };
 use crate::deobfuscators::Deobfuscator;
-use crate::engine::blocks::{method_arg_types, Blocks};
-use crate::pipeline::Progress;
+use crate::engine::blocks::{method_arg_types, Blocks, FIXPOINT_ROUND_LIMIT};
+use crate::pipeline::{NoProgress, Progress, ProgressEvent};
 use crate::Result;
 
 /// The default re-run ceiling for a [`Group`]: enough rounds for one member's
@@ -97,11 +97,20 @@ impl Deobfuscator for Group {
             }
             // Block phase: one shared per-method block fixpoint over every member's
             // block hook (a module-only member no-ops it).
-            round |= simplify_methods_over(module, &self.members);
+            round |= simplify_methods_reporting(module, &self.members, progress);
             any |= round;
             if !round {
-                break;
+                return Ok(any);
             }
+        }
+        if self.max_rounds > 1 {
+            progress.event(&round_limit_event(
+                format!(
+                    "{}: still changing after {} rounds",
+                    self.name, self.max_rounds
+                ),
+                self.name.clone(),
+            ));
         }
         Ok(any)
     }
@@ -131,14 +140,34 @@ pub fn default_block_leaves() -> Vec<Box<dyn Deobfuscator>> {
 /// code cleanup removes, which can expose more); the rest run once after it
 /// settles. A member with no block hook contributes a no-op.
 pub fn simplify_methods_over(module: &Module, passes: &[Box<dyn Deobfuscator>]) -> bool {
+    simplify_methods_reporting(module, passes, &mut NoProgress)
+}
+
+/// [`simplify_methods_over`], reporting to `progress` each method whose block
+/// fixpoint (or a fixpoint inside a pass) stopped at
+/// [`FIXPOINT_ROUND_LIMIT`] rather than settling, as a
+/// [`ProgressEvent::Custom`] of kind [`ROUND_LIMIT_EVENT`] carrying the method
+/// name.
+pub fn simplify_methods_reporting(
+    module: &Module,
+    passes: &[Box<dyn Deobfuscator>],
+    progress: &mut dyn Progress,
+) -> bool {
     let mut any = false;
     for method in module.all_methods() {
         let arg_types = method_arg_types(&method.get());
+        let mut limits_hit: Vec<&'static str> = Vec::new();
         let changed = method
             .edit_body(|body| {
                 let mut blocks = Blocks::from_body(body).with_arg_types(arg_types);
                 let mut changed = false;
+                let mut rounds = 0;
                 loop {
+                    if rounds == FIXPOINT_ROUND_LIMIT {
+                        blocks.note_round_limit("block fixpoint");
+                        break;
+                    }
+                    rounds += 1;
                     let mut round = false;
                     for pass in passes.iter().filter(|p| p.in_fixpoint()) {
                         round |= pass.deobfuscate_block(&mut blocks);
@@ -155,12 +184,50 @@ pub fn simplify_methods_over(module: &Module, passes: &[Box<dyn Deobfuscator>]) 
                 if changed {
                     *body = blocks.to_body();
                 }
+                limits_hit = blocks.round_limits_hit().to_vec();
                 changed
             })
             .unwrap_or(false);
+        if !limits_hit.is_empty() {
+            let name = method_name(&method);
+            progress.event(&round_limit_event(
+                format!(
+                    "{name}: {} stopped at the round limit",
+                    limits_hit.join(", ")
+                ),
+                name,
+            ));
+        }
         any |= changed;
     }
     any
+}
+
+/// The [`ProgressEvent::Custom`] kind reported when a fixpoint stops at its
+/// round limit instead of settling: a method's block fixpoint (see
+/// [`FIXPOINT_ROUND_LIMIT`]), a [`Group`]'s rounds, or the pipeline's. The
+/// event's value names what stopped.
+pub const ROUND_LIMIT_EVENT: &str = "round-limit";
+
+/// A [`ROUND_LIMIT_EVENT`] event.
+pub(crate) fn round_limit_event(description: String, what: String) -> ProgressEvent {
+    ProgressEvent::custom(ROUND_LIMIT_EVENT, description, what)
+}
+
+/// `Namespace.Type::Method`, for reports.
+fn method_name(method: &hao::dotnet::entries::Entry<hao::dotnet::entries::Method>) -> String {
+    let method = method.get();
+    match method.declaring_type.upgrade() {
+        Some(owner) => {
+            let owner = owner.get();
+            if owner.namespace.is_empty() {
+                format!("{}::{}", owner.name, method.name)
+            } else {
+                format!("{}.{}::{}", owner.namespace, owner.name, method.name)
+            }
+        }
+        None => method.name.clone(),
+    }
 }
 
 /// Runs the default block cleanup ([`default_block_leaves`]) over every method body

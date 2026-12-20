@@ -12,14 +12,20 @@
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::dotnet::signature::TypeSig;
 
-use crate::engine::blocks::Blocks;
+use crate::engine::blocks::{Blocks, FIXPOINT_ROUND_LIMIT};
 use crate::engine::emul::Emulator;
 use crate::engine::value::Value;
 
 /// Runs the cleanup peepholes to a fixpoint. Returns whether anything changed.
 pub fn cleanup(blocks: &mut Blocks) -> bool {
     let mut changed = false;
+    let mut rounds = 0;
     loop {
+        if rounds == FIXPOINT_ROUND_LIMIT {
+            blocks.note_round_limit("cleanup");
+            break;
+        }
+        rounds += 1;
         let folded = fold_constants(blocks);
         let stores = demote_dead_stores(blocks);
         // Faint-local elimination catches a self-referential dead local (a

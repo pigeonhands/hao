@@ -19,7 +19,9 @@
 
 use hao::Module;
 
-use crate::deobfuscators::group::simplify_methods;
+use crate::deobfuscators::group::{
+    default_block_leaves, round_limit_event, simplify_methods_reporting,
+};
 use crate::deobfuscators::Deobfuscator;
 use crate::Result;
 
@@ -364,9 +366,18 @@ impl Pipeline {
                     changed |= did;
                 }
             }
-            changed |= simplify_methods(&module);
+            changed |= simplify_methods_reporting(&module, &default_block_leaves(), progress);
             round += 1;
-            if !changed || round >= self.max_rounds {
+            if !changed {
+                break;
+            }
+            if round >= self.max_rounds {
+                if self.max_rounds > 1 {
+                    progress.event(&round_limit_event(
+                        format!("pipeline: still changing after {} rounds", self.max_rounds),
+                        "pipeline".to_owned(),
+                    ));
+                }
                 break;
             }
         }

@@ -9,7 +9,7 @@
 
 use hao::dotnet::il::{FlowControl, Instruction, OpCode, Operand};
 
-use crate::engine::blocks::{BlockId, Blocks};
+use crate::engine::blocks::{BlockId, Blocks, FIXPOINT_ROUND_LIMIT};
 use crate::engine::dataflow::{self, State};
 use crate::engine::emul::Emulator;
 use crate::engine::value::Value;
@@ -19,7 +19,13 @@ use crate::engine::value::Value;
 /// stranded, repeating until nothing changes. Returns whether the graph changed.
 pub fn simplify(blocks: &mut Blocks) -> bool {
     let mut changed_any = false;
+    let mut rounds = 0;
     loop {
+        if rounds == FIXPOINT_ROUND_LIMIT {
+            blocks.note_round_limit("cflow");
+            break;
+        }
+        rounds += 1;
         let resolved = resolve_branches(blocks);
         // Then the cross-block fold: a branch whose condition is constant on every
         // path *into* its block — invisible to the per-block pass above, which
@@ -77,7 +83,13 @@ pub fn fold_constant_branches(blocks: &mut Blocks) -> bool {
 /// edge, to a fixpoint. Returns whether anything changed.
 pub fn resolve_branches(blocks: &mut Blocks) -> bool {
     let mut changed_any = false;
+    let mut rounds = 0;
     loop {
+        if rounds == FIXPOINT_ROUND_LIMIT {
+            blocks.note_round_limit("resolve-branches");
+            break;
+        }
+        rounds += 1;
         let mut changed = false;
         for i in 0..blocks.blocks.len() {
             if let Some(surviving) = resolve_block(blocks, i, None) {

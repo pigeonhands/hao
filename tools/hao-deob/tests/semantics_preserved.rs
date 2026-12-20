@@ -495,3 +495,117 @@ fn arithmetic_on_wide_operands_is_left_alone() {
         assert_eq!(loads_arg0, 2, "{name} must keep both reads of its argument");
     }
 }
+
+/// A keyed dispatcher (`state ^= 1` before the switch) entered once with a
+/// constant state and once with an argument:
+///
+/// ```text
+/// static int Keyed(int flag, int seed) {
+///     int state = flag != 0 ? 0 : seed;
+///     state ^= 1;
+///     switch (state) { case 0: return 100; case 1: return 101; case 2: return 102; }
+///     return -1;
+/// }
+/// ```
+///
+/// `Keyed(1, 0)` is 101 and `Keyed(0, 1)` is 100: the block doing `state ^= 1`
+/// has no single entry state, so it must not be rewired to case 1.
+fn keyed_dispatch_with_unknown_entry() -> Module {
+    let program = Program::new("KeyedUnknown");
+    let keyed = program.add_static(
+        "Keyed",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
+        Emitter::build(|e| {
+            let state = e.declare_local(TypeSig::INT32);
+            let (from_seed, update, dispatch) = (e.label(), e.label(), e.label());
+            let cases = [e.label(), e.label(), e.label()];
+            e.ldarg(0);
+            e.branch(OpCode::Brfalse, from_seed);
+            e.ldc_i4(0);
+            e.stloc(state);
+            e.branch(OpCode::Br, update);
+            e.mark(from_seed);
+            e.ldarg(1);
+            e.stloc(state);
+            e.branch(OpCode::Br, update);
+            e.mark(update);
+            e.ldloc(state);
+            e.ldc_i4(1);
+            e.op(OpCode::Xor);
+            e.stloc(state);
+            e.branch(OpCode::Br, dispatch);
+            e.mark(dispatch);
+            e.ldloc(state);
+            e.switch(cases.to_vec());
+            e.ldc_i4(-1);
+            e.ret();
+            for (k, case) in cases.into_iter().enumerate() {
+                e.mark(case);
+                e.ldc_i4(100 + k as i32);
+                e.ret();
+            }
+        }),
+    );
+    let write_line = program.write_line.clone();
+    program.finish(Emitter::build(move |e| {
+        for (flag, seed) in [(1, 0), (0, 1)] {
+            e.ldc_i4(flag);
+            e.ldc_i4(seed);
+            e.call(keyed.clone());
+            e.call(&write_line);
+        }
+        e.ret();
+    }))
+}
+
+#[test]
+fn keyed_dispatch_entered_with_an_unknown_state_is_kept() {
+    deobfuscate_and_compare("KeyedUnknown", keyed_dispatch_with_unknown_entry);
+}
+
+/// A dispatcher whose prefix does work besides computing the index:
+///
+/// ```text
+/// static int Counted() { int calls = 0; int state = 1;
+///   dispatch: calls++; switch (state) { case 0: return -1; case 1: return calls; } }
+/// ```
+///
+/// Rewiring the entry straight to case 1 would skip `calls++` (1, not 0).
+fn dispatcher_with_a_store() -> Module {
+    let program = Program::new("DispatchStore");
+    let counted = program.add_static(
+        "Counted",
+        MethodSig::new_static(TypeSig::INT32, vec![]),
+        Emitter::build(|e| {
+            let calls = e.declare_local(TypeSig::INT32);
+            let state = e.declare_local(TypeSig::INT32);
+            let (dispatch, case0, case1) = (e.label(), e.label(), e.label());
+            e.ldc_i4(0);
+            e.stloc(calls);
+            e.ldc_i4(1);
+            e.stloc(state);
+            e.branch(OpCode::Br, dispatch);
+            e.mark(dispatch);
+            e.ldloc(calls);
+            e.ldc_i4(1);
+            e.op(OpCode::Add);
+            e.stloc(calls);
+            e.ldloc(state);
+            e.switch(vec![case0, case1]);
+            e.ldc_i4(-2);
+            e.ret();
+            e.mark(case0);
+            e.ldc_i4(-1);
+            e.ret();
+            e.mark(case1);
+            e.ldloc(calls);
+            e.ret();
+        }),
+    );
+    print_each(program, &[counted])
+}
+
+#[test]
+fn dispatcher_prefix_with_a_store_is_not_skipped() {
+    deobfuscate_and_compare("DispatchStore", dispatcher_with_a_store);
+}
