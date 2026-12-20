@@ -32,6 +32,18 @@ impl TypeDefOrRef {
         }
     }
 
+    /// [`full_name`](Self::full_name) for diagnostics, showing an entry that
+    /// is mutably borrowed right now as `<borrowed>` instead of panicking.
+    pub(crate) fn lenient_full_name(&self) -> String {
+        let borrowed = || "<borrowed>".to_string();
+        match self {
+            Self::TypeDef(t) => t.try_with(TypeDef::lenient_full_name),
+            Self::TypeRef(t) => t.try_with(TypeRef::lenient_full_name),
+            Self::TypeSpec(t) => t.try_with(|t| format!("{:?}", t.signature)),
+        }
+        .unwrap_or_else(borrowed)
+    }
+
     /// The type's name without namespace (the signature for type specs).
     pub fn name(&self) -> String {
         match self {
@@ -227,9 +239,34 @@ impl TypeRef {
     }
 }
 
+impl TypeRef {
+    /// [`full_name`](Self::full_name) for diagnostics: an enclosing reference
+    /// that is mutably borrowed right now shows as `<borrowed>`.
+    pub(crate) fn lenient_full_name(&self) -> String {
+        self.lenient_full_name_at_depth(0)
+    }
+
+    fn lenient_full_name_at_depth(&self, depth: usize) -> String {
+        match &self.scope {
+            Some(ResolutionScope::TypeRef(parent)) if depth < MAX_SCOPE_DEPTH => {
+                match parent.try_get() {
+                    Some(parent) => format!(
+                        "{}/{}",
+                        parent.lenient_full_name_at_depth(depth + 1),
+                        self.name
+                    ),
+                    None => format!("<borrowed>/{}", self.name),
+                }
+            }
+            _ if self.namespace.is_empty() => self.name.clone(),
+            _ => format!("{}.{}", self.namespace, self.name),
+        }
+    }
+}
+
 impl EntryName for TypeRef {
     fn entry_name(&self) -> String {
-        self.full_name()
+        self.lenient_full_name()
     }
 }
 
@@ -303,7 +340,7 @@ impl EntryName for MemberRef {
         let parent = self
             .parent
             .as_type()
-            .map(|t| t.full_name())
+            .map(|t| t.lenient_full_name())
             .unwrap_or_default();
         format!("{}::{}", parent, self.name)
     }
@@ -350,7 +387,11 @@ pub struct MethodSpec {
 
 impl EntryName for MethodSpec {
     fn entry_name(&self) -> String {
-        self.method.name()
+        match &self.method {
+            MethodDefOrRef::Method(m) => m.try_with(|m| m.name.clone()),
+            MethodDefOrRef::MemberRef(m) => m.try_with(|m| m.name.clone()),
+        }
+        .unwrap_or_else(|| "<borrowed>".to_string())
     }
 }
 

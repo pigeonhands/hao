@@ -295,7 +295,10 @@ impl Method {
 impl EntryName for Method {
     fn entry_name(&self) -> String {
         match self.declaring_type.upgrade() {
-            Some(t) => format!("{}::{}", t.get().full_name(), self.name),
+            Some(t) => match t.try_get() {
+                Some(t) => format!("{}::{}", t.lenient_full_name(), self.name),
+                None => format!("<borrowed>::{}", self.name),
+            },
             None => self.name.clone(),
         }
     }
