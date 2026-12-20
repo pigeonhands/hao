@@ -1,9 +1,9 @@
 //! Patches the IL of the sample assembly and writes a new assembly.
 //!
 //! ```sh
-//! crates/hao/tests/fixtures/build.sh
-//! cargo run --example patch_method -- crates/hao/tests/fixtures/out/Sample.dll out/Sample.dll
-//! cp crates/hao/tests/fixtures/out/Sample.runtimeconfig.json out/
+//! core/hao/tests/fixtures/build.sh
+//! cargo run --example patch_method -- core/hao/tests/fixtures/out/Sample.dll out/Sample.dll
+//! cp core/hao/tests/fixtures/out/Sample.runtimeconfig.json out/
 //! dotnet out/Sample.dll
 //! ```
 
