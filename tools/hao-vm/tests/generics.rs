@@ -503,3 +503,96 @@ fn each_instantiation_has_its_own_statics() {
     assert_eq!(statics.get_in(&field, &[TypeSig::STRING]), Value::I32(2));
     assert_eq!(statics.get_in(&field, &[TypeSig::INT64]), Value::I32(0));
 }
+
+/// `Box<T>.Get` run directly on a `Box<long>`'s instance, and
+/// `Default<T>` run directly as `Default<int>`.
+#[test]
+fn a_generic_method_runs_under_a_given_instantiation() {
+    use hao_vm::{run_method_instantiated, Instantiation, StaticStore, VmOptions};
+    let (_, module) = default_of(|_| TypeSig::INT32);
+    let holder = module
+        .types
+        .iter()
+        .find(|t| t.get().name == "Holder")
+        .unwrap();
+    let default = holder
+        .get()
+        .methods
+        .iter()
+        .find(|m| m.get().name == "Default")
+        .unwrap()
+        .clone();
+    let run = |method_args: Vec<TypeSig>| {
+        run_method_instantiated(
+            &default,
+            &Instantiation::new(vec![], method_args),
+            &[],
+            &mut StaticStore::new(),
+            VmOptions::default(),
+        )
+    };
+    assert_eq!(run(vec![TypeSig::INT32]), Some(Value::I32(0)));
+    assert_eq!(
+        run(vec![TypeSig::FLOAT64]),
+        Some(Value::F64(0.0, hao_vm::value::FloatWidth::R8))
+    );
+    // Uninstantiated, `default(T)` is unknown.
+    assert_eq!(run(vec![]), None);
+}
+
+/// `static T Second<T>(T a, T b) { var l = new List<T>(); l.Add(a); l.Add(b); return l[1]; }`:
+/// the calls name `List<!!0>`, which runs as the list of the method's argument.
+#[test]
+fn a_bcl_generic_inside_a_generic_method() {
+    use hao::prelude::well_known::ListTMethod;
+    let mut module = module();
+    let list_of_t = [TypeSig::MVar(0)];
+    let mut import = |method| {
+        module
+            .import_well_known_method_generic(method, &list_of_t, &[])
+            .unwrap()
+    };
+    let new = import(ListTMethod::New);
+    let add = import(ListTMethod::Add);
+    let get = import(ListTMethod::GetItem);
+    let holder = module.add_static_class("Generics", "Holder").unwrap();
+    let second = generic_method(
+        &holder,
+        "Second",
+        TypeSig::MVar(0),
+        vec![TypeSig::MVar(0), TypeSig::MVar(0)],
+        Emitter::build(|e| {
+            e.newobj(new);
+            e.op(OpCode::Dup).ldarg(0).callvirt(add.clone());
+            e.op(OpCode::Dup).ldarg(1).callvirt(add);
+            e.ldc_i4(1).callvirt(get).ret();
+        }),
+    );
+    let entry = |name: &str, ret: TypeSig, body: MethodBody| {
+        holder.add_method(
+            Method::public_static(name, MethodSig::new_static(ret, vec![])).with_body(body),
+        )
+    };
+    let strings = entry(
+        "Strings",
+        TypeSig::STRING,
+        Emitter::build(|e| {
+            e.ldstr("x")
+                .ldstr("y")
+                .call(instantiate(&second, vec![TypeSig::STRING]))
+                .ret();
+        }),
+    );
+    let longs = entry(
+        "Longs",
+        TypeSig::INT64,
+        Emitter::build(|e| {
+            e.ldc_i8(4)
+                .ldc_i8(5)
+                .call(instantiate(&second, vec![TypeSig::INT64]))
+                .ret();
+        }),
+    );
+    assert_eq!(run_method(&strings, &[]), Some(Value::Str("y".into())));
+    assert_eq!(run_method(&longs, &[]), Some(Value::I64(5)));
+}

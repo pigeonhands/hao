@@ -161,6 +161,29 @@ pub fn run_method_with_options(
     .filter(Value::is_known)
 }
 
+/// [`run_method_with_options`] for a generic method, or a method of a
+/// generic type, under `instantiation`: `Default<int>` is
+/// `run_method_instantiated(&default, &Instantiation::new(vec![], vec![TypeSig::INT32]), …)`.
+/// Its `!n` are `instantiation.type_args` and its `!!n`
+/// `instantiation.method_args`, and the statics it reaches are those of its
+/// type's instantiation.
+pub fn run_method_instantiated(
+    method: &Entry<Method>,
+    instantiation: &Instantiation,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Option<Value> {
+    let guard = method.get();
+    let body = guard.body.as_ref()?;
+    if !is_interpretable_with_statics(body) {
+        return None;
+    }
+    let report = &mut VmReport::default();
+    let generics = instantiation.clone();
+    run_instantiated(method, body, args, generics, opts, statics, 0, report).filter(Value::is_known)
+}
+
 /// What the interpreter collected about why a run produced no foldable value.
 #[derive(Debug, Default, Clone)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -512,12 +535,14 @@ fn finish(
 }
 
 /// Runs a frame to its return value; an exception that leaves it is a bail.
-/// [`run`] for a method of a generic type, under its type arguments (a
-/// static constructor of one instantiation).
-pub(crate) fn run_with_type_args(
+/// [`run`] of a generic method, or a method of a generic type, under the
+/// type arguments in `generics`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_instantiated(
     method: &Entry<Method>,
     body: &MethodBody,
-    type_args: Vec<hao::dotnet::signature::TypeSig>,
+    args: &[Value],
+    generics: Instantiation,
     opts: VmOptions<'_>,
     statics: &mut StaticStore,
     depth: usize,
@@ -525,9 +550,18 @@ pub(crate) fn run_with_type_args(
 ) -> Option<Value> {
     let setup = FrameSetup {
         varargs: Vec::new(),
-        generics: Instantiation::new(type_args, Vec::new()),
+        generics,
     };
-    let exit = run_frame_with(Some(method), body, &[], setup, opts, statics, depth, report);
+    let exit = run_frame_with(
+        Some(method),
+        body,
+        args,
+        setup,
+        opts,
+        statics,
+        depth,
+        report,
+    );
     exit_value(exit, opts, statics, report)
 }
 

@@ -391,6 +391,11 @@ read it the same way.
 
 A box is never folded to a constant, because it can't be loaded with one instruction.
 
+`==` on references (`ceq`, `beq`, `bne.un`) compares identity, as the runtime does: a box is
+itself, but two boxes of `1` are different objects, and `o != null` (`cgt.un` against `null`)
+holds for any box, array or object. Two strings don't fold, since whether they are one object
+depends on interning.
+
 ## Generics
 
 A generic method runs under the type arguments of its call: those of its method spec
@@ -400,17 +405,42 @@ type argument passed on from a generic caller is the caller's own (`Unwrap<T>(Bo
 as `Unwrap<long>` gets `long`). So `default(T)`, `initobj`, `box`, `unbox.any`, `isinst`,
 `castclass`, `newarr`, `sizeof` and `constrained.` on `!0`/`!!0` act on the real type, an unset
 field of type `T` reads as that type's zero, and a BCL call on `List<T>` reaches its intrinsic
-as a call on `List<int>`. A frame's arguments are in `Ctx::generics` (an `Instantiation`).
+as a call on `List<int>`. A frame's arguments are in `Ctx::generics` (an `Instantiation`), and
+`run_method_instantiated` runs a generic method directly under arguments you give:
+
+```rust
+use hao::dotnet::il::{Emitter, MemberToken};
+use hao::dotnet::entries::TypeSpec;
+use hao::prelude::*;
+use hao_vm::{run_method_instantiated, Instantiation, StaticStore, Value, VmOptions};
+
+// static T Default<T>() { T t = default; return t; }
+let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+let holder = module.add_static_class("Demo", "Holder").unwrap();
+let mut sig = MethodSig::new_static(TypeSig::MVar(0), vec![]);
+sig.generic_param_count = 1;
+let t = MemberToken::TypeSpec(Entry::new(TypeSpec {
+    signature: TypeSig::MVar(0),
+    custom_attributes: Vec::new(),
+}));
+let default = holder.add_method(Method::public_static("Default", sig).with_body(
+    Emitter::build(|e| {
+        let local = e.declare_local(TypeSig::MVar(0));
+        e.ldloca(local).initobj(t).ldloc(local).ret();
+    }),
+));
+default.add_generic_param(GenericParam::new(0, "T"));
+
+// Default<long>()
+let long = Instantiation::new(vec![], vec![TypeSig::INT64]);
+let zero = run_method_instantiated(&default, &long, &[], &mut StaticStore::new(), VmOptions::default());
+assert_eq!(zero, Some(Value::I64(0)));
+```
 
 Each instantiation of a generic type has statics of its own, as in .NET: `Guard<int>.K` and
 `Guard<string>.K` are two values, and `Guard<int>`'s static constructor runs once, under
 `T` = `int`, apart from `Guard<string>`'s. `StaticStore::get_in`/`set_in` read and write one
 instantiation's static, and `StaticField` names it.
-
-`==` on references (`ceq`, `beq`, `bne.un`) compares identity, as the runtime does: a box is
-itself, but two boxes of `1` are different objects, and `o != null` (`cgt.un` against `null`)
-holds for any box, array or object. Two strings don't fold, since whether they are one object
-depends on interning.
 
 ## Exceptions
 

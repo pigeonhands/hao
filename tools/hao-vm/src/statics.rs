@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::signature::TypeSig;
 
-use crate::interp::{is_interpretable_with_statics, run_with_type_args, VmOptions, VmReport};
+use crate::interp::{
+    is_interpretable_with_statics, run_instantiated, Instantiation, VmOptions, VmReport,
+};
 use crate::value::{zero_default, Value};
 
 /// A static field of one instantiation of its declaring type: `Guard<int>.K`
@@ -218,8 +220,17 @@ pub(crate) fn ensure_init(
     // shared borrow that coexists with this one.
     let m = cctor.get();
     if let Some(body) = m.body.as_ref().filter(|b| is_interpretable_with_statics(b)) {
-        let type_args = type_args.to_vec();
-        run_with_type_args(&cctor, body, type_args, opts, statics, depth + 1, report);
+        let generics = Instantiation::new(type_args.to_vec(), Vec::new());
+        run_instantiated(
+            &cctor,
+            body,
+            &[],
+            generics,
+            opts,
+            statics,
+            depth + 1,
+            report,
+        );
     }
 }
 
