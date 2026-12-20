@@ -21,6 +21,22 @@ macro_rules! api {
         }
 
         impl Api {
+            /// Every function aborts the process; tests replace the ones they use.
+            #[cfg(test)]
+            pub(crate) fn aborting_for_tests() -> Self {
+                unsafe extern "C" fn not_stubbed() {
+                    std::process::abort()
+                }
+                unsafe {
+                    Self {
+                        $($name: std::mem::transmute::<
+                            unsafe extern "C" fn(),
+                            unsafe extern "C" fn($($arg),*) $(-> $ret)?,
+                        >(not_stubbed),)*
+                    }
+                }
+            }
+
             pub(crate) fn load(library: &Library) -> Result<Self> {
                 unsafe {
                     Ok(Self {
@@ -84,4 +100,5 @@ api! {
     il2cpp_image_get_class: fn(Ptr, usize) -> Ptr;
     il2cpp_image_get_name: fn(Ptr) -> *const c_char;
     il2cpp_object_unbox: fn(Ptr) -> Ptr;
+    il2cpp_free: fn(*mut c_void);
 }

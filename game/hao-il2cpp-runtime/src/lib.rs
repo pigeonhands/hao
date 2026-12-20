@@ -66,7 +66,7 @@ pub use error::{Error, Result};
 pub use loader::on_init;
 pub use typed::{
     element, HookCallback, Il2CppString, Il2CppValue, MethodArgs, Object, Original, Parameter,
-    Signature, TypeInfo, ValueCheck,
+    Signature, SystemType, TypeInfo, ValueCheck,
 };
 
 /// The hidden last argument of every Il2Cpp method (`const MethodInfo*`).
@@ -189,6 +189,20 @@ impl Il2Cpp {
             }
         }
         Ok(())
+    }
+
+    /// The name `il2cpp_type_get_name` gives a type (`Il2CppType*`), copied
+    /// out of the runtime's allocation, which is then freed; `None` for null.
+    pub(crate) fn type_name(&self, ty: Ptr) -> Option<String> {
+        unsafe {
+            let name = (self.api.il2cpp_type_get_name)(ty);
+            if name.is_null() {
+                return None;
+            }
+            let copied = CStr::from_ptr(name).to_string_lossy().into_owned();
+            (self.api.il2cpp_free)(name.cast());
+            Some(copied)
+        }
     }
 
     /// Lets the calling thread run managed code. Needed on threads the game didn't start.
@@ -546,7 +560,7 @@ impl Field {
     /// The managed type name, e.g. `System.Single`.
     pub fn type_name(&self) -> String {
         let ty = unsafe { (self.il2cpp.api.il2cpp_field_get_type)(self.ptr) };
-        unsafe { c_str((self.il2cpp.api.il2cpp_type_get_name)(ty)) }.to_owned()
+        self.il2cpp.type_name(ty).unwrap_or_default()
     }
 
     /// The byte offset from the start of an object (for instance fields), with
@@ -650,8 +664,23 @@ impl Method {
 
     /// The method's compiled code. Call it with the instance first (for instance
     /// methods), then the arguments, then [`Method::as_ptr`].
-    pub fn code(&self) -> *mut c_void {
-        // `methodPointer` is the first field of `MethodInfo`.
+    ///
+    /// Fails with [`Error::NotFound`] when the method has none: abstract and
+    /// interface methods, generic method definitions, and methods stripped
+    /// from the build.
+    pub fn code(&self) -> Result<*mut c_void> {
+        let code = self.method_pointer();
+        if code.is_null() {
+            return Err(Error::NotFound(format!(
+                "compiled code for {} (its methodPointer is null)",
+                self.name()
+            )));
+        }
+        Ok(code)
+    }
+
+    /// `MethodInfo::methodPointer`, its first field; null when there is no code.
+    pub(crate) fn method_pointer(&self) -> *mut c_void {
         unsafe { *(self.ptr as *const *mut c_void) }
     }
 
@@ -690,10 +719,11 @@ impl Method {
     /// # Safety
     /// `detour` must be an `extern "C"` function with exactly the method's signature.
     pub unsafe fn hook_raw(&self, detour: *mut u8) -> Result<MethodHook> {
-        let mut hook = unsafe { hooking::Hook::create(self.code() as *mut u8, detour) }
-            .map_err(Error::Hook)?;
+        let code = self.code()?;
+        let mut hook =
+            unsafe { hooking::Hook::create(code as *mut u8, detour) }.map_err(Error::Hook)?;
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
-        tracing::debug!(method = self.name(), code = ?self.code(), "hooked (raw)");
+        tracing::debug!(method = self.name(), ?code, "hooked (raw)");
         Ok(MethodHook(hook))
     }
 }
@@ -738,6 +768,106 @@ pub use hooking::original;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// An `Il2Cpp` whose functions abort unless `stub` replaces them.
+    fn fake_il2cpp(stub: impl FnOnce(&mut Api)) -> &'static Il2Cpp {
+        let mut api = Api::aborting_for_tests();
+        stub(&mut api);
+        Box::leak(Box::new(Il2Cpp {
+            api,
+            _library: Library::current().unwrap(),
+        }))
+    }
+
+    unsafe extern "C" fn method_name(_method: Ptr) -> *const std::ffi::c_char {
+        c"Stripped".as_ptr()
+    }
+
+    #[test]
+    fn method_without_code_is_an_error_not_a_null_call() {
+        let il2cpp = fake_il2cpp(|api| api.il2cpp_method_get_name = method_name);
+        // A `MethodInfo` whose first field, `methodPointer`, is null.
+        let method_info: &'static mut [usize; 8] = Box::leak(Box::new([0; 8]));
+        let method = Method {
+            il2cpp,
+            ptr: method_info.as_mut_ptr().cast(),
+        };
+        assert!(matches!(method.code(), Err(Error::NotFound(_))));
+        assert!(method.call::<(), ()>(()).is_err());
+        assert!(method
+            .hook(|original: Original<(), ()>| original.call(()))
+            .is_err());
+        assert!(unsafe { method.hook_raw(method_name as *mut u8) }.is_err());
+    }
+
+    static NAMES_ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+    static NAMES_FREED: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn type_get_name(_ty: Ptr) -> *mut std::ffi::c_char {
+        NAMES_ALLOCATED.fetch_add(1, Ordering::SeqCst);
+        CString::new("System.Single").unwrap().into_raw()
+    }
+
+    unsafe extern "C" fn free(pointer: *mut c_void) {
+        NAMES_FREED.fetch_add(1, Ordering::SeqCst);
+        drop(unsafe { CString::from_raw(pointer.cast()) });
+    }
+
+    unsafe extern "C" fn field_get_type(_field: Ptr) -> Ptr {
+        std::ptr::NonNull::dangling().as_ptr()
+    }
+
+    unsafe extern "C" fn method_get_return_type(_method: Ptr) -> Ptr {
+        std::ptr::NonNull::dangling().as_ptr()
+    }
+
+    #[test]
+    fn type_names_are_copied_then_freed() {
+        let il2cpp = fake_il2cpp(|api| {
+            api.il2cpp_type_get_name = type_get_name;
+            api.il2cpp_free = free;
+            api.il2cpp_field_get_type = field_get_type;
+            api.il2cpp_method_get_return_type = method_get_return_type;
+        });
+        let field = Field {
+            il2cpp,
+            ptr: std::ptr::NonNull::dangling().as_ptr(),
+        };
+        let method = Method {
+            il2cpp,
+            ptr: std::ptr::NonNull::dangling().as_ptr(),
+        };
+        assert_eq!(field.type_name(), "System.Single");
+        assert_eq!(method.return_type_name(), "System.Single");
+        assert_eq!(NAMES_ALLOCATED.load(Ordering::SeqCst), 2);
+        assert_eq!(NAMES_FREED.load(Ordering::SeqCst), 2);
+    }
+
+    fn reference_type(element: i32, namespace: &'static str, name: &'static str) -> TypeInfo {
+        TypeInfo {
+            element,
+            value_type: false,
+            is_enum: false,
+            byref: false,
+            namespace,
+            name,
+        }
+    }
+
+    #[test]
+    fn string_and_type_parameters_take_distinct_rust_types() {
+        let string = reference_type(element::STRING, "System", "String");
+        let system_type = reference_type(element::CLASS, "System", "Type");
+        let other_class = reference_type(element::CLASS, "UnityEngine", "GameObject");
+        assert!(!<Object as Il2CppValue>::matches(string));
+        assert!(<Il2CppString as Il2CppValue>::matches(string));
+        assert!(<SystemType as Il2CppValue>::matches(system_type));
+        assert!(!<SystemType as Il2CppValue>::matches(string));
+        assert!(!<SystemType as Il2CppValue>::matches(other_class));
+        assert!(<Object as Il2CppValue>::matches(system_type));
+        assert!(<Object as Il2CppValue>::matches(other_class));
+    }
 
     #[test]
     fn game_assembly_names() {
