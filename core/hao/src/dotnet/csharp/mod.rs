@@ -558,10 +558,7 @@ fn write_attributes<W: Write>(
 fn write_attr_value<W: Write>(w: &mut CSharpWriter<'_, W>, value: &CAValue) -> fmt::Result {
     let (kind, text) = match value {
         CAValue::Bool(b) => (SpanKind::Keyword, b.to_string()),
-        CAValue::Char(c) => match char::from_u32(*c as u32) {
-            Some(c) => (SpanKind::String, format!("{c:?}")),
-            None => (SpanKind::String, "'\\0'".into()),
-        },
+        CAValue::Char(c) => (SpanKind::String, decompile::char_literal(*c)),
         CAValue::I1(v) => (SpanKind::Number, v.to_string()),
         CAValue::U1(v) => (SpanKind::Number, v.to_string()),
         CAValue::I2(v) => (SpanKind::Number, v.to_string()),
@@ -570,9 +567,9 @@ fn write_attr_value<W: Write>(w: &mut CSharpWriter<'_, W>, value: &CAValue) -> f
         CAValue::U4(v) => (SpanKind::Number, v.to_string()),
         CAValue::I8(v) => (SpanKind::Number, v.to_string()),
         CAValue::U8(v) => (SpanKind::Number, v.to_string()),
-        CAValue::R4(v) => (SpanKind::Number, format!("{v}f")),
-        CAValue::R8(v) => (SpanKind::Number, format!("{v}")),
-        CAValue::String(Some(s)) => (SpanKind::String, format!("{s:?}")),
+        CAValue::R4(v) => decompile::float_literal(*v as f64, false),
+        CAValue::R8(v) => decompile::float_literal(*v, true),
+        CAValue::String(Some(s)) => (SpanKind::String, decompile::string_literal(s)),
         CAValue::String(None) | CAValue::Type(None) => (SpanKind::Keyword, "null".into()),
         CAValue::Type(Some(name)) => {
             w.write_str("typeof(")?;
@@ -615,14 +612,11 @@ fn short_type_name(serialized: &str) -> &str {
 
 fn write_constant<W: Write>(w: &mut CSharpWriter<'_, W>, constant: &Constant) -> fmt::Result {
     let (kind, text) = match constant.decode() {
-        Some(ConstantValue::String(s)) => (SpanKind::String, format!("{:?}", s)),
+        Some(ConstantValue::String(s)) => (SpanKind::String, decompile::string_literal(&s)),
         Some(ConstantValue::Bool(b)) => (SpanKind::Keyword, b.to_string()),
-        Some(ConstantValue::Char(c)) => match char::from_u32(c as u32) {
-            Some(c) => (SpanKind::String, format!("{:?}", c)),
-            None => (SpanKind::String, "'\\0'".into()),
-        },
-        Some(ConstantValue::R4(v)) => (SpanKind::Number, format!("{v}f")),
-        Some(ConstantValue::R8(v)) => (SpanKind::Number, format!("{v}")),
+        Some(ConstantValue::Char(c)) => (SpanKind::String, decompile::char_literal(c)),
+        Some(ConstantValue::R4(v)) => decompile::float_literal(v as f64, false),
+        Some(ConstantValue::R8(v)) => decompile::float_literal(v, true),
         Some(ConstantValue::U8(v)) => (SpanKind::Number, format!("{v}")),
         Some(ConstantValue::Null) => (SpanKind::Keyword, "null".into()),
         Some(other) => (

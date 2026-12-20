@@ -23,6 +23,8 @@ mod stack;
 mod structure;
 mod types;
 
+pub(crate) use emit::{char_literal, float as float_literal, string_literal};
+
 use std::{
     collections::HashMap,
     fmt::{self, Write},

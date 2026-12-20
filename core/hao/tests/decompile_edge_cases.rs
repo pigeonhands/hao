@@ -325,3 +325,100 @@ fn negative_literals_stored_as_unsigned_are_unsigned_literals() {
         ],
     );
 }
+
+#[test]
+fn negations_and_casts_of_negative_values_keep_apart() {
+    let neg_neg = code(vec![
+        Instruction::ldarg(0),
+        op(OpCode::Neg),
+        op(OpCode::Neg),
+        Instruction::ret(),
+    ]);
+    let text = decompile(vec![TypeSig::INT32], TypeSig::INT32, neg_neg);
+    assert_has(&text, &["return -(-arg0);"]);
+    let neg_const = code(vec![
+        Instruction::ldc_i4(-5),
+        op(OpCode::Neg),
+        Instruction::ret(),
+    ]);
+    let text = decompile(vec![], TypeSig::INT32, neg_const);
+    assert_has(&text, &["return -(-5);"]);
+    let neg_float = code(vec![
+        Instruction::new(OpCode::Ldc_R8, Operand::Float64(-1.5)),
+        op(OpCode::Neg),
+        Instruction::ret(),
+    ]);
+    let text = decompile(vec![], TypeSig::FLOAT64, neg_float);
+    assert_has(&text, &["return -(-1.5);"]);
+
+    // (C)-1 would parse as a subtraction.
+    let (_module, ty) = module_and_type();
+    let token = MemberToken::TypeDef(ty.clone());
+    let body = code(vec![
+        Instruction::ldc_i4(-1),
+        Instruction::new(OpCode::Box, Operand::Token(token.clone())),
+        Instruction::new(OpCode::Unbox_Any, Operand::Token(token)),
+        Instruction::ret(),
+    ]);
+    let method = static_method(&ty, vec![], TypeSig::OBJECT, body);
+    let text = method.decompile().unwrap().text;
+    assert_has(&text, &["return (C)(-1);"]);
+}
+
+#[test]
+fn literals_escape_line_separators_and_controls() {
+    let body = code(vec![
+        Instruction::new(
+            OpCode::Ldstr,
+            Operand::String("a\u{2028}b\u{2029}c\u{85}d".into()),
+        ),
+        Instruction::ret(),
+    ]);
+    let text = decompile(vec![], TypeSig::STRING, body);
+    assert_has(&text, &["return \"a\\u2028b\\u2029c\\u0085d\";"]);
+}
+
+#[test]
+fn field_constants_are_csharp_literals() {
+    let (module, ty) = module_and_type();
+    let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let constant = |name: &str, sig: TypeSig, element_type, value| {
+        let mut field = Field::new(
+            FieldFlags::Public | FieldFlags::Static | FieldFlags::Literal,
+            name,
+            FieldSig::new(sig),
+        );
+        field.constant = Some(Constant {
+            element_type,
+            value,
+        });
+        ty.add_field(field);
+    };
+    constant(
+        "S",
+        TypeSig::STRING,
+        ElementType::String,
+        utf16("a\u{1}b\u{200b}"),
+    );
+    constant(
+        "D",
+        TypeSig::FLOAT64,
+        ElementType::R8,
+        f64::NAN.to_le_bytes().to_vec(),
+    );
+    constant(
+        "C",
+        TypeSig::CHAR,
+        ElementType::Char,
+        0x2028u16.to_le_bytes().to_vec(),
+    );
+    let text = module.to_csharp();
+    assert_has(
+        &text,
+        &[
+            "S = \"a\\u0001b\\u200b\";",
+            "D = double.NaN;",
+            "C = '\\u2028';",
+        ],
+    );
+}
