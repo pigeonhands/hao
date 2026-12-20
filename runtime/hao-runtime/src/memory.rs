@@ -15,7 +15,7 @@ use std::marker::PhantomData;
 use std::mem::size_of;
 use std::ops::{Deref, DerefMut};
 #[cfg(unix)]
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use crate::Error;
 
@@ -23,29 +23,108 @@ use crate::Error;
 // Readability probe
 // ---------------------------------------------------------------------------
 
+/// The two ends of a non-blocking pipe the probe copies memory through. A
+/// `write` from an unmapped address fails with `EFAULT` inside the kernel
+/// instead of faulting in this process, so pushing a range through the pipe
+/// (and draining it again) tells whether every byte of it is readable.
 #[cfg(unix)]
-static PROBE_FD: OnceLock<Option<i32>> = OnceLock::new();
-
-#[cfg(unix)]
-fn probe_fd() -> Option<i32> {
-    *PROBE_FD.get_or_init(|| {
-        let fd = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY) };
-        (fd >= 0).then_some(fd)
-    })
+struct ProbePipe {
+    read_end: i32,
+    write_end: i32,
 }
 
-/// Best-effort check that `len` bytes at `addr` are mapped. On unix this writes
-/// the range to `/dev/null` (a kernel `EFAULT` on a bad address rather than a
-/// crash); elsewhere only a low-address guard applies.
+#[cfg(unix)]
+static PROBE_PIPE: OnceLock<Option<Mutex<ProbePipe>>> = OnceLock::new();
+
+#[cfg(unix)]
+fn probe_pipe() -> Option<&'static Mutex<ProbePipe>> {
+    PROBE_PIPE
+        .get_or_init(|| {
+            let mut fds = [0i32; 2];
+            if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+                return None;
+            }
+            for fd in fds {
+                unsafe {
+                    let flags = libc::fcntl(fd, libc::F_GETFL);
+                    libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+            }
+            Some(Mutex::new(ProbePipe {
+                read_end: fds[0],
+                write_end: fds[1],
+            }))
+        })
+        .as_ref()
+}
+
+#[cfg(unix)]
+impl ProbePipe {
+    /// Copies `len` bytes at `addr` into the pipe and drains them, chunk by
+    /// chunk. `false` as soon as the kernel reports a fault.
+    fn copy_through(&self, addr: usize, len: usize) -> bool {
+        const CHUNK: usize = 64 * 1024;
+        let mut drain = [0u8; 4096];
+        let mut offset = 0;
+        while offset < len {
+            let want = (len - offset).min(CHUNK);
+            let written = unsafe {
+                libc::write(self.write_end, (addr + offset) as *const libc::c_void, want)
+            };
+            if written <= 0 {
+                if written < 0
+                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+                {
+                    continue;
+                }
+                // EFAULT: unmapped. Anything else (a full pipe can't happen,
+                // it is drained after every write) is reported the same way.
+                return false;
+            }
+            // A short write (a pipe smaller than the chunk, or a range that
+            // runs into unmapped memory) moves on from where it stopped; the
+            // next write then reports the fault.
+            let mut pending = written as usize;
+            while pending > 0 {
+                let read = unsafe {
+                    libc::read(
+                        self.read_end,
+                        drain.as_mut_ptr().cast(),
+                        pending.min(drain.len()),
+                    )
+                };
+                if read <= 0 {
+                    if read < 0
+                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+                    {
+                        continue;
+                    }
+                    return false;
+                }
+                pending -= read as usize;
+            }
+            offset += written as usize;
+        }
+        true
+    }
+}
+
+/// Best-effort check that `len` bytes at `addr` are mapped and readable. On
+/// unix the range is copied through a pipe, where an unmapped byte is a kernel
+/// `EFAULT` rather than a crash; elsewhere only a low-address guard applies.
 #[cfg_attr(not(unix), allow(unused_variables, clippy::needless_bool))]
 fn probe_readable(addr: usize, len: usize) -> bool {
-    if addr < 0x1000 {
+    if addr < 0x1000 || addr.checked_add(len).is_none() {
         return false;
     }
     #[cfg(unix)]
     {
-        if let Some(fd) = probe_fd() {
-            return unsafe { libc::write(fd, addr as *const libc::c_void, len) } == len as isize;
+        if let Some(pipe) = probe_pipe() {
+            return pipe
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .copy_through(addr, len);
         }
     }
     true
@@ -192,6 +271,68 @@ mod tests {
     fn null_and_low_addresses_are_unreadable() {
         assert!(check_readable(0, 4).is_err());
         assert!(check_readable(0x10, 4).is_err());
+    }
+
+    /// A page that was mapped and then unmapped: any access faults.
+    #[cfg(unix)]
+    fn unmapped_page() -> usize {
+        unsafe {
+            let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+            let addr = libc::mmap(
+                std::ptr::null_mut(),
+                page,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            assert_ne!(addr, libc::MAP_FAILED);
+            assert_eq!(libc::munmap(addr, page), 0);
+            addr as usize
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unmapped_addresses_are_unreadable() {
+        let addr = unmapped_page();
+        assert!(check_readable(addr, 4).is_err());
+        assert!(read_at::<u64>(addr).is_err());
+        assert!(write_at::<u64>(addr, 1).is_err());
+        assert!(read_bytes_at(addr, 0, 16).is_err());
+        assert!(read_managed_string(addr, crate::Backend::Mono).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_range_running_into_unmapped_memory_is_unreadable() {
+        // Two pages, the second unmapped: the start is readable, the whole
+        // range is not.
+        unsafe {
+            let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
+            let addr = libc::mmap(
+                std::ptr::null_mut(),
+                page * 2,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            assert_ne!(addr, libc::MAP_FAILED);
+            let base = addr as usize;
+            assert_eq!(libc::munmap((base + page) as *mut libc::c_void, page), 0);
+            assert!(check_readable(base, page).is_ok());
+            assert!(check_readable(base + page - 8, 16).is_err());
+            // A large in-bounds range is checked in full, not just its start.
+            assert!(check_readable(base, page * 2).is_err());
+            libc::munmap(addr, page);
+        }
+    }
+
+    #[test]
+    fn large_mapped_ranges_are_readable() {
+        let buf = vec![7u8; 300_000];
+        assert!(check_readable(buf.as_ptr() as usize, buf.len()).is_ok());
     }
 
     #[test]
