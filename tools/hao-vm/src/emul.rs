@@ -152,13 +152,14 @@ impl Emulator {
             Value::FieldRef(o, f) => o.borrow().load(f),
             Value::LocalRef(n) => self.local(*n),
             Value::ArgRef(n) => self.arg(*n),
+            Value::BoxRef(b) => b.value.clone(),
             _ => return None,
         })
     }
 
     /// Stores `value` through a managed pointer, as [`load_through`](Self::load_through)
     /// reads it. `None` when `pointer` isn't one it resolves, so the caller can
-    /// stop rather than drop the write.
+    /// stop rather than drop the write; a box's value can't be replaced.
     pub fn store_through(&mut self, pointer: &Value, value: Value) -> Option<()> {
         match pointer {
             Value::ElemRef(a, i) => *a.borrow_mut().get_mut(*i)? = value,

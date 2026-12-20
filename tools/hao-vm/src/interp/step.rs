@@ -192,6 +192,10 @@ pub(super) fn builtin_step_inner(
             boxing::box_value(insn, emu)?;
             pc + 1
         }
+        OpCode::Unbox => match boxing::unbox(insn, emu)? {
+            boxing::Unboxed::Value => pc + 1,
+            boxing::Unboxed::Throw(exception) => return Some(Step::Throw(exception)),
+        },
         OpCode::Unbox_Any => match boxing::unbox_any(insn, emu)? {
             boxing::Unboxed::Value => pc + 1,
             boxing::Unboxed::Throw(exception) => return Some(Step::Throw(exception)),

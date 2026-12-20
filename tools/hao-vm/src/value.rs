@@ -221,6 +221,10 @@ pub enum Value {
     /// `ldarga`: the argument analogue of [`LocalRef`](Value::LocalRef),
     /// resolved against the current frame's arguments.
     ArgRef(usize),
+    /// A managed pointer to the value inside a box, as produced by `unbox`.
+    /// Reads see the boxed value; a struct inside is reached in place, so a
+    /// write to its fields changes the box, but a boxed scalar is read-only.
+    BoxRef(Rc<Boxed>),
     /// A managed pointer to a static field (`&Type.field`), as produced by
     /// `ldsflda`: read and written through the run's static store.
     StaticRef(Entry<Field>),
@@ -810,6 +814,7 @@ impl Value {
             | Value::FieldRef(..)
             | Value::LocalRef(_)
             | Value::ArgRef(_)
+            | Value::BoxRef(_)
             | Value::StaticRef(_)
             | Value::ElemRef(..)
             | Value::Encoding(_) => Some(true),
@@ -839,6 +844,7 @@ impl Value {
             | Value::FieldRef(..)
             | Value::LocalRef(_)
             | Value::ArgRef(_)
+            | Value::BoxRef(_)
             | Value::StaticRef(_)
             | Value::Boxed(_)
             | Value::Unknown => return None,

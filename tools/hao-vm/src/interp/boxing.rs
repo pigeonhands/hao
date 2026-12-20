@@ -90,6 +90,35 @@ pub(super) fn box_value(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     Some(())
 }
 
+/// `unbox T`: a pointer to the value inside a box of `T`. A box of another
+/// type throws `InvalidCastException`, a null `NullReferenceException`; a
+/// value that isn't a box here (an unmodeled call's result) gives an unknown
+/// pointer, which stops a run that follows it.
+pub(super) fn unbox(insn: &Instruction, emu: &mut Emulator) -> Option<Unboxed> {
+    let target = casts::cast_target(insn)?;
+    let value = emu.pop();
+    let pointer = match value {
+        Value::Boxed(b) => {
+            if let Some(target_ty) = boxed_type(&target) {
+                if !unboxes_as(&b.ty, &target_ty)? {
+                    return Some(Unboxed::Throw(exceptions::runtime(
+                        SystemType::InvalidCastException,
+                    )));
+                }
+            }
+            Value::BoxRef(b)
+        }
+        Value::Null => {
+            return Some(Unboxed::Throw(exceptions::runtime(
+                SystemType::NullReferenceException,
+            )))
+        }
+        _ => Value::Unknown,
+    };
+    emu.push(pointer);
+    Some(Unboxed::Value)
+}
+
 /// The outcome of `unbox.any T`.
 pub(super) enum Unboxed {
     /// The value, pushed.

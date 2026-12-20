@@ -102,6 +102,11 @@ pub(super) fn field_receiver(
             let ty = field.get().declaring_type.upgrade()?;
             Some(obj.borrow_mut().field_object(&slot_field, ty))
         }
+        // The struct inside a box, through `unbox`.
+        Value::BoxRef(b) => match &b.value {
+            Value::Object(o) => Some(o.clone()),
+            _ => None,
+        },
         // A local or an argument, through `ldloca`/`ldarga`.
         pointer @ (Value::LocalRef(_) | Value::ArgRef(_)) => {
             if let Some(Value::Object(o)) = emu.load_through(&pointer) {
@@ -209,6 +214,15 @@ pub(super) fn invoke(
     let mut call_args = vec![Value::Unknown; argc];
     for slot in call_args.iter_mut().rev() {
         *slot = emu.pop().value_copy();
+    }
+    // A struct reached through `unbox` is passed as itself: the callee runs on
+    // the boxed struct in place.
+    for arg in &mut call_args {
+        if let Value::BoxRef(b) = arg {
+            if let Value::Object(o) = &b.value {
+                *arg = Value::Object(o.clone());
+            }
+        }
     }
     // A `&local`/`&arg` pointer is relative to the caller's frame, so it can't
     // cross into the callee as-is. A struct object in the slot is shared

@@ -34,6 +34,7 @@ pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
                 || matches!(
                     i.opcode,
                     OpCode::Box
+                        | OpCode::Unbox
                         | OpCode::Unbox_Any
                         | OpCode::Isinst
                         | OpCode::Castclass
