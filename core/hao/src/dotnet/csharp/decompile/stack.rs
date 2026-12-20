@@ -249,8 +249,15 @@ impl Lifter<'_> {
         self.stmt_start = end;
     }
 
+    /// The declared type of the `i`th argument after any receiver. An
+    /// `explicit this` signature lists the receiver as its first parameter,
+    /// so the arguments start after it.
     fn arg_type(&self, sig: &crate::dotnet::signature::MethodSig, i: usize) -> Option<TypeSig> {
-        sig.params.get(i).cloned()
+        let explicit_this = sig.has_this()
+            && sig
+                .flags
+                .contains(crate::dotnet::signature::SignatureFlags::EXPLICIT_THIS);
+        sig.params.get(i + explicit_this as usize).cloned()
     }
 
     fn call(&mut self, insn: &Instruction, at: usize, end: u32) -> Result<(), String> {
@@ -258,7 +265,7 @@ impl Lifter<'_> {
             return Err(format!("{} without a method", insn.opcode));
         };
         let sig = method_sig(token).ok_or_else(|| format!("{} of a non-method", insn.opcode))?;
-        let n = sig.params.len() + sig.varargs.len();
+        let n = sig.stack_argument_count(false);
         let args = self.pop_n(n, at)?;
         let args: Vec<Expr> = args
             .into_iter()
@@ -482,7 +489,8 @@ impl Lifter<'_> {
                 let Operand::Sig(sig) = &insn.operand else {
                     return Err("calli".into());
                 };
-                let n = sig.params.len() + sig.varargs.len() + sig.has_this() as usize + 1;
+                // The arguments, any receiver, and the function pointer.
+                let n = sig.stack_argument_count(true) + 1;
                 let args = self.pop_n(n, at)?;
                 let e = Expr::Unknown("calli", args);
                 if sig.ret.is_void() {
