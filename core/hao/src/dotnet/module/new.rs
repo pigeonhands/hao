@@ -267,8 +267,10 @@ impl Module {
         self.import_type_or_corlib(ty.into())
     }
 
-    /// Adds a new top level type.
-    pub fn add_type(&mut self, ty: TypeDef) -> Entry<TypeDef> {
+    /// Adds a new top level type. Its `declaring_type` is cleared, as a top
+    /// level type has none (e.g. when adding a copy of a nested type).
+    pub fn add_type(&mut self, mut ty: TypeDef) -> Entry<TypeDef> {
+        ty.declaring_type = WeakEntry::new();
         let ty = Entry::new(ty);
         self.types.push(ty.clone());
         ty

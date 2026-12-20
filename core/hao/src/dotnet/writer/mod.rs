@@ -551,11 +551,12 @@ impl<'m> ModuleWriter<'m> {
 
         let mut security = Vec::new();
 
+        let enclosing_types = module.enclosing_types();
         for (i, ty_entry) in types.iter().enumerate() {
             let rid = i as u32 + 1;
             let ty = ty_entry.get();
-            if let Some(parent) = ty.declaring_type.upgrade() {
-                let enclosing = self.type_def_rid(&parent)?;
+            if let Some(parent) = enclosing_types.get(&ty_entry.key()) {
+                let enclosing = self.type_def_rid(parent)?;
                 self.rows.nested_class.push(NestedClassTableRow {
                     nested_class: TypeDefTableOffset(rid),
                     enclosing_class: TypeDefTableOffset(enclosing),

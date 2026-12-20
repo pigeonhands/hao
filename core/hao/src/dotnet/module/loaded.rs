@@ -522,6 +522,30 @@ impl Module {
         }
     }
 
+    /// Each nested type's enclosing type as [`iter_types`](Self::iter_types)
+    /// walks them, keyed by entry key: the type whose `nested_types` list it was
+    /// first reached through. Top-level types (and types first reached as
+    /// top-level ones) have no entry. This, not the `declaring_type`
+    /// back-reference, is what the writer emits as `NestedClass` rows, so the
+    /// written nesting always matches the walked type list.
+    pub(crate) fn enclosing_types(&self) -> std::collections::HashMap<usize, Entry<TypeDef>> {
+        let mut enclosing = std::collections::HashMap::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<(Entry<TypeDef>, Option<Entry<TypeDef>>)> =
+            self.types.iter().rev().map(|t| (t.clone(), None)).collect();
+        while let Some((ty, parent)) = stack.pop() {
+            if !seen.insert(ty.key()) {
+                continue;
+            }
+            let nested = ty.get().nested_types.clone();
+            stack.extend(nested.into_iter().rev().map(|n| (n, Some(ty.clone()))));
+            if let Some(parent) = parent {
+                enclosing.insert(ty.key(), parent);
+            }
+        }
+        enclosing
+    }
+
     /// Fields of every type (nested included), lazily. The collected form is
     /// [`all_fields`](Self::all_fields).
     pub fn iter_fields(&self) -> impl Iterator<Item = Entry<Field>> {
