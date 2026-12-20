@@ -595,7 +595,7 @@ impl MetadataEdit<'_> {
     ///
     /// For a duplicate heap name this is the shadowing placement: the decoy
     /// header precedes the genuine heap's header, so a parser that binds the
-    /// *first* header of a name (e.g. dnlib) reads the decoy, while the CoreCLR
+    /// *first* header of a name reads the decoy, while the CoreCLR
     /// runtime — which binds the *last* header of a name — still reads the real
     /// heap and runs. `bytes` is written verbatim (padded to a 4-byte boundary).
     pub fn prepend_stream(&mut self, name: &str, bytes: Vec<u8>) {

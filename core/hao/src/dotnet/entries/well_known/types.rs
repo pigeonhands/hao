@@ -208,7 +208,7 @@ pub enum SystemType {
     Range,
     IAsyncDisposable,
 
-    // Common additions (absent from Roslyn's well-known list).
+    // Other commonly used types.
     #[registry(module = SystemConsole)]
     Console,
     GC,

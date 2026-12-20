@@ -1,4 +1,4 @@
-//! Pseudo-C# from IL, in the stages of ILSpy's pipeline:
+//! Pseudo-C# from IL, in stages:
 //!
 //! 1. `normalize`: macro opcodes to canonical forms.
 //! 2. `blocks`: basic blocks and the control flow graph.

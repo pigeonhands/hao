@@ -487,8 +487,7 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
 
     // Write the PE entry point startup stub (JMP to _Cor{Exe,Dll}Main via IAT).
     // The original stub lived near the end of .text and was destroyed by the
-    // truncation above. Rebuild it after the import directory, matching dnlib's
-    // ModuleWriter layout.
+    // truncation above. Rebuild it right after the import directory.
     let has_entry = image.optional_header.standard_fields.address_of_entry_point != 0;
     let stub_info = if imports.is_some() && has_entry {
         let image_base = image.optional_header.windows_specific_fields.image_base();

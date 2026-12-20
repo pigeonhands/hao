@@ -1,5 +1,5 @@
-//! Stage 1: expands macro opcodes into their canonical forms (dnlib's
-//! `SimplifyMacros`), so later stages see one opcode per operation:
+//! Stage 1: expands macro opcodes into their canonical forms, so later stages
+//! see one opcode per operation:
 //! `ldarg.0` → `ldarg 0`, `ldc.i4.s 5` → `ldc.i4 5`, `br.s` → `br`.
 //!
 //! The instruction count is unchanged, so labels stay valid.

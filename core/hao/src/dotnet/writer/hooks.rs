@@ -121,8 +121,8 @@ impl ShadowHeapKind {
 /// The CoreCLR runtime binds each heap to the **last** stream of its name, so it
 /// reads the genuine heap (emitted after the decoy) and the image loads and runs
 /// unchanged — the same rule hao's own reader follows. A parser that instead
-/// binds the *first* stream of a name (dnlib, and the tools built on it —
-/// dnSpy, de4dot) reads the decoy and resolves every index into garbage.
+/// binds the *first* stream of a name reads the decoy and resolves every index
+/// into garbage.
 ///
 /// Unlike [`DecoyStreamHook`] (an extra stream under an *unknown* name the
 /// loader ignores), this shadows a name the parser expects, and the decoy
