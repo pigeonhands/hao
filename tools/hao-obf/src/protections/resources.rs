@@ -38,24 +38,12 @@ impl Protection for Resources {
         let mut rng = cx.rng.stream(self.name());
         let key = rng.next_u32() as u8;
 
-        // Encrypt every embedded resource in place.
-        let mut encrypted = 0usize;
-        for resource in &cx.module.resources {
-            let mut r = resource.get_mut();
-            if let ResourceData::Embedded(bytes) = &mut r.data {
-                if !bytes.is_empty() {
-                    for (i, b) in bytes.iter_mut().enumerate() {
-                        *b ^= key.wrapping_add(i as u8);
-                    }
-                    encrypted += 1;
-                }
-            }
-        }
-        if encrypted == 0 {
-            return Ok(());
-        }
-
-        // Find GetManifestResourceStream(string) call sites.
+        // Decide both preconditions BEFORE mutating anything: encrypting a
+        // resource is only safe if a decryptor runs over it, and a decryptor is
+        // only injected when there is a `GetManifestResourceStream` call in this
+        // module to wrap. If either is missing, leave the module untouched —
+        // encrypting without a wrapped read would corrupt the resource, and
+        // wrapping a read with nothing encrypted would corrupt a plaintext read.
         let methods = cx.module.all_methods();
         let has_call = methods.iter().any(|m| {
             m.get()
@@ -63,11 +51,27 @@ impl Protection for Resources {
                 .as_ref()
                 .is_some_and(|b| b.instructions.iter().any(is_resource_read))
         });
-        if !has_call {
+        let has_embedded =
+            cx.module.resources.iter().any(
+                |r| matches!(&r.get().data, ResourceData::Embedded(bytes) if !bytes.is_empty()),
+            );
+        if !has_call || !has_embedded {
             return Ok(());
         }
 
+        // Both hold: inject the decryptor, encrypt every embedded resource in
+        // place (any of them is reachable by name through a wrapped read), then
+        // wrap each read so the returned stream is decrypted.
         let decrypt = inject_decrypt(cx.module, key)?;
+
+        for resource in &cx.module.resources {
+            let mut r = resource.get_mut();
+            if let ResourceData::Embedded(bytes) = &mut r.data {
+                for (i, b) in bytes.iter_mut().enumerate() {
+                    *b ^= key.wrapping_add(i as u8);
+                }
+            }
+        }
 
         for method in &methods {
             let mut md = method.get_mut();
