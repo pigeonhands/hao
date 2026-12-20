@@ -520,3 +520,93 @@ fn an_undecodable_method_is_skipped_not_fatal() {
         "{events:?}"
     );
 }
+
+/// `static int Measure(int n) { string s = "abc"; string t = null; if (n > 0)
+/// t = s; return t == null ? -1 : t.Length + n; }` with a console `Main`
+/// printing `Measure(0)` and `Measure(2)`: two reference locals.
+fn build_reference_local_module() -> Module {
+    let mut m = Module::new("VmRefApp", ModuleKind::Console, TargetRuntime::NetCore(9));
+    m.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = m.corlib_type(SystemType::Object).unwrap();
+    let console = m
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_int = m
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let length = m
+        .import_well_known_method(hao::prelude::well_known::StringMethod::GetLength)
+        .unwrap();
+    let program = m.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let measure = program.add_method(
+        Method::public_static(
+            "Measure",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(move |e| {
+            let s = e.declare_local(TypeSig::STRING);
+            let t = e.declare_local(TypeSig::STRING);
+            let (skip, none) = (e.label(), e.label());
+            e.ldstr("abc").stloc(s);
+            e.ldnull().stloc(t);
+            e.ldarg(0).ldc_i4(0).branch(OpCode::Ble, skip);
+            e.ldloc(s).stloc(t);
+            e.mark(skip);
+            e.ldloc(t).branch(OpCode::Brfalse, none);
+            e.ldloc(t).callvirt(&length).ldarg(0).op(OpCode::Add).ret();
+            e.mark(none);
+            e.ldc_i4(-1).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(move |e| {
+                for n in [0, 2] {
+                    e.ldc_i4(n).call(measure.clone()).call(&write_int);
+                }
+                e.ret();
+            }),
+        ),
+    );
+    m.entry_point = Some(main);
+    m
+}
+
+#[test]
+fn devirtualized_reference_locals_keep_their_types() {
+    let mut module = build_reference_local_module();
+    Obfuscator::new()
+        .with_seed(7)
+        .add_protection(Vm::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    let n = hao_deob::engine::vm::devirtualize(&mut module).unwrap();
+    assert_eq!(n, 1, "Measure was virtualized");
+    let locals = method_body(&module, "Measure").locals;
+    assert!(
+        locals.iter().all(|t| *t == TypeSig::STRING),
+        "string locals recovered as string: {locals:?}"
+    );
+    let Some(baseline) = run(&build_reference_local_module(), "vm_ref_original") else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert_eq!(baseline, "-1\n5\n");
+    let recovered = Module::from_bytes(&module.write().unwrap()).unwrap();
+    assert_eq!(run(&recovered, "vm_ref_recovered").unwrap(), baseline);
+}

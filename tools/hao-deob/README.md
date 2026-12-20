@@ -125,8 +125,8 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       integer core — 32- and 64-bit (`ldc.i8`, `conv.*`,
       long arithmetic) — floating point (`ldc.r4`/`ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`), calls,
       `ldstr` and field access (`ldfld`/`stfld`/`ldsfld`/`stsfld`); each recovered local's width
-      (`int32`/`int64`/`float32`/`float64`) is inferred by abstract interpretation of the lifted
-      stream. A handler whose semantics can't be recovered leaves the whole VM virtualized rather
+      (`int32`/`int64`/`float32`/`float64`, or for a reference the type stored into it, `object`
+      when paths disagree) is inferred by abstract interpretation of the lifted stream. A handler whose semantics can't be recovered leaves the whole VM virtualized rather
       than mis-lifting it; a single method whose bytecode doesn't decode or lift (an unmodeled
       opcode, an out-of-range operand or offset) keeps its stub and is reported as a
       `vm-method-skipped` progress event, while the other methods are still lifted (the interpreter
