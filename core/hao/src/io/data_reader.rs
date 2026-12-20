@@ -69,34 +69,27 @@ impl<'a> DataReader<'a> {
     /// Skips `amount` bytes.
     #[inline(always)]
     pub fn offset(&mut self, amount: usize) -> Result<()> {
-        if self.buffer.len() < self.index + amount {
-            return Err(HaoError::NotEnoughDataLeft(
-                (self.index + amount) - self.buffer.len(),
-            ));
-        }
-
+        self.view_slice(amount)?;
         self.index += amount;
         Ok(())
     }
 
     /// Borrows `range` of the whole buffer (absolute, not relative to the
-    /// position) without moving.
+    /// position) without moving. Errors if it runs past the end or starts
+    /// after it ends.
     #[inline]
     pub fn view_range(&self, range: Range<usize>) -> Result<&'a [u8]> {
         if self.buffer.len() < range.end {
             return Err(HaoError::NotEnoughDataLeft(range.end - self.buffer.len()));
         }
-
-        Ok(&self.buffer[range])
+        self.buffer.get(range).ok_or(HaoError::NotEnoughDataLeft(0))
     }
 
     /// Borrows the next `len` bytes without moving.
     #[inline]
     pub fn view_slice(&self, len: usize) -> Result<&'a [u8]> {
-        if self.buffer.len() < self.index + len {
-            return Err(HaoError::NotEnoughDataLeft(
-                (self.index + len) - self.buffer.len(),
-            ));
+        if self.remaining() < len {
+            return Err(HaoError::NotEnoughDataLeft(len - self.remaining()));
         }
         Ok(&self.buffer[self.index..self.index + len])
     }
@@ -160,5 +153,28 @@ impl<const N: usize> ReadData<[u8; N]> for DataReader<'_> {
         self.read_slice(N)?
             .try_into()
             .map_err(|_| HaoError::NotEnoughDataLeft(N))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huge_lengths_are_errors_not_overflows() {
+        let mut reader = DataReader::new(&[1, 2, 3, 4]);
+        let _: u8 = reader.read().unwrap();
+        assert!(reader.offset(usize::MAX).is_err());
+        assert!(reader.view_slice(usize::MAX).is_err());
+        assert!(reader.read_slice(usize::MAX).is_err());
+        assert_eq!(reader.position(), 1);
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn reversed_view_range_is_an_error() {
+        let reader = DataReader::new(&[1, 2, 3, 4]);
+        assert!(reader.view_range(3..1).is_err());
+        assert_eq!(reader.view_range(1..3).unwrap(), &[2, 3]);
     }
 }

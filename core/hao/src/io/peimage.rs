@@ -175,14 +175,24 @@ impl<'a> PEImage<'a> {
             .find_map(|section| {
                 let raw_start = section.row.pointer_to_raw_data as usize;
                 let raw_end = raw_start.saturating_add(section.row.size_of_raw_data as usize);
-                (raw_start..raw_end).contains(&file_offset).then(|| {
-                    let rva = section.row.virtual_address as usize + (file_offset - raw_start);
-                    let end =
-                        section.row.virtual_address as usize + section.row.virtual_size as usize;
-                    (rva as u32, end as u32)
-                })
+                if !(raw_start..raw_end).contains(&file_offset) {
+                    return None;
+                }
+                // A VirtualSize of 0 (old linkers) means the raw size.
+                let virtual_size = match section.row.virtual_size {
+                    0 => section.row.size_of_raw_data,
+                    size => size,
+                };
+                let rva = u32::try_from(file_offset - raw_start)
+                    .ok()
+                    .and_then(|delta| section.row.virtual_address.checked_add(delta));
+                let end = section.row.virtual_address.saturating_add(virtual_size);
+                Some(rva.map(|rva| (rva, end)))
             })
-            .ok_or(HaoError::NotDotNetBinary)?;
+            .ok_or(HaoError::NotDotNetBinary)?
+            .ok_or(HaoError::BadImageFormat(
+                "metadata root lies past the 32-bit address space",
+            ))?;
 
         Ok(ImageCor20Header {
             major_rt_version: 2,
@@ -300,6 +310,22 @@ mod tests {
             recovered.metadata.virtual_address,
             real.metadata.virtual_address
         );
+        assert!(recovered.metadata.size > 0);
+    }
+
+    #[test]
+    fn recovery_sizes_a_section_with_no_virtual_size_by_its_raw_size() {
+        // Old linkers leave VirtualSize 0; the loader then uses SizeOfRawData.
+        let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let mut bytes = module.write().unwrap();
+        let hdr = bytes
+            .windows(8)
+            .position(|w| w == b".text\0\0\0")
+            .expect(".text section header");
+        bytes[hdr + 8..hdr + 12].copy_from_slice(&0u32.to_le_bytes());
+
+        let image = PEImage::load_bytes(&bytes).unwrap();
+        let recovered = image.recover_clr_rt_header().unwrap();
         assert!(recovered.metadata.size > 0);
     }
 }

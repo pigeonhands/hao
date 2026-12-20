@@ -19,7 +19,7 @@ use crate::{
             SourceSpan,
         },
         md::{
-            metadata_header::MetadataHeader,
+            metadata_header::{MetadataHeader, StreamHeader},
             streams::{
                 tables_stream::{
                     coded_tokens::{CodedToken, HasCustomDebugInformationToken},
@@ -107,15 +107,7 @@ impl<'a> PortablePdb<'a> {
             .ok_or(HaoError::BadImageFormat("no BSJB metadata root in the PDB"))?;
         let header = MetadataHeader::from_reader(&mut DataReader::new(&data[root..]))?;
 
-        // Stream offsets are relative to the metadata root. Clamp to the buffer
-        // so a corrupt offset/size can't slice out of bounds.
-        let stream = |name: &str| -> Option<&'a [u8]> {
-            header.streams.iter().find(|s| s.name == name).map(|s| {
-                let start = (root + s.offset as usize).min(data.len());
-                let end = start.saturating_add(s.stream_size as usize).min(data.len());
-                &data[start..end]
-            })
-        };
+        let stream = |name: &str| stream_bytes(data, root, &header.streams, name);
 
         let pdb = PdbStreamHeader::parse(
             stream("#Pdb").ok_or(HaoError::BadImageFormat("PDB has no #Pdb stream"))?,
@@ -338,6 +330,22 @@ impl<'a> PortablePdb<'a> {
     }
 }
 
+/// The bytes of the last stream called `name` (the one the runtime binds), from
+/// the metadata root at `root` in `data`. Stream offsets are relative to the
+/// root; a corrupt offset or size is clamped to the buffer.
+fn stream_bytes<'a>(
+    data: &'a [u8],
+    root: usize,
+    streams: &[StreamHeader],
+    name: &str,
+) -> Option<&'a [u8]> {
+    streams.iter().rev().find(|s| s.name == name).map(|s| {
+        let start = root.saturating_add(s.offset as usize).min(data.len());
+        let end = start.saturating_add(s.stream_size as usize).min(data.len());
+        &data[start..end]
+    })
+}
+
 /// A decoded CustomDebugInformation record: what the debug data is attached to,
 /// its kind, and the raw payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -488,6 +496,27 @@ mod tests {
             crate::dotnet::signature::encode_compressed_u32(&mut blob, value).unwrap();
         }
         blob
+    }
+
+    #[test]
+    fn a_repeated_stream_name_binds_the_last_one() {
+        let header = |offset: u32, stream_size: u32| StreamHeader {
+            offset,
+            stream_size,
+            name: "#Pdb".into(),
+        };
+        let data = [0u8, 1, 2, 3, 4, 5, 6, 7];
+        let streams = [header(0, 2), header(4, 2)];
+        assert_eq!(
+            stream_bytes(&data, 1, &streams, "#Pdb"),
+            Some(&[5u8, 6][..])
+        );
+        let streams = [header(u32::MAX, u32::MAX)];
+        assert_eq!(
+            stream_bytes(&data, usize::MAX, &streams, "#Pdb"),
+            Some(&[][..])
+        );
+        assert_eq!(stream_bytes(&data, 0, &streams, "#~"), None);
     }
 
     #[test]

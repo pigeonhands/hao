@@ -82,15 +82,17 @@ impl<'a> MetadataHeader<'a> {
         })
     }
 
-    /// Whether the tables are in a `#~` or `#-` stream. Errors if there is neither.
+    /// Whether the tables are in a `#~` or `#-` stream. Errors if there is
+    /// neither. With several, the last one decides, as it is the one the
+    /// runtime (and hao's loader) binds.
     pub fn metadata_type(&self) -> Result<MetadataType> {
         self.streams
             .iter()
-            .fold(None, |v, s| match (v, s.name.as_ref()) {
-                (None, "#~") => Some(MetadataType::Compressed),
-                (None, "#-") => Some(MetadataType::Enc),
-                (_, "Schema") => Some(MetadataType::Compressed),
-                _ => v,
+            .rev()
+            .find_map(|s| match s.name.as_ref() {
+                "#~" => Some(MetadataType::Compressed),
+                "#-" => Some(MetadataType::Enc),
+                _ => None,
             })
             .ok_or(HaoError::BadImageFormat("No #~ or #- stream found"))
     }
@@ -218,5 +220,35 @@ mod tests {
         ];
         let mut r = DataReader::new(&data);
         assert!(StreamHeader::from_reader(&mut r).is_err());
+    }
+
+    fn header_with_streams(names: &[&'static str]) -> MetadataHeader<'static> {
+        MetadataHeader {
+            signature: 0x424A5342,
+            major_version: 1,
+            minor_version: 1,
+            version: Cow::Borrowed("v4.0.30319"),
+            flags: 0,
+            streams: names
+                .iter()
+                .map(|name| StreamHeader {
+                    offset: 0,
+                    stream_size: 0,
+                    name: Cow::Borrowed(name),
+                })
+                .collect(),
+        }
+    }
+
+    /// The loader binds the last tables stream, so the type must come from it.
+    #[test]
+    fn metadata_type_follows_the_last_tables_stream() {
+        let header = header_with_streams(&["#-", "#Strings", "#~"]);
+        assert_eq!(header.metadata_type().unwrap(), MetadataType::Compressed);
+        let header = header_with_streams(&["#~", "#-"]);
+        assert_eq!(header.metadata_type().unwrap(), MetadataType::Enc);
+        assert!(header_with_streams(&["Schema", "#Strings"])
+            .metadata_type()
+            .is_err());
     }
 }
