@@ -1899,3 +1899,118 @@ fn base_call_is_not_virtualized() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A module whose eligible method reads a `byte` static field. Reflection
+/// returns the field value boxed as `Byte`, but the VM only unboxes `Int32`, so
+/// virtualizing it would throw. The method must be left unvirtualized while a
+/// normal method is still virtualized and the program runs.
+///
+/// `Read() => Flag + 1` with `Flag = 7` → 8.
+fn narrow_field_module() -> Module {
+    let mut module = Module::new("VmNarrow", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let wl_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let flag = program.add_field(Field::public_static("Flag", FieldSig { ty: TypeSig::BYTE }));
+    // int Read() => Flag + 1;  (ldsfld of a byte field)
+    let read = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Read",
+            MethodSig::new_static(TypeSig::INT32, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldsfld(flag.clone()).ldc_i4(1).op(OpCode::Add).ret();
+        })),
+    );
+    // int Normal(int x) => x * 3;  (a plain method that should virtualize)
+    let normal = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Normal",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldc_i4(3).op(OpCode::Mul).ret();
+        })),
+    );
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(7).stsfld(flag.clone());
+            e.emit(Instruction::call(read.clone()))
+                .emit(Instruction::call(wl_int.clone()));
+            e.ldc_i4(4)
+                .emit(Instruction::call(normal.clone()))
+                .emit(Instruction::call(wl_int.clone()));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// A method touching a narrow (`byte`) field is left unvirtualized (reflection
+/// would hand back a boxed `Byte` the VM can't unbox as `Int32`), while a normal
+/// method is virtualized and the program prints the correct results.
+#[test]
+fn narrow_field_access_is_not_virtualized() {
+    let reference = narrow_field_module();
+    let mut module = narrow_field_module();
+    Obfuscator::new()
+        .add_protection(Vm::new())
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Normal was virtualized");
+
+    let read = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == "Read")
+        .unwrap();
+    assert!(
+        read.get()
+            .body
+            .as_ref()
+            .unwrap()
+            .instructions
+            .iter()
+            .any(|i| i.opcode == OpCode::Ldsfld),
+        "Read keeps its byte-field access (not virtualized)"
+    );
+
+    let expected = run_named(&reference, "VmNarrow", "vm_narrow_reference");
+    match (run_named(&module, "VmNarrow", "vm_narrow"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want);
+            assert_eq!(got, "8\n12\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}

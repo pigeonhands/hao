@@ -15,7 +15,7 @@
 //! uses anything else is left unvirtualized, so partial coverage stays correct.
 
 use hao::dotnet::il::{Instruction, Label, MemberToken, MethodBody, OpCode, Operand};
-use hao::dotnet::signature::{MethodSig, TypeSig};
+use hao::dotnet::signature::{MemberRefSig, MethodSig, PrimitiveType, TypeSig};
 use hao::prelude::MethodFlags;
 
 use super::isa::{call_flags, OperandCipher, TagPermutation, VmInstr};
@@ -184,22 +184,22 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
         O::Call | O::Callvirt | O::Newobj => return call(insn, tables),
         // instance field load, string literal
         O::Ldfld => {
-            let tok = token(insn)?;
+            let tok = field_token(insn)?;
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Ldfld(idx)
         }
         O::Stfld => {
-            let tok = token(insn)?;
+            let tok = field_token(insn)?;
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Stfld(idx)
         }
         O::Ldsfld => {
-            let tok = token(insn)?;
+            let tok = field_token(insn)?;
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Ldsfld(idx)
         }
         O::Stsfld => {
-            let tok = token(insn)?;
+            let tok = field_token(insn)?;
             let idx = push_index(&mut tables.fields, tok)?;
             VmInstr::Stsfld(idx)
         }
@@ -334,6 +334,16 @@ fn call(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, CompileError
     if op == OpCode::Call && non_virtual_call_is_unsafe(&tok, &sig) {
         return Err(CompileError::UnsupportedCall(op));
     }
+    // Every argument and the result cross the reflection boundary as the VM's
+    // boxed ABI type (Int32/Int64/Single/Double/reference). A parameter or
+    // (non-void, non-newobj) return of a narrow/unsigned integer, enum or struct
+    // would require an exact-typed box the VM never makes, so it is not modeled.
+    // A `newobj` result is the constructed reference, which always round-trips.
+    if !sig.params.iter().all(reflection_round_trips)
+        || (op != OpCode::Newobj && !sig.ret.is_void() && !reflection_round_trips(&sig.ret))
+    {
+        return Err(CompileError::UnsupportedCall(op));
+    }
     let argc = u8::try_from(sig.params.len()).map_err(|_| CompileError::UnsupportedCall(op))?;
     let newobj = op == OpCode::Newobj;
     let mut flags = 0u8;
@@ -375,6 +385,50 @@ fn non_virtual_call_is_unsafe(tok: &MemberToken, sig: &MethodSig) -> bool {
         | MemberToken::TypeRef(_)
         | MemberToken::TypeSpec(_)
         | MemberToken::Field(_) => false,
+    }
+}
+
+/// Whether a value of `ty` round-trips through the VM's reflection boundary
+/// without a narrowing coercion. The interpreter passes arguments to, and
+/// receives results and field values from, reflection as the boxes the VM uses
+/// — `Int32`, `Int64`, `Single`, `Double`, or a reference. A narrow or unsigned
+/// integer, enum, or struct would need an exact-typed box the VM never produces
+/// (and reflection does not coerce for it), so members touching such a type are
+/// left unmodeled rather than throwing ArgumentException/InvalidCastException at
+/// run time.
+fn reflection_round_trips(ty: &TypeSig) -> bool {
+    use PrimitiveType as P;
+    match ty.unmodified() {
+        TypeSig::Primitive(p) => {
+            matches!(p, P::I4 | P::I8 | P::R4 | P::R8 | P::String | P::Object)
+        }
+        TypeSig::Class(_) | TypeSig::SzArray(_) | TypeSig::Array { .. } => true,
+        TypeSig::GenericInst { generic, .. } => {
+            matches!(generic.unmodified(), TypeSig::Class(_))
+        }
+        _ => false,
+    }
+}
+
+/// The declared type of a field operand, if the token carries one.
+fn field_type(tok: &MemberToken) -> Option<TypeSig> {
+    match tok {
+        MemberToken::Field(f) => Some(f.get().signature.ty.clone()),
+        MemberToken::MemberRef(m) => match &m.get().signature {
+            MemberRefSig::Field(f) => Some(f.ty.clone()),
+            MemberRefSig::Method(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// The field token of a `ldfld`/`stfld`/`ldsfld`/`stsfld`, rejecting one whose
+/// field type does not [`reflection_round_trips`].
+fn field_token(insn: &Instruction) -> Result<MemberToken, CompileError> {
+    let tok = token(insn)?;
+    match field_type(&tok) {
+        Some(ty) if !reflection_round_trips(&ty) => Err(CompileError::UnsupportedCall(insn.opcode)),
+        _ => Ok(tok),
     }
 }
 
