@@ -217,6 +217,10 @@ pub enum Value {
     /// object, and value-type method calls / field access reach that struct in
     /// place. Resolved against the current frame's locals when used.
     LocalRef(usize),
+    /// A managed pointer to an argument slot (`&arg[index]`), as produced by
+    /// `ldarga`: the argument analogue of [`LocalRef`](Value::LocalRef),
+    /// resolved against the current frame's arguments.
+    ArgRef(usize),
     /// A managed pointer to a static field (`&Type.field`), as produced by
     /// `ldsflda`: read and written through the run's static store.
     StaticRef(Entry<Field>),
@@ -245,9 +249,33 @@ pub enum BoxedType {
 }
 
 impl Value {
+    /// This value as assigning it stores it: an instance of a struct is
+    /// copied, so a later write to one copy isn't seen through the other;
+    /// anything else (a scalar, or a reference) is itself.
+    pub fn value_copy(self) -> Value {
+        match self {
+            Value::Object(o) if o.borrow().is_value_type() => {
+                let copy = o.borrow().copy_value();
+                Value::Object(Rc::new(std::cell::RefCell::new(copy)))
+            }
+            other => other,
+        }
+    }
+
     /// `value` boxed as `ty`.
     pub fn boxed(ty: BoxedType, value: Value) -> Value {
         Value::Boxed(Rc::new(Boxed { ty, value }))
+    }
+
+    /// The struct inside a box of an in-module value type.
+    pub fn boxed_object(&self) -> Option<&Object> {
+        match self {
+            Value::Boxed(b) => match &b.value {
+                Value::Object(o) => Some(o),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// The value inside a box, or the value itself if it isn't one.
@@ -439,6 +467,27 @@ impl ObjectState {
         let obj: Object = std::rc::Rc::new(std::cell::RefCell::new(ObjectState::new(ty)));
         self.store(field, Value::Object(obj.clone()));
         obj
+    }
+
+    /// A copy of this value-type instance, as assigning a struct makes one:
+    /// its fields are copied, a nested struct field copied in turn, and a
+    /// reference field still refers to the same object.
+    pub fn copy_value(&self) -> ObjectState {
+        ObjectState {
+            ty: self.ty.clone(),
+            fields: self
+                .fields
+                .iter()
+                .map(|(field, value)| (field.clone(), value.clone().value_copy()))
+                .collect(),
+            native_base: self.native_base.clone(),
+        }
+    }
+
+    /// Whether this is an instance of a value type (a struct), which is
+    /// copied on assignment rather than shared.
+    pub fn is_value_type(&self) -> bool {
+        self.ty.get().is_value_type()
     }
 
     /// Wraps this state in a shared [`Value::Object`], ready to pass to the
@@ -760,6 +809,7 @@ impl Value {
             | Value::Boxed(_)
             | Value::FieldRef(..)
             | Value::LocalRef(_)
+            | Value::ArgRef(_)
             | Value::StaticRef(_)
             | Value::ElemRef(..)
             | Value::Encoding(_) => Some(true),
@@ -788,6 +838,7 @@ impl Value {
             | Value::Object(_)
             | Value::FieldRef(..)
             | Value::LocalRef(_)
+            | Value::ArgRef(_)
             | Value::StaticRef(_)
             | Value::Boxed(_)
             | Value::Unknown => return None,
@@ -833,6 +884,18 @@ pub(crate) fn element_default(ty: &TypeDefOrRef) -> Value {
             TypeSig::Var(_) | TypeSig::MVar(_) => Value::Unknown,
             sig => zero_default(sig),
         },
+    }
+}
+
+/// The zero value `initobj <ty>` stores: a fresh instance of an in-module
+/// struct, otherwise the type's zero as [`element_default`] gives it.
+pub(crate) fn type_default(ty: &TypeDefOrRef) -> Value {
+    match ty {
+        TypeDefOrRef::TypeDef(td) if td.get().is_value_type() && !td.get().is_enum() => {
+            ObjectState::new(td.clone()).into_object()
+        }
+        TypeDefOrRef::TypeDef(td) if td.get().is_enum() => Value::I32(0),
+        other => element_default(other),
     }
 }
 

@@ -1772,13 +1772,13 @@ fn a_callee_using_an_opcode_not_modeled_yet_stops_the_run() {
             }),
         )
     };
-    // `x` read directly, and through its address with `ldobj`.
+    // `x` read directly, and used as the size of a `localloc`.
     let direct = callee("Direct", vec![Instruction::simple(OpCode::Ldarg_0)]);
     let through_ref = callee(
         "ThroughRef",
         vec![
-            Instruction::simple(OpCode::Ldarga_S),
-            Instruction::simple(OpCode::Ldobj),
+            Instruction::simple(OpCode::Ldarg_0),
+            Instruction::simple(OpCode::Localloc),
         ],
     );
     let caller = |callee| MethodBody {
@@ -1799,7 +1799,7 @@ fn a_callee_using_an_opcode_not_modeled_yet_stops_the_run() {
     );
     assert!(matches!(
         run_method_explained(&entry, &[]),
-        Err(VmError::NotModeled(OpCode::Ldobj))
+        Err(VmError::NotModeled(OpCode::Localloc))
     ));
 }
 

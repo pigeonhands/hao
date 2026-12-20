@@ -35,9 +35,9 @@ limit, the `*_explained` entry points return `VmError::LimitExceeded(Limit)` nam
 so hostile input is reported, not silently mis-folded. Defaults are generous; a deobfuscator
 pointing the VM at untrusted input tightens them.
 
-A called method may use an opcode the VM doesn't model: `ldobj`/`stobj`/`cpobj`, `unbox`,
-`constrained.`, `localloc`/`cpblk`/`initblk`, or ones C# never emits (`jmp`, `arglist`,
-`ckfinite`, …). The run stops there, and the `*_explained` entry points return
+A called method may use an opcode the VM doesn't model yet: `unbox`, `constrained.`,
+`localloc`/`cpblk`/`initblk`, `jmp`, `ckfinite`, `break`, `no.`, the TypedReference opcodes
+(`mkrefany`/`refanyval`/`refanytype`) or `arglist`. The run stops there, and the `*_explained` entry points return
 `VmError::NotModeled` naming the opcode.
 
 BCL methods have no IL to run, so the run's intrinsics handler answers for them (see
@@ -289,6 +289,11 @@ its constructor, `ldfld`/`stfld` read and write instance fields, and `call`/`cal
 dispatch instance methods with the receiver as argument 0. Instances share storage (`Rc`),
 so mutating a field through one reference is visible through every alias — a decoder's
 object state survives across the calls that build and then read it.
+
+An in-module struct is a value: assigning it (`stloc`, `starg`, `stfld`, `stelem`, `stobj`),
+passing it by value or boxing it stores a copy, while `ldloca`/`ldarga`/`ldflda`/`ldelema`
+reach it in place. `ldobj`/`stobj`/`cpobj` read and write a value of the token's type through
+any of those pointers, or a static field's address (`ldsflda`).
 
 ```rust
 use hao_vm::{eval_with_statics, StaticStore, Value};

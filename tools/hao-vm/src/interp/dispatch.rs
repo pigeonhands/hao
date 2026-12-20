@@ -110,7 +110,11 @@ fn declared(ty: &Entry<TypeDef>, named: &Named) -> Option<Entry<Method>> {
 /// the method the token names: an override in a derived type, an interface
 /// method's implementation, or an in-module override of a BCL virtual
 /// (`ToString`, `Exception.Message`).
-pub(super) fn override_for(insn: &Instruction, emu: &Emulator) -> Option<Entry<Method>> {
+///
+/// On a boxed struct the method runs on the struct inside the box, so that
+/// struct replaces the box as the receiver: a write through `this` changes
+/// the boxed value.
+pub(super) fn override_for(insn: &Instruction, emu: &mut Emulator) -> Option<Entry<Method>> {
     if insn.opcode != OpCode::Callvirt {
         return None;
     }
@@ -119,15 +123,21 @@ pub(super) fn override_for(insn: &Instruction, emu: &Emulator) -> Option<Entry<M
     };
     let depth = token.method_sig()?.params.len();
     let receiver = emu.stack.len().checked_sub(depth + 1)?;
-    resolve(token, &emu.stack[receiver])
+    let method = resolve(token, &emu.stack[receiver])?;
+    if let Some(object) = emu.stack[receiver].boxed_object().cloned() {
+        emu.stack[receiver] = Value::Object(object);
+    }
+    Some(method)
 }
 
 /// The override of the method `token` names that `receiver` runs, when it
 /// isn't that method (see [`override_for`]).
 pub(super) fn resolve(token: &MemberToken, receiver: &Value) -> Option<Entry<Method>> {
     let named = Named::of(token)?;
-    let Value::Object(object) = receiver else {
-        return None;
+    // A boxed struct's methods run on the struct inside the box.
+    let object = match receiver {
+        Value::Object(object) => object,
+        boxed => boxed.boxed_object()?,
     };
     let types = chain(object.borrow().ty.clone());
     // Where the named method's slot starts: an override above it can't apply,

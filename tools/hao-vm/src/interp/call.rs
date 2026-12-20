@@ -102,13 +102,14 @@ pub(super) fn field_receiver(
             let ty = field.get().declaring_type.upgrade()?;
             Some(obj.borrow_mut().field_object(&slot_field, ty))
         }
-        Value::LocalRef(n) => {
-            if let Value::Object(o) = emu.local(n) {
+        // A local or an argument, through `ldloca`/`ldarga`.
+        pointer @ (Value::LocalRef(_) | Value::ArgRef(_)) => {
+            if let Some(Value::Object(o)) = emu.load_through(&pointer) {
                 return Some(o);
             }
             let ty = field.get().declaring_type.upgrade()?;
             let obj: Object = Rc::new(RefCell::new(ObjectState::new(ty)));
-            emu.set_local(n, Value::Object(obj.clone()));
+            emu.store_through(&pointer, Value::Object(obj.clone()))?;
             Some(obj)
         }
         _ => None,
@@ -203,27 +204,29 @@ pub(super) fn invoke(
     };
 
     // The arguments sit on top of the stack and the receiver beneath them, so a
-    // single reverse-order pop fills `[this, params..]` (the receiver last).
+    // single reverse-order pop fills `[this, params..]` (the receiver last). A
+    // struct passed by value is the callee's own copy.
     let mut call_args = vec![Value::Unknown; argc];
     for slot in call_args.iter_mut().rev() {
-        *slot = emu.pop();
+        *slot = emu.pop().value_copy();
     }
-    // A `&local` pointer is relative to the caller's frame, so it can't cross
-    // into the callee as-is. A struct object in the local is shared directly
-    // (the callee mutates it in place); any other local is passed through a
-    // one-slot cell the callee reads and writes via `ldind`/`stind`, then
-    // copied back into the local once the call returns (`ref`/`out` params).
-    let mut write_back: Vec<(usize, crate::value::Array)> = Vec::new();
+    // A `&local`/`&arg` pointer is relative to the caller's frame, so it can't
+    // cross into the callee as-is. A struct object in the slot is shared
+    // directly (the callee mutates it in place); any other value is passed
+    // through a one-slot cell the callee reads and writes via `ldind`/`stind`,
+    // then copied back into the slot once the call returns (`ref`/`out` params).
+    let mut write_back: Vec<(Value, crate::value::Array)> = Vec::new();
     for arg in &mut call_args {
-        if let Value::LocalRef(n) = *arg {
-            *arg = match emu.local(n) {
+        if matches!(arg, Value::LocalRef(_) | Value::ArgRef(_)) {
+            let pointer = arg.clone();
+            *arg = match emu.load_through(&pointer).unwrap_or(Value::Unknown) {
                 obj @ Value::Object(_) => obj,
                 value => {
-                    let cell = match write_back.iter().find(|(local, _)| *local == n) {
+                    let cell = match write_back.iter().find(|(slot, _)| *slot == pointer) {
                         Some((_, cell)) => cell.clone(),
                         None => {
                             let cell = Rc::new(RefCell::new(vec![value].into()));
-                            write_back.push((n, cell.clone()));
+                            write_back.push((pointer, cell.clone()));
                             cell
                         }
                     };
@@ -242,9 +245,9 @@ pub(super) fn invoke(
         report,
     );
     let has_write_back = !write_back.is_empty();
-    for (n, cell) in write_back {
+    for (pointer, cell) in write_back {
         let value = cell.borrow()[0].clone();
-        emu.set_local(n, value);
+        emu.store_through(&pointer, value);
     }
     match result {
         // A real bail: the method couldn't be fully interpreted, so its side
@@ -313,7 +316,7 @@ fn construct_object(
     // parameters are on the stack, so pop them into `call_args[1..]`.
     let mut call_args = vec![Value::Unknown; nparams + 1];
     for slot in call_args[1..].iter_mut().rev() {
-        *slot = emu.pop();
+        *slot = emu.pop().value_copy();
     }
     call_args[0] = Value::Object(obj.clone());
     // Run the constructor over the new object. A bail means it couldn't be fully

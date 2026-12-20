@@ -143,6 +143,33 @@ impl Emulator {
         self.args.get(i).cloned().unwrap_or(Value::Unknown)
     }
 
+    /// The value a managed pointer refers to: an array element, an object's
+    /// field, a local or an argument. `None` for anything else, including a
+    /// static field's address, which lives in the interpreter's static store.
+    pub fn load_through(&self, pointer: &Value) -> Option<Value> {
+        Some(match pointer {
+            Value::ElemRef(a, i) => a.borrow().get(*i).cloned().unwrap_or(Value::Unknown),
+            Value::FieldRef(o, f) => o.borrow().load(f),
+            Value::LocalRef(n) => self.local(*n),
+            Value::ArgRef(n) => self.arg(*n),
+            _ => return None,
+        })
+    }
+
+    /// Stores `value` through a managed pointer, as [`load_through`](Self::load_through)
+    /// reads it. `None` when `pointer` isn't one it resolves, so the caller can
+    /// stop rather than drop the write.
+    pub fn store_through(&mut self, pointer: &Value, value: Value) -> Option<()> {
+        match pointer {
+            Value::ElemRef(a, i) => *a.borrow_mut().get_mut(*i)? = value,
+            Value::FieldRef(o, f) => o.borrow_mut().store(f, value),
+            Value::LocalRef(n) => self.set_local(*n, value),
+            Value::ArgRef(n) => self.set_arg(*n, value),
+            _ => return None,
+        }
+        Some(())
+    }
+
     /// The current value of local `index` (`Unknown` if out of range).
     pub fn local(&self, index: usize) -> Value {
         self.locals.get(index).cloned().unwrap_or(Value::Unknown)
@@ -403,7 +430,7 @@ impl Emulator {
                 self.push(v);
             }
             O::Starg | O::Starg_S => {
-                let v = self.pop();
+                let v = self.pop().value_copy();
                 self.set_arg(operand_index(&insn.operand), v);
             }
             O::Ldarga | O::Ldarga_S => {
@@ -420,23 +447,23 @@ impl Emulator {
                 self.push(v);
             }
             O::Stloc_0 => {
-                let v = self.pop();
+                let v = self.pop().value_copy();
                 self.set_local(0, v);
             }
             O::Stloc_1 => {
-                let v = self.pop();
+                let v = self.pop().value_copy();
                 self.set_local(1, v);
             }
             O::Stloc_2 => {
-                let v = self.pop();
+                let v = self.pop().value_copy();
                 self.set_local(2, v);
             }
             O::Stloc_3 => {
-                let v = self.pop();
+                let v = self.pop().value_copy();
                 self.set_local(3, v);
             }
             O::Stloc | O::Stloc_S => {
-                let v = self.pop();
+                let v = self.pop().value_copy();
                 self.set_local(operand_index(&insn.operand), v);
             }
             O::Ldloca | O::Ldloca_S => {
@@ -626,7 +653,7 @@ impl Emulator {
             | O::Stelem_R8
             | O::Stelem_Ref
             | O::Stelem => {
-                let value = self.pop();
+                let value = self.pop().value_copy();
                 let index = self.pop().as_i32();
                 let array = self.pop();
                 if let (Value::Array(a), Some(i)) = (array, index) {
@@ -659,14 +686,12 @@ impl Emulator {
             | O::Ldind_I
             | O::Ldind_R4
             | O::Ldind_R8
-            | O::Ldind_Ref => {
+            | O::Ldind_Ref
+            | O::Ldobj => {
                 let pointer = self.pop();
-                self.push(match pointer {
-                    Value::ElemRef(a, i) => a.borrow().get(i).cloned().unwrap_or(Value::Unknown),
-                    Value::LocalRef(n) => self.local(n),
-                    Value::FieldRef(o, f) => o.borrow().load(&f),
-                    _ => Value::Unknown,
-                });
+                let value = self.load_through(&pointer).unwrap_or(Value::Unknown);
+                let value = value.value_copy();
+                self.push(value);
             }
             // `stind.*`: write through a managed pointer.
             O::Stind_I1
@@ -676,18 +701,20 @@ impl Emulator {
             | O::Stind_I
             | O::Stind_R4
             | O::Stind_R8
-            | O::Stind_Ref => {
-                let value = self.pop();
-                match self.pop() {
-                    Value::ElemRef(a, i) => {
-                        if let Some(slot) = a.borrow_mut().get_mut(i) {
-                            *slot = value;
-                        }
-                    }
-                    Value::LocalRef(n) => self.set_local(n, value),
-                    Value::FieldRef(o, f) => o.borrow_mut().store(&f, value),
-                    _ => {}
-                }
+            | O::Stind_Ref
+            | O::Stobj => {
+                let value = self.pop().value_copy();
+                let pointer = self.pop();
+                // An unresolved pointer's write is dropped here; the
+                // interpreter stops before reaching this for one.
+                let _ = self.store_through(&pointer, value);
+            }
+            // `cpobj`: copy the value one pointer refers to into the other.
+            O::Cpobj => {
+                let source = self.pop();
+                let destination = self.pop();
+                let value = self.load_through(&source).unwrap_or(Value::Unknown);
+                let _ = self.store_through(&destination, value.value_copy());
             }
             // Calls consume their arguments (by signature) and yield an unknown
             // result; everything else uses its static stack behaviour.

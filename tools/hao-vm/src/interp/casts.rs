@@ -79,6 +79,8 @@ pub(super) fn instance_of(value: &Value, target: &TypeDefOrRef) -> Option<bool> 
             let have = array.borrow().elem.clone()?;
             (have == **want).then_some(true)
         }
+        // A boxed in-module struct is an instance of whatever the struct is.
+        Value::Boxed(b) if matches!(b.value, Value::Object(_)) => instance_of(&b.value, target),
         Value::Boxed(b) => boxed_instance_of(&b.ty, target),
         Value::Native(_) => {
             let exception = exceptions::exception_of(value)?;

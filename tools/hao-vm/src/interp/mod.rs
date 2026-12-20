@@ -36,6 +36,7 @@ mod delegates;
 mod dispatch;
 mod eh;
 mod gate;
+mod indirect;
 mod options;
 mod step;
 #[cfg(test)]

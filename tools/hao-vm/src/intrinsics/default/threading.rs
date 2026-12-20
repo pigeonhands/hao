@@ -86,7 +86,7 @@ pub(super) fn call(
             // Only a pointer reads through; anything else isn't a location.
             if matches!(
                 args[0],
-                Value::LocalRef(_) | Value::ElemRef(..) | Value::FieldRef(..)
+                Value::LocalRef(_) | Value::ArgRef(_) | Value::ElemRef(..) | Value::FieldRef(..)
             ) {
                 emu.push(value);
             } else {

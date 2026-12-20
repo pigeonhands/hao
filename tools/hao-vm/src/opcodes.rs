@@ -5,15 +5,12 @@
 use hao::dotnet::il::OpCode;
 
 /// Opcodes the VM doesn't model yet. C# emits them, so they are wanted:
-/// `constrained.` calls, `ref T` reads and writes (`ldobj`/`stobj`/`cpobj`),
-/// a pointer into a box (`unbox`) and raw memory (`localloc`, `cpblk`,
-/// `initblk`). A pattern, for `match` arms and `matches!`.
+/// `constrained.` calls, a pointer into a box (`unbox`) and raw memory
+/// (`localloc`, `cpblk`, `initblk`). A pattern, for `match` arms and
+/// `matches!`.
 macro_rules! not_yet_modeled {
     () => {
         ::hao::dotnet::il::OpCode::Constrained
-            | ::hao::dotnet::il::OpCode::Ldobj
-            | ::hao::dotnet::il::OpCode::Stobj
-            | ::hao::dotnet::il::OpCode::Cpobj
             | ::hao::dotnet::il::OpCode::Unbox
             | ::hao::dotnet::il::OpCode::Localloc
             | ::hao::dotnet::il::OpCode::Cpblk
@@ -177,7 +174,7 @@ pub(crate) fn is_branch(op: OpCode) -> bool {
 }
 
 /// Managed-pointer reads: `ldelema`/`ldflda` (take an element's or field's
-/// address) and the `ldind` family (read through it). Side-effect-free, so
+/// address) and the `ldind` family and `ldobj` (read through it). Side-effect-free, so
 /// allowed in both modes.
 pub(crate) fn is_pointer_read(op: OpCode) -> bool {
     use OpCode::*;
@@ -196,16 +193,27 @@ pub(crate) fn is_pointer_read(op: OpCode) -> bool {
             | Ldind_R4
             | Ldind_R8
             | Ldind_Ref
+            | Ldobj
     )
 }
 
-/// Managed-pointer writes (`stind`): allowed only in the stateful mode, since a
-/// `stind` into an array taken from a static mutates global state.
+/// Managed-pointer writes (`stind`, `stobj`, `cpobj`): allowed only in the
+/// stateful mode, since a `stind` into an array taken from a static mutates
+/// global state.
 pub(crate) fn is_pointer_write(op: OpCode) -> bool {
     use OpCode::*;
     matches!(
         op,
-        Stind_I1 | Stind_I2 | Stind_I4 | Stind_I8 | Stind_I | Stind_R4 | Stind_R8 | Stind_Ref
+        Stind_I1
+            | Stind_I2
+            | Stind_I4
+            | Stind_I8
+            | Stind_I
+            | Stind_R4
+            | Stind_R8
+            | Stind_Ref
+            | Stobj
+            | Cpobj
     )
 }
 

@@ -194,12 +194,7 @@ impl Intrinsics for DefaultIntrinsics<'_> {
 /// call on a value type (`List<T>.Enumerator.MoveNext`, `int.ToString`) takes
 /// its receiver by pointer, typically `&local`.
 pub(super) fn deref(emu: &Emulator, value: Value) -> Value {
-    match value {
-        Value::LocalRef(n) => emu.local(n),
-        Value::ElemRef(a, i) => a.borrow().get(i).cloned().unwrap_or(Value::Unknown),
-        Value::FieldRef(o, f) => o.borrow().load(&f),
-        other => other,
-    }
+    emu.load_through(&value).unwrap_or(value)
 }
 
 /// Pops a value and follows it if it is a managed pointer (see [`deref`]).
@@ -212,13 +207,7 @@ pub(super) fn pop_deref(emu: &mut Emulator) -> Value {
 /// if `pointer` isn't one we can resolve, since dropping the write would leave
 /// the caller's variable silently stale.
 pub(super) fn write_ref(emu: &mut Emulator, pointer: &Value, value: Value) -> Option<()> {
-    match pointer {
-        Value::LocalRef(n) => emu.set_local(*n, value),
-        Value::ElemRef(a, i) => *a.borrow_mut().get_mut(*i)? = value,
-        Value::FieldRef(o, f) => o.borrow_mut().store(f, value),
-        _ => return None,
-    }
-    Some(())
+    emu.store_through(pointer, value)
 }
 
 /// The declared parameter count (excluding `this`) of a call's target. Shared by

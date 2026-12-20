@@ -73,17 +73,18 @@ fn unboxes_as(boxed: &BoxedType, target: &BoxedType) -> Option<bool> {
     }
 }
 
-/// `box T`: a scalar becomes a box that remembers `T`. A reference, an
-/// in-module struct (already an object) or a generic `T` stays as it is.
+/// `box T`: a scalar, or a copy of an in-module struct, becomes a box that
+/// remembers `T`. A reference or a generic `T` stays as it is.
 pub(super) fn box_value(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     let target = casts::cast_target(insn)?;
     let value = emu.pop();
-    let scalar = matches!(
-        value,
-        Value::I32(_) | Value::I64(_) | Value::F64(..) | Value::Unknown
-    );
+    let boxable = match &value {
+        Value::I32(_) | Value::I64(_) | Value::F64(..) | Value::Unknown => true,
+        Value::Object(o) => o.borrow().is_value_type(),
+        _ => false,
+    };
     emu.push(match boxed_type(&target) {
-        Some(ty) if scalar => Value::boxed(ty, value),
+        Some(ty) if boxable => Value::boxed(ty, value.value_copy()),
         _ => value,
     });
     Some(())
@@ -110,7 +111,7 @@ pub(super) fn unbox_any(insn: &Instruction, emu: &mut Emulator) -> Option<Unboxe
     };
     match value {
         Value::Boxed(b) => match unboxes_as(&b.ty, &target_ty)? {
-            true => emu.push(b.value.clone()),
+            true => emu.push(b.value.clone().value_copy()),
             false => {
                 return Some(Unboxed::Throw(exceptions::runtime(
                     SystemType::InvalidCastException,

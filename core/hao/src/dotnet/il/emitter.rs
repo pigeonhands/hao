@@ -149,6 +149,16 @@ impl Emitter {
         self.emit(Instruction::new(opcode, Operand::Local(index)))
     }
 
+    /// The address of argument `index`, e.g. to write a struct parameter's field.
+    pub fn ldarga(&mut self, index: u16) -> &mut Self {
+        let opcode = if index <= u8::MAX as u16 {
+            OpCode::Ldarga_S
+        } else {
+            OpCode::Ldarga
+        };
+        self.emit(Instruction::new(opcode, Operand::Arg(index)))
+    }
+
     /// Pushes an `int32` constant, using the shortest encoding.
     pub fn ldc_i4(&mut self, value: i32) -> &mut Self {
         self.emit(Instruction::ldc_i4(value))
@@ -315,6 +325,12 @@ impl Emitter {
     /// (`ldelem`). For reference elements use [`ldelem_ref`](Self::ldelem_ref).
     pub fn ldelem(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
         self.emit(Instruction::new(OpCode::Ldelem, Operand::Token(ty.into())))
+    }
+
+    /// Pops an array and an index and pushes the address of the element of
+    /// type `ty` (`ldelema`).
+    pub fn ldelema(&mut self, ty: impl Into<MemberToken>) -> &mut Self {
+        self.emit(Instruction::new(OpCode::Ldelema, Operand::Token(ty.into())))
     }
 
     /// Pops an array, an index and a value and stores the element of type `ty`

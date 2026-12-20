@@ -98,20 +98,26 @@ pub(super) fn builtin_step_inner(
             emu.push(Value::LocalRef(n));
             pc + 1
         }
-        // `initobj T` zero-initializes the pointed-to storage. A value-type
-        // local of an in-module struct becomes a fresh modeled object; other
-        // targets stay as-is (a later store overwrites them, and a primitive
-        // default is rarely read before assignment).
+        // The address of an argument, as an `ArgRef` pointer.
+        OpCode::Ldarga | OpCode::Ldarga_S => {
+            let n = match &insn.operand {
+                Operand::Arg(n) => *n as usize,
+                _ => return None,
+            };
+            emu.push(Value::ArgRef(n));
+            pc + 1
+        }
+        // `initobj T` zero-initializes the pointed-to storage: a fresh object
+        // for an in-module struct, the type's zero otherwise.
         OpCode::Initobj => {
-            if let Value::LocalRef(n) = emu.pop() {
-                if let Operand::Token(t) = &insn.operand {
-                    if let Some(TypeDefOrRef::TypeDef(td)) = t.as_type() {
-                        emu.set_local(
-                            n,
-                            Value::Object(Rc::new(RefCell::new(ObjectState::new(td)))),
-                        );
-                    }
-                }
+            let pointer = emu.pop();
+            let Operand::Token(token) = &insn.operand else {
+                return None;
+            };
+            let zero = crate::value::type_default(&token.as_type()?);
+            match pointer {
+                Value::StaticRef(field) => statics.set(&field, zero),
+                pointer => emu.store_through(&pointer, zero)?,
             }
             pc + 1
         }
@@ -148,7 +154,7 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Stsfld => {
-            let value = emu.pop();
+            let value = emu.pop().value_copy();
             let field = field_operand(insn)?;
             init_owner(&field, statics, opts, depth, report);
             statics.set(&field, value);
@@ -166,7 +172,7 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Stfld => {
             let field = field_operand(insn)?;
-            let value = emu.pop();
+            let value = emu.pop().value_copy();
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
             obj.borrow_mut().store(&field, value);
@@ -333,6 +339,11 @@ pub(super) fn builtin_step_inner(
             }
             pc + 1
         }
+        // A typed read or write through a pointer.
+        OpCode::Ldobj | OpCode::Stobj | OpCode::Cpobj => {
+            indirect::typed(insn, emu, statics)?;
+            pc + 1
+        }
         // Prefixes that change nothing in a single-threaded run.
         OpCode::Volatile | OpCode::Readonly | OpCode::Unaligned | OpCode::Tail => pc + 1,
         // Not modeled yet. Only a callee's body can reach these (the entry gate
@@ -363,7 +374,12 @@ pub(super) fn builtin_step_inner(
             if opcodes::is_pointer_write(insn.opcode)
                 && !matches!(
                     emu.stack.iter().rev().nth(1),
-                    Some(Value::ElemRef(..) | Value::LocalRef(_) | Value::FieldRef(..))
+                    Some(
+                        Value::ElemRef(..)
+                            | Value::LocalRef(_)
+                            | Value::ArgRef(_)
+                            | Value::FieldRef(..)
+                    )
                 )
             {
                 return None;

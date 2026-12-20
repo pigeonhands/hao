@@ -48,6 +48,7 @@ pub(super) fn render_object(value: &Value) -> Option<String> {
     match value {
         Value::Str(s) => Some(s.clone()),
         Value::Null => Some(String::new()),
+        Value::Boxed(b) if matches!(b.value, Value::Object(_)) => render_object(&b.value),
         Value::Boxed(b) => match &b.ty {
             BoxedType::Primitive(p) => render(&b.value, &TypeSig::Primitive(*p)),
             BoxedType::ValueType(ty) => crate::enums::to_string(ty, &b.value),
