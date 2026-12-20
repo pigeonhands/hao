@@ -26,6 +26,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut out: Option<String> = None;
     let mut only: Vec<String> = Vec::new();
     let mut force = false;
+    let mut cleanup = true;
     let mut symbols: Option<String> = None;
 
     while let Some(arg) = args.next() {
@@ -44,6 +45,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--only" => only.push(args.next().ok_or("--only needs a deobfuscator name")?),
             "--symbols" => symbols = Some(args.next().ok_or("--symbols needs a path")?),
             "--force" => force = true,
+            "--no-cleanup" => cleanup = false,
             other if other.starts_with('-') => {
                 return Err(format!("unknown option '{other}' (try --help)").into());
             }
@@ -63,7 +65,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // module's own metadata.
     let module = Module::from_path_no_resolve(&input)?;
 
-    let mut pipe = Pipeline::new();
+    let mut pipe = Pipeline::new().cleanup(cleanup);
     let mut selected = 0usize;
     for d in pipeline::builtins() {
         let wanted = only.is_empty() || only.iter().any(|n| n.eq_ignore_ascii_case(d.name()));
@@ -132,7 +134,7 @@ fn print_help() {
         "hao-deob — a static .NET deobfuscator\n\
          \n\
          USAGE:\n\
-         \u{20}   hao-deob <input> [-o <output>] [--only <name>]... [--force]\n\
+         \u{20}   hao-deob <input> [-o <output>] [--only <name>]... [--force] [--no-cleanup]\n\
          \u{20}   hao-deob --list\n\
          \n\
          ARGS:\n\
@@ -143,6 +145,8 @@ fn print_help() {
          \u{20}   --only <name>      run only the named deobfuscator(s); repeatable, case-insensitive\n\
          \u{20}   --symbols <path>   restore original names from an hao-obf symbols.map\n\
          \u{20}   --force            run the selected deobfuscators even if they don't detect the module\n\
+         \u{20}   --no-cleanup       skip the generic cleanup of every method; change only what\n\
+         \u{20}                      the selected deobfuscators touch\n\
          \u{20}   --list             list the available deobfuscators and exit\n\
          \u{20}   -h, --help         show this help\n\
          \n\

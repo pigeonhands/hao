@@ -172,7 +172,7 @@ Full strategies live under [`hao_deob::deobfuscators::protectors`](src/deobfusca
 `hao-deob` is both a library and a CLI:
 
 ```sh
-hao-deob <input> [-o <output>] [--only <name>]... [--symbols <path>] [--force]
+hao-deob <input> [-o <output>] [--only <name>]... [--symbols <path>] [--force] [--no-cleanup]
 hao-deob --list                 # list available deobfuscators
 hao-deob --help
 ```
@@ -182,6 +182,7 @@ hao-deob --help
 - `--symbols <path>` — restore original names from an hao-obf `symbols.map`
 - `--force` — run the selected deobfuscators even if they don't detect the module (for
   samples whose marker was stripped)
+- `--no-cleanup` — skip the generic cleanup of every method (see below)
 
 ```sh
 hao-deob Protected.dll -o Clean.dll
@@ -189,8 +190,10 @@ hao-deob Stripped.exe --only ConfuserEx --force
 hao-deob Obfuscated.dll --symbols symbols.map -o Clean.dll
 ```
 
-The engine cleanup (control-flow simplification, inlining, constant folding) always runs after
-any matching deobfuscator.
+The engine cleanup (control-flow simplification, inlining, constant folding) runs after any
+matching deobfuscator, over every method, by default. `--no-cleanup` (or
+`Pipeline::cleanup(false)` in the library) turns it off, so only what the selected deobfuscators
+touch changes.
 
 ## Usage (library)
 
