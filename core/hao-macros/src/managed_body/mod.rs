@@ -43,13 +43,16 @@
 //! [`codegen::expand`] composes).
 
 mod codegen;
+mod imports;
 mod model;
 mod parse;
 #[cfg(test)]
 mod tests;
-mod ty;
+mod typing;
+mod walk;
 
-pub(crate) use codegen::{call_kind, expand, group_method_ident};
+pub(crate) use codegen::{expand, group_method_ident};
+pub(crate) use imports::{import_method, import_type_sig};
 pub(crate) use model::{Import, ManagedBody};
 // Reused by `dotnet_class!`'s class-level `import {}` (same grammar).
-pub(crate) use parse::parse_imports;
+pub(crate) use parse::{parse_imports, path_to_expr};

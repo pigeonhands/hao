@@ -20,12 +20,16 @@
 //! Beyond straight-line calls the DSL also covers the imperative forms an
 //! emitted helper (e.g. a bytecode interpreter) needs:
 //!
-//! - **arithmetic/bitwise** — `let c: Ty = a + b;`, `x = a ^ b;`, compound
-//!   `x += b;` (operators `+ - * / % & | ^ << >>`, each operand a local or an
-//!   integer literal);
+//! - **arithmetic/bitwise/comparison** — `let c: Ty = a + b;`, `x = a ^ b;`,
+//!   compound `x += b;` (operators `+ - * / % & | ^ << >>` and the comparisons
+//!   `== != < > <= >=`, each operand a local or a literal). Opcodes follow the
+//!   operand types: unsigned locals use `div.un`/`rem.un`/`shr.un`/`clt.un`/
+//!   `cgt.un`, and a literal is loaded at the width of what it combines with or
+//!   is stored into (`ldc.i8` beside an `i64`, `ldc.r4`/`ldc.r8` beside a float);
 //! - **arrays** — `[u8]`/`[i32]`/`[i64]`/`[object]` locals with element load
-//!   `let v: Ty = arr[i];` and store `arr[i] = v;` (the right `ldelem`/`stelem`
-//!   comes from the array local's [`ElemKind`]); `*T`/`&T` name a pointer /
+//!   `let v: Ty = arr[i];`, store `arr[i] = v;` and `for x: Ty in arr { .. }`
+//!   (the right `ldelem`/`stelem` comes from the array local's [`ElemKind`]);
+//!   `arr.Length` / `len(arr)` is the length; `*T`/`&T` name a pointer /
 //!   managed-reference local;
 //! - **references** — the `null` literal (`ldnull`) as any operand/argument/result
 //!   source, and `&obj.Field` for a field's address (`ldflda`, the byref mirror of
@@ -43,6 +47,10 @@
 //!   as a `let` source or argument, and `init_array(arr, Type::Field)` (`ldtoken
 //!   Type::Field; call RuntimeHelpers.InitializeArray`) for the array-initializer
 //!   decrypt-stub shape;
+//! - **instance methods** — `this: <type>,` before `params(..)` binds argument
+//!   0 as the local `this` and loads the params from argument 1 on (a
+//!   `bind(T)` receiver also gets `this.Field` access); `dotnet_class!`
+//!   supplies it for instance methods and constructors;
 //! - **reflection marshal** — `boxed_params()` builds an `object[]` of all the
 //!   method's params, each value type boxed, for the box-args → invoke → unbox
 //!   reflection-call stub (as a `let` source or a call argument);
@@ -57,7 +65,9 @@
 //!   lacks it) resolves its .NET type against the module, so the body can
 //!   read (`let x: ty = obj.Field;`) and write (`obj.Field = v;` or
 //!   `obj.Field = a <op> b;`) its fields, or (also valid as the `result:` type)
-//!   `new` one (`let p: bind(T) = new(<a T value>);`). A module makes
+//!   `new` one (`let p: bind(T) = new(<a T value>);` — the parameterless
+//!   constructor of a class, an in-place `initobj` of a value type; a bound value
+//!   type is declared `valuetype`). A module makes
 //!   the macro expand to [`Result`](crate::error::Result)`<MethodBody>`.
 //!
 //! Anything not expressed by a form drops to the `raw | e | { ... }` escape

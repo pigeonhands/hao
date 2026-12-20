@@ -226,3 +226,113 @@ fn value_type_group_receiver_is_passed_by_address() {
         "{ops:?}"
     );
 }
+
+/// Class signatures accept the same primitive keywords as `managed_body!`
+/// (`f32`, `u8`, `char`, `u16`, `u64`, `i8`, `nuint`, …), and an `out`/`ref`
+/// parameter reaches an inline `managed {}` body as a byref local rather than
+/// being stripped to its element type.
+#[test]
+fn signature_types_match_managed_body_keywords() {
+    use hao::dotnet::signature::PrimitiveType;
+
+    let mut module = Module::new(
+        "Prims",
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    hao::dotnet_class! { &mut module =>
+        static class "Prims".Types {
+            field ratio: f32;
+            fn Mix(a: f32, b: u8, c: char, d: u16, e: u64, f: i8, g: nuint, h: u32) -> f32 = managed {
+                body { return a; },
+            };
+            fn Pass(ref slot: i32) -> () = managed {
+                body { return; },
+            };
+        }
+    }
+    .unwrap();
+    let mix = module.find_method("Prims.Types", "Mix").unwrap();
+    let prim = |p| TypeSig::Primitive(p);
+    assert_eq!(
+        mix.get().signature.params,
+        [
+            prim(PrimitiveType::R4),
+            prim(PrimitiveType::U1),
+            prim(PrimitiveType::Char),
+            prim(PrimitiveType::U2),
+            prim(PrimitiveType::U8),
+            prim(PrimitiveType::I1),
+            prim(PrimitiveType::U),
+            prim(PrimitiveType::U4),
+        ]
+    );
+    assert_eq!(mix.get().signature.ret, prim(PrimitiveType::R4));
+    let field = module.find_field("Prims.Types", "ratio").unwrap();
+    assert_eq!(field.get().signature.ty, prim(PrimitiveType::R4));
+
+    let pass = module.find_method("Prims.Types", "Pass").unwrap();
+    let by_ref = TypeSig::ByRef(Box::new(TypeSig::INT32));
+    assert_eq!(pass.get().signature.params, std::slice::from_ref(&by_ref));
+    // The body's copy of the parameter is typed `int&`, matching `ldarg.0`.
+    let body = pass.get().body.clone().unwrap();
+    assert_eq!(body.locals.first(), Some(&by_ref));
+}
+
+/// A `bind class` method resolves by its declared signature, so each overload
+/// binds to its own definition (not the first of that name).
+#[test]
+fn bind_class_methods_resolve_by_signature() {
+    let mut module = Module::new(
+        "BindOverloads",
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    // Overloads share a name, so define them through the item form (the
+    // expression form's handle has one field per method name).
+    hao::dotnet_class! {
+        class "Game".Calc as CalcDef {
+            fn Pick(self, a: i32) -> i32 = managed { body { return a; }, };
+            fn Pick(self, a: i32, b: i32) -> i32 = managed { body { return b; }, };
+            fn Pick(a: i64) -> i64 = managed { body { return a; }, };
+        }
+    }
+    CalcDef::register(&mut module).unwrap();
+    hao::dotnet_class! { bind class "Game".Calc as CalcBound {
+        fn Pick(self, a: i32, b: i32) -> i32;
+    } }
+    let two = CalcBound::Pick(&mut module).unwrap();
+    assert_eq!(two.get().signature.params.len(), 2);
+
+    // The expression form validates each declared signature.
+    let validated = hao::dotnet_class! { &mut module => bind class "Game".Calc {
+        fn Pick(a: i64) -> i64;
+    } };
+    assert!(validated.is_ok());
+    let missing = hao::dotnet_class! { &mut module => bind class "Game".Calc {
+        fn Pick(a: u8) -> i32;
+    } };
+    assert!(missing.is_err(), "no overload takes a u8");
+}
+
+mod public_binding {
+    hao::dotnet_class! {
+        pub class "Game".Visible as VisibleType {
+            field Count: i32;
+        }
+    }
+}
+
+/// `pub class .. as Name` makes the generated binding usable outside its module.
+#[test]
+fn item_form_takes_a_visibility() {
+    use hao::dotnet::bind::DotnetType;
+    let mut module = Module::new(
+        "Vis",
+        ModuleKind::Dll,
+        TargetRuntime::NetCoreImplementation(9),
+    );
+    public_binding::VisibleType::register(&mut module).unwrap();
+    assert_eq!(public_binding::VisibleType::DOTNET_NAME, "Game.Visible");
+    assert!(module.find_type_by_full_name("Game.Visible").is_some());
+}

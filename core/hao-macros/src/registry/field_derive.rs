@@ -192,11 +192,20 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                 module: &mut ::hao::Module,
             ) -> ::hao::error::Result<Self::Imported> {
                 let (name, signature) = match self { #(#import_arms),* };
-                // Ensure the declaring type's reference exists (a custom DLL's too),
-                // then reference the field on it.
-                let decl = #on;
-                module.import_type_in(decl, decl.module())?;
-                module.import_field(decl, name, signature)
+                // The declaring type resolves through its own `RegistryImport`, so a
+                // nested one is scoped to its enclosing type and a custom DLL's
+                // resolves against its assembly.
+                let declaring = ::hao::dotnet::entries::well_known::RegistryImport::import_into(
+                    #on, module,
+                )?;
+                let declaring = ::hao::dotnet::signature::TypeSig::type_def_or_ref(&declaring)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ::hao::error::HaoError::Import(::std::format!(
+                            "field {name}: its declaring type is not a class or value type"
+                        ))
+                    })?;
+                module.import_field_on(&declaring, name, signature)
             }
         }
     })

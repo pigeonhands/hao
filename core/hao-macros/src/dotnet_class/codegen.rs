@@ -13,21 +13,58 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::Ident;
 
-use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, PropDecl, TyTok};
-use crate::managed_body::{call_kind, group_method_ident, Import};
+use super::parse::{Body, CtorDecl, DotnetClass, FieldDecl, Item, MethodDecl, PropDecl};
+use crate::managed_body::{
+    group_method_ident, import_method, import_type_sig, path_to_expr, Import,
+};
+use crate::type_token::TypeToken;
 
-/// The `CallKind` for an import method: the explicit kind, or — when omitted —
-/// derived from the catalog via `WellKnownMethod::default_call_kind` (static →
-/// `Static`; instance → `Instance`/`call` on a value-type receiver, else
-/// `Virtual`/`callvirt`). The derived form reads `__wk`, which the resolution
-/// binds before `ManagedMethod::new`.
-fn kind_expr(kind: &Option<syn::Ident>) -> syn::Result<TokenStream> {
-    match kind {
-        Some(k) => call_kind(k),
-        None => Ok(quote!(
-            ::hao::dotnet::entries::well_known::WellKnownMethod::from(__wk).default_call_kind()
-        )),
-    }
+/// The `TypeSig` a signature type denotes inside the registration closure. A
+/// `bind(T)`/`register(T)` resolves against `__module` (registering `T` first
+/// for `register`); a bare name or generic instance has nothing to resolve
+/// against in a class signature.
+fn signature_type(ty: &TypeToken) -> syn::Result<TokenStream> {
+    let bound_name = |t: &syn::Type| quote!(<#t as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME);
+    Ok(match ty {
+        TypeToken::Bind(t) => {
+            let name = bound_name(t);
+            quote!(::hao::dotnet::signature::TypeSig::of_type(&__module.import_type(#name)?))
+        }
+        TypeToken::Register(t) => {
+            let name = bound_name(t);
+            quote!({
+                if __module.find_type_by_full_name(#name).is_none() {
+                    <#t>::register(__module)?;
+                }
+                ::hao::dotnet::signature::TypeSig::of_type(&__module.import_type(#name)?)
+            })
+        }
+        TypeToken::Array(elem) => {
+            let elem = signature_type(elem)?;
+            quote!(::hao::dotnet::signature::TypeSig::sz_array(#elem))
+        }
+        TypeToken::Ptr(inner) => {
+            let inner = signature_type(inner)?;
+            quote!(::hao::dotnet::signature::TypeSig::ptr(#inner))
+        }
+        TypeToken::ByRef(inner) => {
+            let inner = signature_type(inner)?;
+            quote!(::hao::dotnet::signature::TypeSig::ByRef(::std::boxed::Box::new(#inner)))
+        }
+        TypeToken::Named(id) => {
+            return Err(syn::Error::new(
+                id.span(),
+                format!("unsupported type token `{id}` (use a primitive, `[T]`, `&T`, `*T`, `bind(T)` or `{{ TypeSig expr }}`)"),
+            ))
+        }
+        TypeToken::Generic { open_type, .. } => {
+            return Err(syn::Error::new(
+                open_type.span(),
+                "a generic instance needs `{ TypeSig expr }` in a class signature",
+            ))
+        }
+        TypeToken::Primitive(_) | TypeToken::Expr(_) | TypeToken::Void => ty.type_sig(),
+    })
 }
 
 /// Lowers a class-level `import {}`: a `#resolution` that resolves each dep once
@@ -38,32 +75,9 @@ fn kind_expr(kind: &Option<syn::Ident>) -> syn::Result<TokenStream> {
 /// under their `__g_Type_M` names; the `groups(..)` registry lets the body resolve
 /// `Type.M(..)` (no receiver) and `recv.M(..)` (by the receiver's type).
 fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStream)> {
-    // Resolve one import method into a `__wkm_<local>` ManagedMethod (its
-    // resolution tokens) + an `imported(..)` entry binding `name` to it per body.
+    // Resolve one import method into a `local` ManagedMethod + an
+    // `imported(..)` entry binding `name` to it per body.
     fn method(
-        name: &syn::Ident,
-        local: &syn::Ident,
-        kind: &Option<syn::Ident>,
-        wk: TokenStream,
-    ) -> syn::Result<(TokenStream, TokenStream)> {
-        let k = kind_expr(kind)?;
-        let res = quote! {
-            #[allow(non_snake_case)]
-            let #local = {
-                let __wk = #wk;
-                ::hao::dotnet::il::ManagedMethod::new(
-                    __module.import_well_known_method(__wk)?,
-                    #k,
-                )
-            };
-        };
-        Ok((res, quote!(#name = &#local)))
-    }
-
-    // Like `method`, but instantiated via `import_well_known_method_generic`: a
-    // method of a generic instance (`type_arg_sigs`) and/or a generic method
-    // (`method_arg_sigs`).
-    fn method_generic(
         name: &syn::Ident,
         local: &syn::Ident,
         kind: &Option<syn::Ident>,
@@ -71,20 +85,10 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
         type_arg_sigs: &[TokenStream],
         method_arg_sigs: &[TokenStream],
     ) -> syn::Result<(TokenStream, TokenStream)> {
-        let k = kind_expr(kind)?;
+        let import = import_method(kind, wk, type_arg_sigs, method_arg_sigs)?;
         let res = quote! {
             #[allow(non_snake_case)]
-            let #local = {
-                let __wk = #wk;
-                ::hao::dotnet::il::ManagedMethod::new(
-                    __module.import_well_known_method_generic(
-                        __wk,
-                        &[ #(#type_arg_sigs),* ],
-                        &[ #(#method_arg_sigs),* ],
-                    )?,
-                    #k,
-                )
-            };
+            let #local: ::hao::dotnet::il::ManagedMethod = #import;
         };
         Ok((res, quote!(#name = &#local)))
     }
@@ -101,16 +105,12 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 ty,
             } => {
                 let local = format_ident!("__wk_{}", name);
+                let sig = import_type_sig(ty, *value_type);
                 resolution.extend(quote! {
                     #[allow(non_snake_case)]
-                    let #local = __module.corlib_type(#ty)?;
+                    let #local: ::hao::dotnet::signature::TypeSig = #sig;
                 });
-                let kind = if *value_type {
-                    quote!(valuetype)
-                } else {
-                    quote!(class)
-                };
-                type_entries.push(quote!(#name: #kind(#local.clone())));
+                type_entries.push(quote!(#name: sig(#local)));
             }
             Import::Method {
                 name,
@@ -119,12 +119,8 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 method_args,
             } => {
                 let local = format_ident!("__wkm_{}", name);
-                let (res, entry) = if method_args.is_empty() {
-                    method(name, &local, kind, quote!(#wk))?
-                } else {
-                    let sigs: Vec<TokenStream> = method_args.iter().map(|a| a.type_sig()).collect();
-                    method_generic(name, &local, kind, quote!(#wk), &[], &sigs)?
-                };
+                let sigs: Vec<TokenStream> = method_args.iter().map(|a| a.type_sig()).collect();
+                let (res, entry) = method(name, &local, kind, quote!(#wk), &[], &sigs)?;
                 resolution.extend(res);
                 imported_entries.push(entry);
             }
@@ -143,10 +139,10 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 // the open of a `Name<Args>` local type. Imported through the
                 // registry, which references a nested type through its enclosing
                 // type and makes a struct `valuetype`.
+                let sig = import_type_sig(&path_to_expr(ty.clone()), false);
                 resolution.extend(quote! {
                     #[allow(non_snake_case)]
-                    let #tlocal: ::hao::dotnet::signature::TypeSig =
-                        ::hao::dotnet::entries::well_known::RegistryImport::import_into(#ty, __module)?;
+                    let #tlocal: ::hao::dotnet::signature::TypeSig = #sig;
                 });
                 type_entries.push(quote!(#type_name: sig(#tlocal)));
                 let arg_sigs: Vec<TokenStream> = type_args.iter().map(|a| a.type_sig()).collect();
@@ -154,11 +150,7 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
                 for (m, kind, wk) in methods {
                     let gname = group_method_ident(&type_name.to_string(), &m.to_string());
                     let local = format_ident!("__wkg_{}_{}", type_name, m);
-                    let (res, entry) = if arg_sigs.is_empty() {
-                        method(&gname, &local, kind, quote!(#wk))?
-                    } else {
-                        method_generic(&gname, &local, kind, quote!(#wk), &arg_sigs, &[])?
-                    };
+                    let (res, entry) = method(&gname, &local, kind, quote!(#wk), &arg_sigs, &[])?;
                     resolution.extend(res);
                     imported_entries.push(entry);
                     names.push(quote!(#m));
@@ -193,7 +185,7 @@ fn emit_shared_imports(imports: &[Import]) -> syn::Result<(TokenStream, TokenStr
 }
 
 /// Reconstruct `params(name: ty, ..)` for forwarding into the body macros.
-fn params_section(params: &[(Ident, TyTok)]) -> TokenStream {
+fn params_section(params: &[(Ident, TypeToken)]) -> TokenStream {
     let pairs = params.iter().map(|(n, t)| quote!(#n : #t));
     quote!(params(#(#pairs),*))
 }
@@ -251,7 +243,7 @@ fn op(op: TokenStream) -> TokenStream {
 fn emit_field(f: &FieldDecl, is_static: bool) -> syn::Result<TokenStream> {
     let name = &f.name;
     let name_str = name.to_string();
-    let ty = f.ty.type_sig()?;
+    let ty = signature_type(&f.ty)?;
     let flags = field_flags(is_static);
     Ok(quote! {
         #[allow(non_snake_case, unused_variables)]
@@ -267,7 +259,7 @@ fn emit_field(f: &FieldDecl, is_static: bool) -> syn::Result<TokenStream> {
 /// accessor pair (bodies emitted directly), and a `Property` metadata row.
 fn emit_prop(p: &PropDecl, is_static: bool) -> syn::Result<TokenStream> {
     let prop_name = p.name.to_string();
-    let ty = p.ty.type_sig()?;
+    let ty = signature_type(&p.ty)?;
     let backing = format_ident!("__backing_{}", p.name);
     let get_bind = format_ident!("__get_{}", p.name);
     let set_bind = format_ident!("__set_{}", p.name);
@@ -411,6 +403,7 @@ fn pinvoke_flags(flags: &[Ident]) -> syn::Result<TokenStream> {
 fn emit_method(
     m: &MethodDecl,
     is_static_class: bool,
+    this_bridge: &TokenStream,
     shared: &TokenStream,
 ) -> syn::Result<TokenStream> {
     if is_static_class && m.instance {
@@ -421,11 +414,11 @@ fn emit_method(
     }
     let name = &m.name;
     let name_str = name.to_string();
-    let ret = m.ret.type_sig()?;
+    let ret = signature_type(&m.ret)?;
     let param_tys = m
         .params
         .iter()
-        .map(|(_, t)| t.type_sig())
+        .map(|(_, t)| signature_type(t))
         .collect::<syn::Result<Vec<_>>>()?;
 
     // A P/Invoke (`extern`) method: no body, forwarded to a native entry point.
@@ -461,8 +454,10 @@ fn emit_method(
             // `construct`) and the `fn … -> ty` return type (so it never repeats
             // `result:`). A module makes `managed_body!` fallible, hence `?`.
             let ret_ty = &m.ret;
+            // An instance method's body reads `this` from argument 0.
+            let this = m.instance.then_some(this_bridge);
             quote!(::hao::managed_body! {
-                @from_class module(&mut *__module) result(#ret_ty) #params #shared, #tokens
+                @from_class module(&mut *__module) result(#ret_ty) #this #params #shared, #tokens
             }?)
         }
         // chain/expr: use the phase-1 binding.
@@ -514,11 +509,16 @@ fn emit_method(
 }
 
 /// Register a constructor. `idx` selects its phase-1 body binding.
-fn emit_ctor(c: &CtorDecl, idx: usize, shared: &TokenStream) -> syn::Result<TokenStream> {
+fn emit_ctor(
+    c: &CtorDecl,
+    idx: usize,
+    this_bridge: &TokenStream,
+    shared: &TokenStream,
+) -> syn::Result<TokenStream> {
     let param_tys = c
         .params
         .iter()
-        .map(|(_, t)| t.type_sig())
+        .map(|(_, t)| signature_type(t))
         .collect::<syn::Result<Vec<_>>>()?;
     let body_expr = match &c.body {
         Body::Managed(tokens) => {
@@ -526,7 +526,7 @@ fn emit_ctor(c: &CtorDecl, idx: usize, shared: &TokenStream) -> syn::Result<Toke
             // A constructor returns void; inject `result(())`, and forward the
             // module (fallible → `?`) so the body can use bound args/fields.
             quote!(::hao::managed_body! {
-                @from_class module(&mut *__module) result(()) #params #shared, #tokens
+                @from_class module(&mut *__module) result(()) #this_bridge #params #shared, #tokens
             }?)
         }
         Body::Chain(_) | Body::Expr(_) => {
@@ -629,15 +629,39 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
     // Class-level `import {}`: resolve once, share with every managed body.
     let (import_resolution, shared_bridge) = emit_shared_imports(&class.imports)?;
 
-    // Phase 2: register each member in declaration order.
+    // The receiver an instance `managed {}` body binds as `this`: the class
+    // being defined, named so `this.Field` resolves against it.
+    let full_name = if namespace.value().is_empty() {
+        type_name.clone()
+    } else {
+        format!("{}.{}", namespace.value(), type_name)
+    };
+    let this_bridge = quote!(this(
+        {
+            ::hao::dotnet::signature::TypeSig::class(
+                ::hao::dotnet::entries::TypeDefOrRef::TypeDef(__class.clone()),
+            )
+        },
+        #full_name
+    ));
+
+    // Phase 2: register the fields first (so any method body can resolve
+    // `this.Field`), then every other member in declaration order.
     let mut members = TokenStream::new();
+    for item in &class.items {
+        if let Item::Field(f) = item {
+            members.extend(emit_field(f, is_static)?);
+        }
+    }
     let mut has_ctor = false;
     let mut ctor_idx = 0usize;
     for item in &class.items {
         match item {
-            Item::Field(f) => members.extend(emit_field(f, is_static)?),
+            Item::Field(_) => {}
             Item::Prop(p) => members.extend(emit_prop(p, is_static)?),
-            Item::Method(m) => members.extend(emit_method(m, is_static, &shared_bridge)?),
+            Item::Method(m) => {
+                members.extend(emit_method(m, is_static, &this_bridge, &shared_bridge)?)
+            }
             Item::Ctor(c) => {
                 if is_static {
                     return Err(syn::Error::new(
@@ -646,7 +670,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
                     ));
                 }
                 has_ctor = true;
-                members.extend(emit_ctor(c, ctor_idx, &shared_bridge)?);
+                members.extend(emit_ctor(c, ctor_idx, &this_bridge, &shared_bridge)?);
                 ctor_idx += 1;
             }
         }
@@ -680,7 +704,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
         #import_resolution
         #members
         #default_ctor
-        Ok(__class)
+        ::core::result::Result::Ok(__class)
     };
 
     // The expression form returns a handle struct instead of a bare
@@ -722,7 +746,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
         #import_resolution
         #members
         #default_ctor
-        Ok(__DotnetClass {
+        ::core::result::Result::Ok(__DotnetClass {
             ty: __class,
             // Field-init shorthand: each method is a local of the same name.
             #(#method_names,)*
@@ -733,7 +757,6 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
         // Item form: generate the binding type (its .NET name + field names) plus
         // `register(module)`, which runs the same registration as the expression
         // form but takes the module as a parameter.
-        let full_name = format!("{}.{}", namespace.value(), type_name);
         let field_names: Vec<String> = class
             .items
             .iter()
@@ -743,9 +766,10 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
                 _ => None,
             })
             .collect();
+        let vis = &class.vis;
         Ok(quote! {
             #[allow(non_camel_case_types, dead_code)]
-            struct #rust_name;
+            #vis struct #rust_name;
             impl ::hao::dotnet::bind::DotnetType for #rust_name {
                 const DOTNET_NAME: &'static str = #full_name;
                 const DOTNET_FIELDS: &'static [&'static str] = &[ #(#field_names),* ];
@@ -754,7 +778,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
             impl #rust_name {
                 /// Define the .NET type in `module`, returning its `Entry`.
                 #[allow(non_snake_case)]
-                fn register(module: &mut ::hao::Module) -> #result_ty {
+                #vis fn register(module: &mut ::hao::Module) -> #result_ty {
                     #binds
                     let __module = module;
                     (move || -> #result_ty {
@@ -766,7 +790,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
                 /// a reference if it is not defined there) — for an existing type,
                 /// where `register` would instead create one.
                 #[allow(non_snake_case)]
-                fn bind(
+                #vis fn bind(
                     module: &mut ::hao::Module,
                 ) -> ::hao::error::Result<::hao::dotnet::entries::TypeDefOrRef> {
                     module.import_type(
@@ -789,6 +813,41 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
             })()
         }})
     }
+}
+
+/// The `MethodSig` a `bind class` method declares (receiver, return, params),
+/// built against `__module`, to tell its overloads apart.
+fn declared_method_sig(m: &MethodDecl) -> syn::Result<TokenStream> {
+    let ret = signature_type(&m.ret)?;
+    let param_tys = m
+        .params
+        .iter()
+        .map(|(_, t)| signature_type(t))
+        .collect::<syn::Result<Vec<_>>>()?;
+    let ctor = if m.instance {
+        quote!(new_instance)
+    } else {
+        quote!(new_static)
+    };
+    Ok(quote!(::hao::dotnet::signature::MethodSig::#ctor(
+        #ret,
+        ::std::vec![#(#param_tys),*],
+    )))
+}
+
+/// The method of `class_expr` (an `Entry<TypeDef>`) named `name` whose signature
+/// is `sig`.
+fn find_declared_method(class_expr: TokenStream, name: &str, sig: TokenStream) -> TokenStream {
+    quote! {{
+        let __sig: ::hao::dotnet::signature::MethodSig = #sig;
+        let __found = #class_expr
+            .get()
+            .methods
+            .iter()
+            .find(|__m| __m.get().name == #name && __m.get().signature == __sig)
+            .cloned();
+        __found
+    }}
 }
 
 /// `bind class` — resolve an existing .NET type (never add it). Members are
@@ -827,27 +886,43 @@ fn expand_bind(class: &DotnetClass) -> syn::Result<TokenStream> {
         |what: TokenStream| quote!(::hao::error::HaoError::NotFound(::std::format!(#what)));
 
     if let Some(rust_name) = &class.rust_name {
+        let vis = &class.vis;
         // `as` form: a resolve-only binding (its `bind()` imports an existing
         // type; each declared method becomes a handle resolver).
-        let method_fns = methods.iter().map(|m| {
-            let mname = &m.name;
-            let mname_str = mname.to_string();
-            let err = not_found(quote!("method `{}` on `{}`", #mname_str, <Self as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME));
-            quote! {
-                /// Resolve this method of the bound type in `module`.
-                #[allow(non_snake_case, dead_code)]
-                fn #mname(
-                    module: &mut ::hao::Module,
-                ) -> ::hao::error::Result<::hao::dotnet::entries::Entry<::hao::dotnet::entries::Method>> {
-                    module
-                        .find_method(<Self as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME, #mname_str)
-                        .ok_or_else(|| #err)
-                }
-            }
-        });
+        let method_fns = methods
+            .iter()
+            .map(|m| {
+                let mname = &m.name;
+                let mname_str = mname.to_string();
+                let err = not_found(quote!(
+                    "method `{}` with the declared signature on `{}`",
+                    #mname_str,
+                    <Self as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME
+                ));
+                let type_err = not_found(quote!(
+                    "type `{}`",
+                    <Self as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME
+                ));
+                let find = find_declared_method(quote!(__class), &mname_str, declared_method_sig(m)?);
+                Ok(quote! {
+                    /// Resolve this method of the bound type in `module`, by its
+                    /// name and declared signature.
+                    #[allow(non_snake_case, dead_code)]
+                    #vis fn #mname(
+                        module: &mut ::hao::Module,
+                    ) -> ::hao::error::Result<::hao::dotnet::entries::Entry<::hao::dotnet::entries::Method>> {
+                        let __module = module;
+                        let __class = __module
+                            .find_type_by_full_name(<Self as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)
+                            .ok_or_else(|| #type_err)?;
+                        #find.ok_or_else(|| #err)
+                    }
+                })
+            })
+            .collect::<syn::Result<Vec<_>>>()?;
         Ok(quote! {
             #[allow(non_camel_case_types, dead_code)]
-            struct #rust_name;
+            #vis struct #rust_name;
             impl ::hao::dotnet::bind::DotnetType for #rust_name {
                 const DOTNET_NAME: &'static str = #full_name;
                 const DOTNET_FIELDS: &'static [&'static str] = &[ #(#field_names),* ];
@@ -856,7 +931,7 @@ fn expand_bind(class: &DotnetClass) -> syn::Result<TokenStream> {
             impl #rust_name {
                 /// Resolve the existing .NET type as a `TypeDefOrRef` in `module`.
                 #[allow(non_snake_case)]
-                fn bind(
+                #vis fn bind(
                     module: &mut ::hao::Module,
                 ) -> ::hao::error::Result<::hao::dotnet::entries::TypeDefOrRef> {
                     module.import_type(<Self as ::hao::dotnet::bind::DotnetType>::DOTNET_NAME)
@@ -878,13 +953,22 @@ fn expand_bind(class: &DotnetClass) -> syn::Result<TokenStream> {
                 __class.get().find_field(#n).ok_or_else(|| #err)?;
             }
         });
-        let method_checks = methods.iter().map(|m| {
-            let mname_str = m.name.to_string();
-            let err = not_found(quote!("method `{}` on `{}`", #mname_str, #full_name));
-            quote! {
-                __class.get().find_method(#mname_str).ok_or_else(|| #err)?;
-            }
-        });
+        let method_checks = methods
+            .iter()
+            .map(|m| {
+                let mname_str = m.name.to_string();
+                let err = not_found(quote!(
+                    "method `{}` with the declared signature on `{}`",
+                    #mname_str,
+                    #full_name
+                ));
+                let find =
+                    find_declared_method(quote!(__class), &mname_str, declared_method_sig(m)?);
+                Ok(quote! {
+                    #find.ok_or_else(|| #err)?;
+                })
+            })
+            .collect::<syn::Result<Vec<_>>>()?;
         Ok(quote! {{
             let __module = #module;
             (move || -> #result_ty {
@@ -893,7 +977,7 @@ fn expand_bind(class: &DotnetClass) -> syn::Result<TokenStream> {
                     .ok_or_else(|| #type_err)?;
                 #(#field_checks)*
                 #(#method_checks)*
-                Ok(__class)
+                ::core::result::Result::Ok(__class)
             })()
         }})
     }

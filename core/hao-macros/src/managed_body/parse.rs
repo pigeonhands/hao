@@ -1,22 +1,22 @@
 //! The `syn` grammar: `Parse` impls and `parse_*` helpers.
 
-use proc_macro2::Span;
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{braced, bracketed, parenthesized, Block, Expr, Ident, LitInt, Token};
 
 use super::model::{
-    Arg, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
-    TypeDecl, TypeKind,
+    Arg, BinOp, Catch, Cond, IfCond, Import, ManagedBody, MethodDecl, Operand, ResultSource, Stmt,
+    ThisParam, TypeDecl, TypeKind,
 };
-use super::ty::LocalType;
+use crate::type_token::{Primitive, TypeToken};
 
 pub(super) mod kw {
     syn::custom_keyword!(exception);
     syn::custom_keyword!(types);
     syn::custom_keyword!(methods);
     syn::custom_keyword!(params);
+    syn::custom_keyword!(this);
     syn::custom_keyword!(result);
     syn::custom_keyword!(body);
     syn::custom_keyword!(catch);
@@ -69,51 +69,25 @@ impl Parse for Operand {
     }
 }
 
-/// Parse a binop operator token into its `OpCode` ident (`@binop_code`).
-pub(super) fn parse_binop(input: ParseStream) -> syn::Result<Ident> {
-    let name = if input.peek(Token![<<]) {
-        input.parse::<Token![<<]>()?;
-        "Shl"
-    } else if input.peek(Token![>>]) {
-        input.parse::<Token![>>]>()?;
-        "Shr"
-    } else if input.peek(Token![==]) {
-        input.parse::<Token![==]>()?;
-        "Ceq"
-    } else if input.peek(Token![+]) {
-        input.parse::<Token![+]>()?;
-        "Add"
-    } else if input.peek(Token![-]) {
-        input.parse::<Token![-]>()?;
-        "Sub"
-    } else if input.peek(Token![*]) {
-        input.parse::<Token![*]>()?;
-        "Mul"
-    } else if input.peek(Token![/]) {
-        input.parse::<Token![/]>()?;
-        "Div"
-    } else if input.peek(Token![%]) {
-        input.parse::<Token![%]>()?;
-        "Rem"
-    } else if input.peek(Token![&]) {
-        input.parse::<Token![&]>()?;
-        "And"
-    } else if input.peek(Token![|]) {
-        input.parse::<Token![|]>()?;
-        "Or"
-    } else if input.peek(Token![^]) {
-        input.parse::<Token![^]>()?;
-        "Xor"
-    } else if input.peek(Token![<]) {
-        input.parse::<Token![<]>()?;
-        "Clt"
-    } else if input.peek(Token![>]) {
-        input.parse::<Token![>]>()?;
-        "Cgt"
-    } else {
-        return Err(input.error("expected a binary operator"));
-    };
-    Ok(Ident::new(name, Span::call_site()))
+/// Parse a binary operator. Multi-character operators are tried before their
+/// one-character prefixes (`<<`/`<=` before `<`).
+pub(super) fn parse_binop(input: ParseStream) -> syn::Result<BinOp> {
+    macro_rules! try_op {
+        ($($tok:tt => $op:ident),* $(,)?) => {
+            $(
+                if input.peek(Token![$tok]) {
+                    input.parse::<Token![$tok]>()?;
+                    return Ok(BinOp::$op);
+                }
+            )*
+        };
+    }
+    try_op! {
+        << => Shl, >> => Shr, == => Eq, != => Ne, <= => Le, >= => Ge,
+        + => Add, - => Sub, * => Mul, / => Div, % => Rem,
+        & => And, | => Or, ^ => Xor, < => Lt, > => Gt,
+    }
+    Err(input.error("expected a binary operator"))
 }
 
 pub(super) fn parse_args(input: ParseStream) -> syn::Result<Vec<Arg>> {
@@ -211,7 +185,7 @@ fn peek_typeof(input: ParseStream) -> bool {
 }
 
 /// Consume `typeof(T)` and return `T`.
-fn parse_typeof(input: ParseStream) -> syn::Result<LocalType> {
+fn parse_typeof(input: ParseStream) -> syn::Result<TypeToken> {
     input.call(Ident::parse_any)?; // `typeof`
     let content;
     parenthesized!(content in input);
@@ -274,7 +248,7 @@ impl Parse for Stmt {
             input.parse::<Token![for]>()?;
             let x: Ident = input.parse()?;
             input.parse::<Token![:]>()?;
-            let ty: LocalType = input.parse()?;
+            let ty: TypeToken = input.parse()?;
             input.parse::<Token![in]>()?;
             let arr: Ident = input.parse()?;
             let body = parse_block_stmts(input)?;
@@ -449,37 +423,25 @@ fn parse_cond_leaf(input: ParseStream) -> syn::Result<Cond> {
 
 fn parse_if_cond(input: ParseStream) -> syn::Result<IfCond> {
     let first: Ident = input.parse()?;
-    if input.peek(Token![==]) {
-        input.parse::<Token![==]>()?;
+    // `a <cmp> b` — a comparison of two locals. `&&`/`||` join conditions, so
+    // only the comparison operators are accepted here.
+    let is_comparison = [
+        input.peek(Token![==]),
+        input.peek(Token![!=]),
+        input.peek(Token![<=]),
+        input.peek(Token![>=]),
+        input.peek(Token![<]) && !input.peek(Token![<<]),
+        input.peek(Token![>]) && !input.peek(Token![>>]),
+    ]
+    .contains(&true);
+    if is_comparison {
+        let op = parse_binop(input)?;
         let b: Ident = input.parse()?;
-        return Ok(IfCond::Eq { a: first, b });
-    }
-    if input.peek(Token![!=]) {
-        input.parse::<Token![!=]>()?;
-        let b: Ident = input.parse()?;
-        return Ok(IfCond::Ne { a: first, b });
-    }
-    if input.peek(Token![<]) {
-        input.parse::<Token![<]>()?;
-        let b: Ident = input.parse()?;
-        return Ok(IfCond::Cmp {
-            a: first,
-            op: Ident::new("Clt", Span::call_site()),
-            b,
-        });
-    }
-    if input.peek(Token![>]) {
-        input.parse::<Token![>]>()?;
-        let b: Ident = input.parse()?;
-        return Ok(IfCond::Cmp {
-            a: first,
-            op: Ident::new("Cgt", Span::call_site()),
-            b,
-        });
+        return Ok(IfCond::Cmp { a: first, op, b });
     }
     if input.peek(kw::is) {
         input.parse::<kw::is>()?;
-        let ty: LocalType = input.parse()?;
+        let ty: TypeToken = input.parse()?;
         return Ok(IfCond::IsInst {
             x: first,
             ty: Box::new(ty),
@@ -506,7 +468,7 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
     input.parse::<Token![let]>()?;
     let dst: Ident = input.parse()?;
     input.parse::<Token![:]>()?;
-    let ty: LocalType = input.parse()?;
+    let ty: TypeToken = input.parse()?;
     input.parse::<Token![=]>()?;
 
     if input.peek(kw::new) {
@@ -527,7 +489,7 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         if input.peek(Token![<]) {
             input.parse::<Token![<]>()?;
             while !input.peek(Token![>]) {
-                let _: LocalType = input.parse()?;
+                let _: TypeToken = input.parse()?;
                 if input.peek(Token![,]) {
                     input.parse::<Token![,]>()?;
                 }
@@ -572,7 +534,10 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         });
     }
     // `len(arr)` builtin, only for `: i32`.
-    if matches!(ty, LocalType::I32) && input.peek(kw::len) && input.peek2(syn::token::Paren) {
+    if matches!(ty, TypeToken::Primitive(Primitive::I32))
+        && input.peek(kw::len)
+        && input.peek2(syn::token::Paren)
+    {
         input.parse::<kw::len>()?;
         let content;
         parenthesized!(content in input);
@@ -659,13 +624,10 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
                     args,
                 });
             }
-            // `let x: ty = obj.Field;` — field read (no call parens).
+            // `let x: ty = obj.Field;` — field read (no call parens). On an array
+            // local, `arr.Length` is its length instead (decided when lowering,
+            // where the local's type is known).
             input.parse::<Token![;]>()?;
-            // `obj.Length` is an array's length (`ldlen`) — the property form of
-            // `len(obj)`.
-            if m == "Length" {
-                return Ok(Stmt::LetLen { dst, arr: first });
-            }
             return Ok(Stmt::LetField {
                 dst,
                 ty,
@@ -700,7 +662,7 @@ fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
             if bang {
                 input.parse::<Token![!]>()?;
             }
-            let target: LocalType = input.parse()?;
+            let target: TypeToken = input.parse()?;
             input.parse::<Token![;]>()?;
             return Ok(Stmt::LetCast {
                 dst,
@@ -872,39 +834,29 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
 }
 
 /// Parse a compound-assignment operator (`+=` etc.), if present.
-fn parse_compound(input: ParseStream) -> syn::Result<Option<Ident>> {
-    let name = if input.peek(Token![+=]) {
-        input.parse::<Token![+=]>()?;
-        "Add"
-    } else if input.peek(Token![-=]) {
-        input.parse::<Token![-=]>()?;
-        "Sub"
-    } else if input.peek(Token![*=]) {
-        input.parse::<Token![*=]>()?;
-        "Mul"
-    } else if input.peek(Token![&=]) {
-        input.parse::<Token![&=]>()?;
-        "And"
-    } else if input.peek(Token![|=]) {
-        input.parse::<Token![|=]>()?;
-        "Or"
-    } else if input.peek(Token![^=]) {
-        input.parse::<Token![^=]>()?;
-        "Xor"
-    } else {
-        return Ok(None);
-    };
-    Ok(Some(Ident::new(name, Span::call_site())))
+fn parse_compound(input: ParseStream) -> syn::Result<Option<BinOp>> {
+    macro_rules! try_op {
+        ($($tok:tt => $op:ident),* $(,)?) => {
+            $(
+                if input.peek(Token![$tok]) {
+                    input.parse::<Token![$tok]>()?;
+                    return Ok(Some(BinOp::$op));
+                }
+            )*
+        };
+    }
+    try_op! { += => Add, -= => Sub, *= => Mul, &= => And, |= => Or, ^= => Xor }
+    Ok(None)
 }
 
-fn parse_params(input: ParseStream) -> syn::Result<Vec<(Ident, LocalType)>> {
+fn parse_params(input: ParseStream) -> syn::Result<Vec<(Ident, TypeToken)>> {
     let content;
     parenthesized!(content in input);
     let mut out = Vec::new();
     while !content.is_empty() {
         let name: Ident = content.parse()?;
         content.parse::<Token![:]>()?;
-        let ty: LocalType = content.parse()?;
+        let ty: TypeToken = content.parse()?;
         out.push((name, ty));
         if content.peek(Token![,]) {
             content.parse::<Token![,]>()?;
@@ -1147,7 +1099,7 @@ pub(crate) fn parse_imports(input: ParseStream) -> syn::Result<Vec<Import>> {
 }
 
 /// A generic method import's `<A, B>` type arguments, if present.
-fn parse_method_args(input: ParseStream) -> syn::Result<Vec<LocalType>> {
+fn parse_method_args(input: ParseStream) -> syn::Result<Vec<TypeToken>> {
     let mut args = Vec::new();
     if input.peek(Token![<]) {
         input.parse::<Token![<]>()?;
@@ -1162,9 +1114,9 @@ fn parse_method_args(input: ParseStream) -> syn::Result<Vec<LocalType>> {
     Ok(args)
 }
 
-/// A path as an expression (for `corlib_type(<path>)`), so a bare `class
+/// A path as an expression (for a registry import of `<path>`), so a bare `class
 /// <Path>;` type import reuses the `Import::Type` lowering.
-fn path_to_expr(path: syn::Path) -> Expr {
+pub(crate) fn path_to_expr(path: syn::Path) -> Expr {
     Expr::Path(syn::ExprPath {
         attrs: Vec::new(),
         qself: None,
@@ -1208,13 +1160,14 @@ pub(super) fn parse_method_entries(content: ParseStream) -> syn::Result<Vec<Meth
 impl Parse for ManagedBody {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut params = Vec::new();
+        let mut this: Option<ThisParam> = None;
         let mut from_class = false;
         // A `&mut Module` to resolve bound types/fields against. Either a leading
         // `module: <expr>,` (standalone) or injected via `@from_class module(..)`.
         let mut module: Option<Expr> = None;
         // A result type injected by `dotnet_class!` via `@from_class result(ty)`
         // (from the `fn … -> ty`), so the body omits the usual `result: ty`.
-        let mut injected_result: Option<LocalType> = None;
+        let mut injected_result: Option<TypeToken> = None;
         // Shared types/methods injected by `dotnet_class!`'s class-level
         // `import {}` via `@from_class … shared( types(..) methods(..) )`, so every
         // method body can reference the once-imported deps.
@@ -1235,6 +1188,19 @@ impl Parse for ManagedBody {
                 let content;
                 parenthesized!(content in input);
                 injected_result = Some(content.parse()?);
+            }
+            // `this(<type>, <type full name>)` — the receiver of an instance method.
+            if input.peek(kw::this) {
+                input.parse::<kw::this>()?;
+                let content;
+                parenthesized!(content in input);
+                let ty: TypeToken = content.parse()?;
+                content.parse::<Token![,]>()?;
+                let type_name: Expr = content.parse()?;
+                this = Some(ThisParam {
+                    ty,
+                    type_name: Some(type_name),
+                });
             }
             input.parse::<kw::params>()?;
             params = parse_params(input)?;
@@ -1331,6 +1297,16 @@ impl Parse for ManagedBody {
             methods.extend(parse_methods(input)?);
             input.parse::<Token![,]>()?;
         }
+        // `this: <type>,` — an instance method's receiver (`ldarg.0`).
+        if !from_class && input.peek(kw::this) && input.peek2(Token![:]) {
+            input.parse::<kw::this>()?;
+            input.parse::<Token![:]>()?;
+            this = Some(ThisParam {
+                ty: input.parse()?,
+                type_name: None,
+            });
+            input.parse::<Token![,]>()?;
+        }
         if !from_class && input.peek(kw::params) {
             input.parse::<kw::params>()?;
             params = parse_params(input)?;
@@ -1343,7 +1319,7 @@ impl Parse for ManagedBody {
             // is needed (it wins over the injected type).
             input.parse::<kw::result>()?;
             input.parse::<Token![:]>()?;
-            let result: LocalType = input.parse()?;
+            let result: TypeToken = input.parse()?;
             let result_default = if input.peek(Token![=]) {
                 input.parse::<Token![=]>()?;
                 Some(input.parse::<LitInt>()?)
@@ -1396,6 +1372,7 @@ impl Parse for ManagedBody {
             exception,
             types,
             methods,
+            this,
             params,
             result,
             result_default,

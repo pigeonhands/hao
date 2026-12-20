@@ -22,6 +22,7 @@ mod dotnet_class;
 mod dotnet_object;
 mod managed_body;
 mod registry;
+mod type_token;
 
 /// `callchain!` — a `MethodBody` for an `[UnmanagedCallersOnly]` native-call
 /// chain run in one cooperative-GC scope. See `hao::callchain!` for the full
@@ -80,7 +81,15 @@ pub fn callchain(input: TokenStream) -> TokenStream {
 /// }?;
 /// ```
 ///
-/// An `import { class .. }` group imports catalog methods of one type; a body
+/// `import { .. }` entries are registry values: a `#[derive(TypeRegistry)]`
+/// type (`type L = SystemType::Console;`, `class SystemType::Console;`,
+/// `valuetype <T>;` to force a value type) or a `#[derive(MethodRegistry)]`
+/// method, from hao's catalog or your own. Each resolves through its registry,
+/// so a nested type is scoped to its enclosing type, a type is referenced from
+/// the assembly it lives in, and a method's call kind is the registry's unless
+/// written out (`instance m = MyMethod::M;`).
+///
+/// An `import { class .. }` group imports registry methods of one type; a body
 /// calls them as `recv.Method(..)` and constructs the type with `new
 /// Type(..)`, which emits a `newobj` of the group's constructor taking that
 /// many arguments. Which members are constructors comes from the catalog
@@ -247,9 +256,11 @@ pub fn derive_namespace_registry(input: TokenStream) -> TokenStream {
 /// declaring type (any `TypeName`); each variant carries `#[sig(<kind> "<name>"
 /// ( <ty>, .. ) -> <ty>)]`. Generates a `RegistryImport` impl (the static/metadata
 /// path, so the methods import like hao's built-in `WellKnownMethod`s, including bare
-/// `import { M; }`) plus inherent `const fn`s `method_name()`/`param_count()`/
-/// `is_instance()`/`generic_param_count()`/`declaring()` (the runtime path, to name a
-/// native lookup without a `Module`). `#[registry(member_of = WellKnownMethod::Group)]`
+/// `import { M; }`), an inherent `import_instantiated(module, type_args,
+/// method_args)` for the generic-instance / generic-method forms, plus inherent
+/// `const fn`s `method_name()`/`param_count()`/`is_instance()`/
+/// `generic_param_count()`/`declaring()` (the runtime path, to name a native
+/// lookup without a `Module`). `#[registry(member_of = WellKnownMethod::Group)]`
 /// additionally generates `From<Self>` into that aggregate.
 #[proc_macro_derive(MethodRegistry, attributes(registry, sig))]
 pub fn derive_method_registry(input: TokenStream) -> TokenStream {

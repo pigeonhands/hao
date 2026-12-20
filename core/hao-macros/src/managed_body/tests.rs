@@ -312,9 +312,9 @@ fn boxed_params_builds_object_array_of_boxed_args() {
 
 #[test]
 fn shadowed_name_with_conflicting_types_is_not_autoboxed() {
-    // `v` is `object` in one case and a value type in another; the object store
-    // into the `[object]` array must NOT be auto-boxed (it would need a module,
-    // and the boxing would be wrong). Ambiguous names fall back to `stelem.ref`.
+    // `v` is `object` in one case and a value type in another; the store in the
+    // `object` case must NOT be auto-boxed (it would need a module, and the
+    // boxing would be wrong). Each case sees its own `v`.
     let s = expand_str(quote! {
         params(args: [object]),
         result: (),
@@ -334,7 +334,7 @@ fn shadowed_name_with_conflicting_types_is_not_autoboxed() {
     });
     assert!(
         !s.contains("box_"),
-        "an ambiguous (object/i64) `v` store must not box: {s}"
+        "the object-typed `v` store must not box: {s}"
     );
     assert!(
         s.contains("store_elem"),
@@ -453,4 +453,165 @@ fn mixed_and_or_precedence_parses() {
         s.contains("Brtrue") && s.contains("Brfalse"),
         "mixed &&/|| lowers to a short-circuit chain: {s}"
     );
+}
+
+#[test]
+fn autobox_uses_the_type_in_scope() {
+    // The same name is `object` in one case and `i64` in the other: only the
+    // `i64` store boxes, with the `Int64` token.
+    let s = expand_str(quote! {
+        module: m,
+        params(args: [object]),
+        result: (),
+        body {
+            switch (0) {
+                case {
+                    let v: object = raw |e| { e.ldnull(); };
+                    args[0] = v;
+                }
+                case {
+                    let v: i64 = 7;
+                    args[1] = v;
+                }
+                default { }
+            }
+            return;
+        }
+    });
+    assert_eq!(
+        s.matches("box_").count(),
+        1,
+        "only the i64 store boxes: {s}"
+    );
+    assert!(s.contains("SystemType::Int64"), "boxed as Int64: {s}");
+}
+
+#[test]
+fn receiver_dispatch_follows_every_let_form_and_scope() {
+    // `a` is declared by a cast in one branch (an `Asm` group receiver) and as a
+    // plain object in the other; a static-field read declares `b` as `Asm`.
+    let grouped = super::codegen::group_method_ident("Asm", "GetName").to_string();
+    let s = expand_str(quote! {
+        module: m,
+        import { class AsmPath::Asm { virtual AsmMethod::GetName } }
+        types { Holder: class(holder_ty) },
+        params(o: object, flag: bool),
+        result: (),
+        body {
+            if flag {
+                let a: Asm = o as! Asm;
+                let n: string = a.GetName();
+            } else {
+                let a: object = raw |e| { e.ldnull(); };
+                let n: string = a.GetName();
+            }
+            let b: Asm = Holder::Current;
+            let m: string = b.GetName();
+            return;
+        }
+    });
+    assert_eq!(
+        s.matches(&format!("{grouped}.emit_call")).count(),
+        2,
+        "the cast and static-field locals dispatch through the group: {s}"
+    );
+    assert_eq!(
+        s.matches("GetName.emit_call").count() - 2,
+        1,
+        "the object-typed `a` calls the flat `GetName`: {s}"
+    );
+}
+
+#[test]
+fn generated_names_do_not_collide() {
+    // `A_B::C` and `A::B_C` would both be `__sfield_A_B_C` without
+    // length-prefixed parts.
+    let s = expand_str(quote! {
+        module: m,
+        types { A_B: class(t1), A: class(t2) },
+        params(),
+        result: i32 = 0,
+        body {
+            let x: i32 = A_B::C;
+            let y: i32 = A::B_C;
+            return;
+        }
+    });
+    assert!(s.contains("__sfield_3A_B_1C"), "{s}");
+    assert!(s.contains("__sfield_1A_3B_C"), "{s}");
+}
+
+#[test]
+fn literals_take_the_operand_width() {
+    let s = expand_str(quote! {
+        params(a: i64, f: f32, u: u32),
+        result: (),
+        body {
+            let b: i64 = a + 1;
+            a += 2;
+            a = 3;
+            let g: f32 = f * 2;
+            let big: u32 = 4294967295;
+            let q: u32 = u / 3;
+            let lt: bool = u < big;
+            return;
+        }
+    });
+    assert_eq!(s.matches("ldc_i8").count(), 3, "i64 literals → ldc.i8: {s}");
+    assert!(s.contains("Const::R4(2asf32)"), "f32 literal → ldc.r4: {s}");
+    assert!(
+        s.contains("(4294967295asu32)asi32"),
+        "large uint literal: {s}"
+    );
+    assert!(
+        s.contains("Div_Un") && s.contains("Clt_Un"),
+        "unsigned ops: {s}"
+    );
+}
+
+#[test]
+fn this_shifts_params_to_argument_one() {
+    let s = expand_str(quote! {
+        module: m,
+        this: object,
+        params(a: i32, b: i32),
+        result: i32 = 0,
+        body {
+            let o: object = boxed_params();
+            result = b;
+        }
+    });
+    assert!(s.contains("ldarg(0)"), "this from argument 0: {s}");
+    assert!(
+        s.contains("ldarg(1u16)") && s.contains("ldarg(2u16)"),
+        "params from argument 1 on: {s}"
+    );
+    assert!(!s.contains("ldarg(0u16)"), "no param reads argument 0: {s}");
+}
+
+#[test]
+fn catch_without_exception_is_an_error() {
+    let s = expand_str(quote! {
+        params(),
+        result: i32 = 0,
+        body { return; },
+        catch |e| { e.pop(); }
+    });
+    assert!(
+        s.contains("compile_error") && s.contains("exception"),
+        "a catch with nothing to catch is rejected: {s}"
+    );
+}
+
+#[test]
+fn malformed_strum_serialize_is_reported() {
+    let input: syn::DeriveInput = syn::parse_quote! {
+        #[registry(namespace = "Ns", assembly = "Lib")]
+        enum Broken {
+            #[strum(serialize = 5)]
+            Thing,
+        }
+    };
+    let s = crate::registry::expand_type_registry(&input).to_string();
+    assert!(s.contains("compile_error"), "{s}");
 }
