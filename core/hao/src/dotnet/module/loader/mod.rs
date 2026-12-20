@@ -225,11 +225,14 @@ impl<'a> Loader<'a> {
 
         // Place each entry at `rid - 1`, growing with placeholder gaps. A valid
         // module's rids are dense, so gaps only arise for malformed input and
-        // are never the target of a real token.
+        // are never the target of a real token. Entries added after loading
+        // (rid 0) have no row in the image, so no token can name them.
         fn by_rid<T: Default>(entries: impl Iterator<Item = Entry<T>>) -> Vec<Entry<T>> {
             let mut v: Vec<Entry<T>> = Vec::new();
             for entry in entries {
-                let i = entry.rid().saturating_sub(1) as usize;
+                let Some(i) = entry.rid().checked_sub(1).map(|i| i as usize) else {
+                    continue;
+                };
                 if i >= v.len() {
                     v.resize_with(i + 1, || Entry::placeholder(0));
                 }
@@ -499,9 +502,19 @@ impl SecurityOwner {
     }
 }
 
+/// How many enums deep [`field_initial_value_size`] follows `value__` fields
+/// before giving up; real enums have a primitive underlying type, so only a
+/// forged self- or mutually-typed enum gets past one level.
+const MAX_ENUM_UNDERLYING_DEPTH: usize = 8;
+
 fn field_initial_value_size(ty: &TypeSig) -> Option<usize> {
+    field_initial_value_size_at_depth(ty, 0)
+}
+
+fn field_initial_value_size_at_depth(ty: &TypeSig, depth: usize) -> Option<usize> {
     match ty.unmodified() {
         TypeSig::Primitive(p) => p.size(),
+        TypeSig::ValueType(_) if depth >= MAX_ENUM_UNDERLYING_DEPTH => None,
         TypeSig::ValueType(ty) => {
             // Resolves a TypeRef to its definition only when the referenced
             // assembly is loaded; an unresolved external value type yields None
@@ -512,9 +525,10 @@ fn field_initial_value_size(ty: &TypeSig) -> Option<usize> {
                 return Some(layout.class_size as usize);
             }
             if def.is_enum() {
-                return def
-                    .enum_underlying_field()
-                    .and_then(|f| field_initial_value_size(&f.get().signature.ty));
+                let underlying = def.enum_underlying_field()?;
+                drop(def);
+                let underlying = underlying.get().signature.ty.clone();
+                return field_initial_value_size_at_depth(&underlying, depth + 1);
             }
             None
         }

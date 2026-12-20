@@ -87,6 +87,11 @@ impl TypeDefOrRef {
     }
 }
 
+/// How many enclosing types a nested [`TypeRef`]'s scope chain is followed
+/// through. Real nesting is a handful deep; a chain this long is a forged
+/// cycle (a reference scoped to itself, or two scoped to each other).
+const MAX_SCOPE_DEPTH: usize = 64;
+
 /// Where a [`TypeRef`] is defined.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -133,9 +138,17 @@ impl TypeRef {
 
     /// `Namespace.Name`, or `Outer/Inner` for nested types.
     pub fn full_name(&self) -> String {
+        self.full_name_at_depth(0)
+    }
+
+    fn full_name_at_depth(&self, depth: usize) -> String {
         match &self.scope {
-            Some(ResolutionScope::TypeRef(parent)) => {
-                format!("{}/{}", parent.get().full_name(), self.name)
+            Some(ResolutionScope::TypeRef(parent)) if depth < MAX_SCOPE_DEPTH => {
+                format!(
+                    "{}/{}",
+                    parent.get().full_name_at_depth(depth + 1),
+                    self.name
+                )
             }
             _ if self.namespace.is_empty() => self.name.clone(),
             _ => format!("{}.{}", self.namespace, self.name),
@@ -171,11 +184,16 @@ impl TypeRef {
     /// well-known module: the core library or a satellite BCL assembly such as
     /// `System.IO.Compression`).
     pub fn well_known(&self) -> Option<WellKnown> {
+        self.well_known_at_depth(0)
+    }
+
+    fn well_known_at_depth(&self, depth: usize) -> Option<WellKnown> {
         match &self.scope {
+            Some(ResolutionScope::TypeRef(_)) if depth >= MAX_SCOPE_DEPTH => None,
             // Nested: resolve the enclosing type's `WellKnown` (recursing up the
             // scope chain), then the nested name within it.
             Some(ResolutionScope::TypeRef(parent)) => {
-                WellKnown::from_nested(parent.get().well_known()?, &self.name)
+                WellKnown::from_nested(parent.get().well_known_at_depth(depth + 1)?, &self.name)
             }
             // Top-level type from a well-known assembly (corlib or satellite BCL).
             _ if self.is_corlib() || self.scope_is_well_known_module() => {
@@ -187,10 +205,15 @@ impl TypeRef {
 
     /// Finds the matching [`TypeDef`] in the referenced module, if it was loaded.
     pub fn resolve(&self) -> Option<Entry<TypeDef>> {
+        self.resolve_at_depth(0)
+    }
+
+    fn resolve_at_depth(&self, depth: usize) -> Option<Entry<TypeDef>> {
         let module: Shared<Module> = match &self.scope {
             Some(ResolutionScope::AssemblyRef(asm)) => asm.get().resolved.clone()?,
+            Some(ResolutionScope::TypeRef(_)) if depth >= MAX_SCOPE_DEPTH => return None,
             Some(ResolutionScope::TypeRef(parent)) => {
-                let parent = parent.get().resolve()?;
+                let parent = parent.get().resolve_at_depth(depth + 1)?;
                 let parent = parent.get();
                 return parent
                     .nested_types

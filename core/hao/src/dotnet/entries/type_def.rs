@@ -402,10 +402,19 @@ impl Entry<TypeDef> {
     }
 
     /// This type and all nested types, depth first.
+    ///
+    /// Each type is listed once, so a nested-type list edited into a cycle
+    /// still yields a finite result.
     pub fn with_nested(&self) -> Vec<Entry<TypeDef>> {
-        let mut out = vec![self.clone()];
-        for nested in &self.get().nested_types {
-            out.extend(nested.with_nested());
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        let mut stack = vec![self.clone()];
+        while let Some(ty) = stack.pop() {
+            if !seen.insert(ty.key()) {
+                continue;
+            }
+            stack.extend(ty.get().nested_types.iter().rev().cloned());
+            out.push(ty);
         }
         out
     }

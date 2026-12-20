@@ -315,10 +315,16 @@ fn serialized_name(ty: &TypeDefOrRef) -> String {
     ty.full_name().replace('/', "+")
 }
 
+/// How deeply array element types and boxed values may nest in one argument.
+/// C# can't express more than a couple of levels; deeper input is forged.
+const MAX_ARGUMENT_NESTING: usize = 32;
+
 struct Reader<'a> {
     data: &'a [u8],
     position: usize,
     module: &'a Module,
+    /// Current array/boxed nesting level, bounded by [`MAX_ARGUMENT_NESTING`].
+    nesting: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -380,10 +386,21 @@ impl<'a> Reader<'a> {
         })
     }
 
+    /// Runs `read` one nesting level deeper, failing past the limit.
+    fn nested<T>(&mut self, read: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.nesting >= MAX_ARGUMENT_NESTING {
+            return Err(error("argument types nest too deeply"));
+        }
+        self.nesting += 1;
+        let result = read(self);
+        self.nesting -= 1;
+        result
+    }
+
     fn tagged_type(&mut self) -> Result<CAType> {
         let tag = self.u8()?;
         Ok(match tag {
-            TAG_SZARRAY => CAType::SzArray(Box::new(self.tagged_type()?)),
+            TAG_SZARRAY => CAType::SzArray(Box::new(self.nested(Self::tagged_type)?)),
             TAG_TYPE => CAType::Type,
             TAG_BOXED => CAType::Object,
             TAG_ENUM => {
@@ -436,10 +453,10 @@ impl<'a> Reader<'a> {
                 }
             },
             CAType::Type => CAValue::Type(self.ser_string()?),
-            CAType::Object => {
-                let ty = self.tagged_type()?;
-                CAValue::Boxed(Box::new(self.value(&ty)?))
-            }
+            CAType::Object => self.nested(|r| {
+                let ty = r.tagged_type()?;
+                Ok(CAValue::Boxed(Box::new(r.value(&ty)?)))
+            })?,
             CAType::Enum {
                 type_name,
                 underlying,
@@ -449,18 +466,17 @@ impl<'a> Reader<'a> {
             },
             CAType::SzArray(element) => {
                 let count = u32::from_le_bytes(self.bytes()?);
-                let values = if count == u32::MAX {
-                    None
-                } else {
-                    if count as usize > self.data.len() {
-                        return Err(error("array is larger than the blob"));
-                    }
-                    Some(
-                        (0..count)
-                            .map(|_| self.value(element))
-                            .collect::<Result<_>>()?,
-                    )
-                };
+                let values =
+                    if count == u32::MAX {
+                        None
+                    } else {
+                        if count as usize > self.data.len() {
+                            return Err(error("array is larger than the blob"));
+                        }
+                        Some(self.nested(|r| {
+                            (0..count).map(|_| r.value(element)).collect::<Result<_>>()
+                        })?)
+                    };
                 CAValue::Array {
                     element: (**element).clone(),
                     values,
@@ -591,6 +607,7 @@ impl CustomAttribute {
             data: &self.value,
             position: 0,
             module,
+            nesting: 0,
         };
         if self.value.is_empty() {
             return Ok(CustomAttributeValue::default());
