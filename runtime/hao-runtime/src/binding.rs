@@ -38,6 +38,32 @@
 //!
 //! Every `call*` attaches the calling thread to the runtime before calling
 //! (once per thread on Mono; nothing on CoreCLR).
+//!
+//! # GC mode and warm-up
+//!
+//! On CoreCLR a `call*` enters managed code the way the calling thread's GC
+//! mode allows (see [`crate::gc_mode`]): from a thread outside managed code — a
+//! Rust thread, or a callback reached through a P/Invoke — it goes through the
+//! loader's `[UnmanagedCallersOnly]` invoke helpers, which switch the thread to
+//! cooperative mode for the call and turn a managed exception into
+//! [`Error::Managed`](crate::Error::Managed); from inside a hook callback, which
+//! is already in cooperative mode, it calls the entry point directly.
+//!
+//! Resolving a binding the first time looks it up through those same helpers,
+//! so it can't happen inside a hook callback (it fails with an error there).
+//! Resolve every binding a hook or per-frame pump will use beforehand, from a
+//! thread outside managed code — at initialisation, or the first time a
+//! P/Invoke callback runs — with [`Runtime::resolve_all`]:
+//!
+//! ```no_run
+//! # use hao_runtime::{Binding, Runtime};
+//! static GET_NAME: Binding = unsafe { Binding::new("GodotSharp", "Godot.Node", "get_Name", 0) };
+//! static GET_PARENT: Binding = unsafe { Binding::new("GodotSharp", "Godot.Node", "GetParent", 0) };
+//!
+//! # fn init(rt: &Runtime) -> hao_runtime::Result<()> {
+//! rt.resolve_all(&[&GET_NAME, &GET_PARENT])?;
+//! # Ok(()) }
+//! ```
 
 use std::ffi::c_void;
 use std::sync::OnceLock;
@@ -156,7 +182,9 @@ impl Binding {
     }
 
     /// The method's native entry point, looked up in the loaded assembly on the
-    /// first call and cached after that. Fails if the method isn't found.
+    /// first call and cached after that. Fails if the method isn't found, or
+    /// (on CoreCLR) if the first lookup happens inside a hook callback; see
+    /// [`Runtime::resolve_all`].
     pub fn resolve(&self, rt: &Runtime) -> Result<usize> {
         if let Some(&ptr) = self.cache.get() {
             return Ok(ptr);
@@ -241,27 +269,23 @@ impl Binding {
     /// Call a method with no arguments (a static method) and return the raw
     /// integer return register.
     pub fn call0(&self, rt: &Runtime) -> Result<u64> {
-        let ptr = self.entry(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[]) }?)
+        rt.call_integers(self.entry(rt)?, &[])
     }
 
     /// Call with one argument, usually `this` for an instance method, and
     /// return the raw integer return register.
     pub fn call1(&self, rt: &Runtime, a: u64) -> Result<u64> {
-        let ptr = self.entry(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[a]) }?)
+        rt.call_integers(self.entry(rt)?, &[a])
     }
 
     /// Call with two arguments, usually `this` and one parameter.
     pub fn call2(&self, rt: &Runtime, a: u64, b: u64) -> Result<u64> {
-        let ptr = self.entry(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[a, b]) }?)
+        rt.call_integers(self.entry(rt)?, &[a, b])
     }
 
     /// Call with three arguments, usually `this` and two parameters.
     pub fn call3(&self, rt: &Runtime, a: u64, b: u64, c: u64) -> Result<u64> {
-        let ptr = self.entry(rt)?;
-        Ok(unsafe { crate::jit::call_native(ptr, &[a, b, c]) }?)
+        rt.call_integers(self.entry(rt)?, &[a, b, c])
     }
 
     /// Call with four arguments (`this` and three parameters, usually).
@@ -292,10 +316,8 @@ impl Binding {
     /// For a `float`/`double`/`Vector*` return use the `call_f32`/`call_f64`/
     /// `call_vector*` calls instead — those travel in vector registers.
     pub fn call_as<R: FromReturnRegister>(&self, rt: &Runtime, args: &[u64]) -> Result<R> {
-        let ptr = self.entry(rt)?;
-        Ok(R::from_return_register(unsafe {
-            crate::jit::call_native(ptr, args)
-        }?))
+        let raw = rt.call_integers(self.entry(rt)?, args)?;
+        Ok(R::from_return_register(raw))
     }
 
     /// Call with up to six integer/pointer arguments and return the result as
@@ -308,8 +330,7 @@ impl Binding {
     /// from xmm0+xmm1, as x86-64 SysV returns it. Not correct on Windows,
     /// where a 16-byte struct comes back through a hidden buffer.
     pub fn call_f32x4(&self, rt: &Runtime, args: &[u64]) -> Result<[f32; 4]> {
-        let ptr = self.entry(rt)?;
-        Ok(unsafe { crate::jit::call_native_f32x4(ptr, args) }?)
+        rt.call_returning_f32x4(self.entry(rt)?, args)
     }
 
     // --- float / double / Vector2 / Vector3 calls -------------------------
@@ -317,67 +338,71 @@ impl Binding {
     // `call1` and friends pass every argument in an integer register and read
     // the result from `rax`, which is only right for integers, bools, enums and
     // object references. Floats and small all-float structs travel in vector
-    // registers instead, so these calls go through a function pointer typed with
-    // the real Rust types and let the compiler place them.
+    // registers instead, so these calls are typed with the real Rust types.
 
     /// Call an instance method that takes no parameters and returns a
     /// `float` (`f32`), such as `Node2D.get_Rotation`.
     pub fn call_f32(&self, rt: &Runtime, instance: u64) -> Result<f32> {
-        let ptr = self.entry(rt)?;
-        Ok(unsafe { get_f32(ptr, instance) })
+        rt.call_returning_f32(self.entry(rt)?, instance)
     }
 
     /// Call a method whose arguments are all integers or pointers (up to
     /// three, including `this`) and that returns a `double` (`f64`), such as
     /// `Timer.get_TimeLeft` or the static `Performance.GetMonitor`.
     pub fn call_f64(&self, rt: &Runtime, args: &[u64]) -> Result<f64> {
-        let ptr = self.entry(rt)?;
-        Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
+        rt.call_returning_f64(self.entry(rt)?, args)
     }
 
     /// Call an instance method that takes no parameters and returns a
     /// `Vector2`, such as `Node2D.get_Position`.
     pub fn call_vector2(&self, rt: &Runtime, instance: u64) -> Result<Vector2> {
-        let ptr = self.entry(rt)?;
-        Ok(unsafe { get_vector2(ptr, instance) })
+        rt.call_returning_vector2(self.entry(rt)?, instance)
     }
 
     /// Call an instance method that takes no parameters and returns a
     /// `Vector3`, such as `Node3D.get_Position` or `Transform.get_position`.
     pub fn call_vector3(&self, rt: &Runtime, instance: u64) -> Result<Vector3> {
-        let ptr = self.entry(rt)?;
-        Ok(unsafe { get_vector3(ptr, instance) })
+        rt.call_returning_vector3(self.entry(rt)?, instance)
     }
 
     /// Call an instance method that takes one `float` (`f32`) and returns
     /// nothing, such as `Node2D.set_Rotation`.
     pub fn call_with_f32(&self, rt: &Runtime, instance: u64, value: f32) -> Result<()> {
-        let ptr = self.entry(rt)?;
-        unsafe { with_f32(ptr, instance, value) };
-        Ok(())
+        rt.call_with_f32(self.entry(rt)?, instance, value)
     }
 
     /// Call an instance method that takes one `double` (`f64`) and returns
     /// nothing, such as `Timer.set_WaitTime`.
     pub fn call_with_f64(&self, rt: &Runtime, instance: u64, value: f64) -> Result<()> {
-        let ptr = self.entry(rt)?;
-        unsafe { with_f64(ptr, instance, value) };
-        Ok(())
+        rt.call_with_f64(self.entry(rt)?, instance, value)
     }
 
     /// Call an instance method that takes one `Vector2` and returns nothing,
     /// such as `Node2D.set_Position`.
     pub fn call_with_vector2(&self, rt: &Runtime, instance: u64, value: Vector2) -> Result<()> {
-        let ptr = self.entry(rt)?;
-        unsafe { with_vector2(ptr, instance, value) };
-        Ok(())
+        rt.call_with_vector2(self.entry(rt)?, instance, value)
     }
 
     /// Call an instance method that takes one `Vector3` and returns nothing,
     /// such as `Node3D.set_Position` or `Transform.set_position`.
     pub fn call_with_vector3(&self, rt: &Runtime, instance: u64, value: Vector3) -> Result<()> {
-        let ptr = self.entry(rt)?;
-        unsafe { with_vector3(ptr, instance, value) };
+        rt.call_with_vector3(self.entry(rt)?, instance, value)
+    }
+}
+
+impl Runtime {
+    /// Resolves every binding in `bindings` now, so later calls don't look
+    /// anything up. Stops at the first binding that fails to resolve.
+    ///
+    /// Call this from a thread outside managed code (initialisation, a thread
+    /// you started, or a P/Invoke callback): resolution goes through the
+    /// loader's `[UnmanagedCallersOnly]` helpers, which can't be entered from a
+    /// hook callback. See [the module docs](crate::binding#gc-mode-and-warm-up).
+    pub fn resolve_all(&self, bindings: &[&Binding]) -> Result<()> {
+        self.attach_thread();
+        for binding in bindings {
+            binding.resolve(self)?;
+        }
         Ok(())
     }
 }
@@ -433,60 +458,6 @@ impl FromReturnRegister for *mut c_void {
     fn from_return_register(raw: u64) -> Self {
         raw as *mut c_void
     }
-}
-
-// Each helper below requires `ptr` to be the native entry of a method with
-// exactly the stated signature.
-
-unsafe fn get_f32(ptr: usize, instance: u64) -> f32 {
-    type F = unsafe extern "C" fn(u64) -> f32;
-    unsafe { std::mem::transmute::<usize, F>(ptr)(instance) }
-}
-
-unsafe fn get_vector2(ptr: usize, instance: u64) -> Vector2 {
-    // SysV: xmm0 holds x and y. Win64: the 8-byte struct comes back in rax.
-    type F = unsafe extern "C" fn(u64) -> Vector2;
-    unsafe { std::mem::transmute::<usize, F>(ptr)(instance) }
-}
-
-#[cfg(not(windows))]
-unsafe fn get_vector3(ptr: usize, instance: u64) -> Vector3 {
-    // SysV: x and y in xmm0, z in xmm1.
-    type F = unsafe extern "C" fn(u64) -> Vector3;
-    unsafe { std::mem::transmute::<usize, F>(ptr)(instance) }
-}
-
-#[cfg(windows)]
-unsafe fn get_vector3(ptr: usize, instance: u64) -> Vector3 {
-    // Win64 returns a 12-byte struct through a hidden buffer, which the
-    // managed convention passes after `this`. Spell that out so Rust doesn't
-    // put the buffer first, as it would for an `extern "C"` struct return.
-    type F = unsafe extern "C" fn(u64, *mut Vector3) -> *mut Vector3;
-    let mut out = Vector3::default();
-    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, &mut out) };
-    out
-}
-
-unsafe fn with_f32(ptr: usize, instance: u64, value: f32) {
-    type F = unsafe extern "C" fn(u64, f32);
-    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, value) }
-}
-
-unsafe fn with_f64(ptr: usize, instance: u64, value: f64) {
-    type F = unsafe extern "C" fn(u64, f64);
-    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, value) }
-}
-
-unsafe fn with_vector2(ptr: usize, instance: u64, value: Vector2) {
-    // SysV: one vector register. Win64: by value in an integer register.
-    type F = unsafe extern "C" fn(u64, Vector2);
-    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, value) }
-}
-
-unsafe fn with_vector3(ptr: usize, instance: u64, value: Vector3) {
-    // SysV: two vector registers. Win64: by reference to a caller copy.
-    type F = unsafe extern "C" fn(u64, Vector3);
-    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, value) }
 }
 
 #[cfg(test)]
@@ -555,98 +526,5 @@ mod tests {
             unsafe { crate::jit::call_native(sub5 as *const () as usize, &[10, 1, 2, 3, 4]) }
                 .unwrap();
         assert_eq!(i64::from_return_register(raw5), 0);
-    }
-
-    // The float/vector helpers call a Rust `extern "C"` stand-in for a managed
-    // method, checking that `this` and the value arrive and the result is read
-    // from the right registers.
-    use std::sync::Mutex;
-
-    const THIS: u64 = 0x1234_5678_9abc;
-
-    // The setter stand-ins record what they were passed here.
-    static SEEN: Mutex<Option<(u64, [f64; 3])>> = Mutex::new(None);
-
-    fn take_seen() -> (u64, [f64; 3]) {
-        SEEN.lock()
-            .unwrap()
-            .take()
-            .expect("stand-in was not called")
-    }
-
-    extern "C" fn fake_get_f32(this: u64) -> f32 {
-        assert_eq!(this, THIS);
-        1.5
-    }
-
-    extern "C" fn fake_get_vector2(this: u64) -> Vector2 {
-        assert_eq!(this, THIS);
-        Vector2::new(1.5, -2.25)
-    }
-
-    #[cfg(not(windows))]
-    extern "C" fn fake_get_vector3(this: u64) -> Vector3 {
-        assert_eq!(this, THIS);
-        Vector3::new(1.5, -2.25, 3.125)
-    }
-
-    #[cfg(windows)]
-    extern "C" fn fake_get_vector3(this: u64, out: *mut Vector3) -> *mut Vector3 {
-        assert_eq!(this, THIS);
-        unsafe { out.write(Vector3::new(1.5, -2.25, 3.125)) };
-        out
-    }
-
-    extern "C" fn fake_with_f32(this: u64, v: f32) {
-        *SEEN.lock().unwrap() = Some((this, [v as f64, 0.0, 0.0]));
-    }
-
-    extern "C" fn fake_with_f64(this: u64, v: f64) {
-        *SEEN.lock().unwrap() = Some((this, [v, 0.0, 0.0]));
-    }
-
-    extern "C" fn fake_with_vector2(this: u64, v: Vector2) {
-        *SEEN.lock().unwrap() = Some((this, [v.x as f64, v.y as f64, 0.0]));
-    }
-
-    extern "C" fn fake_with_vector3(this: u64, v: Vector3) {
-        *SEEN.lock().unwrap() = Some((this, [v.x as f64, v.y as f64, v.z as f64]));
-    }
-
-    #[test]
-    fn getters_read_float_results() {
-        unsafe {
-            assert_eq!(get_f32(fake_get_f32 as *const () as usize, THIS), 1.5);
-            assert_eq!(
-                get_vector2(fake_get_vector2 as *const () as usize, THIS),
-                Vector2::new(1.5, -2.25)
-            );
-            assert_eq!(
-                get_vector3(fake_get_vector3 as *const () as usize, THIS),
-                Vector3::new(1.5, -2.25, 3.125)
-            );
-        }
-    }
-
-    #[test]
-    fn setters_pass_this_and_value() {
-        unsafe {
-            with_f32(fake_with_f32 as *const () as usize, THIS, 0.75);
-            assert_eq!(take_seen(), (THIS, [0.75, 0.0, 0.0]));
-            with_f64(fake_with_f64 as *const () as usize, THIS, -1.0);
-            assert_eq!(take_seen(), (THIS, [-1.0, 0.0, 0.0]));
-            with_vector2(
-                fake_with_vector2 as *const () as usize,
-                THIS,
-                Vector2::new(4.0, 5.5),
-            );
-            assert_eq!(take_seen(), (THIS, [4.0, 5.5, 0.0]));
-            with_vector3(
-                fake_with_vector3 as *const () as usize,
-                THIS,
-                Vector3::new(4.0, 5.5, -6.0),
-            );
-            assert_eq!(take_seen(), (THIS, [4.0, 5.5, -6.0]));
-        }
     }
 }

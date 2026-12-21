@@ -57,6 +57,10 @@ impl<Args: CallArgs, R: ClrAbi> Original<Args, R> {
 /// `R`. Implemented for `Fn(args..., Original<(args...,), R>) -> R`, for 0 to 6
 /// arguments.
 ///
+/// The callback runs in cooperative GC mode (see [`crate::gc_mode`]): binding
+/// calls inside it call managed code directly, and bindings it uses must be
+/// resolved beforehand with [`Runtime::resolve_all`].
+///
 /// A callback that panics is caught at the hook (unwinding into the managed
 /// caller is undefined); the panic is logged and the original method runs with
 /// the same arguments, so its result is returned instead — even if the callback
@@ -110,6 +114,9 @@ macro_rules! arity {
         {
             // Must be read first: the hook leaves the original call stub here.
             let code = hooking::original_function_ptr().map_or(0, |p| p.as_ptr() as usize);
+            // Reached from managed code with no GC transition: binding calls in
+            // the callback must call managed code directly.
+            let _cooperative = unsafe { crate::gc_mode::CooperativeScope::enter() };
             match callback::<F>(code) {
                 Some(callback) => {
                     let hooked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -197,7 +204,9 @@ impl Runtime {
 
     /// Like [`hook_method`](Self::hook_method) but installs a hand-written
     /// `extern "C"` detour. Inside it, [`hooking::original_function_ptr`] gives
-    /// the pointer to the original code.
+    /// the pointer to the original code. The detour runs in cooperative GC
+    /// mode; mark it with [`CooperativeScope::enter`](crate::gc_mode::CooperativeScope::enter)
+    /// before making binding calls.
     ///
     /// # Safety
     /// `detour` must be an `extern "C"` function with exactly the method's

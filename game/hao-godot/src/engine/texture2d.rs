@@ -21,11 +21,7 @@ crate::binding::binding_class! {
 /// Resolve this module's bindings now, so later calls don't do the lookup
 /// (which must not run on the game thread).
 pub fn resolve_all(rt: &Runtime) -> Result<()> {
-    GET_IMAGE.resolve(rt)?;
-    GET_WIDTH.resolve(rt)?;
-    GET_HEIGHT.resolve(rt)?;
-    GET_RID.resolve(rt)?;
-    Ok(())
+    rt.resolve_all(&[&GET_IMAGE, &GET_WIDTH, &GET_HEIGHT, &GET_RID])
 }
 
 /// Read the texture back into a new managed `Image` (a GPU readback for

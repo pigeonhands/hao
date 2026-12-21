@@ -1,10 +1,15 @@
 //! Typed handles to Unity objects, and their methods.
 
-use hao_il2cpp_runtime::{Il2CppString, Il2CppValue, Object, Result, SystemType, TypeInfo};
+use std::sync::LazyLock;
+
+use hao_il2cpp_runtime::{
+    Il2CppString, Il2CppValue, Object, Result, SystemType, TypeInfo, ARRAY_HEADER_SIZE,
+};
 
 use crate::{
     binding::unity_class,
     il2cpp,
+    lookup_cache::TypeObjectCache,
     values::{Color, Quaternion, RenderMode, Vector2, Vector3},
 };
 
@@ -155,13 +160,15 @@ unity_class! {
     pub(crate) fn behaviour_set_enabled(component: Component, enabled: bool) -> () = "set_enabled";
 }
 
-/// The `System.Type` of a component type `T`, for the Unity query methods.
+/// The `System.Type` of a component type `T`, for the Unity query methods,
+/// looked up on first use.
 fn component_type<T: ComponentType>() -> Result<SystemType> {
-    Ok(SystemType(
-        il2cpp()?
-            .class(T::ASSEMBLY, T::NAMESPACE, T::NAME)?
-            .type_object(),
-    ))
+    static TYPE_OBJECTS: LazyLock<TypeObjectCache> = LazyLock::new(TypeObjectCache::new);
+    let il2cpp = il2cpp()?;
+    TYPE_OBJECTS.get::<T>(|| {
+        let class = il2cpp.class(T::ASSEMBLY, T::NAMESPACE, T::NAME)?;
+        Ok(SystemType(class.type_object()))
+    })
 }
 
 /// Collects the elements of a managed `T[]` whose object is `array`.
@@ -173,13 +180,10 @@ fn read_object_array<T: ComponentType>(array: Object) -> Vec<T> {
         return Vec::new();
     };
     let length = unsafe { (il2cpp.api().il2cpp_array_length)(array.as_ptr()) };
-    // Elements follow the array header (object header, bounds, length): 4 pointers.
-    let base = 4 * std::mem::size_of::<usize>();
     (0..length)
         .map(|i| {
-            T::from_object(unsafe {
-                hao_il2cpp_runtime::read_field(array, base + i * std::mem::size_of::<usize>())
-            })
+            let offset = ARRAY_HEADER_SIZE + i * std::mem::size_of::<usize>();
+            T::from_object(unsafe { hao_il2cpp_runtime::read_field(array, offset) })
         })
         .collect()
 }

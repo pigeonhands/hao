@@ -53,6 +53,7 @@ pub mod egui {
 mod egui_backend;
 pub mod gl;
 mod lifecycle;
+mod lookup_cache;
 mod objects;
 mod overlay;
 #[cfg(feature = "reflect")]

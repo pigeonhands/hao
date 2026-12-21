@@ -5,16 +5,18 @@
 //! no `.runtimeconfig.json` is needed.
 
 use std::{
+    collections::HashMap,
     ffi::{c_char, c_void},
     path::{Path, PathBuf},
     ptr,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 pub use hao::dotnet::module::resolver::find_dotnet_root;
 use native::Library;
 
 use crate::error::{cstring, Error, Result};
+use crate::math::{Vector2, Vector3};
 
 /// A `char_t`, the character type the hosting APIs take. Wide on Windows.
 #[cfg(windows)]
@@ -71,8 +73,16 @@ type FindMethodFromLoaded = unsafe extern "system" fn(
     i32,
     *const CharT,
 ) -> *mut c_void;
-type ManagedInvoke = unsafe extern "system" fn(usize, u64, u64, u64, u64, u64, u64) -> u64;
-type ManagedInvokeFloat = unsafe extern "system" fn(usize, u64, u64, u64, u64, u64, u64) -> f64;
+/// `Hao.Loader::Invoke{I64,F64,F32,F32x4}`: calls `target` with six integer
+/// slots and writes its return to the last pointer; returns 0 or the `HResult`
+/// of the managed exception it caught.
+type InvokeIntegers<R> =
+    unsafe extern "system" fn(usize, u64, u64, u64, u64, u64, u64, *mut R) -> i32;
+/// `Hao.Loader::InvokeF32x{2,3}`: calls instance method `target` on `this`.
+type InvokeOnThis<R> = unsafe extern "system" fn(usize, u64, *mut R) -> i32;
+/// `Hao.Loader::InvokeWith*`: calls `target(this, value)`; a struct value is
+/// passed by pointer and loaded by the helper.
+type InvokeWith<V> = unsafe extern "system" fn(usize, u64, V) -> i32;
 type GetTypeNames = unsafe extern "system" fn(*const CharT) -> *mut CharT;
 type GetMethodNames = unsafe extern "system" fn(*const CharT, *const CharT) -> *mut CharT;
 type SuppressGC = unsafe extern "system" fn(i64) -> i64;
@@ -81,9 +91,10 @@ type ResumeGC = unsafe extern "system" fn();
 /// so it is callable from a cooperative-mode thread; both the argument and the
 /// returned `object[]` cross as the object's address.
 type Enumerate = unsafe extern "system" fn(usize) -> usize;
-/// `Hao.Loader::AllocString` — `object AllocString(IntPtr utf16)`. Non-`[UnmanagedCallersOnly]`
-/// (it allocates), so it is called from a cooperative-mode thread; the returned
-/// string crosses back as its raw object address.
+/// `Hao.Loader::AllocString` — `object AllocString(IntPtr utf16)`. Non-`[UnmanagedCallersOnly]`,
+/// so it can be called directly from a cooperative-mode thread (and through the
+/// `InvokeI64` helper from any other); the returned string crosses back as its
+/// raw object address.
 type AllocString = unsafe extern "system" fn(usize) -> usize;
 
 /// `GetFunctionPointer`'s sentinel for a `[UnmanagedCallersOnly]` method.
@@ -271,14 +282,56 @@ impl Host {
     }
 }
 
+/// Which loader helper resolved a method, part of a [`MethodKey`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MethodLookup {
+    /// `GetMethod`: `Type.GetType` by assembly-qualified name.
+    ByTypeName,
+    /// `GetMethodFromLoaded`: the type from the loaded assembly, method by name.
+    FromLoaded,
+    /// `FindMethodFromLoaded`: by name, parameter count and first parameter.
+    ByArity { param_count: i32 },
+}
+
+/// A method lookup whose native entry point is cached in
+/// [`CoreClr::methods`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MethodKey {
+    lookup: MethodLookup,
+    assembly: String,
+    type_name: String,
+    method: String,
+    first_param: Option<String>,
+}
+
+impl MethodKey {
+    fn new(lookup: MethodLookup, assembly: &str, type_name: &str, method: &str) -> Self {
+        Self {
+            lookup,
+            assembly: assembly.to_string(),
+            type_name: type_name.to_string(),
+            method: method.to_string(),
+            first_param: None,
+        }
+    }
+}
+
 /// The `Hao.Loader` helpers, built and loaded on first use.
 struct Loader {
     load_from: LoadFrom,
     get_method: GetMethod,
     get_method_from_loaded: GetMethodFromLoaded,
     find_method_from_loaded: FindMethodFromLoaded,
-    invoke: ManagedInvoke,
-    invoke_float: ManagedInvokeFloat,
+    invoke_i64: InvokeIntegers<u64>,
+    invoke_f64: InvokeIntegers<f64>,
+    invoke_f32: InvokeIntegers<f32>,
+    invoke_f32x4: InvokeIntegers<[f32; 4]>,
+    invoke_f32x2: InvokeOnThis<Vector2>,
+    invoke_f32x3: InvokeOnThis<Vector3>,
+    invoke_with_f32: InvokeWith<f32>,
+    invoke_with_f64: InvokeWith<f64>,
+    invoke_with_f32x2: InvokeWith<*const Vector2>,
+    invoke_with_f32x3: InvokeWith<*const Vector3>,
     get_type_names: GetTypeNames,
     get_method_names: GetMethodNames,
     suppress_gc: SuppressGC,
@@ -302,6 +355,10 @@ pub(crate) struct CoreClr {
     enumerate: OnceLock<usize>,
     // `Hao.Loader::AllocString`, JIT-compiled and cached on first use.
     alloc_string: OnceLock<usize>,
+    // Native entry points found by the loader's reflection lookups. A prepared
+    // method's entry point doesn't change, so each lookup runs once; failures
+    // aren't cached (the assembly may load later).
+    methods: Mutex<HashMap<MethodKey, usize>>,
 }
 
 // The ComponentActivator delegates are thread safe.
@@ -323,6 +380,7 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
+            methods: Mutex::new(HashMap::new()),
             _coreclr: Some(coreclr),
         })
     }
@@ -352,12 +410,16 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
+            methods: Mutex::new(HashMap::new()),
             _coreclr: None,
         })
     }
 
-    /// The `Hao.Loader` helpers, generated with hao and loaded once.
+    /// The `Hao.Loader` helpers, generated with hao and loaded once. Fails on a
+    /// thread inside a hook callback, which can't enter them (see
+    /// [`crate::gc_mode`]).
     fn loader(&self) -> Result<&Loader> {
+        outside_managed_code("calling a Hao.Loader helper")?;
         if let Some(loader) = self.loader.get() {
             return Ok(loader);
         }
@@ -375,8 +437,11 @@ impl CoreClr {
             self.function_pointer(LOADER, "Hao.Loader", "GetMethodFromLoaded")?;
         let find_method_from_loaded =
             self.function_pointer(LOADER, "Hao.Loader", "FindMethodFromLoaded")?;
-        let invoke = self.function_pointer(LOADER, "Hao.Loader", "Invoke")?;
-        let invoke_float = self.function_pointer(LOADER, "Hao.Loader", "InvokeFloat")?;
+        // Every helper is resolved through the same entry; `transmute_copy`
+        // turns the pointer into the field's own function-pointer type.
+        let helper = |name: &str| -> Result<*const c_void> {
+            self.function_pointer(LOADER, "Hao.Loader", name)
+        };
         let get_type_names = self.function_pointer(LOADER, "Hao.Loader", "GetTypeNames")?;
         let get_method_names = self.function_pointer(LOADER, "Hao.Loader", "GetMethodNames")?;
         let suppress_gc = self.function_pointer(LOADER, "Hao.Loader", "SuppressGC")?;
@@ -391,10 +456,16 @@ impl CoreClr {
                 find_method_from_loaded: std::mem::transmute::<*const c_void, FindMethodFromLoaded>(
                     find_method_from_loaded,
                 ),
-                invoke: std::mem::transmute::<*const c_void, ManagedInvoke>(invoke),
-                invoke_float: std::mem::transmute::<*const c_void, ManagedInvokeFloat>(
-                    invoke_float,
-                ),
+                invoke_i64: std::mem::transmute_copy(&helper("InvokeI64")?),
+                invoke_f64: std::mem::transmute_copy(&helper("InvokeF64")?),
+                invoke_f32: std::mem::transmute_copy(&helper("InvokeF32")?),
+                invoke_f32x4: std::mem::transmute_copy(&helper("InvokeF32x4")?),
+                invoke_f32x2: std::mem::transmute_copy(&helper("InvokeF32x2")?),
+                invoke_f32x3: std::mem::transmute_copy(&helper("InvokeF32x3")?),
+                invoke_with_f32: std::mem::transmute_copy(&helper("InvokeWithF32")?),
+                invoke_with_f64: std::mem::transmute_copy(&helper("InvokeWithF64")?),
+                invoke_with_f32x2: std::mem::transmute_copy(&helper("InvokeWithF32x2")?),
+                invoke_with_f32x3: std::mem::transmute_copy(&helper("InvokeWithF32x3")?),
                 get_type_names: std::mem::transmute::<*const c_void, GetTypeNames>(get_type_names),
                 get_method_names: std::mem::transmute::<*const c_void, GetMethodNames>(
                     get_method_names,
@@ -429,16 +500,19 @@ impl CoreClr {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        let full_name = wide(&format!("{}, {}", type_name, assembly));
-        let name = wide(method);
-        let pointer = unsafe { (self.loader()?.get_method)(full_name.as_ptr(), name.as_ptr()) };
-        if pointer.is_null() {
-            return Err(Error::NotFound(format!(
-                "method {}::{} (is it a unique static method?)",
-                type_name, method
-            )));
-        }
-        Ok(pointer)
+        let key = MethodKey::new(MethodLookup::ByTypeName, assembly, type_name, method);
+        self.cached_method(key, || {
+            let full_name = wide(&format!("{}, {}", type_name, assembly));
+            let name = wide(method);
+            let pointer = unsafe { (self.loader()?.get_method)(full_name.as_ptr(), name.as_ptr()) };
+            if pointer.is_null() {
+                return Err(Error::NotFound(format!(
+                    "method {}::{} (is it a unique static method?)",
+                    type_name, method
+                )));
+            }
+            Ok(pointer)
+        })
     }
 
     /// Like [`method_pointer`](Self::method_pointer), but finds the type by
@@ -452,23 +526,26 @@ impl CoreClr {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        let type_name_w = wide(type_name);
-        let method_w = wide(method);
-        let asm_w = wide(assembly);
-        let pointer = unsafe {
-            (self.loader()?.get_method_from_loaded)(
-                type_name_w.as_ptr(),
-                method_w.as_ptr(),
-                asm_w.as_ptr(),
-            )
-        };
-        if pointer.is_null() {
-            return Err(Error::NotFound(format!(
-                "method {}::{} in loaded assembly \"{}\"",
-                type_name, method, assembly
-            )));
-        }
-        Ok(pointer)
+        let key = MethodKey::new(MethodLookup::FromLoaded, assembly, type_name, method);
+        self.cached_method(key, || {
+            let type_name_w = wide(type_name);
+            let method_w = wide(method);
+            let asm_w = wide(assembly);
+            let pointer = unsafe {
+                (self.loader()?.get_method_from_loaded)(
+                    type_name_w.as_ptr(),
+                    method_w.as_ptr(),
+                    asm_w.as_ptr(),
+                )
+            };
+            if pointer.is_null() {
+                return Err(Error::NotFound(format!(
+                    "method {}::{} in loaded assembly \"{}\"",
+                    type_name, method, assembly
+                )));
+            }
+            Ok(pointer)
+        })
     }
 
     /// Like [`method_pointer_from_loaded`](Self::method_pointer_from_loaded)
@@ -483,32 +560,61 @@ impl CoreClr {
         param_count: i32,
         first_param: Option<&str>,
     ) -> Result<*const c_void> {
-        let type_name_w = wide(type_name);
-        let method_w = wide(method);
-        let asm_w = wide(assembly);
-        let first_param_w = first_param.map(wide);
-        let pointer = unsafe {
-            (self.loader()?.find_method_from_loaded)(
-                type_name_w.as_ptr(),
-                method_w.as_ptr(),
-                asm_w.as_ptr(),
-                param_count,
-                first_param_w
-                    .as_ref()
-                    .map_or(std::ptr::null(), |w| w.as_ptr()),
+        let key = MethodKey {
+            first_param: first_param.map(str::to_string),
+            ..MethodKey::new(
+                MethodLookup::ByArity { param_count },
+                assembly,
+                type_name,
+                method,
             )
         };
-        if pointer.is_null() {
-            let first = first_param.map_or(String::new(), |p| format!(", first {p}"));
-            return Err(Error::NotFound(format!(
-                "method {}::{}({} params{}) in loaded assembly \"{}\"",
-                type_name, method, param_count, first, assembly
-            )));
+        self.cached_method(key, || {
+            let type_name_w = wide(type_name);
+            let method_w = wide(method);
+            let asm_w = wide(assembly);
+            let first_param_w = first_param.map(wide);
+            let pointer = unsafe {
+                (self.loader()?.find_method_from_loaded)(
+                    type_name_w.as_ptr(),
+                    method_w.as_ptr(),
+                    asm_w.as_ptr(),
+                    param_count,
+                    first_param_w
+                        .as_ref()
+                        .map_or(std::ptr::null(), |w| w.as_ptr()),
+                )
+            };
+            if pointer.is_null() {
+                let first = first_param.map_or(String::new(), |p| format!(", first {p}"));
+                return Err(Error::NotFound(format!(
+                    "method {}::{}({} params{}) in loaded assembly \"{}\"",
+                    type_name, method, param_count, first, assembly
+                )));
+            }
+            Ok(pointer)
+        })
+    }
+
+    /// The entry point cached under `key`, or `lookup`'s result, cached when
+    /// it succeeds. The lock isn't held during `lookup`, which runs managed
+    /// code; two threads may both look up a new key, with the same result.
+    fn cached_method(
+        &self,
+        key: MethodKey,
+        lookup: impl FnOnce() -> Result<*const c_void>,
+    ) -> Result<*const c_void> {
+        let methods = || self.methods.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&pointer) = methods().get(&key) {
+            return Ok(pointer as *const c_void);
         }
+        let pointer = lookup()?;
+        methods().insert(key, pointer as usize);
         Ok(pointer)
     }
 
     pub fn load_assembly_bytes(&self, bytes: &[u8]) -> Result<()> {
+        outside_managed_code("loading an assembly")?;
         let code = unsafe {
             (self.load_assembly_bytes)(
                 bytes.as_ptr(),
@@ -529,6 +635,7 @@ impl CoreClr {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
+        outside_managed_code("resolving an [UnmanagedCallersOnly] method")?;
         let full_type = wide(&format!("{}, {}", type_name, assembly));
         let method_name = wide(method);
         let mut function = ptr::null_mut();
@@ -554,20 +661,86 @@ impl CoreClr {
         Ok(function)
     }
 
-    /// Calls a managed method pointer through a P/Invoke wrapper that
-    /// auto-registers the calling thread with the CLR's GC.
+    /// Calls the managed method at `ptr` with up to six integer arguments
+    /// through the loader's `InvokeI64` helper, which enters managed code with a
+    /// proper GC transition (attaching an unknown thread) and catches a managed
+    /// exception as [`Error::Managed`]. Must not run on a thread already in
+    /// cooperative mode (inside managed code).
     pub fn invoke(&self, ptr: usize, args: &[u64]) -> Result<u64> {
-        let [a, b, c, d, e, f] = invoke_slots(args)?;
-        let loader = self.loader()?;
-        Ok(unsafe { (loader.invoke)(ptr, a, b, c, d, e, f) })
+        self.invoke_integers(|loader| loader.invoke_i64, ptr, args)
     }
 
     /// Like [`invoke`](Self::invoke) but returns `f64` for floating-point
     /// return values.
     pub fn invoke_float(&self, ptr: usize, args: &[u64]) -> Result<f64> {
+        self.invoke_integers(|loader| loader.invoke_f64, ptr, args)
+    }
+
+    /// As [`invoke`](Self::invoke), for a method returning `float`.
+    pub fn invoke_f32(&self, ptr: usize, args: &[u64]) -> Result<f32> {
+        self.invoke_integers(|loader| loader.invoke_f32, ptr, args)
+    }
+
+    /// As [`invoke`](Self::invoke), for a method returning a 4×`float` struct.
+    pub fn invoke_f32x4(&self, ptr: usize, args: &[u64]) -> Result<[f32; 4]> {
+        self.invoke_integers(|loader| loader.invoke_f32x4, ptr, args)
+    }
+
+    /// Calls the parameterless instance method at `ptr` on `this`, returning a
+    /// `Vector2`.
+    pub fn invoke_vector2(&self, ptr: usize, this: u64) -> Result<Vector2> {
+        let helper = self.loader()?.invoke_f32x2;
+        let mut result = Vector2::default();
+        check_invoke(unsafe { helper(ptr, this, &mut result) })?;
+        Ok(result)
+    }
+
+    /// Calls the parameterless instance method at `ptr` on `this`, returning a
+    /// `Vector3`.
+    pub fn invoke_vector3(&self, ptr: usize, this: u64) -> Result<Vector3> {
+        let helper = self.loader()?.invoke_f32x3;
+        let mut result = Vector3::default();
+        check_invoke(unsafe { helper(ptr, this, &mut result) })?;
+        Ok(result)
+    }
+
+    /// Calls the instance method at `ptr` on `this` with one `float`.
+    pub fn invoke_with_f32(&self, ptr: usize, this: u64, value: f32) -> Result<()> {
+        let helper = self.loader()?.invoke_with_f32;
+        check_invoke(unsafe { helper(ptr, this, value) })
+    }
+
+    /// Calls the instance method at `ptr` on `this` with one `double`.
+    pub fn invoke_with_f64(&self, ptr: usize, this: u64, value: f64) -> Result<()> {
+        let helper = self.loader()?.invoke_with_f64;
+        check_invoke(unsafe { helper(ptr, this, value) })
+    }
+
+    /// Calls the instance method at `ptr` on `this` with one `Vector2`.
+    pub fn invoke_with_vector2(&self, ptr: usize, this: u64, value: Vector2) -> Result<()> {
+        let helper = self.loader()?.invoke_with_f32x2;
+        check_invoke(unsafe { helper(ptr, this, &value) })
+    }
+
+    /// Calls the instance method at `ptr` on `this` with one `Vector3`.
+    pub fn invoke_with_vector3(&self, ptr: usize, this: u64, value: Vector3) -> Result<()> {
+        let helper = self.loader()?.invoke_with_f32x3;
+        check_invoke(unsafe { helper(ptr, this, &value) })
+    }
+
+    /// Calls `ptr` with up to six integer slots through the integer-argument
+    /// helper `select` picks, returning what it wrote.
+    fn invoke_integers<R: Default>(
+        &self,
+        select: impl FnOnce(&Loader) -> InvokeIntegers<R>,
+        ptr: usize,
+        args: &[u64],
+    ) -> Result<R> {
         let [a, b, c, d, e, f] = invoke_slots(args)?;
-        let loader = self.loader()?;
-        Ok(unsafe { (loader.invoke_float)(ptr, a, b, c, d, e, f) })
+        let helper = select(self.loader()?);
+        let mut result = R::default();
+        check_invoke(unsafe { helper(ptr, a, b, c, d, e, f, &mut result) })?;
+        Ok(result)
     }
 
     /// Requests a no-GC region for the next `budget` bytes of managed
@@ -652,8 +825,14 @@ impl CoreClr {
         // `AllocString` reads the buffer with `Marshal.PtrToStringAuto`, so it
         // must be encoded the same way as the loader's other string arguments.
         let buffer = wide(value);
-        let func: AllocString = unsafe { std::mem::transmute::<usize, AllocString>(ptr) };
-        let object = unsafe { func(buffer.as_ptr() as usize) };
+        let object = if crate::gc_mode::is_cooperative() {
+            let func: AllocString = unsafe { std::mem::transmute::<usize, AllocString>(ptr) };
+            unsafe { func(buffer.as_ptr() as usize) }
+        } else {
+            // It allocates, so a thread outside managed code must enter it with
+            // a GC transition.
+            self.invoke(ptr, &[buffer.as_ptr() as u64])? as usize
+        };
         if object == 0 {
             return Err(Error::Other(format!(
                 "could not allocate a managed string for {value:?}"
@@ -717,6 +896,32 @@ impl CoreClr {
 }
 
 const LOADER: &str = "Hao.Loader";
+
+/// Fails with [`Error::Other`] when the calling thread is inside a hook
+/// callback (cooperative GC mode), where `operation` — which enters managed
+/// code through an `[UnmanagedCallersOnly]` entry point — would abort the
+/// process instead.
+fn outside_managed_code(operation: &str) -> Result<()> {
+    if crate::gc_mode::is_cooperative() {
+        return Err(Error::Other(format!(
+            "{operation} is not possible inside a hook callback (the thread is already \
+             in managed code); resolve bindings beforehand with Runtime::resolve_all"
+        )));
+    }
+    Ok(())
+}
+
+/// The status an `Invoke*` helper returned: 0, or the `HResult` of the managed
+/// exception the call threw.
+fn check_invoke(status: i32) -> Result<()> {
+    match status {
+        0 => Ok(()),
+        code => Err(Error::Managed(format!(
+            "the invoked method threw (HResult {:#010x})",
+            code as u32
+        ))),
+    }
+}
 
 /// The six argument slots of the `Hao.Loader` invoke helpers: `args`, padded
 /// with zeros. More than six is [`Error::TooManyArguments`] rather than a call

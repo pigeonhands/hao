@@ -97,6 +97,7 @@ fn take_callbacks_once() -> Vec<Callback> {
     if INITIALIZED.swap(true, Ordering::SeqCst) {
         return Vec::new();
     }
+    crate::invalidate_failed_lookups();
     std::mem::take(&mut *callbacks)
 }
 

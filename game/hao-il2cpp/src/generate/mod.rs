@@ -358,12 +358,7 @@ impl<'a> Generator<'a> {
             };
             let mut field = Field::new(flags, self.metadata.string(f.name_index), signature);
             let field_index = (field_start + offset) as i32;
-            if let Some(default) = self
-                .metadata
-                .field_default_values
-                .iter()
-                .find(|d| d.field_index == field_index)
-            {
+            if let Some(default) = self.metadata.field_default_value(field_index) {
                 let element = self
                     .binary
                     .type_at(default.type_index)

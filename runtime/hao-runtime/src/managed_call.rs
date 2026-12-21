@@ -1,0 +1,291 @@
+//! Calls into a JIT-compiled managed method by native entry point, routed by
+//! the calling thread's GC mode (see [`crate::gc_mode`]).
+//!
+//! On CoreCLR, a thread outside managed code goes through the loader's
+//! `[UnmanagedCallersOnly]` invoke helpers, which make the GC transition; a
+//! thread already in cooperative mode (a hook callback) calls the entry point
+//! directly, since it can't re-enter through those helpers. Mono has no such
+//! split here: every call is direct.
+//!
+//! The direct calls go through a function pointer typed with the real Rust
+//! types, so floats and small all-float structs land in vector registers.
+
+use crate::math::{Vector2, Vector3};
+#[cfg(feature = "coreclr")]
+use crate::Inner;
+use crate::{Result, Runtime};
+
+impl Runtime {
+    /// The CoreCLR whose invoke helpers this thread's calls go through, or
+    /// `None` to call the entry point directly (a cooperative thread, or Mono).
+    #[cfg(feature = "coreclr")]
+    fn invoke_route(&self) -> Option<&crate::coreclr::CoreClr> {
+        match &*self.0 {
+            Inner::CoreClr(clr) if !crate::gc_mode::is_cooperative() => Some(clr),
+            Inner::CoreClr(_) => None,
+            #[cfg(feature = "mono")]
+            Inner::Mono(_) => None,
+        }
+    }
+
+    /// Calls `ptr` with up to six integer/pointer arguments, returning the raw
+    /// integer return register.
+    pub(crate) fn call_integers(&self, ptr: usize, args: &[u64]) -> Result<u64> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke(ptr, args);
+        }
+        Ok(unsafe { crate::jit::call_native(ptr, args) }?)
+    }
+
+    /// As [`call_integers`](Self::call_integers), for a `double` return.
+    pub(crate) fn call_returning_f64(&self, ptr: usize, args: &[u64]) -> Result<f64> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke_float(ptr, args);
+        }
+        Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
+    }
+
+    /// Calls the parameterless instance method `ptr` on `instance`, returning
+    /// a `float`.
+    pub(crate) fn call_returning_f32(&self, ptr: usize, instance: u64) -> Result<f32> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke_f32(ptr, &[instance]);
+        }
+        Ok(unsafe { get_f32(ptr, instance) })
+    }
+
+    /// As [`call_integers`](Self::call_integers), for a 4×`float` struct
+    /// return (read from xmm0+xmm1 on the direct path, as SysV returns it).
+    pub(crate) fn call_returning_f32x4(&self, ptr: usize, args: &[u64]) -> Result<[f32; 4]> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke_f32x4(ptr, args);
+        }
+        Ok(unsafe { crate::jit::call_native_f32x4(ptr, args) }?)
+    }
+
+    /// Calls the parameterless instance method `ptr` on `instance`, returning
+    /// a `Vector2`.
+    pub(crate) fn call_returning_vector2(&self, ptr: usize, instance: u64) -> Result<Vector2> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke_vector2(ptr, instance);
+        }
+        Ok(unsafe { get_vector2(ptr, instance) })
+    }
+
+    /// Calls the parameterless instance method `ptr` on `instance`, returning
+    /// a `Vector3`.
+    pub(crate) fn call_returning_vector3(&self, ptr: usize, instance: u64) -> Result<Vector3> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke_vector3(ptr, instance);
+        }
+        Ok(unsafe { get_vector3(ptr, instance) })
+    }
+
+    /// Calls the instance method `ptr` on `instance` with one `float`.
+    pub(crate) fn call_with_f32(&self, ptr: usize, instance: u64, value: f32) -> Result<()> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke_with_f32(ptr, instance, value);
+        }
+        unsafe { with_f32(ptr, instance, value) };
+        Ok(())
+    }
+
+    /// Calls the instance method `ptr` on `instance` with one `double`.
+    pub(crate) fn call_with_f64(&self, ptr: usize, instance: u64, value: f64) -> Result<()> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke_with_f64(ptr, instance, value);
+        }
+        unsafe { with_f64(ptr, instance, value) };
+        Ok(())
+    }
+
+    /// Calls the instance method `ptr` on `instance` with one `Vector2`.
+    pub(crate) fn call_with_vector2(
+        &self,
+        ptr: usize,
+        instance: u64,
+        value: Vector2,
+    ) -> Result<()> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke_with_vector2(ptr, instance, value);
+        }
+        unsafe { with_vector2(ptr, instance, value) };
+        Ok(())
+    }
+
+    /// Calls the instance method `ptr` on `instance` with one `Vector3`.
+    pub(crate) fn call_with_vector3(
+        &self,
+        ptr: usize,
+        instance: u64,
+        value: Vector3,
+    ) -> Result<()> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.invoke_route() {
+            return clr.invoke_with_vector3(ptr, instance, value);
+        }
+        unsafe { with_vector3(ptr, instance, value) };
+        Ok(())
+    }
+}
+
+// Each direct-call helper below requires `ptr` to be the native entry of a
+// method with exactly the stated signature.
+
+unsafe fn get_f32(ptr: usize, instance: u64) -> f32 {
+    type F = unsafe extern "C" fn(u64) -> f32;
+    unsafe { std::mem::transmute::<usize, F>(ptr)(instance) }
+}
+
+unsafe fn get_vector2(ptr: usize, instance: u64) -> Vector2 {
+    // SysV: xmm0 holds x and y. Win64: the 8-byte struct comes back in rax.
+    type F = unsafe extern "C" fn(u64) -> Vector2;
+    unsafe { std::mem::transmute::<usize, F>(ptr)(instance) }
+}
+
+#[cfg(not(windows))]
+unsafe fn get_vector3(ptr: usize, instance: u64) -> Vector3 {
+    // SysV: x and y in xmm0, z in xmm1.
+    type F = unsafe extern "C" fn(u64) -> Vector3;
+    unsafe { std::mem::transmute::<usize, F>(ptr)(instance) }
+}
+
+#[cfg(windows)]
+unsafe fn get_vector3(ptr: usize, instance: u64) -> Vector3 {
+    // Win64 returns a 12-byte struct through a hidden buffer, which the
+    // managed convention passes after `this`. Spell that out so Rust doesn't
+    // put the buffer first, as it would for an `extern "C"` struct return.
+    type F = unsafe extern "C" fn(u64, *mut Vector3) -> *mut Vector3;
+    let mut out = Vector3::default();
+    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, &mut out) };
+    out
+}
+
+unsafe fn with_f32(ptr: usize, instance: u64, value: f32) {
+    type F = unsafe extern "C" fn(u64, f32);
+    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, value) }
+}
+
+unsafe fn with_f64(ptr: usize, instance: u64, value: f64) {
+    type F = unsafe extern "C" fn(u64, f64);
+    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, value) }
+}
+
+unsafe fn with_vector2(ptr: usize, instance: u64, value: Vector2) {
+    // SysV: one vector register. Win64: by value in an integer register.
+    type F = unsafe extern "C" fn(u64, Vector2);
+    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, value) }
+}
+
+unsafe fn with_vector3(ptr: usize, instance: u64, value: Vector3) {
+    // SysV: two vector registers. Win64: by reference to a caller copy.
+    type F = unsafe extern "C" fn(u64, Vector3);
+    unsafe { std::mem::transmute::<usize, F>(ptr)(instance, value) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The float/vector helpers call a Rust `extern "C"` stand-in for a managed
+    // method, checking that `this` and the value arrive and the result is read
+    // from the right registers.
+    use std::sync::Mutex;
+
+    const THIS: u64 = 0x1234_5678_9abc;
+
+    // The setter stand-ins record what they were passed here.
+    static SEEN: Mutex<Option<(u64, [f64; 3])>> = Mutex::new(None);
+
+    fn take_seen() -> (u64, [f64; 3]) {
+        SEEN.lock()
+            .unwrap()
+            .take()
+            .expect("stand-in was not called")
+    }
+
+    extern "C" fn fake_get_f32(this: u64) -> f32 {
+        assert_eq!(this, THIS);
+        1.5
+    }
+
+    extern "C" fn fake_get_vector2(this: u64) -> Vector2 {
+        assert_eq!(this, THIS);
+        Vector2::new(1.5, -2.25)
+    }
+
+    #[cfg(not(windows))]
+    extern "C" fn fake_get_vector3(this: u64) -> Vector3 {
+        assert_eq!(this, THIS);
+        Vector3::new(1.5, -2.25, 3.125)
+    }
+
+    #[cfg(windows)]
+    extern "C" fn fake_get_vector3(this: u64, out: *mut Vector3) -> *mut Vector3 {
+        assert_eq!(this, THIS);
+        unsafe { out.write(Vector3::new(1.5, -2.25, 3.125)) };
+        out
+    }
+
+    extern "C" fn fake_with_f32(this: u64, v: f32) {
+        *SEEN.lock().unwrap() = Some((this, [v as f64, 0.0, 0.0]));
+    }
+
+    extern "C" fn fake_with_f64(this: u64, v: f64) {
+        *SEEN.lock().unwrap() = Some((this, [v, 0.0, 0.0]));
+    }
+
+    extern "C" fn fake_with_vector2(this: u64, v: Vector2) {
+        *SEEN.lock().unwrap() = Some((this, [v.x as f64, v.y as f64, 0.0]));
+    }
+
+    extern "C" fn fake_with_vector3(this: u64, v: Vector3) {
+        *SEEN.lock().unwrap() = Some((this, [v.x as f64, v.y as f64, v.z as f64]));
+    }
+
+    #[test]
+    fn getters_read_float_results() {
+        unsafe {
+            assert_eq!(get_f32(fake_get_f32 as *const () as usize, THIS), 1.5);
+            assert_eq!(
+                get_vector2(fake_get_vector2 as *const () as usize, THIS),
+                Vector2::new(1.5, -2.25)
+            );
+            assert_eq!(
+                get_vector3(fake_get_vector3 as *const () as usize, THIS),
+                Vector3::new(1.5, -2.25, 3.125)
+            );
+        }
+    }
+
+    #[test]
+    fn setters_pass_this_and_value() {
+        unsafe {
+            with_f32(fake_with_f32 as *const () as usize, THIS, 0.75);
+            assert_eq!(take_seen(), (THIS, [0.75, 0.0, 0.0]));
+            with_f64(fake_with_f64 as *const () as usize, THIS, -1.0);
+            assert_eq!(take_seen(), (THIS, [-1.0, 0.0, 0.0]));
+            with_vector2(
+                fake_with_vector2 as *const () as usize,
+                THIS,
+                Vector2::new(4.0, 5.5),
+            );
+            assert_eq!(take_seen(), (THIS, [4.0, 5.5, 0.0]));
+            with_vector3(
+                fake_with_vector3 as *const () as usize,
+                THIS,
+                Vector3::new(4.0, 5.5, -6.0),
+            );
+            assert_eq!(take_seen(), (THIS, [4.0, 5.5, -6.0]));
+        }
+    }
+}

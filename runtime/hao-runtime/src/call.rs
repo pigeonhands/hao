@@ -8,9 +8,11 @@
 //!
 //! This is the typed counterpart to the raw
 //! [`Runtime::invoke`](crate::Runtime::invoke), which packs every argument into
-//! six integer slots and so cannot pass floating-point arguments at all. The raw
-//! path still exists unchanged for callers that want the GC-transition-suppressed
-//! `calli` (e.g. on a cooperative-mode game thread).
+//! six integer slots and so cannot pass floating-point arguments at all, but
+//! picks a GC-safe way in from the calling thread's mode (see
+//! [`gc_mode`](crate::gc_mode)). A typed call always calls the pointer directly,
+//! which is only safe on a thread already in cooperative mode (inside a hook
+//! callback) or for methods that neither allocate nor reach a GC safepoint.
 //!
 //! Marshalled argument/return types: every integer width, `f32`/`f64`, `bool`,
 //! raw pointers, and [`ClrObject`] (a managed object reference held by address).

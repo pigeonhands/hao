@@ -15,9 +15,7 @@ crate::binding::binding_class! {
 /// Resolve this module's bindings now, so later calls don't do the lookup
 /// (which must not run on the game thread).
 pub fn resolve_all(rt: &Runtime) -> Result<()> {
-    GET_ATLAS.resolve(rt)?;
-    GET_REGION.resolve(rt)?;
-    Ok(())
+    rt.resolve_all(&[&GET_ATLAS, &GET_REGION])
 }
 
 /// Returns the managed reference to the underlying atlas `Texture2D`.

@@ -3,7 +3,8 @@
 //!
 //! The attach machinery — hooking the loader and `coreclr_initialize` to capture
 //! the running host — lives in [`hao_runtime::attach`]; this crate re-exports it
-//! and adds [`init_logging`], a one-call `tracing` setup for an injected mod.
+//! and adds `init_logging`, a one-call `tracing` setup for an injected mod
+//! (`logging` feature, on by default).
 //!
 //! # Architecture
 //!
@@ -81,6 +82,9 @@ pub fn runtime() -> hao_runtime::Result<&'static Runtime> {
 /// Allocates a console (on platforms that need one) and installs a `tracing`
 /// subscriber writing to stderr, so a mod's logs are visible. The level comes
 /// from `RUST_LOG`, defaulting to `info`. Safe to call more than once.
+///
+/// Needs the `logging` feature, on by default.
+#[cfg(feature = "logging")]
 pub fn init_logging() {
     hao_runtime::console::alloc_console();
     let filter =

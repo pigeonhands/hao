@@ -74,14 +74,15 @@ pub fn get_data(rt: &Runtime, instance: usize) -> Result<*const c_void> {
 
 /// Pre-resolve all bindings so they can be called from any thread.
 pub fn resolve_all(rt: &Runtime) -> Result<()> {
-    DECOMPRESS.resolve(rt)?;
-    CONVERT.resolve(rt)?;
-    GET_DATA.resolve(rt)?;
-    GET_FORMAT.resolve(rt)?;
-    GET_WIDTH.resolve(rt)?;
-    GET_HEIGHT.resolve(rt)?;
-    IS_EMPTY.resolve(rt)?;
-    Ok(())
+    rt.resolve_all(&[
+        &DECOMPRESS,
+        &CONVERT,
+        &GET_DATA,
+        &GET_FORMAT,
+        &GET_WIDTH,
+        &GET_HEIGHT,
+        &IS_EMPTY,
+    ])
 }
 
 /// Builds, loads and resolves the compound `ExtractImageRgba` method,

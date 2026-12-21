@@ -3,7 +3,10 @@
 //! A class's methods are declared in one [`unity_class!`] block that names the
 //! assembly, namespace and class once; each method expands to a typed Rust
 //! function whose resolved [`Method`] is cached in a function-local `static`, so
-//! the first call pays the lookup and the rest are a pointer load. Every block
+//! the first call pays the lookup and the rest are a pointer load. A failed
+//! lookup is remembered too, until the runtime's
+//! [`lookup_generation`](hao_il2cpp_runtime::lookup_generation) moves on, so a
+//! method missing from a game costs one lookup rather than one per call. Every block
 //! also emits a `check` function that resolves each of its methods eagerly, which
 //! [`check_bindings`](crate::check_bindings) aggregates to validate a game.
 
@@ -11,12 +14,15 @@ use std::{marker::PhantomData, sync::OnceLock};
 
 use hao_il2cpp_runtime::{Error, Il2Cpp, Il2CppValue, Method, MethodArgs, Result};
 
+use crate::lookup_cache::FailureCache;
+
 pub(crate) struct Binding<Args, R> {
     assembly: &'static str,
     namespace: &'static str,
     class: &'static str,
     name: &'static str,
     method: OnceLock<Method>,
+    failure: FailureCache,
     _marker: PhantomData<fn(Args) -> R>,
 }
 
@@ -33,6 +39,7 @@ impl<Args: MethodArgs, R: Il2CppValue> Binding<Args, R> {
             class,
             name,
             method: OnceLock::new(),
+            failure: FailureCache::new(),
             _marker: PhantomData,
         }
     }
@@ -43,12 +50,17 @@ impl<Args: MethodArgs, R: Il2CppValue> Binding<Args, R> {
             return Ok(*method);
         }
         let il2cpp = Il2Cpp::get().ok_or_else(|| Error::NotFound("the Il2Cpp runtime".into()))?;
-        let method = il2cpp
-            .class(self.assembly, self.namespace, self.class)?
-            .methods()
-            .find(|m| m.name() == self.name && m.check_types::<Args, R>().is_ok())
-            .ok_or_else(|| Error::NotFound(format!("{} with matching types", self.describe())))?;
-        tracing::trace!(method = %method.signature(), "resolved Unity method");
+        let method = self.failure.lookup(|| {
+            let method = il2cpp
+                .class(self.assembly, self.namespace, self.class)?
+                .methods()
+                .find(|m| m.name() == self.name && m.check_types::<Args, R>().is_ok())
+                .ok_or_else(|| {
+                    Error::NotFound(format!("{} with matching types", self.describe()))
+                })?;
+            tracing::trace!(method = %method.signature(), "resolved Unity method");
+            Ok(method)
+        })?;
         Ok(*self.method.get_or_init(|| method))
     }
 

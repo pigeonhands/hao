@@ -22,12 +22,17 @@ use hao_runtime::Runtime;
 /// }
 /// ```
 fn plain_module() -> Module {
+    plain_module_named("Plain")
+}
+
+/// [`plain_module`] as assembly and namespace `name`.
+fn plain_module_named(name: &str) -> Module {
     let mut module = Module::new(
-        "Plain",
+        name,
         ModuleKind::Dll,
         TargetRuntime::NetCoreImplementation(9),
     );
-    let math = module.add_static_class("Plain", "Math").unwrap();
+    let math = module.add_static_class(name, "Math").unwrap();
     let signature = |params| MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32; params]);
     math.add_method(
         Method::public_static("Add", signature(2)).with_body(Emitter::build(|e| {
@@ -88,4 +93,66 @@ fn calls_methods_without_unmanaged_callers_only() {
     assert!(runtime
         .method_pointer("Plain", "Plain.Math", "Missing")
         .is_err());
+}
+
+/// Lookups are cached: a repeated one is answered without calling into the
+/// loader, so it works even where loader calls are refused (a thread marked as
+/// inside managed code), while a new one is still refused there.
+#[test]
+fn repeated_lookups_are_served_from_the_cache() {
+    if hao_runtime::find_dotnet_root().is_none() {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    }
+    let runtime = Runtime::coreclr().unwrap();
+    runtime
+        .load_module(&plain_module_named("PlainCached"))
+        .unwrap();
+    let first = runtime
+        .method_pointer("PlainCached", "PlainCached.Math", "Add")
+        .unwrap();
+    let loaded = runtime
+        .find_method_from_loaded("PlainCached", "PlainCached.Math", "Add", 2)
+        .unwrap();
+
+    // No managed code runs under the mark; it only makes loader calls refuse.
+    let _cooperative = unsafe { hao_runtime::gc_mode::CooperativeScope::enter() };
+    assert_eq!(
+        runtime
+            .method_pointer("PlainCached", "PlainCached.Math", "Add")
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        runtime
+            .find_method_from_loaded("PlainCached", "PlainCached.Math", "Add", 2)
+            .unwrap(),
+        loaded
+    );
+    assert!(runtime
+        .method_pointer("PlainCached", "PlainCached.Math", "Triple")
+        .is_err());
+}
+
+#[test]
+fn type_and_method_names_list_a_loaded_assembly() {
+    if hao_runtime::find_dotnet_root().is_none() {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    }
+    let runtime = Runtime::coreclr().unwrap();
+    runtime
+        .load_module(&plain_module_named("PlainNames"))
+        .unwrap();
+    let types = runtime.type_names("PlainNames").unwrap();
+    assert!(types.contains(&"PlainNames.Math".to_string()), "{types:?}");
+    let mut methods = runtime
+        .method_names("PlainNames", "PlainNames.Math")
+        .unwrap();
+    methods.sort();
+    assert!(methods.contains(&"Add".to_string()), "{methods:?}");
+    assert!(methods.contains(&"Triple".to_string()), "{methods:?}");
+    assert!(methods
+        .iter()
+        .all(|name| !name.is_empty() && !name.contains('\n')));
 }

@@ -41,10 +41,12 @@ pub mod console;
 #[cfg(feature = "coreclr")]
 mod coreclr;
 mod error;
+pub mod gc_mode;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;
 pub mod invoke;
 pub mod jit;
+mod managed_call;
 pub mod math;
 pub mod memory;
 // Only CoreCLR consumes the `Hao.Loader` helper assembly; the `coreclr`
@@ -548,11 +550,15 @@ impl Runtime {
         }
     }
 
-    /// Calls a managed method pointer through a P/Invoke wrapper that
-    /// ensures the calling thread is registered with the CLR's GC.
-    /// Falls back to `jit::call_native` on Mono (which handles thread
-    /// attach separately). More than six arguments is
-    /// [`Error::TooManyArguments`].
+    /// Calls a managed method pointer with up to six integer or pointer
+    /// arguments, returning the raw integer return register. More than six
+    /// arguments is [`Error::TooManyArguments`].
+    ///
+    /// On CoreCLR a thread outside managed code goes through a
+    /// `[UnmanagedCallersOnly]` helper that makes the GC transition (attaching
+    /// an unknown thread) and reports a managed exception as
+    /// [`Error::Managed`]; a thread inside a hook callback (see [`gc_mode`])
+    /// calls the pointer directly. Mono always calls directly.
     ///
     /// # Safety
     /// `ptr` must be a native-callable managed method taking `args.len()`
@@ -560,12 +566,7 @@ impl Runtime {
     /// arguments live objects of the right type).
     #[cfg(target_arch = "x86_64")]
     pub unsafe fn invoke(&self, ptr: usize, args: &[u64]) -> Result<u64> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.invoke(ptr, args),
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => Ok(unsafe { jit::call_native(ptr, args) }?),
-        }
+        self.call_integers(ptr, args)
     }
 
     /// Like [`invoke`](Self::invoke) but returns `f64`.
@@ -574,12 +575,7 @@ impl Runtime {
     /// As for [`invoke`](Self::invoke), for a method returning a float.
     #[cfg(target_arch = "x86_64")]
     pub unsafe fn invoke_float(&self, ptr: usize, args: &[u64]) -> Result<f64> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.invoke_float(ptr, args),
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => Ok(unsafe { jit::call_native_float(ptr, args) }?),
-        }
+        self.call_returning_f64(ptr, args)
     }
 
     /// Calls the managed method at `method` (a native pointer from

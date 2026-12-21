@@ -345,7 +345,11 @@ unsafe extern "C" fn pump_detour(this: usize, a: usize, b: usize, c: usize) -> u
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         hao_runtime::attach::diag("tick: pump_detour called for the first time");
     }
-    tick();
+    {
+        // An inline hook on JIT-compiled code: still in cooperative mode.
+        let _cooperative = unsafe { hao_runtime::gc_mode::CooperativeScope::enter() };
+        tick();
+    }
     unsafe { original(this, a, b, c) }
 }
 

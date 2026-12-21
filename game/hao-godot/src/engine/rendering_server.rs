@@ -14,8 +14,7 @@ crate::binding::binding_class! {
 /// Resolve this module's bindings now, so later calls don't do the lookup
 /// (which must not run on the game thread).
 pub fn resolve_all(rt: &Runtime) -> Result<()> {
-    TEXTURE_2D_GET.resolve(rt)?;
-    Ok(())
+    rt.resolve_all(&[&TEXTURE_2D_GET])
 }
 
 /// GPU readback: returns a managed `Image` from the texture's RID.
