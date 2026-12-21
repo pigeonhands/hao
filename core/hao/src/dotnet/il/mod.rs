@@ -39,7 +39,9 @@ mod emitter;
 mod macros;
 pub mod managed_body;
 mod opcodes;
+mod purity;
 mod reader;
+mod slots;
 mod stack;
 mod writer;
 
@@ -57,6 +59,7 @@ pub use emitter::{EmitLabel, Emitter};
 pub use managed_body::{CallKind, ElemKind, ManagedLocal, ManagedMethod};
 pub use opcodes::*;
 pub(crate) use reader::{BodyReader, BodyResolver};
+pub use slots::SlotAccess;
 pub(crate) use stack::stack_effect;
 pub use stack::{compute_max_stack, stack_heights, StackError};
 pub(crate) use writer::{body_il_offsets, encode_body, BodyEncoder};

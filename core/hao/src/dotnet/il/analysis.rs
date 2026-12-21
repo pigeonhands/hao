@@ -9,7 +9,7 @@ use crate::error::Result;
 
 use super::{
     compute_max_stack, Const, FlowControl, HandlerKind, Instruction, MemberToken, MethodBody,
-    OpCode, Operand,
+    OpCode, Operand, SlotAccess,
 };
 
 /// One argument a call is made with, as recovered by
@@ -175,10 +175,10 @@ fn classify(run: &[Instruction], start: usize) -> CallArg<'_> {
         if let Some(constant) = insn.const_value() {
             return CallArg::Static(constant);
         }
-        if let Some(n) = ldarg_index(insn) {
+        if let Some((SlotAccess::Load, n)) = insn.arg_access() {
             return CallArg::Arg(n);
         }
-        if let Some(n) = ldloc_index(insn) {
+        if let Some((SlotAccess::Load, n)) = insn.local_access() {
             return CallArg::Local(n);
         }
     }
@@ -186,30 +186,6 @@ fn classify(run: &[Instruction], start: usize) -> CallArg<'_> {
         start,
         instructions: run,
     }
-}
-
-/// The argument slot a `ldarg`/`ldarg.N` loads, if this is one.
-fn ldarg_index(insn: &Instruction) -> Option<u16> {
-    Some(match (insn.opcode, &insn.operand) {
-        (OpCode::Ldarg | OpCode::Ldarg_S, Operand::Arg(n)) => *n,
-        (OpCode::Ldarg_0, _) => 0,
-        (OpCode::Ldarg_1, _) => 1,
-        (OpCode::Ldarg_2, _) => 2,
-        (OpCode::Ldarg_3, _) => 3,
-        _ => return None,
-    })
-}
-
-/// The local slot a `ldloc`/`ldloc.N` loads, if this is one.
-fn ldloc_index(insn: &Instruction) -> Option<u16> {
-    Some(match (insn.opcode, &insn.operand) {
-        (OpCode::Ldloc | OpCode::Ldloc_S, Operand::Local(n)) => *n,
-        (OpCode::Ldloc_0, _) => 0,
-        (OpCode::Ldloc_1, _) => 1,
-        (OpCode::Ldloc_2, _) => 2,
-        (OpCode::Ldloc_3, _) => 3,
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
