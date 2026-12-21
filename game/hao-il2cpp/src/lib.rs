@@ -29,6 +29,7 @@ pub mod binary;
 mod error;
 pub mod game;
 pub mod generate;
+mod image_bytes;
 pub mod metadata;
 #[cfg(feature = "reflect")]
 pub mod reflect;

@@ -473,6 +473,8 @@ pub struct Metadata {
     sections: HashMap<&'static str, (usize, usize)>,
     /// Per-section record counts, stored by the v38+ header (empty otherwise).
     counts: HashMap<&'static str, usize>,
+    /// Offset and size of the `string` section, which every name read uses.
+    strings: (usize, usize),
     /// Every image (module), e.g. `Assembly-CSharp.dll`.
     pub images: Vec<ImageDefinition>,
     /// Every assembly, one per image.
@@ -502,6 +504,8 @@ pub struct Metadata {
     /// Constant values of `const` fields and enum members.
     pub field_default_values: Vec<FieldDefaultValue>,
     declaring_types: Vec<Option<TypeDefinitionIndex>>,
+    /// Position in `field_default_values` by field index.
+    default_value_by_field: HashMap<i32, usize>,
 }
 
 /// `Il2CppFieldDefaultValue`: a constant value for a field, stored in the
@@ -568,6 +572,7 @@ impl Metadata {
 
         let mut metadata = Self {
             version,
+            strings: sections["string"],
             sections,
             counts,
             images: Vec::new(),
@@ -585,6 +590,7 @@ impl Metadata {
             generic_parameter_constraints: Vec::new(),
             field_default_values: Vec::new(),
             declaring_types: Vec::new(),
+            default_value_by_field: HashMap::new(),
             data: Vec::new(),
         };
         metadata.data = data;
@@ -910,6 +916,11 @@ impl Metadata {
                 data_index: c.i32(),
             }
         })?;
+        for (position, default) in self.field_default_values.iter().enumerate() {
+            self.default_value_by_field
+                .entry(default.field_index)
+                .or_insert(position);
+        }
         self.declaring_types = vec![None; self.type_definitions.len()];
         for (i, t) in self.type_definitions.iter().enumerate() {
             let start = t.nested_types_start.max(0) as usize;
@@ -934,7 +945,7 @@ impl Metadata {
 
     /// A string from the `#Strings`-like string section.
     pub fn string(&self, index: u32) -> &str {
-        let (offset, size) = self.sections["string"];
+        let (offset, size) = self.strings;
         let heap = &self.data[offset..offset + size];
         let start = (index as usize).min(heap.len());
         let end = heap[start..]
@@ -1023,6 +1034,14 @@ impl Metadata {
         self.fields
             .get(start..start + t.field_count as usize)
             .unwrap_or(&[])
+    }
+
+    /// The constant value record of a field, by its index into
+    /// [`fields`](Self::fields), or `None` if it has none. Looks the field up
+    /// as [`field_default_values`](Self::field_default_values) was parsed.
+    pub fn field_default_value(&self, field_index: i32) -> Option<&FieldDefaultValue> {
+        self.field_default_values
+            .get(*self.default_value_by_field.get(&field_index)?)
     }
 
     /// Bytes of the default value data section from `index` on.
@@ -1117,6 +1136,22 @@ mod tests {
     /// inserted after `return_type` that must be skipped, not surfaced as any
     /// later field. (Reference layout; no real v31 game to validate against.)
     #[test]
+    fn finds_a_fields_default_value_by_field_index() {
+        // (field, type, data) records; not in field order, field 7 listed twice.
+        let records = words(&[7, 1, 10, 3, 2, 20, 7, 3, 30]);
+        let metadata = Metadata::parse(metadata_bytes(
+            29,
+            &[Section::new("field_default_values", records, 3)],
+        ))
+        .unwrap();
+        let data_index = |field| metadata.field_default_value(field).map(|d| d.data_index);
+        assert_eq!(data_index(3), Some(20));
+        assert_eq!(data_index(7), Some(10));
+        assert_eq!(data_index(4), None);
+        assert_eq!(data_index(-1), None);
+    }
+
+    #[test]
     fn v31_method_record_skips_return_parameter_token() {
         let mut m = Vec::new();
         for v in [11u32, 22, 33, 0xDEAD_BEEF, 44, 55, 66] {
@@ -1162,7 +1197,7 @@ mod tests {
         assert_eq!(method.generic_container_index, 55);
     }
 
-    use crate::test_support::{metadata_bytes, v29_type_definition, Section};
+    use crate::test_support::{metadata_bytes, v29_type_definition, words, Section};
 
     fn is_bad_section(result: Result<Metadata>, section: &str) -> bool {
         matches!(result, Err(Error::BadSection(name)) if name == section)

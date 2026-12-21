@@ -28,12 +28,12 @@ use hao::dotnet::{
     entries::{ConstantValue, FieldSpecialName},
     signature::ElementType,
 };
-use pewter::image::LoadedImage;
 
 use crate::{
     binary::{Binary, Il2CppType},
     error::{Error, Result},
     generate::{generate, GeneratedAssembly},
+    image_bytes::ImageBytes,
     metadata::{
         FieldDefinition, Metadata, MethodDefinition, ParameterDefinition, TypeDefinition,
         TypeDefinitionIndex,
@@ -48,7 +48,7 @@ const METHOD_STATIC: u16 = 0x10;
 pub struct Game {
     metadata: Metadata,
     binary: Binary,
-    image_bytes: Vec<u8>,
+    image_bytes: ImageBytes,
     by_name: HashMap<String, TypeDefinitionIndex>,
 }
 
@@ -92,11 +92,8 @@ impl Game {
         let image = pewter::image::AnyImage::load(binary_bytes)
             .map_err(|e| Error::Binary(format!("{:?}", e)))?;
         let binary = Binary::read(&image, &metadata)?;
-        Ok(Self::new_with_image(
-            metadata,
-            binary,
-            binary_bytes.to_vec(),
-        ))
+        let image_bytes = ImageBytes::from_image(image, binary_bytes);
+        Ok(Self::from_parts(metadata, binary, image_bytes))
     }
 
     /// Builds a game from metadata and a binary you've already read.
@@ -110,6 +107,10 @@ impl Game {
     /// Like [`new`](Self::new), also keeping the binary's file contents for
     /// [`bytes_at`](Self::bytes_at).
     pub fn new_with_image(metadata: Metadata, binary: Binary, image_bytes: Vec<u8>) -> Self {
+        Self::from_parts(metadata, binary, ImageBytes::parse(image_bytes))
+    }
+
+    fn from_parts(metadata: Metadata, binary: Binary, image_bytes: ImageBytes) -> Self {
         let by_name = (0..metadata.type_definitions.len() as TypeDefinitionIndex)
             .map(|i| (metadata.type_full_name(i), i))
             .collect();
@@ -182,11 +183,7 @@ impl Game {
     /// Reads raw bytes from the game binary at a virtual address, or `None` if
     /// it's unmapped or the game was built without the binary's bytes.
     pub fn bytes_at(&self, vaddr: u64, len: usize) -> Option<Vec<u8>> {
-        if self.image_bytes.is_empty() {
-            return None;
-        }
-        let image = pewter::image::AnyImage::load(&self.image_bytes).ok()?;
-        LoadedImage::bytes(&image, vaddr, len).map(|b| b.to_vec())
+        self.image_bytes.read(vaddr, len).map(<[u8]>::to_vec)
     }
 
     /// Looks up the native code address of a method definition, or `None` if
@@ -381,12 +378,7 @@ impl<'g> FieldView<'g> {
     /// The field's compile-time constant, if it has one (enum members and
     /// `const` fields). The common case is an enum member's integer value.
     pub fn constant(&self) -> Option<ConstantValue> {
-        let value = self
-            .game
-            .metadata
-            .field_default_values
-            .iter()
-            .find(|v| v.field_index == self.index)?;
+        let value = self.game.metadata.field_default_value(self.index)?;
         let code = match &self.game.binary.type_at(value.type_index)?.kind {
             crate::binary::TypeKind::Primitive(code) => *code,
             _ => return None,
