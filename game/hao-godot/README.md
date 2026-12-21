@@ -71,4 +71,5 @@ The `reflect` feature adds facet reflection roots, as in [hao](../hao#reflection
 
 Logs go through [`tracing`](https://crates.io/crates/tracing). `init_logging` installs a subscriber
 writing to stderr (and allocates a console where one is needed); set the level with `RUST_LOG`,
-e.g. `RUST_LOG=hao_godot=debug,hao_runtime=debug`.
+e.g. `RUST_LOG=hao_godot=debug,hao_runtime=debug`. `init_logging` comes with the `logging` feature, on by
+default; a mod with its own subscriber can turn default features off to drop `tracing-subscriber`.

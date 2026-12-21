@@ -15,7 +15,7 @@ hao = { version = "0.0.25", path = "../../core/hao" }
 hao-macros = { version = "0.0.3", path = "../../core/hao-macros" }
 hao-runtime = { version = "0.0.22", path = "../../runtime/hao-runtime" }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 hooking = "0.9"
@@ -26,24 +26,32 @@ hao-runtime-macros = { version = "0.0.20", path = "../../runtime/hao-runtime-mac
 [[example]]
 name = "capture"
 crate-type = ["cdylib"]
+required-features = ["logging"]
 
 [[example]]
 name = "call"
 crate-type = ["cdylib"]
+required-features = ["logging"]
 
 [[example]]
 name = "profiler"
 crate-type = ["cdylib"]
+required-features = ["logging"]
 
 [[example]]
 name = "godot_types"
 crate-type = ["cdylib"]
+required-features = ["logging"]
 
 [[example]]
 name = "rewrite"
 crate-type = ["cdylib"]
+required-features = ["logging"]
 
 [features]
+default = ["logging"]
+# `init_logging`, which installs a `tracing` subscriber.
+logging = ["dep:tracing-subscriber"]
 reflect = ["hao-runtime/reflect"]
 
 [package.metadata.docs.rs]
