@@ -1,6 +1,6 @@
 use pewter::pe::sections::cor20::ImageCor20Header;
 
-use super::original_rows::OriginalRows;
+use super::{lookup_index::LookupIndexes, original_rows::OriginalRows};
 use crate::{dotnet::entries::*, sync::Shared};
 
 mod bodies;
@@ -77,6 +77,9 @@ pub struct Module {
     /// The options the module was loaded with, reused when re-reading bodies.
     #[cfg_attr(feature = "reflect", facet(skip))]
     pub(crate) load_options: ModuleLoadOptions,
+    /// Name and signature indexes over the lists above, built on first use.
+    #[cfg_attr(feature = "reflect", facet(skip))]
+    pub(crate) lookup: LookupIndexes,
 }
 
 /// The modules a [`Module`] owns through

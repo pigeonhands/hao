@@ -20,11 +20,13 @@ impl Module {
         namespace: &str,
         name: &str,
     ) -> Entry<TypeRef> {
-        if let Some(existing) = self.type_refs.iter().find(|t| {
-            let t = t.get();
-            t.full_name_is((namespace, name)) && t.scope.as_ref() == Some(&scope)
-        }) {
-            return existing.clone();
+        let existing = self
+            .lookup
+            .known_type_ref(&self.type_refs, namespace, name, |t| {
+                t.scope.as_ref() == Some(&scope)
+            });
+        if let Some(existing) = existing {
+            return existing;
         }
         let type_ref = Entry::new(TypeRef::new(scope, namespace, name));
         self.type_refs.push(type_ref.clone());

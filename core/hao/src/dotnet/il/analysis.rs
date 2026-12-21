@@ -336,7 +336,7 @@ mod tests {
         let mut signature =
             MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::OBJECT, TypeSig::INT32]);
         signature.flags |= SignatureFlags::EXPLICIT_THIS;
-        let calli = Instruction::new(OpCode::Calli, Operand::Sig(signature));
+        let calli = Instruction::new(OpCode::Calli, Operand::Sig(Box::new(signature)));
         assert_eq!(calli.arg_count(), Some(2));
         // Two arguments plus the function pointer.
         assert_eq!(calli.stack_delta(false), (3, 0));

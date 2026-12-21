@@ -85,6 +85,12 @@ impl Module {
             })
             .collect::<Result<Vec<_>>>()?;
 
+        // Scope rows by their method's MethodDef row.
+        let mut scopes_by_method: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (p, scope) in scopes.iter().enumerate() {
+            scopes_by_method.entry(scope.method.0).or_default().push(p);
+        }
+
         for (i, method_debug) in pdb.method_debug_information().iter().enumerate() {
             let rid = i as u32 + 1;
             let Some(method) = methods.get(&rid) else {
@@ -92,9 +98,7 @@ impl Module {
             };
 
             let sequence_points = pdb.sequence_points(method_debug)?;
-            let scope_indices: Vec<usize> = (0..scopes.len())
-                .filter(|&p| scopes[p].method.0 == rid)
-                .collect();
+            let scope_indices: &[usize] = scopes_by_method.get(&rid).map_or(&[], Vec::as_slice);
             if sequence_points.is_empty() && scope_indices.is_empty() {
                 continue;
             }
@@ -118,13 +122,11 @@ impl Module {
                 continue;
             };
             let offsets = body_il_offsets(body)?;
+            // Offsets only grow: every instruction takes at least a byte.
             let index_of = |offset: u32| {
-                offsets
-                    .iter()
-                    .position(|&o| o == offset)
-                    .ok_or(HaoError::BadImageFormat(
-                        "PDB IL offset is not on an instruction boundary",
-                    ))
+                offsets.binary_search(&offset).map_err(|_| {
+                    HaoError::BadImageFormat("PDB IL offset is not on an instruction boundary")
+                })
             };
 
             let points = sequence_points

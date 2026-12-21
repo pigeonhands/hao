@@ -67,13 +67,13 @@ impl<'a> Generator<'a> {
             TypeKind::Class(t) => TypeSig::Class(self.type_ref(module, *t)),
             TypeKind::ValueType(t) => TypeSig::ValueType(self.type_ref(module, *t)),
             TypeKind::SzArray(e) => TypeSig::SzArray(Box::new(self.sig(module, e))),
-            TypeKind::Array { element, rank } => TypeSig::Array {
-                element: Box::new(self.sig(module, element)),
-                shape: ArrayShape {
+            TypeKind::Array { element, rank } => TypeSig::array(
+                self.sig(module, element),
+                ArrayShape {
                     rank: (*rank).max(1) as u32,
                     ..Default::default()
                 },
-            },
+            ),
             TypeKind::Ptr(e) => TypeSig::Ptr(Box::new(self.sig(module, e))),
             TypeKind::GenericInst { generic, args } => TypeSig::GenericInst {
                 generic: Box::new(self.sig(module, generic)),

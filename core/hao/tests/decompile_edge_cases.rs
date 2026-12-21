@@ -913,7 +913,7 @@ fn calli_with_explicit_this_pops_the_receiver_once() {
         op(OpCode::Ldarg_0),
         op(OpCode::Ldc_I4_1),
         op(OpCode::Ldarg_1),
-        Instruction::new(OpCode::Calli, Operand::Sig(explicit_this_sig())),
+        Instruction::new(OpCode::Calli, Operand::Sig(Box::new(explicit_this_sig()))),
         Instruction::ret(),
     ]);
     let text = decompile(

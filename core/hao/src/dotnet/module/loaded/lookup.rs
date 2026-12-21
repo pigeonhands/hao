@@ -127,10 +127,8 @@ impl Module {
         ty: impl crate::dotnet::entries::well_known::TypeName,
     ) -> Option<Entry<TypeDef>> {
         let (namespace, name) = ty.type_name();
-        self.types
-            .iter()
-            .find(|t| t.get().full_name_is((namespace.as_ref(), name.as_ref())))
-            .cloned()
+        self.lookup
+            .find_type(&self.types, namespace.as_ref(), name.as_ref())
     }
 
     /// Like [`Module::find_type`], but also follows type forwarders to other loaded assemblies.
@@ -151,10 +149,10 @@ impl Module {
             return None;
         }
         let exported = self
-            .exported_types
-            .iter()
-            .find(|e| e.get().namespace == namespace && e.get().name == name)?;
-        match &exported.get().implementation {
+            .lookup
+            .find_exported_type(&self.exported_types, namespace, name)?;
+        let exported = exported.get();
+        match &exported.implementation {
             Some(Implementation::AssemblyRef(asm)) => {
                 let module = asm.get().resolved_module()?;
                 module.resolve_type_depth(namespace, name, depth + 1)

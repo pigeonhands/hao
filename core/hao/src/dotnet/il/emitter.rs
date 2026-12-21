@@ -385,7 +385,10 @@ impl Emitter {
     /// with the given signature, e.g. one built with
     /// [`MethodSig::unmanaged_suppress_gc`].
     pub fn calli(&mut self, signature: MethodSig) -> &mut Self {
-        self.emit(Instruction::new(OpCode::Calli, Operand::Sig(signature)))
+        self.emit(Instruction::new(
+            OpCode::Calli,
+            Operand::Sig(Box::new(signature)),
+        ))
     }
 
     /// Pushes an `int64` constant.

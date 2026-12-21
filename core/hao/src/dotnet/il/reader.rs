@@ -325,7 +325,7 @@ impl<'a, R: BodyResolver> BodyReader<'a, R> {
             OperandType::Sig => {
                 let token = self.u32()?;
                 match self.resolver.stand_alone_sig(token)? {
-                    StandAloneSig::Method(sig) => RawOperand::Resolved(Operand::Sig(sig)),
+                    StandAloneSig::Method(sig) => RawOperand::Resolved(Operand::Sig(Box::new(sig))),
                     StandAloneSig::Locals(_) => {
                         return Err(self.error("calli with a local signature"))
                     }

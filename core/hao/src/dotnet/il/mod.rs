@@ -32,6 +32,7 @@
 
 mod analysis;
 mod body;
+mod body_editor;
 pub mod callchain;
 pub mod cfg;
 mod constant;
@@ -55,6 +56,7 @@ pub use crate::callchain;
 pub use crate::managed_body;
 pub use analysis::CallArg;
 pub use body::{ExceptionHandler, HandlerKind, MethodBody};
+pub use body_editor::BodyEditor;
 pub use callchain::ChainImports;
 pub use cfg::BlockGraph;
 pub use constant::Const;

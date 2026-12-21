@@ -487,7 +487,7 @@ mod tests {
             Instruction::ldc_i4(1),
             Instruction::ldc_i4(2),
             Instruction::ldc_i4(3),
-            Instruction::new(OpCode::Calli, Operand::Sig(sig)),
+            Instruction::new(OpCode::Calli, Operand::Sig(Box::new(sig))),
             Instruction::ret(),
         ]);
         assert_eq!(stack_heights(&code, true).unwrap()[4], Some(1));

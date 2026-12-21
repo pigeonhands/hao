@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::ModuleLoadOptions;
 use crate::{
     error::{HaoError, Result},
     sync::Shared,
@@ -42,15 +43,34 @@ pub trait AssemblyResolver: Debug {
 /// the module's own directory, then the newest installed `Microsoft.NETCore.App`
 /// framework, then the system Mono class libraries.
 ///
-/// Each assembly is loaded once and shared between all references to it.
-#[derive(Debug, Default)]
+/// Each assembly is loaded once and shared between all references to it,
+/// with [`load_options`](Self::load_options): by default without method
+/// bodies, since dependencies are mostly consulted for their types and
+/// signatures. Call [`Module::load_all_bodies`] or [`Module::load_body`] on
+/// one to read its code, or set the options to load it up front.
+#[derive(Debug)]
 pub struct PathAssemblyResolver {
     /// Directories searched in order for `<name>.dll` then `<name>.exe`.
     pub search_paths: Vec<PathBuf>,
     /// Skip assemblies that can't be found instead of returning an error.
     /// The constructors set it; `Default` leaves it `false`.
     pub ignore_missing: bool,
+    /// How each assembly is loaded. Defaults to
+    /// [`dependency_load_options`](Self::dependency_load_options), which skips
+    /// method bodies.
+    pub load_options: ModuleLoadOptions,
     loaded: Vec<(String, Shared<Module>)>,
+}
+
+impl Default for PathAssemblyResolver {
+    fn default() -> Self {
+        Self {
+            search_paths: Vec::new(),
+            ignore_missing: false,
+            load_options: Self::dependency_load_options(),
+            loaded: Vec::new(),
+        }
+    }
 }
 
 impl PathAssemblyResolver {
@@ -68,8 +88,22 @@ impl PathAssemblyResolver {
         Self {
             search_paths,
             ignore_missing: true,
-            loaded: Vec::new(),
+            ..Self::default()
         }
+    }
+
+    /// The default [`load_options`](Self::load_options): the
+    /// [`ModuleLoadOptions`] defaults with
+    /// [`skip_method_bodies`](ModuleLoadOptions::skip_method_bodies) set.
+    pub fn dependency_load_options() -> ModuleLoadOptions {
+        ModuleLoadOptions::default().with_skip_method_bodies(true)
+    }
+
+    /// Sets [`load_options`](Self::load_options), returning `self`; e.g.
+    /// `ModuleLoadOptions::default()` loads dependencies with their bodies.
+    pub fn with_load_options(mut self, load_options: ModuleLoadOptions) -> Self {
+        self.load_options = load_options;
+        self
     }
 
     /// Resolver for a Unity or Godot game: the game's assembly folders (see
@@ -211,7 +245,10 @@ impl AssemblyResolver for PathAssemblyResolver {
 
         match self.find_path_for(assembly_name) {
             Some(path) => {
-                let module = Shared::new(Module::from_path_no_resolve(path)?);
+                let module = Shared::new(Module::from_path_no_resolve_with_options(
+                    path,
+                    self.load_options,
+                )?);
                 self.loaded.push((assembly_name.into(), module.clone()));
                 module.link_dependencies(self)?;
                 Ok(AssemblyLoadResult::Loaded(module))
@@ -264,6 +301,48 @@ mod tests {
             panic!("the cached Dep should match DEP");
         };
         assert!(Shared::ptr_eq(&first, &second));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dependencies_load_without_bodies_unless_asked() {
+        use crate::dotnet::{
+            entries::{Method, TypeDef},
+            il::Emitter,
+            md::streams::tables_stream::TypeAttributes,
+            signature::{MethodSig, TypeSig},
+        };
+        let dir = std::env::temp_dir().join(format!("hao-resolver-bodies-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut dependency = Module::new(
+            "Dep",
+            super::super::ModuleKind::Dll,
+            super::super::TargetRuntime::NetCore(9),
+        );
+        let ty = dependency.add_type(TypeDef::new(TypeAttributes::Public, "Dep", "T", None));
+        ty.add_method(
+            Method::public_static("M", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(|e| {
+                    e.ret();
+                }),
+            ),
+        );
+        std::fs::write(dir.join("Dep.dll"), dependency.write().unwrap()).unwrap();
+        let has_body = |resolver: &mut PathAssemblyResolver| {
+            let AssemblyLoadResult::Loaded(module) = resolver.load("Dep").unwrap() else {
+                panic!("Dep.dll should load");
+            };
+            let method = module.find_method("Dep.T", "M").unwrap();
+            let loaded = method.get().body.is_some();
+            loaded
+        };
+
+        let mut skipping = PathAssemblyResolver::with_search_paths(vec![dir.clone()]);
+        assert!(skipping.load_options.skip_method_bodies);
+        assert!(!has_body(&mut skipping));
+        let mut loading = PathAssemblyResolver::with_search_paths(vec![dir.clone()])
+            .with_load_options(ModuleLoadOptions::default());
+        assert!(has_body(&mut loading));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -2,7 +2,7 @@
 
 use super::super::{
     ast::{
-        count_uses, substitute, walk_blocks_mut, BinOp, Const, Expr, Stmt, StmtKind,
+        substitute, temp_use_counts, walk_blocks_mut, BinOp, Const, Expr, Stmt, StmtKind,
         MAX_EXPRESSION_NESTING,
     },
     types::{method_sig, Types},
@@ -89,7 +89,8 @@ pub(super) fn temp_store(s: &Stmt) -> Option<(&Expr, &Expr)> {
 /// Inlines temps stored once and read once by the next statement.
 pub(super) fn inline_temps(stmts: &mut Vec<Stmt>) {
     loop {
-        let snapshot = stmts.clone();
+        // Uses as they stand at the start of the round.
+        let uses_at_start = temp_use_counts(stmts);
         let mut changed = false;
         walk_blocks_mut(stmts, &mut |list| {
             let mut i = 0;
@@ -99,7 +100,8 @@ pub(super) fn inline_temps(stmts: &mut Vec<Stmt>) {
                     continue;
                 };
                 let (t, v) = (t.clone(), v.clone());
-                let uses = count_uses(&snapshot, &t);
+                let Expr::Temp(temp) = t else { unreachable!() };
+                let uses = uses_at_start.get(&temp).copied().unwrap_or(0);
                 // `uses` counts the store's target too.
                 if uses == 1 {
                     if !v.is_pure() {

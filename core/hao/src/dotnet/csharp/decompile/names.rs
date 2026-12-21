@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    ast::{count_uses, walk_exprs, Const, Expr, Stmt, StmtKind},
+    ast::{count_uses_by, walk_exprs, Const, Expr, Stmt, StmtKind},
     types::{member_name, Types},
 };
 use crate::dotnet::{
@@ -208,19 +208,35 @@ fn collect_foreach_vars(stmts: &[Stmt], out: &mut HashSet<Var>) {
     }
 }
 
+/// Every variable, in the order of first occurrence.
 fn all_vars(stmts: &[Stmt]) -> Vec<Var> {
-    let mut seen = Vec::new();
+    let mut seen = HashSet::new();
+    let mut ordered = Vec::new();
     walk_exprs(stmts, &mut |e| {
         e.any(&mut |x| {
             if let Some(v) = Var::of(x) {
-                if !seen.contains(&v) {
-                    seen.push(v);
+                if seen.insert(v) {
+                    ordered.push(v);
                 }
             }
             false
         });
     });
-    seen
+    ordered
+}
+
+/// Uses of each variable in `stmts`, nested blocks included.
+type UseCounts = HashMap<Var, usize>;
+
+fn use_counts(stmts: &[Stmt]) -> UseCounts {
+    count_uses_by(stmts, Var::of)
+}
+
+/// [`use_counts`] of each statement of `list`.
+fn statement_use_counts(list: &[Stmt]) -> Vec<UseCounts> {
+    list.iter()
+        .map(|s| use_counts(std::slice::from_ref(s)))
+        .collect()
 }
 
 /// Chooses names for every variable and places declarations.
@@ -238,6 +254,7 @@ pub(crate) fn name(stmts: &mut Vec<Stmt>, types: &Types) -> Names {
         names.args.insert(i as u16 + first, name);
     }
 
+    let vars = all_vars(stmts);
     let mut stores = HashMap::new();
     first_stores(stmts, &mut stores);
     let mut counters = HashMap::new();
@@ -246,7 +263,7 @@ pub(crate) fn name(stmts: &mut Vec<Stmt>, types: &Types) -> Names {
     let mut foreach_vars = HashSet::new();
     collect_foreach_vars(stmts, &mut foreach_vars);
 
-    for var in all_vars(stmts) {
+    for &var in &vars {
         let ty = types.of(&var.expr());
         let base = if var == Var::Exception {
             "ex".to_string()
@@ -293,15 +310,17 @@ pub(crate) fn name(stmts: &mut Vec<Stmt>, types: &Types) -> Names {
         names.vars.insert(var, name);
     }
 
-    // Declarations, outermost-first order doesn't matter: each is independent.
-    for var in all_vars(stmts) {
-        if var == Var::Exception || construct.contains(&var) {
-            continue;
-        }
-        let e = var.expr();
-        let total = count_uses(stmts, &e);
-        place_declaration(stmts, &e, total, &mut names.declared_inline);
-    }
+    // Declarations. Placing one never changes where another goes: a
+    // declaration replaces a store of the same variable or is inserted before
+    // the statement that first uses it, after those placed earlier.
+    let totals = use_counts(stmts);
+    let to_declare: Vec<(Var, usize)> = vars
+        .into_iter()
+        .filter(|var| *var != Var::Exception && !construct.contains(var))
+        .map(|var| (var, totals.get(&var).copied().unwrap_or(0)))
+        .collect();
+    let counts = statement_use_counts(stmts);
+    place_declarations(stmts, counts, &to_declare, &mut names.declared_inline);
     names
 }
 
@@ -328,67 +347,164 @@ fn is_loop(s: &Stmt) -> bool {
     )
 }
 
-/// Whether the first statement of `list` that uses `var` stores to it.
-fn starts_with_store(list: &[Stmt], var: &Expr) -> bool {
-    list.iter()
-        .find(|s| count_uses(std::slice::from_ref(s), var) > 0)
-        .is_some_and(|s| matches!(&s.kind, StmtKind::Expr(Expr::Assign(t, _)) if **t == *var))
+/// Where one variable's declaration goes within a statement list.
+enum Placement {
+    /// In block `block` of statement `statement`, all of whose uses it holds.
+    Nested { statement: usize, block: usize },
+    /// At statement `statement` of this list, the first to use it.
+    Here {
+        statement: usize,
+        all_uses_here: bool,
+    },
 }
 
-fn place_declaration(
+/// Declares each of `vars` (with its total use count) in the innermost block
+/// holding every use: on its first assignment when that is a plain store,
+/// else as a separate `T x;` before the first statement using it. `counts`
+/// are the [`statement_use_counts`] of `list`.
+///
+/// Every placement is decided on the list as given, then applied; a
+/// declaration of one variable never moves another's.
+fn place_declarations(
     list: &mut Vec<Stmt>,
-    var: &Expr,
-    total: usize,
+    counts: Vec<UseCounts>,
+    vars: &[(Var, usize)],
     inline: &mut HashSet<Var>,
-) -> bool {
-    let counts: Vec<usize> = list
-        .iter()
-        .map(|s| count_uses(std::slice::from_ref(s), var))
-        .collect();
-    let Some(first) = counts.iter().position(|&c| c > 0) else {
-        return false;
-    };
-    if counts[first] == total && head_uses(&list[first], var) == 0 {
-        let looped = is_loop(&list[first]);
-        let mut placed = false;
-        list[first].blocks_mut(&mut |b| {
-            if !placed && count_uses(b, var) == total && (!looped || starts_with_store(b, var)) {
-                placed = place_declaration(b, var, total, inline);
+) {
+    if vars.is_empty() {
+        return;
+    }
+    // Per statement, per block, per statement of the block: uses.
+    let mut block_counts: HashMap<usize, Vec<Vec<UseCounts>>> = HashMap::new();
+    let mut placements = Vec::with_capacity(vars.len());
+    for &(var, total) in vars {
+        let Some(first) = counts.iter().position(|c| c.contains_key(&var)) else {
+            continue;
+        };
+        let all_uses_here = counts[first].get(&var) == Some(&total);
+        let mut placement = Placement::Here {
+            statement: first,
+            all_uses_here,
+        };
+        if all_uses_here && head_uses(&list[first], &var.expr()) == 0 {
+            let looped = is_loop(&list[first]);
+            let mut blocks = Vec::new();
+            list[first].blocks(&mut |b| blocks.push(b));
+            let nested = block_counts
+                .entry(first)
+                .or_insert_with(|| blocks.iter().map(|b| statement_use_counts(b)).collect());
+            let chosen = nested.iter().zip(&blocks).position(|(statements, block)| {
+                let uses: usize = statements.iter().filter_map(|c| c.get(&var)).sum();
+                uses == total && (!looped || starts_with_store(block, statements, var))
+            });
+            if let Some(block) = chosen {
+                placement = Placement::Nested {
+                    statement: first,
+                    block,
+                };
             }
-        });
-        if placed {
-            return true;
+        }
+        placements.push((var, total, placement));
+    }
+
+    // Nested declarations, one block at a time, in variable order.
+    // ((statement, block), variables with their totals), in first-use order.
+    type BlockGroup = ((usize, usize), Vec<(Var, usize)>);
+    let mut by_block: Vec<BlockGroup> = Vec::new();
+    for &(var, total, ref placement) in &placements {
+        if let Placement::Nested { statement, block } = *placement {
+            match by_block
+                .iter_mut()
+                .find(|(at, _)| *at == (statement, block))
+            {
+                Some((_, group)) => group.push((var, total)),
+                None => by_block.push(((statement, block), vec![(var, total)])),
+            }
         }
     }
-    let all_here = counts[first] == total;
-    let stmt = &mut list[first];
+    for ((statement, block), group) in by_block {
+        let nested = block_counts
+            .get_mut(&statement)
+            .expect("counted when chosen");
+        let mut counts = Some(std::mem::take(&mut nested[block]));
+        let mut index = 0;
+        list[statement].blocks_mut(&mut |b| {
+            if index == block {
+                if let Some(counts) = counts.take() {
+                    place_declarations(b, counts, &group, inline);
+                }
+            }
+            index += 1;
+        });
+    }
+
+    // Declarations at this level, in variable order; inserted ones go before
+    // their statement, after any inserted there earlier.
+    let mut inserted: Vec<(usize, Stmt)> = Vec::new();
+    for (var, _, placement) in placements {
+        let Placement::Here {
+            statement,
+            all_uses_here,
+        } = placement
+        else {
+            continue;
+        };
+        if !declare_at(&mut list[statement], var, all_uses_here, inline) {
+            inserted.push((statement, Stmt::bare(StmtKind::Decl(var.expr(), None))));
+        }
+    }
+    if !inserted.is_empty() {
+        inserted.sort_by_key(|(statement, _)| *statement);
+        let old = std::mem::take(list);
+        let mut inserted = inserted.into_iter().peekable();
+        for (index, stmt) in old.into_iter().enumerate() {
+            while let Some((_, decl)) = inserted.next_if(|(at, _)| *at == index) {
+                list.push(decl);
+            }
+            list.push(stmt);
+        }
+    }
+}
+
+/// Whether the first statement of `block` that uses `var` stores to it;
+/// `counts` are the block's [`statement_use_counts`].
+fn starts_with_store(block: &[Stmt], counts: &[UseCounts], var: Var) -> bool {
+    counts
+        .iter()
+        .position(|c| c.contains_key(&var))
+        .is_some_and(|i| {
+            matches!(&block[i].kind, StmtKind::Expr(Expr::Assign(t, _)) if Var::of(t) == Some(var))
+        })
+}
+
+/// Declares `var` at `stmt`, its first use, by turning a store into a
+/// declaration (`x = e` → `T x = e`, also as a `for` initializer) or
+/// marking a `using` variable as declared there. `false` when `stmt` can't
+/// declare it, so a separate declaration has to go before it.
+fn declare_at(stmt: &mut Stmt, var: Var, all_uses_here: bool, inline: &mut HashSet<Var>) -> bool {
+    let e = var.expr();
     match &mut stmt.kind {
-        StmtKind::Expr(Expr::Assign(t, value)) if **t == *var => {
+        StmtKind::Expr(Expr::Assign(t, value)) if **t == e => {
             let value = std::mem::replace(&mut **value, Expr::Const(Const::Null));
-            stmt.kind = StmtKind::Decl(var.clone(), Some(value));
-            return true;
+            stmt.kind = StmtKind::Decl(e, Some(value));
+            true
         }
         StmtKind::For {
             init: Some(init), ..
-        } if all_here => {
-            if let StmtKind::Expr(Expr::Assign(t, value)) = &mut init.kind {
-                if **t == *var {
-                    let value = std::mem::replace(&mut **value, Expr::Const(Const::Null));
-                    init.kind = StmtKind::Decl(var.clone(), Some(value));
-                    return true;
-                }
+        } if all_uses_here => match &mut init.kind {
+            StmtKind::Expr(Expr::Assign(t, value)) if **t == e => {
+                let value = std::mem::replace(&mut **value, Expr::Const(Const::Null));
+                init.kind = StmtKind::Decl(e, Some(value));
+                true
             }
+            _ => false,
+        },
+        StmtKind::Using(Expr::Assign(t, _), _) if all_uses_here && **t == e => {
+            inline.insert(var);
+            true
         }
-        StmtKind::Using(Expr::Assign(t, _), _) if all_here && **t == *var => {
-            if let Some(v) = Var::of(var) {
-                inline.insert(v);
-            }
-            return true;
-        }
-        _ => {}
+        _ => false,
     }
-    list.insert(first, Stmt::bare(StmtKind::Decl(var.clone(), None)));
-    true
 }
 
 #[cfg(test)]
