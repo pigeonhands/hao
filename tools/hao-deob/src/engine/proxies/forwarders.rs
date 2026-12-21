@@ -1,0 +1,198 @@
+//! Thin call forwarders (static and non-virtual instance) and the call-site
+//! redirection that inlines them.
+
+use std::collections::HashMap;
+
+use super::field_accessors::field_accessor_target;
+use crate::engine::access::accessible_from;
+use crate::engine::blocks::{Block, Blocks};
+use hao::dotnet::entries::{Entry, Method};
+use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand, SlotAccess};
+use hao::dotnet::md::streams::tables_stream::MethodFlags;
+use hao::Module;
+
+/// Rewrites calls to thin forwarders (static or non-virtual instance) back to the
+/// direct call they forward to. Returns how many call sites were redirected.
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity, so interior mutability is irrelevant here.
+pub(super) fn inline_thin_forwarders(module: &Module) -> usize {
+    // The method set is walked twice below (to find forwarders, then to redirect
+    // their callers); build it once rather than rebuilding the whole Vec each time.
+    let methods = module.all_methods();
+
+    // Pointer-keyed map (`Entry` hashes/compares by identity): forwarder method ->
+    // the (opcode, target) it forwards to. Lookup at each call site is then O(1),
+    // not a linear scan over every forwarder.
+    let forwarders: HashMap<Entry<Method>, (OpCode, MemberToken)> = methods
+        .iter()
+        .filter_map(|m| {
+            // A thin call forwarder, or (same mechanics, different inner op) a
+            // thin field accessor: in both cases every `call m` becomes the single
+            // inner instruction the proxy forwards to.
+            forwarder_target(m)
+                .or_else(|| field_accessor_target(m))
+                .map(|t| (m.clone(), t))
+        })
+        .collect();
+    if forwarders.is_empty() {
+        return 0;
+    }
+
+    let mut inlined = 0usize;
+    for method in &methods {
+        let Some(caller_type) = method.get().declaring_type.upgrade() else {
+            continue;
+        };
+        method.edit_body(|body| {
+            for insn in &mut body.instructions {
+                if !matches!(insn.opcode, OpCode::Call | OpCode::Callvirt) {
+                    continue;
+                }
+                let Operand::Token(MemberToken::Method(callee)) = &insn.operand else {
+                    continue;
+                };
+                let Some((inner, target)) = forwarders.get(callee) else {
+                    continue;
+                };
+                // The caller must be allowed to reference the target itself: a
+                // public forwarder to a private method can't be bypassed from
+                // another type.
+                if !accessible_from(target, &caller_type) {
+                    continue;
+                }
+                let Some(opcode) = redirected_opcode(insn.opcode, *inner, target) else {
+                    continue;
+                };
+                insn.opcode = opcode;
+                insn.operand = Operand::Token(target.clone());
+                inlined += 1;
+            }
+        });
+    }
+    inlined
+}
+
+/// The opcode a call site `site` (`call`/`callvirt` of a forwarder) becomes
+/// when redirected to the forwarder's inner instruction `inner` on `target`,
+/// or `None` when no single instruction keeps the call's behaviour.
+///
+/// A `callvirt` site null-checks the receiver before the forwarder runs; a
+/// forwarder that reaches its target with `call` doesn't, so the site keeps
+/// `callvirt` — which is only the same call when the target can't be
+/// overridden (an in-module non-virtual method); otherwise it is left alone.
+fn redirected_opcode(site: OpCode, inner: OpCode, target: &MemberToken) -> Option<OpCode> {
+    let instance_target = target.method_sig().is_some_and(|sig| sig.has_this());
+    match (site, inner) {
+        (OpCode::Callvirt, OpCode::Call) if instance_target => match target {
+            MemberToken::Method(method) if !method.get().flags.contains(MethodFlags::Virtual) => {
+                Some(OpCode::Callvirt)
+            }
+            _ => None,
+        },
+        (_, inner) => Some(inner),
+    }
+}
+
+/// If `method` is a thin forwarder — body `ldarg.0 … ldarg.(total-1);
+/// <call|callvirt> target; ret` that forwards all of its arguments (the receiver
+/// included, for an instance method) to one call, or a static `ldarg…; newobj
+/// ctor; ret` allocation forwarder — returns the inner `(opcode, target)`.
+/// `None` otherwise.
+///
+/// Static or non-virtual-instance only: redirecting a caller of a *virtual*
+/// forwarder could change dispatch, so those are left alone. Constructors and
+/// other special-name methods are never forwarders.
+///
+/// Leading empty unconditional-jump blocks are skipped first: a folded
+/// opaque-field guard leaves a `br`-chain in front of the real body (hao-obf
+/// guards every method, proxies included), which would otherwise hide the thin
+/// shape.
+pub(super) fn forwarder_target(method: &Entry<Method>) -> Option<(OpCode, MemberToken)> {
+    let md = method.get();
+    if md.special_name().is_some() {
+        return None;
+    }
+    // Instance forwarders must be non-virtual to keep redirection sound; `this`
+    // is their implicit first argument.
+    let this_count = if md.is_static() {
+        0
+    } else {
+        if md.flags.contains(MethodFlags::Virtual) {
+            return None;
+        }
+        1
+    };
+    let body = md.body.as_ref()?;
+    let total = md.signature.params.len() + this_count;
+
+    let blocks = Blocks::from_body(body).ok()?;
+    let block = first_real_block(&blocks)?;
+    match_thin_forwarder(&block.instructions, total, md.is_static(), method)
+}
+
+/// The first block control reaches from the entry that does more than jump
+/// on (see [`is_empty_forwarder`]), or `None` for a cyclic chain of jumps.
+pub(super) fn first_real_block(blocks: &Blocks) -> Option<&Block> {
+    let mut id = blocks.entry();
+    for _ in 0..=blocks.len() {
+        let block = &blocks[id];
+        if !is_empty_forwarder(block) {
+            return Some(block);
+        }
+        id = block
+            .fall_through()
+            .or_else(|| block.targets().first().copied())?;
+    }
+    None
+}
+
+/// A block that only forwards control: no real instructions, a single
+/// unconditional successor (an empty fall-through, or just a `br`).
+fn is_empty_forwarder(block: &Block) -> bool {
+    match block.instructions.as_slice() {
+        [] => block.fall_through().is_some() && block.targets().is_empty(),
+        [only] => {
+            matches!(only.opcode, OpCode::Br | OpCode::Br_S)
+                && block.targets().len() == 1
+                && block.fall_through().is_none()
+        }
+        _ => false,
+    }
+}
+
+/// Matches `ldarg.0 … ldarg.(total-1); <call|callvirt> target; ret`, returning
+/// the inner `(opcode, target)` (not a self-forward). A static forwarder may also
+/// end in `newobj ctor`: it pops the same `total` arguments and pushes the one
+/// object it returns, so the call site can become that `newobj` directly.
+fn match_thin_forwarder(
+    code: &[Instruction],
+    total: usize,
+    is_static: bool,
+    method: &Entry<Method>,
+) -> Option<(OpCode, MemberToken)> {
+    if code.len() != total + 2 || code[total + 1].opcode != OpCode::Ret {
+        return None;
+    }
+    for (i, insn) in code.iter().take(total).enumerate() {
+        if insn.arg_access() != Some((SlotAccess::Load, i as u16)) {
+            return None;
+        }
+    }
+    let call = &code[total];
+    let allowed = match call.opcode {
+        OpCode::Call | OpCode::Callvirt => true,
+        OpCode::Newobj => is_static,
+        _ => false,
+    };
+    if !allowed {
+        return None;
+    }
+    let Operand::Token(target) = &call.operand else {
+        return None;
+    };
+    if let MemberToken::Method(t) = target {
+        if t.ptr_eq(method) {
+            return None;
+        }
+    }
+    Some((call.opcode, target.clone()))
+}
