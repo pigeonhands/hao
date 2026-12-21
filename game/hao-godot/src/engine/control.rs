@@ -29,6 +29,11 @@ pub fn get_global_position(rt: &Runtime, instance: usize) -> Result<Vector2> {
     GET_GLOBAL_POSITION.call_vector2(rt, instance as u64)
 }
 
+/// The control's size (width, height), in pixels before any scale.
+pub fn get_size(rt: &Runtime, instance: usize) -> Result<Vector2> {
+    GET_SIZE.call_vector2(rt, instance as u64)
+}
+
 /// The control's tooltip text — the game's own label for the control —
 /// marshalled to a Rust `String`, or `None` when no tooltip is set.
 pub fn get_tooltip_text(rt: &Runtime, instance: usize) -> Result<Option<String>> {

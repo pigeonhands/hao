@@ -99,6 +99,7 @@ pub mod performance;
 pub mod rendering_server;
 pub mod resource_loader;
 pub mod scene_tree;
+pub mod string_name;
 pub mod texture2d;
 pub mod time;
 pub mod timer;

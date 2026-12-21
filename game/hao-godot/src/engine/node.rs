@@ -34,6 +34,16 @@ pub fn get_name(rt: &Runtime, instance: usize) -> Result<*const c_void> {
     GET_NAME.call_ptr(rt, &[instance as u64])
 }
 
+/// The node's name as a Rust `String`, or `None` when it has none. Composes
+/// [`get_name`] (a `StringName` handle) with [`string_name::to_string`], which
+/// does the `StringName` → managed `string` → Rust `String` marshalling.
+///
+/// [`string_name::to_string`]: super::string_name::to_string
+pub fn get_name_string(rt: &Runtime, instance: usize) -> Result<Option<String>> {
+    let name = get_name(rt, instance)?;
+    super::string_name::to_string(rt, name as usize)
+}
+
 /// The parent node, or null for the root or a node outside the tree.
 pub fn get_parent(rt: &Runtime, instance: usize) -> Result<*const c_void> {
     GET_PARENT.call_ptr(rt, &[instance as u64])
