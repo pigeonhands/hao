@@ -30,9 +30,12 @@ for ty in module.all_types() {
 ```
 
 `Module::from_path` also resolves referenced assemblies from the module's directory and the
-installed .NET shared framework. Use `Module::from_path_no_resolve` to skip that.
+installed .NET shared framework. Use `Module::from_path_no_resolve` to skip that. Dependencies
+are loaded without method bodies (see `PathAssemblyResolver::load_options`); call
+`load_all_bodies` on one to read its code.
 
-A module can also be loaded from bytes with `Module::from_bytes`, or from a PE already parsed
+A module can also be loaded from bytes with `Module::from_bytes` (or `Module::from_vec`, which
+keeps the buffer instead of copying it), or from a PE already parsed
 with pewter via `Module::from_pe` (or `Module::from_pe_image` for a `hao::io::PEImage`), which
 avoids re-parsing the PE.
 

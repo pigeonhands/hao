@@ -134,7 +134,32 @@ impl Module {
         options: ModuleLoadOptions,
     ) -> Result<Self> {
         let data = std::fs::read(path.as_ref()).map_err(HaoError::IoError)?;
-        Self::from_bytes_with_options(&data, options)
+        Self::from_vec_with_options(data, options)
+    }
+
+    /// Loads a module from an owned PE image, which the module keeps (writing
+    /// reuses it) instead of copying it as [`from_bytes`](Self::from_bytes)
+    /// does. Dependencies are not resolved.
+    ///
+    /// ```
+    /// # use hao::prelude::*;
+    /// let bytes = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9)).write()?;
+    /// let module = Module::from_vec(bytes)?;
+    /// assert_eq!(module.name(), "Demo.dll");
+    /// # Ok::<(), hao::error::HaoError>(())
+    /// ```
+    pub fn from_vec(data: Vec<u8>) -> Result<Self> {
+        Self::from_vec_with_options(data, ModuleLoadOptions::default())
+    }
+
+    /// Like [`Module::from_vec`] with explicit [`ModuleLoadOptions`].
+    pub fn from_vec_with_options(data: Vec<u8>, options: ModuleLoadOptions) -> Result<Self> {
+        let mut module = {
+            let metadata = Metadata::parse_with_options(&data, options.metadata)?;
+            Self::from_metadata_without_image(&metadata, options)?
+        };
+        module.image = data;
+        Ok(module)
     }
 
     /// Loads a module from the bytes of a PE image. Dependencies are not resolved.
@@ -169,6 +194,17 @@ impl Module {
 
     /// Like [`Module::from_metadata`] with explicit [`ModuleLoadOptions`].
     pub fn from_metadata_with_options(
+        metadata: &Metadata,
+        options: ModuleLoadOptions,
+    ) -> Result<Self> {
+        let mut module = Self::from_metadata_without_image(metadata, options)?;
+        module.image = metadata.data.to_vec();
+        Ok(module)
+    }
+
+    /// [`from_metadata_with_options`](Self::from_metadata_with_options), leaving
+    /// [`image`](Self::image) empty for the caller to fill.
+    fn from_metadata_without_image(
         metadata: &Metadata,
         options: ModuleLoadOptions,
     ) -> Result<Self> {
@@ -209,7 +245,7 @@ impl Module {
             resources,
             entry_point,
             runtime_version: metadata.version.clone(),
-            image: metadata.data.to_vec(),
+            image: Vec::new(),
             cor20: metadata.cor20_header.clone(),
             dependencies: Dependencies::default(),
             kind: super::super::ModuleKind::of_image(&metadata.pe_image.pe),
