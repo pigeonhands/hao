@@ -1,5 +1,4 @@
-//! Hook and call into a Unity Il2Cpp game from inside its process, the way
-//! MelonLoader mods do.
+//! Hook and call into a Unity Il2Cpp game from inside its process.
 //!
 //! A mod is a `cdylib` loaded into the game (on Linux with `LD_PRELOAD`).
 //! [`on_init`] runs once the game's Il2Cpp runtime has started, and from there
@@ -72,6 +71,10 @@ pub use typed::{
     element, HookCallback, Il2CppString, Il2CppValue, MethodArgs, Object, Original, Parameter,
     Signature, SystemType, TypeInfo, ValueCheck,
 };
+
+/// Where a managed array's elements start, from the array object's address:
+/// after its header (class, monitor, bounds and length, a pointer each).
+pub const ARRAY_HEADER_SIZE: usize = 4 * std::mem::size_of::<usize>();
 
 /// The hidden last argument of every Il2Cpp method (`const MethodInfo*`).
 pub type MethodInfo = Ptr;
@@ -309,12 +312,10 @@ impl Il2Cpp {
         if array.is_null() {
             return Err(Error::NotFound("could not allocate a byte[]".into()));
         }
-        // Array elements follow the header (object header, bounds, length): 4 pointers.
-        let base = 4 * std::mem::size_of::<usize>();
         unsafe {
             std::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),
-                (array as *mut u8).add(base),
+                (array as *mut u8).add(ARRAY_HEADER_SIZE),
                 bytes.len(),
             );
         }

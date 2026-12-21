@@ -2,7 +2,9 @@
 
 use std::sync::LazyLock;
 
-use hao_il2cpp_runtime::{Il2CppString, Il2CppValue, Object, Result, SystemType, TypeInfo};
+use hao_il2cpp_runtime::{
+    Il2CppString, Il2CppValue, Object, Result, SystemType, TypeInfo, ARRAY_HEADER_SIZE,
+};
 
 use crate::{
     binding::unity_class,
@@ -178,13 +180,10 @@ fn read_object_array<T: ComponentType>(array: Object) -> Vec<T> {
         return Vec::new();
     };
     let length = unsafe { (il2cpp.api().il2cpp_array_length)(array.as_ptr()) };
-    // Elements follow the array header (object header, bounds, length): 4 pointers.
-    let base = 4 * std::mem::size_of::<usize>();
     (0..length)
         .map(|i| {
-            T::from_object(unsafe {
-                hao_il2cpp_runtime::read_field(array, base + i * std::mem::size_of::<usize>())
-            })
+            let offset = ARRAY_HEADER_SIZE + i * std::mem::size_of::<usize>();
+            T::from_object(unsafe { hao_il2cpp_runtime::read_field(array, offset) })
         })
         .collect()
 }
