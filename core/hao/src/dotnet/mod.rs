@@ -9,6 +9,9 @@ pub mod il;
 pub mod md;
 pub mod metadata;
 pub mod module;
+#[cfg(feature = "native")]
+#[cfg_attr(docsrs, doc(cfg(feature = "native")))]
+pub mod native_signature;
 pub mod signature;
 mod writer;
 

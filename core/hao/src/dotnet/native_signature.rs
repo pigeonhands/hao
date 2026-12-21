@@ -1,0 +1,451 @@
+//! The native signature a method's compiled code is called with.
+//!
+//! A JIT-compiled (or AOT-compiled) managed method is a native function: it
+//! takes its arguments in the platform's calling convention, `this` first
+//! for an instance method. (An unmanaged signature, such as a function
+//! pointer's, uses the convention it names.) [`Method::native_signature`] describes that
+//! function as a [`native::Signature`], so native code can call or hook it
+//! with no hand-written type list:
+//!
+//! | Managed type | Native type |
+//! |---|---|
+//! | `bool`, `char` | `U8`, `U16` |
+//! | `sbyte` … `ulong`, `float`, `double` | the integer or float of that width |
+//! | `nint`, `nuint` | `isize`, `usize` |
+//! | a class, `string`, `object`, an array, `T*`, `ref T`, a function pointer | `Pointer` |
+//! | an enum | its underlying integer |
+//! | a struct | a [`native::Struct`] of its instance fields, in order |
+//!
+//! A struct's fields are laid out as C lays them out, which is how the
+//! runtime lays out a sequential struct of these types. A layout the runtime
+//! chooses itself, or one C can't express, fails with
+//! [`HaoError::NotNative`] rather than describing the struct wrongly:
+//!
+//! - an auto-layout struct with more than one field;
+//! - a struct that holds an object reference next to fields that aren't
+//!   pointer-sized (the runtime reorders such a struct's fields);
+//! - an explicit layout whose offsets aren't the C ones (a union, say);
+//! - a `Pack` or `Size` that changes the C layout (other than `Pack = 1`).
+//!
+//! A generic struct is laid out with its type arguments. A method of a
+//! generic type or a generic method, whose own signature uses type
+//! parameters, fails: its compiled code is shared between instantiations and
+//! takes a hidden argument for them.
+//!
+//! ```
+//! use hao::dotnet::entries::{Field, Method, TypeDef, TypeDefOrRef};
+//! use hao::dotnet::md::streams::tables_stream::{FieldFlags, MethodFlags, TypeAttributes};
+//! use hao::dotnet::signature::{FieldSig, MethodSig, SignatureFlags, TypeSig};
+//! use hao::prelude::*;
+//! use hao::prelude::well_known::SystemType;
+//! use native::{Struct, Type};
+//!
+//! let mut module = Module::new("Game", ModuleKind::Dll, TargetRuntime::NetCore(9));
+//! // struct Vector3 { float x, y, z; }
+//! let value_type = module.corlib_type(SystemType::ValueType).unwrap();
+//! let vector3 = module.add_type(TypeDef::new(
+//!     TypeAttributes::Public | TypeAttributes::SequentialLayout,
+//!     "Game",
+//!     "Vector3",
+//!     Some(value_type),
+//! ));
+//! for name in ["x", "y", "z"] {
+//!     TypeDef::add_field(&vector3, Field::new(FieldFlags::Public, name, FieldSig::new(TypeSig::FLOAT32)));
+//! }
+//! // void Teleport(Vector3 position, int flags), an instance method
+//! let mut signature = MethodSig::new_static(TypeSig::VOID, vec![
+//!     TypeSig::ValueType(TypeDefOrRef::TypeDef(vector3.clone())),
+//!     TypeSig::INT32,
+//! ]);
+//! signature.flags |= SignatureFlags::HAS_THIS;
+//! let teleport = Method::new(MethodFlags::Public, "Teleport", signature);
+//!
+//! let native = teleport.native_signature().unwrap();
+//! let vector3 = Struct::builder().fields([Type::F32, Type::F32, Type::F32]).build();
+//! assert_eq!(native.args(), [Type::Pointer, vector3.into(), Type::I32]);
+//! assert_eq!(native.ret(), &Type::Void);
+//! ```
+
+use native::abi::{CallPlan, Flavor, RetPlan};
+use native::{CallConv, DataModel, Signature, Struct, Type};
+
+use crate::dotnet::entries::type_sig_name::type_sig_full_name;
+use crate::dotnet::entries::{Method, TypeDefOrRef};
+use crate::dotnet::md::streams::tables_stream::{FieldFlags, TypeAttributes};
+use crate::dotnet::signature::{
+    CallingConvention, MethodSig, PrimitiveType, SignatureFlags, TypeSig,
+};
+use crate::error::{HaoError, Result};
+
+/// How deep structs may nest in one another before a cycle is assumed.
+const MAX_NESTING: usize = 32;
+
+impl Method {
+    /// The native signature this method's compiled code is called with, in
+    /// the platform's convention: see the [module docs](self).
+    pub fn native_signature(&self) -> Result<Signature> {
+        self.signature
+            .native_signature()
+            .map_err(|error| match error {
+                HaoError::NotNative { type_name, reason } if type_name.is_empty() => {
+                    HaoError::NotNative {
+                        type_name: self.name.clone(),
+                        reason,
+                    }
+                }
+                other => other,
+            })
+    }
+}
+
+impl MethodSig {
+    /// The native signature of a method with this signature, in the
+    /// platform's convention: `this` (for an instance method) is a pointer
+    /// argument before the others. See [`Method::native_signature`].
+    pub fn native_signature(&self) -> Result<Signature> {
+        let not_native = |reason: &str| HaoError::NotNative {
+            type_name: String::new(),
+            reason: reason.to_owned(),
+        };
+        if self.flags.contains(SignatureFlags::GENERIC) {
+            return Err(not_native(
+                "a generic method's compiled code takes a hidden argument for its type arguments",
+            ));
+        }
+        if !self.varargs.is_empty() {
+            return Err(not_native("a vararg call site has no fixed signature"));
+        }
+        let has_this = self.flags.contains(SignatureFlags::HAS_THIS)
+            && !self.flags.contains(SignatureFlags::EXPLICIT_THIS);
+        let mut args = Vec::with_capacity(self.params.len() + usize::from(has_this));
+        if has_this {
+            args.push(Type::Pointer);
+        }
+        for param in &self.params {
+            args.push(param.native_type()?);
+        }
+        let conv = match self.calling_convention {
+            CallingConvention::Default | CallingConvention::C => {
+                if cfg!(target_arch = "x86") && self.calling_convention == CallingConvention::C {
+                    CallConv::Cdecl
+                } else {
+                    CallConv::default()
+                }
+            }
+            CallingConvention::StdCall if cfg!(target_arch = "x86") => CallConv::Stdcall,
+            CallingConvention::ThisCall if cfg!(target_arch = "x86") => CallConv::Thiscall,
+            CallingConvention::FastCall if cfg!(target_arch = "x86") => CallConv::Fastcall,
+            // On x86-64 every one of these is the platform's convention, as
+            // an unmanaged function pointer's default is everywhere.
+            CallingConvention::StdCall
+            | CallingConvention::ThisCall
+            | CallingConvention::FastCall
+            | CallingConvention::Unmanaged => CallConv::default(),
+            CallingConvention::VarArg => {
+                return Err(not_native("a vararg method has no fixed signature"));
+            }
+            CallingConvention::Field
+            | CallingConvention::LocalSig
+            | CallingConvention::Property
+            | CallingConvention::GenericInst
+            | CallingConvention::NativeVarArg => {
+                return Err(not_native("not a method signature"));
+            }
+        };
+        let signature = Signature::builder()
+            .conv(conv)
+            .args(args)
+            .ret(self.ret.native_type()?)
+            .build()
+            .map_err(|e| not_native(&e.to_string()))?;
+        // The runtime passes `this` before a hidden return pointer; C, which
+        // `native` follows, passes the return pointer first.
+        if has_this
+            && matches!(
+                CallPlan::new(&signature, Flavor::host()).ret,
+                RetPlan::Indirect { .. }
+            )
+        {
+            return Err(not_native(
+                "an instance method returning a struct through a hidden pointer passes `this` first, which a native signature can't express",
+            ));
+        }
+        Ok(signature)
+    }
+}
+
+impl TypeSig {
+    /// The native type a value of this type is passed as: see the
+    /// [module docs](crate::dotnet::native_signature).
+    pub fn native_type(&self) -> Result<Type> {
+        native_type(self, &[], 0)
+    }
+}
+
+/// `ty`'s native type, where `Var(i)` is `generic_args[i]`.
+fn native_type(ty: &TypeSig, generic_args: &[TypeSig], depth: usize) -> Result<Type> {
+    let not_native = |reason: &str| HaoError::NotNative {
+        type_name: type_sig_full_name(ty, &|named| named.full_name()),
+        reason: reason.to_owned(),
+    };
+    Ok(match ty {
+        TypeSig::Primitive(primitive) => match primitive {
+            PrimitiveType::Void => Type::Void,
+            PrimitiveType::Boolean => Type::U8,
+            PrimitiveType::Char => Type::U16,
+            PrimitiveType::I1 => Type::I8,
+            PrimitiveType::U1 => Type::U8,
+            PrimitiveType::I2 => Type::I16,
+            PrimitiveType::U2 => Type::U16,
+            PrimitiveType::I4 => Type::I32,
+            PrimitiveType::U4 => Type::U32,
+            PrimitiveType::I8 => Type::I64,
+            PrimitiveType::U8 => Type::U64,
+            PrimitiveType::R4 => Type::F32,
+            PrimitiveType::R8 => Type::F64,
+            PrimitiveType::I => Type::isize(),
+            PrimitiveType::U => Type::usize(),
+            PrimitiveType::String | PrimitiveType::Object => Type::Pointer,
+            PrimitiveType::TypedByRef => {
+                return Err(not_native("a TypedReference has no native layout"));
+            }
+        },
+        TypeSig::Class(_)
+        | TypeSig::Ptr(_)
+        | TypeSig::ByRef(_)
+        | TypeSig::SzArray(_)
+        | TypeSig::Array { .. }
+        | TypeSig::FnPtr(_) => Type::Pointer,
+        TypeSig::Pinned(inner) | TypeSig::Modified { ty: inner, .. } => {
+            native_type(inner, generic_args, depth)?
+        }
+        TypeSig::ValueType(value_type) => struct_type(value_type, &[], depth)?,
+        TypeSig::GenericInst { generic, args } => match &**generic {
+            TypeSig::Class(_) => Type::Pointer,
+            TypeSig::ValueType(value_type) => {
+                // The arguments are in this context; the fields see them as
+                // their own `Var`s.
+                let args: Vec<TypeSig> = args
+                    .iter()
+                    .map(|arg| substitute(arg, generic_args))
+                    .collect();
+                struct_type(value_type, &args, depth)?
+            }
+            _ => return Err(not_native("not a generic class or struct")),
+        },
+        TypeSig::Var(index) => match generic_args.get(*index as usize) {
+            Some(arg) => native_type(arg, &[], depth)?,
+            None => {
+                return Err(not_native(
+                    "a type parameter: the compiled code is shared between instantiations",
+                ));
+            }
+        },
+        TypeSig::MVar(_) => {
+            return Err(not_native(
+                "a method type parameter: the compiled code is shared between instantiations",
+            ));
+        }
+    })
+}
+
+/// `ty` with each `Var(i)` replaced by `generic_args[i]`, where there is one.
+fn substitute(ty: &TypeSig, generic_args: &[TypeSig]) -> TypeSig {
+    let boxed = |inner: &TypeSig| Box::new(substitute(inner, generic_args));
+    match ty {
+        TypeSig::Var(index) => generic_args
+            .get(*index as usize)
+            .cloned()
+            .unwrap_or_else(|| ty.clone()),
+        TypeSig::GenericInst { generic, args } => TypeSig::GenericInst {
+            generic: boxed(generic),
+            args: args
+                .iter()
+                .map(|arg| substitute(arg, generic_args))
+                .collect(),
+        },
+        TypeSig::Pinned(inner) => TypeSig::Pinned(boxed(inner)),
+        TypeSig::Modified {
+            required,
+            modifier,
+            ty: inner,
+        } => TypeSig::Modified {
+            required: *required,
+            modifier: modifier.clone(),
+            ty: boxed(inner),
+        },
+        // Everything else is passed as itself (a pointer stays a pointer
+        // whatever it points to).
+        TypeSig::Primitive(_)
+        | TypeSig::ValueType(_)
+        | TypeSig::Class(_)
+        | TypeSig::Ptr(_)
+        | TypeSig::ByRef(_)
+        | TypeSig::SzArray(_)
+        | TypeSig::Array { .. }
+        | TypeSig::MVar(_)
+        | TypeSig::FnPtr(_) => ty.clone(),
+    }
+}
+
+/// The native type of the value type `value_type`, instantiated with
+/// `generic_args`: an enum's underlying integer, or a struct of its
+/// instance fields.
+fn struct_type(value_type: &TypeDefOrRef, generic_args: &[TypeSig], depth: usize) -> Result<Type> {
+    let type_name = value_type.full_name();
+    let not_native = |reason: String| HaoError::NotNative {
+        type_name: type_name.clone(),
+        reason,
+    };
+    if depth > MAX_NESTING {
+        return Err(not_native("its fields nest too deeply".to_owned()));
+    }
+    let definition = value_type.resolve().ok_or_else(|| {
+        not_native(
+            "its definition isn't loaded (load its assembly with the module's dependencies)"
+                .to_owned(),
+        )
+    })?;
+    let definition = definition.get();
+    if definition.is_enum() {
+        let underlying = definition
+            .enum_underlying_field()
+            .ok_or_else(|| not_native("an enum with no underlying field".to_owned()))?;
+        let underlying = underlying.get().signature.ty.clone();
+        return native_type(&underlying, &[], depth + 1);
+    }
+    let fields: Vec<TypeSig> = definition
+        .fields
+        .iter()
+        .map(|field| field.get())
+        .filter(|field| {
+            !field
+                .flags
+                .intersects(FieldFlags::Static | FieldFlags::Literal)
+        })
+        .map(|field| field.signature.ty.clone())
+        .collect();
+    let offsets: Vec<Option<u32>> = definition
+        .fields
+        .iter()
+        .map(|field| field.get())
+        .filter(|field| {
+            !field
+                .flags
+                .intersects(FieldFlags::Static | FieldFlags::Literal)
+        })
+        .map(|field| field.offset)
+        .collect();
+    if fields.is_empty() {
+        // An empty struct is one byte.
+        return Ok(Struct::builder().field(Type::U8).build().into());
+    }
+    let field_types = fields
+        .iter()
+        .map(|field| native_type(field, generic_args, depth + 1))
+        .collect::<Result<Vec<_>>>()?;
+
+    let layout = definition.flags & TypeAttributes::LayoutMask;
+    if layout == TypeAttributes::AutoLayout && field_types.len() > 1 {
+        return Err(not_native(
+            "an auto-layout struct: the runtime chooses its field order".to_owned(),
+        ));
+    }
+    let pointer_size = Type::Pointer.layout(DataModel::host()).size;
+    let holds_reference = fields
+        .iter()
+        .any(|field| holds_reference(field, generic_args, depth + 1));
+    let all_pointer_sized = field_types.iter().all(|ty| {
+        !matches!(ty, Type::Struct(_)) && ty.layout(DataModel::host()).size == pointer_size
+    });
+    if holds_reference && !all_pointer_sized {
+        return Err(not_native(
+            "it holds an object reference among other fields, so the runtime chooses its field order"
+                .to_owned(),
+        ));
+    }
+
+    let class_layout = definition.class_layout.as_ref();
+    let pack = class_layout.map_or(0, |layout| layout.packing_size);
+    let mut builder = Struct::builder().fields(field_types);
+    if pack == 1 {
+        builder = builder.packed();
+    }
+    let native_struct = builder.build();
+    let native_layout = native_struct.layout(DataModel::host());
+    if pack > 1 && usize::from(pack) < native_layout.align {
+        return Err(not_native(format!("`Pack = {pack}` lays it out unlike C")));
+    }
+    let class_size = class_layout.map_or(0, |layout| layout.class_size);
+    if class_size != 0 && class_size as usize != native_layout.size {
+        let size = class_size;
+        return Err(not_native(format!(
+            "`Size = {size}` makes it larger than its fields ({} bytes)",
+            native_layout.size
+        )));
+    }
+    if layout == TypeAttributes::ExplicitLayout {
+        let matches_c = offsets
+            .iter()
+            .zip(&native_layout.offsets)
+            .all(|(explicit, natural)| explicit.map(|offset| offset as usize) == Some(*natural));
+        if !matches_c {
+            return Err(not_native(
+                "its explicit field offsets aren't the C layout (a union, or padding)".to_owned(),
+            ));
+        }
+    }
+    Ok(native_struct.into())
+}
+
+/// Whether a field of type `ty` holds an object reference the garbage
+/// collector tracks, itself or in a struct's fields.
+fn holds_reference(ty: &TypeSig, generic_args: &[TypeSig], depth: usize) -> bool {
+    if depth > MAX_NESTING {
+        return false;
+    }
+    let struct_holds_reference = |value_type: &TypeDefOrRef, args: &[TypeSig]| {
+        value_type.resolve().is_some_and(|definition| {
+            let definition = definition.get();
+            !definition.is_enum()
+                && definition
+                    .fields
+                    .iter()
+                    .map(|field| field.get())
+                    .filter(|field| {
+                        !field
+                            .flags
+                            .intersects(FieldFlags::Static | FieldFlags::Literal)
+                    })
+                    .any(|field| holds_reference(&field.signature.ty, args, depth + 1))
+        })
+    };
+    match ty {
+        TypeSig::Primitive(PrimitiveType::String | PrimitiveType::Object)
+        | TypeSig::Class(_)
+        | TypeSig::SzArray(_)
+        | TypeSig::Array { .. }
+        | TypeSig::ByRef(_) => true,
+        TypeSig::ValueType(value_type) => struct_holds_reference(value_type, &[]),
+        TypeSig::GenericInst { generic, args } => match &**generic {
+            TypeSig::ValueType(value_type) => {
+                let args: Vec<TypeSig> = args
+                    .iter()
+                    .map(|arg| substitute(arg, generic_args))
+                    .collect();
+                struct_holds_reference(value_type, &args)
+            }
+            _ => true,
+        },
+        TypeSig::Var(index) => generic_args
+            .get(*index as usize)
+            .is_some_and(|arg| holds_reference(arg, &[], depth + 1)),
+        TypeSig::Pinned(inner) | TypeSig::Modified { ty: inner, .. } => {
+            holds_reference(inner, generic_args, depth)
+        }
+        TypeSig::Primitive(_) | TypeSig::Ptr(_) | TypeSig::FnPtr(_) | TypeSig::MVar(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;
