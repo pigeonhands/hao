@@ -39,29 +39,12 @@ mod value_methods;
 pub use runtime_methods::*;
 pub use value_methods::*;
 
-/// Whether the signature type `sig` is the registry type `ty`: a class or value
-/// type of that namespace and name, its generic arity (`` List`1 ``) ignored.
-/// The derived `matches_params` of a method registry compares named parameter
-/// types with it.
+/// Whether the signature type `sig` is the registry type `ty`; the derived
+/// `matches_params` of a method registry compares named parameter types with
+/// it. See [`TypeSig::names_type`](crate::dotnet::signature::TypeSig::names_type).
 #[doc(hidden)]
 pub fn sig_names_type(sig: &crate::dotnet::signature::TypeSig, ty: impl TypeName) -> bool {
-    use crate::dotnet::signature::TypeSig;
-    let (namespace, name) = ty.type_name();
-    // Custom modifiers (`modopt(IsConst) string`) don't change the type named.
-    let sig = sig.unmodified();
-    // A primitive is encoded as its element type, not a named reference.
-    if let TypeSig::Primitive(primitive) = sig {
-        return namespace == "System"
-            && (primitive.clr_name() == Some(&*name)
-                || (*primitive == crate::dotnet::signature::PrimitiveType::Void
-                    && name == "Void"));
-    }
-    let (TypeSig::Class(t) | TypeSig::ValueType(t)) = sig else {
-        return false;
-    };
-    // A generic type's arity suffix (`Func`2`) is on both names, or neither.
-    let without_arity = |name: &str| name.split('`').next().unwrap_or_default().to_owned();
-    t.namespace() == *namespace && without_arity(&t.name()) == without_arity(&name)
+    sig.names_type(ty)
 }
 
 /// `sig` with a named `System` primitive (`System.Int32`, `System.String`,

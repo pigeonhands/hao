@@ -26,6 +26,7 @@
 
 mod compare;
 mod reader;
+mod well_known;
 mod writer;
 
 pub use compare::SigComparer;
