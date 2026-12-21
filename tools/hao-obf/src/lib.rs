@@ -49,6 +49,7 @@ pub mod protections;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 pub mod rng;
+mod unique_names;
 
 pub use error::{Error, Result};
 pub use pipeline::Scope;
@@ -283,16 +284,21 @@ impl Obfuscator {
         if self.mark {
             marker::mark(module)?;
         }
-        let mut cx = Context::new(module, self.seed, progress);
-        let protections: Vec<(&dyn Protection, &Scope)> = self
-            .protections
-            .iter()
-            .map(|r| (r.protection.as_ref(), &r.scope))
-            .collect();
-        pipeline::run_all(&mut cx, &protections)?;
-        Ok(Report {
-            symbols: cx.symbols,
-        })
+        let symbols = {
+            let mut cx = Context::new(module, self.seed, progress);
+            let protections: Vec<(&dyn Protection, &Scope)> = self
+                .protections
+                .iter()
+                .map(|r| (r.protection.as_ref(), &r.scope))
+                .collect();
+            pipeline::run_all(&mut cx, &protections)?;
+            cx.symbols
+        };
+        // Every protection injects runtime types with fixed names; a run over
+        // already-obfuscated input would inject colliding ones. Make them
+        // unique again — a no-op when there was nothing to collide with.
+        unique_names::make_top_level_names_unique(module);
+        Ok(Report { symbols })
     }
 
     /// Writes `module`, applying any write-side hooks the protections provide
