@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 
 use super::{macros::widen_short_branches, reader::*, stack::compute_max_stack, *};
+use crate::dotnet::signature::{MethodSig, TypeSig};
 use crate::error::{HaoError, Result};
 
 pub(crate) trait BodyEncoder {
@@ -346,6 +347,7 @@ fn fix_operand_forms(instructions: &[Instruction]) -> Result<Cow<'_, [Instructio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dotnet::entries::TypeDefOrRef;
 
     #[test]
     fn fix_operand_forms_borrows_when_nothing_changes() {

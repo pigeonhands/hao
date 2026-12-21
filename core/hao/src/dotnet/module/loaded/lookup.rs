@@ -1,0 +1,416 @@
+//! Querying and editing a loaded [`Module`]'s contents: names, type and member
+//! iteration, type resolution, and manifest resources.
+
+use super::*;
+use crate::dotnet::md::streams::tables_stream::ManifestResourceFlags;
+
+impl Module {
+    /// The module's file name, e.g. `Example.dll`.
+    pub fn name(&self) -> String {
+        self.module.get().name.clone()
+    }
+
+    /// The kind of image this module is (`Dll`/`Console`/`Windows`), which sets
+    /// the PE subsystem when written.
+    pub fn kind(&self) -> super::super::ModuleKind {
+        self.kind
+    }
+
+    /// The assembly's simple name: the assembly-definition name if present,
+    /// otherwise the module file name with its extension stripped.
+    pub fn assembly_name(&self) -> String {
+        if let Some(assembly) = &self.assembly {
+            return assembly.get().name.clone();
+        }
+        let name = self.name();
+        name.rsplit_once('.')
+            .map(|(stem, _)| stem.to_string())
+            .unwrap_or(name)
+    }
+
+    /// All types including nested ones, depth first, as a lazy iterator — walked
+    /// without collecting into a `Vec`, so callers that only need some of them (or
+    /// want to iterate repeatedly) don't pay for the whole walk each time. See
+    /// [`all_types`](Self::all_types) for the collected form.
+    pub fn iter_types(&self) -> NestedTypes {
+        NestedTypes {
+            stack: self.types.iter().rev().cloned().collect(),
+            seen: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Each nested type's enclosing type as [`iter_types`](Self::iter_types)
+    /// walks them, keyed by entry key: the type whose `nested_types` list it was
+    /// first reached through. Top-level types (and types first reached as
+    /// top-level ones) have no entry. This, not the `declaring_type`
+    /// back-reference, is what the writer emits as `NestedClass` rows, so the
+    /// written nesting always matches the walked type list.
+    pub(crate) fn enclosing_types(&self) -> std::collections::HashMap<usize, Entry<TypeDef>> {
+        let mut enclosing = std::collections::HashMap::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<(Entry<TypeDef>, Option<Entry<TypeDef>>)> =
+            self.types.iter().rev().map(|t| (t.clone(), None)).collect();
+        while let Some((ty, parent)) = stack.pop() {
+            if !seen.insert(ty.key()) {
+                continue;
+            }
+            let nested = ty.get().nested_types.clone();
+            stack.extend(nested.into_iter().rev().map(|n| (n, Some(ty.clone()))));
+            if let Some(parent) = parent {
+                enclosing.insert(ty.key(), parent);
+            }
+        }
+        enclosing
+    }
+
+    /// Fields of every type (nested included), lazily. The collected form is
+    /// [`all_fields`](Self::all_fields).
+    pub fn iter_fields(&self) -> impl Iterator<Item = Entry<Field>> {
+        self.iter_types().flat_map(|t| t.get().fields.clone())
+    }
+
+    /// Methods of every type (nested included), lazily. The collected form is
+    /// [`all_methods`](Self::all_methods).
+    pub fn iter_methods(&self) -> impl Iterator<Item = Entry<Method>> {
+        self.iter_types().flat_map(|t| t.get().methods.clone())
+    }
+
+    /// All types including nested ones, depth first.
+    pub fn all_types(&self) -> Vec<Entry<TypeDef>> {
+        self.iter_types().collect()
+    }
+
+    /// Fields of every type, nested ones included.
+    pub fn all_fields(&self) -> Vec<Entry<Field>> {
+        self.iter_fields().collect()
+    }
+
+    /// Methods of every type, nested ones included.
+    pub fn all_methods(&self) -> Vec<Entry<Method>> {
+        self.iter_methods().collect()
+    }
+
+    /// Every type (nested included) carrying an attribute of type `attribute`,
+    /// e.g. all `[Obsolete]` types. Uses
+    /// [`HasCustomAttributes::has_attribute`](crate::dotnet::entries::HasCustomAttributes::has_attribute).
+    pub fn types_with_attribute(&self, attribute: impl TypeName) -> Vec<Entry<TypeDef>> {
+        let (namespace, name) = attribute.type_name();
+        self.iter_types()
+            .filter(|t| t.get().has_attribute((namespace.as_ref(), name.as_ref())))
+            .collect()
+    }
+
+    /// Every method (nested types included) carrying an attribute of type
+    /// `attribute`, e.g. all `[Test]` methods.
+    pub fn methods_with_attribute(&self, attribute: impl TypeName) -> Vec<Entry<Method>> {
+        let (namespace, name) = attribute.type_name();
+        self.iter_methods()
+            .filter(|m| m.get().has_attribute((namespace.as_ref(), name.as_ref())))
+            .collect()
+    }
+
+    /// Finds a top level type by name: any [`TypeName`](crate::dotnet::entries::well_known::TypeName)
+    /// — a [`WellKnown`](crate::dotnet::entries::well_known::WellKnown) value, a
+    /// dotted `"Namespace.Name"` string, or an explicit `(namespace, name)` pair —
+    /// so querying mirrors authoring with
+    /// [`import_type`](crate::Module::import_type).
+    ///
+    /// ```
+    /// # use hao::prelude::*;
+    /// # use hao::prelude::well_known::SystemType;
+    /// let module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// assert!(module.find_type(("Demo", "Missing")).is_none());
+    /// assert!(module.find_type(SystemType::Object).is_none());
+    /// ```
+    pub fn find_type(
+        &self,
+        ty: impl crate::dotnet::entries::well_known::TypeName,
+    ) -> Option<Entry<TypeDef>> {
+        let (namespace, name) = ty.type_name();
+        self.types
+            .iter()
+            .find(|t| t.get().full_name_is((namespace.as_ref(), name.as_ref())))
+            .cloned()
+    }
+
+    /// Like [`Module::find_type`], but also follows type forwarders to other loaded assemblies.
+    pub fn resolve_type(&self, namespace: &str, name: &str) -> Option<Entry<TypeDef>> {
+        self.resolve_type_depth(namespace, name, 0)
+    }
+
+    fn resolve_type_depth(
+        &self,
+        namespace: &str,
+        name: &str,
+        depth: usize,
+    ) -> Option<Entry<TypeDef>> {
+        if let Some(ty) = self.find_type((namespace, name)) {
+            return Some(ty);
+        }
+        if depth > 16 {
+            return None;
+        }
+        let exported = self
+            .exported_types
+            .iter()
+            .find(|e| e.get().namespace == namespace && e.get().name == name)?;
+        match &exported.get().implementation {
+            Some(Implementation::AssemblyRef(asm)) => {
+                let module = asm.get().resolved_module()?;
+                module.resolve_type_depth(namespace, name, depth + 1)
+            }
+            // Another file of this assembly: netmodules are not loaded.
+            Some(Implementation::File(_)) => None,
+            // A nested exported type isn't a top-level name; a missing
+            // implementation is malformed.
+            Some(Implementation::ExportedType(_)) | None => None,
+        }
+    }
+
+    /// The definition a type reference of this module points at. Unlike
+    /// [`TypeRef::resolve`], which only sees the reference, this also follows
+    /// references scoped to this module itself and ones found through this
+    /// module's exported types (no scope). A reference into another module of
+    /// this assembly (a module ref) doesn't resolve, as netmodules aren't loaded.
+    pub fn resolve_type_ref(&self, type_ref: &TypeRef) -> Option<Entry<TypeDef>> {
+        self.resolve_type_ref_depth(type_ref, 0)
+    }
+
+    fn resolve_type_ref_depth(&self, type_ref: &TypeRef, depth: usize) -> Option<Entry<TypeDef>> {
+        match &type_ref.scope {
+            Some(ResolutionScope::Module(_)) | None => {
+                self.resolve_type(&type_ref.namespace, &type_ref.name)
+            }
+            Some(ResolutionScope::TypeRef(parent)) => {
+                if depth > 64 {
+                    return None;
+                }
+                let parent = self.resolve_type_ref_depth(&parent.get(), depth + 1)?;
+                let parent = parent.get();
+                parent
+                    .nested_types
+                    .iter()
+                    .find(|t| t.get().name == type_ref.name)
+                    .cloned()
+            }
+            Some(ResolutionScope::AssemblyRef(_)) => type_ref.resolve(),
+            Some(ResolutionScope::ModuleRef(_)) => None,
+        }
+    }
+
+    /// Finds a type by its full name, using `/` for nested types (`Ns.Outer/Inner`).
+    pub fn find_type_by_full_name(&self, full_name: &str) -> Option<Entry<TypeDef>> {
+        let mut parts = full_name.split('/');
+        let top = parts.next()?;
+        let (namespace, name) = top.rsplit_once('.').unwrap_or(("", top));
+        let mut ty = self.find_type((namespace, name))?;
+        for nested in parts {
+            let next = ty
+                .get()
+                .nested_types
+                .iter()
+                .find(|t| t.get().name == nested)
+                .cloned()?;
+            ty = next;
+        }
+        Some(ty)
+    }
+
+    /// The `<Module>` type holding global fields and methods.
+    pub fn global_type(&self) -> Option<Entry<TypeDef>> {
+        self.types.first().cloned()
+    }
+
+    /// Removes a top-level type (the inverse of
+    /// [`add_type`](crate::Module::add_type)), returning whether it was present.
+    /// Compared by identity. For a nested type use
+    /// [`Entry::<TypeDef>::remove_nested_type`] on its declaring type; references
+    /// to the removed type elsewhere (type refs, signatures) are left untouched.
+    pub fn remove_type(&mut self, ty: &Entry<TypeDef>) -> bool {
+        let before = self.types.len();
+        self.types.retain(|t| !t.ptr_eq(ty));
+        self.types.len() != before
+    }
+
+    /// Adds a manifest resource and returns its handle.
+    pub fn add_resource(&mut self, resource: ManifestResource) -> Entry<ManifestResource> {
+        let resource = Entry::new(resource);
+        self.resources.push(resource.clone());
+        resource
+    }
+
+    /// Adds an embedded resource (its bytes stored in this module's image) and
+    /// returns its handle. Read it back with
+    /// [`embedded_resource`](Self::embedded_resource).
+    pub fn add_embedded_resource(
+        &mut self,
+        name: impl Into<String>,
+        flags: ManifestResourceFlags,
+        bytes: Vec<u8>,
+    ) -> Entry<ManifestResource> {
+        self.add_resource(ManifestResource {
+            flags,
+            name: name.into(),
+            data: ResourceData::Embedded(bytes),
+            custom_attributes: Vec::new(),
+        })
+    }
+
+    /// The manifest resource named `name`, if any.
+    pub fn find_resource(&self, name: &str) -> Option<Entry<ManifestResource>> {
+        self.resources
+            .iter()
+            .find(|r| r.get().name == name)
+            .cloned()
+    }
+
+    /// The bytes of the embedded resource named `name`, or `None` when there is no
+    /// such resource or it is linked (stored in another file/assembly) rather than
+    /// embedded.
+    pub fn embedded_resource(&self, name: &str) -> Option<Vec<u8>> {
+        match &self.find_resource(name)?.get().data {
+            ResourceData::Embedded(bytes) => Some(bytes.clone()),
+            ResourceData::Linked { .. } => None,
+        }
+    }
+
+    /// The bytes of the image this module was loaded from.
+    pub fn original_image(&self) -> &[u8] {
+        &self.image
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::{ModuleKind, TargetRuntime};
+    use crate::dotnet::entries::well_known::SystemType;
+    use crate::dotnet::entries::{Field, Method, TypeDef};
+    use crate::dotnet::il::Emitter;
+    use crate::dotnet::md::streams::tables_stream::{
+        FieldFlags, ManifestResourceFlags, TypeAttributes,
+    };
+    use crate::dotnet::signature::{FieldSig, MethodSig, TypeSig};
+    use crate::Module;
+
+    #[test]
+    fn remove_type_method_and_field_round_trip_and_are_not_written() {
+        let mut module = Module::new("Rm", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+
+        let keep = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Rm",
+            "Keep",
+            Some(object.clone()),
+        ));
+        let drop_ty = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Rm",
+            "Drop",
+            Some(object.clone()),
+        ));
+
+        let kept_field = keep.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "Kept",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let removed_field = keep.add_field(Field::new(
+            FieldFlags::Public | FieldFlags::Static,
+            "Removed",
+            FieldSig { ty: TypeSig::INT32 },
+        ));
+        let removed_method = keep.add_method(
+            Method::public_static("Gone", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+                Emitter::build(|e| {
+                    e.ret();
+                }),
+            ),
+        );
+
+        // add-then-remove round-trips: the entries are gone, present ones stay.
+        assert!(keep.remove_field(&removed_field));
+        assert!(!keep.remove_field(&removed_field)); // second removal is a no-op
+        assert!(keep.remove_method(&removed_method));
+        assert!(module.remove_type(&drop_ty));
+        assert!(!module.remove_type(&drop_ty));
+
+        assert_eq!(keep.get().fields.len(), 1);
+        assert!(keep.get().fields[0].ptr_eq(&kept_field));
+        assert!(keep.get().methods.is_empty());
+        assert!(!module.types.iter().any(|t| t.ptr_eq(&drop_ty)));
+
+        // A written and reloaded module omits them.
+        let written = module.write().unwrap();
+        let reloaded = Module::from_bytes(&written).unwrap();
+        assert!(reloaded.find_type(("Rm", "Keep")).is_some());
+        assert!(reloaded.find_type(("Rm", "Drop")).is_none());
+        let keep = reloaded.find_type(("Rm", "Keep")).unwrap();
+        assert!(keep.get().find_field("Kept").is_some());
+        assert!(keep.get().find_field("Removed").is_none());
+        assert!(keep.get().find_method("Gone").is_none());
+    }
+
+    #[test]
+    fn embedded_resource_round_trips_through_a_write() {
+        let mut module = Module::new("Res", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let bytes = b"hello resource bytes".to_vec();
+        module.add_embedded_resource("greeting.txt", ManifestResourceFlags::Public, bytes.clone());
+
+        // The reader finds it by name; a missing or absent one is `None`.
+        assert_eq!(
+            module.embedded_resource("greeting.txt"),
+            Some(bytes.clone())
+        );
+        assert_eq!(module.embedded_resource("nope"), None);
+
+        // It survives a write + reload.
+        let reloaded = Module::from_bytes(&module.write().unwrap()).unwrap();
+        assert_eq!(reloaded.embedded_resource("greeting.txt"), Some(bytes));
+        assert!(reloaded.find_resource("greeting.txt").is_some());
+    }
+
+    #[test]
+    fn iterators_match_collected_and_filter_by_attribute() {
+        use crate::dotnet::entries::HasCustomAttributes;
+
+        let mut module = Module::new("Q", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let obsolete = module
+            .corlib_attribute(("System", "ObsoleteAttribute"))
+            .unwrap();
+
+        let outer = module.add_type(
+            TypeDef::new(TypeAttributes::Public, "Q", "Outer", Some(object.clone()))
+                .with_attribute(obsolete.clone()),
+        );
+        // A nested type, so the walk has depth.
+        let inner = outer.add_nested_type(TypeDef::new(
+            TypeAttributes::NestedPublic,
+            "",
+            "Inner",
+            Some(object),
+        ));
+        let void = MethodSig::new_static(TypeSig::VOID, vec![]);
+        outer.add_method(
+            Method::public_static("Flagged", void.clone()).with_attribute(obsolete.clone()),
+        );
+        inner.add_method(Method::public_static("Plain", void));
+
+        // The lazy iterators yield exactly what the collected forms do, in order.
+        let iter_types: Vec<_> = module.iter_types().collect();
+        assert_eq!(iter_types, module.all_types());
+        assert!(iter_types.iter().any(|t| t.ptr_eq(&outer)));
+        assert!(iter_types.iter().any(|t| t.ptr_eq(&inner)));
+        assert_eq!(module.iter_methods().count(), module.all_methods().len());
+
+        // The by-attribute filters pick out only the flagged entries.
+        let types = module.types_with_attribute(("System", "ObsoleteAttribute"));
+        assert_eq!(types.len(), 1);
+        assert!(types[0].ptr_eq(&outer));
+
+        let methods = module.methods_with_attribute(("System", "ObsoleteAttribute"));
+        assert_eq!(methods.len(), 1);
+        assert_eq!(methods[0].get().name, "Flagged");
+    }
+}

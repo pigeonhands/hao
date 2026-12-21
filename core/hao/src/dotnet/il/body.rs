@@ -1,0 +1,227 @@
+//! [`MethodBody`] and its [`ExceptionHandler`]s, with in-place editing that
+//! keeps branch targets intact.
+
+use super::*;
+use crate::dotnet::{entries::TypeDefOrRef, signature::TypeSig};
+
+/// What kind of exception handler an [`ExceptionHandler`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[cfg_attr(feature = "reflect", repr(C))]
+pub enum HandlerKind {
+    /// `catch (T)`: runs when the exception is a `T`.
+    Catch(TypeDefOrRef),
+    /// `catch when (...)`: the filter code starts at the label and decides
+    /// whether the handler runs.
+    Filter(Label),
+    /// `finally`: always runs when the protected block exits.
+    Finally,
+    /// `fault`: runs only when the protected block exits by an exception.
+    Fault,
+}
+
+/// A protected region of a method body and its handler. Ranges are
+/// half-open: `try_start..try_end` and `handler_start..handler_end`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct ExceptionHandler {
+    /// The kind of handler, with its catch type or filter.
+    pub kind: HandlerKind,
+    /// First instruction of the `try` block.
+    pub try_start: Label,
+    /// The instruction after the `try` block.
+    pub try_end: Label,
+    /// First instruction of the handler.
+    pub handler_start: Label,
+    /// The instruction after the handler.
+    pub handler_end: Label,
+}
+
+impl ExceptionHandler {
+    /// `"catch"`, `"filter"`, `"finally"` or `"fault"`.
+    pub fn kind_name(&self) -> &'static str {
+        match self.kind {
+            HandlerKind::Catch(_) => "catch",
+            HandlerKind::Filter(_) => "filter",
+            HandlerKind::Finally => "finally",
+            HandlerKind::Fault => "fault",
+        }
+    }
+}
+
+/// The IL code of a method: its locals, instructions and exception handlers.
+///
+/// Build one with [`Emitter`], or edit a loaded one in place with
+/// [`insert`](Self::insert), [`prefix`](Self::prefix), [`postfix`](Self::postfix)
+/// and [`remove`](Self::remove), which keep branch targets pointing at the same
+/// instructions.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct MethodBody {
+    /// The deepest the evaluation stack gets. Writing computes it again and uses
+    /// the larger value, so `0` is fine for new bodies.
+    pub max_stack: u16,
+    /// Whether locals start zeroed (`localsinit`). Verifiable code needs it if
+    /// there are locals; [`Emitter::declare_local`] sets it.
+    pub init_locals: bool,
+    /// Local variable types, indexed by `ldloc`/`stloc`.
+    pub locals: Vec<TypeSig>,
+    /// The code. [`Label`]s index into this.
+    pub instructions: Vec<Instruction>,
+    /// `try` regions, innermost first.
+    pub exception_handlers: Vec<ExceptionHandler>,
+    /// Debug information (source lines, local names) for a Portable PDB. `None`
+    /// by default; set it (or use [`Emitter`]'s sequence-point helpers) to make
+    /// the written module debuggable. It never affects the emitted IL.
+    pub debug: Option<MethodDebug>,
+}
+
+impl MethodBody {
+    fn remap_labels(&mut self, remap: impl Fn(usize) -> usize) {
+        let f = |l: &mut Label| l.0 = remap(l.0);
+        for instruction in &mut self.instructions {
+            match &mut instruction.operand {
+                Operand::Target(t) => f(t),
+                Operand::Switch(targets) => targets.iter_mut().for_each(f),
+                _ => {}
+            }
+        }
+        for h in &mut self.exception_handlers {
+            f(&mut h.try_start);
+            f(&mut h.try_end);
+            f(&mut h.handler_start);
+            f(&mut h.handler_end);
+            if let HandlerKind::Filter(start) = &mut h.kind {
+                f(start);
+            }
+        }
+        // Keep debug info pinned to the same instructions across edits.
+        if let Some(debug) = &mut self.debug {
+            for sp in &mut debug.sequence_points {
+                sp.instruction = remap(sp.instruction);
+            }
+            for scope in &mut debug.scopes {
+                scope.start = remap(scope.start);
+                scope.end = remap(scope.end);
+            }
+        }
+    }
+
+    /// Inserts instructions before `index`. Branches and exception ranges that
+    /// pointed at `index` or later keep pointing at the same instructions.
+    pub fn insert(&mut self, index: usize, instructions: impl IntoIterator<Item = Instruction>) {
+        let new: Vec<Instruction> = instructions.into_iter().collect();
+        let count = new.len();
+        self.remap_labels(|l| if l >= index { l + count } else { l });
+        self.instructions.splice(index..index, new);
+    }
+
+    /// Runs `instructions` when the method starts, before its original code.
+    pub fn prefix(&mut self, instructions: impl IntoIterator<Item = Instruction>) {
+        self.insert(0, instructions);
+    }
+
+    /// Runs the instructions from `postfix` before every `ret`, with the return
+    /// value (if any) on the stack; they must leave the value to return. Branches
+    /// to a `ret` run the postfix too.
+    pub fn postfix(&mut self, postfix: impl Fn() -> Vec<Instruction>) {
+        let rets: Vec<usize> = (0..self.instructions.len())
+            .filter(|&i| self.instructions[i].opcode == OpCode::Ret)
+            .collect();
+        for ret in rets.into_iter().rev() {
+            let mut code = postfix().into_iter();
+            let Some(first) = code.next() else { return };
+            // The `ret` becomes the postfix's first instruction, so branches to it run the postfix.
+            self.instructions[ret] = first;
+            self.insert(ret + 1, code.chain([Instruction::ret()]));
+        }
+    }
+
+    /// Removes the instruction at `index`. Branches to it now target the next instruction.
+    pub fn remove(&mut self, index: usize) -> Instruction {
+        self.remap_labels(|l| if l > index { l - 1 } else { l });
+        self.instructions.remove(index)
+    }
+
+    /// Replaces every operand equal to `from`, returning how many were replaced.
+    pub fn replace_operand(&mut self, from: &Operand, to: Operand) -> usize {
+        let mut count = 0;
+        for instruction in &mut self.instructions {
+            if instruction.operand == *from {
+                instruction.operand = to.clone();
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Index of the first instruction matching `f`.
+    pub fn position(&self, f: impl Fn(&Instruction) -> bool) -> Option<usize> {
+        self.instructions.iter().position(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postfix_runs_before_every_return() {
+        let mut body = MethodBody {
+            instructions: vec![
+                Instruction::ldarg(0),
+                Instruction::new(OpCode::Brtrue_S, Operand::Target(Label(3))),
+                Instruction::ldc_i4(1),
+                Instruction::ret(),
+            ],
+            ..Default::default()
+        };
+        body.postfix(|| vec![Instruction::ldc_i4(5), Instruction::simple(OpCode::Add)]);
+        let opcodes: Vec<OpCode> = body.instructions.iter().map(|i| i.opcode).collect();
+        assert_eq!(
+            opcodes,
+            [
+                OpCode::Ldarg_0,
+                OpCode::Brtrue_S,
+                OpCode::Ldc_I4_1,
+                OpCode::Ldc_I4_5,
+                OpCode::Add,
+                OpCode::Ret
+            ]
+        );
+        // The branch to the old `ret` now runs the postfix.
+        assert_eq!(body.instructions[1].operand, Operand::Target(Label(3)));
+    }
+
+    #[test]
+    fn insert_and_remove_keep_branch_targets() {
+        let mut body = MethodBody {
+            instructions: vec![
+                Instruction::simple(OpCode::Nop),
+                Instruction::new(OpCode::Br_S, Operand::Target(Label(0))),
+                Instruction::simple(OpCode::Ret),
+            ],
+            exception_handlers: vec![ExceptionHandler {
+                kind: HandlerKind::Finally,
+                try_start: Label(0),
+                try_end: Label(2),
+                handler_start: Label(2),
+                handler_end: Label(3),
+            }],
+            ..Default::default()
+        };
+        body.insert(
+            0,
+            [
+                Instruction::simple(OpCode::Ldnull),
+                Instruction::simple(OpCode::Pop),
+            ],
+        );
+        assert_eq!(body.instructions[3].operand, Operand::Target(Label(2)));
+        assert_eq!(body.exception_handlers[0].handler_end, Label(5));
+
+        body.remove(2);
+        assert_eq!(body.instructions[2].operand, Operand::Target(Label(2)));
+        assert_eq!(body.exception_handlers[0].try_start, Label(2));
+    }
+}
