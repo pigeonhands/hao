@@ -1,11 +1,15 @@
-//! Stage 2: basic blocks and the control flow graph.
+//! Stage 2: basic blocks and the control flow graph, read off a
+//! [`BlockGraph`].
 //!
 //! Blocks split at branch targets, after branches, returns and throws, and at
 //! the start and end of every `try`, handler and filter, so each block lies in
 //! exactly one protected region or handler. Exception edges aren't successors:
 //! the structuring stage handles each handler as its own region.
 
-use crate::dotnet::il::{ExceptionHandler, FlowControl, HandlerKind, Instruction, OpCode, Operand};
+use crate::dotnet::il::{
+    cfg::{BlockGraph, BlockId},
+    ExceptionHandler, Instruction,
+};
 
 /// A run of instructions with one entry and one exit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,91 +31,28 @@ pub(crate) struct Cfg {
     pub block_of: Vec<usize>,
 }
 
-fn targets(insn: &Instruction) -> Vec<usize> {
-    match &insn.operand {
-        Operand::Target(t) => vec![t.0],
-        Operand::Switch(ts) => ts.iter().map(|t| t.0).collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// Whether control can continue to the next instruction.
-pub(crate) fn falls_through(op: OpCode) -> bool {
-    !matches!(
-        op.flow_control(),
-        FlowControl::Branch | FlowControl::Return | FlowControl::Throw
-    ) && op != OpCode::Jmp
-}
-
 impl Cfg {
     /// Splits `instructions` into blocks.
     pub fn build(
         instructions: &[Instruction],
         handlers: &[ExceptionHandler],
     ) -> Result<Self, String> {
-        let len = instructions.len();
-        if len == 0 {
-            return Err("the body has no instructions".into());
-        }
-        let mut starts = vec![false; len + 1];
-        starts[0] = true;
-        for (i, insn) in instructions.iter().enumerate() {
-            for t in targets(insn) {
-                if t >= len {
-                    return Err(format!("branch at {i} targets {t}, past the end"));
+        let graph = BlockGraph::from_parts(instructions, handlers).map_err(|e| e.to_string())?;
+        let mut block_of = vec![0; instructions.len()];
+        let blocks = graph
+            .block_ids()
+            .map(|id| {
+                let range = graph[id]
+                    .original_range()
+                    .expect("a freshly built block has a source range");
+                block_of[range.clone()].fill(id.index());
+                Block {
+                    start: range.start,
+                    end: range.end,
+                    succs: graph.successors(id).map(BlockId::index).collect(),
                 }
-                starts[t] = true;
-            }
-            let flow = insn.opcode.flow_control();
-            if matches!(
-                flow,
-                FlowControl::Branch
-                    | FlowControl::CondBranch
-                    | FlowControl::Return
-                    | FlowControl::Throw
-            ) || insn.opcode == OpCode::Jmp
-            {
-                starts[i + 1] = true;
-            }
-        }
-        for h in handlers {
-            let mut labels = vec![h.try_start, h.try_end, h.handler_start, h.handler_end];
-            if let HandlerKind::Filter(f) = h.kind {
-                labels.push(f);
-            }
-            for l in labels {
-                if l.0 > len {
-                    return Err(format!("exception handler label {} is out of range", l.0));
-                }
-                starts[l.0] = true;
-            }
-        }
-
-        let mut blocks = Vec::new();
-        let mut block_of = vec![0; len];
-        let mut start = 0;
-        for i in 1..=len {
-            if starts[i] {
-                for b in &mut block_of[start..i] {
-                    *b = blocks.len();
-                }
-                blocks.push(Block {
-                    start,
-                    end: i,
-                    succs: Vec::new(),
-                });
-                start = i;
-            }
-        }
-
-        for b in 0..blocks.len() {
-            let last = &instructions[blocks[b].end - 1];
-            let mut succs: Vec<usize> = targets(last).into_iter().map(|t| block_of[t]).collect();
-            if falls_through(last.opcode) && blocks[b].end < len {
-                succs.push(b + 1);
-            }
-            blocks[b].succs = succs;
-        }
+            })
+            .collect();
         Ok(Self { blocks, block_of })
     }
 
@@ -133,7 +74,7 @@ impl Cfg {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dotnet::il::Label;
+    use crate::dotnet::il::{HandlerKind, Label, OpCode, Operand};
 
     fn br(op: OpCode, to: usize) -> Instruction {
         Instruction::new(op, Operand::Target(Label(to)))

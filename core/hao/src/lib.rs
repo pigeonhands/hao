@@ -47,8 +47,9 @@
 //! - [`dotnet::entries`]: types, methods, fields and the other metadata entries, as shared
 //!   [`Entry`](dotnet::entries::Entry) handles, plus custom attribute values.
 //! - [`dotnet::signature`]: type and method signatures.
-//! - [`dotnet::il`]: method bodies, opcodes, and the [`Emitter`](dotnet::il::Emitter) for
-//!   building new ones.
+//! - [`dotnet::il`]: method bodies, opcodes, the [`Emitter`](dotnet::il::Emitter) for
+//!   building new ones, and [`BlockGraph`](dotnet::il::cfg::BlockGraph) control-flow graphs for
+//!   rewriting them.
 //! - [`dotnet::module`]: creating modules ([`Module::new`]), importing references and resolving
 //!   assemblies.
 //! - [`dotnet::csharp`]: C#-like output of declarations and IL.

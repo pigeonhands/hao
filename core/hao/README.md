@@ -128,6 +128,9 @@ module.write_to_path("Generated.dll")?;
 (`new_array`, `int_array`), structured control flow (`if_else`, `if_then`, `while_loop`,
 `try_catch`) and `call_native` for calling a native function pointer. To patch an existing
 method, `MethodBody::prefix` runs code at its start and `postfix` before every return.
+For control-flow rewrites, `il::cfg::BlockGraph::from_body` splits a body into basic blocks
+with explicit edges and exception regions; redirect edges, drop unreachable blocks or reorder
+them, and `to_body` lays it back out with every branch and handler boundary recomputed.
 
 A type is filled out with `add_field`/`add_method`/`add_property`/`add_event`/`add_nested_type`
 and emptied again with `remove_field`/`remove_method`/`remove_type`. `GenericParam::new` and
@@ -378,7 +381,7 @@ modules start with a short example. Where to start:
 | [`Module`](https://docs.rs/hao/latest/hao/dotnet/module/struct.Module.html) | load, create, import into and write a module |
 | [`dotnet::entries`](https://docs.rs/hao/latest/hao/dotnet/entries/index.html) | types, methods, fields and the other entries, as [`Entry`] handles; well-known types and methods |
 | [`dotnet::signature`](https://docs.rs/hao/latest/hao/dotnet/signature/index.html) | type and method signatures |
-| [`dotnet::il`](https://docs.rs/hao/latest/hao/dotnet/il/index.html) | method bodies, instructions and the `Emitter` |
+| [`dotnet::il`](https://docs.rs/hao/latest/hao/dotnet/il/index.html) | method bodies, instructions, the `Emitter` and control-flow graphs (`il::cfg`) |
 | [`dotnet::csharp`](https://docs.rs/hao/latest/hao/dotnet/csharp/index.html) | C#-like output |
 | [`prelude`](https://docs.rs/hao/latest/hao/prelude/index.html) | the common imports |
 | [`dotnet::md`](https://docs.rs/hao/latest/hao/dotnet/md/index.html) | the raw metadata tables and heaps, if you need them |
