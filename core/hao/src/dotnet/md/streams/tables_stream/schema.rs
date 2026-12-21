@@ -143,12 +143,49 @@ macro_rules! for_each_metadata_table {
     };
 }
 
-/// A row type of one metadata table: where its table's row count and location
-/// are.
+pub(crate) use for_each_metadata_table;
+
+/// Splits the table list into the tables hao writes and the ones it only
+/// reads, then calls `$callback! { written: [...] read_only: [...] }` with
+/// `(number Variant field RowType rows_accessor rows_mut_accessor "doc")` for
+/// each written table and `(Variant)` for each read-only one. Start it as
+/// `for_each_metadata_table!(split_metadata_tables @split callback [] [])`.
+macro_rules! split_metadata_tables {
+    (@split $callback:ident [$($written:tt)*] [$($read_only:tt)*]) => {
+        $callback! { written: [$($written)*] read_only: [$($read_only)*] }
+    };
+    (@split $callback:ident [$($written:tt)*] [$($read_only:tt)*]
+        $number:literal $variant:ident $flag:ident $field:ident $row:ident $index:ident
+            [write $rows_fn:ident $rows_mut_fn:ident] $doc:literal
+        $(, $($rest:tt)*)?
+    ) => {
+        $crate::dotnet::md::streams::tables_stream::split_metadata_tables! {
+            @split $callback
+            [$($written)* ($number $variant $field $row $rows_fn $rows_mut_fn $doc)]
+            [$($read_only)*]
+            $($($rest)*)?
+        }
+    };
+    (@split $callback:ident [$($written:tt)*] [$($read_only:tt)*]
+        $number:literal $variant:ident $flag:ident $field:ident $row:ident $index:ident
+            [read_only] $doc:literal
+        $(, $($rest:tt)*)?
+    ) => {
+        $crate::dotnet::md::streams::tables_stream::split_metadata_tables! {
+            @split $callback
+            [$($written)*]
+            [$($read_only)* ($variant)]
+            $($($rest)*)?
+        }
+    };
+}
+pub(crate) use split_metadata_tables;
+
+/// A row type of one metadata table: which table it is, and where that table's
+/// row count and location are.
 pub trait MetadataTableRow: Sized {
-    /// The table's number, which is also its bit in the `Valid` and `Sorted`
-    /// masks and the high byte of its tokens.
-    const TABLE_NUMBER: u8;
+    /// The table this is a row of.
+    const TABLE: MetadataTable;
 
     /// The table's row count in `rows`.
     fn rows(rows: &TableRows) -> TableRowCount;
@@ -157,27 +194,53 @@ pub trait MetadataTableRow: Sized {
     fn location(locations: &TableLocations) -> TableLocation;
 }
 
-macro_rules! impl_metadata_table_row {
+macro_rules! table_kinds {
     ($(
         $number:literal $variant:ident $flag:ident $field:ident $row:ident $index:ident
             [$($writer:tt)*] $doc:literal
-    ),* $(,)?) => {$(
-        impl MetadataTableRow for $row {
-            const TABLE_NUMBER: u8 = $number;
+    ),* $(,)?) => {
+        /// One metadata table, e.g. to target a table through the mid-build
+        /// [`MetadataEdit`](crate::dotnet::MetadataEdit) seam (to duplicate its
+        /// last row or override its advertised row count).
+        ///
+        /// hao writes the ECMA-335 tables a module needs. The others (the `Ptr`
+        /// indirection tables, Edit and Continue, the unused processor and OS
+        /// tables, and the Portable PDB tables) it only reads, so a
+        /// `MetadataEdit` sees no rows in them.
+        ///
+        /// This enum is `#[non_exhaustive]`: new tables may be added.
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+        #[non_exhaustive]
+        pub enum MetadataTable {
+            $(#[doc = $doc] $variant,)*
+        }
 
-            fn rows(rows: &TableRows) -> TableRowCount {
-                rows.$field
-            }
-
-            fn location(locations: &TableLocations) -> TableLocation {
-                locations.$field
+        impl MetadataTable {
+            /// The table's number: its bit in the tables stream's `Valid` and
+            /// `Sorted` masks, and the high byte of its tokens.
+            pub const fn number(self) -> u8 {
+                match self {
+                    $(Self::$variant => $number,)*
+                }
             }
         }
-    )*};
-}
-pub(crate) use for_each_metadata_table;
 
-for_each_metadata_table!(impl_metadata_table_row);
+        $(
+            impl MetadataTableRow for $row {
+                const TABLE: MetadataTable = MetadataTable::$variant;
+
+                fn rows(rows: &TableRows) -> TableRowCount {
+                    rows.$field
+                }
+
+                fn location(locations: &TableLocations) -> TableLocation {
+                    locations.$field
+                }
+            }
+        )*
+    };
+}
+for_each_metadata_table!(table_kinds);
 
 #[cfg(test)]
 mod tests {
@@ -193,7 +256,7 @@ mod tests {
             ),* $(,)?) => {$(
                 assert_eq!(
                     TableExistsFlags::$flag.bits(),
-                    1u64 << <$row as MetadataTableRow>::TABLE_NUMBER,
+                    1u64 << <$row as MetadataTableRow>::TABLE.number(),
                     stringify!($row),
                 );
             )*};
