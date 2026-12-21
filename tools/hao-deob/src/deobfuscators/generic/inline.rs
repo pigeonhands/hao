@@ -1,15 +1,16 @@
 //! The `inline` leaf: pure-call result inlining.
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::blocks::Blocks;
-use crate::engine::inline::{inline_calls, PureMethodResolver};
+use crate::engine::inline::{inline_calls, CachedPureMethods};
 
 /// Pure-call inlining: replace a call whose arguments are statically known and
 /// whose callee a resolver recognizes as pure with a load of the result
-/// ([`inline_calls`]). Uses the default [`PureMethodResolver`].
+/// ([`inline_calls`]). Resolves calls as
+/// [`PureMethodResolver`](crate::engine::inline::PureMethodResolver) does.
 #[derive(Default)]
 pub struct Inline {
-    resolver: PureMethodResolver,
+    resolver: CachedPureMethods,
 }
 
 impl Deobfuscator for Inline {
@@ -19,5 +20,9 @@ impl Deobfuscator for Inline {
 
     fn deobfuscate_block(&self, blocks: &mut Blocks) -> bool {
         inline_calls(blocks, &self.resolver)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::EvaluatedCallees
     }
 }

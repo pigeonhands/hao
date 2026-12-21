@@ -7,10 +7,14 @@
 //! This is the seam the constant/string decrypters plug into: a protector-specific
 //! resolver reproduces the decryption, and this pass does the rewriting.
 
+use std::cell::RefCell;
+
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 
 use crate::engine::blocks::Blocks;
+use crate::engine::callees::is_evaluable;
 use crate::engine::emul::Emulator;
+use crate::engine::evaluation_cache::EvaluationCache;
 use crate::engine::interp;
 use crate::engine::value::Value;
 
@@ -135,11 +139,33 @@ impl CallResolver for PureMethodResolver {
     }
 
     fn may_resolve(&self, callee: &MemberToken) -> bool {
-        let MemberToken::Method(method) = callee else {
-            return false;
-        };
-        let method = method.get();
-        method.is_static() && method.body.as_ref().is_some_and(interp::is_interpretable)
+        matches!(callee, MemberToken::Method(method)
+            if method.get().is_static() && is_evaluable(method))
+    }
+}
+
+/// A [`PureMethodResolver`] that remembers what it evaluated: a call repeated
+/// with the same constant arguments is run once, for as long as the bodies the
+/// run could enter stay the same.
+#[derive(Default)]
+pub(crate) struct CachedPureMethods {
+    evaluations: RefCell<EvaluationCache>,
+}
+
+impl CallResolver for CachedPureMethods {
+    fn resolve(&self, callee: &MemberToken, args: &[Value]) -> Option<Value> {
+        let evaluate = || PureMethodResolver.resolve(callee, args);
+        match callee {
+            MemberToken::Method(method) => self
+                .evaluations
+                .borrow_mut()
+                .get_or_evaluate(method, args, evaluate),
+            _ => evaluate(),
+        }
+    }
+
+    fn may_resolve(&self, callee: &MemberToken) -> bool {
+        PureMethodResolver.may_resolve(callee)
     }
 }
 

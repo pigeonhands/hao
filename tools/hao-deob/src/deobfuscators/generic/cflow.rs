@@ -1,6 +1,6 @@
 //! The `cflow` leaf: control-flow simplification.
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::blocks::Blocks;
 use crate::engine::cflow;
 
@@ -16,5 +16,9 @@ impl Deobfuscator for Cflow {
 
     fn deobfuscate_block(&self, blocks: &mut Blocks) -> bool {
         cflow::simplify(blocks)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }

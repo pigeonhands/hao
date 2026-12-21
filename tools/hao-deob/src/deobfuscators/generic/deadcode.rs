@@ -2,7 +2,7 @@
 
 use hao::Module;
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::deadcode;
 use crate::pipeline::Progress;
 use crate::Result;
@@ -19,5 +19,9 @@ impl Deobfuscator for DeadCode {
 
     fn deobfuscate(&mut self, module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
         Ok(deadcode::remove_unreachable_types(module) > 0)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }

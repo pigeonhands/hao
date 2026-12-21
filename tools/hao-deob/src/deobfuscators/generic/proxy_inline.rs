@@ -2,7 +2,7 @@
 
 use hao::Module;
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::proxies;
 use crate::pipeline::Progress;
 use crate::Result;
@@ -18,5 +18,9 @@ impl Deobfuscator for ProxyInline {
 
     fn deobfuscate(&mut self, module: &mut Module, _progress: &mut dyn Progress) -> Result<bool> {
         Ok(proxies::inline_forwarders(module) > 0)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }

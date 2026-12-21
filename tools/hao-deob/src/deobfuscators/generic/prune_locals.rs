@@ -1,6 +1,6 @@
 //! The `prune-locals` leaf: finalizing unreferenced-local + `nop` pruning.
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::blocks::Blocks;
 use crate::engine::locals;
 
@@ -22,5 +22,9 @@ impl Deobfuscator for PruneLocals {
 
     fn in_fixpoint(&self) -> bool {
         false
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }

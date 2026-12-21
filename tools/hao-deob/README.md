@@ -257,7 +257,11 @@ holds an ordered, name-deduped member list and **owns the shared fixpoint**. Eac
 members' block hooks — the block-scoped leaves (`inline`, `mba`, `unflatten`, `cflow`, `cleanup`)
 iterate together until none changes anything, then the finalizing `prune-locals` runs once — and it
 repeats the round to a fixpoint, so one member's work unlocks another's (unpacking exposes strings
-to decrypt, decryption exposes branches to fold). A protector is just a `Group` of the generic
+to decrypt, decryption exposes branches to fold). Later rounds skip a method that settled: every
+leaf declares what its block hook reads (`block_inputs()`: the blocks alone, the static methods they
+call as well, or anything in the module), and the hook runs again only once one of those changed. The
+default, `BlockInputs::Module`, promises nothing, so a custom block hook sees every method in every
+round until you narrow it. A protector is just a `Group` of the generic
 leaves it needs plus a `detect`.
 
 The shared generic engine (unpack → decrypt → the block fixpoint → proxy-inline → dead types) is
@@ -358,7 +362,7 @@ string decryption, the block cleanup, …) plus its own `detect` and any bespoke
   unpacking), `vm` (VM devirtualization), `deadcode` (dead-type removal), `rename` (symbol recovery).
 - `deobfuscators/` — the unified `Deobfuscator` model: one thin leaf per engine algorithm
   (`deobfuscators::generic`), the `Group` combinator and the `simplify_methods` block fixpoint
-  (`deobfuscators::group`), and the per-obfuscator composites (`deobfuscators::protectors`, e.g.
+  (`deobfuscators::group`; the fixpoint itself is `simplify`), and the per-obfuscator composites (`deobfuscators::protectors`, e.g.
   `protectors::confuserex::ConfuserEx`).
 - `pipeline` — the `Pipeline`, the `Detection` outcome, and the `deobfuscate` entry point; the
   `Deobfuscator` trait lives in `deobfuscators`.

@@ -3,7 +3,7 @@
 use hao::dotnet::entries::TypeDef;
 use hao::Module;
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::constants;
 use crate::pipeline::{Progress, ProgressEvent};
 use crate::Result;
@@ -23,6 +23,10 @@ impl Deobfuscator for StringDecrypt {
             progress.event(&ProgressEvent::StringsDecrypted { count });
         }
         Ok(count > 0)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }
 
@@ -45,5 +49,9 @@ impl Deobfuscator for StringDecryptTrusting {
             progress.event(&ProgressEvent::StringsDecrypted { count });
         }
         Ok(count > 0)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }

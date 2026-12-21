@@ -2,7 +2,7 @@
 
 use hao::Module;
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::vm;
 use crate::pipeline::{Detection, Progress, ProgressEvent};
 use crate::Result;
@@ -55,5 +55,9 @@ impl Deobfuscator for VmDevirt {
         // even when no protector cleanup runs.
         vm::remove_interpreter(module);
         Ok(true)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }

@@ -2,7 +2,7 @@
 
 use hao::Module;
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::compressor;
 use crate::pipeline::{Progress, ProgressEvent};
 use crate::Result;
@@ -23,5 +23,9 @@ impl Deobfuscator for Unpack {
             progress.event(&ProgressEvent::AssemblyUnpacked { layers });
         }
         Ok(layers > 0)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }

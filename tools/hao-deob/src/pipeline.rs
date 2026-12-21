@@ -19,9 +19,8 @@
 
 use hao::Module;
 
-use crate::deobfuscators::group::{
-    default_block_leaves, round_limit_event, simplify_methods_reporting,
-};
+use crate::deobfuscators::group::{default_block_leaves, round_limit_event};
+use crate::deobfuscators::simplify::MethodSimplifier;
 use crate::deobfuscators::Deobfuscator;
 use crate::Result;
 
@@ -356,6 +355,8 @@ impl Pipeline {
         });
         let mut runs = vec![0u32; self.deobfuscators.len()];
         let mut round = 0u32;
+        let cleanup_leaves = default_block_leaves();
+        let mut simplifier = MethodSimplifier::default();
         loop {
             let mut changed = false;
             for (r, count) in self.deobfuscators.iter_mut().zip(runs.iter_mut()) {
@@ -375,13 +376,16 @@ impl Pipeline {
                     let name = r.deobfuscator.name().to_owned();
                     progress.event(&ProgressEvent::DeobfuscateBegin { name: name.clone() });
                     let did = r.deobfuscator.deobfuscate(&mut module, progress)?;
+                    // Whatever it reports: a strategy may tidy up without asking
+                    // for another round.
+                    simplifier.module_changed();
                     progress.event(&ProgressEvent::DeobfuscateEnd { name });
                     *count += 1;
                     changed |= did;
                 }
             }
             if self.cleanup {
-                changed |= simplify_methods_reporting(&module, &default_block_leaves(), progress);
+                changed |= simplifier.run(&module, &cleanup_leaves, progress);
             }
             round += 1;
             if !changed {
