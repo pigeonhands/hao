@@ -193,12 +193,6 @@ pub(crate) enum Stmt {
         binding: Ident,
         body: Block,
     },
-    LetArrayIndex {
-        dst: Ident,
-        ty: TypeToken,
-        arr: Ident,
-        idx: Operand,
-    },
     /// `let a: [T] = array(n);` — allocate a single-dimension array of `T` with
     /// `n` elements (`newarr`). `n` is a local or an integer literal.
     LetArrayAlloc {
@@ -336,16 +330,6 @@ pub(crate) enum Stmt {
         result_binding: Option<Ident>,
         body: Block,
     },
-    AssignArrayIndex {
-        x: Ident,
-        arr: Ident,
-        idx: Operand,
-    },
-    ArrayStore {
-        arr: Ident,
-        idx: Operand,
-        val: Operand,
-    },
 }
 
 /// Where a [`Stmt::Bind`] puts its value.
@@ -356,6 +340,10 @@ pub(crate) enum Target {
     Let { dst: Ident, ty: Box<TypeToken> },
     /// `x = ..;` — an existing local.
     Local(Ident),
+    /// `arr[idx] = ..;` — an array element (`stelem`, boxing a value-type
+    /// operand stored into an `[object]` array). The index is boxed to keep
+    /// [`Target`] small.
+    Elem { arr: Ident, idx: Box<Operand> },
     /// `_ = ..;` — the value is popped.
     Discard,
     /// `m(args);` / `recv.m(args);` — a call whose result (if any) is not
@@ -374,6 +362,8 @@ pub(crate) enum Rhs {
         op: BinOp,
         b: Box<Operand>,
     },
+    /// `arr[idx]` — an array element (`ldelem`).
+    Index { arr: Ident, idx: Operand },
     /// `[recv.]m(args)` — a call; with a receiver it resolves as a grouped
     /// static, a grouped instance or a flat instance call (see `emit_recv_call`).
     Call {

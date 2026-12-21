@@ -18,12 +18,11 @@ impl Stmt {
                 ..
             } => Some((dst, (**ty).clone())),
             Stmt::Bind {
-                target: Target::Local(_) | Target::Discard | Target::Effect,
+                target: Target::Local(_) | Target::Elem { .. } | Target::Discard | Target::Effect,
                 ..
             } => None,
             Stmt::LetStr { dst, ty, .. }
             | Stmt::LetRaw { dst, ty, .. }
-            | Stmt::LetArrayIndex { dst, ty, .. }
             | Stmt::LetArrayAlloc { dst, ty, .. }
             | Stmt::LetBox { dst, ty, .. }
             | Stmt::LetCast { dst, ty, .. }
@@ -48,9 +47,7 @@ impl Stmt {
             | Stmt::While { .. }
             | Stmt::Switch { .. }
             | Stmt::If { .. }
-            | Stmt::Raw { .. }
-            | Stmt::AssignArrayIndex { .. }
-            | Stmt::ArrayStore { .. } => None,
+            | Stmt::Raw { .. } => None,
         }
     }
 
@@ -77,7 +74,6 @@ impl Stmt {
             | Stmt::LetStr { .. }
             | Stmt::LetLen { .. }
             | Stmt::LetRaw { .. }
-            | Stmt::LetArrayIndex { .. }
             | Stmt::LetArrayAlloc { .. }
             | Stmt::LetBox { .. }
             | Stmt::LetCast { .. }
@@ -96,9 +92,7 @@ impl Stmt {
             | Stmt::ReturnValue(_)
             | Stmt::Return
             | Stmt::Continue
-            | Stmt::Raw { .. }
-            | Stmt::AssignArrayIndex { .. }
-            | Stmt::ArrayStore { .. } => Vec::new(),
+            | Stmt::Raw { .. } => Vec::new(),
         }
     }
 

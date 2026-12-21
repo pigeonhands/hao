@@ -204,11 +204,12 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         if input.peek(syn::token::Bracket) {
             let idx = parse_index(input)?;
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::LetArrayIndex {
-                dst,
-                ty,
-                arr: first,
-                idx,
+            return Ok(Stmt::Bind {
+                target: Target::Let {
+                    dst,
+                    ty: Box::new(ty),
+                },
+                rhs: Rhs::Index { arr: first, idx },
             });
         }
         // `x as T` (`unbox.any`) / `x as! T` (`castclass`).

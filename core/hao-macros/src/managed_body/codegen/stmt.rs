@@ -8,8 +8,7 @@ use super::super::model::{Cond, ResultSource, Stmt};
 use super::super::typing::{emit_binop, push_operand};
 use super::bind::emit_bind;
 use super::calls::{
-    autobox_for_object_array, emit_args, emit_array_length, emit_boxed_params, emit_call,
-    emit_construct, emit_recv_call,
+    emit_args, emit_array_length, emit_boxed_params, emit_call, emit_construct, emit_recv_call,
 };
 use super::cond::{
     cond_label, emit_branch_if_false, emit_composed_if, emit_cond_value, emit_leaf_if,
@@ -99,11 +98,6 @@ fn emit_stmt(
                 { let #binding: &mut ::hao::dotnet::il::Emitter = &mut *__e; #body }
                 #decl #dst.store(__e);
             }
-        }
-        Stmt::LetArrayIndex { dst, ty, arr, idx } => {
-            let decl = declare_local(dst, ty);
-            let push = push_operand(idx, Some(Primitive::I32));
-            quote! { #arr.load(__e); #push #arr.load_elem(__e); #decl #dst.store(__e); }
         }
         Stmt::LetArrayAlloc { dst, ty, n } => {
             let TypeToken::Array(elem) = ty else {
@@ -393,16 +387,5 @@ fn emit_stmt(
                 { let #binding: &mut ::hao::dotnet::il::Emitter = &mut *__e; #body }
             },
         },
-        Stmt::AssignArrayIndex { x, arr, idx } => {
-            let push = push_operand(idx, Some(Primitive::I32));
-            quote! { #arr.load(__e); #push #arr.load_elem(__e); #x.store(__e); }
-        }
-        Stmt::ArrayStore { arr, idx, val } => {
-            let element = ctx.element_type(arr);
-            let pi = push_operand(idx, Some(Primitive::I32));
-            let pv = push_operand(val, element.as_ref().and_then(TypeToken::primitive));
-            let boxing = autobox_for_object_array(element.as_ref(), val, ctx);
-            quote! { #arr.load(__e); #pi #pv #boxing #arr.store_elem(__e); }
-        }
     }
 }

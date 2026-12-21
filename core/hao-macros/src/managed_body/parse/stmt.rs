@@ -265,7 +265,13 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
         input.parse::<Token![=]>()?;
         let val: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::ArrayStore { arr: x, idx, val });
+        return Ok(Stmt::Bind {
+            target: Target::Elem {
+                arr: x,
+                idx: Box::new(idx),
+            },
+            rhs: Rhs::Operand(val),
+        });
     }
     // compound assignment
     if let Some(op) = parse_compound(input)? {
@@ -314,7 +320,10 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
         if input.peek(syn::token::Bracket) {
             let idx = parse_index(input)?;
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::AssignArrayIndex { x, arr: first, idx });
+            return Ok(Stmt::Bind {
+                target: Target::Local(x),
+                rhs: Rhs::Index { arr: first, idx },
+            });
         }
         // `x = y;` — a bare local, no operator.
         if input.peek(Token![;]) {

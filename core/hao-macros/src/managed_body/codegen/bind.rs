@@ -7,15 +7,15 @@ use quote::quote;
 
 use super::super::model::{Rhs, Target};
 use super::super::typing::{emit_binop, push_operand};
-use super::calls::{emit_args, emit_call, emit_recv_call};
+use super::calls::{autobox_for_object_array, emit_args, emit_call, emit_recv_call};
 use super::ctx::LowerCtx;
 use super::idents::new_obj_ident;
 use super::stmt::declare_local;
-use crate::type_token::Primitive;
+use crate::type_token::{Primitive, TypeToken};
 
 /// Lower `target = rhs`.
 pub(super) fn emit_bind(target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream {
-    let (before, after) = emit_target(target);
+    let (before, after) = emit_target(target, rhs, ctx);
     let value = emit_rhs(rhs, expected_type(target, ctx), ctx);
     quote! { #before #value #after }
 }
@@ -27,18 +27,38 @@ fn expected_type(target: &Target, ctx: &LowerCtx) -> Option<Primitive> {
     match target {
         Target::Let { ty, .. } => ty.primitive(),
         Target::Local(x) => ctx.scope.primitive(x),
+        Target::Elem { arr, .. } => ctx
+            .element_type(arr)
+            .as_ref()
+            .and_then(TypeToken::primitive),
         Target::Discard | Target::Effect => None,
     }
 }
 
-/// What a target emits before and after the pushed value.
-fn emit_target(target: &Target) -> (TokenStream, TokenStream) {
+/// What a target emits before and after the pushed value of `rhs`.
+fn emit_target(target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenStream, TokenStream) {
     match target {
         Target::Let { dst, ty } => {
             let decl = declare_local(dst, ty);
             (TokenStream::new(), quote! { #decl #dst.store(__e); })
         }
         Target::Local(x) => (TokenStream::new(), quote! { #x.store(__e); }),
+        Target::Elem { arr, idx } => {
+            let index = push_operand(idx, Some(Primitive::I32));
+            // An `[object]` array holds references: a value-type operand is boxed.
+            let boxing = match rhs {
+                Rhs::Operand(value) => {
+                    autobox_for_object_array(ctx.element_type(arr).as_ref(), value, ctx)
+                }
+                Rhs::Binop { .. } | Rhs::Call { .. } | Rhs::NewObj { .. } | Rhs::Index { .. } => {
+                    TokenStream::new()
+                }
+            };
+            (
+                quote! { #arr.load(__e); #index },
+                quote! { #boxing #arr.store_elem(__e); },
+            )
+        }
         Target::Discard => (TokenStream::new(), quote! { __e.pop(); }),
         Target::Effect => (TokenStream::new(), TokenStream::new()),
     }
@@ -49,6 +69,10 @@ fn emit_rhs(rhs: &Rhs, expected: Option<Primitive>, ctx: &LowerCtx) -> TokenStre
     match rhs {
         Rhs::Operand(operand) => push_operand(operand, expected),
         Rhs::Binop { a, op, b } => emit_binop(&ctx.scope, a, *op, b, expected),
+        Rhs::Index { arr, idx } => {
+            let index = push_operand(idx, Some(Primitive::I32));
+            quote! { #arr.load(__e); #index #arr.load_elem(__e); }
+        }
         Rhs::Call {
             recv: Some(recv),
             m,
