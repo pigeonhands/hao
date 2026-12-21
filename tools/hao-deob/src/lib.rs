@@ -32,7 +32,7 @@ pub use deobfuscators::group::{
     default_block_leaves, simplify_methods, simplify_methods_over, Group,
 };
 pub use deobfuscators::protectors::{AgileNet, Babel, ConfuserEx, HaoObf};
-pub use deobfuscators::Deobfuscator;
+pub use deobfuscators::{BlockInputs, Deobfuscator};
 pub use engine::deadcode::remove_unreachable_types;
 pub use engine::rename::{rename_back, SymbolMap, SymbolRename};
 pub use error::{Error, Result};

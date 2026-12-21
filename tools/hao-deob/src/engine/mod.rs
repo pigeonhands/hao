@@ -15,6 +15,7 @@
 
 pub mod access;
 pub mod blocks;
+pub(crate) mod callees;
 pub mod cflow;
 pub mod cleanup;
 pub mod compressor;
@@ -22,6 +23,7 @@ pub mod constants;
 pub mod control_flow;
 pub mod dataflow;
 pub mod deadcode;
+pub(crate) mod evaluation_cache;
 pub mod faint;
 pub mod inline;
 pub mod locals;

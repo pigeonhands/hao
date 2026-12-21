@@ -71,6 +71,13 @@ pub(super) fn runtime_mutated_array_statics(
         let Some(body) = md.body.as_ref() else {
             continue;
         };
+        if !body
+            .instructions
+            .iter()
+            .any(|insn| insn.opcode == OpCode::Ldsfld)
+        {
+            continue;
+        }
         let Ok(blocks) = Blocks::from_body(body) else {
             // A body the block graph can't represent: every array it loads
             // may be written.

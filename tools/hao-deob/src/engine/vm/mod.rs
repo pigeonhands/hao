@@ -13,9 +13,8 @@
 //! 1. [`find_haovm`] recognizes the interpreter by its **observable surface**: a
 //!    static, empty-namespace type named `HaoVm` with a `Run` method and a
 //!    `.cctor` that builds the `Code`/`OpMap`/`Entries` and
-//!    `Methods`/`Fields`/`Strings` tables. It deliberately does *not* key on the
-//!    `Stack`/`Sp` fields (an interpreter may keep those as per-invocation
-//!    locals rather than static fields).
+//!    `Methods`/`Fields`/`Strings` tables. The operand stack is not part of
+//!    it: an interpreter may keep one in static fields or per call.
 //! 2. [`recover_tables`] statically reads the `.cctor` to recover the encrypted
 //!    blob bytes, the LCG keystream ([`recover_lcg`] — seed *and* recurrence), the
 //!    `OpMap` tag-inverse table, the `Entries` offsets, and the method/field/
@@ -23,7 +22,8 @@
 //!    `ldtoken` operands). The `OpMap` recovered here *is* the per-build opcode
 //!    permutation, read by analysis.
 //! 3. [`model::recover_model`] recovers what each canonical opcode *means* from
-//!    the interpreter's dispatch `switch` (rather than assuming hao-obf's order).
+//!    the interpreter's dispatch `switch` (rather than assuming hao-obf's order),
+//!    and the length of the frame header in front of each method's bytecode.
 //!    The blob is decrypted, decoded per method with [`model::decode_all`]
 //!    (driven by the recovered [`TagPermutation`] and semantics), and [`lift`]
 //!    turns each [`VmInstr`] back into CIL, restored onto its stub method.
@@ -75,6 +75,7 @@ use self::lift::lift;
 use self::recognize::{find_haovm, find_stubs, is_run_shape, sig_is_object};
 use self::tables::{classify_elem, recover_tables, ElemKind};
 use crate::engine::blocks::method_arg_types;
+use crate::engine::deadcode;
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::{Const, SlotAccess};
@@ -159,6 +160,7 @@ pub fn devirtualize_reporting(module: &mut Module) -> DevirtualizeReport {
             .get(id as usize + 1)
             .copied()
             .unwrap_or(blob.len() as u32);
+        let start = start.saturating_add(semantics.header_len);
         let lifted = blob
             .get(start as usize..end as usize)
             .ok_or_else(|| format!("method {id}: blob range {start}..{end} out of bounds"))
@@ -200,20 +202,20 @@ pub fn remove_interpreter(module: &mut Module) -> bool {
     let Some(haovm) = find_haovm(module) else {
         return false;
     };
+    // The interpreter's own references vanish with it and its nested types.
+    let removed = haovm.with_nested();
     let referenced = module.all_types().into_iter().any(|t| {
-        if t == haovm {
-            return false; // self-references vanish with the type
+        if removed.contains(&t) {
+            return false;
         }
         let mut refs = Vec::new();
-        crate::engine::deadcode::collect_type_refs(module, &t, &mut refs);
-        refs.into_iter().any(|r| r == haovm)
+        deadcode::collect_type_refs(module, &t, &mut refs);
+        refs.into_iter().any(|r| removed.contains(&r))
     });
     if referenced {
         return false;
     }
-    let before = module.types.len();
-    module.types.retain(|t| *t != haovm);
-    module.types.len() < before
+    deadcode::retain_types(module, |t| *t != haovm) > 0
 }
 
 /// Whether `insn` is `stsfld`/`ldsfld`/etc. naming a field with this simple name.

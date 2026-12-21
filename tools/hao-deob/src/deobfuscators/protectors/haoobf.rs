@@ -2,14 +2,14 @@
 //!
 //! Reverses output from hao's own obfuscator (hao-obf): control-flow flattening
 //! and constant/string encryption via the shared generic engine ([`generic_engine_trusting`]), plus its
-//! guard/scaffolding strips. VM virtualization is undone by the producer-agnostic
-//! [`VmDevirt`](crate::deobfuscators::generic::VmDevirt) built-in, which recognizes
-//! the interpreter structurally and so needs no hao-obf-specific wiring here.
+//! guard/scaffolding strips. VM virtualization is undone before all of that, by
+//! the producer-agnostic [`VmDevirt`].
 //! hao-obf is a fully static protector, so everything it applies can be undone
 //! without running the target.
 
 use std::collections::HashSet;
 
+use crate::deobfuscators::generic::VmDevirt;
 use crate::deobfuscators::group::generic_engine_trusting;
 use crate::detect;
 use crate::engine::{compressor, deadcode};
@@ -86,11 +86,13 @@ impl Deobfuscator for HaoObf {
     }
 
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
+        // Lift virtualized methods first, so the engine works on their real bodies
+        // instead of evaluating calls through the interpreter. A VM that only the
+        // engine uncovers is left to the `vm-devirt` built-in, later in the round.
+        let mut changed = VmDevirt.deobfuscate(module, progress)?;
         // The shared generic engine handles hao-obf's masked switch dispatcher and
-        // its `HaoStrings`/constant decoders. VM devirtualization is handled
-        // separately by the `vm-devirt` built-in (structural recognition), so it is
-        // not wired in here.
-        let changed = generic_engine_trusting(is_injected_type).deobfuscate(module, progress)?;
+        // its `HaoStrings`/constant decoders.
+        changed |= generic_engine_trusting(is_injected_type).deobfuscate(module, progress)?;
         // Strip the runtime guards hao-obf injects into `<Module>::.cctor`
         // (anti-debug / integrity / anti-tamper): a fresh image has no tamper
         // trailer, so a surviving check would fail at runtime.
@@ -246,9 +248,7 @@ fn remove_dead_scaffolding(module: &mut Module) {
         }
     }
 
-    module
-        .types
-        .retain(|t| !removable.contains(t) || live.contains(t));
+    deadcode::retain_types(module, |t| !removable.contains(t) || live.contains(t));
 }
 
 /// Whether `insn` is a call whose callee is `<type_full>::<name>`.

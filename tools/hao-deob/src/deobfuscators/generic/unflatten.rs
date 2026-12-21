@@ -1,6 +1,6 @@
 //! The `unflatten` leaf: control-flow unflattening.
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::blocks::Blocks;
 use crate::engine::control_flow;
 
@@ -23,5 +23,9 @@ impl Deobfuscator for Unflatten {
 
     fn deobfuscate_block(&self, blocks: &mut Blocks) -> bool {
         control_flow::unflatten(blocks)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }

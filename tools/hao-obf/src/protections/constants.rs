@@ -217,40 +217,37 @@ impl Constants {
 
         let mut encrypted = 0usize;
         for method in methods {
-            let mut md = method.get_mut();
-            let Some(body) = md.body.as_mut() else {
-                continue;
-            };
-            // Descending, so insertions don't shift indices still to process.
-            let targets: Vec<usize> = (0..body.instructions.len()).rev().collect();
-            for i in targets {
-                if let Some(literal) = self.classify(&body.instructions[i]) {
-                    if let Some(decode) = decoders.for_literal(&literal) {
-                        if self.per_site_keys {
-                            // A fresh per-site key; the low byte is what the xor
-                            // uses, but the full `int` is passed to the decoder.
-                            let site_key = rng.next_u32() as i32;
-                            let encoded = encode(&literal.bytes(), site_key as u8);
-                            body.instructions[i] = Instruction::ldstr(encoded);
-                            body.insert(
-                                i + 1,
-                                [Instruction::ldc_i4(site_key), Instruction::call(decode)],
-                            );
-                        } else {
-                            let encoded = encode(&literal.bytes(), key);
-                            body.instructions[i] = Instruction::ldstr(encoded);
-                            body.insert(i + 1, [Instruction::call(decode)]);
+            method.edit_body(|body| {
+                // Descending, so insertions don't shift indices still to process.
+                for i in (0..body.instructions.len()).rev() {
+                    if let Some(literal) = self.classify(&body.instructions[i]) {
+                        if let Some(decode) = decoders.for_literal(&literal) {
+                            if self.per_site_keys {
+                                // A fresh per-site key; the low byte is what the xor
+                                // uses, but the full `int` is passed to the decoder.
+                                let site_key = rng.next_u32() as i32;
+                                let encoded = encode(&literal.bytes(), site_key as u8);
+                                body.instructions[i] = Instruction::ldstr(encoded);
+                                body.insert(
+                                    i + 1,
+                                    [Instruction::ldc_i4(site_key), Instruction::call(decode)],
+                                );
+                            } else {
+                                let encoded = encode(&literal.bytes(), key);
+                                body.instructions[i] = Instruction::ldstr(encoded);
+                                body.insert(i + 1, [Instruction::call(decode)]);
+                            }
+                            encrypted += 1;
                         }
-                        encrypted += 1;
-                    }
-                } else if is_initialize_array(&body.instructions[i]) {
-                    if let Some(decode) = &decoders.array {
-                        // After InitializeArray the array is on the stack;
-                        // DecodeArray decrypts it in place and returns it.
-                        body.insert(i + 1, [Instruction::call(decode.clone())]);
+                    } else if is_initialize_array(&body.instructions[i]) {
+                        if let Some(decode) = &decoders.array {
+                            // After InitializeArray the array is on the stack;
+                            // DecodeArray decrypts it in place and returns it.
+                            body.insert(i + 1, [Instruction::call(decode.clone())]);
+                        }
                     }
                 }
-            }
+            });
         }
         cx.report_count(encrypted, "literals encrypted");
         cx.report_count(arrays_encrypted, "arrays encrypted");
@@ -280,15 +277,13 @@ impl Constants {
             arrays_encrypted = encrypt_init_array_fields(methods, key);
             if let Some(decode) = decoders.array {
                 for method in methods {
-                    let mut md = method.get_mut();
-                    let Some(body) = md.body.as_mut() else {
-                        continue;
-                    };
-                    for i in (0..body.instructions.len()).rev() {
-                        if is_initialize_array(&body.instructions[i]) {
-                            body.insert(i + 1, [Instruction::call(decode.clone())]);
+                    method.edit_body(|body| {
+                        for i in (0..body.instructions.len()).rev() {
+                            if is_initialize_array(&body.instructions[i]) {
+                                body.insert(i + 1, [Instruction::call(decode.clone())]);
+                            }
                         }
-                    }
+                    });
                 }
             }
         }

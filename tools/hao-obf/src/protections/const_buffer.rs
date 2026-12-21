@@ -11,8 +11,8 @@
 //! xored with `key + position_within_literal`), so the decoders reset the key at
 //! the slice start — matching the per-literal `Decode…` methods.
 
+use super::array_data;
 use crate::Result;
-use hao::dotnet::entries::ClassLayout;
 use hao::prelude::well_known::{BitConverterMethod, EncodingMethod, SystemTextType, SystemType};
 use hao::prelude::*;
 
@@ -51,33 +51,19 @@ pub(crate) fn inject(
     let byte_tok: MemberToken = module.corlib_type(SystemType::Byte)?.into();
     let value_type = module.corlib_type(SystemType::ValueType)?;
 
-    // A sized value type: `[StructLayout(LayoutKind.Explicit, Pack=1, Size=N)]`,
-    // the shape `InitializeArray` reads its source bytes from.
-    let blob_type = module.add_type(TypeDef::new(
-        TypeAttributes::NotPublic | TypeAttributes::Sealed | TypeAttributes::ExplicitLayout,
-        "",
+    let blob_type = module.add_type(array_data::sized_value_type(
+        TypeAttributes::NotPublic,
         BLOB_TYPE,
-        Some(value_type),
+        value_type,
+        blob.len(),
     ));
-    blob_type.get_mut().class_layout = Some(ClassLayout {
-        packing_size: 1,
-        class_size: blob.len() as u32,
-    });
 
     let holder = module.add_static_class("", BUFFER_TYPE)?;
 
-    // `static <blob> Data` with the blob as FieldRVA initial data.
-    let mut data = Field::new(
-        FieldFlags::Static | FieldFlags::Assembly | FieldFlags::HasFieldRVA | FieldFlags::InitOnly,
-        "Data",
-        FieldSig {
-            ty: TypeSig::value_type(TypeDefOrRef::TypeDef(blob_type.clone())),
-        },
-    );
-    data.initial_value = Some(blob.to_vec());
-    // Added for its FieldRVA blob; the cctor reaches it by name via
-    // `init_array(_, HaoConstBuffer::Data)`, so the handle isn't needed here.
-    holder.add_field(data);
+    // `static <blob> Data` with the blob as FieldRVA initial data. The cctor
+    // reaches it by name via `init_array(_, HaoConstBuffer::Data)`, so the handle
+    // isn't needed here.
+    holder.add_field(array_data::data_field("Data", blob_type, blob.to_vec()));
 
     // `static byte[] Buf`, filled from the FieldRVA data at module load.
     let buf_field = holder.add_field(Field::new(

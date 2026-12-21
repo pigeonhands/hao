@@ -22,8 +22,8 @@
 //!
 //! - a *reader* loads a static `byte[]` (the `Code` blob) and assembles N
 //!   `ldelem.u1` bytes — N is the operand width;
-//! - *push/pop* touch a static `object[]` (the operand stack) with
-//!   `stelem.ref`/`ldelem.ref`; a push that first `box`es pins the constant width
+//! - *push/pop* touch the operand stack — a static `object[]`, or one the
+//!   dispatcher owns and passes as an argument — with `stelem.ref`/`ldelem.ref`; a push that first `box`es pins the constant width
 //!   (`Int32`/`Int64`/`Single`/`Double`);
 //! - an *ALU* helper runs an `isinst` type dispatch and applies one characteristic
 //!   CIL op per path — recovered by an ordered scan (paths emit Int, Long, Double,
@@ -45,6 +45,7 @@ use super::{
 };
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
+use hao::dotnet::il::{Const, SlotAccess};
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{
     ConstructorInfoMethod, FieldInfoMethod, MethodBaseMethod, SystemReflectionType, SystemType,
@@ -130,6 +131,9 @@ pub(crate) enum Semantic {
 #[derive(Debug, Clone)]
 pub(crate) struct RecoveredModel {
     pub(crate) semantics: Vec<Semantic>,
+    /// How many bytes precede a method's first opcode: the frame header the
+    /// dispatcher reads (its array sizes) before entering the loop.
+    pub(crate) header_len: u32,
 }
 
 impl RecoveredModel {
@@ -193,7 +197,10 @@ pub(crate) fn recover_model(haovm: &Entry<TypeDef>) -> Option<RecoveredModel> {
         .map(|&entry| classify_case(&blocks, dispatch_id, entry, haovm, slots))
         .collect();
 
-    Some(RecoveredModel { semantics })
+    Some(RecoveredModel {
+        semantics,
+        header_len: header_len(&blocks, dispatch_id, haovm),
+    })
 }
 
 /// The two `object[]` locals a slot handler may index: the VM's locals array and
@@ -206,10 +213,57 @@ struct SlotLocals {
 
 /// The local index the Run prologue stores its freshly-`newarr`ed locals array
 /// into (`newarr <object>` immediately followed by a `stloc`).
+///
+/// An operand stack the dispatcher owns is allocated the same way, but it is
+/// only ever handed to helpers together with the address of its pointer, never
+/// indexed by the dispatcher itself.
 fn find_locals_array_local(body: &MethodBody) -> Option<u16> {
-    body.instructions
+    let instrs = &body.instructions;
+    let passed_with_pointer = |local: u16| {
+        instrs.windows(2).any(|w| {
+            loaded_local(&w[0]) == Some(local)
+                && matches!(w[1].local_access(), Some((SlotAccess::Address, _)))
+        })
+    };
+    instrs
         .windows(2)
-        .find_map(|w| (w[0].opcode == OpCode::Newarr).then(|| stored_local(&w[1]))?)
+        .filter(|w| w[0].opcode == OpCode::Newarr)
+        .filter_map(|w| stored_local(&w[1]))
+        .find(|&local| !passed_with_pointer(local))
+}
+
+/// The bytes the prologue consumes before the dispatch loop: the constants it
+/// adds to the instruction pointer, which is the local the loop fetches its
+/// opcode byte through.
+fn header_len(blocks: &Blocks, dispatch_id: BlockId, haovm: &Entry<TypeDef>) -> u32 {
+    let fetches_through = |instrs: &[Instruction]| {
+        instrs.windows(2).find_map(|w| {
+            (helper_of(&w[1], haovm) == Some(Helper::Reader(1)))
+                .then(|| loaded_local(&w[0]))
+                .flatten()
+        })
+    };
+    let entry = blocks.entry();
+    if entry == dispatch_id {
+        return 0;
+    }
+    let Some(ip) = fetches_through(&blocks[dispatch_id].instructions) else {
+        return 0;
+    };
+    blocks[entry]
+        .instructions
+        .windows(4)
+        .filter_map(|w| match w[1].const_value() {
+            Some(Const::I4(n))
+                if loaded_local(&w[0]) == Some(ip)
+                    && w[2].opcode == OpCode::Add
+                    && stored_local(&w[3]) == Some(ip) =>
+            {
+                u32::try_from(n).ok()
+            }
+            _ => None,
+        })
+        .sum()
 }
 
 /// The local index the Run prologue spills its `args` parameter (arg 1) into
@@ -662,16 +716,16 @@ fn classify_helper(md: &Method) -> Option<Helper> {
         return Some(Helper::LoadStr);
     }
 
-    // Operand-stack push: `stelem.ref` into the static `object[]` stack.
-    if has_stelem_ref && loads_static_object_array(instrs) {
+    // Operand-stack push: `stelem.ref` into the `object[]` stack.
+    if has_stelem_ref && loads_operand_stack(md, instrs) {
         return Some(match boxed_prim(instrs) {
             Some(p) => Helper::PushBoxed(p),
             None => Helper::Push,
         });
     }
 
-    // Operand-stack pop: `ldelem.ref` out of the static `object[]` stack.
-    if has_ldelem_ref && loads_static_object_array(instrs) {
+    // Operand-stack pop: `ldelem.ref` out of the `object[]` stack.
+    if has_ldelem_ref && loads_operand_stack(md, instrs) {
         let unboxes = instrs.iter().any(|i| i.opcode == OpCode::Unbox_Any);
         return Some(if unboxes { Helper::PopI4 } else { Helper::Pop });
     }
@@ -783,9 +837,18 @@ fn loads_static_array(instrs: &[Instruction], kind: ElemKind) -> bool {
         .any(|i| static_array_elem(i).is_some_and(|k| k == kind))
 }
 
-/// Whether the body loads a static `object[]` field (the operand stack).
-fn loads_static_object_array(instrs: &[Instruction]) -> bool {
-    instrs.iter().any(static_object_array)
+/// Whether the helper `md` loads the operand stack: a static `object[]` field,
+/// or an `object[]` parameter.
+fn loads_operand_stack(md: &Method, instrs: &[Instruction]) -> bool {
+    instrs.iter().any(|insn| {
+        let parameter = loaded_arg(insn).and_then(|arg| md.signature.params.get(arg as usize));
+        static_object_array(insn) || parameter.is_some_and(is_object_array)
+    })
+}
+
+/// Whether `ty` is `object[]`.
+fn is_object_array(ty: &TypeSig) -> bool {
+    matches!(ty, TypeSig::SzArray(elem) if sig_is_object(elem))
 }
 
 /// The [`ElemKind`] of the static array field an `ldsfld` loads, if any.
@@ -805,8 +868,7 @@ fn static_object_array(insn: &Instruction) -> bool {
     let Some(MemberToken::Field(f)) = sfld_field(insn) else {
         return false;
     };
-    let fd = f.get();
-    matches!(&fd.signature.ty, TypeSig::SzArray(elem) if sig_is_object(elem))
+    is_object_array(&f.get().signature.ty)
 }
 
 /// The field token of an `ldsfld`, if `insn` is one.
@@ -1018,5 +1080,6 @@ mod tests {
             expected(),
             "recovered ISA must match hao-obf's dispatch exactly"
         );
+        assert_eq!(model.header_len, 4, "two u16 array sizes");
     }
 }

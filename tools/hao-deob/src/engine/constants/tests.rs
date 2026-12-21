@@ -260,3 +260,32 @@ fn readonly_array_read_is_not_marked_mutated() {
         "a read-only pool access must not be flagged mutated"
     );
 }
+
+/// A decrypter whose result has no literal (here an array) is evaluated but its
+/// call stays, so it must not count: a count means the module changed, and the
+/// engine would repeat every round up to its limit.
+#[test]
+fn a_call_left_in_place_is_not_counted() {
+    let mut module = bare_module();
+    let int = module.corlib_type(SystemType::Int32).unwrap();
+    let holder = module.add_static_class("", "H").unwrap();
+    let make = holder.add_method(
+        Method::public_static(
+            "Make",
+            MethodSig::new_static(TypeSig::sz_array(TypeSig::INT32), vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).newarr(int).ret();
+        })),
+    );
+    let caller = holder.add_method(void_method(
+        "Caller",
+        Emitter::build(|e| {
+            e.ldc_i4(3).call(make).op(OpCode::Pop).ret();
+        }),
+    ));
+    let before = caller.get().body.clone();
+
+    assert_eq!(decrypt(&module), 0);
+    assert_eq!(caller.get().body, before);
+}

@@ -29,6 +29,26 @@ use crate::Result;
 pub mod generic;
 pub mod group;
 pub mod protectors;
+pub(crate) mod simplify;
+
+/// What the result of a [`deobfuscate_block`](Deobfuscator::deobfuscate_block)
+/// hook depends on, from narrowest to widest.
+///
+/// A hook that left a method alone leaves it alone again while its inputs stay
+/// the same, so the engine's repeated rounds skip a method that settled until
+/// one of the inputs its hooks declare here changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BlockInputs {
+    /// Only the [`Blocks`] it is given. Also what a unit without a block hook
+    /// declares.
+    Blocks,
+    /// The [`Blocks`], and the result of evaluating the in-module static methods
+    /// they call.
+    EvaluatedCallees,
+    /// Anything else: other methods, the module's types, or state the unit keeps
+    /// (such as an analysis its module hook stored).
+    Module,
+}
 
 /// A unit of deobfuscation. Implement it to teach the engine a new undo step or a
 /// new protector, then compose it into a [`Group`](group::Group) or register it on
@@ -61,7 +81,8 @@ pub trait Deobfuscator {
     }
 
     /// Module-scoped undo work, in place; returns whether it changed anything (the
-    /// signal that drives the enclosing group's re-run loop). Takes `&mut self`, so
+    /// signal that drives the enclosing group's re-run loop, and that has it look at
+    /// every method again). Takes `&mut self`, so
     /// an analysis step can stash results (decrypt maps, recovered tables) in the
     /// unit's own fields for its [`deobfuscate_block`](Self::deobfuscate_block) hook
     /// to read. Reports through `progress`. Default: nothing — a purely
@@ -85,6 +106,14 @@ pub trait Deobfuscator {
     /// pruning, which must see the final set of referenced locals).
     fn in_fixpoint(&self) -> bool {
         true
+    }
+
+    /// What [`deobfuscate_block`](Self::deobfuscate_block) reads to decide its
+    /// result. The default, [`Module`](BlockInputs::Module), makes no promise, so
+    /// every round runs the hook (and those grouped with it) over every method
+    /// again; a narrower answer lets later rounds skip the methods that settled.
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Module
     }
 
     /// How many times a [`Pipeline`](crate::Pipeline) may re-run this unit (default

@@ -1,6 +1,6 @@
 //! The `cleanup` leaf: peephole cleanup of pass debris.
 
-use crate::deobfuscators::Deobfuscator;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::engine::blocks::Blocks;
 use crate::engine::cleanup;
 
@@ -16,5 +16,9 @@ impl Deobfuscator for Cleanup {
 
     fn deobfuscate_block(&self, blocks: &mut Blocks) -> bool {
         cleanup::cleanup(blocks)
+    }
+
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }

@@ -114,10 +114,11 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       stack VM with the same bytecode format. It then statically reads the `.cctor` to recover the
       bytecode blob + LCG keystream (`engine::vm::model::recover_lcg` — seed *and* recurrence), the
       opcode-tag permutation (`OpMap`), the per-method entry offsets, and the method/field/string
-      tables, recovers the **per-build operand cipher** — the three XOR keys (`u16`/`i32`/`i64`) that
+      tables (from element stores or from `FieldRVA` initial data), recovers the **per-build operand cipher** — the three XOR keys (`u16`/`i32`/`i64`) that
       mask every slot index, immediate, branch target and `switch` count — from the `ldc` literals
       baked into the interpreter's own byte readers, and recovers **what each opcode means** by
-      analysing the dispatch `switch` and handler bodies (`engine::vm::model`): the decoder is driven
+      analysing the dispatch `switch` and handler bodies (`engine::vm::model`), along with the length
+      of the frame header in front of each method's bytecode: the decoder is driven
       by the recovered semantics rather than a hardcoded opcode numbering, so a VM that orders or
       writes its handlers differently is decoded correctly where a fixed table would mis-decode it.
       It then decrypts and decodes each method with hao-deob's **own** reverse-engineered decoder
@@ -257,14 +258,19 @@ holds an ordered, name-deduped member list and **owns the shared fixpoint**. Eac
 members' block hooks — the block-scoped leaves (`inline`, `mba`, `unflatten`, `cflow`, `cleanup`)
 iterate together until none changes anything, then the finalizing `prune-locals` runs once — and it
 repeats the round to a fixpoint, so one member's work unlocks another's (unpacking exposes strings
-to decrypt, decryption exposes branches to fold). A protector is just a `Group` of the generic
+to decrypt, decryption exposes branches to fold). Later rounds skip a method that settled: every
+leaf declares what its block hook reads (`block_inputs()`: the blocks alone, the static methods they
+call as well, or anything in the module), and the hook runs again only once one of those changed. The
+default, `BlockInputs::Module`, promises nothing, so a custom block hook sees every method in every
+round until you narrow it. A protector is just a `Group` of the generic
 leaves it needs plus a `detect`.
 
 The shared generic engine (unpack → decrypt → the block fixpoint → proxy-inline → dead types) is
 what every built-in protector runs, and the `Pipeline` applies that block fixpoint
 (`simplify_methods`) as a per-round cleanup so even an undetected module is tidied. VM
 devirtualization is not part of this engine: the `vm-devirt` built-in recognizes a VM interpreter
-structurally and detects/cleans up on its own, so it runs stand-alone on any VM-shaped module.
+structurally and detects/cleans up on its own, so it runs stand-alone on any VM-shaped module (and
+the hao-obf strategy runs it first, so the engine sees the real method bodies).
 
 ### Recovering original names
 
@@ -358,7 +364,7 @@ string decryption, the block cleanup, …) plus its own `detect` and any bespoke
   unpacking), `vm` (VM devirtualization), `deadcode` (dead-type removal), `rename` (symbol recovery).
 - `deobfuscators/` — the unified `Deobfuscator` model: one thin leaf per engine algorithm
   (`deobfuscators::generic`), the `Group` combinator and the `simplify_methods` block fixpoint
-  (`deobfuscators::group`), and the per-obfuscator composites (`deobfuscators::protectors`, e.g.
+  (`deobfuscators::group`; the fixpoint itself is `simplify`), and the per-obfuscator composites (`deobfuscators::protectors`, e.g.
   `protectors::confuserex::ConfuserEx`).
 - `pipeline` — the `Pipeline`, the `Detection` outcome, and the `deobfuscate` entry point; the
   `Deobfuscator` trait lives in `deobfuscators`.

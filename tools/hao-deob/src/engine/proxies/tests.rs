@@ -146,6 +146,53 @@ fn inlines_and_removes_static_field_setter() {
 }
 
 #[test]
+fn keeps_a_property_accessor_its_property_still_names() {
+    // `static int Value { set; }` called once: the call is inlined, but the
+    // property still refers to its setter.
+    let mut module = Module::new("App", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let holder = internal_static_class(&mut module);
+    let field = holder.add_field(Field::new(
+        FieldFlags::Private | FieldFlags::Static,
+        "F",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let setter = holder.add_method(
+        Method::public_static(
+            "set_Value",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).stsfld(field).ret();
+        })),
+    );
+    holder.add_property(Property {
+        flags: PropertyFlags::empty(),
+        name: "Value".into(),
+        signature: PropertySig {
+            has_this: false,
+            ty: TypeSig::INT32,
+            params: vec![],
+        },
+        constant: None,
+        getter: None,
+        setter: Some(setter.clone()),
+        other_methods: vec![],
+        custom_attributes: vec![],
+    });
+    holder.add_method(
+        Method::public_static("Use", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ldc_i4(3).call(setter).ret();
+            }),
+        ),
+    );
+
+    assert!(inline_forwarders(&module) >= 1);
+    assert!(method_named(&module, "set_Value"));
+    assert_valid(&module);
+}
+
+#[test]
 fn keeps_user_method_that_becomes_a_field_access_after_inlining() {
     // A user method `Wrap()` whose body is `call get_0; ret` becomes
     // `ldsfld F; ret` once the proxy is inlined — but it was *not* a field

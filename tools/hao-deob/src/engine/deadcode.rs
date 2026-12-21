@@ -32,10 +32,11 @@ use std::collections::HashSet;
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::entries::{
-    CAValue, CustomAttribute, CustomAttributeCtor, Entry, GenericParam, MethodDefOrRef, TypeDef,
+    CAValue, CustomAttribute, CustomAttributeCtor, Entry, GenericParam, MemberRef, MethodDefOrRef,
+    MethodSpec, TypeDef,
 };
 use hao::dotnet::il::{HandlerKind, MemberToken};
-use hao::dotnet::signature::{MethodSig, TypeSig};
+use hao::dotnet::signature::{MemberRefSig, MethodSig, TypeSig};
 use hao::prelude::well_known::SystemRuntimeCompilerServicesType;
 use hao::Module;
 
@@ -95,9 +96,53 @@ pub fn remove_unreachable_types(module: &mut Module) -> usize {
         }
     }
 
+    retain_types(module, |t| reachable.contains(t))
+}
+
+/// Drops the top-level types `keep` refuses, with the reference rows (type-specs,
+/// member references, method-specs) that name one of them: a loaded module keeps
+/// its rows even once nothing uses them, and one naming a dropped type couldn't
+/// be written. Returns how many types were dropped.
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
+pub(crate) fn retain_types(
+    module: &mut Module,
+    mut keep: impl FnMut(&Entry<TypeDef>) -> bool,
+) -> usize {
+    let mut dropped: HashSet<Entry<TypeDef>> = HashSet::new();
     let before = module.types.len();
-    module.types.retain(|t| reachable.contains(t));
+    module.types.retain(|t| {
+        let kept = keep(t);
+        if !kept {
+            insert_with_nested(t, &mut dropped);
+        }
+        kept
+    });
+    if !dropped.is_empty() {
+        let names_dropped = |push: &dyn Fn(&mut Vec<Entry<TypeDef>>)| {
+            let mut named = Vec::new();
+            push(&mut named);
+            named.iter().any(|t| dropped.contains(t))
+        };
+        module
+            .type_specs
+            .retain(|spec| !names_dropped(&|out| push_sig(&spec.get().signature, out)));
+        module
+            .member_refs
+            .retain(|member| !names_dropped(&|out| push_member_ref(member, out)));
+        module
+            .method_specs
+            .retain(|spec| !names_dropped(&|out| push_method_spec(spec, out)));
+    }
     before - module.types.len()
+}
+
+/// Adds `ty` and the types nested in it, at any depth, to `types`.
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
+fn insert_with_nested(ty: &Entry<TypeDef>, types: &mut HashSet<Entry<TypeDef>>) {
+    types.insert(ty.clone());
+    for nested in &ty.get().nested_types {
+        insert_with_nested(nested, types);
+    }
 }
 
 /// The in-module type an attribute is constructed from, if any.
@@ -330,43 +375,52 @@ fn push_token(tok: &MemberToken, out: &mut Vec<Entry<TypeDef>>) {
     match tok {
         MemberToken::TypeDef(t) => out.push(t.clone()),
         MemberToken::TypeSpec(ts) => push_sig(&ts.get().signature, out),
-        MemberToken::MethodSpec(ms) => {
-            let ms = ms.get();
-            push_mdor(&ms.method, out);
-            for arg in &ms.instantiation {
-                push_sig(arg, out);
-            }
-        }
-        _ => {}
+        MemberToken::MethodSpec(spec) => push_method_spec(spec, out),
+        MemberToken::MemberRef(member) => push_member_ref(member, out),
+        MemberToken::TypeRef(_) | MemberToken::Field(_) | MemberToken::Method(_) => {}
     }
     if let Some(tdr) = tok.declaring_type() {
         push_tdr(&tdr, out);
     }
 }
 
-/// Pushes the in-module type a [`TypeDefOrRef`] resolves to (unwrapping a
-/// type-spec), if it is defined in this module.
+/// Pushes the in-module types a [`TypeDefOrRef`] names, a type-spec's generic
+/// arguments included.
 fn push_tdr(tdr: &TypeDefOrRef, out: &mut Vec<Entry<TypeDef>>) {
     match tdr {
         TypeDefOrRef::TypeDef(t) => out.push(t.clone()),
-        TypeDefOrRef::TypeSpec(ts) => {
-            if let Some(inner) = ts.get().signature.type_def_or_ref() {
-                push_tdr(inner, out);
-            }
-        }
+        TypeDefOrRef::TypeSpec(ts) => push_sig(&ts.get().signature, out),
         TypeDefOrRef::TypeRef(_) => {}
     }
 }
 
-/// Pushes the declaring in-module type of a method def-or-ref.
+/// Pushes the in-module types a generic method instance names.
+fn push_method_spec(spec: &Entry<MethodSpec>, out: &mut Vec<Entry<TypeDef>>) {
+    let spec = spec.get();
+    push_mdor(&spec.method, out);
+    for arg in &spec.instantiation {
+        push_sig(arg, out);
+    }
+}
+
+/// Pushes the in-module types a member reference names: in its parent and its
+/// signature.
+fn push_member_ref(member: &Entry<MemberRef>, out: &mut Vec<Entry<TypeDef>>) {
+    let member = member.get();
+    if let Some(parent) = member.parent.as_type() {
+        push_tdr(&parent, out);
+    }
+    match &member.signature {
+        MemberRefSig::Method(sig) => push_method_sig(sig, out),
+        MemberRefSig::Field(sig) => push_sig(&sig.ty, out),
+    }
+}
+
+/// Pushes the in-module types a method def-or-ref names.
 fn push_mdor(mdor: &MethodDefOrRef, out: &mut Vec<Entry<TypeDef>>) {
     match mdor {
         MethodDefOrRef::Method(m) => out.extend(m.get().declaring_type.upgrade()),
-        MethodDefOrRef::MemberRef(mr) => {
-            if let Some(tdr) = mr.get().parent.as_type() {
-                push_tdr(&tdr, out);
-            }
-        }
+        MethodDefOrRef::MemberRef(member) => push_member_ref(member, out),
     }
 }
 
@@ -410,11 +464,11 @@ fn push_sig(sig: &TypeSig, out: &mut Vec<Entry<TypeDef>>) {
 mod tests {
     use super::*;
     use hao::dotnet::entries::{
-        CustomAttributeValue, Event, GenericParamConstraint, Param, Property,
+        CustomAttributeValue, Event, GenericParamConstraint, Param, Property, TypeSpec,
     };
     use hao::dotnet::il::{Emitter, Instruction, OpCode, Operand};
     use hao::dotnet::signature::PropertySig;
-    use hao::prelude::well_known::SystemType;
+    use hao::prelude::well_known::{SystemCollectionsGenericType, SystemType};
     use hao::prelude::*;
 
     fn has_type(module: &Module, name: &str) -> bool {
@@ -761,6 +815,71 @@ mod tests {
             .push(GenericParamConstraint::new(TypeDefOrRef::TypeDef(dead)));
         method.add_generic_param(param);
         assert_kept(module, "generic constraint");
+    }
+
+    /// `class P : LinkedList<Dead>`: `Dead` is only an argument of the base type.
+    #[test]
+    fn keeps_a_base_type_generic_argument() {
+        let (mut module, dead, program) = module_with_unreferenced_helper();
+        let list = module
+            .import_well_known_type(SystemCollectionsGenericType::LinkedList_1)
+            .unwrap();
+        let base = Entry::new(TypeSpec {
+            signature: TypeSig::generic_class(
+                list,
+                vec![TypeSig::Class(TypeDefOrRef::TypeDef(dead))],
+            ),
+            custom_attributes: Vec::new(),
+        });
+        program.get_mut().extends = Some(TypeDefOrRef::TypeSpec(base));
+        assert_kept(module, "a base type's generic argument");
+    }
+
+    /// `Object.M(Dead)`: `Dead` is only in the reference's signature.
+    #[test]
+    fn keeps_a_type_in_a_member_reference_signature() {
+        let (mut module, dead, program) = module_with_unreferenced_helper();
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let TypeDefOrRef::TypeRef(object) = object else {
+            panic!("corlib types are references");
+        };
+        let method = Entry::new(MemberRef {
+            parent: MemberRefParent::TypeRef(object),
+            name: "M".into(),
+            signature: MemberRefSig::Method(MethodSig::new_static(
+                TypeSig::VOID,
+                vec![TypeSig::Class(TypeDefOrRef::TypeDef(dead))],
+            )),
+            custom_attributes: Vec::new(),
+        });
+        program.add_method(void_method("Calls").with_body(Emitter::build(|e| {
+            e.op(OpCode::Ldnull)
+                .emit(Instruction::new(
+                    OpCode::Call,
+                    Operand::Token(MemberToken::MemberRef(method)),
+                ))
+                .ret();
+        })));
+        assert_kept(module, "a member reference's signature");
+    }
+
+    /// A loaded module's own type-spec row for `LinkedList<Dead>` that nothing
+    /// uses doesn't keep `Dead`, and goes with it.
+    #[test]
+    fn drops_reference_rows_naming_a_removed_type() {
+        let (mut module, dead, _) = module_with_unreferenced_helper();
+        let list = module
+            .import_well_known_type(SystemCollectionsGenericType::LinkedList_1)
+            .unwrap();
+        module.type_specs.push(Entry::new(TypeSpec {
+            signature: TypeSig::generic_class(
+                list,
+                vec![TypeSig::Class(TypeDefOrRef::TypeDef(dead))],
+            ),
+            custom_attributes: Vec::new(),
+        }));
+        assert_eq!(remove_unreachable_types(&mut module), 1);
+        module.write().expect("no dangling reference row");
     }
 
     #[test]

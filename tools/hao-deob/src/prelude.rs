@@ -65,7 +65,7 @@
 pub use crate::deobfuscators::group::{
     default_block_leaves, simplify_methods, simplify_methods_over, Group,
 };
-pub use crate::deobfuscators::Deobfuscator;
+pub use crate::deobfuscators::{BlockInputs, Deobfuscator};
 pub use crate::error::{Error, Result};
 pub use crate::pipeline::{
     deobfuscate, Detection, NoProgress, Pipeline, Progress, ProgressEvent, ProgressEventValue,

@@ -13,7 +13,9 @@
 //! A member that implements *both* hooks (analyze the module, then rewrite each
 //! method's blocks) is driven by both phases from a single registration — its
 //! module hook takes `&mut self` and stashes the analysis in the member's own
-//! fields, which the block hook then reads. The whole list repeats until a round
+//! fields, which the block hook then reads. A round revisits only the methods
+//! whose block hooks could now change something (see
+//! [`BlockInputs`](crate::deobfuscators::BlockInputs)). The whole list repeats until a round
 //! changes nothing (bounded by [`max_rounds`](Group::max_rounds)), so one member's
 //! work (unflattening, decryption) can unlock another's (MBA folding).
 
@@ -24,8 +26,8 @@ use crate::deobfuscators::generic::{
     Cflow, Cleanup, DeadCode, Inline, Mba, ProxyInline, PruneLocals, StringDecrypt,
     StringDecryptTrusting, Unflatten, Unpack,
 };
-use crate::deobfuscators::Deobfuscator;
-use crate::engine::blocks::{method_arg_types, Blocks, FIXPOINT_ROUND_LIMIT};
+use crate::deobfuscators::simplify::MethodSimplifier;
+use crate::deobfuscators::{BlockInputs, Deobfuscator};
 use crate::pipeline::{NoProgress, Progress, ProgressEvent};
 use crate::Result;
 
@@ -88,6 +90,7 @@ impl Deobfuscator for Group {
 
     fn deobfuscate(&mut self, module: &mut Module, progress: &mut dyn Progress) -> Result<bool> {
         let mut any = false;
+        let mut simplifier = MethodSimplifier::default();
         for _ in 0..self.max_rounds {
             let mut round = false;
             // Module phase: each member's whole-module hook, in order, detect-gated.
@@ -96,9 +99,13 @@ impl Deobfuscator for Group {
                     round |= member.deobfuscate(module, progress)?;
                 }
             }
+            if round {
+                simplifier.module_changed();
+            }
             // Block phase: one shared per-method block fixpoint over every member's
-            // block hook (a module-only member no-ops it).
-            round |= simplify_methods_reporting(module, &self.members, progress);
+            // block hook (a module-only member no-ops it), over the methods that
+            // may still change.
+            round |= simplifier.run(module, &self.members, progress);
             any |= round;
             if !round {
                 return Ok(any);
@@ -114,6 +121,11 @@ impl Deobfuscator for Group {
             ));
         }
         Ok(any)
+    }
+
+    /// A group works through its module hook alone.
+    fn block_inputs(&self) -> BlockInputs {
+        BlockInputs::Blocks
     }
 }
 
@@ -146,7 +158,7 @@ pub fn simplify_methods_over(module: &Module, passes: &[Box<dyn Deobfuscator>]) 
 
 /// [`simplify_methods_over`], reporting to `progress` each method whose block
 /// fixpoint (or a fixpoint inside a pass) stopped at
-/// [`FIXPOINT_ROUND_LIMIT`] rather than settling, as a
+/// [`FIXPOINT_ROUND_LIMIT`](crate::engine::blocks::FIXPOINT_ROUND_LIMIT) rather than settling, as a
 /// [`ProgressEvent::Custom`] of kind [`ROUND_LIMIT_EVENT`] carrying the method
 /// name.
 pub fn simplify_methods_reporting(
@@ -154,85 +166,18 @@ pub fn simplify_methods_reporting(
     passes: &[Box<dyn Deobfuscator>],
     progress: &mut dyn Progress,
 ) -> bool {
-    let mut any = false;
-    for method in module.all_methods() {
-        let arg_types = method_arg_types(&method.get());
-        let mut limits_hit: Vec<&'static str> = Vec::new();
-        let changed = method
-            .edit_body(|body| {
-                // A body the block graph can't represent is left as it is.
-                let Ok(blocks) = Blocks::from_body(body) else {
-                    return false;
-                };
-                let mut blocks = blocks.with_arg_types(arg_types);
-                let mut changed = false;
-                let mut rounds = 0;
-                loop {
-                    if rounds == FIXPOINT_ROUND_LIMIT {
-                        blocks.note_round_limit("block fixpoint");
-                        break;
-                    }
-                    rounds += 1;
-                    let mut round = false;
-                    for pass in passes.iter().filter(|p| p.in_fixpoint()) {
-                        round |= pass.deobfuscate_block(&mut blocks);
-                    }
-                    if round {
-                        changed = true;
-                    } else {
-                        break;
-                    }
-                }
-                for pass in passes.iter().filter(|p| !p.in_fixpoint()) {
-                    changed |= pass.deobfuscate_block(&mut blocks);
-                }
-                if changed {
-                    *body = blocks.to_body();
-                }
-                limits_hit = blocks.round_limits_hit().to_vec();
-                changed
-            })
-            .unwrap_or(false);
-        if !limits_hit.is_empty() {
-            let name = method_name(&method);
-            progress.event(&round_limit_event(
-                format!(
-                    "{name}: {} stopped at the round limit",
-                    limits_hit.join(", ")
-                ),
-                name,
-            ));
-        }
-        any |= changed;
-    }
-    any
+    MethodSimplifier::default().run(module, passes, progress)
 }
 
 /// The [`ProgressEvent::Custom`] kind reported when a fixpoint stops at its
 /// round limit instead of settling: a method's block fixpoint (see
-/// [`FIXPOINT_ROUND_LIMIT`]), a [`Group`]'s rounds, or the pipeline's. The
+/// [`FIXPOINT_ROUND_LIMIT`](crate::engine::blocks::FIXPOINT_ROUND_LIMIT)), a [`Group`]'s rounds, or the pipeline's. The
 /// event's value names what stopped.
 pub const ROUND_LIMIT_EVENT: &str = "round-limit";
 
 /// A [`ROUND_LIMIT_EVENT`] event.
 pub(crate) fn round_limit_event(description: String, what: String) -> ProgressEvent {
     ProgressEvent::custom(ROUND_LIMIT_EVENT, description, what)
-}
-
-/// `Namespace.Type::Method`, for reports.
-fn method_name(method: &hao::dotnet::entries::Entry<hao::dotnet::entries::Method>) -> String {
-    let method = method.get();
-    match method.declaring_type.upgrade() {
-        Some(owner) => {
-            let owner = owner.get();
-            if owner.namespace.is_empty() {
-                format!("{}::{}", owner.name, method.name)
-            } else {
-                format!("{}.{}::{}", owner.namespace, owner.name, method.name)
-            }
-        }
-        None => method.name.clone(),
-    }
 }
 
 /// Runs the default block cleanup ([`default_block_leaves`]) over every method body

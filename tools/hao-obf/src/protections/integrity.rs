@@ -21,7 +21,7 @@
 //! so the signature trailer is applied).
 #![cfg(feature = "integrity")]
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::traits::PublicKeyParts;
@@ -76,24 +76,18 @@ impl SigningKey {
 
 /// The integrity protection.
 ///
-/// Its signing key isn't reflectable, so under the `reflect` feature it reflects
-/// as an opaque type (construct it in Rust via [`Integrity::new`]).
-#[derive(Debug, Clone)]
+/// Its key pair is generated when the protection first runs, so constructing
+/// one is free; clones share the key pair. The key isn't reflectable, so under
+/// the `reflect` feature this is an opaque type (construct it in Rust via
+/// [`Integrity::new`]).
+#[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
 pub struct Integrity {
-    key: Arc<SigningKey>,
-}
-
-impl Default for Integrity {
-    fn default() -> Self {
-        Self {
-            key: Arc::new(SigningKey::generate()),
-        }
-    }
+    key: Arc<OnceLock<SigningKey>>,
 }
 
 impl Integrity {
-    /// An integrity protection with a fresh ephemeral key pair.
+    /// An integrity protection with its own ephemeral key pair.
     pub fn new() -> Self {
         Self::default()
     }
@@ -102,12 +96,12 @@ impl Integrity {
 /// Signs the final image and appends the signature as a trailer.
 #[derive(Debug)]
 struct SignHook {
-    key: Arc<SigningKey>,
+    key: Arc<OnceLock<SigningKey>>,
 }
 
 impl WriterHook for SignHook {
     fn on_image_bytes(&mut self, bytes: &mut Vec<u8>) -> hao::error::Result<()> {
-        let sig = self.key.sign(bytes);
+        let sig = self.key.get_or_init(SigningKey::generate).sign(bytes);
         trailer::append_frame(bytes, &sig, MAGIC_INTEGRITY);
         Ok(())
     }
@@ -126,7 +120,8 @@ impl Protection for Integrity {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
-        let verify = inject_verify(cx.module, self.key.public_xml.clone())?;
+        let key = self.key.get_or_init(SigningKey::generate);
+        let verify = inject_verify(cx.module, key.public_xml.clone())?;
         super::inject_module_cctor_call(cx.module, verify);
         Ok(())
     }
@@ -293,6 +288,32 @@ mod tests {
         assert!(public
             .verify(Pkcs1v15Sign::new::<Sha256>(), &Sha256::digest(&bad), &sig)
             .is_err());
+    }
+
+    #[test]
+    fn the_key_pair_is_generated_on_first_use_and_shared_by_clones() {
+        let integrity = Integrity::default();
+        let clone = integrity.clone();
+        assert!(
+            integrity.key.get().is_none(),
+            "constructing must not pay for a key"
+        );
+
+        let mut image = b"image".to_vec();
+        SignHook {
+            key: clone.key.clone(),
+        }
+        .on_image_bytes(&mut image)
+        .unwrap();
+        let key = integrity
+            .key
+            .get()
+            .expect("the hook generated the shared key");
+        assert_eq!(
+            image[5..5 + SIG_LEN as usize],
+            key.sign(b"image"),
+            "the signature comes from the key pair every clone sees"
+        );
     }
 
     #[test]

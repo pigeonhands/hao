@@ -4,7 +4,7 @@
 use hao::dotnet::il::OpCode;
 use hao::prelude::*;
 
-use super::stack::StackHelpers;
+use super::stack::{pop_object, push_object, stack_params, StackHelpers};
 use super::{add_helper, HaoVmType, Imports};
 
 /// Handles to the value-operation helper methods, one per VM opcode family.
@@ -75,20 +75,22 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
             let b = e.declare_local(TypeSig::OBJECT);
             let long_path = e.label();
             let done = e.label();
-            e.call(pop.clone()).stloc(b);
-            e.call(pop.clone()).stloc(a);
+            pop_object(e, &pop).stloc(b);
+            pop_object(e, &pop).stloc(a);
             e.ldloc(a)
                 .isinst(long_t.clone())
                 .branch(OpCode::Brtrue, long_path);
             e.ldloc(a).unbox_any(int.clone());
             e.ldloc(b).unbox_any(int.clone());
-            e.op(op).box_(int.clone()).call(push.clone());
+            e.op(op).box_(int.clone());
+            push_object(e, &push);
             e.branch(OpCode::Br, done);
             e.mark(long_path);
             e.ldloc(a).unbox_any(long_t.clone());
             e.ldloc(b)
                 .unbox_any(if shift { int.clone() } else { long_t.clone() });
-            e.op(op).box_(long_t.clone()).call(push.clone());
+            e.op(op).box_(long_t.clone());
+            push_object(e, &push);
             e.mark(done);
             e.ret();
         })
@@ -100,22 +102,19 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
             let a = e.declare_local(TypeSig::OBJECT);
             let long_path = e.label();
             let done = e.label();
-            e.call(pop.clone()).stloc(a);
+            pop_object(e, &pop).stloc(a);
             e.ldloc(a)
                 .isinst(long_t.clone())
                 .branch(OpCode::Brtrue, long_path);
-            e.ldloc(a)
-                .unbox_any(int.clone())
-                .op(op)
-                .box_(int.clone())
-                .call(push.clone());
+            e.ldloc(a).unbox_any(int.clone()).op(op).box_(int.clone());
+            push_object(e, &push);
             e.branch(OpCode::Br, done);
             e.mark(long_path);
             e.ldloc(a)
                 .unbox_any(long_t.clone())
                 .op(op)
-                .box_(long_t.clone())
-                .call(push.clone());
+                .box_(long_t.clone());
+            push_object(e, &push);
             e.mark(done);
             e.ret();
         })
@@ -189,8 +188,8 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
             Emitter::build(move |e| {
                 let a = e.declare_local(TypeSig::OBJECT);
                 let b = e.declare_local(TypeSig::OBJECT);
-                e.call(pop.clone()).stloc(b);
-                e.call(pop.clone()).stloc(a);
+                pop_object(e, &pop).stloc(b);
+                pop_object(e, &pop).stloc(a);
                 let (push, type_of) = (push.clone(), type_of.clone());
                 four_way(
                     e,
@@ -199,7 +198,8 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
                         let t = type_of(kind);
                         e.ldloc(a).unbox_any(t.clone());
                         e.ldloc(b).unbox_any(t.clone());
-                        e.op(op).box_(t).call(push.clone());
+                        e.op(op).box_(t);
+                        push_object(e, &push);
                     }),
                 );
                 e.ret();
@@ -215,18 +215,15 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
                 (push.clone(), pop.clone(), four_way.clone(), type_of.clone());
             Emitter::build(move |e| {
                 let a = e.declare_local(TypeSig::OBJECT);
-                e.call(pop.clone()).stloc(a);
+                pop_object(e, &pop).stloc(a);
                 let (push, type_of) = (push.clone(), type_of.clone());
                 four_way(
                     e,
                     a,
                     Box::new(move |e, kind| {
                         let t = type_of(kind);
-                        e.ldloc(a)
-                            .unbox_any(t.clone())
-                            .op(OpCode::Neg)
-                            .box_(t)
-                            .call(push.clone());
+                        e.ldloc(a).unbox_any(t.clone()).op(OpCode::Neg).box_(t);
+                        push_object(e, &push);
                     }),
                 );
                 e.ret();
@@ -261,8 +258,8 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
                 let a = e.declare_local(TypeSig::OBJECT);
                 let b = e.declare_local(TypeSig::OBJECT);
                 let r = e.declare_local(TypeSig::INT32);
-                e.call(pop.clone()).stloc(b);
-                e.call(pop.clone()).stloc(a);
+                pop_object(e, &pop).stloc(b);
+                pop_object(e, &pop).stloc(a);
                 let int_p = e.label();
                 let long_p = e.label();
                 let double_p = e.label();
@@ -314,8 +311,8 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
                 let a = e.declare_local(TypeSig::OBJECT);
                 let b = e.declare_local(TypeSig::OBJECT);
                 let r = e.declare_local(TypeSig::INT32);
-                e.call(pop.clone()).stloc(b);
-                e.call(pop.clone()).stloc(a);
+                pop_object(e, &pop).stloc(b);
+                pop_object(e, &pop).stloc(a);
                 let type_of = type_of.clone();
                 four_way(
                     e,
@@ -347,7 +344,7 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
                 (push.clone(), pop.clone(), four_way.clone(), type_of.clone());
             Emitter::build(move |e| {
                 let v = e.declare_local(TypeSig::OBJECT);
-                e.call(pop.clone()).stloc(v);
+                pop_object(e, &pop).stloc(v);
                 let (push, type_of, target) = (push.clone(), type_of.clone(), target.clone());
                 four_way(
                     e,
@@ -356,8 +353,8 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
                         e.ldloc(v)
                             .unbox_any(type_of(kind))
                             .op(conv_op)
-                            .box_(target.clone())
-                            .call(push.clone());
+                            .box_(target.clone());
+                        push_object(e, &push);
                     }),
                 );
                 e.ret();
@@ -365,118 +362,198 @@ pub(super) fn emit_value_ops(vm: &HaoVmType, stack_helpers: &StackHelpers) -> Va
         }
     };
 
-    let add_op = helper("AddOp", TypeSig::VOID, vec![], arith_body(OpCode::Add));
-    let sub_op = helper("SubOp", TypeSig::VOID, vec![], arith_body(OpCode::Sub));
-    let mul_op = helper("MulOp", TypeSig::VOID, vec![], arith_body(OpCode::Mul));
-    let div_op = helper("DivOp", TypeSig::VOID, vec![], arith_body(OpCode::Div));
+    let add_op = helper(
+        "AddOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        arith_body(OpCode::Add),
+    );
+    let sub_op = helper(
+        "SubOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        arith_body(OpCode::Sub),
+    );
+    let mul_op = helper(
+        "MulOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        arith_body(OpCode::Mul),
+    );
+    let div_op = helper(
+        "DivOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        arith_body(OpCode::Div),
+    );
     let div_un_op = helper(
         "DivUnOp",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         bin_body(OpCode::Div_Un, false),
     );
-    let rem_op = helper("RemOp", TypeSig::VOID, vec![], arith_body(OpCode::Rem));
+    let rem_op = helper(
+        "RemOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        arith_body(OpCode::Rem),
+    );
     let rem_un_op = helper(
         "RemUnOp",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         bin_body(OpCode::Rem_Un, false),
     );
-    let and_op = helper("AndOp", TypeSig::VOID, vec![], bin_body(OpCode::And, false));
-    let or_op = helper("OrOp", TypeSig::VOID, vec![], bin_body(OpCode::Or, false));
-    let xor_op = helper("XorOp", TypeSig::VOID, vec![], bin_body(OpCode::Xor, false));
-    let shl_op = helper("ShlOp", TypeSig::VOID, vec![], bin_body(OpCode::Shl, true));
-    let shr_op = helper("ShrOp", TypeSig::VOID, vec![], bin_body(OpCode::Shr, true));
+    let and_op = helper(
+        "AndOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        bin_body(OpCode::And, false),
+    );
+    let or_op = helper(
+        "OrOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        bin_body(OpCode::Or, false),
+    );
+    let xor_op = helper(
+        "XorOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        bin_body(OpCode::Xor, false),
+    );
+    let shl_op = helper(
+        "ShlOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        bin_body(OpCode::Shl, true),
+    );
+    let shr_op = helper(
+        "ShrOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        bin_body(OpCode::Shr, true),
+    );
     let shr_un_op = helper(
         "ShrUnOp",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         bin_body(OpCode::Shr_Un, true),
     );
-    let neg_op = helper("NegOp", TypeSig::VOID, vec![], neg_body());
-    let not_op = helper("NotOp", TypeSig::VOID, vec![], un_body(OpCode::Not));
-    let cmp_eq = helper("CmpEq", TypeSig::INT32, vec![], cmp_body(OpCode::Ceq));
-    let cmp_gt = helper("CmpGt", TypeSig::INT32, vec![], cmp_body(OpCode::Cgt));
-    let cmp_gt_un = helper("CmpGtUn", TypeSig::INT32, vec![], cmp_body(OpCode::Cgt_Un));
-    let cmp_lt = helper("CmpLt", TypeSig::INT32, vec![], cmp_body(OpCode::Clt));
-    let cmp_lt_un = helper("CmpLtUn", TypeSig::INT32, vec![], cmp_body(OpCode::Clt_Un));
+    let neg_op = helper("NegOp", TypeSig::VOID, stack_params(vec![]), neg_body());
+    let not_op = helper(
+        "NotOp",
+        TypeSig::VOID,
+        stack_params(vec![]),
+        un_body(OpCode::Not),
+    );
+    let cmp_eq = helper(
+        "CmpEq",
+        TypeSig::INT32,
+        stack_params(vec![]),
+        cmp_body(OpCode::Ceq),
+    );
+    let cmp_gt = helper(
+        "CmpGt",
+        TypeSig::INT32,
+        stack_params(vec![]),
+        cmp_body(OpCode::Cgt),
+    );
+    let cmp_gt_un = helper(
+        "CmpGtUn",
+        TypeSig::INT32,
+        stack_params(vec![]),
+        cmp_body(OpCode::Cgt_Un),
+    );
+    let cmp_lt = helper(
+        "CmpLt",
+        TypeSig::INT32,
+        stack_params(vec![]),
+        cmp_body(OpCode::Clt),
+    );
+    let cmp_lt_un = helper(
+        "CmpLtUn",
+        TypeSig::INT32,
+        stack_params(vec![]),
+        cmp_body(OpCode::Clt_Un),
+    );
     // bge = !(a <un b)[float] / !(a < b)[int];  bge.un = !(a < b)[float] / !(a <un b)[int].
     let cmp_ge = helper(
         "CmpGe",
         TypeSig::INT32,
-        vec![],
+        stack_params(vec![]),
         cmp_neg(OpCode::Clt, OpCode::Clt_Un),
     );
     let cmp_ge_un = helper(
         "CmpGeUn",
         TypeSig::INT32,
-        vec![],
+        stack_params(vec![]),
         cmp_neg(OpCode::Clt_Un, OpCode::Clt),
     );
     let cmp_le = helper(
         "CmpLe",
         TypeSig::INT32,
-        vec![],
+        stack_params(vec![]),
         cmp_neg(OpCode::Cgt, OpCode::Cgt_Un),
     );
     let cmp_le_un = helper(
         "CmpLeUn",
         TypeSig::INT32,
-        vec![],
+        stack_params(vec![]),
         cmp_neg(OpCode::Cgt_Un, OpCode::Cgt),
     );
     let conv_i4 = helper(
         "ConvI4",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         conv_to(OpCode::Conv_I4, int.clone()),
     );
     let conv_i8 = helper(
         "ConvI8",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         conv_to(OpCode::Conv_I8, long_t.clone()),
     );
     let conv_u4 = helper(
         "ConvU4",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         conv_to(OpCode::Conv_U4, int.clone()),
     );
     let conv_u8 = helper(
         "ConvU8",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         conv_to(OpCode::Conv_U8, long_t.clone()),
     );
     let conv_u1 = helper(
         "ConvU1",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         conv_to(OpCode::Conv_U1, int.clone()),
     );
     let conv_u2 = helper(
         "ConvU2",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         conv_to(OpCode::Conv_U2, int.clone()),
     );
     let conv_r4 = helper(
         "ConvR4",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         conv_to(OpCode::Conv_R4, single_t.clone()),
     );
     let conv_r8 = helper(
         "ConvR8",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         conv_to(OpCode::Conv_R8, double_t.clone()),
     );
     let conv_r_un = helper(
         "ConvRUn",
         TypeSig::VOID,
-        vec![],
+        stack_params(vec![]),
         conv_to(OpCode::Conv_R_Un, double_t.clone()),
     );
 

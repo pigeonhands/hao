@@ -3,11 +3,12 @@
 
 use std::collections::HashSet;
 
-use super::forwarders::first_real_block;
+use super::forwarders::{first_real_block, forwards_arguments_somewhere, loads_arguments};
 use crate::engine::access::method_externally_visible;
 use crate::engine::blocks::Blocks;
+use crate::engine::interp;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
-use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand, SlotAccess};
+use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::Module;
 
 /// If `method` is a thin **field accessor** — a static method whose whole body
@@ -38,6 +39,9 @@ pub(super) fn field_accessor_target(method: &Entry<Method>) -> Option<(OpCode, M
     }
     let body = md.body.as_ref()?;
     let nargs = md.signature.params.len();
+    if !forwards_arguments_somewhere(&body.instructions, nargs) {
+        return None;
+    }
 
     let blocks = Blocks::from_body(body).ok()?;
     let block = first_real_block(&blocks)?;
@@ -52,10 +56,8 @@ fn match_field_accessor(code: &[Instruction], nargs: usize) -> Option<(OpCode, M
     if code.len() != nargs + 2 || code[nargs + 1].opcode != OpCode::Ret {
         return None;
     }
-    for (i, insn) in code.iter().take(nargs).enumerate() {
-        if insn.arg_access() != Some((SlotAccess::Load, i as u16)) {
-            return None;
-        }
+    if !loads_arguments(&code[..nargs]) {
+        return None;
     }
     let access = &code[nargs];
     // The argument count pins down which access this must be, so a malformed
@@ -77,12 +79,10 @@ fn match_field_accessor(code: &[Instruction], nargs: usize) -> Option<(OpCode, M
 /// inlining) that nothing in the module still references. Returns how many were
 /// removed.
 ///
-/// Conservative: a candidate is dropped only when **no instruction anywhere** still
-/// names it via a method token (`call`/`ldftn`/…) and it is **not the entry
-/// point**. Each is a `static`, non-`specialname` method (so never a real property
-/// accessor — those carry `SpecialName` and are excluded by
-/// [`field_accessor_target`]) with no generic parameters, so removing a dead one
-/// disturbs no virtual slot and no live code. One still reached only from another
+/// Conservative: a candidate is dropped only when **nothing in the module** still
+/// names it — no instruction, through whatever token, and no property or event it
+/// is an accessor of — and it is **not the entry point**. Each is a `static`
+/// method, so removing a dead one disturbs no virtual slot and no live code. One still reached only from another
 /// (also dead) proxy is kept this round and swept on a later one.
 #[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
 pub(super) fn remove_dead_field_proxies(module: &Module, candidates: &[Entry<Method>]) -> usize {
@@ -90,19 +90,7 @@ pub(super) fn remove_dead_field_proxies(module: &Module, candidates: &[Entry<Met
         return 0;
     }
 
-    // Every method named by a token operand anywhere in the module.
-    let mut referenced: HashSet<Entry<Method>> = HashSet::new();
-    for m in &module.all_methods() {
-        let md = m.get();
-        if let Some(body) = md.body.as_ref() {
-            for insn in &body.instructions {
-                if let Operand::Token(MemberToken::Method(t)) = &insn.operand {
-                    referenced.insert(t.clone());
-                }
-            }
-        }
-    }
-
+    let referenced = referenced_methods(module);
     let entry = module.entry_point.clone();
     let mut removed = 0usize;
     for cand in candidates {
@@ -124,4 +112,36 @@ pub(super) fn remove_dead_field_proxies(module: &Module, candidates: &[Entry<Met
         }
     }
     removed
+}
+
+/// The in-module methods an instruction, a property or an event names.
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
+fn referenced_methods(module: &Module) -> HashSet<Entry<Method>> {
+    let mut referenced: HashSet<Entry<Method>> = HashSet::new();
+    for method in module.all_methods() {
+        if let Some(body) = method.get().body.as_ref() {
+            for insn in &body.instructions {
+                if let Operand::Token(token) = &insn.operand {
+                    referenced.extend(interp::callee_method(token));
+                }
+            }
+        }
+    }
+    for ty in module.all_types() {
+        let ty = ty.get();
+        for property in &ty.properties {
+            let property = property.get();
+            referenced.extend(property.getter.iter().cloned());
+            referenced.extend(property.setter.iter().cloned());
+            referenced.extend(property.other_methods.iter().cloned());
+        }
+        for event in &ty.events {
+            let event = event.get();
+            referenced.extend(event.add.iter().cloned());
+            referenced.extend(event.remove.iter().cloned());
+            referenced.extend(event.fire.iter().cloned());
+            referenced.extend(event.other_methods.iter().cloned());
+        }
+    }
+    referenced
 }

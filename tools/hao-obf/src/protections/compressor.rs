@@ -30,6 +30,7 @@ use flate2::Compression;
 
 use crate::pipeline::{Context, Protection};
 use crate::protections::vm::interp_emit;
+use crate::protections::vm::interp_emit::cipher::{emit_decrypt_in_place, DecryptLocals};
 use crate::Result;
 use hao::prelude::well_known::{
     MemoryStreamMethod, StreamMethod, SystemIoCompressionType, SystemIoType, SystemReflectionType,
@@ -256,8 +257,7 @@ impl Identity {
 /// `key_chain` is a value-preserving instruction chain that reconstructs the
 /// per-build keystream seed at runtime (see [`super::arithmetic::mutate_constant`]):
 /// the seed is not a single plaintext `ldc.i4`. The decrypt loop is the exact
-/// inverse of [`interp_emit::encrypt_blob`] and reuses its LCG constants
-/// ([`interp_emit::LCG_A`]/[`interp_emit::LCG_C`]).
+/// inverse of [`interp_emit::encrypt_blob`].
 ///
 /// The `int` return propagates the inner entry point's own exit code: an
 /// `int Main` boxes its result through `MethodInfo.Invoke`, while a `void Main`
@@ -363,49 +363,21 @@ fn build_loader(module: &mut Module, key_chain: Vec<Instruction>) -> Result<()> 
             let tmp: MemStream = ms_ctor();
             rs.copy_to(tmp);
             let buf: [u8] = tmp.to_array();
-            // Decrypt buf in place with the LCG keystream seeded by `key` — the
-            // exact inverse of `interp_emit::encrypt_blob`:
-            //   state = key;
-            //   for (di = 0; di < buf.Length; di++) {
-            //       buf[di] = (byte)(buf[di] ^ (state >> 24));
-            //       state = state * A + C;
-            //   }
-            // Kept in `raw`: the in-place byte XOR needs byte-level element ops
-            // (`ldelem.u1`/`conv.u1`/`stelem.i1`) that have no `managed_body!`
-            // form. The seed is emitted as a value-preserving chain (`key_chain`),
-            // not a single plaintext `ldc.i4`, so there is no literal to read.
+            // Decrypt buf in place. The seed is emitted as a value-preserving
+            // chain (`key_chain`), not a single plaintext `ldc.i4`, so there is
+            // no literal to read.
             raw |e| {
-                let state = ManagedLocal::declare(e, TypeSig::INT32);
-                for insn in &key_chain {
-                    e.emit(insn.clone());
-                }
-                state.store(e);
-                let di = ManagedLocal::declare(e, TypeSig::INT32);
-                e.ldc_i4(0);
-                di.store(e);
-                let top = e.label();
-                let done = e.label();
-                e.mark(top);
-                di.load(e);
-                buf.load(e);
-                e.op(OpCode::Ldlen).op(OpCode::Conv_I4).branch(OpCode::Bge, done);
-                buf.load(e);
-                di.load(e); // array, index
-                buf.load(e);
-                di.load(e);
-                e.op(OpCode::Ldelem_U1); // buf[di]
-                state.load(e);
-                e.ldc_i4(24).op(OpCode::Shr_Un);
-                e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
-                state.load(e);
-                e.ldc_i4(interp_emit::LCG_A).op(OpCode::Mul);
-                e.ldc_i4(interp_emit::LCG_C).op(OpCode::Add);
-                state.store(e);
-                di.load(e);
-                e.ldc_i4(1).op(OpCode::Add);
-                di.store(e);
-                e.branch(OpCode::Br, top);
-                e.mark(done);
+                let locals = DecryptLocals::declare(e);
+                emit_decrypt_in_place(
+                    e,
+                    locals,
+                    |e| buf.load(e),
+                    |e| {
+                        for insn in &key_chain {
+                            e.emit(insn.clone());
+                        }
+                    },
+                );
             }
             // ds = new DeflateStream(new MemoryStream(buf), CompressionMode.Decompress /* 0 */)
             let inner_ms: MemStream = ms_from_bytes(buf);
