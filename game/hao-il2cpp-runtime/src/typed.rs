@@ -1,8 +1,8 @@
 //! Typed values, hooks and calls, checked against the game's method signatures.
 
-use std::{any::Any, ffi::c_void, marker::PhantomData, sync::RwLock};
+use std::{any::Any, ffi::c_void, marker::PhantomData};
 
-use crate::{Error, Il2Cpp, Method, MethodInfo, Ptr, Result};
+use crate::{hook_registry::HookRegistry, Error, Il2Cpp, Method, MethodInfo, Ptr, Result};
 
 /// Managed element types (`Il2CppTypeEnum`).
 pub mod element {
@@ -521,28 +521,15 @@ pub trait MethodArgs {
     unsafe fn invoke<R: Il2CppValue>(self, code: *const c_void, method: MethodInfo) -> R;
 }
 
-type Callbacks = RwLock<Vec<(usize, &'static (dyn Any + Send + Sync))>>;
-
 /// Hook closures by the address of their hook's original-function stub.
-static CALLBACKS: Callbacks = RwLock::new(Vec::new());
+static CALLBACKS: HookRegistry = HookRegistry::new();
 
 pub(crate) fn register<F: Any + Send + Sync>(stub: usize, callback: F) {
-    let callback: &'static (dyn Any + Send + Sync) = Box::leak(Box::new(callback));
-    CALLBACKS
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .push((stub, callback));
+    CALLBACKS.register(stub, Box::leak(Box::new(callback)));
 }
 
 fn callback<F: Any>(stub: usize) -> Option<&'static F> {
-    let callbacks = CALLBACKS.read().unwrap_or_else(|e| e.into_inner());
-    // The callbacks are `Box::leak`'d, so the `&F` is genuinely `'static` and
-    // outlives this read guard.
-    callbacks
-        .iter()
-        .rev()
-        .find(|(s, _)| *s == stub)
-        .and_then(|(_, c)| c.downcast_ref::<F>())
+    CALLBACKS.get(stub)
 }
 
 macro_rules! arity {

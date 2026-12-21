@@ -48,6 +48,7 @@
 
 mod api;
 mod error;
+mod hook_registry;
 mod loader;
 #[cfg(feature = "reflect")]
 pub mod reflect;
