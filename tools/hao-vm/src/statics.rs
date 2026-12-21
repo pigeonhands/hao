@@ -8,6 +8,9 @@ use hao::dotnet::signature::TypeSig;
 use crate::interp::{
     is_interpretable_with_statics, run_initializer, InitOutcome, Instantiation, VmOptions, VmReport,
 };
+use hao::prelude::well_known::SystemType;
+
+use crate::intrinsics::exceptions;
 use crate::value::{zero_default, Value};
 
 /// A static field of one instantiation of its declaring type: `Guard<int>.K`
@@ -254,9 +257,9 @@ impl StaticStore {
 /// type initializer leaves .NET's statics; what it didn't write reads as
 /// `Unknown` (see [`StaticStore::initializer_failed_in`]).
 ///
-/// Returns `false` when the type's initializer threw, now or on an earlier
-/// use: .NET throws `TypeInitializationException` at every use of the type,
-/// which isn't modeled, so the caller stops.
+/// When the type's initializer threw, now or on an earlier use, every use of
+/// the type throws `TypeInitializationException`, as in .NET: the result is
+/// [`TypeInit::Threw`] with that exception, which the caller throws.
 pub(crate) fn ensure_init(
     ty: &Entry<TypeDef>,
     type_args: &[TypeSig],
@@ -264,16 +267,19 @@ pub(crate) fn ensure_init(
     opts: VmOptions<'_>,
     depth: usize,
     report: &mut VmReport,
-) -> bool {
+) -> TypeInit {
     if !opts.init_types {
-        return true;
+        return TypeInit::Ready;
     }
     if statics.is_initialized_in(ty, type_args) {
-        return statics.init_failure(ty, type_args) != Some(InitFailure::Threw);
+        return match statics.init_failure(ty, type_args) {
+            Some(InitFailure::Threw) => TypeInit::threw(ty, type_args),
+            Some(InitFailure::Stopped) | None => TypeInit::Ready,
+        };
     }
     if depth >= opts.limits.call_depth {
         report.limit_hit = Some(crate::interp::Limit::CallDepth);
-        return true;
+        return TypeInit::Ready;
     }
     statics.mark_initialized_in(ty, type_args);
     let cctor = ty
@@ -283,7 +289,7 @@ pub(crate) fn ensure_init(
         .find(|m| m.get().is_cctor())
         .cloned();
     let Some(cctor) = cctor else {
-        return true;
+        return TypeInit::Ready;
     };
     // Hold the method borrowed and pass `&body` into the run rather than
     // deep-cloning the whole `MethodBody` on every type initialization; the
@@ -292,19 +298,51 @@ pub(crate) fn ensure_init(
     let m = cctor.get();
     let Some(body) = m.body.as_ref().filter(|b| is_interpretable_with_statics(b)) else {
         statics.mark_failed_in(ty, type_args, InitFailure::Stopped);
-        return true;
+        return TypeInit::Ready;
     };
     let generics = Instantiation::new(type_args.to_vec(), Vec::new());
     match run_initializer(&cctor, body, generics, opts, statics, depth + 1, report) {
-        InitOutcome::Completed => true,
+        InitOutcome::Completed => TypeInit::Ready,
         InitOutcome::Stopped => {
             statics.mark_failed_in(ty, type_args, InitFailure::Stopped);
-            true
+            TypeInit::Ready
         }
         InitOutcome::Threw => {
             statics.mark_failed_in(ty, type_args, InitFailure::Threw);
-            false
+            TypeInit::threw(ty, type_args)
         }
+    }
+}
+
+/// Whether a type can be used once [`ensure_init`] has run its initializer.
+#[derive(Debug)]
+pub(crate) enum TypeInit {
+    /// The type is initialized, or its initializer is still running, or the
+    /// run couldn't follow it (its unwritten statics then read as `Unknown`).
+    Ready,
+    /// Its initializer threw: the use throws this
+    /// `TypeInitializationException`.
+    Threw(Value),
+}
+
+impl TypeInit {
+    /// The `TypeInitializationException` a use of `ty` throws. Its message
+    /// names the type, as .NET's does, for a type that is neither nested nor
+    /// instantiated; otherwise it is left as the default message.
+    fn threw(ty: &Entry<TypeDef>, type_args: &[TypeSig]) -> TypeInit {
+        let definition = ty.get();
+        let exception = if type_args.is_empty() && definition.declaring_type.upgrade().is_none() {
+            exceptions::with_message(
+                SystemType::TypeInitializationException,
+                &format!(
+                    "The type initializer for '{}' threw an exception.",
+                    definition.full_name()
+                ),
+            )
+        } else {
+            exceptions::runtime(SystemType::TypeInitializationException)
+        };
+        TypeInit::Threw(exception)
     }
 }
 
