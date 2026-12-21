@@ -40,6 +40,21 @@ impl SnHash {
             Some(_) | None => Self::Sha1,
         }
     }
+
+    /// The digest of the concatenation of `parts`.
+    fn digest<'a>(self, parts: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
+        fn digest_with<'a, D: Digest>(parts: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
+            let mut hasher = D::new();
+            for part in parts {
+                hasher.update(part);
+            }
+            hasher.finalize().to_vec()
+        }
+        match self {
+            Self::Sha1 => digest_with::<Sha1>(parts),
+            Self::Sha256 => digest_with::<Sha256>(parts),
+        }
+    }
 }
 
 /// A parsed strong-name key: an RSA key pair (for real signing) or just the
@@ -135,16 +150,16 @@ impl SnkKey {
         self.private.is_some()
     }
 
-    /// Signs `data` with PKCS#1 v1.5 over the chosen hash, returning the raw
+    /// Signs `digest` (computed with `hash`) with PKCS#1 v1.5, returning the raw
     /// big-endian signature (the caller reverses it for the slot).
-    pub(crate) fn sign(&self, hash: SnHash, data: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) fn sign_digest(&self, hash: SnHash, digest: &[u8]) -> Result<Vec<u8>> {
         let private = self
             .private
             .as_ref()
             .ok_or_else(|| bad("no private key to sign with"))?;
         let sig = match hash {
-            SnHash::Sha1 => private.sign(Pkcs1v15Sign::new::<Sha1>(), &Sha1::digest(data)),
-            SnHash::Sha256 => private.sign(Pkcs1v15Sign::new::<Sha256>(), &Sha256::digest(data)),
+            SnHash::Sha1 => private.sign(Pkcs1v15Sign::new::<Sha1>(), digest),
+            SnHash::Sha256 => private.sign(Pkcs1v15Sign::new::<Sha256>(), digest),
         };
         sig.map_err(|e| bad(&format!("signing failed ({e})")))
     }
@@ -236,9 +251,9 @@ pub(crate) struct StrongNameSigner<'k> {
     key: &'k SnkKey,
     hash: SnHash,
     slot_rva: u32,
-    /// The content covered by the last signature, to tell whether a later edit
-    /// to the image touched it.
-    signed: Vec<u8>,
+    /// The digest the last signature was made over, to tell whether a later
+    /// edit to the image touched the signed content.
+    signed_digest: Vec<u8>,
 }
 
 impl<'k> StrongNameSigner<'k> {
@@ -249,47 +264,38 @@ impl<'k> StrongNameSigner<'k> {
             key,
             hash: SnHash::from_public_key(public_key),
             slot_rva,
-            signed: Vec::new(),
+            signed_digest: Vec::new(),
         }
     }
 
-    /// The bytes the strong-name hash covers.
-    fn content(&self, image: &[u8], layout: &ImageLayout) -> Result<Vec<u8>> {
+    /// The strong-name hash of `image`, fed from the image in place.
+    fn digest(&self, image: &[u8], layout: &ImageLayout) -> Result<Vec<u8>> {
         let slot = layout.file_range(self.slot_rva, self.key.signature_len())?;
-        let mut content = image[..layout.headers_end].to_vec();
-        content[layout.checksum_at..layout.checksum_at + 4].fill(0);
-        content[layout.certificate_entry_at..layout.certificate_entry_at + 8].fill(0);
-        for &(_, _, raw_offset, raw_size) in &layout.sections {
-            let end = (raw_offset + raw_size).min(image.len());
-            let start = raw_offset.min(end);
-            for part in [
-                start..slot.start.clamp(start, end),
-                slot.end.clamp(start, end)..end,
-            ] {
-                content.extend_from_slice(&image[part]);
-            }
-        }
-        Ok(content)
+        let mut headers = image[..layout.headers_end].to_vec();
+        headers[layout.checksum_at..layout.checksum_at + 4].fill(0);
+        headers[layout.certificate_entry_at..layout.certificate_entry_at + 8].fill(0);
+        let sections = layout
+            .sections
+            .iter()
+            .flat_map(|&(_, _, raw_offset, raw_size)| {
+                let end = (raw_offset + raw_size).min(image.len());
+                let start = raw_offset.min(end);
+                [
+                    &image[start..slot.start.clamp(start, end)],
+                    &image[slot.end.clamp(start, end)..end],
+                ]
+            });
+        Ok(self
+            .hash
+            .digest(std::iter::once(headers.as_slice()).chain(sections)))
     }
 
     /// Signs `image` (when the key can sign; a delay-signing key leaves the
     /// slot zero) and recomputes its checksum.
     pub(crate) fn sign(&mut self, image: &mut [u8]) -> Result<()> {
         let layout = ImageLayout::parse(image)?;
-        let content = self.content(image, &layout)?;
-        if self.key.can_sign() {
-            let mut signature = self.key.sign(self.hash, &content)?;
-            signature.reverse();
-            let slot = layout.file_range(self.slot_rva, signature.len())?;
-            image
-                .get_mut(slot)
-                .ok_or_else(|| image_error("signature slot is past the end of the file"))?
-                .copy_from_slice(&signature);
-        }
-        self.signed = content;
-        let checksum = pewter::pe::definition::pe_checksum(image, layout.checksum_at);
-        image[layout.checksum_at..layout.checksum_at + 4].copy_from_slice(&checksum.to_le_bytes());
-        Ok(())
+        let digest = self.digest(image, &layout)?;
+        self.sign_with_digest(image, &layout, digest)
     }
 
     /// Re-signs `image` if an edit since the last [`sign`](Self::sign) changed
@@ -297,9 +303,31 @@ impl<'k> StrongNameSigner<'k> {
     /// the checksum) don't count, so appending a trailer keeps the signature.
     pub(crate) fn resign_if_changed(&mut self, image: &mut [u8]) -> Result<()> {
         let layout = ImageLayout::parse(image)?;
-        if self.content(image, &layout)? != self.signed {
-            self.sign(image)?;
+        let digest = self.digest(image, &layout)?;
+        if digest != self.signed_digest {
+            self.sign_with_digest(image, &layout, digest)?;
         }
+        Ok(())
+    }
+
+    fn sign_with_digest(
+        &mut self,
+        image: &mut [u8],
+        layout: &ImageLayout,
+        digest: Vec<u8>,
+    ) -> Result<()> {
+        if self.key.can_sign() {
+            let mut signature = self.key.sign_digest(self.hash, &digest)?;
+            signature.reverse();
+            let slot = layout.file_range(self.slot_rva, signature.len())?;
+            image
+                .get_mut(slot)
+                .ok_or_else(|| image_error("signature slot is past the end of the file"))?
+                .copy_from_slice(&signature);
+        }
+        self.signed_digest = digest;
+        let checksum = pewter::pe::definition::pe_checksum(image, layout.checksum_at);
+        image[layout.checksum_at..layout.checksum_at + 4].copy_from_slice(&checksum.to_le_bytes());
         Ok(())
     }
 }
@@ -356,7 +384,7 @@ mod tests {
         assert_eq!(key.signature_len(), 128); // 1024-bit modulus
 
         let data = b"hao strong name test";
-        let sig = key.sign(SnHash::Sha1, data).unwrap();
+        let sig = key.sign_digest(SnHash::Sha1, &Sha1::digest(data)).unwrap();
         assert_eq!(sig.len(), key.signature_len());
 
         // The reconstructed key pair signs what its own public half verifies.

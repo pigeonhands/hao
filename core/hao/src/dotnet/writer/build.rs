@@ -265,7 +265,11 @@ impl<'m> ModuleWriter<'m> {
                 });
             }
             if let Some(data) = &f.initial_value {
-                self.pending_field_rvas.push((rid, data.clone()));
+                self.field_data
+                    .resize(align_up(self.field_data.len(), 8), 0);
+                let offset = self.field_data.len() as u32;
+                self.field_data.extend_from_slice(data);
+                self.pending_field_rvas.push((rid, offset));
             }
             self.custom_attributes(HasCustomAttributeToken::Field, rid, &f.custom_attributes)?;
         }

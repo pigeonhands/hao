@@ -34,7 +34,7 @@ pub use signing::SnkKey;
 
 pub use image::WriteOutput;
 pub(crate) use image::{write_module_and_pdb, write_module_with_image};
-use metadata::{pad4, serialize_metadata_root};
+use metadata::{write_root_header, write_stream};
 
 use std::collections::HashMap;
 
@@ -123,7 +123,9 @@ pub(super) struct ModuleWriter<'m> {
     pub(super) field_data: Vec<u8>,
     pub(super) resources: Vec<u8>,
     section_rva: u32,
-    pending_field_rvas: Vec<(u32, Vec<u8>)>,
+    /// The rid of each field with initial data and that data's offset in
+    /// `field_data`, whose RVA is only known once all method code is laid out.
+    pending_field_rvas: Vec<(u32, u32)>,
 
     /// Per-table advertised row-count overrides, keyed by the table's bit in the
     /// tables-stream `Valid` mask. Set via the mid-build [`MetadataEdit`] seam;

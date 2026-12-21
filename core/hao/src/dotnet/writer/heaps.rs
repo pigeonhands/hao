@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{hash_map::RandomState, HashMap};
+use std::hash::BuildHasher;
 
 use crate::{
     dotnet::signature::encode_compressed_u32,
@@ -16,17 +17,79 @@ fn check_no_nul(value: &str) -> Result<()> {
     Ok(())
 }
 
+/// The dedup index of a heap: a hash table of entry offsets that compares
+/// candidates against the heap's own bytes, so no entry is stored twice.
+///
+/// Entries are compared in their encoded form. Each heap's encoding is
+/// prefix-free (NUL-terminated without inner NULs, or length-prefixed), so
+/// equal bytes at an offset mean an equal entry.
+#[derive(Debug, Default)]
+struct EntryIndex {
+    /// Open-addressed with linear probing; the length is zero or a power of two.
+    slots: Vec<Option<IndexedEntry>>,
+    entry_count: usize,
+    hasher: RandomState,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct IndexedEntry {
+    hash: u32,
+    offset: std::num::NonZeroU32,
+}
+
+impl EntryIndex {
+    /// Interns the encoded entry just appended to `heap` at `start`: removes it
+    /// again and returns the first copy's offset if an equal entry is indexed,
+    /// otherwise indexes it. `start` is never 0, which every heap reserves for
+    /// its empty entry.
+    fn intern_appended(&mut self, heap: &mut Vec<u8>, start: u32) -> u32 {
+        // At most 3/4 full, so a probe always ends at an empty slot.
+        if (self.entry_count + 1) * 4 > self.slots.len() * 3 {
+            self.grow();
+        }
+        let (existing, entry) = heap.split_at(start as usize);
+        let hash = self.hasher.hash_one(entry) as u32;
+        let mask = self.slots.len() - 1;
+        let mut slot = hash as usize & mask;
+        while let Some(candidate) = self.slots[slot] {
+            let offset = candidate.offset.get();
+            if candidate.hash == hash && existing[offset as usize..].starts_with(entry) {
+                heap.truncate(start as usize);
+                return offset;
+            }
+            slot = (slot + 1) & mask;
+        }
+        let offset = std::num::NonZeroU32::new(start).expect("offset 0 is the empty entry");
+        self.slots[slot] = Some(IndexedEntry { hash, offset });
+        self.entry_count += 1;
+        start
+    }
+
+    fn grow(&mut self) {
+        let slot_count = (self.slots.len() * 2).max(16);
+        let mask = slot_count - 1;
+        let old_slots = std::mem::replace(&mut self.slots, vec![None; slot_count]);
+        for entry in old_slots.into_iter().flatten() {
+            let mut slot = entry.hash as usize & mask;
+            while self.slots[slot].is_some() {
+                slot = (slot + 1) & mask;
+            }
+            self.slots[slot] = Some(entry);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct StringsHeap {
     pub data: Vec<u8>,
-    map: HashMap<String, u32>,
+    index: EntryIndex,
 }
 
 impl Default for StringsHeap {
     fn default() -> Self {
         Self {
             data: vec![0],
-            map: HashMap::new(),
+            index: EntryIndex::default(),
         }
     }
 }
@@ -37,16 +100,12 @@ impl StringsHeap {
         if value.is_empty() {
             return Ok(0);
         }
-        if let Some(offset) = self.map.get(value) {
-            return Ok(*offset);
-        }
-        let offset = self.add_no_dedup(value)?;
-        self.map.insert(value.to_owned(), offset);
-        Ok(offset)
+        let start = self.add_no_dedup(value)?;
+        Ok(self.index.intern_appended(&mut self.data, start))
     }
 
     /// Appends `value` (NUL-terminated) without consulting or updating the
-    /// dedup map, so an identical string already present is stored again.
+    /// dedup index, so an identical string already present is stored again.
     /// Returns the offset of the fresh copy. Errors if it contains a NUL.
     pub fn add_no_dedup(&mut self, value: &str) -> Result<u32> {
         check_no_nul(value)?;
@@ -68,14 +127,14 @@ impl StringsHeap {
 #[derive(Debug)]
 pub(crate) struct BlobHeap {
     pub data: Vec<u8>,
-    map: HashMap<Vec<u8>, u32>,
+    index: EntryIndex,
 }
 
 impl Default for BlobHeap {
     fn default() -> Self {
         Self {
             data: vec![0],
-            map: HashMap::new(),
+            index: EntryIndex::default(),
         }
     }
 }
@@ -87,16 +146,12 @@ impl BlobHeap {
         if value.is_empty() {
             return Ok(0);
         }
-        if let Some(offset) = self.map.get(value) {
-            return Ok(*offset);
-        }
-        let offset = self.add_no_dedup(value)?;
-        self.map.insert(value.to_vec(), offset);
-        Ok(offset)
+        let start = self.add_no_dedup(value)?;
+        Ok(self.index.intern_appended(&mut self.data, start))
     }
 
     /// Appends a length-prefixed blob without consulting or updating the dedup
-    /// map, so identical bytes already present are stored again. Returns the
+    /// index, so identical bytes already present are stored again. Returns the
     /// offset of the fresh copy. Errors if it is too long for a compressed
     /// length prefix.
     pub fn add_no_dedup(&mut self, value: &[u8]) -> Result<u32> {
@@ -143,45 +198,30 @@ impl GuidHeap {
 #[derive(Debug)]
 pub(crate) struct UserStringHeap {
     pub data: Vec<u8>,
-    map: HashMap<String, u32>,
-    /// Literals that aren't valid UTF-16, keyed by their code units. They can
-    /// never equal a `map` key, so the two dedup independently.
-    raw_map: HashMap<Vec<u16>, u32>,
+    index: EntryIndex,
 }
 
 impl Default for UserStringHeap {
     fn default() -> Self {
         Self {
             data: vec![0],
-            map: HashMap::new(),
-            raw_map: HashMap::new(),
+            index: EntryIndex::default(),
         }
     }
 }
 
 impl UserStringHeap {
     pub fn add(&mut self, value: &str) -> Result<u32> {
-        if let Some(offset) = self.map.get(value) {
-            return Ok(*offset);
-        }
         // Count the units without materializing them, then stream them in.
-        let offset = self.append(value.encode_utf16().count(), value.encode_utf16())?;
-        self.map.insert(value.to_owned(), offset);
-        Ok(offset)
+        let start = self.append(value.encode_utf16().count(), value.encode_utf16())?;
+        Ok(self.index.intern_appended(&mut self.data, start))
     }
 
     /// Interns a literal given as raw UTF-16 code units, which may hold an
     /// unpaired surrogate. Valid UTF-16 shares the [`add`](Self::add) entry.
     pub fn add_utf16(&mut self, units: &[u16]) -> Result<u32> {
-        if let Ok(value) = String::from_utf16(units) {
-            return self.add(&value);
-        }
-        if let Some(offset) = self.raw_map.get(units) {
-            return Ok(*offset);
-        }
-        let offset = self.append(units.len(), units.iter().copied())?;
-        self.raw_map.insert(units.to_vec(), offset);
-        Ok(offset)
+        let start = self.append(units.len(), units.iter().copied())?;
+        Ok(self.index.intern_appended(&mut self.data, start))
     }
 
     /// Appends one blob: the UTF-16 units (2 bytes each) plus a trailing flag
@@ -227,6 +267,56 @@ mod tests {
         assert_eq!(heap.add(&a), 1);
         assert_eq!(heap.add(&b), 2);
         assert_eq!(heap.data.len(), 32);
+    }
+
+    /// Enough entries to grow the index several times, each looked up again.
+    #[test]
+    fn heaps_dedup_against_their_own_bytes() {
+        let mut strings = StringsHeap::default();
+        let mut blobs = BlobHeap::default();
+        let values: Vec<String> = (0..5000).map(|i| format!("name{i}")).collect();
+        let first: Vec<(u32, u32)> = values
+            .iter()
+            .map(|v| (strings.add(v).unwrap(), blobs.add(v.as_bytes()).unwrap()))
+            .collect();
+        let (strings_len, blobs_len) = (strings.data.len(), blobs.data.len());
+        for (value, &(string, blob)) in values.iter().zip(&first) {
+            assert_eq!(strings.add(value).unwrap(), string);
+            assert_eq!(blobs.add(value.as_bytes()).unwrap(), blob);
+            assert!(strings.data[string as usize..].starts_with(value.as_bytes()));
+        }
+        assert_eq!(strings.data.len(), strings_len);
+        assert_eq!(blobs.data.len(), blobs_len);
+        // A prefix of an entry is a different entry.
+        assert_eq!(strings.add("name").unwrap() as usize, strings_len);
+        assert_eq!(blobs.add(b"name").unwrap() as usize, blobs_len);
+    }
+
+    /// Copies stored behind the index's back are neither found nor indexed.
+    #[test]
+    fn undeduplicated_entries_stay_out_of_the_index() {
+        let mut heap = StringsHeap::default();
+        let hidden = heap.add_no_dedup("a").unwrap();
+        let interned = heap.add("a").unwrap();
+        assert_ne!(hidden, interned);
+        heap.add_no_dedup("a").unwrap();
+        assert_eq!(heap.add("a").unwrap(), interned);
+        // A rejected value leaves the heap as it was.
+        let len = heap.data.len();
+        assert!(heap.add("a\0b").is_err());
+        assert_eq!(heap.data.len(), len);
+    }
+
+    #[test]
+    fn user_strings_share_entries_across_both_forms() {
+        let mut heap = UserStringHeap::default();
+        let text = heap.add("caf\u{e9}").unwrap();
+        let units: Vec<u16> = "caf\u{e9}".encode_utf16().collect();
+        assert_eq!(heap.add_utf16(&units).unwrap(), text);
+        // An unpaired surrogate has no `str` form but dedups all the same.
+        let lone = heap.add_utf16(&[0xD800]).unwrap();
+        assert_ne!(lone, text);
+        assert_eq!(heap.add_utf16(&[0xD800]).unwrap(), lone);
     }
 
     #[test]
