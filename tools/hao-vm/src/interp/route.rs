@@ -85,7 +85,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
             return step;
         }
     }
-    match callee_method(token) {
+    match caches.callee(token) {
         // An in-module method: interpret its body recursively,
         // sharing the static store (so a cctor can run a decoder).
         Some(method) => {

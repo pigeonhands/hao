@@ -1,17 +1,19 @@
 //! Lookups a run repeats on every execution of an instruction, memoized for
-//! the run: what a call token names in the BCL catalog, which override a
-//! `callvirt` reaches on a receiver type, and what a generic frame's token
-//! becomes under its instantiation. The module doesn't change while a run
-//! is going on, so each answer holds for the whole run.
+//! the run: what a call token names in the BCL catalog, the definition a
+//! member reference names, which override a `callvirt` reaches on a receiver
+//! type, and what a generic frame's token becomes under its instantiation.
+//! The module doesn't change while a run is going on, so each answer holds
+//! for the whole run.
 
 use std::collections::{HashMap, HashSet};
 
-use hao::dotnet::entries::{Entry, Method, TypeDef};
+use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
 use hao::dotnet::il::{Instruction, MemberToken, Operand};
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::WellKnownMethod;
 
-use super::{unmodeled_callee_of, Instantiation, VmReport};
+use super::call::field_of;
+use super::{callee_method, unmodeled_callee_of, Instantiation, VmReport};
 
 /// The receiver type a `callvirt` was dispatched on (with its type
 /// arguments) and the method token it named.
@@ -21,6 +23,8 @@ type OverrideKey = (Entry<TypeDef>, Vec<TypeSig>, MemberToken);
 #[derive(Default)]
 pub(crate) struct RunCaches {
     well_known: HashMap<MemberToken, Option<WellKnownMethod>>,
+    fields: HashMap<MemberToken, Option<Entry<Field>>>,
+    methods: HashMap<MemberToken, Option<Entry<Method>>>,
     overrides: HashMap<OverrideKey, Option<Entry<Method>>>,
     /// Per token, the token it resolves to under each instantiation it was
     /// run under (usually one).
@@ -37,6 +41,36 @@ impl RunCaches {
         }
         let found = token.well_known_method();
         self.well_known.insert(token.clone(), found);
+        found
+    }
+
+    /// The field definition `insn`'s token names, directly or through a
+    /// member reference.
+    pub(crate) fn field_operand(&mut self, insn: &Instruction) -> Option<Entry<Field>> {
+        let Operand::Token(token) = &insn.operand else {
+            return None;
+        };
+        if let MemberToken::Field(field) = token {
+            return Some(field.clone());
+        }
+        if let Some(found) = self.fields.get(token) {
+            return found.clone();
+        }
+        let found = field_of(token);
+        self.fields.insert(token.clone(), found.clone());
+        found
+    }
+
+    /// The method definition `token` calls (see [`callee_method`]).
+    pub(crate) fn callee(&mut self, token: &MemberToken) -> Option<Entry<Method>> {
+        if let MemberToken::Method(method) = token {
+            return Some(method.clone());
+        }
+        if let Some(found) = self.methods.get(token) {
+            return found.clone();
+        }
+        let found = callee_method(token);
+        self.methods.insert(token.clone(), found.clone());
         found
     }
 
