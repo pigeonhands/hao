@@ -221,8 +221,9 @@ pub fn run_method_instantiated(
 #[derive(Debug, Default, Clone)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct VmReport {
-    /// BCL methods called that no intrinsics handler took, in the order
-    /// encountered. The first is usually the thing to implement next.
+    /// BCL methods called that no intrinsics handler took, each once, in the
+    /// order first encountered, and at most [`MAX_UNMODELED_CALLS`] of them.
+    /// The first is usually the thing to implement next.
     pub unmodeled_calls: Vec<UnmodeledCall>,
     /// A debugger stopped the run.
     pub stopped: bool,
@@ -255,6 +256,22 @@ pub struct VmReport {
     /// Set when a [`Purity::Strict`](crate::Purity::Strict) run stopped on a
     /// call whose result or effect isn't the run's own.
     pub impurity: Option<Box<Impurity>>,
+}
+
+/// The most distinct calls [`VmReport::unmodeled_calls`] records: a run that
+/// makes more is reporting the same gap many ways.
+pub const MAX_UNMODELED_CALLS: usize = 64;
+
+impl VmReport {
+    /// Records a call no handler took, unless it is already recorded or the
+    /// list is full.
+    pub(crate) fn record_unmodeled(&mut self, callee: UnmodeledCall) {
+        if self.unmodeled_calls.len() < MAX_UNMODELED_CALLS
+            && !self.unmodeled_calls.contains(&callee)
+        {
+            self.unmodeled_calls.push(callee);
+        }
+    }
 }
 
 /// The instruction a run stopped on (see [`VmReport::stop`]).

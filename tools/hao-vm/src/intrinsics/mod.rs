@@ -16,7 +16,6 @@ use hao::dotnet::il::{Instruction, MemberToken, Operand};
 use hao::dotnet::signature::MemberRefSig;
 
 use crate::emul::Emulator;
-use crate::interp::UnmodeledCall;
 use crate::value::Value;
 
 /// Whether `token` is a static field of another assembly, which an `ldsfld`
@@ -50,12 +49,7 @@ pub(crate) fn unmodeled_call(
         return None;
     };
     // Record the callee so a failed run can report what to implement next.
-    report
-        .unmodeled_calls
-        .push(match token.well_known_method() {
-            Some(method) => UnmodeledCall::WellKnown(method),
-            None => UnmodeledCall::Other(token.display_name()),
-        });
+    report.record_unmodeled(crate::interp::unmodeled_callee(token));
     let returns_value = token.with_method_sig(|sig| !sig.ret.is_void())?;
     let pops = insn.arg_count().unwrap_or(0);
     let mut touches_tracked_ref = false;
