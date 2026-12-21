@@ -50,6 +50,7 @@ mod api;
 mod error;
 mod hook_registry;
 mod loader;
+mod lookup_generation;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 mod typed;
@@ -66,6 +67,7 @@ use native::Library;
 pub use api::{Api, Ptr};
 pub use error::{Error, Result};
 pub use loader::on_init;
+pub use lookup_generation::{invalidate_failed_lookups, lookup_generation};
 pub use typed::{
     element, HookCallback, Il2CppString, Il2CppValue, MethodArgs, Object, Original, Parameter,
     Signature, SystemType, TypeInfo, ValueCheck,
@@ -198,6 +200,7 @@ impl Il2Cpp {
                 return Err(Error::Init);
             }
         }
+        invalidate_failed_lookups();
         Ok(())
     }
 
