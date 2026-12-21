@@ -39,7 +39,7 @@ pub(crate) const DEFAULT_C: u32 = 12_345;
 /// (32-bit wrapping), keystream byte `state >> 24` (the high byte, which mixes
 /// faster than the low byte of a power-of-two-modulus LCG), seeded by `seed`. All three
 /// fields are recovered from the emitted decrypt loop (by
-/// [`super::recover_lcg`]), so a build that uses a different recurrence — not
+/// [`super::tables::recover_lcg`]), so a build that uses a different recurrence — not
 /// just a different seed — is still handled.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Lcg {
