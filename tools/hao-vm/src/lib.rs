@@ -144,7 +144,6 @@ pub mod vm;
 mod bcl_value;
 mod enums;
 mod intrinsics;
-mod member_resolve;
 mod opcodes;
 mod raw;
 mod runtime_type;

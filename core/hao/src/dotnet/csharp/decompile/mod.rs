@@ -34,7 +34,7 @@ use self::{
     ast::{CallKind, Expr, Stmt, StmtKind},
     blocks::Cfg,
     names::Names,
-    types::{declaring_type, member_name, Types},
+    types::{declaring_type, Types},
 };
 use super::{CSharpOptions, CSharpWriter, Decompiled};
 use crate::dotnet::{
@@ -127,7 +127,7 @@ pub(crate) fn decompile_body(method: &Method) -> Result<Body, DecompileError> {
 fn take_initializer(stmts: &mut Vec<Stmt>) -> Option<Expr> {
     let i = stmts.iter().position(|s| {
         matches!(&s.kind, StmtKind::Expr(Expr::Call { kind: CallKind::Call, method, this: Some(t), .. })
-            if member_name(method) == ".ctor" && **t == Expr::Arg(0))
+            if method.name_is(".ctor") && **t == Expr::Arg(0))
     })?;
     let first = stmts[..i]
         .iter()

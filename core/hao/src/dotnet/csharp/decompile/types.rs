@@ -161,7 +161,7 @@ impl Types<'_> {
                         _ => TypeSig::Class(ty),
                     }
                 } else {
-                    let ret = method_sig(method)?.ret;
+                    let ret = method.with_method_sig(|sig| sig.ret.clone())?;
                     if contains_generic(&ret) {
                         return None;
                     }
@@ -169,7 +169,7 @@ impl Types<'_> {
                 }
             }
             Expr::Property { accessor, .. } => {
-                let ret = method_sig(accessor)?.ret;
+                let ret = accessor.with_method_sig(|sig| sig.ret.clone())?;
                 if contains_generic(&ret) {
                     return None;
                 }

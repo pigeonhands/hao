@@ -153,7 +153,7 @@ pub(super) fn call(m: ArrayMethod, emu: &mut Emulator, callee: &MemberToken) -> 
 fn copyable(src: &ArrayData, dst: &ArrayData) -> bool {
     if is_struct(src) || is_struct(dst) {
         return match (&src.elem, &dst.elem) {
-            (Some(a), Some(b)) => crate::member_resolve::same_type_sig(a, b),
+            (Some(a), Some(b)) => hao::dotnet::signature::SigComparer::default().eq_type(a, b),
             _ => false,
         };
     }

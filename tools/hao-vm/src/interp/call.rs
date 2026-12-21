@@ -53,7 +53,7 @@ pub(super) fn static_field_operand(
 pub(super) fn field_of(token: &MemberToken) -> Option<Entry<Field>> {
     match token {
         MemberToken::Field(f) => Some(f.clone()),
-        MemberToken::MemberRef(r) => crate::member_resolve::resolve_field_ref(r),
+        MemberToken::MemberRef(r) => r.get().resolve_field(),
         _ => None,
     }
 }
@@ -61,7 +61,7 @@ pub(super) fn field_of(token: &MemberToken) -> Option<Entry<Field>> {
 /// The MethodDef a MemberRef to an in-module type's method names, matched
 /// by name and full signature.
 pub(super) fn method_of_ref(r: &Entry<hao::dotnet::entries::MemberRef>) -> Option<Entry<Method>> {
-    crate::member_resolve::resolve_method_ref(r)
+    r.get().resolve_method()
 }
 
 /// The object a `ldfld`/`stfld` operates on: a modeled object, or a value-type
