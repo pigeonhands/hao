@@ -618,8 +618,22 @@ pub(crate) struct FrameSetup {
 /// `fault` blocks ran: they run once a handler further out takes the
 /// exception (the runtime's second pass), or once nothing does.
 pub(crate) struct Suspended {
-    frame: FrameState<'static>,
+    method: Option<Entry<Method>>,
+    body: SuspendedBody,
+    emu: Emulator,
+    eh: eh::FrameEh,
+    depth: usize,
+    generics: Instantiation,
     throw_pc: usize,
+}
+
+/// The body a suspended frame resumes in.
+enum SuspendedBody {
+    /// Its method's own body, borrowed again when the frame resumes.
+    OfMethod,
+    /// A body of its own: a bare body the run was given, or one a debugger
+    /// edited.
+    Owned(Box<MethodBody>),
 }
 
 /// Runs `pending`'s `finally`/`fault` blocks, innermost frame first. `false`
@@ -643,9 +657,32 @@ fn finish(
     report: &mut VmReport,
 ) -> bool {
     let Suspended {
-        mut frame,
+        method,
+        body,
+        emu,
+        eh,
+        depth,
+        generics,
         throw_pc,
     } = suspended;
+    let owner = method.clone();
+    let guard = owner.as_ref().map(Entry::get);
+    let body = match body {
+        SuspendedBody::OfMethod => match guard.as_ref().and_then(|m| m.body.as_ref()) {
+            Some(body) => std::borrow::Cow::Borrowed(body),
+            None => return false,
+        },
+        SuspendedBody::Owned(body) => std::borrow::Cow::Owned(*body),
+    };
+    let mut frame = FrameState {
+        method,
+        body,
+        emu,
+        eh,
+        pc: throw_pc,
+        depth,
+        generics,
+    };
     let resume = frame
         .eh
         .unwind_escaped(&frame.body.exception_handlers, throw_pc, &mut frame.emu);
@@ -862,15 +899,16 @@ fn drive(
             report.limit_hit = Some(Limit::Steps);
             return Exit::Bail;
         }
-        // With a debugger the frame gets its own copy of the body (made when
-        // it's first changed), so an edit affects this run of this frame only.
+        // With a debugger the frame gets its own copy of the body when the
+        // debugger first changes it, so an edit affects this run of this frame
+        // only.
         if let Some(hook) = opts.host.debug {
             let mut debug_frame = Frame {
                 method: frame.method.as_ref(),
                 depth,
                 pc,
                 emu: &mut frame.emu,
-                body: frame.body.to_mut(),
+                body: crate::debug::FrameBody::new(&mut frame.body),
                 statics,
             };
             match hook.step(&mut debug_frame) {
@@ -956,10 +994,7 @@ fn drive(
                 // Kept only with blocks still to run, so a frame with none
                 // doesn't copy its body.
                 if eh::has_blocks_to_run(&frame.body.exception_handlers, pc) {
-                    pending.push(Suspended {
-                        frame: frame.into_owned(),
-                        throw_pc: pc,
-                    });
+                    pending.push(frame.suspend(pc));
                 }
                 return Exit::Throw(exception, pending);
             }
@@ -1007,16 +1042,31 @@ pub(crate) fn collect_charges(emu: &mut Emulator, report: &mut VmReport, step: S
 }
 
 impl FrameState<'_> {
-    /// The frame with its own copy of the body, to outlive the call that ran it.
-    fn into_owned(self) -> FrameState<'static> {
-        FrameState {
+    /// The frame, thrown out of at `throw_pc`, made to outlive the call that
+    /// ran it. A frame running its method's own body borrows it again when it
+    /// resumes; any other copies its body.
+    fn suspend(self, throw_pc: usize) -> Suspended {
+        let of_method = match (&self.method, &self.body) {
+            (Some(method), std::borrow::Cow::Borrowed(body)) => method
+                .get()
+                .body
+                .as_ref()
+                .is_some_and(|own| std::ptr::eq(own, *body)),
+            _ => false,
+        };
+        let body = if of_method {
+            SuspendedBody::OfMethod
+        } else {
+            SuspendedBody::Owned(Box::new(self.body.into_owned()))
+        };
+        Suspended {
             method: self.method,
-            body: std::borrow::Cow::Owned(self.body.into_owned()),
+            body,
             emu: self.emu,
             eh: self.eh,
-            pc: self.pc,
             depth: self.depth,
             generics: self.generics,
+            throw_pc,
         }
     }
 }

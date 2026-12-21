@@ -158,7 +158,7 @@ mod vm_string;
 pub use ::native;
 pub use bcl_value::BclValue;
 pub use convert::{into_vm, IntoVmObject, IntoVmValue};
-pub use debug::{DebugAction, DebugHook, Frame};
+pub use debug::{DebugAction, DebugHook, Frame, FrameBody};
 pub use emul::{Emulator, Fault};
 #[cfg(feature = "std-fs")]
 pub use interp::StdFileIo;
