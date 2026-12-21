@@ -18,9 +18,10 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
 
 **Work in progress.** What's here so far:
 
-- [x] `blocks`: a mutable basic-block CFG over a `hao` method body that round-trips to IL, with
-      branch targets and exception-handler ranges recomputed from block edges (so passes can
-      merge/move/delete blocks without touching raw instruction indices)
+- [x] `blocks`: hao's `BlockGraph` (a mutable basic-block CFG that round-trips to IL, with
+      branch targets and exception-handler ranges recomputed from block edges, so passes can
+      merge/move/delete blocks without touching raw instruction indices) plus the method context
+      the passes read: argument types and the fixpoints that hit their round limit
 - [x] abstract-interpretation IL emulator (`emul`): folds arithmetic/bitwise/conversions and
       arrays over a model stack; loads and calls yield `Unknown` (per-bit valid masks still to come)
 - [x] bounded concrete interpreter (`interp`): executes a side-effect-free method (branches,
