@@ -6,9 +6,9 @@
 //!
 //! The whole class is one `dotnet_class!` whose class-level `import {}` resolves
 //! every well-known type/method the method bodies need exactly once; each body is
-//! written inline and references those shared names directly. Two bodies that the
-//! managed-body DSL can't express — the `calli` invokers and the `foreach`
-//! materializer — stay hand-built `Emitter` closures.
+//! written inline and references those shared names directly. The `Invoke*`
+//! helpers, one per call shape around a managed `calli`, are hand-built
+//! `Emitter` bodies added to the class afterwards.
 
 use hao::prelude::well_known::{
     AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionMethod, GcMethod,
@@ -30,42 +30,227 @@ const BINDING_FLAGS: i32 = BindingFlags::INSTANCE
     .bits();
 
 // ---------------------------------------------------------------------------
-// Hand-built method bodies (not expressible in `managed_body!`)
+// Invoke helpers: one `[UnmanagedCallersOnly]` entry per call shape
 // ---------------------------------------------------------------------------
 
-/// `long Invoke(IntPtr methodPtr, long a0..a5)` — a `calli` to the JIT'd method
-/// with `SuppressGCTransition`, so the cooperative-mode thread stays pinned.
-fn invoke_body(imports: &ChainImports) -> hao::dotnet::il::MethodBody {
-    Emitter::build(|e| {
-        for i in 1..=6u16 {
-            e.ldarg(i);
-        }
-        e.ldarg(0);
-        e.calli(MethodSig::unmanaged_suppress_gc(
-            TypeSig::INT64,
-            vec![TypeSig::INT64; 6],
-            &imports.callconv_cdecl,
-            &imports.callconv_suppress_gc,
-        ));
-        e.ret();
-    })
+/// How one argument of an invoked managed method reaches its `calli`.
+enum CallArg {
+    /// A helper parameter passed through unchanged (integer, pointer or float).
+    Value(TypeSig),
+    /// A helper `T*` parameter whose value type is loaded (`ldobj`) and passed
+    /// by value, so the JIT places it the way the managed ABI wants.
+    Struct(TypeDefOrRef),
 }
 
-/// `double InvokeFloat(IntPtr methodPtr, long a0..a5)` — as `Invoke`, returns `double`.
-fn invoke_float_body(imports: &ChainImports) -> hao::dotnet::il::MethodBody {
-    Emitter::build(|e| {
-        for i in 1..=6u16 {
-            e.ldarg(i);
+/// What the invoked method returns, written through the helper's last
+/// parameter (a pointer to it).
+enum CallResult {
+    /// Nothing is written (a `void` method).
+    Nothing,
+    /// A primitive, stored with the matching `stind`.
+    Value(TypeSig),
+    /// A value type, stored with `stobj`.
+    Struct(TypeDefOrRef),
+}
+
+/// One `Invoke*` helper: `int Name(nint target, <args>, <result>* result)`.
+///
+/// The helper enters managed code the supported way (it is
+/// `[UnmanagedCallersOnly]`, so a thread in preemptive mode switches to
+/// cooperative mode and an unknown thread is attached), then calls `target` with
+/// a plain managed `calli` inside `try`/`catch`. It returns 0, or the caught
+/// exception's `HResult`.
+struct InvokeHelper {
+    name: &'static str,
+    /// The `calli` is an instance call: the first argument is `this`. This puts
+    /// a hidden return buffer after `this`, where an instance method expects it.
+    instance: bool,
+    args: Vec<CallArg>,
+    result: CallResult,
+}
+
+impl InvokeHelper {
+    fn param_type(arg: &CallArg) -> TypeSig {
+        match arg {
+            CallArg::Value(ty) => ty.clone(),
+            CallArg::Struct(ty) => TypeSig::Ptr(Box::new(TypeSig::ValueType(ty.clone()))),
         }
-        e.ldarg(0);
-        e.calli(MethodSig::unmanaged_suppress_gc(
-            TypeSig::FLOAT64,
-            vec![TypeSig::INT64; 6],
-            &imports.callconv_cdecl,
-            &imports.callconv_suppress_gc,
+    }
+
+    fn call_type(arg: &CallArg) -> TypeSig {
+        match arg {
+            CallArg::Value(ty) => ty.clone(),
+            CallArg::Struct(ty) => TypeSig::ValueType(ty.clone()),
+        }
+    }
+
+    /// The helper's own signature.
+    fn signature(&self) -> MethodSig {
+        let mut params = vec![TypeSig::NATIVE_INT];
+        params.extend(self.args.iter().map(Self::param_type));
+        match &self.result {
+            CallResult::Nothing => {}
+            CallResult::Value(ty) => params.push(TypeSig::Ptr(Box::new(ty.clone()))),
+            CallResult::Struct(ty) => {
+                params.push(TypeSig::Ptr(Box::new(TypeSig::ValueType(ty.clone()))))
+            }
+        }
+        MethodSig::new_static(TypeSig::INT32, params)
+    }
+
+    /// The managed signature `target` is called with.
+    fn call_signature(&self) -> MethodSig {
+        let ret = match &self.result {
+            CallResult::Nothing => TypeSig::VOID,
+            CallResult::Value(ty) => ty.clone(),
+            CallResult::Struct(ty) => TypeSig::ValueType(ty.clone()),
+        };
+        let params = self.args.iter().skip(self.instance as usize);
+        let params = params.map(Self::call_type).collect();
+        if self.instance {
+            MethodSig::new_instance(ret, params)
+        } else {
+            MethodSig::new_static(ret, params)
+        }
+    }
+
+    fn body(&self, exception: &TypeDefOrRef, hresult: &MemberToken) -> hao::dotnet::il::MethodBody {
+        let result_arg = self.args.len() as u16 + 1;
+        Emitter::build(|e| {
+            let code = e.declare_local(TypeSig::INT32);
+            e.try_catch(
+                exception.clone(),
+                |e| {
+                    if !matches!(self.result, CallResult::Nothing) {
+                        e.ldarg(result_arg);
+                    }
+                    for (index, arg) in self.args.iter().enumerate() {
+                        e.ldarg(index as u16 + 1);
+                        if let CallArg::Struct(ty) = arg {
+                            e.ldobj(ty.clone());
+                        }
+                    }
+                    e.ldarg(0);
+                    e.calli(self.call_signature());
+                    match &self.result {
+                        CallResult::Nothing => {}
+                        CallResult::Value(ty) => {
+                            e.op(match ty {
+                                ty if *ty == TypeSig::FLOAT32 => OpCode::Stind_R4,
+                                ty if *ty == TypeSig::FLOAT64 => OpCode::Stind_R8,
+                                _ => OpCode::Stind_I8,
+                            });
+                        }
+                        CallResult::Struct(ty) => {
+                            e.stobj(ty.clone());
+                        }
+                    }
+                },
+                |e| {
+                    e.callvirt(hresult.clone()).stloc(code);
+                },
+            );
+            e.ldloc(code).ret();
+        })
+    }
+}
+
+/// `public struct Hao.<name> { public float F0, F1, …; }`: a value type with
+/// `count` float fields, laid out (and so passed) like `Vector2`/`Vector3`/a
+/// 4×f32 struct.
+fn float_struct(module: &mut Module, name: &str, count: usize) -> hao::error::Result<TypeDefOrRef> {
+    let value_type = module.corlib_type(SystemType::ValueType)?;
+    let ty = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Sealed | TypeAttributes::SequentialLayout,
+        "Hao",
+        name,
+        Some(value_type),
+    ));
+    for index in 0..count {
+        ty.add_field(Field::new(
+            FieldFlags::Public,
+            format!("F{index}"),
+            FieldSig::new(TypeSig::FLOAT32),
         ));
-        e.ret();
-    })
+    }
+    Ok(TypeDefOrRef::TypeDef(ty))
+}
+
+/// Every `Invoke*` helper the loader exports. The integer-argument helpers pass
+/// six `long` slots; a method taking fewer ignores the rest.
+fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> {
+    let float2 = float_struct(module, "Float2", 2)?;
+    let float3 = float_struct(module, "Float3", 3)?;
+    let float4 = float_struct(module, "Float4", 4)?;
+    let integers = || {
+        (0..6)
+            .map(|_| CallArg::Value(TypeSig::INT64))
+            .collect::<Vec<_>>()
+    };
+    let this_and = |value: CallArg| vec![CallArg::Value(TypeSig::INT64), value];
+    let helper = |name, instance, args, result| InvokeHelper {
+        name,
+        instance,
+        args,
+        result,
+    };
+    Ok(vec![
+        helper(
+            "InvokeI64",
+            false,
+            integers(),
+            CallResult::Value(TypeSig::INT64),
+        ),
+        helper(
+            "InvokeF64",
+            false,
+            integers(),
+            CallResult::Value(TypeSig::FLOAT64),
+        ),
+        helper(
+            "InvokeF32",
+            false,
+            integers(),
+            CallResult::Value(TypeSig::FLOAT32),
+        ),
+        helper("InvokeF32x4", false, integers(), CallResult::Struct(float4)),
+        helper(
+            "InvokeF32x2",
+            true,
+            vec![CallArg::Value(TypeSig::INT64)],
+            CallResult::Struct(float2.clone()),
+        ),
+        helper(
+            "InvokeF32x3",
+            true,
+            vec![CallArg::Value(TypeSig::INT64)],
+            CallResult::Struct(float3.clone()),
+        ),
+        helper(
+            "InvokeWithF32",
+            false,
+            this_and(CallArg::Value(TypeSig::FLOAT32)),
+            CallResult::Nothing,
+        ),
+        helper(
+            "InvokeWithF64",
+            false,
+            this_and(CallArg::Value(TypeSig::FLOAT64)),
+            CallResult::Nothing,
+        ),
+        helper(
+            "InvokeWithF32x2",
+            false,
+            this_and(CallArg::Struct(float2)),
+            CallResult::Nothing,
+        ),
+        helper(
+            "InvokeWithF32x3",
+            false,
+            this_and(CallArg::Struct(float3)),
+            CallResult::Nothing,
+        ),
+    ])
 }
 
 // ---------------------------------------------------------------------------
@@ -85,6 +270,8 @@ fn invoke_float_body(imports: &ChainImports) -> hao::dotnet::il::MethodBody {
 ///   via `GetMethods()`, skipping generic method definitions.
 /// - `IntPtr GetTypeNames(IntPtr asmName)` / `GetMethodNames(..)` — CoTaskMem
 ///   UTF-16 `\n`-separated names from a loaded assembly.
+/// - `int Invoke*(IntPtr target, .., T* result)` — call a JIT-compiled method
+///   from a thread outside managed code (see [`InvokeHelper`]).
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(
@@ -93,13 +280,17 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
             TargetRuntime::NetCoreImplementation(major),
         );
 
-        // Resolved outside the macro: the `calli` modifier types (hand-built
-        // invokers) and the catch type (every try/catch body).
-        let imports = ChainImports::resolve(&mut module)?;
+        // Resolved outside the macro: the catch type (every try/catch body)
+        // and what the hand-built invoke helpers need.
         let exception = module.corlib_type(SystemType::Exception)?;
+        let hresult_getter = module.import_well_known_method(ExceptionMethod::GetHResult)?;
+        let helpers = invoke_helpers(&mut module)?;
+        let invoke_catch = exception.clone();
+        let unmanaged_callers_only = module
+            .corlib_attribute(SystemRuntimeInteropServicesType::UnmanagedCallersOnlyAttribute)?;
 
         // ── Assemble the Hao.Loader class ─────────────────────────────────
-        hao::dotnet_class! { &mut module =>
+        let loader = hao::dotnet_class! { &mut module =>
             static class "Hao".Loader {
                 // Every well-known type/method the bodies below call, imported
                 // once and shared by all of them.
@@ -366,12 +557,6 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     },
                 };
 
-                #[unmanaged_callers_only]
-                fn Invoke(method_ptr: nint, a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64) -> i64 =
-                    invoke_body(&imports);
-                #[unmanaged_callers_only]
-                fn InvokeFloat(method_ptr: nint, a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64) -> f64 =
-                    invoke_float_body(&imports);
                 // NOT unmanaged_callers_only: called from a cooperative-mode
                 // thread via its JIT entry, so it must not carry the UCO prolog.
                 //
@@ -395,9 +580,9 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
 
                 // Allocates a managed string from a native `char_t` buffer and
                 // returns the object itself, so its address crosses back to Rust
-                // like `Enumerate`'s array does. NOT unmanaged_callers_only: it
-                // allocates, so it runs on a cooperative-mode thread via its JIT
-                // entry, resolved with `method_pointer`.
+                // like `Enumerate`'s array does. NOT unmanaged_callers_only, so
+                // a cooperative-mode thread can call its JIT entry (resolved with
+                // `method_pointer`) directly; other threads go through `InvokeI64`.
                 //
                 // `result` is typed `object` so the string reference is returned
                 // as its raw address; the catch leaves it null on failure.
@@ -410,6 +595,13 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 };
             }
         }?;
+        for helper in &helpers {
+            loader.add_method(
+                Method::public_static(helper.name, helper.signature())
+                    .with_attribute(unmanaged_callers_only.clone())
+                    .with_body(helper.body(&invoke_catch, &hresult_getter)),
+            );
+        }
         module.write()
     };
     build().map_err(|e| Error::Other(format!("could not build the loader assembly: {}", e)))

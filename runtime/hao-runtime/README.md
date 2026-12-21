@@ -60,6 +60,16 @@ let runtime = Runtime::mono(&MonoOptions {
       |health: i32, amount: i32, original: Original<_, i32>| original.call((health, amount / 4)),
   )?;
   ```
+- On CoreCLR, `Binding::call*` and `invoke` pick how to enter managed code from the calling
+  thread's GC mode (the `gc_mode` module): from a Rust thread or a P/Invoke callback they go
+  through `[UnmanagedCallersOnly]` helpers that make the GC transition and report a managed
+  exception as `Error::Managed`; inside a hook callback, already in cooperative mode, they call
+  the method directly. Lookups can't run inside a hook callback, so resolve the bindings a hook
+  or per-frame pump uses beforehand, from outside managed code:
+
+  ```rust
+  runtime.resolve_all(&[&GET_NAME, &GET_PARENT])?;
+  ```
 - `load_assembly_bytes` loads an assembly from memory, and `load_module` (the `hao` feature, on
   with `coreclr`) loads a [`hao`](../hao) `Module` you built or edited without writing a file.
 - CoreCLR is configured in memory: nothing is written to disk, and no `.runtimeconfig.json` is
@@ -93,6 +103,7 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | | |
 | --- | --- |
 | [`call`](https://docs.rs/hao-runtime/latest/hao_runtime/call/index.html) | typed, marshalling calls into managed methods |
+| [`gc_mode`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_mode/index.html) | which GC mode the calling thread is in, and how calls pick their route from it |
 | [`hook`](https://docs.rs/hao-runtime/latest/hao_runtime/hook/index.html) | by-name typed hooking of already-compiled methods (CoreCLR, x86-64) |
 | [`attach`](https://docs.rs/hao-runtime/latest/hao_runtime/attach/index.html) | attach to a game's already-running CoreCLR from a native mod |
 | [`rewrite`](https://docs.rs/hao-runtime/latest/hao_runtime/rewrite/index.html) | rewrite an assembly's IL with hao before the runtime JITs it |
