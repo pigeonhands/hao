@@ -4,12 +4,10 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::Ident;
 
-use super::super::model::{Cond, ResultSource, Stmt};
+use super::super::model::{Cond, Stmt, Target};
 use super::super::typing::push_operand;
 use super::bind::emit_bind;
-use super::calls::{
-    emit_args, emit_array_length, emit_boxed_params, emit_call, emit_construct, emit_recv_call,
-};
+use super::calls::emit_construct;
 use super::cond::{
     cond_label, emit_branch_if_false, emit_composed_if, emit_cond_value, emit_leaf_if,
 };
@@ -27,33 +25,12 @@ pub(super) fn declare_local(dst: &Ident, ty: &TypeToken) -> TokenStream {
     }
 }
 
-/// Push a [`ResultSource`] and store it into the `__result` slot, applying the
-/// return type's conversion. Shared by `result = <source>;` (store only) and
-/// `return <source>;` (store, then branch to the epilogue).
-fn emit_result_store(src: &ResultSource, conv: &TokenStream, ctx: &LowerCtx) -> TokenStream {
-    match src {
-        ResultSource::Local(s) => quote! { #s.load(__e); #conv __result.store(__e); },
-        ResultSource::Const(c) => quote! { __e.ldc_i4(#c); #conv __result.store(__e); },
-        ResultSource::Null => quote! { __e.ldnull(); __result.store(__e); },
-        ResultSource::RecvCall { recv, m, args } => {
-            let call = emit_recv_call(recv, m, args, ctx);
-            quote! { #call #conv __result.store(__e); }
-        }
-        ResultSource::Call { m, args } => {
-            let a = emit_args(args, ctx);
-            let call = emit_call(m);
-            quote! { #a #call #conv __result.store(__e); }
-        }
-    }
-}
-
 /// Lower one block: a nested scope whose `let`s become visible to the
 /// statements after them. `in_loop` is true when these statements are
 /// (transitively) inside a `for`/`while`/`loop` body, so `continue;` has a
 /// `__continue` label to branch to.
 pub(super) fn emit_stmts(
     stmts: &[Stmt],
-    rty: &TypeToken,
     leave: &TokenStream,
     in_loop: bool,
     ctx: &LowerCtx,
@@ -61,7 +38,7 @@ pub(super) fn emit_stmts(
     ctx.scope.nested(|| {
         let mut out = TokenStream::new();
         for s in stmts {
-            out.extend(emit_stmt(s, rty, leave, in_loop, ctx));
+            out.extend(emit_stmt(s, leave, in_loop, ctx));
             // Declared after its right-hand side is lowered, so the RHS still
             // sees a shadowed outer local of the same name.
             if let Some((dst, ty)) = s.declared_local() {
@@ -72,84 +49,9 @@ pub(super) fn emit_stmts(
     })
 }
 
-fn emit_stmt(
-    s: &Stmt,
-    rty: &TypeToken,
-    leave: &TokenStream,
-    in_loop: bool,
-    ctx: &LowerCtx,
-) -> TokenStream {
-    let conv = rty.result_conv();
+fn emit_stmt(s: &Stmt, leave: &TokenStream, in_loop: bool, ctx: &LowerCtx) -> TokenStream {
     match s {
         Stmt::Bind { target, rhs } => emit_bind(s, target, rhs, ctx),
-        Stmt::LetStr { dst, ty, s } => {
-            let decl = declare_local(dst, ty);
-            quote! { __e.ldstr(#s); #decl #dst.store(__e); }
-        }
-        Stmt::LetLen { dst, arr } => {
-            let decl = declare_local(dst, &TypeToken::Primitive(Primitive::I32));
-            let len = emit_array_length(arr);
-            quote! { #len #decl #dst.store(__e); }
-        }
-        Stmt::LetRaw {
-            dst,
-            ty,
-            binding,
-            body,
-        } => {
-            let decl = declare_local(dst, ty);
-            quote! {
-                { let #binding: &mut ::hao::dotnet::il::Emitter = &mut *__e; #body }
-                #decl #dst.store(__e);
-            }
-        }
-        Stmt::LetArrayAlloc { dst, ty, n } => {
-            let TypeToken::Array(elem) = ty else {
-                return quote! {
-                    ::core::compile_error!("`array(n)` requires an array (`[T]`) local type");
-                };
-            };
-            let decl = declare_local(dst, ty);
-            let push = push_operand(n, Some(Primitive::I32));
-            let tok = ctx.type_token(elem);
-            quote! { #push __e.newarr(#tok); #decl #dst.store(__e); }
-        }
-        Stmt::LetBox { dst, ty, src } => {
-            let decl = declare_local(dst, ty);
-            let push = ctx.load_boxed(src);
-            quote! { #push #decl #dst.store(__e); }
-        }
-        Stmt::LetCast {
-            dst,
-            ty,
-            src,
-            target,
-            unbox,
-        } => {
-            let decl = declare_local(dst, ty);
-            let tok = ctx.type_token(target);
-            let cast = if *unbox {
-                quote!(__e.unbox_any(#tok);)
-            } else {
-                quote!(__e.castclass(#tok);)
-            };
-            quote! { #src.load(__e); #cast #decl #dst.store(__e); }
-        }
-        Stmt::LetTypeof { dst, ty, target } => {
-            let decl = declare_local(dst, ty);
-            ctx.uses_type_of();
-            let tok = ctx.type_token(target);
-            quote! {
-                __e.ldtoken(#tok);
-                __e.call(__gettypefromhandle.clone());
-                #decl #dst.store(__e);
-            }
-        }
-        Stmt::LetBoxedParams { dst, ty } => {
-            let decl = declare_local(dst, ty);
-            let seq = emit_boxed_params(ctx);
-            quote! { #seq #decl #dst.store(__e); }
-        }
         Stmt::InitArray {
             arr,
             type_name,
@@ -165,12 +67,12 @@ fn emit_stmt(
             }
         }
         Stmt::Construct { dst, ty, value } => emit_construct(s, dst, ty, value, ctx),
-        Stmt::SetResult(src) => emit_result_store(src, &conv, ctx),
-        Stmt::ReturnValue(src) => {
-            let store = emit_result_store(src, &conv, ctx);
+        Stmt::Return(value) => {
+            let store = value
+                .as_ref()
+                .map(|rhs| emit_bind(s, &Target::Result, rhs, ctx));
             quote! { #store __e.branch(#leave, __done); }
         }
-        Stmt::Return => quote! { __e.branch(#leave, __done); },
         Stmt::Continue => {
             if in_loop {
                 quote! { __e.branch(::hao::dotnet::il::OpCode::Br, __continue); }
@@ -182,7 +84,7 @@ fn emit_stmt(
             let xdecl = ty.type_sig();
             let b = ctx.scope.nested(|| {
                 ctx.scope.declare(x, ty.clone());
-                emit_stmts(body, rty, leave, true, ctx)
+                emit_stmts(body, leave, true, ctx)
             });
             quote! {{
                 let __continue = __e.label();
@@ -214,7 +116,7 @@ fn emit_stmt(
             }}
         }
         Stmt::Loop { body } => {
-            let b = emit_stmts(body, rty, leave, true, ctx);
+            let b = emit_stmts(body, leave, true, ctx);
             quote! {{
                 let __continue = __e.label();
                 __e.mark(__continue);
@@ -223,7 +125,7 @@ fn emit_stmt(
             }}
         }
         Stmt::While { cond, body } => {
-            let b = emit_stmts(body, rty, leave, true, ctx);
+            let b = emit_stmts(body, leave, true, ctx);
             match cond {
                 // A single (possibly-negated-leaf lowers verbatim as the former
                 // single-condition loop test: `cond; brfalse end`.
@@ -264,12 +166,12 @@ fn emit_stmt(
         } => {
             let push = push_operand(idx, Some(Primitive::I32));
             let labels = cases.iter().map(|_| quote!(__e.label()));
-            let dflt = emit_stmts(default, rty, leave, in_loop, ctx);
+            let dflt = emit_stmts(default, leave, in_loop, ctx);
             let arms: Vec<TokenStream> = cases
                 .iter()
                 .enumerate()
                 .map(|(i, case)| {
-                    let body = emit_stmts(case, rty, leave, in_loop, ctx);
+                    let body = emit_stmts(case, leave, in_loop, ctx);
                     quote! {
                         __e.mark(__cases[#i]);
                         #body
@@ -293,15 +195,15 @@ fn emit_stmt(
         // lowering verbatim (`if_then`/`if_else`, or the `brtrue`-skip for `!`);
         // `&&`/`||` build a short-circuit branch chain instead.
         Stmt::If { cond, then, els } => match cond {
-            Cond::Leaf(leaf) => emit_leaf_if(leaf, false, then, els, rty, leave, in_loop, ctx),
+            Cond::Leaf(leaf) => emit_leaf_if(leaf, false, then, els, leave, in_loop, ctx),
             Cond::Not(inner) if matches!(**inner, Cond::Leaf(_)) => {
                 let Cond::Leaf(leaf) = &**inner else {
                     unreachable!()
                 };
-                emit_leaf_if(leaf, true, then, els, rty, leave, in_loop, ctx)
+                emit_leaf_if(leaf, true, then, els, leave, in_loop, ctx)
             }
             Cond::Not(_) | Cond::And(..) | Cond::Or(..) => {
-                emit_composed_if(cond, then, els, rty, leave, in_loop, ctx)
+                emit_composed_if(cond, then, els, leave, in_loop, ctx)
             }
         },
         Stmt::Raw {

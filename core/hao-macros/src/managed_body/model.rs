@@ -178,56 +178,6 @@ pub(crate) enum Stmt {
         target: Target,
         rhs: Rhs,
     },
-    LetStr {
-        dst: Ident,
-        ty: TypeToken,
-        s: Expr,
-    },
-    LetLen {
-        dst: Ident,
-        arr: Ident,
-    },
-    LetRaw {
-        dst: Ident,
-        ty: TypeToken,
-        binding: Ident,
-        body: Block,
-    },
-    /// `let a: [T] = array(n);` — allocate a single-dimension array of `T` with
-    /// `n` elements (`newarr`). `n` is a local or an integer literal.
-    LetArrayAlloc {
-        dst: Ident,
-        ty: TypeToken,
-        n: Operand,
-    },
-    /// `let o: object = box x;` — the value-type local `x` boxed (`box <x's type>`).
-    LetBox {
-        dst: Ident,
-        ty: TypeToken,
-        src: Ident,
-    },
-    /// `let v: T = x as T;` (`unbox.any`) or `let v: T = x as! T;` (`castclass`).
-    /// `target` is the explicit cast type; `unbox` picks the opcode.
-    LetCast {
-        dst: Ident,
-        ty: TypeToken,
-        src: Ident,
-        target: TypeToken,
-        unbox: bool,
-    },
-    /// `let t: Ty = typeof(T);` — materialize a `System.Type` (`ldtoken T; call
-    /// Type.GetTypeFromHandle`).
-    LetTypeof {
-        dst: Ident,
-        ty: TypeToken,
-        target: TypeToken,
-    },
-    /// `let a: [object] = boxed_params();` — an `object[]` of all the method's
-    /// params, each boxed (the reflection-invoke marshal array).
-    LetBoxedParams {
-        dst: Ident,
-        ty: TypeToken,
-    },
     /// `init_array(arr, Type::Field);` — fill the array `arr` from a static
     /// array-initializer data field (`ldtoken Type::Field; call
     /// RuntimeHelpers.InitializeArray`), the const/resource decrypt-stub shape.
@@ -243,11 +193,9 @@ pub(crate) enum Stmt {
         ty: TypeToken,
         value: Expr,
     },
-    /// `result = <source>;` — store into the return slot, no exit.
-    SetResult(ResultSource),
-    /// `return <source>;` — store into the return slot, then exit.
-    ReturnValue(ResultSource),
-    Return,
+    /// `return;` / `return <rhs>;` — store into the return slot (as
+    /// `result = <rhs>;` does), then exit.
+    Return(Option<Rhs>),
     /// `continue;` — branch to the enclosing loop's continue target.
     Continue,
     For {
@@ -297,6 +245,8 @@ pub(crate) enum Target {
     /// operand stored into an `[object]` array). The index is boxed to keep
     /// [`Target`] small.
     Elem { arr: Ident, idx: Box<Operand> },
+    /// `result = ..;` — the return slot, converting to the result type.
+    Result,
     /// `_ = ..;` — the value is popped.
     Discard,
     /// `m(args);` / `recv.m(args);` — a call whose result (if any) is not
@@ -336,25 +286,28 @@ pub(crate) enum Rhs {
     /// that many arguments (the member whose call kind is `Ctor`, as the catalog
     /// declares it).
     NewObj { type_name: Ident, args: Vec<Arg> },
-}
-
-/// The right-hand side of `result = <source>;` and `return <source>;`: what to
-/// push and store into the return slot. Shared so both spell the same shapes.
-pub(crate) enum ResultSource {
-    /// `const <expr>` — a constant pushed with `ldc_i4`.
-    Const(Expr),
-    /// `null` — a null reference (`ldnull`).
-    Null,
-    /// a local, loaded.
-    Local(Ident),
-    /// `recv.m(args)` — an instance call.
-    RecvCall {
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
+    /// A string literal or `str <expr>` (`ldstr`).
+    Str(Expr),
+    /// `len(arr)` — the length of an array local, as an `i32`.
+    Len(Ident),
+    /// `array(n)` — a new single-dimension array of `n` elements of the `[T]`
+    /// type the enclosing `let` declares (`newarr`).
+    Alloc(Operand),
+    /// `box x` — the value-type local `x` boxed (`box <x's type>`).
+    Box(Ident),
+    /// `x as T` (`unbox.any`) or `x as! T` (`castclass`); `unbox` picks which.
+    Cast {
+        src: Ident,
+        target: Box<TypeToken>,
+        unbox: bool,
     },
-    /// `m(args)` — a static/direct call.
-    Call { m: Ident, args: Vec<Arg> },
+    /// `typeof(T)` — a `System.Type` (`ldtoken T; call Type.GetTypeFromHandle`).
+    Typeof(Box<TypeToken>),
+    /// `boxed_params()` — an `object[]` of all the method's params, each boxed
+    /// (the reflection-invoke marshal array).
+    BoxedParams,
+    /// `raw |e| { .. }` — hand-written emitter code leaving one value.
+    Raw { binding: Ident, body: Block },
 }
 
 /// A composable boolean condition for `if`/`while`. A bare [`Cond::Leaf`] (or a

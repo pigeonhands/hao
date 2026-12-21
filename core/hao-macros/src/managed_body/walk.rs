@@ -5,7 +5,7 @@
 use syn::Ident;
 
 use super::model::{Stmt, Target};
-use crate::type_token::{Primitive, TypeToken};
+use crate::type_token::TypeToken;
 
 impl Stmt {
     /// The local a `let` statement declares, visible to the statements after it
@@ -13,33 +13,19 @@ impl Stmt {
     /// loop itself declares nothing in the enclosing block.)
     pub(crate) fn declared_local(&self) -> Option<(&Ident, TypeToken)> {
         match self {
-            Stmt::Bind {
-                target: Target::Let { dst, ty },
-                ..
-            } => Some((dst, (**ty).clone())),
-            Stmt::Bind {
-                target:
-                    Target::Local(_)
-                    | Target::Field { .. }
-                    | Target::Static { .. }
-                    | Target::Elem { .. }
-                    | Target::Discard
-                    | Target::Effect,
-                ..
-            } => None,
-            Stmt::LetStr { dst, ty, .. }
-            | Stmt::LetRaw { dst, ty, .. }
-            | Stmt::LetArrayAlloc { dst, ty, .. }
-            | Stmt::LetBox { dst, ty, .. }
-            | Stmt::LetCast { dst, ty, .. }
-            | Stmt::LetTypeof { dst, ty, .. }
-            | Stmt::LetBoxedParams { dst, ty }
-            | Stmt::Construct { dst, ty, .. } => Some((dst, ty.clone())),
-            Stmt::LetLen { dst, .. } => Some((dst, TypeToken::Primitive(Primitive::I32))),
+            Stmt::Bind { target, .. } => match target {
+                Target::Let { dst, ty } => Some((dst, (**ty).clone())),
+                Target::Local(_)
+                | Target::Field { .. }
+                | Target::Static { .. }
+                | Target::Elem { .. }
+                | Target::Result
+                | Target::Discard
+                | Target::Effect => None,
+            },
+            Stmt::Construct { dst, ty, .. } => Some((dst, ty.clone())),
             Stmt::InitArray { .. }
-            | Stmt::SetResult(_)
-            | Stmt::ReturnValue(_)
-            | Stmt::Return
+            | Stmt::Return(_)
             | Stmt::Continue
             | Stmt::For { .. }
             | Stmt::Loop { .. }
@@ -70,19 +56,9 @@ impl Stmt {
                 blocks
             }
             Stmt::Bind { .. }
-            | Stmt::LetStr { .. }
-            | Stmt::LetLen { .. }
-            | Stmt::LetRaw { .. }
-            | Stmt::LetArrayAlloc { .. }
-            | Stmt::LetBox { .. }
-            | Stmt::LetCast { .. }
-            | Stmt::LetTypeof { .. }
-            | Stmt::LetBoxedParams { .. }
-            | Stmt::InitArray { .. }
             | Stmt::Construct { .. }
-            | Stmt::SetResult(_)
-            | Stmt::ReturnValue(_)
-            | Stmt::Return
+            | Stmt::InitArray { .. }
+            | Stmt::Return(_)
             | Stmt::Continue
             | Stmt::Raw { .. } => Vec::new(),
         }

@@ -9,7 +9,6 @@ use super::super::typing::binop_opcodes;
 use super::calls::{emit_args, emit_call, emit_recv_call};
 use super::ctx::LowerCtx;
 use super::stmt::emit_stmts;
-use crate::type_token::TypeToken;
 
 /// Emit the IL that pushes a leaf condition's truth value onto the stack (an
 /// `i4` 0/1 for a comparison, or the raw call/local result for a truthiness
@@ -38,29 +37,27 @@ pub(super) fn emit_cond_value(cond: &IfCond, ctx: &LowerCtx) -> TokenStream {
 /// The former single-condition `if` lowering: a leaf (optionally negated by a
 /// single `!`) via `if_then`/`if_else`, with `if !cond { t }` emitting the
 /// `brtrue`-skip. Kept verbatim so a plain `if`/`else` emits identical IL.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_leaf_if(
     leaf: &IfCond,
     not: bool,
     then: &[Stmt],
     els: &Option<Vec<Stmt>>,
-    rty: &TypeToken,
     leave: &TokenStream,
     in_loop: bool,
     ctx: &LowerCtx,
 ) -> TokenStream {
     let condtoks = emit_cond_value(leaf, ctx);
-    let t = emit_stmts(then, rty, leave, in_loop, ctx);
+    let t = emit_stmts(then, leave, in_loop, ctx);
     match (not, els) {
         // `if cond { t } else { e }`
         (false, Some(els)) => {
-            let e = emit_stmts(els, rty, leave, in_loop, ctx);
+            let e = emit_stmts(els, leave, in_loop, ctx);
             quote! { #condtoks __e.if_else(|__e| { #t }, |__e| { #e }); }
         }
         (false, None) => quote! { #condtoks __e.if_then(|__e| { #t }); },
         // `if !cond { t } else { e }` ≡ `if cond { e } else { t }`.
         (true, Some(els)) => {
-            let e = emit_stmts(els, rty, leave, in_loop, ctx);
+            let e = emit_stmts(els, leave, in_loop, ctx);
             quote! { #condtoks __e.if_else(|__e| { #e }, |__e| { #t }); }
         }
         // `if !cond { t }` — run `t` when the condition is false (brtrue skips it
@@ -153,12 +150,10 @@ fn emit_branch_if_true(cond: &Cond, target: &Ident, ctx: &LowerCtx, n: &mut u32)
 
 /// A composed `if` (`&&`/`||`/`!`/parentheses): evaluate the condition with
 /// short-circuit branches to an `else`/skip label, then the arm bodies.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn emit_composed_if(
     cond: &Cond,
     then: &[Stmt],
     els: &Option<Vec<Stmt>>,
-    rty: &TypeToken,
     leave: &TokenStream,
     in_loop: bool,
     ctx: &LowerCtx,
@@ -168,7 +163,7 @@ pub(super) fn emit_composed_if(
     match els {
         None => {
             let bf = emit_branch_if_false(cond, &elsel, ctx, &mut n);
-            let t = emit_stmts(then, rty, leave, in_loop, ctx);
+            let t = emit_stmts(then, leave, in_loop, ctx);
             quote! {{
                 let #elsel = __e.label();
                 #bf
@@ -179,8 +174,8 @@ pub(super) fn emit_composed_if(
         Some(els) => {
             let endl = cond_label(&mut n);
             let bf = emit_branch_if_false(cond, &elsel, ctx, &mut n);
-            let t = emit_stmts(then, rty, leave, in_loop, ctx);
-            let e = emit_stmts(els, rty, leave, in_loop, ctx);
+            let t = emit_stmts(then, leave, in_loop, ctx);
+            let e = emit_stmts(els, leave, in_loop, ctx);
             quote! {{
                 let #elsel = __e.label();
                 let #endl = __e.label();

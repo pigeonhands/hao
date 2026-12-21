@@ -5,10 +5,11 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 
-use super::super::model::{Rhs, Stmt, Target};
+use super::super::model::{Operand, Rhs, Stmt, Target};
 use super::super::typing::{emit_binop, push_operand};
 use super::calls::{
-    autobox_for_object_array, emit_args, emit_array_length, emit_call, emit_recv_call,
+    autobox_for_object_array, emit_args, emit_array_length, emit_boxed_params, emit_call,
+    emit_recv_call,
 };
 use super::ctx::LowerCtx;
 use super::idents::new_obj_ident;
@@ -18,7 +19,7 @@ use crate::type_token::{Primitive, TypeToken};
 /// Lower `target = rhs`, the statement `s` (which names its field tokens).
 pub(super) fn emit_bind(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream {
     let (before, after) = emit_target(s, target, rhs, ctx);
-    let value = emit_rhs(s, rhs, expected_type(target, ctx), ctx);
+    let value = emit_rhs(s, target, rhs, ctx);
     quote! { #before #value #after }
 }
 
@@ -35,6 +36,8 @@ fn expected_type(target: &Target, ctx: &LowerCtx) -> Option<Primitive> {
             .and_then(TypeToken::primitive),
         // The field's type is only known once its token resolves.
         Target::Field { .. } | Target::Static { .. } => None,
+        // Computed as an `int32`, then converted to the result type.
+        Target::Result => None,
         Target::Discard | Target::Effect => None,
     }
 }
@@ -71,20 +74,36 @@ fn emit_target(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenSt
                 | Rhs::FieldAddr { .. }
                 | Rhs::Static { .. }
                 | Rhs::Call { .. }
-                | Rhs::NewObj { .. } => TokenStream::new(),
+                | Rhs::NewObj { .. }
+                | Rhs::Str(_)
+                | Rhs::Len(_)
+                | Rhs::Alloc(_)
+                | Rhs::Box(_)
+                | Rhs::Cast { .. }
+                | Rhs::Typeof(_)
+                | Rhs::BoxedParams
+                | Rhs::Raw { .. } => TokenStream::new(),
             };
             (
                 quote! { #arr.load(__e); #index },
                 quote! { #boxing #arr.store_elem(__e); },
             )
         }
+        Target::Result => {
+            let conv = match rhs {
+                Rhs::Operand(Operand::Null) => TokenStream::new(),
+                _ => ctx.result.result_conv(),
+            };
+            (TokenStream::new(), quote! { #conv __result.store(__e); })
+        }
         Target::Discard => (TokenStream::new(), quote! { __e.pop(); }),
         Target::Effect => (TokenStream::new(), TokenStream::new()),
     }
 }
 
-/// Push the value of `rhs`; `expected` is the destination's type, if known.
-fn emit_rhs(s: &Stmt, rhs: &Rhs, expected: Option<Primitive>, ctx: &LowerCtx) -> TokenStream {
+/// Push the value of `rhs`, to be consumed by `target`.
+fn emit_rhs(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream {
+    let expected = expected_type(target, ctx);
     match rhs {
         Rhs::Operand(operand) => push_operand(operand, expected),
         Rhs::Binop { a, op, b } => emit_binop(&ctx.scope, a, *op, b, expected),
@@ -135,5 +154,40 @@ fn emit_rhs(s: &Stmt, rhs: &Rhs, expected: Option<Primitive>, ctx: &LowerCtx) ->
             let call = emit_call(&new_obj_ident(&type_name.to_string(), args.len()));
             quote! { #a #call }
         }
+        Rhs::Str(text) => quote! { __e.ldstr(#text); },
+        Rhs::Len(arr) => emit_array_length(arr),
+        Rhs::Alloc(count) => {
+            let Target::Let { ty, .. } = target else {
+                return alloc_needs_array_type();
+            };
+            let TypeToken::Array(element) = &**ty else {
+                return alloc_needs_array_type();
+            };
+            let push = push_operand(count, Some(Primitive::I32));
+            let token = ctx.type_token(element);
+            quote! { #push __e.newarr(#token); }
+        }
+        Rhs::Box(x) => ctx.load_boxed(x),
+        Rhs::Cast { src, target, unbox } => {
+            let token = ctx.type_token(target);
+            if *unbox {
+                quote! { #src.load(__e); __e.unbox_any(#token); }
+            } else {
+                quote! { #src.load(__e); __e.castclass(#token); }
+            }
+        }
+        Rhs::Typeof(ty) => {
+            ctx.uses_type_of();
+            let token = ctx.type_token(ty);
+            quote! { __e.ldtoken(#token); __e.call(__gettypefromhandle.clone()); }
+        }
+        Rhs::BoxedParams => emit_boxed_params(ctx),
+        Rhs::Raw { binding, body } => quote! {
+            { let #binding: &mut ::hao::dotnet::il::Emitter = &mut *__e; #body }
+        },
     }
+}
+
+fn alloc_needs_array_type() -> TokenStream {
+    quote! { ::core::compile_error!("`array(n)` requires an array (`[T]`) local type"); }
 }

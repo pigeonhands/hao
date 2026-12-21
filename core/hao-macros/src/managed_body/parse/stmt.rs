@@ -33,9 +33,9 @@ impl Parse for Stmt {
             input.parse::<Token![return]>()?;
             if input.peek(Token![;]) {
                 input.parse::<Token![;]>()?;
-                return Ok(Stmt::Return);
+                return Ok(Stmt::Return(None));
             }
-            return Ok(Stmt::ReturnValue(parse_result_source(input)?));
+            return Ok(Stmt::Return(Some(parse_result_source(input)?)));
         }
         // `for x: Ty in arr { .. }`
         if input.peek(Token![for]) {
@@ -126,7 +126,10 @@ impl Parse for Stmt {
         if input.peek(kw::result) && input.peek2(Token![=]) {
             input.parse::<kw::result>()?;
             input.parse::<Token![=]>()?;
-            return Ok(Stmt::SetResult(parse_result_source(input)?));
+            return Ok(Stmt::Bind {
+                target: Target::Result,
+                rhs: parse_result_source(input)?,
+            });
         }
         // `_ = [recv.]m(args);`
         if input.peek(Token![_]) {

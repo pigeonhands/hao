@@ -73,6 +73,8 @@ pub(crate) struct LowerCtx {
     pub(super) has_this: bool,
     /// The full name of `this`'s type, for `this.Field`.
     this_type_name: Option<TokenStream>,
+    /// The method's result type, which `result = ..;` converts to.
+    pub(super) result: TypeToken,
     pub(super) scope: Scope,
     /// Each statement's position in a pre-order walk, naming its preamble
     /// bindings uniquely.
@@ -124,6 +126,7 @@ impl LowerCtx {
             params: mb.params.clone(),
             has_this: mb.this.is_some(),
             this_type_name,
+            result: mb.result.clone(),
             scope,
             stmt_ids,
             needs: RefCell::new(Needs::default()),

@@ -9,6 +9,7 @@ use crate::type_token::TypeToken;
 mod decls;
 mod expr;
 mod let_stmt;
+mod rhs;
 mod stmt;
 
 pub(crate) use decls::{parse_imports, path_to_expr};
