@@ -176,7 +176,7 @@ pub(super) fn builtin_step_inner(
             ) {
                 return Some(Step::Throw(exception));
             }
-            emu.push(Value::StaticRef(field));
+            emu.push(Value::StaticRef(Box::new(field)));
             pc + 1
         }
         OpCode::Stsfld => {

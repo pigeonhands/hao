@@ -273,7 +273,7 @@ pub(super) fn static_cells(
     let mut cells = Vec::new();
     for slot in &mut emu.stack[start..] {
         if let Value::StaticRef(field) = slot {
-            let field = field.clone();
+            let field = (**field).clone();
             let Value::Array(cell) = Value::array(None, vec![statics.get_field(&field)]) else {
                 unreachable!("Value::array builds an array");
             };
