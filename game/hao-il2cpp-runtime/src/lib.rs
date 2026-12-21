@@ -55,9 +55,10 @@ pub mod reflect;
 mod typed;
 
 use std::{
+    collections::HashMap,
     ffi::{c_void, CStr, CString},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 use native::Library;
@@ -121,6 +122,9 @@ static INSTANCE: OnceLock<Il2Cpp> = OnceLock::new();
 pub struct Il2Cpp {
     api: Api,
     _library: Library,
+    /// `MethodInfo*` by metadata token, per `Il2CppImage*`, filled the first
+    /// time [`Il2Cpp::method`] looks in an image.
+    methods_by_token: Mutex<HashMap<usize, HashMap<u32, usize>>>,
 }
 
 fn cstring(value: &str) -> Result<CString> {
@@ -136,13 +140,18 @@ pub(crate) unsafe fn c_str<'a>(value: *const std::ffi::c_char) -> &'a str {
 }
 
 impl Il2Cpp {
+    fn new(api: Api, library: Library) -> Self {
+        Self {
+            api,
+            _library: library,
+            methods_by_token: Mutex::new(HashMap::new()),
+        }
+    }
+
     fn install(library: Library) -> Result<&'static Il2Cpp> {
         let api = Api::load(&library)?;
         tracing::debug!("loaded the il2cpp_* API from the game binary");
-        Ok(INSTANCE.get_or_init(|| Il2Cpp {
-            api,
-            _library: library,
-        }))
+        Ok(INSTANCE.get_or_init(|| Il2Cpp::new(api, library)))
     }
 
     /// The runtime of the game binary already loaded in this process.
@@ -244,8 +253,9 @@ impl Il2Cpp {
     /// [`Method::hook`](crate::Method::hook).
     ///
     /// `image_name` is matched with or without a `.dll` suffix (il2cpp reports
-    /// image names like `Assembly-CSharp.dll`). The image is opened on demand,
-    /// then its methods are scanned for a matching [`Method::token`].
+    /// image names like `Assembly-CSharp.dll`). The image is opened on demand;
+    /// the first lookup in an image indexes all of its methods by token, so
+    /// later ones are a map lookup.
     pub fn method(&'static self, image_name: &str, token: u32) -> Result<Method> {
         let assembly = cstring(image_name.strip_suffix(".dll").unwrap_or(image_name))?;
         let image = unsafe {
@@ -259,20 +269,25 @@ impl Il2Cpp {
                 ptr: (self.api.il2cpp_assembly_get_image)(opened),
             }
         };
-        for class in image.classes() {
-            if let Some(method) = class.methods().find(|m| m.token() == token) {
-                tracing::trace!(
-                    image = image_name,
-                    token,
-                    class = class.name(),
-                    "found method by token"
-                );
-                return Ok(method);
+        let mut indexed = self
+            .methods_by_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let by_token = indexed
+            .entry(image.ptr as usize)
+            .or_insert_with(|| image.methods_by_token());
+        match by_token.get(&token) {
+            Some(&method) => {
+                tracing::trace!(image = image_name, token, "found method by token");
+                Ok(Method {
+                    il2cpp: self,
+                    ptr: method as Ptr,
+                })
             }
+            None => Err(Error::NotFound(format!(
+                "method with token {token:#x} in {image_name}"
+            ))),
         }
-        Err(Error::NotFound(format!(
-            "method with token {token:#x} in {image_name}"
-        )))
     }
 
     /// A new managed string.
@@ -532,6 +547,20 @@ impl Image {
             }
         })
     }
+
+    /// Every method of the image's classes by its metadata token; the first
+    /// method seen keeps a token shared by several.
+    fn methods_by_token(&self) -> HashMap<u32, usize> {
+        let mut by_token = HashMap::new();
+        for class in self.classes() {
+            for method in class.methods() {
+                by_token
+                    .entry(method.token())
+                    .or_insert(method.ptr as usize);
+            }
+        }
+        by_token
+    }
 }
 
 /// A managed field (`FieldInfo*`).
@@ -775,10 +804,7 @@ mod tests {
     fn fake_il2cpp(stub: impl FnOnce(&mut Api)) -> &'static Il2Cpp {
         let mut api = Api::aborting_for_tests();
         stub(&mut api);
-        Box::leak(Box::new(Il2Cpp {
-            api,
-            _library: Library::current().unwrap(),
-        }))
+        Box::leak(Box::new(Il2Cpp::new(api, Library::current().unwrap())))
     }
 
     unsafe extern "C" fn method_name(_method: Ptr) -> *const std::ffi::c_char {
@@ -843,6 +869,76 @@ mod tests {
         assert_eq!(method.return_type_name(), "System.Single");
         assert_eq!(NAMES_ALLOCATED.load(Ordering::SeqCst), 2);
         assert_eq!(NAMES_FREED.load(Ordering::SeqCst), 2);
+    }
+
+    /// A fake image of 3 classes with 4 methods each; a `MethodInfo*` is
+    /// `1 + class * 4 + index` and its token `0x0600_0001 + class * 4 + index`.
+    mod token_image {
+        use super::*;
+
+        pub static TOKENS_READ: AtomicUsize = AtomicUsize::new(0);
+
+        pub unsafe extern "C" fn domain_get() -> Ptr {
+            std::ptr::NonNull::dangling().as_ptr()
+        }
+        pub unsafe extern "C" fn domain_assembly_open(
+            _domain: Ptr,
+            name: *const std::ffi::c_char,
+        ) -> Ptr {
+            match unsafe { CStr::from_ptr(name) }.to_bytes() {
+                b"Game" => 0x1000 as Ptr,
+                _ => std::ptr::null_mut(),
+            }
+        }
+        pub unsafe extern "C" fn assembly_get_image(assembly: Ptr) -> Ptr {
+            (assembly as usize + 1) as Ptr
+        }
+        pub unsafe extern "C" fn image_get_class_count(_image: Ptr) -> usize {
+            3
+        }
+        pub unsafe extern "C" fn image_get_class(_image: Ptr, index: usize) -> Ptr {
+            (0x100 + index) as Ptr
+        }
+        pub unsafe extern "C" fn class_get_methods(class: Ptr, iter: *mut Ptr) -> Ptr {
+            let next = unsafe { *iter } as usize;
+            if next == 4 {
+                return std::ptr::null_mut();
+            }
+            unsafe { *iter = (next + 1) as Ptr };
+            (1 + (class as usize - 0x100) * 4 + next) as Ptr
+        }
+        pub unsafe extern "C" fn method_get_token(method: Ptr) -> u32 {
+            TOKENS_READ.fetch_add(1, Ordering::SeqCst);
+            0x0600_0000 + method as u32
+        }
+    }
+
+    #[test]
+    fn method_by_token_indexes_an_image_once() {
+        use token_image::*;
+        let il2cpp = fake_il2cpp(|api| {
+            api.il2cpp_domain_get = domain_get;
+            api.il2cpp_domain_assembly_open = domain_assembly_open;
+            api.il2cpp_assembly_get_image = assembly_get_image;
+            api.il2cpp_image_get_class_count = image_get_class_count;
+            api.il2cpp_image_get_class = image_get_class;
+            api.il2cpp_class_get_methods = class_get_methods;
+            api.il2cpp_method_get_token = method_get_token;
+        });
+        let last = il2cpp.method("Game.dll", 0x0600_000c).unwrap();
+        assert_eq!(last.as_ptr() as usize, 12);
+        assert_eq!(TOKENS_READ.load(Ordering::SeqCst), 12);
+        let first = il2cpp.method("Game", 0x0600_0001).unwrap();
+        assert_eq!(first.as_ptr() as usize, 1);
+        assert!(matches!(
+            il2cpp.method("Game", 0x0600_0042),
+            Err(Error::NotFound(_))
+        ));
+        assert!(matches!(
+            il2cpp.method("Missing", 0x0600_0001),
+            Err(Error::NotFound(_))
+        ));
+        assert_eq!(TOKENS_READ.load(Ordering::SeqCst), 12, "indexed once");
     }
 
     fn reference_type(element: i32, namespace: &'static str, name: &'static str) -> TypeInfo {
