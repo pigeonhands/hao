@@ -8,14 +8,14 @@
 //!
 //! Correctness rests on only rerouting at points where the evaluation stack is
 //! empty: a method is flattened only if every basic-block boundary is at stack
-//! height 0 (verified by [`stack_heights`]). Methods with exception handlers or
-//! a `switch` instruction, and methods with fewer than three blocks, are left
-//! unchanged — these are follow-ups, not correctness gaps.
+//! height 0 (verified by [`MethodBody::stack_heights`]). Methods with exception
+//! handlers or a `switch` instruction, and methods with fewer than three blocks,
+//! are left unchanged — these are follow-ups, not correctness gaps.
 
-use crate::blocks::Cfg;
 use crate::pipeline::{Context, Protection};
 use crate::rng::Random;
 use crate::Result;
+use hao::dotnet::il::cfg::{BlockGraph, BlockId, Terminator};
 use hao::prelude::*;
 
 /// How control flow is obfuscated.
@@ -107,8 +107,12 @@ impl Protection for ControlFlow {
     }
 }
 
-/// How a block hands control to its successor(s).
-enum Terminator {
+/// A block's exit with its successor edges already resolved to block indices —
+/// the shape the dispatcher rewrite needs, read off a [`BlockGraph`] block's
+/// [`terminator`](hao::dotnet::il::cfg::Block::terminator),
+/// [`targets`](hao::dotnet::il::cfg::Block::targets) and
+/// [`fall_through`](hao::dotnet::il::cfg::Block::fall_through).
+enum Exit {
     /// `ret` / `throw`: leaves the method (emitted verbatim).
     Leaves,
     /// Falls into block `usize` after its last (non-branch) instruction.
@@ -144,53 +148,44 @@ fn flatten(
         return None;
     }
 
-    let cfg = Cfg::parse(body);
-    let n = cfg.len();
+    let graph = BlockGraph::from_body(body).ok()?;
+    let n = graph.len();
     if n < 3 {
         return None;
     }
 
     // Only reroute where the evaluation stack is empty at every block boundary.
-    let heights = stack_heights(&body.instructions, returns_value);
-    for block in cfg.blocks() {
-        if heights.get(block.orig_start()).copied().flatten() != Some(0) {
+    // A body whose stack is not statically consistent is left unchanged.
+    let heights = body.stack_heights(returns_value).ok()?;
+    for block in graph.blocks() {
+        let start = block.original_range()?.start;
+        if heights.get(start).copied().flatten() != Some(0) {
             return None;
         }
     }
 
-    // Classify each block's terminator.
-    let blocks = cfg.blocks();
+    // Classify each block's exit, its successors resolved to block indices.
+    let blocks = graph.blocks();
     let mut terms = Vec::with_capacity(n);
-    for (i, block) in blocks.iter().enumerate() {
-        let last = block.instructions.last()?;
-        let term = match last.opcode.flow_control() {
-            FlowControl::Return | FlowControl::Throw => Terminator::Leaves,
-            FlowControl::Branch => match &last.operand {
-                Operand::Target(l) => Terminator::Branch(cfg.block_starting_at(l.0)?),
-                _ => return None,
+    for block in blocks {
+        let term = match block.terminator() {
+            Terminator::Return | Terminator::Throw | Terminator::Rethrow => Exit::Leaves,
+            Terminator::Branch => Exit::Branch(block.targets().first()?.0),
+            Terminator::ConditionalBranch => Exit::Cond {
+                opcode: block.instructions.last()?.opcode,
+                target: block.targets().first()?.0,
+                fall: block.fall_through()?.0,
             },
-            FlowControl::CondBranch => {
-                let target = match &last.operand {
-                    Operand::Target(l) => cfg.block_starting_at(l.0)?,
-                    _ => return None,
-                };
-                let fall = i + 1;
-                if fall >= n {
-                    return None;
-                }
-                Terminator::Cond {
-                    opcode: last.opcode,
-                    target,
-                    fall,
-                }
-            }
-            _ => {
-                let fall = i + 1;
-                if fall >= n {
-                    return None;
-                }
-                Terminator::Fall(fall)
-            }
+            Terminator::FallThrough => Exit::Fall(block.fall_through()?.0),
+            // No exception handlers and no `switch` instruction (both rejected
+            // above), so no block ends in `leave`/`switch`/`endfinally`/
+            // `endfilter`; `jmp` leaves with no successor the dispatcher can
+            // route to. Any of these means the method is not a candidate.
+            Terminator::Switch
+            | Terminator::Leave
+            | Terminator::EndFinally
+            | Terminator::EndFilter
+            | Terminator::Jmp => return None,
         };
         terms.push(term);
     }
@@ -248,24 +243,24 @@ fn flatten(
             goto_block(e, state, keyed, encoded(i), encoded(to), dispatch);
         };
         match &terms[i] {
-            Terminator::Leaves => {
+            Exit::Leaves => {
                 for instr in &block.instructions {
                     e.emit(instr.clone());
                 }
             }
-            Terminator::Fall(next) => {
+            Exit::Fall(next) => {
                 for instr in &block.instructions {
                     e.emit(instr.clone());
                 }
                 goto(&mut e, *next);
             }
-            Terminator::Branch(target) => {
+            Exit::Branch(target) => {
                 for instr in &block.instructions[..block.instructions.len() - 1] {
                     e.emit(instr.clone());
                 }
                 goto(&mut e, *target);
             }
-            Terminator::Cond {
+            Exit::Cond {
                 opcode,
                 target,
                 fall,
@@ -336,19 +331,24 @@ fn flatten_prefix(
         return None;
     }
 
-    let cfg = Cfg::parse(body);
-    let blocks = cfg.blocks();
+    let graph = BlockGraph::from_body(body).ok()?;
+    let blocks = graph.blocks();
     // The prefix is the blocks strictly before `split`; the block at `split` is a
     // leader (region boundaries are always leaders), so the split is clean.
-    let p = blocks.iter().take_while(|b| b.orig_start() < split).count();
-    if blocks.get(p).map(|b| b.orig_start()) != Some(split) || p < 3 {
+    let block_start = |block: &hao::dotnet::il::cfg::Block| block.original_range().map(|r| r.start);
+    let p = blocks
+        .iter()
+        .take_while(|b| block_start(b).is_some_and(|start| start < split))
+        .count();
+    if blocks.get(p).and_then(block_start) != Some(split) || p < 3 {
         return None;
     }
 
     // Stack must be empty at every prefix block boundary (as for full flatten).
-    let heights = stack_heights(&body.instructions, returns_value);
+    let heights = body.stack_heights(returns_value).ok()?;
     for block in &blocks[..p] {
-        if heights.get(block.orig_start()).copied().flatten() != Some(0) {
+        let start = block.original_range()?.start;
+        if heights.get(start).copied().flatten() != Some(0) {
             return None;
         }
     }
@@ -364,28 +364,28 @@ fn flatten_prefix(
     // Any edge reaching further (`> p`, i.e. inside or past the region) is not
     // something this pass reasons about, so bail.
     let mut terms = Vec::with_capacity(p);
-    for (i, block) in blocks[..p].iter().enumerate() {
-        let last = block.instructions.last()?;
+    for block in &blocks[..p] {
+        // A prefix edge may stay inside the prefix (block index `< p`) or enter
+        // the region (block index exactly `p`); anything further is not reasoned
+        // about here.
         let edge = |target: usize| -> Option<usize> { (target <= p).then_some(target) };
-        let term = match last.opcode.flow_control() {
-            FlowControl::Return | FlowControl::Throw => Terminator::Leaves,
-            FlowControl::Branch => match &last.operand {
-                Operand::Target(l) => Terminator::Branch(edge(cfg.block_starting_at(l.0)?)?),
-                _ => return None,
+        let term = match block.terminator() {
+            Terminator::Return | Terminator::Throw | Terminator::Rethrow => Exit::Leaves,
+            Terminator::Branch => Exit::Branch(edge(block.targets().first()?.0)?),
+            Terminator::ConditionalBranch => Exit::Cond {
+                opcode: block.instructions.last()?.opcode,
+                target: edge(block.targets().first()?.0)?,
+                fall: edge(block.fall_through()?.0)?,
             },
-            FlowControl::CondBranch => {
-                let target = match &last.operand {
-                    Operand::Target(l) => edge(cfg.block_starting_at(l.0)?)?,
-                    _ => return None,
-                };
-                let fall = edge(i + 1)?;
-                Terminator::Cond {
-                    opcode: last.opcode,
-                    target,
-                    fall,
-                }
-            }
-            _ => Terminator::Fall(edge(i + 1)?),
+            Terminator::FallThrough => Exit::Fall(edge(block.fall_through()?.0)?),
+            // A `switch` in the prefix is rejected above; the prefix precedes
+            // every region so it holds no `leave`/`endfinally`/`endfilter`; a
+            // `jmp` has no in-method successor. None is a flattening candidate.
+            Terminator::Switch
+            | Terminator::Leave
+            | Terminator::EndFinally
+            | Terminator::EndFilter
+            | Terminator::Jmp => return None,
         };
         terms.push(term);
     }
@@ -451,24 +451,24 @@ fn flatten_prefix(
             }
         };
         match &terms[i] {
-            Terminator::Leaves => {
+            Exit::Leaves => {
                 for instr in &block.instructions {
                     e.emit(instr.clone());
                 }
             }
-            Terminator::Fall(next) => {
+            Exit::Fall(next) => {
                 for instr in &block.instructions {
                     e.emit(instr.clone());
                 }
                 goto(&mut e, *next);
             }
-            Terminator::Branch(target) => {
+            Exit::Branch(target) => {
                 for instr in &block.instructions[..block.instructions.len() - 1] {
                     e.emit(instr.clone());
                 }
                 goto(&mut e, *target);
             }
-            Terminator::Cond {
+            Exit::Cond {
                 opcode,
                 target,
                 fall,
@@ -522,12 +522,14 @@ fn flatten_prefix(
 }
 
 /// Shuffles a method's basic blocks and reconnects them with explicit branches
-/// (via `Cfg::generate`), preserving behaviour. Blocks inside an exception
-/// region (and the entry) are pinned so regions stay contiguous; the rest are
-/// shuffled among their slots.
+/// (via [`BlockGraph::reorder`] + [`BlockGraph::to_body`]), preserving
+/// behaviour. Blocks inside an exception region (and the entry) are pinned so
+/// regions stay contiguous; the rest are shuffled among their slots. A layout
+/// that would split a region is refused by `reorder`, in which case the method
+/// is left unchanged.
 fn jumble(body: &MethodBody, rng: &mut Random) -> Option<MethodBody> {
-    let cfg = Cfg::parse(body);
-    let n = cfg.len();
+    let mut graph = BlockGraph::from_body(body).ok()?;
+    let n = graph.len();
     if n < 3 {
         return None;
     }
@@ -545,11 +547,11 @@ fn jumble(body: &MethodBody, rng: &mut Random) -> Option<MethodBody> {
         })
     };
     // Pin the entry and every region block; shuffle only the free blocks.
-    let pinned: Vec<bool> = cfg
+    let pinned: Vec<bool> = graph
         .blocks()
         .iter()
         .enumerate()
-        .map(|(i, b)| i == 0 || pinned_index(b.orig_start()))
+        .map(|(i, b)| i == 0 || b.original_range().is_some_and(|r| pinned_index(r.start)))
         .collect();
     let free: Vec<usize> = (0..n).filter(|&b| !pinned[b]).collect();
     if free.len() < 2 {
@@ -567,7 +569,9 @@ fn jumble(body: &MethodBody, rng: &mut Random) -> Option<MethodBody> {
     for (slot, &blk) in free.iter().zip(shuffled.iter()) {
         order[*slot] = blk;
     }
-    Some(cfg.generate(&order))
+    let layout: Vec<BlockId> = order.into_iter().map(BlockId).collect();
+    graph.reorder(&layout).ok()?;
+    Some(graph.to_body())
 }
 
 /// Emits the transition to a block whose encoded state is `to_enc`, from a block
@@ -592,69 +596,4 @@ fn goto_block(
     } else {
         e.ldc_i4(to_enc).stloc(state).branch(OpCode::Br, dispatch);
     }
-}
-
-/// The evaluation-stack height on entry to each instruction (`None` if the
-/// instruction is unreachable). Mirrors hao's internal max-stack walk, but
-/// records every height. Assumes no exception handlers.
-fn stack_heights(instructions: &[Instruction], returns_value: bool) -> Vec<Option<i32>> {
-    let mut heights: Vec<Option<i32>> = vec![None; instructions.len()];
-    let mut work = vec![(0usize, 0i32)];
-    while let Some((mut index, mut height)) = work.pop() {
-        loop {
-            if index >= instructions.len() || heights[index].is_some() {
-                break;
-            }
-            heights[index] = Some(height);
-            let instr = &instructions[index];
-            let (pop, push) = stack_effect(instr, returns_value);
-            height = (height - pop).max(0) + push;
-            match instr.opcode.flow_control() {
-                FlowControl::Branch => match instr.operand {
-                    Operand::Target(t) => {
-                        index = t.0;
-                        continue;
-                    }
-                    _ => break,
-                },
-                FlowControl::CondBranch => match &instr.operand {
-                    Operand::Target(t) => work.push((t.0, height)),
-                    Operand::Switch(ts) => work.extend(ts.iter().map(|t| (t.0, height))),
-                    _ => {}
-                },
-                FlowControl::Return | FlowControl::Throw => break,
-                _ => {}
-            }
-            index += 1;
-        }
-    }
-    heights
-}
-
-/// How many values `instr` pops and pushes (`ret` pops one when
-/// `returns_value`). A public-API reimplementation of hao's internal
-/// `stack_effect`.
-fn stack_effect(instr: &Instruction, returns_value: bool) -> (i32, i32) {
-    let behaviour = instr.opcode.stack_behaviour();
-    let sig = match &instr.operand {
-        Operand::Token(t) => t.method_sig(),
-        Operand::Sig(s) => Some(s.clone()),
-        _ => None,
-    };
-    let param_count = |sig: &MethodSig| (sig.params.len() + sig.varargs.len()) as i32;
-
-    let pop = match (behaviour.pop, instr.opcode, &sig) {
-        (Some(n), _, _) => n as i32,
-        (None, OpCode::Ret, _) => returns_value as i32,
-        (None, OpCode::Newobj, Some(s)) => param_count(s),
-        (None, OpCode::Calli, Some(s)) => param_count(s) + s.has_this() as i32 + 1,
-        (None, _, Some(s)) => param_count(s) + s.has_this() as i32,
-        (None, _, None) => 0,
-    };
-    let push = match (behaviour.push, &sig) {
-        (Some(n), _) => n as i32,
-        (None, Some(s)) => !s.ret.is_void() as i32,
-        (None, None) => 0,
-    };
-    (pop, push)
 }

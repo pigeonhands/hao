@@ -1,8 +1,6 @@
 //! String encryption removes plaintext literals, injects a decoder, and the
 //! decoded strings print correctly when run under `dotnet`.
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::constants::Constants;
@@ -113,24 +111,13 @@ fn reports_encrypted_count_via_events() {
     );
 }
 
-fn run(module: &Module, name: &str) -> Option<String> {
-    run_named(module, "Greet", name)
+fn run(module: &Module) -> Option<String> {
+    run_named(module, "Greet")
 }
 
-fn run_named(module: &Module, asm: &str, name: &str) -> Option<String> {
+fn run_named(module: &Module, asm: &str) -> Option<String> {
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{asm}.dll")), &data).unwrap();
-    std::fs::write(
-        dir.join(format!("{asm}.runtimeconfig.json")),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let out = Command::new("dotnet")
-        .arg(dir.join(format!("{asm}.dll")))
-        .output()
-        .ok()?;
+    let out = hao::testing::run_under_dotnet(&data, asm).ok()?;
     assert!(
         out.status.success(),
         "exe failed: {}",
@@ -146,7 +133,7 @@ fn decoded_strings_print_correctly() {
         .add_protection(Constants::new())
         .obfuscate(&mut module)
         .unwrap();
-    match run(&module, "constants_run") {
+    match run(&module) {
         Some(stdout) => assert_eq!(stdout, "hello secret world\nünïcödé ✓\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }
@@ -166,7 +153,7 @@ fn full_pipeline_with_constants_runs() {
         .obfuscate(&mut module)
         .unwrap();
     assert!(!any_ldstr_equals(&module, "hello secret world"));
-    match run(&module, "constants_full") {
+    match run(&module) {
         Some(stdout) => assert_eq!(stdout, "hello secret world\nünïcödé ✓\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }
@@ -239,7 +226,7 @@ fn encrypts_numbers() {
         .obfuscate(&mut module)
         .unwrap();
     assert!(!has_ldc_i4(&module, 123456), "numeric literal must be gone");
-    match run_named(&module, "Num", "constants_num") {
+    match run_named(&module, "Num") {
         Some(stdout) => assert_eq!(stdout, "123456\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }
@@ -278,7 +265,7 @@ fn buffer_mode_strings_run_under_dotnet() {
                 .any(|i| matches!(i.opcode, OpCode::Ldstr)))),
         "no ldstr blobs left at the call sites"
     );
-    match run(&module, "constants_buffer_str") {
+    match run(&module) {
         Some(stdout) => assert_eq!(stdout, "hello secret world\nünïcödé ✓\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }
@@ -373,7 +360,7 @@ fn per_site_keys_encode_each_site_differently_and_run() {
         "the same literal must encode differently per site"
     );
 
-    match run_named(&module, "Rep", "constants_per_site") {
+    match run_named(&module, "Rep") {
         Some(stdout) => assert_eq!(stdout, "repeat me\nrepeat me\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }
@@ -394,7 +381,7 @@ fn buffer_mode_numbers_run_under_dotnet() {
         .obfuscate(&mut module)
         .unwrap();
     assert!(!has_ldc_i4(&module, 123456), "numeric literal must be gone");
-    match run_named(&module, "Num", "constants_buffer_num") {
+    match run_named(&module, "Num") {
         Some(stdout) => assert_eq!(stdout, "123456\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }

@@ -4,8 +4,6 @@
 //! mixing `int` and `long` arithmetic, obfuscates it, and runs it under
 //! `dotnet`: a mistyped expansion would fail to JIT.
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::mba::Mba;
@@ -102,15 +100,7 @@ fn mba_output_is_well_typed_under_dotnet() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mba_run");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Mba.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Mba.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Mba.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Mba") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };

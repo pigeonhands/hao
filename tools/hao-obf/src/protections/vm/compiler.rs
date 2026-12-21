@@ -14,7 +14,7 @@
 //! exception handlers, and every opcode in the v1 integer core. A method that
 //! uses anything else is left unvirtualized, so partial coverage stays correct.
 
-use hao::dotnet::il::{Instruction, Label, MemberToken, MethodBody, OpCode, Operand};
+use hao::dotnet::il::{Instruction, Label, MemberToken, MethodBody, OpCode, Operand, SlotAccess};
 use hao::dotnet::signature::{MemberRefSig, MethodSig, PrimitiveType, TypeSig};
 use hao::prelude::MethodFlags;
 
@@ -274,30 +274,20 @@ fn instruction_successors(instrs: &[Instruction], i: usize) -> Vec<usize> {
 }
 
 /// The local slot a `ldloc`/`ldloc.N`/`ldloca` reads (or addresses), if any.
+/// An `ldloca` counts: taking a local's address reads (and may later write) it.
 fn local_loaded(insn: &Instruction) -> Option<u16> {
-    Some(match (insn.opcode, &insn.operand) {
-        (
-            OpCode::Ldloc | OpCode::Ldloc_S | OpCode::Ldloca | OpCode::Ldloca_S,
-            Operand::Local(n),
-        ) => *n,
-        (OpCode::Ldloc_0, _) => 0,
-        (OpCode::Ldloc_1, _) => 1,
-        (OpCode::Ldloc_2, _) => 2,
-        (OpCode::Ldloc_3, _) => 3,
-        _ => return None,
-    })
+    match insn.local_access() {
+        Some((SlotAccess::Load | SlotAccess::Address, index)) => Some(index),
+        _ => None,
+    }
 }
 
 /// The local slot a `stloc`/`stloc.N` assigns, if any.
 fn local_stored(insn: &Instruction) -> Option<u16> {
-    Some(match (insn.opcode, &insn.operand) {
-        (OpCode::Stloc | OpCode::Stloc_S, Operand::Local(n)) => *n,
-        (OpCode::Stloc_0, _) => 0,
-        (OpCode::Stloc_1, _) => 1,
-        (OpCode::Stloc_2, _) => 2,
-        (OpCode::Stloc_3, _) => 3,
-        _ => return None,
-    })
+    match insn.local_access() {
+        Some((SlotAccess::Store, index)) => Some(index),
+        _ => None,
+    }
 }
 
 /// Adds `by` to every branch/switch target *index* of `instr`, to account for a
@@ -322,7 +312,82 @@ fn shift_targets(instr: &mut VmInstr, by: u32) {
                 *t += by;
             }
         }
-        _ => {}
+        // Every instruction that carries no branch/switch target: nothing to
+        // shift. Named in full (no wildcard) so a new target-carrying opcode is
+        // a compile error here rather than a silently un-shifted branch.
+        instr if is_non_target(instr) => {}
+        other => unreachable!("unhandled instruction in shift_targets: {other:?}"),
+    }
+}
+
+/// Whether `instr` carries no branch/switch target index — the instructions
+/// [`shift_targets`] and [`retarget`] leave untouched. Listing every variant
+/// (rather than a wildcard) makes adding a new target-carrying opcode a
+/// compile error, so it can't slip through unshifted or unretargeted.
+fn is_non_target(instr: &VmInstr) -> bool {
+    match instr {
+        VmInstr::Br(_)
+        | VmInstr::Brtrue(_)
+        | VmInstr::Brfalse(_)
+        | VmInstr::Beq(_)
+        | VmInstr::BneUn(_)
+        | VmInstr::Bge(_)
+        | VmInstr::BgeUn(_)
+        | VmInstr::Bgt(_)
+        | VmInstr::BgtUn(_)
+        | VmInstr::Ble(_)
+        | VmInstr::BleUn(_)
+        | VmInstr::Blt(_)
+        | VmInstr::BltUn(_)
+        | VmInstr::Switch(_) => false,
+        VmInstr::Nop
+        | VmInstr::Pop
+        | VmInstr::Dup
+        | VmInstr::LdNull
+        | VmInstr::LdcI4(_)
+        | VmInstr::LdcI8(_)
+        | VmInstr::LdcR4(_)
+        | VmInstr::LdcR8(_)
+        | VmInstr::Ldarg(_)
+        | VmInstr::Starg(_)
+        | VmInstr::Ldloc(_)
+        | VmInstr::Stloc(_)
+        | VmInstr::Add
+        | VmInstr::Sub
+        | VmInstr::Mul
+        | VmInstr::Div
+        | VmInstr::DivUn
+        | VmInstr::Rem
+        | VmInstr::RemUn
+        | VmInstr::And
+        | VmInstr::Or
+        | VmInstr::Xor
+        | VmInstr::Shl
+        | VmInstr::Shr
+        | VmInstr::ShrUn
+        | VmInstr::Neg
+        | VmInstr::Not
+        | VmInstr::ConvI4
+        | VmInstr::ConvI8
+        | VmInstr::ConvU4
+        | VmInstr::ConvU8
+        | VmInstr::ConvU1
+        | VmInstr::ConvU2
+        | VmInstr::ConvR4
+        | VmInstr::ConvR8
+        | VmInstr::ConvRUn
+        | VmInstr::Ceq
+        | VmInstr::Cgt
+        | VmInstr::CgtUn
+        | VmInstr::Clt
+        | VmInstr::CltUn
+        | VmInstr::Call { .. }
+        | VmInstr::Ldfld(_)
+        | VmInstr::Stfld(_)
+        | VmInstr::Ldsfld(_)
+        | VmInstr::Stsfld(_)
+        | VmInstr::Ldstr(_)
+        | VmInstr::Ret => true,
     }
 }
 
@@ -354,7 +419,8 @@ fn retarget(instr: &mut VmInstr, offsets: &[u32]) -> Result<(), CompileError> {
                 map(t)?;
             }
         }
-        _ => {}
+        instr if is_non_target(instr) => {}
+        other => unreachable!("unhandled instruction in retarget: {other:?}"),
     }
     Ok(())
 }
@@ -363,6 +429,13 @@ fn retarget(instr: &mut VmInstr, offsets: &[u32]) -> Result<(), CompileError> {
 /// instruction indices (resolved to offsets later).
 fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, CompileError> {
     use OpCode as O;
+    // Decode through the general form, so each operation is handled once
+    // regardless of the compact encoding it used in the source (`ldc.i4.0`,
+    // `ldloc.2`, `br.s`, ...): `simplify_macro` spells out the implied operand
+    // and maps the opcode to its long form.
+    let mut general = insn.clone();
+    general.simplify_macro();
+    let insn = &general;
     let op = insn.opcode;
     Ok(match op {
         // calls, object creation
@@ -403,18 +476,8 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
         O::Dup => VmInstr::Dup,
         O::Ldnull => VmInstr::LdNull,
 
-        // integer constants (compact forms carry the value in the opcode)
-        O::Ldc_I4_M1 => VmInstr::LdcI4(-1),
-        O::Ldc_I4_0 => VmInstr::LdcI4(0),
-        O::Ldc_I4_1 => VmInstr::LdcI4(1),
-        O::Ldc_I4_2 => VmInstr::LdcI4(2),
-        O::Ldc_I4_3 => VmInstr::LdcI4(3),
-        O::Ldc_I4_4 => VmInstr::LdcI4(4),
-        O::Ldc_I4_5 => VmInstr::LdcI4(5),
-        O::Ldc_I4_6 => VmInstr::LdcI4(6),
-        O::Ldc_I4_7 => VmInstr::LdcI4(7),
-        O::Ldc_I4_8 => VmInstr::LdcI4(8),
-        O::Ldc_I4_S | O::Ldc_I4 => VmInstr::LdcI4(int32(insn)?),
+        // integer constants
+        O::Ldc_I4 => VmInstr::LdcI4(int32(insn)?),
         O::Ldc_I8 => VmInstr::LdcI8(int64(insn)?),
         // float literals: carried as their IEEE bit pattern.
         O::Ldc_R4 => VmInstr::LdcR4(float32(insn)?.to_bits() as i32),
@@ -432,24 +495,12 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
         O::Conv_R_Un => VmInstr::ConvRUn,
 
         // arguments
-        O::Ldarg_0 => VmInstr::Ldarg(0),
-        O::Ldarg_1 => VmInstr::Ldarg(1),
-        O::Ldarg_2 => VmInstr::Ldarg(2),
-        O::Ldarg_3 => VmInstr::Ldarg(3),
-        O::Ldarg | O::Ldarg_S => VmInstr::Ldarg(arg(insn)?),
-        O::Starg | O::Starg_S => VmInstr::Starg(arg(insn)?),
+        O::Ldarg => VmInstr::Ldarg(arg(insn)?),
+        O::Starg => VmInstr::Starg(arg(insn)?),
 
         // locals
-        O::Ldloc_0 => VmInstr::Ldloc(0),
-        O::Ldloc_1 => VmInstr::Ldloc(1),
-        O::Ldloc_2 => VmInstr::Ldloc(2),
-        O::Ldloc_3 => VmInstr::Ldloc(3),
-        O::Ldloc | O::Ldloc_S => VmInstr::Ldloc(local(insn)?),
-        O::Stloc_0 => VmInstr::Stloc(0),
-        O::Stloc_1 => VmInstr::Stloc(1),
-        O::Stloc_2 => VmInstr::Stloc(2),
-        O::Stloc_3 => VmInstr::Stloc(3),
-        O::Stloc | O::Stloc_S => VmInstr::Stloc(local(insn)?),
+        O::Ldloc => VmInstr::Ldloc(local(insn)?),
+        O::Stloc => VmInstr::Stloc(local(insn)?),
 
         // arithmetic / bitwise
         O::Add => VmInstr::Add,
@@ -476,19 +527,19 @@ fn translate(insn: &Instruction, tables: &mut Tables) -> Result<VmInstr, Compile
         O::Clt_Un => VmInstr::CltUn,
 
         // branches (target index resolved to offset later)
-        O::Br | O::Br_S => VmInstr::Br(target(insn)?),
-        O::Brtrue | O::Brtrue_S => VmInstr::Brtrue(target(insn)?),
-        O::Brfalse | O::Brfalse_S => VmInstr::Brfalse(target(insn)?),
-        O::Beq | O::Beq_S => VmInstr::Beq(target(insn)?),
-        O::Bne_Un | O::Bne_Un_S => VmInstr::BneUn(target(insn)?),
-        O::Bge | O::Bge_S => VmInstr::Bge(target(insn)?),
-        O::Bge_Un | O::Bge_Un_S => VmInstr::BgeUn(target(insn)?),
-        O::Bgt | O::Bgt_S => VmInstr::Bgt(target(insn)?),
-        O::Bgt_Un | O::Bgt_Un_S => VmInstr::BgtUn(target(insn)?),
-        O::Ble | O::Ble_S => VmInstr::Ble(target(insn)?),
-        O::Ble_Un | O::Ble_Un_S => VmInstr::BleUn(target(insn)?),
-        O::Blt | O::Blt_S => VmInstr::Blt(target(insn)?),
-        O::Blt_Un | O::Blt_Un_S => VmInstr::BltUn(target(insn)?),
+        O::Br => VmInstr::Br(target(insn)?),
+        O::Brtrue => VmInstr::Brtrue(target(insn)?),
+        O::Brfalse => VmInstr::Brfalse(target(insn)?),
+        O::Beq => VmInstr::Beq(target(insn)?),
+        O::Bne_Un => VmInstr::BneUn(target(insn)?),
+        O::Bge => VmInstr::Bge(target(insn)?),
+        O::Bge_Un => VmInstr::BgeUn(target(insn)?),
+        O::Bgt => VmInstr::Bgt(target(insn)?),
+        O::Bgt_Un => VmInstr::BgtUn(target(insn)?),
+        O::Ble => VmInstr::Ble(target(insn)?),
+        O::Ble_Un => VmInstr::BleUn(target(insn)?),
+        O::Blt => VmInstr::Blt(target(insn)?),
+        O::Blt_Un => VmInstr::BltUn(target(insn)?),
         O::Switch => VmInstr::Switch(switch_targets(insn)?),
 
         O::Ret => VmInstr::Ret,

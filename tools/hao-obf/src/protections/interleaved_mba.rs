@@ -31,10 +31,10 @@
 
 use std::collections::HashMap;
 
-use hao::dotnet::il::{Const, Instruction, OpCode, Operand};
+use hao::dotnet::il::cfg::{BlockGraph, BlockId};
+use hao::dotnet::il::{Const, Instruction, OpCode, SlotAccess};
 use hao::dotnet::signature::TypeSig;
 
-use crate::blocks::Cfg;
 use crate::pipeline::{Context, Protection};
 use crate::protections::mba::{arg_index, expansions, is_pure_load, loads_integer, local_index};
 use crate::rng::Random;
@@ -68,7 +68,7 @@ impl Protection for InterleavedMba {
         for method in cx.target_methods() {
             // Read the body, build the block view, then release the read borrow
             // before writing the rewritten body back.
-            let (cfg, has_this, params, locals) = {
+            let (mut graph, has_this, params, locals) = {
                 let md = method.get();
                 let Some(body) = md.body.as_ref() else {
                     continue;
@@ -78,12 +78,11 @@ impl Protection for InterleavedMba {
                 if !body.exception_handlers.is_empty() {
                     continue;
                 }
-                let cfg = Cfg::parse(body);
-                if cfg.is_empty() {
+                let Ok(graph) = BlockGraph::from_body(body) else {
                     continue;
-                }
+                };
                 (
-                    cfg,
+                    graph,
                     md.signature.has_this(),
                     md.signature.params.clone(),
                     body.locals.clone(),
@@ -92,11 +91,15 @@ impl Protection for InterleavedMba {
 
             let base = locals.len() as u16;
             let mut next_temp = base;
-            let mut new_blocks: Vec<Vec<Instruction>> = Vec::with_capacity(cfg.len());
             let mut changed = false;
-            for block in cfg.blocks() {
+            // Rewrite each block's instructions in place; edges are unchanged, so
+            // `to_body` relinearizes with the original control flow. Each rewrite
+            // keeps the block's single entry and its terminator as the last
+            // instruction, so the relinearized branch operands stay correct.
+            for index in 0..graph.len() {
+                let id = BlockId(index);
                 let (instrs, sites) = rewrite_block(
-                    &block.instructions,
+                    &graph.block(id).instructions,
                     has_this,
                     &params,
                     &locals,
@@ -107,14 +110,14 @@ impl Protection for InterleavedMba {
                     changed = true;
                     substituted += sites;
                 }
-                new_blocks.push(instrs);
+                graph.block_mut(id).instructions = instrs;
             }
 
             if changed {
                 let extra = (next_temp - base) as usize;
-                let extra_locals = vec![TypeSig::INT32; extra];
-                let new_body = cfg.generate_with(&new_blocks, &extra_locals);
-                method.get_mut().body = Some(new_body);
+                graph.locals.extend(vec![TypeSig::INT32; extra]);
+                graph.init_locals = graph.init_locals || extra > 0;
+                method.get_mut().body = Some(graph.to_body());
             }
         }
 
@@ -245,7 +248,7 @@ fn find_sites(
         let op = instrs[k].opcode;
         let la = &instrs[k - 2];
         let lb = &instrs[k - 1];
-        let both_pure = is_pure_load(la.opcode) && is_pure_load(lb.opcode);
+        let both_pure = is_pure_load(la) && is_pure_load(lb);
         let eligible = both_pure
             && match op {
                 OpCode::Add | OpCode::Sub => {
@@ -281,31 +284,22 @@ fn written_in_block(instrs: &[Instruction]) -> (Vec<u16>, Vec<u16>) {
     (args, locals)
 }
 
-/// The argument index a store-argument opcode targets, if it is one.
+/// The argument index a store-argument opcode targets, if it is one (`starg`
+/// in any encoding).
 fn store_arg_index(instr: &Instruction) -> Option<u16> {
-    match instr.opcode {
-        OpCode::Starg | OpCode::Starg_S => match instr.operand {
-            Operand::Arg(i) => Some(i),
-            _ => None,
-        },
+    match instr.arg_access() {
+        Some((SlotAccess::Store, index)) => Some(index),
         _ => None,
     }
 }
 
-/// The local index a store-local opcode targets, if it is one.
+/// The local index a store-local opcode targets, if it is one (`stloc` in any
+/// encoding).
 fn store_local_index(instr: &Instruction) -> Option<u16> {
-    use OpCode::*;
-    Some(match instr.opcode {
-        Stloc_0 => 0,
-        Stloc_1 => 1,
-        Stloc_2 => 2,
-        Stloc_3 => 3,
-        Stloc | Stloc_S => match instr.operand {
-            Operand::Local(i) => i,
-            _ => return None,
-        },
-        _ => return None,
-    })
+    match instr.local_access() {
+        Some((SlotAccess::Store, index)) => Some(index),
+        _ => None,
+    }
 }
 
 /// Lowers a straight-line pure stack program to three-address steps, allocating
@@ -323,7 +317,7 @@ fn lower(program: &[Instruction], next_temp: &mut u16) -> (Vec<Step>, u16) {
     for insn in program {
         if let Some(Const::I4(v)) = insn.const_value() {
             stack.push(Src::Const(v));
-        } else if is_pure_load(insn.opcode) {
+        } else if is_pure_load(insn) {
             stack.push(Src::Load(insn.clone()));
         } else if insn.opcode == OpCode::Not {
             let x = stack.pop().expect("unary operand");

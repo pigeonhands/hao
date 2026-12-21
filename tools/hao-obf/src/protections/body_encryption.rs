@@ -40,20 +40,12 @@
 #![cfg(feature = "body_encryption")]
 
 use hao::dotnet::il::{compute_max_stack, OpCode, Operand, OperandType};
-use hao::prelude::well_known::{SystemReflectionType, SystemType};
+use hao::prelude::well_known::{SystemReflectionEmitType, SystemReflectionType, SystemType};
 use hao::prelude::*;
 
 use crate::pipeline::{Context, Protection};
 use crate::protections::vm::interp_emit::{encrypt_blob, LCG_A, LCG_C};
 use crate::Result;
-
-/// `System.Reflection.Emit.Lightweight` — the facade assembly that exports
-/// `DynamicMethod`/`DynamicILInfo` on .NET Core (both type-forward to
-/// `System.Private.CoreLib` at runtime).
-const EMIT_ASSEMBLY: &str = "System.Reflection.Emit.Lightweight";
-/// Microsoft's public-key token, which the .NET Core framework facades are
-/// signed with.
-const MICROSOFT_TOKEN: [u8; 8] = [0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a];
 
 /// Method-body encryption (see [module docs](self)). Opt-in: register with
 /// [`add_protection`](crate::Obfuscator::add_protection) /
@@ -271,9 +263,9 @@ fn emit_holder(
     let bytes = TypeSig::sz_array(TypeSig::U1);
 
     // System.Type + Type.GetTypeFromHandle(RuntimeTypeHandle).
-    let type_ty = module.corlib_type(("System", "Type"))?;
+    let type_ty = module.corlib_type(SystemType::Type)?;
     let type_sig = TypeSig::class(type_ty.clone());
-    let rth = TypeSig::value_type(module.corlib_type(("System", "RuntimeTypeHandle"))?);
+    let rth = TypeSig::value_type(module.corlib_type(SystemType::RuntimeTypeHandle)?);
     let get_type = module.import_method_on(
         &type_ty,
         "GetTypeFromHandle",
@@ -294,20 +286,11 @@ fn emit_holder(
         MethodSig::new_instance(TypeSig::OBJECT, vec![TypeSig::OBJECT, obj_array]),
     )?;
 
-    // DynamicMethod / DynamicILInfo from the Lightweight facade.
-    let corlib_major = module.corlib().map(|c| c.get().version.major).unwrap_or(9);
-    module.add_assembly_ref((
-        EMIT_ASSEMBLY,
-        Version {
-            major: corlib_major,
-            ..Default::default()
-        },
-        &MICROSOFT_TOKEN[..],
-    ));
+    // DynamicMethod / DynamicILInfo from the Lightweight facade (both
+    // type-forward to System.Private.CoreLib at runtime).
     let dynamic_method_ty =
-        module.import_type_from(EMIT_ASSEMBLY, ("System.Reflection.Emit", "DynamicMethod"))?;
-    let dynamic_il_ty =
-        module.import_type_from(EMIT_ASSEMBLY, ("System.Reflection.Emit", "DynamicILInfo"))?;
+        module.import_well_known_type(SystemReflectionEmitType::DynamicMethod)?;
+    let dynamic_il_ty = module.import_well_known_type(SystemReflectionEmitType::DynamicILInfo)?;
     let dynamic_il_sig = TypeSig::class(dynamic_il_ty.clone());
     let dm_ctor = module.import_method_on(
         &dynamic_method_ty,

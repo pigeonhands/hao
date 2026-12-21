@@ -502,7 +502,40 @@ impl VmInstr {
             | VmInstr::Stsfld(_)
             | VmInstr::Ldstr(_) => 1 + 2,
             // Every nullary instruction is a lone tag byte.
-            _ => 1,
+            VmInstr::Nop
+            | VmInstr::Pop
+            | VmInstr::Dup
+            | VmInstr::LdNull
+            | VmInstr::Add
+            | VmInstr::Sub
+            | VmInstr::Mul
+            | VmInstr::Div
+            | VmInstr::DivUn
+            | VmInstr::Rem
+            | VmInstr::RemUn
+            | VmInstr::And
+            | VmInstr::Or
+            | VmInstr::Xor
+            | VmInstr::Shl
+            | VmInstr::Shr
+            | VmInstr::ShrUn
+            | VmInstr::Neg
+            | VmInstr::Not
+            | VmInstr::ConvI4
+            | VmInstr::ConvI8
+            | VmInstr::ConvU4
+            | VmInstr::ConvU8
+            | VmInstr::ConvU1
+            | VmInstr::ConvU2
+            | VmInstr::ConvR4
+            | VmInstr::ConvR8
+            | VmInstr::ConvRUn
+            | VmInstr::Ceq
+            | VmInstr::Cgt
+            | VmInstr::CgtUn
+            | VmInstr::Clt
+            | VmInstr::CltUn
+            | VmInstr::Ret => 1,
         }
     }
 

@@ -2,8 +2,6 @@
 //! manifest and decrypted when read through GetManifestResourceStream, so the
 //! program still sees the plaintext. Cross-platform (managed Stream APIs).
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::resources::Resources;
@@ -142,15 +140,7 @@ fn encrypted_resource_reads_back_at_runtime() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("resources_run");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Res.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Res.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Res.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Res") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };

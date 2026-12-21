@@ -1,8 +1,6 @@
 //! Anti-debug injects a module cctor with a debugger check; with no debugger
 //! attached the program runs normally.
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::anti_debug::AntiDebug;
@@ -75,15 +73,7 @@ fn runs_normally_without_debugger() {
         .obfuscate(&mut module)
         .unwrap();
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("antidebug_run");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Ok.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Ok.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Ok.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Ok") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };

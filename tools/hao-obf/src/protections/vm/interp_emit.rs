@@ -25,7 +25,10 @@
 //! plaintext bytecode nor the canonical opcode table.
 
 use hao::dotnet::il::{Instruction, OpCode, Operand};
-use hao::prelude::well_known::SystemType;
+use hao::prelude::well_known::{
+    BindingFlags, BitConverterMethod, ConstructorInfoMethod, FieldInfoMethod, MethodBaseMethod,
+    SystemReflectionType, SystemType,
+};
 use hao::prelude::*;
 
 use super::isa::{OperandCipher, TagPermutation, OPCODE_COUNT};
@@ -41,7 +44,7 @@ pub const MAX_LOCALS: i32 = 256;
 /// invoked method propagates as itself, rather than being wrapped in a
 /// `TargetInvocationException` that the (virtualized) caller's `catch` would
 /// miss.
-const DO_NOT_WRAP_EXCEPTIONS: i32 = 0x0200_0000;
+const DO_NOT_WRAP_EXCEPTIONS: i32 = BindingFlags::DO_NOT_WRAP_EXCEPTIONS.bits();
 
 /// Multiplier of the LCG keystream that encrypts the bytecode blob. The blob is
 /// stored xor'd with the keystream byte `(state >> 24)` — the LCG's high byte,
@@ -119,77 +122,25 @@ pub fn emit(
     let byte_sig = TypeSig::value_type(byte.clone());
 
     // Reflection: resolve methods/fields by handle in the .cctor, then invoke
-    // them (and read fields) at run time.
-    let method_base = module.corlib_type(("System.Reflection", "MethodBase"))?;
-    let ctor_info = module.corlib_type(("System.Reflection", "ConstructorInfo"))?;
-    let field_info = module.corlib_type(("System.Reflection", "FieldInfo"))?;
-    let rmh = TypeSig::value_type(module.corlib_type(("System", "RuntimeMethodHandle"))?);
-    let rth = TypeSig::value_type(module.corlib_type(("System", "RuntimeTypeHandle"))?);
-    let rfh = TypeSig::value_type(module.corlib_type(("System", "RuntimeFieldHandle"))?);
+    // them (and read fields) at run time. The 5-/4-arg Invoke overloads take a
+    // `BindingFlags`, so the dispatcher can pass `DoNotWrapExceptions` and let a
+    // thrown exception propagate unwrapped.
+    let method_base = module.import_well_known_type(SystemReflectionType::MethodBase)?;
+    let ctor_info = module.import_well_known_type(SystemReflectionType::ConstructorInfo)?;
+    let field_info = module.import_well_known_type(SystemReflectionType::FieldInfo)?;
     let method_base_sig = TypeSig::class(method_base.clone());
     let field_info_sig = TypeSig::class(field_info.clone());
-    let obj_array = TypeSig::sz_array(TypeSig::OBJECT);
-    // The 5-/4-arg Invoke overloads take a `BindingFlags`, so the dispatcher can
-    // pass `DoNotWrapExceptions` and let a thrown exception propagate unwrapped.
-    let binding_flags =
-        TypeSig::value_type(module.corlib_type(("System.Reflection", "BindingFlags"))?);
-    let binder = TypeSig::class(module.corlib_type(("System.Reflection", "Binder"))?);
-    let culture = TypeSig::class(module.corlib_type(("System.Globalization", "CultureInfo"))?);
-    let mb_invoke = module.import_method(
-        ("System.Reflection", "MethodBase"),
-        "Invoke",
-        MethodSig::new_instance(
-            TypeSig::OBJECT,
-            vec![
-                TypeSig::OBJECT,
-                binding_flags.clone(),
-                binder.clone(),
-                obj_array.clone(),
-                culture.clone(),
-            ],
-        ),
-    )?;
-    let ctor_invoke = module.import_method(
-        ("System.Reflection", "ConstructorInfo"),
-        "Invoke",
-        MethodSig::new_instance(
-            TypeSig::OBJECT,
-            vec![binding_flags, binder, obj_array.clone(), culture],
-        ),
-    )?;
-    let field_get = module.import_method(
-        ("System.Reflection", "FieldInfo"),
-        "GetValue",
-        MethodSig::new_instance(TypeSig::OBJECT, vec![TypeSig::OBJECT]),
-    )?;
-    let field_set = module.import_method(
-        ("System.Reflection", "FieldInfo"),
-        "SetValue",
-        MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::OBJECT, TypeSig::OBJECT]),
-    )?;
-    let get_method = module.import_method(
-        ("System.Reflection", "MethodBase"),
-        "GetMethodFromHandle",
-        MethodSig::new_static(method_base_sig.clone(), vec![rmh, rth.clone()]),
-    )?;
-    let get_field = module.import_method(
-        ("System.Reflection", "FieldInfo"),
-        "GetFieldFromHandle",
-        MethodSig::new_static(field_info_sig.clone(), vec![rfh, rth]),
-    )?;
+    let mb_invoke = module.import_well_known_method(MethodBaseMethod::InvokeWithBinder)?;
+    let ctor_invoke = module.import_well_known_method(ConstructorInfoMethod::InvokeWithBinder)?;
+    let field_get = module.import_well_known_method(FieldInfoMethod::GetValue)?;
+    let field_set = module.import_well_known_method(FieldInfoMethod::SetValue)?;
+    let get_method =
+        module.import_well_known_method(MethodBaseMethod::GetMethodFromHandleGeneric)?;
+    let get_field = module.import_well_known_method(FieldInfoMethod::GetFieldFromHandleGeneric)?;
     // Reinterpret the raw bits of a float literal (the compiler stores r4/r8 as
     // their IEEE bit pattern, carried through the `i32`/`i64` operand cipher).
-    let bit_converter = module.corlib_type(("System", "BitConverter"))?;
-    let bits_to_single = module.import_method_on(
-        &bit_converter,
-        "Int32BitsToSingle",
-        MethodSig::new_static(TypeSig::FLOAT32, vec![TypeSig::INT32]),
-    )?;
-    let bits_to_double = module.import_method_on(
-        &bit_converter,
-        "Int64BitsToDouble",
-        MethodSig::new_static(TypeSig::FLOAT64, vec![TypeSig::INT64]),
-    )?;
+    let bits_to_single = module.import_well_known_method(BitConverterMethod::Int32BitsToSingle)?;
+    let bits_to_double = module.import_well_known_method(BitConverterMethod::Int64BitsToDouble)?;
 
     let holder = module.add_static_class("", "HaoVm")?;
 
@@ -200,7 +151,7 @@ pub fn emit(
     // `base`/`Sp` save-restore in `Run` keeps nested frames correct. The
     // devirtualizer keys only on the `.cctor` tables and `Run`, never on these
     // fields, so marking them thread-static is transparent to it.
-    let thread_static = module.corlib_attribute(("System", "ThreadStaticAttribute"))?;
+    let thread_static = module.corlib_attribute(SystemType::ThreadStaticAttribute)?;
 
     // ── fields ──
     let field = |name: &str, ty: TypeSig| {

@@ -32,15 +32,10 @@ use crate::pipeline::{Context, Protection};
 use crate::protections::vm::interp_emit;
 use crate::Result;
 use hao::prelude::well_known::{
-    MemoryStreamMethod, StreamMethod, SystemIoType, SystemReflectionType,
+    MemoryStreamMethod, StreamMethod, SystemIoCompressionType, SystemIoType, SystemReflectionType,
     SystemRuntimeCompilerServicesType, SystemType,
 };
 use hao::prelude::*;
-
-/// The ECMA public-key token (`b77a5c561934e089`) that .NET Framework's
-/// `System.dll` (where `DeflateStream`/`CompressionMode` live) is signed with —
-/// not Microsoft's token used by the .NET (Core) `System.IO.Compression`.
-const ECMA_TOKEN: [u8; 8] = [0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89];
 
 /// The manifest-resource name the packed image is stored under and the loader
 /// reads back.
@@ -118,7 +113,7 @@ impl Protection for Compressor {
         // assembly identity) that carries the packed image and loads it.
         let mut stub = Module::new(&assembly_name, kind, runtime);
         stub.add_embedded_resource(RESOURCE_NAME, ManifestResourceFlags::Public, encrypted);
-        build_loader(&mut stub, runtime, key_chain)?;
+        build_loader(&mut stub, key_chain)?;
         identity.apply(&mut stub);
 
         // Deep-import the inner module's assembly/module custom attributes onto
@@ -235,56 +230,6 @@ impl Identity {
     }
 }
 
-/// References the assembly that carries `DeflateStream`/`CompressionMode` for
-/// `runtime` and imports both types (namespace `System.IO.Compression` either
-/// way).
-///
-/// - .NET (Core): the facade assembly `System.IO.Compression`, signed with
-///   Microsoft's token (via [`TargetRuntime::framework_token`]).
-/// - .NET Framework: `System.dll` v4.0.0.0, signed with the ECMA token — the
-///   Microsoft token would make the runtime fail to bind and throw `TypeLoad`
-///   at startup.
-///
-/// No [`WellKnownModule`] carries `System.dll`, so the Framework reference is
-/// built explicitly; `framework_token()` only ever yields the Microsoft token,
-/// so it suits the Core path alone.
-fn import_compression_types(
-    module: &mut Module,
-    runtime: TargetRuntime,
-) -> Result<(TypeDefOrRef, TypeDefOrRef)> {
-    let assembly = match runtime {
-        TargetRuntime::NetFramework => {
-            module.add_assembly_ref((
-                "System",
-                Version {
-                    major: 4,
-                    ..Default::default()
-                },
-                &ECMA_TOKEN[..],
-            ));
-            "System"
-        }
-        _ => {
-            let major = module.corlib().map(|c| c.get().version.major).unwrap_or(9);
-            let token = runtime.framework_token();
-            module.add_assembly_ref((
-                "System.IO.Compression",
-                Version {
-                    major,
-                    ..Default::default()
-                },
-                &token[..],
-            ));
-            "System.IO.Compression"
-        }
-    };
-    let deflate_ty =
-        module.import_type_from(assembly, ("System.IO.Compression", "DeflateStream"))?;
-    let compression_mode_ty =
-        module.import_type_from(assembly, ("System.IO.Compression", "CompressionMode"))?;
-    Ok((deflate_ty, compression_mode_ty))
-}
-
 /// Builds the `Loader` type with a `static int Main(string[])` that mirrors the
 /// validated C# stub and sets it as `module`'s entry point:
 ///
@@ -317,11 +262,7 @@ fn import_compression_types(
 /// The `int` return propagates the inner entry point's own exit code: an
 /// `int Main` boxes its result through `MethodInfo.Invoke`, while a `void Main`
 /// (or a non-`int` return) yields `null` and the stub returns 0.
-fn build_loader(
-    module: &mut Module,
-    runtime: TargetRuntime,
-    key_chain: Vec<Instruction>,
-) -> Result<()> {
+fn build_loader(module: &mut Module, key_chain: Vec<Instruction>) -> Result<()> {
     let object = module.corlib_type(SystemType::Object)?;
 
     // Types from the well-known catalog.
@@ -332,10 +273,12 @@ fn build_loader(
     let stream_ty = module.import_well_known_type(SystemIoType::Stream)?;
     let memory_stream_ty = module.import_well_known_type(SystemIoType::MemoryStream)?;
 
-    // `DeflateStream`/`CompressionMode` aren't in the well-known catalog, and
-    // they live in different assemblies per runtime, so reference the right one
-    // and import the types by name.
-    let (deflate_ty, compression_mode_ty) = import_compression_types(module, runtime)?;
+    // `DeflateStream`/`CompressionMode`: the catalog resolves the right assembly
+    // for the module's runtime — `System.IO.Compression` (Microsoft token) on
+    // .NET, `System.dll` (ECMA token) on .NET Framework.
+    let deflate_ty = module.import_well_known_type(SystemIoCompressionType::DeflateStream)?;
+    let compression_mode_ty =
+        module.import_well_known_type(SystemIoCompressionType::CompressionMode)?;
 
     // Signatures used below.
     let assembly_sig = TypeSig::class(assembly_ty.clone());

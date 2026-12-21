@@ -1,8 +1,6 @@
 //! Field proxy redirects field accesses through generated get/set proxies, and
 //! the program still runs correctly under `dotnet`.
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::field_proxy::FieldProxy;
@@ -145,15 +143,7 @@ fn proxied_fields_program_still_runs() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("field_proxy_run");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Flds.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Flds.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Flds.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Flds") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -308,15 +298,7 @@ fn prefixed_field_access_is_not_proxied() {
     );
 
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("field_proxy_volatile");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Vol.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Vol.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Vol.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Vol") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };

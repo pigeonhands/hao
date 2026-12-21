@@ -2,8 +2,6 @@
 //! members alone, and preserves behaviour — the last checked by running a
 //! renamed executable under `dotnet` when it is available.
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::marker::MARKER_ATTRIBUTE;
@@ -200,16 +198,7 @@ fn renamed_executable_still_runs() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("rename_run");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Prog.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Prog.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Prog.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Prog") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -251,7 +240,6 @@ fn reports_symbol_map() {
 
 #[test]
 fn renames_virtual_override_group_together() {
-    use std::process::Command;
     // class Shape { int Kind() => 1; }  class Circle : Shape { override int Kind() => 2; }
     let mut module = Module::new("Shapes", ModuleKind::Console, TargetRuntime::NetCore(9));
     module.add_assembly_ref((
@@ -376,15 +364,7 @@ fn renames_virtual_override_group_together() {
 
     // Virtual dispatch still works: prints Circle's 2.
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("shapes_run");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Shapes.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Shapes.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Shapes.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Shapes") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -397,20 +377,9 @@ fn renames_virtual_override_group_together() {
 }
 
 /// Writes `module` as `Prog.dll` and runs it, returning stdout (None without dotnet).
-fn write_and_run(module: &Module, dir_name: &str) -> Option<String> {
+fn write_and_run(module: &Module) -> Option<String> {
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(dir_name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Prog.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Prog.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let output = Command::new("dotnet")
-        .arg(dir.join("Prog.dll"))
-        .output()
-        .ok()?;
+    let output = hao::testing::run_under_dotnet(&data, "Prog").ok()?;
     assert!(
         output.status.success(),
         "renamed exe failed: {}",
@@ -435,7 +404,7 @@ fn confusable_names_run_under_dotnet() {
         report.symbols.iter().any(|s| !s.new.is_ascii()),
         "confusable mode should emit non-ASCII names"
     );
-    match write_and_run(&module, "rename_confusable") {
+    match write_and_run(&module) {
         Some(out) => assert_eq!(out, "Hello, hao\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }
@@ -465,7 +434,7 @@ fn reused_names_run_and_recur_across_types() {
         "reuse should repeat at least one name: {news:?}"
     );
     // Still valid and behaviour-preserving.
-    match write_and_run(&module, "rename_reuse") {
+    match write_and_run(&module) {
         Some(out) => assert_eq!(out, "Hello, hao\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }

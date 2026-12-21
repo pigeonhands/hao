@@ -2,8 +2,6 @@
 //! preserving behaviour (checked by running under `dotnet`), and leaves unsafe
 //! or ineligible methods untouched.
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::controlflow::ControlFlow;
@@ -124,15 +122,7 @@ fn flattened_executable_still_runs() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cflow_run");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Sum.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Sum.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Sum.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Sum") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -160,15 +150,7 @@ fn full_pipeline_rename_and_flatten_runs() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cflow_full");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Sum.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Sum.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Sum.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Sum") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -241,15 +223,7 @@ fn absolute_switch_mode_runs() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cflow_switch");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Sum.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Sum.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Sum.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Sum") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -271,15 +245,7 @@ fn jump_mode_preserves_behaviour() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cflow_jump");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Sum.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Sum.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Sum.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Sum") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -411,15 +377,7 @@ fn keyed_mode_flattens_prefix_before_try_catch() {
     );
 
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cflow_prefix");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Guard2.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Guard2.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Guard2.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Guard2") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -532,15 +490,7 @@ fn jump_mode_handles_exception_regions() {
     );
 
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("cflow_eh");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Guard.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Guard.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Guard.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Guard") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
