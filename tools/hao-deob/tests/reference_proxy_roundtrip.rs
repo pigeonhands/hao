@@ -2,7 +2,7 @@
 //! call through a generated forwarder, then deobfuscate and confirm the call site
 //! targets the original method again.
 
-use std::process::Command;
+mod support;
 
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
@@ -289,27 +289,7 @@ fn deobfuscates_mixed_call_kinds() {
 /// Runs `module` under `dotnet` and returns its stdout, or `None` when dotnet
 /// is not installed.
 fn run_with_dotnet(module: &Module, tag: &str) -> Option<String> {
-    let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("reference_proxy_run")
-        .join(tag);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Px.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Px.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let output = Command::new("dotnet")
-        .arg(dir.join("Px.dll"))
-        .output()
-        .ok()?;
-    assert!(
-        output.status.success(),
-        "{tag}: exe failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+    support::run_stdout(&module.write().expect("write"), tag)
 }
 
 /// The original, the obfuscated and the deobfuscated programs all print the

@@ -16,7 +16,7 @@
 //! obf is NOT weakened to make these pass; its correctness is independently
 //! proven by execution in `hao-obf/tests/vm.rs`.
 
-use std::process::Command;
+mod support;
 
 use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode, Operand};
 use hao::prelude::well_known::SystemType;
@@ -424,28 +424,10 @@ fn devirtualized_i64_assembly_runs_identically() {
     );
 }
 
-/// Writes a module to a runnable net9.0 directory and returns its stdout, or
-/// `None` if `dotnet` is unavailable.
-fn run(module: &Module, sub: &str) -> Option<String> {
-    let data = module.write().expect("write module");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(sub);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("VmApp.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("VmApp.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let output = Command::new("dotnet")
-        .arg(dir.join("VmApp.dll"))
-        .output()
-        .ok()?;
-    assert!(
-        output.status.success(),
-        "run failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+/// Writes `module` and returns what it prints under `dotnet`, or `None` if
+/// `dotnet` is unavailable.
+fn run(module: &Module, name: &str) -> Option<String> {
+    support::run_stdout(&module.write().expect("write module"), name)
 }
 
 #[test]
