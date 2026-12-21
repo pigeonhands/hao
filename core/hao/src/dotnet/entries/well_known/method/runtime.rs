@@ -4,10 +4,11 @@
 //! `TaskCompletionSource`). Folded into [`WellKnownMethod`] like the other
 //! groups.
 
-use super::{
+use super::super::{
     AwaitableNestedType, SystemReflectionType, SystemRuntimeCompilerServicesType,
-    SystemThreadingTasksType, SystemType, WellKnownMethod,
+    SystemThreadingTasksType, SystemType,
 };
+use super::WellKnownMethod;
 use crate::MethodRegistry;
 
 /// `System.Activator`: making an instance of a type known only at run time.

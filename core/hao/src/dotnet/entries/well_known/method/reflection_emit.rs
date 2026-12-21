@@ -4,10 +4,10 @@
 //! type initializer throws. Folded into [`WellKnownMethod`] like the other
 //! groups.
 
-use super::{
+use super::super::{
     SystemGlobalizationType, SystemReflectionEmitType, SystemReflectionType, SystemType,
-    WellKnownMethod,
 };
+use super::WellKnownMethod;
 use crate::MethodRegistry;
 
 /// `System.Reflection.Emit.DynamicMethod`: a method created at run time,
