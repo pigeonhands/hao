@@ -75,6 +75,7 @@ use self::lift::lift;
 use self::recognize::{find_haovm, find_stubs, is_run_shape, sig_is_object};
 use self::tables::{classify_elem, recover_tables, ElemKind};
 use crate::engine::blocks::method_arg_types;
+use crate::engine::deadcode;
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::{Const, SlotAccess};
@@ -205,15 +206,13 @@ pub fn remove_interpreter(module: &mut Module) -> bool {
             return false; // self-references vanish with the type
         }
         let mut refs = Vec::new();
-        crate::engine::deadcode::collect_type_refs(module, &t, &mut refs);
+        deadcode::collect_type_refs(module, &t, &mut refs);
         refs.into_iter().any(|r| r == haovm)
     });
     if referenced {
         return false;
     }
-    let before = module.types.len();
-    module.types.retain(|t| *t != haovm);
-    module.types.len() < before
+    deadcode::retain_types(module, |t| *t != haovm) > 0
 }
 
 /// Whether `insn` is `stsfld`/`ldsfld`/etc. naming a field with this simple name.

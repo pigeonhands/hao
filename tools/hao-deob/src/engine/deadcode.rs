@@ -33,7 +33,7 @@ use std::collections::HashSet;
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::entries::{
     CAValue, CustomAttribute, CustomAttributeCtor, Entry, GenericParam, MemberRef, MethodDefOrRef,
-    TypeDef,
+    MethodSpec, TypeDef,
 };
 use hao::dotnet::il::{HandlerKind, MemberToken};
 use hao::dotnet::signature::{MemberRefSig, MethodSig, TypeSig};
@@ -96,9 +96,53 @@ pub fn remove_unreachable_types(module: &mut Module) -> usize {
         }
     }
 
+    retain_types(module, |t| reachable.contains(t))
+}
+
+/// Drops the top-level types `keep` refuses, with the reference rows (type-specs,
+/// member references, method-specs) that name one of them: a loaded module keeps
+/// its rows even once nothing uses them, and one naming a dropped type couldn't
+/// be written. Returns how many types were dropped.
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
+pub(crate) fn retain_types(
+    module: &mut Module,
+    mut keep: impl FnMut(&Entry<TypeDef>) -> bool,
+) -> usize {
+    let mut dropped: HashSet<Entry<TypeDef>> = HashSet::new();
     let before = module.types.len();
-    module.types.retain(|t| reachable.contains(t));
+    module.types.retain(|t| {
+        let kept = keep(t);
+        if !kept {
+            insert_with_nested(t, &mut dropped);
+        }
+        kept
+    });
+    if !dropped.is_empty() {
+        let names_dropped = |push: &dyn Fn(&mut Vec<Entry<TypeDef>>)| {
+            let mut named = Vec::new();
+            push(&mut named);
+            named.iter().any(|t| dropped.contains(t))
+        };
+        module
+            .type_specs
+            .retain(|spec| !names_dropped(&|out| push_sig(&spec.get().signature, out)));
+        module
+            .member_refs
+            .retain(|member| !names_dropped(&|out| push_member_ref(member, out)));
+        module
+            .method_specs
+            .retain(|spec| !names_dropped(&|out| push_method_spec(spec, out)));
+    }
     before - module.types.len()
+}
+
+/// Adds `ty` and the types nested in it, at any depth, to `types`.
+#[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
+fn insert_with_nested(ty: &Entry<TypeDef>, types: &mut HashSet<Entry<TypeDef>>) {
+    types.insert(ty.clone());
+    for nested in &ty.get().nested_types {
+        insert_with_nested(nested, types);
+    }
 }
 
 /// The in-module type an attribute is constructed from, if any.
@@ -331,13 +375,7 @@ fn push_token(tok: &MemberToken, out: &mut Vec<Entry<TypeDef>>) {
     match tok {
         MemberToken::TypeDef(t) => out.push(t.clone()),
         MemberToken::TypeSpec(ts) => push_sig(&ts.get().signature, out),
-        MemberToken::MethodSpec(ms) => {
-            let ms = ms.get();
-            push_mdor(&ms.method, out);
-            for arg in &ms.instantiation {
-                push_sig(arg, out);
-            }
-        }
+        MemberToken::MethodSpec(spec) => push_method_spec(spec, out),
         MemberToken::MemberRef(member) => push_member_ref(member, out),
         MemberToken::TypeRef(_) | MemberToken::Field(_) | MemberToken::Method(_) => {}
     }
@@ -353,6 +391,15 @@ fn push_tdr(tdr: &TypeDefOrRef, out: &mut Vec<Entry<TypeDef>>) {
         TypeDefOrRef::TypeDef(t) => out.push(t.clone()),
         TypeDefOrRef::TypeSpec(ts) => push_sig(&ts.get().signature, out),
         TypeDefOrRef::TypeRef(_) => {}
+    }
+}
+
+/// Pushes the in-module types a generic method instance names.
+fn push_method_spec(spec: &Entry<MethodSpec>, out: &mut Vec<Entry<TypeDef>>) {
+    let spec = spec.get();
+    push_mdor(&spec.method, out);
+    for arg in &spec.instantiation {
+        push_sig(arg, out);
     }
 }
 
@@ -814,6 +861,25 @@ mod tests {
                 .ret();
         })));
         assert_kept(module, "a member reference's signature");
+    }
+
+    /// A loaded module's own type-spec row for `LinkedList<Dead>` that nothing
+    /// uses doesn't keep `Dead`, and goes with it.
+    #[test]
+    fn drops_reference_rows_naming_a_removed_type() {
+        let (mut module, dead, _) = module_with_unreferenced_helper();
+        let list = module
+            .import_well_known_type(SystemCollectionsGenericType::LinkedList_1)
+            .unwrap();
+        module.type_specs.push(Entry::new(TypeSpec {
+            signature: TypeSig::generic_class(
+                list,
+                vec![TypeSig::Class(TypeDefOrRef::TypeDef(dead))],
+            ),
+            custom_attributes: Vec::new(),
+        }));
+        assert_eq!(remove_unreachable_types(&mut module), 1);
+        module.write().expect("no dangling reference row");
     }
 
     #[test]

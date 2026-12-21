@@ -246,9 +246,7 @@ fn remove_dead_scaffolding(module: &mut Module) {
         }
     }
 
-    module
-        .types
-        .retain(|t| !removable.contains(t) || live.contains(t));
+    deadcode::retain_types(module, |t| !removable.contains(t) || live.contains(t));
 }
 
 /// Whether `insn` is a call whose callee is `<type_full>::<name>`.
