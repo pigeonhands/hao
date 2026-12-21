@@ -4,7 +4,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Expr, Ident};
 
-use super::super::model::{Arg, Operand, Stmt};
+use super::super::model::{Arg, Stmt};
 use super::ctx::{ConstructNeed, LowerCtx};
 use super::idents::{
     boxes_as_value, construct_ctor_ident, construct_fields_ident, construct_sig_ident, group_key,
@@ -97,31 +97,6 @@ pub(super) fn emit_construct(
             __e.stfld(__f.clone());
         }
     }
-}
-
-/// The `box` to insert before a `store_elem` when storing into an `[object]`
-/// array: the array holds references, so a value-type element is boxed first.
-/// Empty for non-object arrays and reference/null values.
-pub(super) fn autobox_for_object_array(
-    element: Option<&TypeToken>,
-    val: &Operand,
-    ctx: &LowerCtx,
-) -> TokenStream {
-    if !matches!(element, Some(TypeToken::Primitive(Primitive::Object))) {
-        return TokenStream::new();
-    }
-    let ty = match val {
-        // A value-type local is boxed; a reference/unknown local is not.
-        Operand::Local(x) => match ctx.box_type(x) {
-            Some(t) => t,
-            None => return TokenStream::new(),
-        },
-        Operand::Int(_) | Operand::Const(_) => TypeToken::Primitive(Primitive::I32),
-        Operand::Float(_) => TypeToken::Primitive(Primitive::F64),
-        Operand::Null => return TokenStream::new(),
-    };
-    let tok = ctx.type_token(&ty);
-    quote!(__e.box_(#tok);)
 }
 
 /// A receiver-method call, resolved three ways:

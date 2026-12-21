@@ -24,7 +24,7 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         input.parse::<Token![;]>()?;
         return Ok(Stmt::Construct { dst, ty, value });
     }
-    let rhs = parse_rhs(input, &ty)?;
+    let rhs = parse_rhs(input, Some(&ty))?;
     Ok(Stmt::Bind {
         target: Target::Let {
             dst,

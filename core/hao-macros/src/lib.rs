@@ -64,6 +64,11 @@ pub fn callchain(input: TokenStream) -> TokenStream {
 /// };
 /// ```
 ///
+/// Any value can go to any destination: `o.F = g(x);`, `T::F = arr[i];`,
+/// `arr[i] = f();`, `_ = new T();` and `return a + b;` take the same right-hand
+/// sides as a `let` (except `array(n)`, `len(arr)` and `new(<value>)`, which
+/// need the type a `let` declares).
+///
 /// With an optional `module: <expr>,`, a `bind(T)` parameter/local (`T:
 /// DotnetType`) resolves its .NET type and fields, so the body can read/write
 /// them or `new` the object (the expansion is then `Result<MethodBody>`):

@@ -35,6 +35,22 @@ let body = hao::managed_body! {
 };
 ```
 
+Whatever a `let` can be initialized with can also be assigned to a local, a
+field, a static field or an array element, discarded, or returned:
+
+```rust
+obj.Total = sum(xs);          // field <- call
+Holder::Count = xs[i];        // static field <- array element
+xs[i] = next();               // array element <- call
+_ = new Session();            // run the constructor, drop the object
+return a + b;                 // return an operation
+```
+
+The exceptions are the forms that need the type a `let` declares: `array(n)`,
+`len(xs)` (use `xs.Length` elsewhere) and `new(<rust value>)`. Storing into an
+`[object]` array boxes a value type for you, except the result of a call or a
+field, whose type the macro can't see: bind that to a typed local first.
+
 Arithmetic works on `f32`/`f64` locals with the same operators — float literals
 load as the right `ldc.r4`/`ldc.r8` constant, so no `raw` escape is needed:
 

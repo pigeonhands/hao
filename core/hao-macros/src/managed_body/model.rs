@@ -241,8 +241,8 @@ pub(crate) enum Target {
     /// `Type::Field = ..;` — a static field (`stsfld`) of a `types`/`import`-bound
     /// type, resolved against the module in the preamble.
     Static { type_name: Ident, field: Ident },
-    /// `arr[idx] = ..;` — an array element (`stelem`, boxing a value-type
-    /// operand stored into an `[object]` array). The index is boxed to keep
+    /// `arr[idx] = ..;` — an array element (`stelem`, boxing a value
+    /// type stored into an `[object]` array). The index is boxed to keep
     /// [`Target`] small.
     Elem { arr: Ident, idx: Box<Operand> },
     /// `result = ..;` — the return slot, converting to the result type.

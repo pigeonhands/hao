@@ -4,15 +4,13 @@
 
 use proc_macro2::TokenStream;
 use quote::quote;
+use syn::Ident;
 
 use super::super::model::{Operand, Rhs, Stmt, Target};
-use super::super::typing::{emit_binop, push_operand};
-use super::calls::{
-    autobox_for_object_array, emit_args, emit_array_length, emit_boxed_params, emit_call,
-    emit_recv_call,
-};
+use super::super::typing::{binop_types, emit_binop, push_operand};
+use super::calls::{emit_args, emit_array_length, emit_boxed_params, emit_call, emit_recv_call};
 use super::ctx::LowerCtx;
-use super::idents::new_obj_ident;
+use super::idents::{boxes_as_value, new_obj_ident};
 use super::stmt::declare_local;
 use crate::type_token::{Primitive, TypeToken};
 
@@ -26,8 +24,13 @@ pub(super) fn emit_bind(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) ->
 /// The type a literal right-hand side is loaded at (and a binary operation of
 /// untyped operands computes in): the declared type of the destination when
 /// the macro knows it.
-fn expected_type(target: &Target, ctx: &LowerCtx) -> Option<Primitive> {
+fn expected_type(target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> Option<Primitive> {
     match target {
+        // A `const <expr>` is an `int32`, converted to the result type afterwards.
+        Target::Result => match rhs {
+            Rhs::Operand(Operand::Const(_)) => None,
+            _ => ctx.result.primitive(),
+        },
         Target::Let { ty, .. } => ty.primitive(),
         Target::Local(x) => ctx.scope.primitive(x),
         Target::Elem { arr, .. } => ctx
@@ -36,8 +39,6 @@ fn expected_type(target: &Target, ctx: &LowerCtx) -> Option<Primitive> {
             .and_then(TypeToken::primitive),
         // The field's type is only known once its token resolves.
         Target::Field { .. } | Target::Static { .. } => None,
-        // Computed as an `int32`, then converted to the result type.
-        Target::Result => None,
         Target::Discard | Target::Effect => None,
     }
 }
@@ -63,26 +64,10 @@ fn emit_target(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenSt
         }
         Target::Elem { arr, idx } => {
             let index = push_operand(idx, Some(Primitive::I32));
-            // An `[object]` array holds references: a value-type operand is boxed.
-            let boxing = match rhs {
-                Rhs::Operand(value) => {
-                    autobox_for_object_array(ctx.element_type(arr).as_ref(), value, ctx)
-                }
-                Rhs::Binop { .. }
-                | Rhs::Index { .. }
-                | Rhs::Field { .. }
-                | Rhs::FieldAddr { .. }
-                | Rhs::Static { .. }
-                | Rhs::Call { .. }
-                | Rhs::NewObj { .. }
-                | Rhs::Str(_)
-                | Rhs::Len(_)
-                | Rhs::Alloc(_)
-                | Rhs::Box(_)
-                | Rhs::Cast { .. }
-                | Rhs::Typeof(_)
-                | Rhs::BoxedParams
-                | Rhs::Raw { .. } => TokenStream::new(),
+            // An `[object]` array holds references: a value type is boxed.
+            let boxing = match ctx.element_type(arr) {
+                Some(TypeToken::Primitive(Primitive::Object)) => box_pushed_value(rhs, ctx),
+                Some(_) | None => TokenStream::new(),
             };
             (
                 quote! { #arr.load(__e); #index },
@@ -90,9 +75,10 @@ fn emit_target(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenSt
             )
         }
         Target::Result => {
-            let conv = match rhs {
-                Rhs::Operand(Operand::Null) => TokenStream::new(),
-                _ => ctx.result.result_conv(),
+            let conv = if is_literal(rhs) {
+                TokenStream::new()
+            } else {
+                ctx.result.result_conv()
             };
             (TokenStream::new(), quote! { #conv __result.store(__e); })
         }
@@ -103,7 +89,7 @@ fn emit_target(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenSt
 
 /// Push the value of `rhs`, to be consumed by `target`.
 fn emit_rhs(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream {
-    let expected = expected_type(target, ctx);
+    let expected = expected_type(target, rhs, ctx);
     match rhs {
         Rhs::Operand(operand) => push_operand(operand, expected),
         Rhs::Binop { a, op, b } => emit_binop(&ctx.scope, a, *op, b, expected),
@@ -112,9 +98,7 @@ fn emit_rhs(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream
             quote! { #arr.load(__e); #index #arr.load_elem(__e); }
         }
         Rhs::Field { obj, field } => {
-            // `arr.Length` on an array local is its length (`ldlen`); on a bound
-            // object it is an ordinary field named `Length`.
-            if field == "Length" && ctx.element_type(obj).is_some() {
+            if is_array_length(obj, field, ctx) {
                 return emit_array_length(obj);
             }
             let token = ctx.field_token(s, obj, field);
@@ -186,6 +170,69 @@ fn emit_rhs(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream
             { let #binding: &mut ::hao::dotnet::il::Emitter = &mut *__e; #body }
         },
     }
+}
+
+/// Whether `rhs` is loaded directly at its destination's type.
+fn is_literal(rhs: &Rhs) -> bool {
+    matches!(
+        rhs,
+        Rhs::Operand(Operand::Int(_) | Operand::Float(_) | Operand::Null)
+    )
+}
+
+/// The `box` turning the value `rhs` just pushed into an object reference; empty
+/// when it already is one, or when its type is unknown here (see
+/// [`pushed_type`]).
+fn box_pushed_value(rhs: &Rhs, ctx: &LowerCtx) -> TokenStream {
+    match pushed_type(rhs, ctx).filter(boxes_as_value) {
+        Some(ty) => {
+            let token = ctx.type_token(&ty);
+            quote! { __e.box_(#token); }
+        }
+        None => TokenStream::new(),
+    }
+}
+
+/// The type of the value `rhs` pushes, when the macro can tell. What a call
+/// returns and the type of a field are only known to their resolved tokens.
+fn pushed_type(rhs: &Rhs, ctx: &LowerCtx) -> Option<TypeToken> {
+    let int32 = TypeToken::Primitive(Primitive::I32);
+    match rhs {
+        Rhs::Operand(Operand::Local(x)) => ctx.scope.lookup(x),
+        Rhs::Operand(Operand::Int(_) | Operand::Const(_)) => Some(int32),
+        Rhs::Operand(Operand::Float(_)) => Some(TypeToken::Primitive(Primitive::F64)),
+        Rhs::Operand(Operand::Null) => None,
+        Rhs::Binop { op, .. } if op.is_comparison() => Some(int32),
+        Rhs::Binop { a, op, b } => {
+            let (operand, _, _) = binop_types(&ctx.scope, a, *op, b, None);
+            Some(operand.map_or(int32, TypeToken::Primitive))
+        }
+        Rhs::Index { arr, .. } => ctx.element_type(arr),
+        Rhs::Len(_) => Some(int32),
+        Rhs::Field { obj, field } => is_array_length(obj, field, ctx).then_some(int32),
+        Rhs::Cast {
+            target,
+            unbox: true,
+            ..
+        } => Some((**target).clone()),
+        Rhs::Cast { unbox: false, .. }
+        | Rhs::FieldAddr { .. }
+        | Rhs::Static { .. }
+        | Rhs::Call { .. }
+        | Rhs::NewObj { .. }
+        | Rhs::Str(_)
+        | Rhs::Alloc(_)
+        | Rhs::Box(_)
+        | Rhs::Typeof(_)
+        | Rhs::BoxedParams
+        | Rhs::Raw { .. } => None,
+    }
+}
+
+/// `arr.Length` on an array local is its length (`ldlen`); on a bound object it
+/// is an ordinary field named `Length`.
+fn is_array_length(obj: &Ident, field: &Ident, ctx: &LowerCtx) -> bool {
+    field == "Length" && ctx.element_type(obj).is_some()
 }
 
 fn alloc_needs_array_type() -> TokenStream {

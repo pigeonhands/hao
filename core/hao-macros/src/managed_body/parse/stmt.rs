@@ -4,12 +4,10 @@ use syn::parse::{Parse, ParseStream};
 use syn::{braced, parenthesized, Block, Ident, Token};
 
 use super::super::model::{Operand, Rhs, Stmt, Target};
-use super::expr::{
-    parse_args, parse_binop, parse_compound, parse_cond, parse_index, parse_operand_or_const,
-    parse_result_source,
-};
+use super::expr::{parse_args, parse_compound, parse_cond, parse_index};
 use super::kw;
 use super::let_stmt::parse_let;
+use super::rhs::parse_rhs;
 use crate::type_token::TypeToken;
 
 pub(super) fn parse_block_stmts(input: ParseStream) -> syn::Result<Vec<Stmt>> {
@@ -35,7 +33,7 @@ impl Parse for Stmt {
                 input.parse::<Token![;]>()?;
                 return Ok(Stmt::Return(None));
             }
-            return Ok(Stmt::Return(Some(parse_result_source(input)?)));
+            return Ok(Stmt::Return(Some(parse_rhs(input, None)?)));
         }
         // `for x: Ty in arr { .. }`
         if input.peek(Token![for]) {
@@ -128,37 +126,16 @@ impl Parse for Stmt {
             input.parse::<Token![=]>()?;
             return Ok(Stmt::Bind {
                 target: Target::Result,
-                rhs: parse_result_source(input)?,
+                rhs: parse_rhs(input, None)?,
             });
         }
-        // `_ = [recv.]m(args);`
+        // `_ = <rhs>;`
         if input.peek(Token![_]) {
             input.parse::<Token![_]>()?;
             input.parse::<Token![=]>()?;
-            let first: Ident = input.parse()?;
-            if input.peek(Token![.]) {
-                input.parse::<Token![.]>()?;
-                let m: Ident = input.parse()?;
-                let args = parse_args(input)?;
-                input.parse::<Token![;]>()?;
-                return Ok(Stmt::Bind {
-                    target: Target::Discard,
-                    rhs: Rhs::Call {
-                        recv: Some(first),
-                        m,
-                        args,
-                    },
-                });
-            }
-            let args = parse_args(input)?;
-            input.parse::<Token![;]>()?;
             return Ok(Stmt::Bind {
                 target: Target::Discard,
-                rhs: Rhs::Call {
-                    recv: None,
-                    m: first,
-                    args,
-                },
+                rhs: parse_rhs(input, None)?,
             });
         }
         // `init_array(arr, Type::Field);` — fill an array from a static data field.
@@ -183,106 +160,14 @@ impl Parse for Stmt {
     }
 }
 
+/// A statement that starts with a name: a void call, a compound assignment, or
+/// an assignment to a local, a field, a static field or an array element.
 fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
     let x: Ident = input.parse()?;
-    // `Type::Field = v;` or `Type::Field = a <op> b;` — a static field write
-    // (`stsfld`). The written value may be a compile-time `const <expr>`.
-    if input.peek(Token![::]) {
-        input.parse::<Token![::]>()?;
-        let field: Ident = input.parse()?;
-        input.parse::<Token![=]>()?;
-        let a = parse_operand_or_const(input)?;
-        if input.peek(Token![;]) {
-            input.parse::<Token![;]>()?;
-            return Ok(Stmt::Bind {
-                target: Target::Static {
-                    type_name: x,
-                    field,
-                },
-                rhs: Rhs::Operand(a),
-            });
-        }
-        let op = parse_binop(input)?;
-        let b: Operand = input.parse()?;
-        input.parse::<Token![;]>()?;
-        return Ok(Stmt::Bind {
-            target: Target::Static {
-                type_name: x,
-                field,
-            },
-            rhs: Rhs::Binop {
-                a: Box::new(a),
-                op,
-                b: Box::new(b),
-            },
-        });
-    }
-    // `recv.m(args);` or `obj.Field = val;`
-    if input.peek(Token![.]) {
-        input.parse::<Token![.]>()?;
-        let m: Ident = input.parse()?;
-        if input.peek(syn::token::Paren) {
-            let args = parse_args(input)?;
-            input.parse::<Token![;]>()?;
-            return Ok(Stmt::Bind {
-                target: Target::Effect,
-                rhs: Rhs::Call {
-                    recv: Some(x),
-                    m,
-                    args,
-                },
-            });
-        }
-        // field write: `obj.Field = val;` or `obj.Field = a <op> b;`
-        input.parse::<Token![=]>()?;
-        let a: Operand = input.parse()?;
-        if input.peek(Token![;]) {
-            input.parse::<Token![;]>()?;
-            return Ok(Stmt::Bind {
-                target: Target::Field { obj: x, field: m },
-                rhs: Rhs::Operand(a),
-            });
-        }
-        let op = parse_binop(input)?;
-        let b: Operand = input.parse()?;
-        input.parse::<Token![;]>()?;
-        return Ok(Stmt::Bind {
-            target: Target::Field { obj: x, field: m },
-            rhs: Rhs::Binop {
-                a: Box::new(a),
-                op,
-                b: Box::new(b),
-            },
-        });
-    }
     // `m(args);`
     if input.peek(syn::token::Paren) {
-        let args = parse_args(input)?;
-        input.parse::<Token![;]>()?;
-        return Ok(Stmt::Bind {
-            target: Target::Effect,
-            rhs: Rhs::Call {
-                recv: None,
-                m: x,
-                args,
-            },
-        });
+        return parse_void_call(input, None, x);
     }
-    // `arr[idx] = val;`
-    if input.peek(syn::token::Bracket) {
-        let idx = parse_index(input)?;
-        input.parse::<Token![=]>()?;
-        let val: Operand = input.parse()?;
-        input.parse::<Token![;]>()?;
-        return Ok(Stmt::Bind {
-            target: Target::Elem {
-                arr: x,
-                idx: Box::new(idx),
-            },
-            rhs: Rhs::Operand(val),
-        });
-    }
-    // compound assignment
     if let Some(op) = parse_compound(input)? {
         let b: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
@@ -295,83 +180,44 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
             },
         });
     }
-    // `x = ...`
-    input.parse::<Token![=]>()?;
-    // `null` lexes as an ident; let the bare-operand fallback handle `x = null;`.
-    if input.peek(Ident) && !input.peek(kw::null) {
-        let first: Ident = input.parse()?;
-        if input.peek(Token![.]) {
-            input.parse::<Token![.]>()?;
-            let m: Ident = input.parse()?;
-            let args = parse_args(input)?;
-            input.parse::<Token![;]>()?;
-            return Ok(Stmt::Bind {
-                target: Target::Local(x),
-                rhs: Rhs::Call {
-                    recv: Some(first),
-                    m,
-                    args,
-                },
-            });
+    let target = if input.peek(Token![::]) {
+        input.parse::<Token![::]>()?;
+        Target::Static {
+            type_name: x,
+            field: input.parse()?,
         }
+    } else if input.peek(Token![.]) {
+        input.parse::<Token![.]>()?;
+        let member: Ident = input.parse()?;
+        // `recv.m(args);`
         if input.peek(syn::token::Paren) {
-            let args = parse_args(input)?;
-            input.parse::<Token![;]>()?;
-            return Ok(Stmt::Bind {
-                target: Target::Local(x),
-                rhs: Rhs::Call {
-                    recv: None,
-                    m: first,
-                    args,
-                },
-            });
+            return parse_void_call(input, Some(x), member);
         }
-        if input.peek(syn::token::Bracket) {
-            let idx = parse_index(input)?;
-            input.parse::<Token![;]>()?;
-            return Ok(Stmt::Bind {
-                target: Target::Local(x),
-                rhs: Rhs::Index { arr: first, idx },
-            });
+        Target::Field {
+            obj: x,
+            field: member,
         }
-        // `x = y;` — a bare local, no operator.
-        if input.peek(Token![;]) {
-            input.parse::<Token![;]>()?;
-            return Ok(Stmt::Bind {
-                target: Target::Local(x),
-                rhs: Rhs::Operand(Operand::Local(first)),
-            });
+    } else if input.peek(syn::token::Bracket) {
+        Target::Elem {
+            arr: x,
+            idx: Box::new(parse_index(input)?),
         }
-        let op = parse_binop(input)?;
-        let b: Operand = input.parse()?;
-        input.parse::<Token![;]>()?;
-        return Ok(Stmt::Bind {
-            target: Target::Local(x),
-            rhs: Rhs::Binop {
-                a: Box::new(Operand::Local(first)),
-                op,
-                b: Box::new(b),
-            },
-        });
-    }
-    let a: Operand = input.parse()?;
-    // `x = 5;` — a bare integer, no operator.
-    if input.peek(Token![;]) {
-        input.parse::<Token![;]>()?;
-        return Ok(Stmt::Bind {
-            target: Target::Local(x),
-            rhs: Rhs::Operand(a),
-        });
-    }
-    let op = parse_binop(input)?;
-    let b: Operand = input.parse()?;
+    } else {
+        Target::Local(x)
+    };
+    input.parse::<Token![=]>()?;
+    Ok(Stmt::Bind {
+        target,
+        rhs: parse_rhs(input, None)?,
+    })
+}
+
+/// The `(args);` of a call whose result is not consumed.
+fn parse_void_call(input: ParseStream, recv: Option<Ident>, m: Ident) -> syn::Result<Stmt> {
+    let args = parse_args(input)?;
     input.parse::<Token![;]>()?;
     Ok(Stmt::Bind {
-        target: Target::Local(x),
-        rhs: Rhs::Binop {
-            a: Box::new(a),
-            op,
-            b: Box::new(b),
-        },
+        target: Target::Effect,
+        rhs: Rhs::Call { recv, m, args },
     })
 }

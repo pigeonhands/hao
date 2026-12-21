@@ -1,5 +1,7 @@
-//! The right-hand side of a `let`.
+//! The right-hand side of a `let`, an assignment, a discard or a return: one
+//! grammar, whatever the value is stored into.
 
+use syn::ext::IdentExt;
 use syn::parse::ParseStream;
 use syn::{parenthesized, Ident, Token};
 
@@ -10,18 +12,22 @@ use super::expr::{
 use super::kw;
 use crate::type_token::{Primitive, TypeToken};
 
-/// Parse the value of `let _: ty = <rhs>;`, consuming the trailing `;`.
-pub(super) fn parse_rhs(input: ParseStream, ty: &TypeToken) -> syn::Result<Rhs> {
-    let rhs = parse_value(input, ty)?;
+/// Parse a right-hand side, consuming the trailing `;`. `declared` is the type a
+/// `let` declares: the `array(n)` and `len(arr)` builtins depend on it, so
+/// elsewhere those names stay available to methods.
+pub(super) fn parse_rhs(input: ParseStream, declared: Option<&TypeToken>) -> syn::Result<Rhs> {
+    let rhs = parse_value(input, declared)?;
     input.parse::<Token![;]>()?;
     Ok(rhs)
 }
 
-fn parse_value(input: ParseStream, ty: &TypeToken) -> syn::Result<Rhs> {
-    if input.peek(kw::new) {
+fn parse_value(input: ParseStream, declared: Option<&TypeToken>) -> syn::Result<Rhs> {
+    // `new`, `str` and `raw` are also valid local names: they start a form only
+    // when what follows can't continue a use of a local.
+    if input.peek(kw::new) && input.peek2(Ident) {
         return parse_new_object(input);
     }
-    if input.peek(kw::str) {
+    if input.peek(kw::str) && (declared.is_some() || peek_str_tag(input)) {
         input.parse::<kw::str>()?;
         return Ok(Rhs::Str(input.parse()?));
     }
@@ -29,7 +35,7 @@ fn parse_value(input: ParseStream, ty: &TypeToken) -> syn::Result<Rhs> {
     if input.peek(syn::LitStr) {
         return Ok(Rhs::Str(input.parse()?));
     }
-    if input.peek(kw::raw) {
+    if peek_raw(input) {
         input.parse::<kw::raw>()?;
         input.parse::<Token![|]>()?;
         let binding: Ident = input.parse()?;
@@ -40,7 +46,7 @@ fn parse_value(input: ParseStream, ty: &TypeToken) -> syn::Result<Rhs> {
         });
     }
     // The `len(arr)` builtin, only for `: i32`.
-    if matches!(ty, TypeToken::Primitive(Primitive::I32))
+    if matches!(declared, Some(TypeToken::Primitive(Primitive::I32)))
         && input.peek(kw::len)
         && input.peek2(syn::token::Paren)
     {
@@ -62,7 +68,7 @@ fn parse_value(input: ParseStream, ty: &TypeToken) -> syn::Result<Rhs> {
         return Ok(Rhs::Typeof(Box::new(parse_typeof(input)?)));
     }
     // `array(n)` — the count is a local, an integer literal, or `const <expr>`.
-    if input.peek(kw::array) && input.peek2(syn::token::Paren) {
+    if declared.is_some() && input.peek(kw::array) && input.peek2(syn::token::Paren) {
         input.parse::<kw::array>()?;
         let content;
         parenthesized!(content in input);
@@ -89,6 +95,23 @@ fn parse_value(input: ParseStream, ty: &TypeToken) -> syn::Result<Rhs> {
     }
     let a = parse_operand_or_const(input)?;
     parse_after_operand(input, a)
+}
+
+/// Whether `str` tags a string expression here (`str NAME`, `str "text"`), rather
+/// than naming a local.
+fn peek_str_tag(input: ParseStream) -> bool {
+    input.peek2(syn::LitStr) || (input.peek2(Ident::peek_any) && !input.peek2(Token![as]))
+}
+
+/// Whether the stream starts with `raw |e|`.
+fn peek_raw(input: ParseStream) -> bool {
+    input.peek(kw::raw) && input.peek2(Token![|]) && {
+        let ahead = input.fork();
+        ahead.parse::<kw::raw>().is_ok()
+            && ahead.parse::<Token![|]>().is_ok()
+            && ahead.parse::<Ident>().is_ok()
+            && ahead.peek(Token![|])
+    }
 }
 
 /// `new <Type>(args)`. In `new List<object>()` the type arguments are redundant

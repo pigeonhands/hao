@@ -1,11 +1,11 @@
-//! Operands, binary and compound-assignment operators, call arguments, result sources and conditions.
+//! Operands, binary and compound-assignment operators, call arguments and conditions.
 
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::{bracketed, parenthesized, Ident, LitInt, Token};
 
-use super::super::model::{Arg, BinOp, Cond, IfCond, Operand, Rhs};
+use super::super::model::{Arg, BinOp, Cond, IfCond, Operand};
 use super::kw;
 use crate::type_token::TypeToken;
 
@@ -148,35 +148,6 @@ pub(super) fn parse_typeof(input: ParseStream) -> syn::Result<TypeToken> {
     let content;
     parenthesized!(content in input);
     content.parse()
-}
-
-/// Parse the right-hand side shared by `result = <source>;` and
-/// `return <source>;` (consuming the trailing `;`): a `const <expr>`, `null`, a
-/// bare local, a `recv.m(args)` instance call, or an `m(args)` direct call.
-pub(super) fn parse_result_source(input: ParseStream) -> syn::Result<Rhs> {
-    let rhs = if input.peek(Token![const]) || input.peek(kw::null) {
-        Rhs::Operand(parse_operand_or_const(input)?)
-    } else {
-        let first: Ident = input.call(Ident::parse_any)?;
-        if input.peek(Token![;]) {
-            Rhs::Operand(Operand::Local(first))
-        } else if input.peek(Token![.]) {
-            input.parse::<Token![.]>()?;
-            Rhs::Call {
-                recv: Some(first),
-                m: input.parse()?,
-                args: parse_args(input)?,
-            }
-        } else {
-            Rhs::Call {
-                recv: None,
-                m: first,
-                args: parse_args(input)?,
-            }
-        }
-    };
-    input.parse::<Token![;]>()?;
-    Ok(rhs)
 }
 
 /// A composable `if`/`while` condition: leaves joined by `&&`/`||` (with `||`
