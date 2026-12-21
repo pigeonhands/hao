@@ -104,44 +104,15 @@ impl Value {
 
 /// The signature type of an element type named by a `newarr`/`ldelem` token,
 /// when it can be stated: a primitive or `string`/`object` by its well-known
-/// name, an in-module type, or a type spec's own signature.
+/// name, an in-module type, or a type spec's own signature. A reference to
+/// any other type gives `None`: the run tells arrays of types it can't see
+/// apart by their elements, not by a reference that names them.
 pub(crate) fn elem_sig(ty: &TypeDefOrRef) -> Option<TypeSig> {
-    use hao::prelude::well_known::{SystemType as S, WellKnown};
-    use PrimitiveType as P;
-    Some(match ty {
-        TypeDefOrRef::TypeDef(td) => {
-            if td.get().is_value_type() {
-                TypeSig::ValueType(ty.clone())
-            } else {
-                TypeSig::Class(ty.clone())
-            }
-        }
-        TypeDefOrRef::TypeRef(r) => {
-            let WellKnown::System(st) = r.get().well_known()? else {
-                return None;
-            };
-            TypeSig::Primitive(match st {
-                S::Boolean => P::Boolean,
-                S::Char => P::Char,
-                S::SByte => P::I1,
-                S::Byte => P::U1,
-                S::Int16 => P::I2,
-                S::UInt16 => P::U2,
-                S::Int32 => P::I4,
-                S::UInt32 => P::U4,
-                S::Int64 => P::I8,
-                S::UInt64 => P::U8,
-                S::Single => P::R4,
-                S::Double => P::R8,
-                S::IntPtr => P::I,
-                S::UIntPtr => P::U,
-                S::String => P::String,
-                S::Object => P::Object,
-                _ => return None,
-            })
-        }
-        TypeDefOrRef::TypeSpec(spec) => spec.get().signature.clone(),
-    })
+    match (ty, TypeSig::of_type(ty)) {
+        (TypeDefOrRef::TypeDef(_) | TypeDefOrRef::TypeSpec(_), sig) => Some(sig),
+        (TypeDefOrRef::TypeRef(_), primitive @ TypeSig::Primitive(_)) => Some(primitive),
+        (TypeDefOrRef::TypeRef(_), _) => None,
+    }
 }
 
 /// The source width of a [`Value::F64`]: `float32` (`r4`) or `float64` (`r8`).

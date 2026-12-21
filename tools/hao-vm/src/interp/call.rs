@@ -175,8 +175,9 @@ impl CallSite {
         emu: &Emulator,
         caller: &Instantiation,
     ) -> CallSite {
-        let sig = token.method_sig();
-        let vararg_types = sig.as_ref().map(|s| s.varargs.clone()).unwrap_or_default();
+        let vararg_types = token
+            .with_method_sig(|sig| sig.varargs.clone())
+            .unwrap_or_default();
         let receiver = callee
             .get()
             .signature

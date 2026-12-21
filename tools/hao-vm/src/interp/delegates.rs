@@ -8,7 +8,7 @@
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
-use hao::dotnet::signature::TypeSig;
+use hao::dotnet::signature::{MethodSig, TypeSig};
 
 use super::{dispatch, Emulator};
 use crate::value::{Native, NativeObject, Value};
@@ -112,8 +112,9 @@ pub(super) fn construct(insn: &Instruction, emu: &mut Emulator) -> Option<()> {
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    let params = &token.method_sig()?.params;
-    if !token.is_ctor() || params.as_slice() != [TypeSig::OBJECT, TypeSig::NATIVE_INT] {
+    let takes_target_and_pointer = token
+        .with_method_sig(|sig| sig.params.as_slice() == [TypeSig::OBJECT, TypeSig::NATIVE_INT])?;
+    if !token.is_ctor() || !takes_target_and_pointer {
         return None;
     }
     let method = pointer_of(emu.stack.last()?)?;
@@ -135,7 +136,7 @@ pub(super) fn callee(value: &Value) -> Option<(MemberToken, Option<Value>)> {
     if delegate.is_multicast() {
         return None;
     }
-    let has_this = delegate.method.method_sig()?.has_this();
+    let has_this = delegate.method.with_method_sig(MethodSig::has_this)?;
     // A static method with a target is closed over its first argument.
     let passes_target = has_this || delegate.target != Value::Null;
     Some((delegate.method, passes_target.then_some(delegate.target)))
@@ -150,10 +151,10 @@ pub(super) fn multicast_invoke(insn: &Instruction, emu: &Emulator) -> Option<(Va
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    if token.name() != "Invoke" {
+    if !token.name_is("Invoke") {
         return None;
     }
-    let argc = token.method_sig()?.params.len();
+    let argc = token.with_method_sig(|sig| sig.params.len())?;
     let receiver = emu.stack.get(emu.stack.len().checked_sub(argc + 1)?)?;
     let multicast = receiver.with_native(|d: &Delegate| d.is_multicast())?;
     multicast.then(|| (receiver.clone(), argc))
@@ -175,10 +176,10 @@ pub(super) fn redirect(insn: &Instruction, emu: &mut Emulator) -> Option<Instruc
             let Operand::Token(token) = &insn.operand else {
                 return None;
             };
-            if token.name() != "Invoke" {
+            if !token.name_is("Invoke") {
                 return None;
             }
-            let argc = token.method_sig()?.params.len();
+            let argc = token.with_method_sig(|sig| sig.params.len())?;
             let receiver = emu.stack.len().checked_sub(argc + 1)?;
             let delegate = delegate_of(&emu.stack[receiver])?;
             // A combined delegate calls each of its delegates in turn.

@@ -3,7 +3,7 @@
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::il::Instruction;
-use hao::dotnet::signature::PrimitiveType;
+use hao::dotnet::signature::{PrimitiveType, SigComparer};
 use hao::prelude::well_known::{SystemType, WellKnown};
 
 use super::casts;
@@ -34,21 +34,14 @@ pub(super) fn boxed_type(ty: &TypeDefOrRef) -> Option<BoxedType> {
     }
 }
 
-/// Whether `a` and `b` name the same type: the same definition when both
-/// resolve, the same full name otherwise.
-pub(super) fn same_type(a: &TypeDefOrRef, b: &TypeDefOrRef) -> bool {
-    match (a.resolve(), b.resolve()) {
-        (Some(a), Some(b)) => a == b,
-        _ => a.full_name() == b.full_name(),
-    }
-}
-
 /// Whether a value boxed as `boxed` is exactly a `target`, as `isinst` and
 /// `castclass` test: `None` when that depends on a type not visible here.
 pub(super) fn is_exactly(boxed: &BoxedType, target: &BoxedType) -> Option<bool> {
     match (boxed, target) {
         (BoxedType::Primitive(a), BoxedType::Primitive(b)) => Some(a == b),
-        (BoxedType::ValueType(a), BoxedType::ValueType(b)) => Some(same_type(a, b)),
+        (BoxedType::ValueType(a), BoxedType::ValueType(b)) => {
+            Some(SigComparer::default().eq_type_def_or_ref(a, b))
+        }
         // A primitive is never an enum or struct, and the reverse.
         _ => Some(false),
     }

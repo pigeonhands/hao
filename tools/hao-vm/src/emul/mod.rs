@@ -10,7 +10,7 @@
 //! only less precise) and enough for the fully-concrete argument chains
 //! obfuscators produce after folding.
 
-use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::il::{Instruction, OpCode, Operand, SlotAccess};
 use hao::dotnet::signature::TypeSig;
 
 use crate::storage;
@@ -276,6 +276,14 @@ impl Emulator {
         if self.pointer_arithmetic(insn.opcode) {
             return Ok(());
         }
+        if let Some((access, index)) = insn.local_access() {
+            self.access_local(access, index as usize);
+            return Ok(());
+        }
+        if let Some((access, index)) = insn.arg_access() {
+            self.access_arg(access, index as usize);
+            return Ok(());
+        }
         match insn.opcode {
             // The prefixes change nothing in a single-threaded run, and a
             // breakpoint nothing without a debugger.
@@ -323,55 +331,6 @@ impl Emulator {
             }
             O::Pop => {
                 self.pop();
-            }
-            O::Ldarg_0 => self.push(self.arg(0)),
-            O::Ldarg_1 => self.push(self.arg(1)),
-            O::Ldarg_2 => self.push(self.arg(2)),
-            O::Ldarg_3 => self.push(self.arg(3)),
-            O::Ldarg | O::Ldarg_S => {
-                let v = self.arg(operand_index(&insn.operand));
-                self.push(v);
-            }
-            O::Starg | O::Starg_S => {
-                let v = self.pop().value_copy();
-                self.set_arg(operand_index(&insn.operand), v);
-            }
-            O::Ldarga | O::Ldarga_S => {
-                // Address taken: the slot may change behind our back.
-                self.set_arg(operand_index(&insn.operand), Value::Unknown);
-                self.push(Value::Unknown);
-            }
-            O::Ldloc_0 => self.push(self.local(0)),
-            O::Ldloc_1 => self.push(self.local(1)),
-            O::Ldloc_2 => self.push(self.local(2)),
-            O::Ldloc_3 => self.push(self.local(3)),
-            O::Ldloc | O::Ldloc_S => {
-                let v = self.local(operand_index(&insn.operand));
-                self.push(v);
-            }
-            O::Stloc_0 => {
-                let v = self.pop().value_copy();
-                self.set_local(0, v);
-            }
-            O::Stloc_1 => {
-                let v = self.pop().value_copy();
-                self.set_local(1, v);
-            }
-            O::Stloc_2 => {
-                let v = self.pop().value_copy();
-                self.set_local(2, v);
-            }
-            O::Stloc_3 => {
-                let v = self.pop().value_copy();
-                self.set_local(3, v);
-            }
-            O::Stloc | O::Stloc_S => {
-                let v = self.pop().value_copy();
-                self.set_local(operand_index(&insn.operand), v);
-            }
-            O::Ldloca | O::Ldloca_S => {
-                self.set_local(operand_index(&insn.operand), Value::Unknown);
-                self.push(Value::Unknown);
             }
             // The `.ovf` forms trap on overflow and the integer divisions on
             // a zero divisor or `MIN / -1`: a `Fault` the caller declines or
@@ -712,6 +671,38 @@ impl Emulator {
         Ok(())
     }
 
+    /// A load, store or address-of on local `index`. A taken address lets the
+    /// slot change behind the run's back, so the local becomes unknown.
+    fn access_local(&mut self, access: SlotAccess, index: usize) {
+        match access {
+            SlotAccess::Load => self.push(self.local(index)),
+            SlotAccess::Store => {
+                let value = self.pop().value_copy();
+                self.set_local(index, value);
+            }
+            SlotAccess::Address => {
+                self.set_local(index, Value::Unknown);
+                self.push(Value::Unknown);
+            }
+        }
+    }
+
+    /// A load, store or address-of on argument `index`, like
+    /// [`access_local`](Self::access_local).
+    fn access_arg(&mut self, access: SlotAccess, index: usize) {
+        match access {
+            SlotAccess::Load => self.push(self.arg(index)),
+            SlotAccess::Store => {
+                let value = self.pop().value_copy();
+                self.set_arg(index, value);
+            }
+            SlotAccess::Address => {
+                self.set_arg(index, Value::Unknown);
+                self.push(Value::Unknown);
+            }
+        }
+    }
+
     /// Arithmetic on an unmanaged pointer into bytes: a pointer plus or minus
     /// an integer moves it, two pointers into one block subtract to their
     /// distance, and a conversion to a native or 64-bit integer keeps it a
@@ -807,13 +798,6 @@ fn operand_type_sig(insn: &Instruction) -> Option<TypeSig> {
     match &insn.operand {
         Operand::Token(token) => crate::value::elem_sig(&token.as_type()?),
         _ => None,
-    }
-}
-
-fn operand_index(operand: &Operand) -> usize {
-    match operand {
-        Operand::Arg(i) | Operand::Local(i) => *i as usize,
-        _ => 0,
     }
 }
 

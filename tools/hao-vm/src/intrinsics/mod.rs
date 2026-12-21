@@ -56,7 +56,7 @@ pub(crate) fn unmodeled_call(
             Some(method) => UnmodeledCall::WellKnown(method),
             None => UnmodeledCall::Other(token.display_name()),
         });
-    let sig = token.method_sig()?;
+    let returns_value = token.with_method_sig(|sig| !sig.ret.is_void())?;
     let pops = insn.arg_count().unwrap_or(0);
     let mut touches_tracked_ref = false;
     for _ in 0..pops {
@@ -67,7 +67,7 @@ pub(crate) fn unmodeled_call(
     if touches_tracked_ref {
         return None;
     }
-    if is_newobj || !sig.ret.is_void() {
+    if is_newobj || returns_value {
         emu.push(Value::Unknown);
     }
     Some(())

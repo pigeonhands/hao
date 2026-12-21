@@ -6,7 +6,7 @@ use hao::dotnet::entries::{
     Entry, MemberRef, MemberRefParent, Method, MethodDefOrRef, TypeDef, TypeDefOrRef,
 };
 use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
-use hao::dotnet::signature::{MethodSig, TypeSig};
+use hao::dotnet::signature::{MethodSig, SigComparer, TypeSig};
 use hao::prelude::MethodFlags;
 
 use crate::emul::Emulator;
@@ -105,15 +105,10 @@ impl Named {
 }
 
 /// Whether two instantiated method signatures are the same, as an override
-/// matches the method it overrides: parameter and return types.
+/// matches the method it overrides: by the types they name (a `TypeRef` is
+/// the `TypeDef` it refers to), calling convention and generic arity.
 fn same_override_sig(a: &MethodSig, b: &MethodSig) -> bool {
-    let comparer = hao::dotnet::signature::SigComparer::default();
-    a.params.len() == b.params.len()
-        && comparer.eq_type(&a.ret, &b.ret)
-        && a.params
-            .iter()
-            .zip(&b.params)
-            .all(|(x, y)| comparer.eq_type(x, y))
+    SigComparer::default().eq_method_sig(a, b)
 }
 
 /// `sig` with its declaring type's parameters (`!n`) replaced by `type_args`.
@@ -228,7 +223,7 @@ pub(super) fn override_for(insn: &Instruction, emu: &mut Emulator) -> Option<Ent
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    let depth = token.method_sig()?.params.len();
+    let depth = token.with_method_sig(|sig| sig.params.len())?;
     let receiver = emu.stack.len().checked_sub(depth + 1)?;
     let method = resolve(token, &emu.stack[receiver])?;
     if let Some(object) = emu.stack[receiver].boxed_object().cloned() {
