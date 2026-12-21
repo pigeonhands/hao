@@ -39,6 +39,8 @@ well_known_modules! {
     SystemDiagnosticsTraceSource   => "System.Diagnostics.TraceSource" : Microsoft,
     SystemDiagnosticsStackTrace    => "System.Diagnostics.StackTrace" : Microsoft,
     SystemTextEncodingExtensions   => "System.Text.Encoding.Extensions" : Microsoft,
+    SystemReflectionEmitLightweight => "System.Reflection.Emit.Lightweight" : Microsoft,
+    SystemReflectionEmitIlGeneration => "System.Reflection.Emit.ILGeneration" : Microsoft,
     // Facades older .NET (Core) and .NET Standard libraries reference: listed
     // so their type references are recognized as BCL types.
     SystemDiagnosticsDebug         => "System.Diagnostics.Debug"      : Microsoft,

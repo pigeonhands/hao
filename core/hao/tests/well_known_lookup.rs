@@ -88,11 +88,17 @@ fn modified_parameters_match_their_catalog_types() {
 }
 
 #[test]
-fn sig_names_type_looks_through_modifiers() {
+fn is_well_known_looks_through_modifiers_and_pinned() {
     let mut module = module();
     let object = module.corlib_type(SystemType::Object).unwrap();
     let sig = modified(&mut module, TypeSig::Class(object));
+    assert!(sig.is_well_known(SystemType::Object));
     assert!(sig_names_type(&sig, SystemType::Object));
     let sig = modified(&mut module, TypeSig::STRING);
-    assert!(sig_names_type(&sig, SystemType::String));
+    assert!(sig.is_well_known(SystemType::String));
+    assert!(!sig.is_well_known(SystemType::Object));
+    let pinned = TypeSig::Pinned(Box::new(TypeSig::VOID));
+    assert!(pinned.is_well_known(SystemType::Void));
+    // A pointer to a type isn't the type.
+    assert!(!TypeSig::ptr(TypeSig::INT32).is_well_known(SystemType::Int32));
 }

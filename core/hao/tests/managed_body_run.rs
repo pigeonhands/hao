@@ -8,7 +8,7 @@
 use hao::dotnet::bind::DotnetObject;
 use hao::dotnet::il::{MemberToken, OpCode};
 use hao::prelude::*;
-use std::process::Command;
+use hao::testing::run_under_dotnet;
 
 /// Make `main` the entry point, write the module, and run it under `dotnet`,
 /// returning the process exit code (`None` when `dotnet` is not installed).
@@ -20,18 +20,7 @@ fn run(mut module: Module, main: &MemberToken, name: &str) -> Option<i32> {
     let bytes = module.write().expect("write module");
     // The written image must parse back before it is run.
     Module::from_bytes(&bytes).expect("reload written module");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("managed_body_run")
-        .join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    let dll = dir.join(format!("{name}.dll"));
-    std::fs::write(&dll, &bytes).unwrap();
-    std::fs::write(
-        dir.join(format!("{name}.runtimeconfig.json")),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(&dll).output() else {
+    let Ok(output) = run_under_dotnet(&bytes, name) else {
         eprintln!("skipping run: dotnet not installed");
         return None;
     };

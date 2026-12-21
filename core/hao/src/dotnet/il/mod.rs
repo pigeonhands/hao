@@ -39,6 +39,8 @@ mod emit;
 mod emitter;
 mod macros;
 pub mod managed_body;
+mod member_access;
+mod member_resolve;
 mod opcodes;
 mod purity;
 mod reader;
@@ -84,7 +86,7 @@ pub struct Label(pub usize);
 
 /// A metadata token operand, resolved to its entry: the type, field or method
 /// an instruction such as `call`, `ldfld` or `newarr` refers to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum MemberToken {
@@ -343,17 +345,17 @@ impl MemberToken {
 
     /// The number of declared parameters of a method operand, excluding `this`.
     pub fn param_count(&self) -> Option<usize> {
-        self.method_sig().map(|sig| sig.params.len())
+        self.with_method_sig(|sig| sig.params.len())
     }
 
     /// Whether a method operand has a `this` receiver (an instance method).
     pub fn has_this(&self) -> bool {
-        self.method_sig().is_some_and(|sig| sig.has_this())
+        self.with_method_sig(MethodSig::has_this).unwrap_or(false)
     }
 
     /// Whether a method operand returns a value (its return type is not `void`).
     pub fn returns_value(&self) -> Option<bool> {
-        self.method_sig().map(|sig| !sig.ret.is_void())
+        self.with_method_sig(|sig| !sig.ret.is_void())
     }
 
     /// Whether this is a constructor method (named `.ctor`).
@@ -713,9 +715,15 @@ impl Instruction {
     /// The signature of the method a call targets — from the callee token, or the
     /// inline signature of `calli`. `None` if this is not a call.
     pub fn call_sig(&self) -> Option<MethodSig> {
+        self.with_call_sig(MethodSig::clone)
+    }
+
+    /// Runs `f` on the signature [`call_sig`](Self::call_sig) would clone,
+    /// borrowed in place.
+    fn with_call_sig<R>(&self, f: impl FnOnce(&MethodSig) -> R) -> Option<R> {
         match &self.operand {
-            Operand::Token(token) if self.is_call() => token.method_sig(),
-            Operand::Sig(sig) if self.opcode == OpCode::Calli => Some(sig.clone()),
+            Operand::Token(token) if self.is_call() => token.with_method_sig(f),
+            Operand::Sig(sig) if self.opcode == OpCode::Calli => Some(f(sig)),
             _ => None,
         }
     }
@@ -730,7 +738,7 @@ impl Instruction {
             OpCode::Newobj => CallKind::Ctor,
             OpCode::Callvirt => CallKind::Virtual,
             OpCode::Call | OpCode::Calli => {
-                if self.call_sig().is_some_and(|sig| sig.has_this()) {
+                if self.with_call_sig(MethodSig::has_this).unwrap_or(false) {
                     CallKind::Instance
                 } else {
                     CallKind::Static
@@ -748,8 +756,8 @@ impl Instruction {
     ///
     /// [`MethodBody::call_arguments`]: MethodBody::call_arguments
     pub fn arg_count(&self) -> Option<usize> {
-        let sig = self.call_sig()?;
-        Some(sig.stack_argument_count(self.opcode != OpCode::Newobj))
+        let with_receiver = self.opcode != OpCode::Newobj;
+        self.with_call_sig(|sig| sig.stack_argument_count(with_receiver))
     }
 
     /// How many values this instruction pops and pushes, as `(pop, push)`. `ret`

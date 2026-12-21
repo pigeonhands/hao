@@ -116,26 +116,16 @@ impl PathAssemblyResolver {
         .find(|p| p.is_dir())
     }
 
-    /// The newest `shared/Microsoft.NETCore.App/<version>` directory.
+    /// The newest `shared/Microsoft.NETCore.App/<version>` directory of the
+    /// .NET install [`find_dotnet_root`] finds.
     pub fn find_framework_dir() -> Option<PathBuf> {
-        let roots = std::env::var_os("DOTNET_ROOT")
-            .map(PathBuf::from)
-            .into_iter()
-            .chain(
-                [
-                    "/usr/share/dotnet",
-                    "/usr/lib/dotnet",
-                    "/usr/local/share/dotnet",
-                    "/opt/dotnet",
-                    r"C:\Program Files\dotnet",
-                ]
-                .map(PathBuf::from),
-            );
-
-        roots
-            .map(|root| root.join("shared").join("Microsoft.NETCore.App"))
-            .filter_map(|dir| std::fs::read_dir(dir).ok())
-            .flat_map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.path()))
+        let framework = find_dotnet_root()?
+            .join("shared")
+            .join("Microsoft.NETCore.App");
+        std::fs::read_dir(framework)
+            .ok()?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
             .filter(|p| p.is_dir())
             .max_by_key(|p| parse_version(p))
     }
@@ -148,6 +138,34 @@ impl PathAssemblyResolver {
             })
             .find(|p| p.exists())
     }
+}
+
+/// The standard .NET install locations, searched after `DOTNET_ROOT`.
+const DOTNET_ROOTS: &[&str] = &[
+    "/usr/share/dotnet",
+    "/usr/lib/dotnet",
+    "/usr/local/share/dotnet",
+    "/opt/dotnet",
+    r"C:\Program Files\dotnet",
+];
+
+/// The .NET install to use: `DOTNET_ROOT` if set, else the first standard
+/// install location with a `shared/Microsoft.NETCore.App` framework folder.
+/// `None` when no .NET runtime is installed.
+///
+/// ```
+/// use hao::dotnet::module::resolver::find_dotnet_root;
+///
+/// if let Some(root) = find_dotnet_root() {
+///     assert!(root.join("shared").join("Microsoft.NETCore.App").is_dir());
+/// }
+/// ```
+pub fn find_dotnet_root() -> Option<PathBuf> {
+    std::env::var_os("DOTNET_ROOT")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain(DOTNET_ROOTS.iter().map(PathBuf::from))
+        .find(|root| root.join("shared").join("Microsoft.NETCore.App").is_dir())
 }
 
 fn parse_version(path: &Path) -> Vec<u32> {

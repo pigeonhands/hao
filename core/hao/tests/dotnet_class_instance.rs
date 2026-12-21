@@ -7,7 +7,6 @@
 use hao::dotnet::signature::SignatureFlags;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use std::process::Command;
 
 /// `new Point(); p.X = 3; p.Y = 4; return p.X + p.Y;` must exit with code 7.
 #[test]
@@ -91,15 +90,7 @@ fn instance_properties_run_under_dotnet() {
     let reread = Module::from_bytes(&bytes).unwrap();
     assert!(reread.find_method("App.Point", "get_X").is_some());
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dotnet_class_instance");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("App.dll"), &bytes).unwrap();
-    std::fs::write(
-        dir.join("App.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("App.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&bytes, "App") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };

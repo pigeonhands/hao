@@ -55,6 +55,9 @@ pub enum WellKnownNamespace {
     /// `System.Reflection`.
     #[registry(name = "System.Reflection", types = SystemReflectionType)]
     SystemReflection,
+    /// `System.Reflection.Emit`.
+    #[registry(name = "System.Reflection.Emit", types = SystemReflectionEmitType)]
+    SystemReflectionEmit,
     /// `System.Diagnostics`.
     #[registry(name = "System.Diagnostics", types = SystemDiagnosticsType)]
     SystemDiagnostics,

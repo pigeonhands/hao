@@ -52,7 +52,7 @@ impl Named {
                 }
                 // A reference to a method of an in-module type names its
                 // definition, whose slot starts there.
-                let def = crate::member_resolve::resolve_method_ref(r);
+                let def = r.get().resolve_method();
                 let owner = def.as_ref().and_then(|d| d.get().declaring_type.upgrade());
                 Some(Named {
                     name: r.get().name.clone(),
@@ -107,12 +107,13 @@ impl Named {
 /// Whether two instantiated method signatures are the same, as an override
 /// matches the method it overrides: parameter and return types.
 fn same_override_sig(a: &MethodSig, b: &MethodSig) -> bool {
+    let comparer = hao::dotnet::signature::SigComparer::default();
     a.params.len() == b.params.len()
-        && crate::member_resolve::same_type_sig(&a.ret, &b.ret)
+        && comparer.eq_type(&a.ret, &b.ret)
         && a.params
             .iter()
             .zip(&b.params)
-            .all(|(x, y)| crate::member_resolve::same_type_sig(x, y))
+            .all(|(x, y)| comparer.eq_type(x, y))
 }
 
 /// `sig` with its declaring type's parameters (`!n`) replaced by `type_args`.

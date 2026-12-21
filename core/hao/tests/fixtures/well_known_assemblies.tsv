@@ -262,11 +262,15 @@ System.Reflection.Assembly	System.Runtime	mscorlib
 System.Reflection.AssemblyKeyFileAttribute	System.Runtime	mscorlib
 System.Reflection.AssemblyKeyNameAttribute	System.Runtime	mscorlib
 System.Reflection.AssemblyName	System.Runtime	mscorlib
+System.Reflection.Binder	System.Runtime	mscorlib
 System.Reflection.BindingFlags	System.Runtime	mscorlib
 System.Reflection.CallingConventions	System.Runtime	mscorlib
 System.Reflection.ConstructorInfo	System.Runtime	mscorlib
 System.Reflection.CustomAttributeData	System.Runtime	mscorlib
 System.Reflection.DefaultMemberAttribute	System.Runtime	mscorlib
+System.Reflection.Emit.DynamicILInfo	System.Reflection.Emit.Lightweight	mscorlib
+System.Reflection.Emit.DynamicMethod	System.Reflection.Emit.Lightweight	mscorlib
+System.Reflection.Emit.ILGenerator	System.Reflection.Emit.ILGeneration	mscorlib
 System.Reflection.EventInfo	System.Runtime	mscorlib
 System.Reflection.FieldAttributes	System.Runtime	mscorlib
 System.Reflection.FieldInfo	System.Runtime	mscorlib
@@ -429,6 +433,7 @@ System.Text.Rune	System.Runtime	-
 System.Text.StringBuilder	System.Runtime	mscorlib
 System.Text.UTF8Encoding	System.Text.Encoding.Extensions	mscorlib
 System.Text.UnicodeEncoding	System.Text.Encoding.Extensions	mscorlib
+System.ThreadStaticAttribute	System.Runtime	mscorlib
 System.Threading.AutoResetEvent	System.Threading	mscorlib
 System.Threading.CancellationToken	System.Runtime	mscorlib
 System.Threading.CancellationTokenSource	System.Runtime	mscorlib
@@ -467,6 +472,7 @@ System.Threading.WaitHandle	System.Runtime	mscorlib
 System.TimeSpan	System.Runtime	mscorlib
 System.TimeoutException	System.Runtime	mscorlib
 System.Type	System.Runtime	mscorlib
+System.TypeInitializationException	System.Runtime	mscorlib
 System.TypedReference	System.Runtime	mscorlib
 System.UInt16	System.Runtime	mscorlib
 System.UInt32	System.Runtime	mscorlib

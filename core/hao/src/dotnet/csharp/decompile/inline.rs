@@ -263,7 +263,7 @@ fn array_initializers(stmts: &mut Vec<Stmt>) {
                 ..
             }) = list.get(j)
             {
-                if member_name(method) == "InitializeArray" && args.len() == 2 && args[0] == t {
+                if method.name_is("InitializeArray") && args.len() == 2 && args[0] == t {
                     if let Expr::Token(MemberToken::Field(f)) = &args[1] {
                         if let Some(data) = &f.get().initial_value {
                             if let Some(values) = decode_array(&ty, data, n as usize) {
@@ -481,7 +481,7 @@ fn operator(name: &str) -> Option<Result<BinOp, UnOp>> {
 }
 
 fn is_string_concat(method: &MemberToken) -> bool {
-    member_name(method) == "Concat"
+    method.name_is("Concat")
         && declaring_type(method).is_some_and(|t| t.full_name_is(("System", "String")))
 }
 
@@ -613,9 +613,17 @@ fn sugar(stmts: &mut [Stmt], types: &Types) {
 /// ...`: the overload takes strings (or objects and the first `+` has a
 /// string operand), not spans.
 fn concat_reads_as_plus(method: &MemberToken, parts: &[Expr], types: &Types) -> bool {
-    let Some(sig) = method_sig(method) else {
-        return false;
-    };
+    method
+        .with_method_sig(|sig| concat_params_read_as_plus(sig, parts, types))
+        .unwrap_or(false)
+}
+
+/// [`concat_reads_as_plus`] given the `Concat` overload's signature.
+fn concat_params_read_as_plus(
+    sig: &crate::dotnet::signature::MethodSig,
+    parts: &[Expr],
+    types: &Types,
+) -> bool {
     let element = |t: &TypeSig| match t.unmodified() {
         TypeSig::SzArray(e) => e.unmodified().clone(),
         t => t.clone(),
@@ -838,7 +846,7 @@ fn make_using(init: &Stmt, tr: &Stmt) -> Option<Stmt> {
             this: Some(t),
             ..
         }) => {
-            member_name(method) == "Dispose"
+            method.name_is("Dispose")
                 && (**t == **var || matches!(&**t, Expr::Cast(_, x) if **x == **var))
         }
         _ => false,
@@ -879,7 +887,7 @@ fn make_foreach_enumerator(init: &Stmt, tr: &Stmt, all: &[Stmt]) -> Option<Vec<S
     else {
         return None;
     };
-    if member_name(method) != "GetEnumerator" || !args.is_empty() {
+    if !method.name_is("GetEnumerator") || !args.is_empty() {
         return None;
     }
     let StmtKind::Try {
@@ -915,7 +923,7 @@ fn make_foreach_enumerator(init: &Stmt, tr: &Stmt, all: &[Stmt]) -> Option<Vec<S
     else {
         return None;
     };
-    if member_name(next) != "MoveNext" || **t != **e {
+    if !next.name_is("MoveNext") || **t != **e {
         return None;
     }
     let (first, rest) = loop_body.split_first()?;
@@ -975,7 +983,7 @@ fn only_disposes(finally: &[Stmt], enumerator: &Expr) -> bool {
                 this: Some(t),
                 args,
                 ..
-            }) => member_name(method) == "Dispose" && args.is_empty() && is_alias(t, aliases),
+            }) => method.name_is("Dispose") && args.is_empty() && is_alias(t, aliases),
             StmtKind::Expr(Expr::Assign(target, value))
                 if matches!(**target, Expr::Local(_) | Expr::Temp(_))
                     && is_alias(value, aliases) =>

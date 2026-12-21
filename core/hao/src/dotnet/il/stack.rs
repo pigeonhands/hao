@@ -20,8 +20,6 @@
 //! accepts malformed bodies (clamping underflows, keeping the first height seen
 //! at a merge) so any body can still be written.
 
-use std::borrow::Cow;
-
 use super::{ExceptionHandler, FlowControl, HandlerKind, Instruction, MethodBody, OpCode, Operand};
 use crate::dotnet::signature::MethodSig;
 use crate::error::{HaoError, Result};
@@ -161,15 +159,26 @@ pub fn compute_max_stack(
 
 /// How many values `instruction` pops and pushes; `ret` pops one when `returns_value`.
 pub(crate) fn stack_effect(instruction: &Instruction, returns_value: bool) -> (i32, i32) {
+    let effect = |sig: Option<&MethodSig>| stack_effect_with(instruction, sig, returns_value);
+    // The signature is read in place: a token's from its entry, `calli`'s
+    // from the operand.
+    match &instruction.operand {
+        Operand::Token(t) => t
+            .with_method_sig(|sig| effect(Some(sig)))
+            .unwrap_or_else(|| effect(None)),
+        Operand::Sig(sig) => effect(Some(sig)),
+        _ => effect(None),
+    }
+}
+
+/// [`stack_effect`] given the instruction's method signature, if it has one.
+fn stack_effect_with(
+    instruction: &Instruction,
+    sig: Option<&MethodSig>,
+    returns_value: bool,
+) -> (i32, i32) {
     let behaviour = instruction.opcode.stack_behaviour();
-    // Borrow an inline `calli` signature; only a token's computed signature is
-    // owned (it is built on demand, not held anywhere to borrow).
-    let sig: Option<Cow<MethodSig>> = match &instruction.operand {
-        Operand::Token(t) => t.method_sig().map(Cow::Owned),
-        Operand::Sig(sig) => Some(Cow::Borrowed(sig)),
-        _ => None,
-    };
-    let pop = match (behaviour.pop, instruction.opcode, &sig) {
+    let pop = match (behaviour.pop, instruction.opcode, sig) {
         (Some(n), _, _) => n as i32,
         (None, OpCode::Ret, _) => returns_value as i32,
         (None, OpCode::Newobj, Some(sig)) => sig.stack_argument_count(false) as i32,
@@ -177,7 +186,7 @@ pub(crate) fn stack_effect(instruction: &Instruction, returns_value: bool) -> (i
         (None, _, Some(sig)) => sig.stack_argument_count(true) as i32,
         (None, _, None) => 0,
     };
-    let push = match (behaviour.push, &sig) {
+    let push = match (behaviour.push, sig) {
         (Some(n), _) => n as i32,
         (None, Some(sig)) => !sig.ret.is_void() as i32,
         (None, None) => 0,

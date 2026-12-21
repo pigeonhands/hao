@@ -277,6 +277,8 @@ pub enum SystemType {
     TimeoutException,
     DivideByZeroException,
     ArithmeticException,
+    TypeInitializationException,
+    ThreadStaticAttribute,
     IConvertible,
     ISpanFormattable,
 }
@@ -540,6 +542,7 @@ pub enum SystemReflectionType {
     AssemblyKeyNameAttribute,
     DefaultMemberAttribute,
     Assembly,
+    Binder,
 }
 
 /// Well-known types in the `System.Diagnostics` namespace. Each variant is the .NET
@@ -1093,6 +1096,19 @@ pub enum SystemIoCompressionType {
     /// `CompressionLevel` is an `enum` (a value type), used by the write-side ctors.
     #[registry(value_type)]
     CompressionLevel,
+}
+
+/// Well-known types in the `System.Reflection.Emit` namespace: building
+/// methods at run time.
+#[allow(non_camel_case_types, missing_docs)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, TypeRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[registry(namespace = WellKnownNamespace::SystemReflectionEmit, module = SystemReflectionEmitLightweight)]
+pub enum SystemReflectionEmitType {
+    DynamicMethod,
+    DynamicILInfo,
+    #[registry(module = SystemReflectionEmitIlGeneration)]
+    ILGenerator,
 }
 
 /// Well-known types in the `System.Globalization` namespace. Each variant is the .NET
