@@ -386,3 +386,39 @@ fn buffer_mode_numbers_run_under_dotnet() {
         None => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A library whose one method calls itself (`int F(int n) => n == 0 ? 7 : F(n - 1)`):
+/// the call's operand is the method being rewritten.
+fn self_recursive_module() -> Module {
+    let mut module = Module::new("Rec", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let program = module.add_static_class("", "Rec").unwrap();
+    let f = program.add_method(Method::public_static(
+        "F",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+    ));
+    let call_self = Instruction::call(f.clone());
+    f.get_mut().body = Some(Emitter::build(|e| {
+        let recurse = e.label();
+        e.ldarg(0).branch(OpCode::Brtrue, recurse);
+        e.ldc_i4(0x1234_5678).ret();
+        e.mark(recurse);
+        e.ldarg(0).ldc_i4(1).op(OpCode::Sub).emit(call_self).ret();
+    }));
+    module
+}
+
+#[test]
+fn self_recursive_method_is_encrypted_in_every_storage_mode() {
+    use hao_obf::protections::constants::LiteralStorage;
+    for storage in [LiteralStorage::PerLiteral, LiteralStorage::Buffer] {
+        let mut module = self_recursive_module();
+        Obfuscator::new()
+            .add_protection(Constants {
+                storage,
+                ..Default::default()
+            })
+            .obfuscate(&mut module)
+            .unwrap();
+        assert!(!has_ldc_i4(&module, 0x1234_5678), "{storage:?}");
+    }
+}
