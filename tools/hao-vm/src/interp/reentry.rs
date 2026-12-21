@@ -49,6 +49,7 @@ impl Reentry<'_> {
             pc: 0,
             generics: self.generics,
             pending: &mut pending,
+            caches: self.run.caches,
         };
         let step = route::dispatch_call(&insn, &mut emu, &mut ctx).unwrap_or(Step::Bail);
         match collect_charges(&mut emu, self.run.report, step) {

@@ -44,12 +44,13 @@ pub(crate) fn unmodeled_call(
     emu: &mut Emulator,
     is_newobj: bool,
     report: &mut crate::interp::VmReport,
+    caches: &mut crate::interp::RunCaches,
 ) -> Option<()> {
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
     // Record the callee so a failed run can report what to implement next.
-    report.record_unmodeled(crate::interp::unmodeled_callee(token));
+    caches.record_unmodeled(token, report);
     let returns_value = token.with_method_sig(|sig| !sig.ret.is_void())?;
     let pops = insn.arg_count().unwrap_or(0);
     let mut touches_tracked_ref = false;

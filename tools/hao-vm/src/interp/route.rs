@@ -18,12 +18,13 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     let report = &mut *ctx.report;
     let pending = &mut *ctx.pending;
     let generics = ctx.generics;
+    let caches = &mut *ctx.caches;
     if let Some((delegate, argc)) = delegates::multicast_invoke(insn, emu) {
         let args = emu.pop_many(argc);
         emu.pop();
         let returns = matches!(&insn.operand, Operand::Token(t) if t.with_method_sig(|s| !s.ret.is_void()) == Some(true));
         let mut reentry = Reentry {
-            run: RunCtx::new(opts, statics, report),
+            run: RunCtx::new(opts, statics, report, caches),
             depth,
             generics,
         };
@@ -50,18 +51,18 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    if let Some(method) = dispatch::override_for(insn, emu) {
+    if let Some(method) = dispatch::override_for(insn, emu, caches) {
         let site = CallSite::of(token, &method, emu, generics);
         let result = invoke(
             &method,
             site,
             emu,
-            &mut RunCtx::new(opts, statics, report),
+            &mut RunCtx::new(opts, statics, report, caches),
             depth,
         );
         return called(result, emu, pending);
     }
-    if let Some(method) = token.well_known_method() {
+    if let Some(method) = caches.well_known_method(token) {
         if has_effect_or_reads_environment(method)
             && refuse_impure(opts, report, || Impurity::EffectOrEnvironment(method))
         {
@@ -70,7 +71,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         let cells = static_cells(emu, insn, statics);
         let call = IntrinsicCall::new(emu, token, code, pc);
         let reentry = Reentry {
-            run: RunCtx::new(opts, statics, report),
+            run: RunCtx::new(opts, statics, report, caches),
             depth,
             generics,
         };
@@ -93,7 +94,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
                 &method,
                 site,
                 emu,
-                &mut RunCtx::new(opts, statics, report),
+                &mut RunCtx::new(opts, statics, report, caches),
                 depth,
             );
             return called(result, emu, pending);
@@ -106,7 +107,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
             }) {
                 return None;
             }
-            intrinsics::unmodeled_call(insn, emu, false, report)?
+            intrinsics::unmodeled_call(insn, emu, false, report, caches)?
         }
     }
     Some(Step::Advance)

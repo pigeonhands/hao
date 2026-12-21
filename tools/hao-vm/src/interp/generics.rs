@@ -8,7 +8,7 @@ use hao::dotnet::entries::{
     AssemblyRef, Entry, MemberRef, MemberRefParent, Method, MethodDefOrRef, MethodSpec,
     ResolutionScope, TypeDef, TypeDefOrRef, TypeRef, TypeSpec,
 };
-use hao::dotnet::il::{Instruction, MemberToken, Operand};
+use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
 use crate::value::{ObjectState, Value};
@@ -63,27 +63,16 @@ impl Instantiation {
         type_token(self.resolve(&signature))
     }
 
-    /// `insn` with its token resolved, or `None` when it names nothing in
-    /// terms of this instantiation's parameters. A type token resolves as
+    /// `token` resolved, or `None` when it names nothing in terms of this
+    /// instantiation's parameters. A type token resolves as
     /// [`resolve_type`](Self::resolve_type) does; a member of a constructed
     /// type (`List<!!0>::Add`) becomes the member of the type the arguments
     /// make, and a generic method's instantiation (`M<!0>`) is filled in. A
     /// handler of a BCL call then sees concrete type arguments, and a
     /// function pointer keeps the method it points to as it was made here.
-    pub(crate) fn resolve_instruction(&self, insn: &Instruction) -> Option<Instruction> {
-        if self.is_empty() {
-            return None;
-        }
-        let Operand::Token(token) = &insn.operand else {
-            return None;
-        };
-        let resolved = self.resolve_token(token)?;
-        Some(Instruction::new(insn.opcode, Operand::Token(resolved)))
-    }
-
-    /// `token` resolved (see [`resolve_instruction`](Self::resolve_instruction)),
-    /// or `None` when it names nothing open.
-    fn resolve_token(&self, token: &MemberToken) -> Option<MemberToken> {
+    /// A run resolves each instruction's token once per instantiation
+    /// ([`RunCaches::resolve_instruction`](super::caches::RunCaches::resolve_instruction)).
+    pub(crate) fn resolve_token(&self, token: &MemberToken) -> Option<MemberToken> {
         match token {
             MemberToken::TypeSpec(spec) => {
                 let ty = TypeDefOrRef::TypeSpec(spec.clone());

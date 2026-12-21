@@ -28,10 +28,11 @@ pub(super) fn builtin_step_inner(
     let report = &mut *ctx.report;
     let pending = &mut *ctx.pending;
     let generics = ctx.generics;
+    let caches = &mut *ctx.caches;
     // In a generic frame, a type the instruction names in terms of the
     // frame's type parameters (`box !T`, `newarr !!0`) is the type they stand
     // for here.
-    let resolved = generics.resolve_instruction(insn);
+    let resolved = caches.resolve_instruction(generics, insn);
     let insn = resolved.as_ref().unwrap_or(insn);
     if let Some(exception) = faults::dereference_fault(insn, emu) {
         return Some(Step::Throw(exception));
@@ -155,9 +156,11 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
                 return Some(Step::Advance);
             };
-            if let TypeInit::Threw(exception) =
-                init_owner(&field, &mut RunCtx::new(opts, statics, report), depth)
-            {
+            if let TypeInit::Threw(exception) = init_owner(
+                &field,
+                &mut RunCtx::new(opts, statics, report, caches),
+                depth,
+            ) {
                 return Some(Step::Throw(exception));
             }
             let value = statics.get_field(&field);
@@ -166,9 +169,11 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Ldsflda => {
             let field = static_field_operand(insn, generics)?;
-            if let TypeInit::Threw(exception) =
-                init_owner(&field, &mut RunCtx::new(opts, statics, report), depth)
-            {
+            if let TypeInit::Threw(exception) = init_owner(
+                &field,
+                &mut RunCtx::new(opts, statics, report, caches),
+                depth,
+            ) {
                 return Some(Step::Throw(exception));
             }
             emu.push(Value::StaticRef(field));
@@ -177,9 +182,11 @@ pub(super) fn builtin_step_inner(
         OpCode::Stsfld => {
             let value = emu.pop().value_copy();
             let field = static_field_operand(insn, generics)?;
-            if let TypeInit::Threw(exception) =
-                init_owner(&field, &mut RunCtx::new(opts, statics, report), depth)
-            {
+            if let TypeInit::Threw(exception) = init_owner(
+                &field,
+                &mut RunCtx::new(opts, statics, report, caches),
+                depth,
+            ) {
                 return Some(Step::Throw(exception));
             }
             statics.set_field(&field, value);
@@ -310,7 +317,7 @@ pub(super) fn builtin_step_inner(
             };
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
-            if let Some(method) = token.well_known_method() {
+            if let Some(method) = caches.well_known_method(token) {
                 if crate::purity::has_effect_or_reads_environment(method)
                     && refuse_impure(opts, report, || {
                         crate::Impurity::EffectOrEnvironment(method)
@@ -320,7 +327,7 @@ pub(super) fn builtin_step_inner(
                 }
                 let call = IntrinsicCall::new(emu, token, code, pc);
                 let reentry = reentry::Reentry {
-                    run: RunCtx::new(opts, statics, report),
+                    run: RunCtx::new(opts, statics, report, caches),
                     depth,
                     generics,
                 };
@@ -335,7 +342,7 @@ pub(super) fn builtin_step_inner(
                     insn,
                     emu,
                     generics,
-                    &mut RunCtx::new(opts, statics, report),
+                    &mut RunCtx::new(opts, statics, report, caches),
                     depth,
                 ) {
                     CallEval::Threw(exception, left) => {
@@ -351,7 +358,7 @@ pub(super) fn builtin_step_inner(
                 }) {
                     return None;
                 }
-                intrinsics::unmodeled_call(insn, emu, true, report)?;
+                intrinsics::unmodeled_call(insn, emu, true, report, caches)?;
             }
             pc + 1
         }
@@ -424,7 +431,7 @@ pub(super) fn builtin_step_inner(
                 &method,
                 site,
                 emu,
-                &mut RunCtx::new(opts, statics, report),
+                &mut RunCtx::new(opts, statics, report, caches),
                 depth,
             ) {
                 CallEval::Value(value) => Some(Step::Return(value)),

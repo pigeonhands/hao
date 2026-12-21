@@ -32,6 +32,7 @@ use crate::{intrinsics, opcodes};
 use hao::prelude::well_known::{SystemType, WellKnownMethod};
 
 mod boxing;
+mod caches;
 mod call;
 mod casts;
 mod constrained;
@@ -49,6 +50,7 @@ mod step;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use caches::RunCaches;
 pub use call::callee_method;
 use call::*;
 pub(crate) use casts::instance_of;
@@ -80,7 +82,8 @@ pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Opt
         ..VmOptions::default()
     };
     let (mut statics, mut report) = (StaticStore::new(), VmReport::default());
-    let run = &mut RunCtx::new(opts, &mut statics, &mut report);
+    let mut caches = RunCaches::default();
+    let run = &mut RunCtx::new(opts, &mut statics, &mut report, &mut caches);
     run_value(None, body, args, run, 0).filter(Value::is_known)
 }
 
@@ -97,7 +100,8 @@ pub fn eval_pure(body: &MethodBody, args: &[Value]) -> Option<Value> {
         ..VmOptions::default()
     };
     let (mut statics, mut report) = (StaticStore::new(), VmReport::default());
-    let run = &mut RunCtx::new(opts, &mut statics, &mut report);
+    let mut caches = RunCaches::default();
+    let run = &mut RunCtx::new(opts, &mut statics, &mut report, &mut caches);
     run_value(None, body, args, run, 0).filter(Value::is_known)
 }
 
@@ -125,8 +129,8 @@ pub fn eval_with_statics_options(
     if !is_interpretable_with_statics(body) {
         return None;
     }
-    let mut report = VmReport::default();
-    let run = &mut RunCtx::new(opts, statics, &mut report);
+    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
+    let run = &mut RunCtx::new(opts, statics, &mut report, &mut caches);
     run_value(None, body, args, run, 0).filter(Value::is_known)
 }
 
@@ -169,8 +173,8 @@ pub fn run_method_with_options(
     if !is_interpretable_with_statics(body) {
         return None;
     }
-    let mut report = VmReport::default();
-    let run = &mut RunCtx::new(opts, statics, &mut report);
+    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
+    let run = &mut RunCtx::new(opts, statics, &mut report, &mut caches);
     run_value(Some(method), body, args, run, 0).filter(Value::is_known)
 }
 
@@ -192,8 +196,8 @@ pub fn run_method_instantiated(
     if !is_interpretable_with_statics(body) {
         return None;
     }
-    let mut report = VmReport::default();
-    let run = &mut RunCtx::new(opts, statics, &mut report);
+    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
+    let run = &mut RunCtx::new(opts, statics, &mut report, &mut caches);
     let generics = instantiation.clone();
     run_instantiated(method, body, args, generics, run, 0).filter(Value::is_known)
 }
@@ -452,12 +456,12 @@ pub fn run_method_explained_with(
     if !is_interpretable_with_statics(body) {
         return Err(VmError::NotInterpretable);
     }
-    let mut report = VmReport::default();
+    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
     let value = run_top(
         method,
         body,
         args,
-        &mut RunCtx::new(opts, statics, &mut report),
+        &mut RunCtx::new(opts, statics, &mut report, &mut caches),
     );
     match value.filter(Value::is_known) {
         Some(v) => Ok(v),
@@ -496,8 +500,8 @@ pub fn run_method_reported_with(
     if !is_interpretable_with_statics(body) {
         return Err(VmError::NotInterpretable);
     }
-    let mut report = VmReport::default();
-    let run = &mut RunCtx::new(opts, statics, &mut report);
+    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
+    let run = &mut RunCtx::new(opts, statics, &mut report, &mut caches);
     let value = run_top(method, body, args, run).filter(Value::is_known);
     Ok((value, report))
 }
@@ -572,13 +576,17 @@ pub struct Ctx<'c, 'm> {
     /// The frames an exception thrown by this step's call already left, for
     /// the frame's handlers to finish once one takes it.
     pub(crate) pending: &'c mut Vec<Suspended>,
+    /// The run's memoized lookups.
+    pub(crate) caches: &'c mut RunCaches,
 }
 
-/// What every frame of one run shares: its options, static store and report.
+/// What every frame of one run shares: its options, static store, report
+/// and memoized lookups.
 pub(crate) struct RunCtx<'r, 'm> {
     pub(crate) opts: VmOptions<'m>,
     pub(crate) statics: &'r mut StaticStore,
     pub(crate) report: &'r mut VmReport,
+    pub(crate) caches: &'r mut RunCaches,
 }
 
 impl<'r, 'm> RunCtx<'r, 'm> {
@@ -586,11 +594,13 @@ impl<'r, 'm> RunCtx<'r, 'm> {
         opts: VmOptions<'m>,
         statics: &'r mut StaticStore,
         report: &'r mut VmReport,
+        caches: &'r mut RunCaches,
     ) -> Self {
         Self {
             opts,
             statics,
             report,
+            caches,
         }
     }
 }
@@ -847,6 +857,7 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
     let opts = run.opts;
     let statics = &mut *run.statics;
     let report = &mut *run.report;
+    let caches = &mut *run.caches;
     let depth = frame.depth;
     let mut pending = Vec::new();
     while frame.pc < frame.body.instructions.len() {
@@ -893,6 +904,7 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
             pc,
             generics: &frame.generics,
             pending: &mut pending,
+            caches: &mut *caches,
         };
         let emu = &mut frame.emu;
         emu.heap_left = opts.limits.heap_bytes.saturating_sub(ctx.report.heap_bytes);
@@ -939,7 +951,7 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
         // A handler took an exception that left callees: their blocks run
         // first, before any of this frame's.
         let caught = eh.take_finish();
-        if !finish_all(caught, &mut RunCtx::new(opts, statics, report)) {
+        if !finish_all(caught, &mut RunCtx::new(opts, statics, report, caches)) {
             return Exit::Bail;
         }
         match resume {
@@ -980,7 +992,15 @@ pub(crate) fn refuse_impure(
 /// The callee of a call no handler models, as [`VmReport::unmodeled_calls`]
 /// records it.
 pub(crate) fn unmodeled_callee(token: &MemberToken) -> UnmodeledCall {
-    match token.well_known_method() {
+    unmodeled_callee_of(token, token.well_known_method())
+}
+
+/// [`unmodeled_callee`] of a token already looked up in the catalog.
+pub(crate) fn unmodeled_callee_of(
+    token: &MemberToken,
+    well_known: Option<WellKnownMethod>,
+) -> UnmodeledCall {
+    match well_known {
         Some(method) => UnmodeledCall::WellKnown(method),
         None => UnmodeledCall::Other(token.display_name()),
     }

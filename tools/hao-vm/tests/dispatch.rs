@@ -292,3 +292,62 @@ fn a_generic_method_of_the_same_name_does_not_override() {
     let call = call_on(&mut module, "Call", &derived, pick, TypeSig::INT32);
     assert_eq!(run_method(&call, &[]), Some(Value::I32(1)));
 }
+
+#[test]
+fn one_call_site_dispatches_on_each_receiver_s_own_type() {
+    // class Shape { virtual int Sides() => 0; }
+    // class Square : Shape { override int Sides() => 4; }
+    // class Triangle : Shape { override int Sides() => 3; }
+    // static int Count(Shape s) => s.Sides();
+    // static int Call() => Count(new Square()) * 100 + Count(new Triangle())
+    //     + Count(new Square()) * 10000;
+    let mut module = module();
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let shape = class(&mut module, "Shape", object);
+    let sides = |ty: &Entry<TypeDef>, count: i32| {
+        virtual_method(
+            ty,
+            "Sides",
+            TypeSig::INT32,
+            MethodFlags::empty(),
+            move |e| {
+                e.ldc_i4(count).ret();
+            },
+        )
+    };
+    let shape_sides = sides(&shape, 0);
+    let square = class(&mut module, "Square", TypeDefOrRef::TypeDef(shape.clone()));
+    sides(&square, 4);
+    let triangle = class(
+        &mut module,
+        "Triangle",
+        TypeDefOrRef::TypeDef(shape.clone()),
+    );
+    sides(&triangle, 3);
+    let holder = module.add_static_class("Dispatch", "Holder").unwrap();
+    let count = holder.add_method(
+        Method::public_static(
+            "Count",
+            MethodSig::new_static(
+                TypeSig::INT32,
+                vec![TypeSig::class(TypeDefOrRef::TypeDef(shape))],
+            ),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldarg(0).callvirt(shape_sides).ret();
+        })),
+    );
+    let (new_square, new_triangle) = (ctor(&square), ctor(&triangle));
+    let call = holder.add_method(
+        Method::public_static("Call", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(move |e| {
+                e.newobj(new_square.clone()).call(count.clone());
+                e.ldc_i4(100).op(OpCode::Mul);
+                e.newobj(new_triangle).call(count.clone()).op(OpCode::Add);
+                e.newobj(new_square).call(count);
+                e.ldc_i4(10_000).op(OpCode::Mul).op(OpCode::Add).ret();
+            }),
+        ),
+    );
+    assert_eq!(run_method(&call, &[]), Some(Value::I32(40_403)));
+}
