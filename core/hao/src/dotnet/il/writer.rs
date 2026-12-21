@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::{reader::*, *};
+use super::{reader::*, stack::compute_max_stack, *};
 use crate::error::{HaoError, Result};
 
 pub(crate) trait BodyEncoder {
@@ -370,97 +370,6 @@ fn fix_operand_forms(instructions: &[Instruction]) -> Result<Cow<'_, [Instructio
             return Ok(Cow::Owned(instructions));
         }
     }
-}
-
-/// How many values `instruction` pops and pushes; `ret` pops one when `returns_value`.
-pub(crate) fn stack_effect(instruction: &Instruction, returns_value: bool) -> (i32, i32) {
-    let behaviour = instruction.opcode.stack_behaviour();
-    // Borrow an inline `calli` signature; only a token's computed signature is
-    // owned (it is built on demand, not held anywhere to borrow).
-    let sig: Option<Cow<MethodSig>> = match &instruction.operand {
-        Operand::Token(t) => t.method_sig().map(Cow::Owned),
-        Operand::Sig(sig) => Some(Cow::Borrowed(sig)),
-        _ => None,
-    };
-    let pop = match (behaviour.pop, instruction.opcode, &sig) {
-        (Some(n), _, _) => n as i32,
-        (None, OpCode::Ret, _) => returns_value as i32,
-        (None, OpCode::Newobj, Some(sig)) => sig.stack_argument_count(false) as i32,
-        (None, OpCode::Calli, Some(sig)) => sig.stack_argument_count(true) as i32 + 1,
-        (None, _, Some(sig)) => sig.stack_argument_count(true) as i32,
-        (None, _, None) => 0,
-    };
-    let push = match (behaviour.push, &sig) {
-        (Some(n), _) => n as i32,
-        (None, Some(sig)) => !sig.ret.is_void() as i32,
-        (None, None) => 0,
-    };
-    (pop, push)
-}
-
-/// The maximum evaluation stack depth reached by `instructions`.
-pub fn compute_max_stack(
-    instructions: &[Instruction],
-    handlers: &[ExceptionHandler],
-    returns_value: bool,
-) -> Result<u16> {
-    let mut heights: Vec<Option<i32>> = vec![None; instructions.len() + 1];
-    let mut work = vec![(0usize, 0i32)];
-    for h in handlers {
-        let start_height = match h.kind {
-            HandlerKind::Catch(_) | HandlerKind::Filter(_) => 1,
-            _ => 0,
-        };
-        work.push((h.handler_start.0, start_height));
-        if let HandlerKind::Filter(f) = h.kind {
-            work.push((f.0, 1));
-        }
-    }
-
-    let mut max = 0;
-    while let Some((mut index, mut height)) = work.pop() {
-        loop {
-            if index >= instructions.len() {
-                break;
-            }
-            if heights[index].is_some() {
-                break;
-            }
-            heights[index] = Some(height);
-            // Capture the height on *entry* to this instruction too, not just after
-            // it. A catch/filter handler begins with the exception already on the
-            // stack (seeded height 1); if its first instruction pops it, the depth-1
-            // entry is the method's true peak and must be counted — otherwise
-            // `maxstack` is undercounted and the CLR rejects the body.
-            max = max.max(height);
-            let instruction = &instructions[index];
-            let (pop, push) = stack_effect(instruction, returns_value);
-            height = (height - pop).max(0) + push;
-            max = max.max(height);
-
-            match instruction.opcode.flow_control() {
-                FlowControl::Branch => {
-                    let Operand::Target(t) = instruction.operand else {
-                        break;
-                    };
-                    if matches!(instruction.opcode, OpCode::Leave | OpCode::Leave_S) {
-                        height = 0;
-                    }
-                    index = t.0;
-                    continue;
-                }
-                FlowControl::CondBranch => match &instruction.operand {
-                    Operand::Target(t) => work.push((t.0, height)),
-                    Operand::Switch(ts) => work.extend(ts.iter().map(|t| (t.0, height))),
-                    _ => {}
-                },
-                FlowControl::Return | FlowControl::Throw => break,
-                _ => {}
-            }
-            index += 1;
-        }
-    }
-    u16::try_from(max).map_err(|_| HaoError::WriteError("max stack overflow".into()))
 }
 
 #[cfg(test)]

@@ -39,6 +39,7 @@ mod emitter;
 pub mod managed_body;
 mod opcodes;
 mod reader;
+mod stack;
 mod writer;
 
 pub use crate::callchain;
@@ -55,8 +56,9 @@ pub use emitter::{EmitLabel, Emitter};
 pub use managed_body::{CallKind, ElemKind, ManagedLocal, ManagedMethod};
 pub use opcodes::*;
 pub(crate) use reader::{BodyReader, BodyResolver};
-pub use writer::compute_max_stack;
-pub(crate) use writer::{body_il_offsets, encode_body, stack_effect, BodyEncoder};
+pub(crate) use stack::stack_effect;
+pub use stack::{compute_max_stack, stack_heights, StackError};
+pub(crate) use writer::{body_il_offsets, encode_body, BodyEncoder};
 
 use crate::dotnet::entries::well_known::TypeRegistry;
 use crate::dotnet::{
