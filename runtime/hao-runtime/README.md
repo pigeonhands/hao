@@ -63,6 +63,15 @@ let runtime = Runtime::mono(&MonoOptions {
       |health: i32, amount: i32, original: Original<_, i32>| original.call((health, amount / 4)),
   )?;
   ```
+  The runtime recompiles a method that is called often, which replaces the code a hook is in. A
+  runtime you start yourself can be told not to, with `CoreClrOptions::tiered_compilation`:
+
+  ```rust
+  let runtime = Runtime::coreclr_with(&CoreClrOptions {
+      tiered_compilation: Some(false),
+      ..Default::default()
+  })?;
+  ```
 - On CoreCLR, `Binding::call*` and `invoke` pick how to enter managed code from the calling
   thread's GC mode (the `gc_mode` module): from a Rust thread, a hook or a P/Invoke callback they go
   through `[UnmanagedCallersOnly]` helpers that make the GC transition and report a managed

@@ -122,6 +122,17 @@ pub struct CoreClrOptions {
     pub dotnet_root: Option<PathBuf>,
     /// A `Microsoft.NETCore.App` version such as `9.0.21`. Defaults to the newest installed.
     pub framework_version: Option<String>,
+    /// Whether methods start as quickly compiled code and are recompiled,
+    /// optimized, once they turn out to be called often. `None` leaves it to the
+    /// runtime, which does.
+    ///
+    /// With `Some(false)` a method is compiled once, optimized, and its native
+    /// code never changes. Start-up gets slower. An optimized method is more
+    /// often too short to hook, and is inlined into its callers from the start.
+    ///
+    /// Sets the `System.Runtime.TieredCompilation` runtime property; the
+    /// `DOTNET_TieredCompilation` environment variable takes precedence.
+    pub tiered_compilation: Option<bool>,
 }
 
 fn parse_version(name: &str) -> Vec<u32> {
@@ -185,7 +196,7 @@ impl Framework {
 
     /// The runtime properties CoreCLR needs: the trusted assemblies, where to
     /// find native libraries, and the hosting switch the delegates need.
-    fn properties(&self) -> Result<Vec<(&'static str, String)>> {
+    fn properties(&self, options: &CoreClrOptions) -> Result<Vec<(&'static str, String)>> {
         let separator = if cfg!(windows) { ";" } else { ":" };
         let trusted = std::fs::read_dir(&self.dir)?
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -195,7 +206,7 @@ impl Framework {
             .join(separator);
         let exe = std::env::current_exe()?;
         let app_dir = exe.parent().unwrap_or(Path::new("."));
-        Ok(vec![
+        let mut properties = vec![
             ("TRUSTED_PLATFORM_ASSEMBLIES", trusted),
             (
                 "NATIVE_DLL_SEARCH_DIRECTORIES",
@@ -209,7 +220,11 @@ impl Framework {
                 "System.Runtime.InteropServices.EnableConsumingManagedCodeFromNativeHosting",
                 "true".into(),
             ),
-        ])
+        ];
+        if let Some(enabled) = options.tiered_compilation {
+            properties.push(("System.Runtime.TieredCompilation", enabled.to_string()));
+        }
+        Ok(properties)
     }
 }
 
@@ -221,9 +236,10 @@ struct Host {
 }
 
 impl Host {
-    /// Starts the runtime from `library` with `framework`'s properties.
-    fn start(library: &Library, framework: &Framework) -> Result<Self> {
-        let properties = framework.properties()?;
+    /// Starts the runtime from `library` with `framework`'s properties and
+    /// what `options` adds to them.
+    fn start(library: &Library, framework: &Framework, options: &CoreClrOptions) -> Result<Self> {
+        let properties = framework.properties(options)?;
         let keys = properties
             .iter()
             .map(|(k, _)| cstring(k))
@@ -373,7 +389,7 @@ impl CoreClr {
         let path = framework.dir.join(coreclr_name());
         let coreclr = unsafe { Library::open(&path) }
             .map_err(|e| Error::Library(path.display().to_string(), e))?;
-        let host = Host::start(&coreclr, &framework)?;
+        let host = Host::start(&coreclr, &framework, options)?;
         Ok(Self {
             major: framework.major,
             get_function_pointer: host.activator_delegate("GetFunctionPointer")?,
