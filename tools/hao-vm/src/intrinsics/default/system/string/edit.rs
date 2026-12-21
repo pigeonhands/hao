@@ -1,12 +1,13 @@
 //! Trimming, padding, `Remove`/`Insert`/`Replace`, `Split` and `Join`.
 
 use hao::dotnet::signature::TypeSig;
+use hao::prelude::well_known::StringMethod;
 
 use crate::emul::Emulator;
 use crate::value::{Value, VmString};
 
 use super::super::super::render::render;
-use super::{code_unit, index, pop_str};
+use super::{code_unit, index, pop_str, side_of};
 
 /// Which end(s) `Trim*`/`Pad*` work on.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,10 +37,6 @@ fn char_array(value: &Value) -> Option<Option<Vec<u16>>> {
     }
 }
 
-fn char_array_type() -> TypeSig {
-    TypeSig::sz_array(TypeSig::CHAR)
-}
-
 fn trim_units(text: &[u16], side: Side, strip: impl Fn(u16) -> bool) -> &[u16] {
     let mut start = 0;
     let mut end = text.len();
@@ -58,12 +55,15 @@ fn trim_units(text: &[u16], side: Side, strip: impl Fn(u16) -> bool) -> &[u16] {
 
 /// `Trim`/`TrimStart`/`TrimEnd`: white space, one `char`, or a `char[]` set (a
 /// null or empty set means white space).
-pub(super) fn trim(side: Side, emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
-    let set: Option<Vec<u16>> = match params {
-        [] => None,
-        [p] if *p == TypeSig::CHAR => Some(vec![code_unit(&emu.pop())?]),
-        [p] if *p == char_array_type() => char_array(&emu.pop())?.filter(|s| !s.is_empty()),
-        _ => return None,
+pub(super) fn trim(m: StringMethod, emu: &mut Emulator) -> Option<Value> {
+    use StringMethod as S;
+    let side = side_of(m);
+    let set: Option<Vec<u16>> = match m {
+        S::TrimChar | S::TrimStartChar | S::TrimEndChar => Some(vec![code_unit(&emu.pop())?]),
+        S::TrimChars | S::TrimStartChars | S::TrimEndChars => {
+            char_array(&emu.pop())?.filter(|s| !s.is_empty())
+        }
+        _ => None,
     };
     let text = pop_str(emu)?;
     let trimmed = match &set {
@@ -74,11 +74,12 @@ pub(super) fn trim(side: Side, emu: &mut Emulator, params: &[TypeSig]) -> Option
 }
 
 /// `PadLeft`/`PadRight(totalWidth[, char])`.
-pub(super) fn pad(side: Side, emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
-    let fill = match params {
-        [w] if *w == TypeSig::INT32 => u16::from(b' '),
-        [w, c] if *w == TypeSig::INT32 && *c == TypeSig::CHAR => code_unit(&emu.pop())?,
-        _ => return None,
+pub(super) fn pad(m: StringMethod, emu: &mut Emulator) -> Option<Value> {
+    use StringMethod as S;
+    let side = side_of(m);
+    let fill = match m {
+        S::PadLeftChar | S::PadRightChar => code_unit(&emu.pop())?,
+        _ => u16::from(b' '),
     };
     let width = index(&emu.pop())?;
     // The result is charged when it is returned; refuse an outsized one
@@ -95,16 +96,16 @@ pub(super) fn pad(side: Side, emu: &mut Emulator, params: &[TypeSig]) -> Option<
 }
 
 /// `Remove(start)` / `Remove(start, count)`.
-pub(super) fn remove(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
-    if params.is_empty() || params.len() > 2 || params.iter().any(|p| *p != TypeSig::INT32) {
-        return None;
-    }
-    let args = emu.pop_many(params.len());
+pub(super) fn remove(m: StringMethod, emu: &mut Emulator) -> Option<Value> {
+    let count = match m {
+        StringMethod::RemoveRange => Some(index(&emu.pop())?),
+        _ => None,
+    };
+    let start = index(&emu.pop())?;
     let text = pop_str(emu)?;
     let text = text.units();
-    let start = index(&args[0])?;
-    let end = match args.get(1) {
-        Some(count) => start.checked_add(index(count)?)?,
+    let end = match count {
+        Some(count) => start.checked_add(count)?,
         // `Remove(Length)` is an error on .NET Framework but not on .NET Core.
         None if start < text.len() => text.len(),
         None => return None,
@@ -114,10 +115,7 @@ pub(super) fn remove(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
 }
 
 /// `Insert(start, value)`.
-pub(super) fn insert(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
-    if params != [TypeSig::INT32, TypeSig::STRING] {
-        return None;
-    }
+pub(super) fn insert(emu: &mut Emulator) -> Option<Value> {
     let value = pop_str(emu)?;
     let start = index(&emu.pop())?;
     let text = pop_str(emu)?;
@@ -127,8 +125,8 @@ pub(super) fn insert(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
 }
 
 /// `Replace(string, string)` (ordinal) and `Replace(char, char)`.
-pub(super) fn replace(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
-    if params == [TypeSig::CHAR, TypeSig::CHAR] {
+pub(super) fn replace(m: StringMethod, emu: &mut Emulator) -> Option<Value> {
+    if m == StringMethod::ReplaceChar {
         let to = code_unit(&emu.pop())?;
         let from = code_unit(&emu.pop())?;
         let text: Vec<u16> = pop_str(emu)?
@@ -137,9 +135,6 @@ pub(super) fn replace(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
             .map(|&u| if u == from { to } else { u })
             .collect();
         return Some(Value::Str(VmString::from_units(text)));
-    }
-    if params != [TypeSig::STRING, TypeSig::STRING] {
-        return None;
     }
     let to = match emu.pop() {
         Value::Str(s) => s,
@@ -202,35 +197,33 @@ enum Separators {
 
 /// `Split` by `char`, `char[]`, `string` or `string[]`, with optional
 /// `StringSplitOptions` (`RemoveEmptyEntries`, `TrimEntries`). The overloads
-/// with a maximum count bail.
-pub(super) fn split(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
-    let (separator_type, has_options) = match params {
-        [s] => (s, false),
-        [s, TypeSig::ValueType(_)] => (s, true),
-        _ => return None,
+/// with a maximum count aren't in the catalog.
+pub(super) fn split(m: StringMethod, emu: &mut Emulator) -> Option<Value> {
+    use StringMethod as S;
+    // Every overload but `Split(char[])` takes options last.
+    let options = if m == S::SplitChars {
+        0
+    } else {
+        emu.pop().as_i32()?
     };
-    let options = if has_options { emu.pop().as_i32()? } else { 0 };
     const REMOVE_EMPTY: i32 = 1;
     const TRIM: i32 = 2;
     if options & !(REMOVE_EMPTY | TRIM) != 0 {
         return None;
     }
     let separator = emu.pop();
-    let separators = if *separator_type == TypeSig::CHAR {
-        Separators::Units(vec![code_unit(&separator)?])
-    } else if *separator_type == char_array_type() {
-        match char_array(&separator)? {
+    let separators = match m {
+        S::SplitChar => Separators::Units(vec![code_unit(&separator)?]),
+        S::SplitChars | S::SplitCharsOptions => match char_array(&separator)? {
             Some(set) if !set.is_empty() => Separators::Units(set),
             _ => Separators::WhiteSpace,
-        }
-    } else if *separator_type == TypeSig::STRING {
-        match separator {
+        },
+        S::SplitString => match separator {
             Value::Str(s) if !s.is_empty() => Separators::Strings(vec![s.units().to_vec()]),
             Value::Str(_) | Value::Null => Separators::None,
             _ => return None,
-        }
-    } else if *separator_type == TypeSig::sz_array(TypeSig::STRING) {
-        match separator {
+        },
+        S::SplitStrings => match separator {
             Value::Null => Separators::WhiteSpace,
             Value::Array(items) if items.borrow().is_empty() => Separators::WhiteSpace,
             Value::Array(items) => {
@@ -245,9 +238,8 @@ pub(super) fn split(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
                 Separators::Strings(list)
             }
             _ => return None,
-        }
-    } else {
-        return None;
+        },
+        _ => return None,
     };
     let text = pop_str(emu)?;
     let text = text.units();
@@ -293,31 +285,30 @@ pub(super) fn split(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
 }
 
 /// `Join(string or char separator, string[] or object[] values)`.
-pub(super) fn join(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
-    let [separator_type, TypeSig::SzArray(elem)] = params else {
-        return None;
+pub(super) fn join(m: StringMethod, emu: &mut Emulator) -> Option<Value> {
+    use StringMethod as S;
+    let elem = match m {
+        S::JoinStrings | S::JoinCharStrings => TypeSig::STRING,
+        _ => TypeSig::OBJECT,
     };
     let Value::Array(items) = emu.pop() else {
         // A null array throws ArgumentNullException.
         return None;
     };
     let separator = emu.pop();
-    let separator = if *separator_type == TypeSig::CHAR {
-        VmString::from_units([code_unit(&separator)?])
-    } else if *separator_type == TypeSig::STRING {
-        render(&separator, separator_type)?
-    } else {
-        return None;
+    let separator = match m {
+        S::JoinCharStrings | S::JoinCharObjects => VmString::from_units([code_unit(&separator)?]),
+        _ => render(&separator, &TypeSig::STRING)?,
     };
     let items = items.borrow();
     // .NET Framework's `Join(string, object[])` returns "" when the first
     // element is null; .NET Core doesn't.
-    if **elem == TypeSig::OBJECT && items.first() == Some(&Value::Null) {
+    if elem == TypeSig::OBJECT && items.first() == Some(&Value::Null) {
         return None;
     }
     let parts: Vec<VmString> = items
         .iter()
-        .map(|item| render(item, elem))
+        .map(|item| render(item, &elem))
         .collect::<Option<_>>()?;
     let mut joined = Vec::new();
     for (position, part) in parts.iter().enumerate() {
