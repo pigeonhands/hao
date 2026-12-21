@@ -7,7 +7,7 @@
 //! hit is checked against the entry as it is now, so an edited or removed
 //! entry is never returned. A miss can be wrong after an indexed entry was
 //! renamed in place: the `find_*` lookups confirm it with a scan, so they
-//! answer exactly as a scan would; the `known_*` ones, used to reuse an equal
+//! never miss an entry that is there; the `known_*` ones, used to reuse an equal
 //! reference before adding one, don't, and an equal reference may then be
 //! added again.
 
@@ -160,7 +160,8 @@ fn trust_miss<T>(
 
 /// The entry a lookup in `list` finds: the index's hit, or for a miss or an
 /// unavailable index the first match of a scan, which also resets an index
-/// that missed it. Exactly what scanning the list alone would find.
+/// that missed it. The same entry a scan alone would find, except that when
+/// in-place edits left several entries matching, it may be a later one.
 fn confirm_miss<T>(
     index: &SharedIndex,
     found: Indexed<T>,
