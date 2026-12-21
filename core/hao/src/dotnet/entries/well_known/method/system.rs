@@ -361,6 +361,10 @@ pub enum EnvironmentMethod {
     GetEnvironmentVariableStr,
     #[sig(static "Exit" (i32) -> void)]
     Exit,
+    /// `Environment.FailFast(string)`: an immediate, uncatchable crash with an
+    /// optional message.
+    #[sig(static "FailFast" (string) -> void)]
+    FailFast,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]

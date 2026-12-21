@@ -30,6 +30,7 @@ pub mod opaque_field;
 pub mod reference_proxy;
 pub mod rename;
 pub mod resources;
+pub mod tamper;
 pub(crate) mod trailer;
 pub mod typescramble;
 pub mod vm;

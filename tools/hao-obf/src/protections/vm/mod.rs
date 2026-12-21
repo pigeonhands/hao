@@ -50,13 +50,24 @@ use crate::Result;
 /// return; instance methods with a reference `this`). Anything else is left
 /// untouched.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct Vm {}
+pub struct Vm {
+    report_skipped: bool,
+}
 
 impl Vm {
     /// A VM protection with default settings.
     pub fn new() -> Self {
-        Self {}
+        Self::default()
+    }
+
+    /// When enabled, report how many target methods were left un-virtualized
+    /// because they were ineligible (generics, unsupported signatures or types,
+    /// exception handlers), so partial coverage is visible. Default off.
+    pub fn report_skipped(mut self, enabled: bool) -> Self {
+        self.report_skipped = enabled;
+        self
     }
 }
 
@@ -215,6 +226,12 @@ impl Protection for Vm {
             blob.extend_from_slice(&bytecode);
             chosen.push((m.clone(), id));
         }
+        if self.report_skipped {
+            cx.report_count(
+                methods.len() - chosen.len(),
+                "methods skipped (ineligible for virtualization)",
+            );
+        }
         if chosen.is_empty() {
             return Ok(());
         }
@@ -225,5 +242,75 @@ impl Protection for Vm {
         }
         cx.report_count(chosen.len(), "methods virtualized");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Vm;
+    use crate::pipeline::{Context, ProgressEvent, Protection};
+    use hao::prelude::well_known::SystemType;
+    use hao::prelude::*;
+
+    /// A module with one method that is ineligible for virtualization (it has an
+    /// exception handler), so the VM skips it.
+    fn module_with_ineligible_method() -> Module {
+        let mut module = Module::new("VmSkip", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let holder = module.add_static_class("VmSkip", "Holder").unwrap();
+        holder.add_method(
+            Method::public_static("Guarded", MethodSig::new_static(TypeSig::VOID, vec![]))
+                .with_body(Emitter::build(|e| {
+                    e.try_catch(
+                        object,
+                        |e| {
+                            e.op(OpCode::Nop);
+                        },
+                        |e| {
+                            e.pop();
+                        },
+                    );
+                    e.ret();
+                })),
+        );
+        module
+    }
+
+    /// Collect the `detail` strings of every `Report` event a run emits.
+    fn reports_of(report_skipped: bool) -> Vec<(String, usize)> {
+        let mut module = module_with_ineligible_method();
+        let mut events: Vec<(String, usize)> = Vec::new();
+        {
+            let mut recorder = |e: &ProgressEvent| {
+                if let ProgressEvent::Report { count, detail } = e {
+                    events.push((detail.clone(), *count));
+                }
+            };
+            let mut cx = Context::new(&mut module, 1, &mut recorder);
+            Vm::new()
+                .report_skipped(report_skipped)
+                .run(&mut cx)
+                .unwrap();
+        }
+        events
+    }
+
+    #[test]
+    fn report_skipped_reports_ineligible_methods() {
+        let events = reports_of(true);
+        let skipped = events
+            .iter()
+            .find(|(detail, _)| detail.contains("skipped"))
+            .expect("a skipped-methods report");
+        assert!(skipped.1 >= 1, "at least one method was skipped");
+    }
+
+    #[test]
+    fn report_skipped_is_silent_by_default() {
+        let events = reports_of(false);
+        assert!(
+            !events.iter().any(|(detail, _)| detail.contains("skipped")),
+            "no skipped report without report_skipped(true)"
+        );
     }
 }

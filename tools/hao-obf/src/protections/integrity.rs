@@ -29,12 +29,13 @@ use rsa::{Generate, PrivateKey, PublicKey};
 use sha2::{Digest, Sha256};
 
 use crate::pipeline::{Context, Protection};
+use crate::protections::tamper::{self, TamperAction};
 use crate::protections::trailer::{self, MAGIC_INTEGRITY};
 use crate::Result;
 use hao::dotnet::WriterHook;
 use hao::prelude::well_known::{
-    AssemblyMethod, BufferMethod, EnvironmentMethod, FileMethod, HashAlgorithmNameMethod,
-    RsaMethod, RsaSignaturePaddingMethod, Sha256Method, StringMethod, SystemReflectionType,
+    AssemblyMethod, BufferMethod, FileMethod, HashAlgorithmNameMethod, RsaMethod,
+    RsaSignaturePaddingMethod, Sha256Method, StringMethod, SystemReflectionType,
     SystemSecurityCryptographyType, SystemType,
 };
 use hao::prelude::*;
@@ -81,15 +82,24 @@ impl SigningKey {
 /// the `reflect` feature this is an opaque type (construct it in Rust via
 /// [`Integrity::new`]).
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
 pub struct Integrity {
     key: Arc<OnceLock<SigningKey>>,
+    action: TamperAction,
 }
 
 impl Integrity {
     /// An integrity protection with its own ephemeral key pair.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Set what the injected check does when the signature does not verify. The
+    /// default is [`TamperAction::Exit(0)`](TamperAction::Exit).
+    pub fn on_tamper(mut self, action: TamperAction) -> Self {
+        self.action = action;
+        self
     }
 }
 
@@ -121,7 +131,7 @@ impl Protection for Integrity {
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
         let key = self.key.get_or_init(SigningKey::generate);
-        let verify = inject_verify(cx.module, key.public_xml.clone())?;
+        let verify = inject_verify(cx.module, key.public_xml.clone(), &self.action)?;
         super::inject_module_cctor_call(cx.module, verify);
         Ok(())
     }
@@ -164,7 +174,11 @@ fn base64(data: &[u8]) -> String {
 /// The straight-line crypto calls are expressed with [`managed_body!`]; locating
 /// the frame and slicing the body/signature use the shared
 /// [`trailer`](super::trailer) helpers.
-fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method>> {
+fn inject_verify(
+    module: &mut Module,
+    public_xml: String,
+    action: &TamperAction,
+) -> Result<Entry<Method>> {
     let bytes = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
     let asm_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
     let rsa_ty = module.import_well_known_type(SystemSecurityCryptographyType::RSA)?;
@@ -185,7 +199,8 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
     let rsa_verify = module.import_well_known_method(RsaMethod::VerifyHash)?;
     let get_sha256 = module.import_well_known_method(HashAlgorithmNameMethod::GetSha256)?;
     let get_pkcs1 = module.import_well_known_method(RsaSignaturePaddingMethod::GetPkcs1)?;
-    let exit = module.import_well_known_method(EnvironmentMethod::Exit)?;
+    // The configured tamper response, emitted at both failure sites below.
+    let on_tamper = tamper::action_emitter(module, action)?;
 
     // Locating this protection's frame and slicing the body/signature out of the
     // image use the shared trailer helpers (offset arithmetic + newarr),
@@ -218,7 +233,6 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
                     verify: virtual rsa_verify,
                     get_sha256: static get_sha256,
                     get_pkcs1: static get_pkcs1,
-                    exit: static exit,
                 },
                 body {
                     let asm: Assembly = get_exec();
@@ -243,14 +257,13 @@ fn inject_verify(module: &mut Module, public_xml: String) -> Result<Entry<Method
                     let name: HashName = get_sha256();
                     let pad: Padding = get_pkcs1();
                     if rsa.verify(hash, sig, name, pad) { return; }
-                    exit(0);
+                    raw |e| { on_tamper(e); }
                 },
                 catch |e| {
                     // A thrown crypto exception means a tampered/broken image:
                     // fail closed rather than the DSL default of swallowing it.
                     e.pop();
-                    e.ldc_i4(0);
-                    exit.emit_call(e);
+                    on_tamper(e);
                 },
             };
         }

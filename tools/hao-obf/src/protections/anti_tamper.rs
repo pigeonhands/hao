@@ -22,11 +22,12 @@
 //! determined attacker can recompute it). RSA-signed integrity is a follow-up.
 
 use crate::pipeline::{Context, Protection};
+use crate::protections::tamper::{self, TamperAction};
 use crate::protections::trailer::{self, MAGIC_ANTITAMPER};
 use crate::Result;
 use hao::dotnet::WriterHook;
 use hao::prelude::well_known::{
-    AssemblyMethod, BitConverterMethod, BufferMethod, EnvironmentMethod, FileMethod, StringMethod,
+    AssemblyMethod, BitConverterMethod, BufferMethod, FileMethod, StringMethod,
     SystemReflectionType, SystemType,
 };
 use hao::prelude::*;
@@ -46,13 +47,24 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 
 /// The anti-tamper protection.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct AntiTamper {}
+pub struct AntiTamper {
+    action: TamperAction,
+}
 
 impl AntiTamper {
-    /// An anti-tamper protection with default settings.
+    /// An anti-tamper protection with default settings (exits with code 0 on a
+    /// detected tamper).
     pub fn new() -> Self {
-        Self {}
+        Self::default()
+    }
+
+    /// Set what the injected check does when it detects tampering. The default
+    /// is [`TamperAction::Exit(0)`](TamperAction::Exit).
+    pub fn on_tamper(mut self, action: TamperAction) -> Self {
+        self.action = action;
+        self
     }
 }
 
@@ -80,7 +92,7 @@ impl Protection for AntiTamper {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
-        let verify = inject_verify(cx.module)?;
+        let verify = inject_verify(cx.module, &self.action)?;
         crate::protections::inject_module_cctor_call(cx.module, verify);
         Ok(())
     }
@@ -91,9 +103,9 @@ impl Protection for AntiTamper {
 }
 
 /// Injects `HaoAntiTamper.Verify()`: read the assembly file, locate this
-/// protection's frame, FNV-1a-64 the body before it, and `Environment.Exit(0)`
-/// if it mismatches the frame's stored hash.
-fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
+/// protection's frame, FNV-1a-64 the body before it, and run `action` if it
+/// mismatches the frame's stored hash.
+fn inject_verify(module: &mut Module, action: &TamperAction) -> Result<Entry<Method>> {
     let bytes = TypeSig::sz_array(TypeSig::Primitive(PrimitiveType::U1));
     let asm_ty = module.import_well_known_type(SystemReflectionType::Assembly)?;
     let exception = module.corlib_type(SystemType::Exception)?;
@@ -104,7 +116,8 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
     let read_all = module.import_well_known_method(FileMethod::ReadAllBytes)?;
     let to_u64 = module.import_well_known_method(BitConverterMethod::ToUInt64)?;
     let block_copy = module.import_well_known_method(BufferMethod::BlockCopy)?;
-    let exit = module.import_well_known_method(EnvironmentMethod::Exit)?;
+    // The configured tamper response, emitted at both failure sites below.
+    let on_tamper = tamper::action_emitter(module, action)?;
 
     // `Fnv(data)` hashes all of `data`; the frame helpers slice out the body and
     // locate the stored hash. The FNV-1a-64 loop reads as a `while` over the
@@ -157,7 +170,6 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
                     slice: static Slice,
                     fnv: static Fnv,
                     to_u64: static to_u64,
-                    exit: static exit,
                 },
                 body {
                     let asm: Assembly = get_exec();
@@ -178,14 +190,13 @@ fn inject_verify(module: &mut Module) -> Result<Entry<Method>> {
                     let h: i64 = fnv(body);
                     let stored: i64 = to_u64(data, start);
                     if h == stored { return; }
-                    exit(0);
+                    raw |e| { on_tamper(e); }
                 },
                 catch |e| {
                     // A short/unreadable file or missing frame throws: fail
                     // closed, don't swallow.
                     e.pop();
-                    e.ldc_i4(0);
-                    exit.emit_call(e);
+                    on_tamper(e);
                 },
             };
         }

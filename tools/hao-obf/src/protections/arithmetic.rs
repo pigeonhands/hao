@@ -25,14 +25,34 @@ use crate::Result;
 const MAX_DEPTH: u32 = 4;
 
 /// Integer constant-to-expression mutation (see [module docs](self)).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
+#[non_exhaustive]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct Arithmetic {}
+pub struct Arithmetic {
+    max_depth: u32,
+}
+
+impl Default for Arithmetic {
+    fn default() -> Self {
+        Self {
+            max_depth: MAX_DEPTH,
+        }
+    }
+}
 
 impl Arithmetic {
-    /// An arithmetic protection with default settings.
+    /// An arithmetic protection with default settings (chains of up to four
+    /// steps per constant).
     pub fn new() -> Self {
-        Self {}
+        Self::default()
+    }
+
+    /// Set the ceiling on how many `add`/`sub`/`xor` steps each mutated constant
+    /// carries (clamped to at least 1; default 4). A larger ceiling means
+    /// longer, costlier chains.
+    pub fn max_depth(mut self, depth: u32) -> Self {
+        self.max_depth = depth.max(1);
+        self
     }
 }
 
@@ -53,7 +73,7 @@ impl Protection for Arithmetic {
             // (and never revisits the `ldc`s this protection just emitted).
             for i in (0..body.instructions.len()).rev() {
                 if let Some(Const::I4(value)) = body.instructions[i].const_value() {
-                    let mut seq = mutate_constant(&mut rng, value);
+                    let mut seq = mutate_constant_with_depth(&mut rng, value, self.max_depth);
                     // seq[0] replaces the original load; the rest follow it.
                     body.instructions[i] = seq.remove(0);
                     body.insert(i + 1, seq);
@@ -74,8 +94,22 @@ impl Protection for Arithmetic {
 ///
 /// Shared with the [`compressor`](super::compressor), which uses it to emit its
 /// decrypt key without a single plaintext `ldc.i4`.
+///
+/// Uses the default chain-length ceiling; [`mutate_constant_with_depth`] takes
+/// an explicit one.
 pub(crate) fn mutate_constant(rng: &mut Random, value: i32) -> Vec<Instruction> {
-    let depth = 1 + rng.below(MAX_DEPTH);
+    mutate_constant_with_depth(rng, value, MAX_DEPTH)
+}
+
+/// [`mutate_constant`] with the chain-length ceiling given explicitly: the chain
+/// carries `1..=max_depth` inverted steps (clamped so there is always at least
+/// one). A larger ceiling means a longer, costlier obfuscation.
+pub(crate) fn mutate_constant_with_depth(
+    rng: &mut Random,
+    value: i32,
+    max_depth: u32,
+) -> Vec<Instruction> {
+    let depth = 1 + rng.below(max_depth.max(1));
     // Peel steps off the outside, tracking the value the remaining prefix must
     // still produce; `acc` ends as the base literal to load first.
     let mut acc = value;
@@ -190,6 +224,31 @@ mod tests {
                 let seq = super::mutate_constant(&mut rng, value);
                 assert!(seq.len() >= 3, "at least ldc; ldc; op");
                 assert_eq!(eval_chain(&seq), value, "chain must reproduce {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn max_depth_bounds_the_chain_length() {
+        let mut rng = crate::rng::Random::new(0x5EED);
+        // depth 1 is deterministic: base ldc + exactly one (ldc; op) step.
+        for _ in 0..100 {
+            let seq = super::mutate_constant_with_depth(&mut rng, 4242, 1);
+            assert_eq!(seq.len(), 3, "max_depth 1 is a single-step chain");
+            assert_eq!(eval_chain(&seq), 4242);
+        }
+        // Larger ceilings allow longer chains but still stay in bounds and
+        // value-preserving. A chain of `d` steps is `1 + 2*d` instructions.
+        for max_depth in [2u32, 8, 32] {
+            for _ in 0..200 {
+                let seq = super::mutate_constant_with_depth(&mut rng, -99, max_depth);
+                let steps = (seq.len() - 1) / 2;
+                assert!(
+                    (1..=max_depth as usize).contains(&steps),
+                    "steps {steps} within 1..={max_depth}"
+                );
+                assert_eq!(seq.len(), 1 + 2 * steps, "ldc base then (ldc; op) per step");
+                assert_eq!(eval_chain(&seq), -99);
             }
         }
     }
