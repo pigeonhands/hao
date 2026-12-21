@@ -476,12 +476,26 @@ and type, `null` first, and strings in culture order (digits before letters, cas
 lowercase first). That order is modeled for ASCII letters and digits, and a key with any other
 character stops the run.
 
-`ToList`, `ToArray`, `ToDictionary`, `Count`, `Any`, `All`, `First`, `FirstOrDefault` and `Sum`
-run the query as far as they need: `First` stops at the first match. `Count()` and `Any()` take
-the shortcuts .NET takes: `Count()` doesn't compute ordering keys, and `Any()` without a `Where`
-reads only the source's length. `First` of nothing throws `InvalidOperationException` ("Sequence
-contains no elements"), and an exception thrown inside a lambda leaves the operator for the
-caller's `catch`.
+`Reverse`, `Skip` and `Take` are deferred too: `Reverse` reads its whole source when first
+enumerated, then yields it backwards, and `Take` stops reading once it has its count. `Skip` and
+`Take` of a query with a `Where` or `Select` stop the run, since .NET's partitions can skip the
+selector for the elements they drop.
+
+`ToList`, `ToArray`, `ToDictionary`, `Count`, `LongCount`, `Any`, `All`, `Contains`, `First`,
+`FirstOrDefault`, `Min`, `Max` and `Sum` (of `int`, `long` and `double`) run the query as far as
+they need: `First` and `Contains` stop at the first match. `Count()` and `Any()` take the
+shortcuts .NET takes: `Count()` of an ordering (or a reversal) doesn't compute its keys, unless a
+`Where` or `Select` after it sees the elements in order, and `Any()` without a `Where` reads only
+the source's length. `Min` and `Max` compare as `Comparer<T>.Default` does, skipping `null`s of a
+reference type. `Last`, `LastOrDefault`, `ElementAt` and `ElementAtOrDefault` read a sequence
+that runs no lambda; over a query with one they stop the run, since .NET calls a `Select`'s
+selector only for the element it returns and tests a `Where` from the end.
+
+`First`, `Last`, `Min` and `Max` of nothing throw `InvalidOperationException` ("Sequence contains
+no elements"), `ElementAt` past the end throws `ArgumentOutOfRangeException`, and an exception
+thrown inside a lambda leaves the operator for the caller's `catch`. A `long` `Sum` that
+overflows stops the run (.NET sums arrays in vector lanes, which can pass an overflow a
+sequential sum throws on).
 
 ## Threading
 

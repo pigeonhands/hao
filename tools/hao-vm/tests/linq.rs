@@ -345,3 +345,169 @@ fn order_by_computes_every_key_then_sorts_stably() {
     assert_eq!(items, Some(expected));
     assert_eq!(trace, [203, 201, 202, 201]);
 }
+
+/// A step of a query over `List<int>`.
+#[derive(Clone, Copy)]
+enum Step {
+    Where,
+    Select,
+    OrderBy,
+    Reverse,
+    Skip(i32),
+    Take(i32),
+    /// A terminal operator with no argument.
+    Then(EnumerableMethod),
+    /// A terminal operator with an `int` argument.
+    ThenWith(EnumerableMethod, i32),
+}
+
+/// `new List<int> { values… }` through `steps`; the result and the trace.
+fn chain(values: &[i32], steps: &[Step]) -> (Option<Value>, Vec<i32>) {
+    let mut f = fixture();
+    let int = [TypeSig::INT32];
+    let pair = [TypeSig::INT32, TypeSig::INT32];
+    let calls: Vec<_> = steps
+        .iter()
+        .map(|step| match *step {
+            Step::Where => (f.linq(EnumerableMethod::Where, &int), Some(f.even()), None),
+            Step::Select => (
+                f.linq(EnumerableMethod::Select, &pair),
+                Some(f.tenfold()),
+                None,
+            ),
+            Step::OrderBy => (
+                f.linq(EnumerableMethod::OrderBy, &pair),
+                Some(f.negated()),
+                None,
+            ),
+            Step::Reverse => (f.linq(EnumerableMethod::Reverse, &int), None, None),
+            Step::Skip(n) => (f.linq(EnumerableMethod::Skip, &int), None, Some(n)),
+            Step::Take(n) => (f.linq(EnumerableMethod::Take, &int), None, Some(n)),
+            Step::Then(method) => (f.linq(method, &int), None, None),
+            Step::ThenWith(method, n) => (f.linq(method, &int), None, Some(n)),
+        })
+        .collect();
+    f.run(TypeSig::OBJECT, |e| {
+        f.list(e, values);
+        for ((call, lambda, argument), step) in calls.into_iter().zip(steps) {
+            if let Some(lambda) = lambda {
+                let ctor = match step {
+                    Step::Where => &f.predicate_ctor,
+                    _ => &f.function_ctor,
+                };
+                Fixture::delegate(e, ctor, &lambda);
+            }
+            if let Some(argument) = argument {
+                e.ldc_i4(argument);
+            }
+            e.call(call);
+        }
+        e.ret();
+    })
+}
+
+fn items(value: Option<Value>) -> Option<Vec<i32>> {
+    value?
+        .with_native(|l: &hao_vm::List| l.items.clone())?
+        .into_iter()
+        .map(|v| v.as_i32())
+        .collect()
+}
+
+const SOURCE: [i32; 4] = [3, 1, 2, 4];
+
+/// The traces .NET 9 prints for `new List<int> { 3, 1, 2, 4 }` through the
+/// same operators: an ordering computes its keys only when the elements it
+/// orders are read, and a `Where` after it sees them in order.
+#[test]
+fn counting_runs_an_ordering_only_where_dotnet_does() {
+    use EnumerableMethod as E;
+    use Step::*;
+    let (value, trace) = chain(&SOURCE, &[OrderBy, Take(2), Then(E::Count)]);
+    assert_eq!((value, trace), (Some(Value::I32(2)), vec![]));
+
+    let (value, trace) = chain(&SOURCE, &[OrderBy, Where, Then(E::Count)]);
+    assert_eq!(value, Some(Value::I32(2)));
+    assert_eq!(trace, [203, 201, 202, 204, 4, 3, 2, 1]);
+
+    let (value, trace) = chain(&SOURCE, &[OrderBy, Take(2), Then(E::ToList)]);
+    assert_eq!(items(value), Some(vec![4, 3]));
+    assert_eq!(trace, [203, 201, 202, 204]);
+
+    // Skipping past the end reads nothing, so computes no key.
+    let (value, trace) = chain(&SOURCE, &[OrderBy, Skip(10), Then(E::ToList)]);
+    assert_eq!(items(value), Some(vec![]));
+    assert_eq!(trace, Vec::<i32>::new());
+}
+
+#[test]
+fn reverse_reads_its_whole_source_first() {
+    use EnumerableMethod as E;
+    use Step::*;
+    let (value, trace) = chain(&SOURCE, &[Where, Reverse, Then(E::ToList)]);
+    assert_eq!(items(value), Some(vec![4, 2]));
+    assert_eq!(trace, [3, 1, 2, 4]);
+
+    let (value, trace) = chain(&SOURCE, &[Where, Reverse, Then(E::Count)]);
+    assert_eq!((value, trace), (Some(Value::I32(2)), vec![3, 1, 2, 4]));
+
+    // A `Where` after the reversal tests the elements backwards.
+    let (value, trace) = chain(&SOURCE, &[Reverse, Where, Then(E::Count)]);
+    assert_eq!((value, trace), (Some(Value::I32(2)), vec![4, 2, 1, 3]));
+
+    // `Any()` with no `Where` reads only the length.
+    let (value, trace) = chain(&SOURCE, &[Select, Reverse, Then(E::Any)]);
+    assert_eq!((value, trace), (Some(Value::I32(1)), vec![]));
+
+    let (value, _) = chain(&SOURCE, &[Skip(1), Take(2), Reverse, Then(E::ToList)]);
+    assert_eq!(items(value), Some(vec![2, 1]));
+}
+
+#[test]
+fn scalar_operators_over_queries() {
+    use EnumerableMethod as E;
+    use Step::*;
+    let (value, trace) = chain(&SOURCE, &[Select, Then(E::LongCount)]);
+    assert_eq!(
+        (value, trace),
+        (Some(Value::I64(4)), vec![103, 101, 102, 104])
+    );
+
+    // `Contains` stops at the first match; an ordering sorts first.
+    let (value, trace) = chain(&SOURCE, &[Select, ThenWith(E::Contains, 20)]);
+    assert_eq!((value, trace), (Some(Value::I32(1)), vec![103, 101, 102]));
+    let (value, trace) = chain(&SOURCE, &[OrderBy, ThenWith(E::Contains, 2)]);
+    assert_eq!(
+        (value, trace),
+        (Some(Value::I32(1)), vec![203, 201, 202, 204])
+    );
+
+    let (value, trace) = chain(&SOURCE, &[Select, Then(E::Min)]);
+    assert_eq!(
+        (value, trace),
+        (Some(Value::I32(10)), vec![103, 101, 102, 104])
+    );
+    let (value, _) = chain(&SOURCE, &[Then(E::Max)]);
+    assert_eq!(value, Some(Value::I32(4)));
+    let (value, _) = chain(&SOURCE, &[ThenWith(E::ElementAt, 2)]);
+    assert_eq!(value, Some(Value::I32(2)));
+}
+
+/// .NET calls a `Select`'s selector only for the last element (`Select.Last`
+/// prints `[104]`) and tests a `Where` from the end, and its partitions can
+/// skip a selector for the elements they drop: those bail rather than run
+/// the lambdas in another order.
+#[test]
+fn operators_dotnet_optimizes_around_lambdas_bail() {
+    use EnumerableMethod as E;
+    use Step::*;
+    for steps in [
+        &[Select, Then(E::Last)][..],
+        &[Where, Then(E::Last)],
+        &[Where, ThenWith(E::ElementAt, 0)],
+        &[Select, Skip(1), Then(E::ToList)],
+        &[Where, Take(1), Then(E::ToList)],
+    ] {
+        assert_eq!(chain(&SOURCE, steps).0, None);
+    }
+}

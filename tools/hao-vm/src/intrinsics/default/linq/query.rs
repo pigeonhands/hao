@@ -2,7 +2,9 @@
 //! element at a time as it is enumerated, so each delegate runs when .NET
 //! would run it (interleaved with the loop that consumes the query). An
 //! `OrderBy` reads its whole source when first enumerated, computes every
-//! key, then yields the elements in key order.
+//! key, then yields the elements in key order; a `Reverse` reads its whole
+//! source, then yields it backwards; `Skip` and `Take` read their source as
+//! far as they need.
 
 use std::cmp::Ordering;
 
@@ -41,6 +43,15 @@ enum Source {
     Ordered {
         inner: Box<Query>,
         keys: Vec<SortKey>,
+    },
+    /// `Reverse()` of a query.
+    Reversed { inner: Box<Query> },
+    /// `Skip`/`Take` of a query that runs no `Where` or `Select`: its first
+    /// `skip` elements dropped, then at most `take` of the rest.
+    Partition {
+        inner: Box<Query>,
+        skip: usize,
+        take: Option<usize>,
     },
 }
 
@@ -92,30 +103,67 @@ impl Query {
     /// Whether running it calls a predicate, which may drop elements.
     fn filters(&self) -> bool {
         let inner = match &self.source {
-            Source::Ordered { inner, .. } => inner.filters(),
+            Source::Ordered { inner, .. }
+            | Source::Reversed { inner }
+            | Source::Partition { inner, .. } => inner.filters(),
             Source::Sequence(_) => false,
         };
         inner || self.stages.iter().any(|s| matches!(s, Stage::Where(_)))
     }
 
-    /// The same query without its orderings, which don't change how many
-    /// elements it has.
+    /// Whether running it calls any delegate: a `Where`, a `Select` or an
+    /// ordering key.
+    fn runs_delegates(&self) -> bool {
+        let inner = match &self.source {
+            Source::Ordered { .. } => true,
+            Source::Reversed { inner } | Source::Partition { inner, .. } => inner.runs_delegates(),
+            Source::Sequence(_) => false,
+        };
+        inner || !self.stages.is_empty()
+    }
+
+    /// Whether it has a `Where` or `Select` stage, at any depth.
+    fn has_stages(&self) -> bool {
+        let inner = match &self.source {
+            Source::Ordered { inner, .. }
+            | Source::Reversed { inner }
+            | Source::Partition { inner, .. } => inner.has_stages(),
+            Source::Sequence(_) => false,
+        };
+        inner || !self.stages.is_empty()
+    }
+
+    /// The query `Count()` runs: an ordering or a reversal it ends with
+    /// doesn't change how many elements it has, so .NET counts what it
+    /// orders or reverses without running its keys. An ordering followed by
+    /// more stages runs, since those see the elements in order.
     fn unordered(&self) -> Query {
+        if !self.stages.is_empty() {
+            return self.clone();
+        }
         match &self.source {
-            Source::Ordered { inner, .. } => {
-                let mut query = inner.unordered();
-                query.stages.extend(self.stages.iter().cloned());
-                query
-            }
+            Source::Ordered { inner, .. } | Source::Reversed { inner } => inner.unordered(),
+            Source::Partition { inner, skip, take } => Query {
+                source: Source::Partition {
+                    inner: Box::new(inner.unordered()),
+                    skip: *skip,
+                    take: *take,
+                },
+                stages: Vec::new(),
+            },
             Source::Sequence(_) => self.clone(),
         }
     }
 
     /// The number of elements of the sequence it reads, without running
-    /// anything.
+    /// anything (its `Where` stages aside, which may drop some).
     fn source_len(&self) -> Option<usize> {
         match &self.source {
-            Source::Ordered { inner, .. } => inner.source_len(),
+            Source::Ordered { inner, .. } | Source::Reversed { inner } => inner.source_len(),
+            Source::Partition { inner, skip, take } => {
+                let len = inner.source_len()?.saturating_sub(*skip);
+                Some(take.map_or(len, |take| len.min(take)))
+            }
             Source::Sequence(Value::Array(a)) => Some(a.borrow().len()),
             Source::Sequence(Value::Native(n)) => n.collection(|c| c.items().len()),
             Source::Sequence(_) => None,
@@ -142,6 +190,28 @@ impl Query {
             Source::Ordered { inner, keys } => Cursor::Ordered {
                 inner: Box::new(inner.start()?),
                 keys: keys.clone(),
+            },
+            Source::Reversed { inner } => Cursor::Reversed {
+                inner: Box::new(inner.start()?),
+            },
+            // Nothing to yield: .NET reads none of the source (an ordering
+            // computes no keys).
+            Source::Partition { take: Some(0), .. } => Cursor::Buffered {
+                items: Vec::new(),
+                index: 0,
+            },
+            Source::Partition { inner, skip, .. }
+                if inner.source_len().is_some_and(|len| len <= *skip) =>
+            {
+                Cursor::Buffered {
+                    items: Vec::new(),
+                    index: 0,
+                }
+            }
+            Source::Partition { inner, skip, take } => Cursor::Partition {
+                inner: Box::new(inner.start()?),
+                skip: *skip,
+                remaining: *take,
             },
         };
         Ok(Run {
@@ -171,6 +241,53 @@ pub(crate) fn order_by(source: &Value, key: SortKey) -> Result<Value, Stop> {
     .into_value())
 }
 
+/// `source.Reverse()`.
+pub(crate) fn reverse(source: &Value) -> Result<Value, Stop> {
+    let inner = source_query(source)?;
+    Ok(Query {
+        source: Source::Reversed {
+            inner: Box::new(inner),
+        },
+        stages: Vec::new(),
+    }
+    .into_value())
+}
+
+/// `source.Skip(skip)` or `source.Take(take)`. Over a query with a `Where`
+/// or `Select`, .NET's partitions may skip running a selector for the
+/// elements they drop, which isn't modeled.
+pub(crate) fn partition(source: &Value, skip: usize, take: Option<usize>) -> Result<Value, Stop> {
+    let inner = source_query(source)?;
+    if inner.has_stages() {
+        return Err(Stop::Unevaluable);
+    }
+    Ok(Query {
+        source: Source::Partition {
+            inner: Box::new(inner),
+            skip,
+            take,
+        },
+        stages: Vec::new(),
+    }
+    .into_value())
+}
+
+/// The elements of `source` when reading them runs no delegate (an array, a
+/// modeled collection, or a query of `Skip`/`Take`/`Reverse` over one);
+/// `Unevaluable` otherwise, for the operators whose delegate calls .NET
+/// optimizes in ways not modeled (`Last` of a `Select` calls its selector
+/// once, and of a `Where` tests from the end).
+pub(crate) fn delegate_free_items(
+    source: &Value,
+    call: &mut IntrinsicCall<'_>,
+) -> Result<Vec<Value>, Stop> {
+    let query = source_query(source)?;
+    if query.runs_delegates() {
+        return Err(Stop::Unevaluable);
+    }
+    query.start()?.drain(call)
+}
+
 /// `ordered.ThenBy(key)` or `ThenByDescending`: a further key for the
 /// elements the earlier ones leave tied.
 pub(crate) fn then_by(ordered: &Value, key: SortKey) -> Result<Value, Stop> {
@@ -198,8 +315,17 @@ enum Cursor {
     },
     /// An ordered query not read yet.
     Ordered { inner: Box<Run>, keys: Vec<SortKey> },
-    /// The elements of an ordered query, sorted.
-    Sorted { items: Vec<Value>, index: usize },
+    /// A reversed query not read yet.
+    Reversed { inner: Box<Run> },
+    /// A partition: `skip` elements still to drop, then `remaining` to yield.
+    Partition {
+        inner: Box<Run>,
+        skip: usize,
+        remaining: Option<usize>,
+    },
+    /// Elements already read: an ordered query's sorted, a reversed one's
+    /// backwards.
+    Buffered { items: Vec<Value>, index: usize },
 }
 
 impl Cursor {
@@ -225,10 +351,37 @@ impl Cursor {
             }
             Cursor::Ordered { inner, keys } => {
                 let items = sorted(inner.drain(call)?, keys, call)?;
-                *self = Cursor::Sorted { items, index: 0 };
+                *self = Cursor::Buffered { items, index: 0 };
                 self.next(call)
             }
-            Cursor::Sorted { items, index } => {
+            Cursor::Reversed { inner } => {
+                let mut items = inner.drain(call)?;
+                items.reverse();
+                *self = Cursor::Buffered { items, index: 0 };
+                self.next(call)
+            }
+            Cursor::Partition {
+                inner,
+                skip,
+                remaining,
+            } => {
+                // `Take` stops reading its source once it has its count.
+                if *remaining == Some(0) {
+                    return Ok(None);
+                }
+                while *skip > 0 {
+                    if inner.next(call)?.is_none() {
+                        return Ok(None);
+                    }
+                    *skip -= 1;
+                }
+                let item = inner.next(call)?;
+                if let (Some(_), Some(remaining)) = (&item, remaining) {
+                    *remaining -= 1;
+                }
+                Ok(item)
+            }
+            Cursor::Buffered { items, index } => {
                 let item = items.get(*index).cloned();
                 *index += usize::from(item.is_some());
                 Ok(item)
