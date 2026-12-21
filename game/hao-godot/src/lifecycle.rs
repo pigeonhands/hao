@@ -41,10 +41,16 @@ static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static SCENE_TREE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SCENE_TREE_PATCHED: AtomicBool = AtomicBool::new(false);
 static TICK_LOGGED: AtomicBool = AtomicBool::new(false);
-/// Address hooked by [`start_pump`]; 0 while no native pump is installed.
+/// Address hooked by [`start_pump`], [`SCENE_TREE_PUMP`] for the hook on
+/// `SceneTree`, or 0 while no native pump is installed.
 static NATIVE_PUMP_ADDR: AtomicUsize = AtomicUsize::new(0);
 /// Godot's main thread, recorded by the first [`tick`].
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
+/// Claims [`NATIVE_PUMP_ADDR`] for the hook that names its method. No method is
+/// at this address.
+#[cfg(target_arch = "x86_64")]
+const SCENE_TREE_PUMP: usize = 1;
 
 use crate::engine::GodotType;
 
@@ -182,9 +188,9 @@ fn deferred_native_hook() {
                 Ok(rt) => match SCENE_TREE_INVOKE.resolve(rt) {
                     Ok(ptr) => {
                         diag(&format!("resolved at {ptr:#x} after {i} attempts"));
-                        match start_pump(ptr) {
+                        match hook_scene_tree_method(rt) {
                             Ok(()) => diag("native hook installed!"),
-                            Err(e) => diag(&format!("start_pump failed: {e}")),
+                            Err(e) => diag(&format!("native hook failed: {e}")),
                         }
                         return;
                     }
@@ -208,13 +214,43 @@ fn deferred_native_hook() {
 /// Ensures the SceneTree lifecycle pump is running after CLR attach.
 ///
 /// Does nothing when the IL rewrite from [`hook_scene_tree`] already
-/// installed the pump. Otherwise, if GodotSharp is loaded, hooks the JIT'd
-/// method natively. If it isn't loaded yet and the IL rewrite is still
+/// installed the pump. Otherwise, if GodotSharp is loaded, hooks the compiled
+/// method with [`Runtime::hook_method`](hao_runtime::Runtime::hook_method), so
+/// callbacks run outside managed code as they do from the rewrite. If it isn't loaded yet and the IL rewrite is still
 /// pending (the `LD_PRELOAD` path on unix), returns `Ok` and leaves the
 /// pump to the rewrite.
 #[cfg(target_arch = "x86_64")]
 pub fn ensure_scene_tree_pump(runtime: &hao_runtime::Runtime) -> hao_runtime::Result<()> {
-    ensure_scene_tree_pump_with(|| SCENE_TREE_INVOKE.resolve(runtime), start_pump)
+    ensure_scene_tree_pump_with(
+        || SCENE_TREE_INVOKE.resolve(runtime),
+        || hook_scene_tree_method(runtime),
+    )
+}
+
+/// Hooks `SceneTree.InvokeGodotClassMethod(in godot_string_name method,
+/// NativeVariantPtrArgs args, out godot_variant ret)` to run [`tick`] before it.
+#[cfg(target_arch = "x86_64")]
+fn hook_scene_tree_method(runtime: &hao_runtime::Runtime) -> hao_runtime::Result<()> {
+    use hao_runtime::{ClrObject, Original};
+    use std::ffi::c_void;
+
+    install_native_pump(SCENE_TREE_PUMP, || {
+        runtime.hook_method(
+            GodotType::SceneTree.module(),
+            GodotType::SceneTree.full_name(),
+            "InvokeGodotClassMethod",
+            |this: ClrObject,
+             method: *mut c_void,
+             args: *mut c_void,
+             ret: *mut c_void,
+             original: Original<_, bool>| {
+                tick();
+                original.call((this, method, args, ret))
+            },
+        )?;
+        tracing::info!("lifecycle: hooked SceneTree.InvokeGodotClassMethod");
+        Ok(())
+    })
 }
 
 /// [`ensure_scene_tree_pump`] with the method resolution and the native
@@ -222,7 +258,7 @@ pub fn ensure_scene_tree_pump(runtime: &hao_runtime::Runtime) -> hao_runtime::Re
 #[cfg(target_arch = "x86_64")]
 fn ensure_scene_tree_pump_with(
     resolve_method: impl FnOnce() -> hao_runtime::Result<usize>,
-    install_native_pump: impl FnOnce(usize) -> hao_runtime::Result<()>,
+    install_native_pump: impl FnOnce() -> hao_runtime::Result<()>,
 ) -> hao_runtime::Result<()> {
     if !SCENE_TREE_REQUESTED.load(Ordering::SeqCst) || SCENE_TREE_PATCHED.load(Ordering::SeqCst) {
         return Ok(());
@@ -243,7 +279,7 @@ fn ensure_scene_tree_pump_with(
         return Ok(());
     }
     tracing::info!("lifecycle: resolved SceneTree.InvokeGodotClassMethod at {ptr:#x}");
-    install_native_pump(ptr)
+    install_native_pump()
 }
 
 // ── Path B: IL rewrite (game-specific) ────────────────────────────────
@@ -302,6 +338,13 @@ pub extern "C" fn hao_godot_tick() {
 /// Hooks a JIT'd native function at `addr` and uses it as the per-frame
 /// pump. The function must run on the game's main thread every frame.
 ///
+/// The hook knows only an address, so it can't build what
+/// [`Runtime::hook_method`](hao_runtime::Runtime::hook_method) does for a named
+/// method: callbacks run in cooperative GC mode, in a frame the GC can't see
+/// past. A callback that allocates managed objects, or waits for another
+/// thread, can leave the game with stale references. The function may take up
+/// to six integer or pointer arguments.
+///
 /// Prefer [`hook_scene_tree`] unless you need to hook a specific method.
 /// Call after the CLR is attached and you have resolved a suitable method
 /// via [`Runtime::method_pointer_from_loaded`](hao_runtime::Runtime::method_pointer_from_loaded).
@@ -310,36 +353,54 @@ pub extern "C" fn hao_godot_tick() {
 /// the same `addr` does nothing, and with a different one is an error.
 #[cfg(target_arch = "x86_64")]
 pub fn start_pump(addr: usize) -> hao_runtime::Result<()> {
+    install_native_pump(addr, || {
+        let mut hook = unsafe { hooking::Hook::create(addr as *mut u8, pump_detour as *mut u8) }
+            .map_err(|e| hao_runtime::Error::Other(format!("lifecycle hook failed: {e:?}")))?;
+        unsafe { hook.apply_hook() }.map_err(|e| {
+            hao_runtime::Error::Other(format!("applying lifecycle hook failed: {e:?}"))
+        })?;
+        // Leak the hook — it stays active for the process lifetime.
+        std::mem::forget(hook);
+        tracing::info!("lifecycle: pump hook installed at {addr:#x}");
+        Ok(())
+    })
+}
+
+/// Runs `install` unless a native pump is already installed: does nothing when
+/// it is the one `pump` identifies, and fails when it is another.
+#[cfg(target_arch = "x86_64")]
+fn install_native_pump(
+    pump: usize,
+    install: impl FnOnce() -> hao_runtime::Result<()>,
+) -> hao_runtime::Result<()> {
     if let Err(installed) =
-        NATIVE_PUMP_ADDR.compare_exchange(0, addr, Ordering::SeqCst, Ordering::SeqCst)
+        NATIVE_PUMP_ADDR.compare_exchange(0, pump, Ordering::SeqCst, Ordering::SeqCst)
     {
-        if installed == addr {
-            tracing::debug!("lifecycle: pump hook already installed at {addr:#x}");
+        if installed == pump {
+            tracing::debug!("lifecycle: this pump hook is already installed");
             return Ok(());
         }
-        return Err(hao_runtime::Error::Other(format!(
-            "lifecycle: pump hook already installed at {installed:#x}, not hooking {addr:#x}"
-        )));
+        return Err(hao_runtime::Error::Other(
+            "lifecycle: a pump hook is already installed on another method".into(),
+        ));
     }
-    let release_claim = |e: String| {
-        NATIVE_PUMP_ADDR.store(0, Ordering::SeqCst);
-        hao_runtime::Error::Other(e)
-    };
-    let mut hook = unsafe { hooking::Hook::create(addr as *mut u8, pump_detour as *mut u8) }
-        .map_err(|e| release_claim(format!("lifecycle hook failed: {e:?}")))?;
-    unsafe { hook.apply_hook() }
-        .map_err(|e| release_claim(format!("applying lifecycle hook failed: {e:?}")))?;
-
-    // Leak the hook — it stays active for the process lifetime.
-    std::mem::forget(hook);
+    install().inspect_err(|_| NATIVE_PUMP_ADDR.store(0, Ordering::SeqCst))?;
     PUMP_ACTIVE.store(true, Ordering::SeqCst);
-    tracing::info!("lifecycle: pump hook installed at {addr:#x}");
     Ok(())
 }
 
+/// Takes and passes on every integer argument register, whether or not the
+/// hooked method uses it.
 #[cfg(target_arch = "x86_64")]
-unsafe extern "C" fn pump_detour(this: usize, a: usize, b: usize, c: usize) -> usize {
-    let original: unsafe extern "C" fn(usize, usize, usize, usize) -> usize =
+unsafe extern "C" fn pump_detour(
+    this: usize,
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+    e: usize,
+) -> usize {
+    let original: unsafe extern "C" fn(usize, usize, usize, usize, usize, usize) -> usize =
         std::mem::transmute(hooking::original_function_ptr().unwrap());
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -350,7 +411,7 @@ unsafe extern "C" fn pump_detour(this: usize, a: usize, b: usize, c: usize) -> u
         let _cooperative = unsafe { hao_runtime::gc_mode::CooperativeScope::enter() };
         tick();
     }
-    unsafe { original(this, a, b, c) }
+    unsafe { original(this, a, b, c, d, e) }
 }
 
 #[cfg(all(test, target_arch = "x86_64"))]
@@ -361,9 +422,9 @@ mod tests {
 
     /// Stands in for a JIT'd per-frame method: long enough to hook.
     #[inline(never)]
-    extern "C" fn fake_frame(a: usize, b: usize, c: usize, d: usize) -> usize {
+    extern "C" fn fake_frame(a: usize, b: usize, c: usize, d: usize, e: usize) -> usize {
         let mut acc = std::hint::black_box(a);
-        for value in [b, c, d] {
+        for value in [b, c, d, e] {
             acc = acc.wrapping_mul(31).rotate_left(7) ^ std::hint::black_box(value);
         }
         acc
@@ -381,7 +442,7 @@ mod tests {
         mark_scene_tree_patched();
         ensure_scene_tree_pump_with(
             || panic!("resolved the method although the IL rewrite installed the pump"),
-            |_| panic!("installed a native hook although the IL rewrite installed the pump"),
+            || panic!("installed a native hook although the IL rewrite installed the pump"),
         )
         .unwrap();
         hao_godot_tick();
@@ -394,12 +455,12 @@ mod tests {
         assert!(start_pump(frame_addr + 1).is_err());
         let expected = {
             let mut acc = 1usize;
-            for value in [2usize, 3, 4] {
+            for value in [2usize, 3, 4, 5] {
                 acc = acc.wrapping_mul(31).rotate_left(7) ^ value;
             }
             acc
         };
-        assert_eq!(fake_frame(1, 2, 3, 4), expected);
+        assert_eq!(fake_frame(1, 2, 3, 4, 5), expected);
         assert_eq!(TICKS.load(Ordering::SeqCst), 2);
 
         // The pump ran on this thread, so `call` runs inline instead of
