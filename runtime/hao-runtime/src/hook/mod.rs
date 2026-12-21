@@ -61,6 +61,12 @@ use recompilation::KeepCode;
 use signature::TargetSignature;
 use stub::CallOriginal;
 
+/// Writes hooks to the runtime's own code pages, by making them writable for a
+/// moment. The runtime writes new code to these pages through writable views of
+/// its own, which come and go. The default patcher would write through such a
+/// view when it finds one, and crash or lose the write when it goes.
+static IN_PLACE: hooking::patch::ProtectPatcher = hooking::patch::ProtectPatcher::new();
+
 /// An applied method hook. Dropping it leaves the hook in place; call
 /// [`remove`](Self::remove) to restore the method's original code.
 pub struct MethodHook {
@@ -196,6 +202,7 @@ impl<'a> Target<'a> {
 
     fn create_hook(&self, body: usize, destination: *mut u8) -> Result<hooking::Hook<'static>> {
         unsafe { hooking::Hook::create(body as *mut u8, destination) }
+            .and_then(|hook| hooking::Hook::try_new(hook.data, &IN_PLACE))
             .map_err(|e| Error::Other(format!("creating hook for {}: {e:?}", self.name)))
     }
 
