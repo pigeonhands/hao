@@ -1,4 +1,8 @@
 use super::*;
+use crate::dotnet::{
+    entries::TypeDefOrRef,
+    signature::{MethodSig, TypeSig},
+};
 
 /// Builds a method body with forward branch labels and try blocks.
 ///
