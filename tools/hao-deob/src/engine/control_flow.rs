@@ -27,6 +27,8 @@
 
 use std::collections::HashMap;
 
+use hao::dotnet::il::SlotAccess;
+
 use crate::prelude::*;
 
 /// Unflattens every recognizable switch dispatcher in `blocks`. Returns whether
@@ -41,21 +43,21 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
     for disp in dispatchers {
         // Rewiring a predecessor straight to its case skips the dispatcher's
         // prefix, which is sound only when the prefix just computes the index.
-        if !prefix_only_computes_index(&blocks.blocks[disp]) {
+        if !prefix_only_computes_index(&blocks[disp]) {
             continue;
         }
-        let cases = blocks.blocks[disp].targets.clone();
+        let cases = blocks[disp].targets().to_vec();
         // The state register the dispatcher switches on, and its compile-time
         // value on entry to each block (for the keyed transition, whose index
         // depends on the state a fragment was entered with).
-        let state_local = dispatcher_state_local(&blocks.blocks[disp]);
+        let state_local = dispatcher_state_local(&blocks[disp]);
         let entry_state = match state_local {
             Some(sl) => propagate_state(blocks, disp, sl, &mut emu),
             None => HashMap::new(),
         };
         // Predecessors as of the start of this dispatcher's pass; rewiring one
         // does not affect another's edge to the same dispatcher.
-        let preds = blocks.blocks[disp].sources.clone();
+        let preds = blocks.predecessors(disp).to_vec();
         for p in preds {
             if p == disp {
                 continue;
@@ -65,14 +67,11 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
                 continue;
             };
             if let Some(&target) = cases.get(k) {
-                if rewire(&mut blocks.blocks[p], disp, target) {
+                if blocks.redirect_edge(p, disp, target) {
                     changed = true;
                 }
             }
         }
-    }
-    if changed {
-        blocks.recompute_sources();
     }
     changed
 }
@@ -80,11 +79,8 @@ pub fn unflatten(blocks: &mut Blocks) -> bool {
 /// Every block ending in a `switch` (the dispatchers).
 fn find_dispatchers(blocks: &Blocks) -> Vec<BlockId> {
     blocks
-        .blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| b.instructions.last().map(|i| i.opcode) == Some(OpCode::Switch))
-        .map(|(i, _)| i)
+        .block_ids()
+        .filter(|&id| blocks[id].instructions.last().map(|i| i.opcode) == Some(OpCode::Switch))
         .collect()
 }
 
@@ -113,7 +109,7 @@ fn dispatch_index(
     if let (Some(sl), Some(v)) = (state_local, seed) {
         e.set_local(sl as usize, Value::I32(v));
     }
-    for insn in &blocks.blocks[p].instructions {
+    for insn in &blocks[p].instructions {
         e.emulate(insn);
     }
     dispatch_selector(blocks, disp, e)
@@ -132,7 +128,7 @@ fn reset(e: &mut Emulator, num_locals: usize) {
 /// Emulates the dispatcher's prefix (everything up to its trailing `switch`) on
 /// `e`, returning the switch index it would feed, if statically known.
 fn dispatch_selector(blocks: &Blocks, disp: BlockId, e: &mut Emulator) -> Option<usize> {
-    let prefix = &blocks.blocks[disp].instructions;
+    let prefix = &blocks[disp].instructions;
     for insn in &prefix[..prefix.len() - 1] {
         e.emulate(insn);
     }
@@ -143,22 +139,12 @@ fn dispatch_selector(blocks: &Blocks, disp: BlockId, e: &mut Emulator) -> Option
 /// recognized shapes the state register is loaded first — `ldloc state; [ldc
 /// mask; xor;] switch`). `None` if the dispatcher loads no local.
 fn dispatcher_state_local(disp: &Block) -> Option<u16> {
-    disp.instructions.iter().find_map(loaded_local)
-}
-
-/// The local index an instruction loads, if it is an `ldloc`.
-fn loaded_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldloc_0 => Some(0),
-        OpCode::Ldloc_1 => Some(1),
-        OpCode::Ldloc_2 => Some(2),
-        OpCode::Ldloc_3 => Some(3),
-        OpCode::Ldloc | OpCode::Ldloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
+    disp.instructions
+        .iter()
+        .find_map(|insn| match insn.local_access() {
+            Some((SlotAccess::Load, local)) => Some(local),
             _ => None,
-        },
-        _ => None,
-    }
+        })
 }
 
 /// Whether everything before a dispatcher's `switch` only computes the index:
@@ -172,7 +158,8 @@ fn prefix_only_computes_index(disp: &Block) -> bool {
     };
     let mut depth: i64 = 0;
     for insn in prefix {
-        if !is_index_computation(insn.opcode) {
+        // Loads, constants, `dup`/`pop`, and operators that cannot throw.
+        if !insn.opcode.is_pure() {
             return false;
         }
         let (pop, push) = insn.stack_delta(false);
@@ -183,69 +170,6 @@ fn prefix_only_computes_index(disp: &Block) -> bool {
         depth += i64::from(push.max(0));
     }
     depth == 1
-}
-
-/// The opcodes a dispatcher prefix may use to compute its index: loads,
-/// constants, `dup`/`pop`, and arithmetic, bitwise and comparison operators
-/// that cannot throw.
-fn is_index_computation(opcode: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        opcode,
-        Nop | Ldloc_0
-            | Ldloc_1
-            | Ldloc_2
-            | Ldloc_3
-            | Ldloc
-            | Ldloc_S
-            | Ldarg_0
-            | Ldarg_1
-            | Ldarg_2
-            | Ldarg_3
-            | Ldarg
-            | Ldarg_S
-            | Ldc_I4_M1
-            | Ldc_I4_0
-            | Ldc_I4_1
-            | Ldc_I4_2
-            | Ldc_I4_3
-            | Ldc_I4_4
-            | Ldc_I4_5
-            | Ldc_I4_6
-            | Ldc_I4_7
-            | Ldc_I4_8
-            | Ldc_I4_S
-            | Ldc_I4
-            | Ldc_I8
-            | Ldstr
-            | Ldnull
-            | Dup
-            | Pop
-            | Add
-            | Sub
-            | Mul
-            | And
-            | Or
-            | Xor
-            | Not
-            | Neg
-            | Shl
-            | Shr
-            | Shr_Un
-            | Ceq
-            | Cgt
-            | Cgt_Un
-            | Clt
-            | Clt_Un
-            | Conv_I1
-            | Conv_I2
-            | Conv_I4
-            | Conv_I8
-            | Conv_U1
-            | Conv_U2
-            | Conv_U4
-            | Conv_U8
-    )
 }
 
 /// The dispatcher's state register on entry to a block, as far as the
@@ -305,14 +229,14 @@ fn propagate_state(
     state_local: u16,
     e: &mut Emulator,
 ) -> HashMap<BlockId, i32> {
-    let n = blocks.blocks.len();
+    let n = blocks.len();
     let mut entry_of: HashMap<BlockId, EntryState> = HashMap::new();
     let mut work: Vec<BlockId> = Vec::new();
     let arrive = |block: BlockId,
                   state: EntryState,
                   entry_of: &mut HashMap<BlockId, EntryState>,
                   work: &mut Vec<BlockId>| {
-        if block >= n || block == disp {
+        if block.index() >= n || block == disp {
             return;
         }
         let joined = match entry_of.get(&block) {
@@ -325,21 +249,21 @@ fn propagate_state(
         }
     };
 
-    arrive(0, EntryState::Varies, &mut entry_of, &mut work);
-    for (handler, _stack) in blocks.handler_entries() {
-        arrive(handler, EntryState::Varies, &mut entry_of, &mut work);
+    arrive(blocks.entry(), EntryState::Varies, &mut entry_of, &mut work);
+    for handler in blocks.handler_entries() {
+        arrive(handler.block, EntryState::Varies, &mut entry_of, &mut work);
     }
 
     while let Some(b) = work.pop() {
         let entry = entry_of[&b];
         reset(e, blocks.locals.len());
         e.set_local(state_local as usize, entry.value());
-        for insn in &blocks.blocks[b].instructions {
+        for insn in &blocks[b].instructions {
             e.emulate(insn);
         }
         let exit = e.local(state_local as usize);
 
-        for succ in successors(&blocks.blocks[b]) {
+        for succ in blocks.successors(b).collect::<Vec<_>>() {
             if succ != disp {
                 arrive(succ, EntryState::of(&exit), &mut entry_of, &mut work);
                 continue;
@@ -349,7 +273,7 @@ fn propagate_state(
             // free to reset and drive the dispatcher prefix.
             reset(e, blocks.locals.len());
             e.set_local(state_local as usize, exit.clone());
-            let dispatcher = &blocks.blocks[disp];
+            let dispatcher = &blocks[disp];
             let selected = exit
                 .is_known()
                 .then(|| dispatch_selector(blocks, disp, e))
@@ -357,20 +281,16 @@ fn propagate_state(
             match selected {
                 Some(sel) => {
                     let case = dispatcher
-                        .targets
+                        .targets()
                         .get(sel)
                         .copied()
-                        .or(dispatcher.fall_through);
+                        .or(dispatcher.fall_through());
                     if let Some(case) = case {
                         arrive(case, EntryState::of(&exit), &mut entry_of, &mut work);
                     }
                 }
                 None => {
-                    let every = dispatcher
-                        .targets
-                        .iter()
-                        .copied()
-                        .chain(dispatcher.fall_through);
+                    let every = blocks.successors(disp);
                     for case in every {
                         arrive(case, EntryState::Varies, &mut entry_of, &mut work);
                     }
@@ -386,35 +306,6 @@ fn propagate_state(
             EntryState::Varies => None,
         })
         .collect()
-}
-
-/// A block's successors: its fall-through edge, then its explicit targets.
-fn successors(block: &Block) -> Vec<BlockId> {
-    block
-        .fall_through
-        .into_iter()
-        .chain(block.targets.iter().copied())
-        .collect()
-}
-
-/// Redirects `block`'s edges from `from` to `to`. Returns whether it changed
-/// (never when `from == to`, which would leave the edge as it is).
-fn rewire(block: &mut Block, from: BlockId, to: BlockId) -> bool {
-    if from == to {
-        return false;
-    }
-    let mut changed = false;
-    if block.fall_through == Some(from) {
-        block.fall_through = Some(to);
-        changed = true;
-    }
-    for t in &mut block.targets {
-        if *t == from {
-            *t = to;
-            changed = true;
-        }
-    }
-    changed
 }
 
 #[cfg(test)]
@@ -477,7 +368,7 @@ mod tests {
         let body = flattened();
         assert!(body.instructions.iter().any(|i| i.opcode == OpCode::Switch));
 
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(unflatten(&mut blocks));
         cflow::simplify(&mut blocks);
 
@@ -590,7 +481,7 @@ mod tests {
     #[test]
     fn unflattens_keyed_switch_dispatcher() {
         let body = flattened_keyed(0x1357_9BDF);
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(unflatten(&mut blocks));
         cflow::simplify(&mut blocks);
 
@@ -652,16 +543,16 @@ mod tests {
     #[test]
     fn poison_is_propagated_to_successors() {
         let body = poisoned_merge();
-        let blocks = Blocks::from_body(&body);
+        let blocks = Blocks::from_body(&body).unwrap();
 
         // Block ids: 0=entry, 1=PA, 2=PB, 3=M, 4=C, 5=DISP(switch).
-        let m = 3;
-        let c = 4;
-        let disp = 5;
+        let m = BlockId(3);
+        let c = BlockId(4);
+        let disp = BlockId(5);
         assert_eq!(
-            blocks.blocks[disp].instructions.last().map(|i| i.opcode),
+            blocks[disp].instructions.last().map(|i| i.opcode),
             Some(OpCode::Switch),
-            "block {disp} is the switch used as the dispatcher"
+            "block {disp:?} is the switch used as the dispatcher"
         );
 
         let mut emu = Emulator::new(0, blocks.locals.len());
@@ -683,7 +574,7 @@ mod tests {
     fn unflattens_masked_switch_dispatcher() {
         // hao-obf's `switch (state ^ mask)` form (mask a large per-method constant).
         let body = flattened_masked(0x7654_3210);
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(unflatten(&mut blocks));
         cflow::simplify(&mut blocks);
 
@@ -714,7 +605,7 @@ mod tests {
             e.mark(exit);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(!unflatten(&mut blocks));
     }
 
@@ -722,12 +613,7 @@ mod tests {
     /// left, can't be skipped.
     #[test]
     fn only_index_computing_prefixes_are_skippable() {
-        let block = |instructions: Vec<Instruction>| Block {
-            instructions,
-            fall_through: None,
-            targets: Vec::new(),
-            sources: Vec::new(),
-        };
+        let block = Block::new;
         let switch = Instruction::new(OpCode::Switch, Operand::Switch(Vec::new()));
         let pure = block(vec![
             Instruction::ldloc(1),

@@ -37,9 +37,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::engine::access::{accessible_from, method_externally_visible};
-use crate::engine::blocks::Blocks;
+use crate::engine::blocks::{Block, Blocks};
 use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
-use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
+use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand, SlotAccess};
 use hao::dotnet::md::streams::tables_stream::MethodFlags;
 use hao::Module;
 
@@ -187,30 +187,36 @@ fn forwarder_target(method: &Entry<Method>) -> Option<(OpCode, MemberToken)> {
     let body = md.body.as_ref()?;
     let total = md.signature.params.len() + this_count;
 
-    let blocks = Blocks::from_body(body);
-    let mut id = 0usize; // entry block
-    for _ in 0..=blocks.blocks.len() {
-        let block = blocks.blocks.get(id)?;
-        if is_empty_forwarder(block) {
-            id = block
-                .fall_through
-                .or_else(|| block.targets.first().copied())?;
-        } else {
-            return match_thin_forwarder(&block.instructions, total, md.is_static(), method);
+    let blocks = Blocks::from_body(body).ok()?;
+    let block = first_real_block(&blocks)?;
+    match_thin_forwarder(&block.instructions, total, md.is_static(), method)
+}
+
+/// The first block control reaches from the entry that does more than jump
+/// on (see [`is_empty_forwarder`]), or `None` for a cyclic chain of jumps.
+fn first_real_block(blocks: &Blocks) -> Option<&Block> {
+    let mut id = blocks.entry();
+    for _ in 0..=blocks.len() {
+        let block = &blocks[id];
+        if !is_empty_forwarder(block) {
+            return Some(block);
         }
+        id = block
+            .fall_through()
+            .or_else(|| block.targets().first().copied())?;
     }
-    None // cyclic forwarder chain — not a forwarder
+    None
 }
 
 /// A block that only forwards control: no real instructions, a single
 /// unconditional successor (an empty fall-through, or just a `br`).
-fn is_empty_forwarder(block: &crate::engine::blocks::Block) -> bool {
+fn is_empty_forwarder(block: &Block) -> bool {
     match block.instructions.as_slice() {
-        [] => block.fall_through.is_some() && block.targets.is_empty(),
+        [] => block.fall_through().is_some() && block.targets().is_empty(),
         [only] => {
             matches!(only.opcode, OpCode::Br | OpCode::Br_S)
-                && block.targets.len() == 1
-                && block.fall_through.is_none()
+                && block.targets().len() == 1
+                && block.fall_through().is_none()
         }
         _ => false,
     }
@@ -230,7 +236,7 @@ fn match_thin_forwarder(
         return None;
     }
     for (i, insn) in code.iter().take(total).enumerate() {
-        if ldarg_index(insn) != Some(i as u16) {
+        if insn.arg_access() != Some((SlotAccess::Load, i as u16)) {
             return None;
         }
     }
@@ -252,18 +258,6 @@ fn match_thin_forwarder(
         }
     }
     Some((call.opcode, target.clone()))
-}
-
-/// The argument slot a `ldarg`/`ldarg.N` loads, if the instruction is one.
-fn ldarg_index(insn: &Instruction) -> Option<u16> {
-    Some(match (insn.opcode, &insn.operand) {
-        (OpCode::Ldarg | OpCode::Ldarg_S, Operand::Arg(n)) => *n,
-        (OpCode::Ldarg_0, _) => 0,
-        (OpCode::Ldarg_1, _) => 1,
-        (OpCode::Ldarg_2, _) => 2,
-        (OpCode::Ldarg_3, _) => 3,
-        _ => return None,
-    })
 }
 
 /// If `method` is a thin **field accessor** — a static method whose whole body
@@ -295,19 +289,9 @@ fn field_accessor_target(method: &Entry<Method>) -> Option<(OpCode, MemberToken)
     let body = md.body.as_ref()?;
     let nargs = md.signature.params.len();
 
-    let blocks = Blocks::from_body(body);
-    let mut id = 0usize; // entry block
-    for _ in 0..=blocks.blocks.len() {
-        let block = blocks.blocks.get(id)?;
-        if is_empty_forwarder(block) {
-            id = block
-                .fall_through
-                .or_else(|| block.targets.first().copied())?;
-        } else {
-            return match_field_accessor(&block.instructions, nargs);
-        }
-    }
-    None // cyclic chain — not an accessor
+    let blocks = Blocks::from_body(body).ok()?;
+    let block = first_real_block(&blocks)?;
+    match_field_accessor(&block.instructions, nargs)
 }
 
 /// Matches `ldarg.0 … ldarg.(nargs-1); <field op> F; ret`, returning the inner
@@ -319,7 +303,7 @@ fn match_field_accessor(code: &[Instruction], nargs: usize) -> Option<(OpCode, M
         return None;
     }
     for (i, insn) in code.iter().take(nargs).enumerate() {
-        if ldarg_index(insn) != Some(i as u16) {
+        if insn.arg_access() != Some((SlotAccess::Load, i as u16)) {
             return None;
         }
     }
@@ -407,10 +391,13 @@ fn inline_delegate_dispatch(module: &Module) -> usize {
             continue;
         };
         method.edit_body(|body| {
-            let mut blocks = Blocks::from_body(body);
+            let Ok(mut blocks) = Blocks::from_body(body) else {
+                return;
+            };
             let mut here = 0usize;
-            for block in &mut blocks.blocks {
-                here += rewrite_delegate_calls(&mut block.instructions, &delegates, &caller_type);
+            for id in blocks.block_ids() {
+                let code = &mut blocks.block_mut(id).instructions;
+                here += rewrite_delegate_calls(code, &delegates, &caller_type);
             }
             if here > 0 {
                 redirected += here;
@@ -515,7 +502,7 @@ fn rewrite_delegate_calls(
         if let Some(target) = delegate_field_load(&code[i], delegates) {
             // Count the simple arg pushes between the field load and the call.
             let mut j = i + 1;
-            while j < code.len() && is_single_push(code[j].opcode) {
+            while j < code.len() && is_single_push(&code[j]) {
                 j += 1;
             }
             let pushes = j - (i + 1);
@@ -553,43 +540,14 @@ fn delegate_field_load(
     delegates.get(field).cloned()
 }
 
-/// Whether `op` pushes exactly one value and pops nothing (so a run of them
-/// between a receiver load and a call is exactly that call's arguments).
-fn is_single_push(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Ldnull
-            | Ldc_I4_M1
-            | Ldc_I4_0
-            | Ldc_I4_1
-            | Ldc_I4_2
-            | Ldc_I4_3
-            | Ldc_I4_4
-            | Ldc_I4_5
-            | Ldc_I4_6
-            | Ldc_I4_7
-            | Ldc_I4_8
-            | Ldc_I4_S
-            | Ldc_I4
-            | Ldc_I8
-            | Ldc_R4
-            | Ldc_R8
-            | Ldstr
-            | Ldarg_0
-            | Ldarg_1
-            | Ldarg_2
-            | Ldarg_3
-            | Ldarg
-            | Ldarg_S
-            | Ldloc_0
-            | Ldloc_1
-            | Ldloc_2
-            | Ldloc_3
-            | Ldloc
-            | Ldloc_S
-            | Ldsfld
-    )
+/// Whether `insn` pushes exactly one value and pops nothing (so a run of them
+/// between a receiver load and a call is exactly that call's arguments): a
+/// constant, a local or argument load, or a static field load.
+fn is_single_push(insn: &Instruction) -> bool {
+    insn.opcode.is_constant_load()
+        || matches!(insn.local_access(), Some((SlotAccess::Load, _)))
+        || matches!(insn.arg_access(), Some((SlotAccess::Load, _)))
+        || insn.opcode == OpCode::Ldsfld
 }
 
 #[cfg(test)]

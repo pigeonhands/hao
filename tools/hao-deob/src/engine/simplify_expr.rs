@@ -50,7 +50,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hao::dotnet::il::{Const, Instruction, OpCode};
+use hao::dotnet::il::{Const, Instruction, OpCode, SlotAccess};
 
 use hao::dotnet::signature::TypeSig;
 
@@ -427,21 +427,11 @@ fn classify(insn: &Instruction, leaves: &IntLeaves) -> Option<Kind> {
 }
 
 fn leaf_of(insn: &Instruction) -> Option<Leaf> {
-    use hao::dotnet::il::Operand;
-    use OpCode::*;
-    Some(match (insn.opcode, &insn.operand) {
-        (Ldarg_0, _) => Leaf::Arg(0),
-        (Ldarg_1, _) => Leaf::Arg(1),
-        (Ldarg_2, _) => Leaf::Arg(2),
-        (Ldarg_3, _) => Leaf::Arg(3),
-        (Ldarg | Ldarg_S, Operand::Arg(i)) => Leaf::Arg(*i),
-        (Ldloc_0, _) => Leaf::Local(0),
-        (Ldloc_1, _) => Leaf::Local(1),
-        (Ldloc_2, _) => Leaf::Local(2),
-        (Ldloc_3, _) => Leaf::Local(3),
-        (Ldloc | Ldloc_S, Operand::Local(i)) => Leaf::Local(*i),
-        _ => return None,
-    })
+    match (insn.arg_access(), insn.local_access()) {
+        (Some((SlotAccess::Load, arg)), _) => Some(Leaf::Arg(arg)),
+        (_, Some((SlotAccess::Load, local))) => Some(Leaf::Local(local)),
+        _ => None,
+    }
 }
 
 /// The net stack effect of a liftable kind: `(consumed, produced)`.
@@ -596,16 +586,10 @@ fn emit_atom(out: &mut Vec<Instruction>, atom: &Atom) {
 
 /// The local slot a `stloc` writes, if `insn` is one.
 fn store_local_of(insn: &Instruction) -> Option<u16> {
-    use hao::dotnet::il::Operand;
-    use OpCode::*;
-    Some(match (insn.opcode, &insn.operand) {
-        (Stloc_0, _) => 0,
-        (Stloc_1, _) => 1,
-        (Stloc_2, _) => 2,
-        (Stloc_3, _) => 3,
-        (Stloc | Stloc_S, Operand::Local(i)) => *i,
-        _ => return None,
-    })
+    match insn.local_access() {
+        Some((SlotAccess::Store, local)) => Some(local),
+        _ => None,
+    }
 }
 
 /// Locals safe to *symbolically forward*: stored exactly once in the whole method
@@ -616,15 +600,14 @@ fn store_local_of(insn: &Instruction) -> Option<u16> {
 fn forwardable_locals(blocks: &Blocks) -> BTreeSet<u16> {
     let mut store_count: BTreeMap<u16, u32> = BTreeMap::new();
     let mut aliased: BTreeSet<u16> = BTreeSet::new();
-    for block in &blocks.blocks {
+    for block in blocks.blocks() {
         for insn in &block.instructions {
-            if let Some(t) = store_local_of(insn) {
-                *store_count.entry(t).or_insert(0) += 1;
-            }
-            if matches!(insn.opcode, OpCode::Ldloca | OpCode::Ldloca_S) {
-                if let hao::dotnet::il::Operand::Local(i) = insn.operand {
-                    aliased.insert(i);
+            match insn.local_access() {
+                Some((SlotAccess::Store, local)) => *store_count.entry(local).or_insert(0) += 1,
+                Some((SlotAccess::Address, local)) => {
+                    aliased.insert(local);
                 }
+                Some((SlotAccess::Load, _)) | None => {}
             }
         }
     }
@@ -640,15 +623,10 @@ fn forwardable_locals(blocks: &Blocks) -> BTreeSet<u16> {
 /// into a forwarded binding.
 fn unstable_args(blocks: &Blocks) -> BTreeSet<u16> {
     let mut out = BTreeSet::new();
-    for block in &blocks.blocks {
+    for block in blocks.blocks() {
         for insn in &block.instructions {
-            if matches!(
-                insn.opcode,
-                OpCode::Starg | OpCode::Starg_S | OpCode::Ldarga | OpCode::Ldarga_S
-            ) {
-                if let hao::dotnet::il::Operand::Arg(i) = insn.operand {
-                    out.insert(i);
-                }
+            if let Some((SlotAccess::Store | SlotAccess::Address, arg)) = insn.arg_access() {
+                out.insert(arg);
             }
         }
     }
@@ -703,8 +681,8 @@ pub fn simplify(blocks: &mut Blocks) -> bool {
     let unstable_args = unstable_args(blocks);
     let leaves = IntLeaves::of(blocks);
     let mut changed = false;
-    for block in &mut blocks.blocks {
-        let code = &mut block.instructions;
+    for id in blocks.block_ids() {
+        let code = &mut blocks.block_mut(id).instructions;
         // Per-block forwarding state: `env` maps a slot to its symbolic value,
         // `frozen` is the set of forwardable slots whose store we have passed (so
         // a bare `Local` leaf of one is stable from here on).
@@ -771,7 +749,9 @@ mod tests {
     /// Arguments and locals are all `int32`.
     fn simp(build: impl FnOnce(&mut Emitter)) -> Vec<String> {
         let body = Emitter::build(build);
-        let mut blocks = Blocks::from_body(&body).with_arg_types(vec![TypeSig::INT32; 4]);
+        let mut blocks = Blocks::from_body(&body)
+            .unwrap()
+            .with_arg_types(vec![TypeSig::INT32; 4]);
         blocks.locals = vec![TypeSig::INT32; 4];
         simplify(&mut blocks);
         blocks
@@ -1000,12 +980,14 @@ mod tests {
             TypeSig::FLOAT64,
             TypeSig::Primitive(hao::dotnet::signature::PrimitiveType::I),
         ] {
-            let mut blocks = Blocks::from_body(&body).with_arg_types(vec![arg]);
+            let mut blocks = Blocks::from_body(&body).unwrap().with_arg_types(vec![arg]);
             assert!(!simplify(&mut blocks));
         }
-        let mut unknown = Blocks::from_body(&body);
+        let mut unknown = Blocks::from_body(&body).unwrap();
         assert!(!simplify(&mut unknown), "an untyped argument is not lifted");
-        let mut int = Blocks::from_body(&body).with_arg_types(vec![TypeSig::INT32]);
+        let mut int = Blocks::from_body(&body)
+            .unwrap()
+            .with_arg_types(vec![TypeSig::INT32]);
         assert!(simplify(&mut int));
     }
 }

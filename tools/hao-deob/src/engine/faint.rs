@@ -47,7 +47,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::il::{Instruction, OpCode, SlotAccess};
 use hao::dotnet::signature::TypeSig;
 
 use crate::engine::blocks::Blocks;
@@ -70,7 +70,7 @@ pub fn remove_faint_locals(blocks: &mut Blocks) -> bool {
     let mut deps: HashMap<u16, Sources> = HashMap::new();
     let mut stored: HashSet<u16> = HashSet::new();
 
-    for block in &blocks.blocks {
+    for block in blocks.blocks() {
         let mut stack: Vec<Sources> = Vec::new();
         for insn in &block.instructions {
             if !step(insn, &mut stack, &mut needed, &mut deps, &mut stored) {
@@ -108,9 +108,9 @@ pub fn remove_faint_locals(blocks: &mut Blocks) -> bool {
     }
 
     let mut changed = false;
-    for block in &mut blocks.blocks {
-        for insn in &mut block.instructions {
-            if let Some(x) = stored_local(insn) {
+    for id in blocks.block_ids() {
+        for insn in &mut blocks.block_mut(id).instructions {
+            if let Some((SlotAccess::Store, x)) = insn.local_access() {
                 if faint.contains(&x) {
                     *insn = Instruction::simple(OpCode::Pop);
                     changed = true;
@@ -132,32 +132,33 @@ fn step(
     deps: &mut HashMap<u16, Sources>,
     stored: &mut HashSet<u16>,
 ) -> bool {
-    // Loads of a local: push the singleton {X}.
-    if let Some(x) = loaded_local(insn) {
-        let mut s = Sources::new();
-        s.insert(x);
-        stack.push(s);
-        return true;
-    }
-    // Address-of-local escapes: the local is observable from here on.
-    if let Some(x) = address_taken_local(insn) {
-        needed.insert(x);
-        stack.push(Sources::new());
-        return true;
-    }
-    // A store of a local: pop its value's sources and record the edge.
-    if let Some(x) = stored_local(insn) {
-        let Some(src) = stack.pop() else {
-            return false;
-        };
-        stored.insert(x);
-        deps.entry(x).or_default().extend(src);
-        return true;
+    match insn.local_access() {
+        // Loads of a local: push the singleton {X}.
+        Some((SlotAccess::Load, x)) => {
+            stack.push(Sources::from([x]));
+            return true;
+        }
+        // Address-of-local escapes: the local is observable from here on.
+        Some((SlotAccess::Address, x)) => {
+            needed.insert(x);
+            stack.push(Sources::new());
+            return true;
+        }
+        // A store of a local: pop its value's sources and record the edge.
+        Some((SlotAccess::Store, x)) => {
+            let Some(src) = stack.pop() else {
+                return false;
+            };
+            stored.insert(x);
+            deps.entry(x).or_default().extend(src);
+            return true;
+        }
+        None => {}
     }
 
     match insn.opcode {
         // Pure value pushes with no local provenance.
-        op if pure_push(op) => {
+        _ if pushes_without_local_provenance(insn) => {
             stack.push(Sources::new());
             true
         }
@@ -169,10 +170,12 @@ fn step(
             }
             None => false,
         },
+        // `pop` discards a value — not an observation.
+        OpCode::Pop => stack.pop().is_some(),
         // Pure unary op: keep the operand's provenance.
-        op if pure_unop(op) => !stack.is_empty(),
+        op if pure_operator(op, 1) => !stack.is_empty(),
         // Pure binary op: the result derives from both operands.
-        op if pure_binop(op) => {
+        op if pure_operator(op, 2) => {
             let (Some(b), Some(a)) = (stack.pop(), stack.pop()) else {
                 return false;
             };
@@ -181,8 +184,6 @@ fn step(
             stack.push(s);
             true
         }
-        // `pop` discards a value — not an observation.
-        OpCode::Pop => stack.pop().is_some(),
         // `ret` consumes whatever value it returns: every source becomes needed.
         OpCode::Ret => {
             for s in stack.drain(..) {
@@ -209,119 +210,37 @@ fn step(
     }
 }
 
-/// A side-effect-free, non-throwing push with no local provenance (constants,
-/// argument and static-field loads, `ldtoken`/`sizeof`/`arglist`).
-fn pure_push(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Ldnull
-            | Ldc_I4_M1
-            | Ldc_I4_0
-            | Ldc_I4_1
-            | Ldc_I4_2
-            | Ldc_I4_3
-            | Ldc_I4_4
-            | Ldc_I4_5
-            | Ldc_I4_6
-            | Ldc_I4_7
-            | Ldc_I4_8
-            | Ldc_I4_S
-            | Ldc_I4
-            | Ldc_I8
-            | Ldc_R4
-            | Ldc_R8
-            | Ldstr
-            | Ldarg_0
-            | Ldarg_1
-            | Ldarg_2
-            | Ldarg_3
-            | Ldarg
-            | Ldarg_S
-            | Ldarga
-            | Ldarga_S
-            | Ldsfld
-            | Ldsflda
-            | Ldtoken
-            | Sizeof
-            | Arglist
-    )
+/// A push that carries no local's value: a constant, an argument load or
+/// address, `arglist`, and — beyond the [pure](OpCode::is_pure) class — a
+/// static field load or address, `ldtoken` and `sizeof`. Those can run a type
+/// initializer or throw, so they are not pure, but this analysis only tracks
+/// where local values flow and never deletes the push itself, so all that
+/// matters here is that none of them observes a local.
+fn pushes_without_local_provenance(insn: &Instruction) -> bool {
+    insn.opcode.is_constant_load()
+        || matches!(
+            insn.arg_access(),
+            Some((SlotAccess::Load | SlotAccess::Address, _))
+        )
+        || matches!(
+            insn.opcode,
+            OpCode::Arglist | OpCode::Ldsfld | OpCode::Ldsflda | OpCode::Ldtoken | OpCode::Sizeof
+        )
 }
 
-/// Non-throwing unary operators that pass their operand's provenance through.
-fn pure_unop(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Neg | Not
-            | Conv_I1
-            | Conv_I2
-            | Conv_I4
-            | Conv_I8
-            | Conv_U1
-            | Conv_U2
-            | Conv_U4
-            | Conv_U8
-            | Conv_R4
-            | Conv_R8
-            | Conv_R_Un
-            | Conv_I
-            | Conv_U
-    )
-}
-
-/// Non-throwing binary operators whose result derives from both operands
-/// (division/remainder and the `.ovf` forms can throw, so are treated as sinks).
-fn pure_binop(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(op, Add | Sub | Mul | And | Or | Xor | Shl | Shr | Shr_Un)
-}
-
-/// The local index a `ldloc`/`ldloc.N` loads (not `ldloca`).
-fn loaded_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldloc_0 => Some(0),
-        OpCode::Ldloc_1 => Some(1),
-        OpCode::Ldloc_2 => Some(2),
-        OpCode::Ldloc_3 => Some(3),
-        OpCode::Ldloc | OpCode::Ldloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The local index whose address a `ldloca` takes.
-fn address_taken_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldloca | OpCode::Ldloca_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The local index a `stloc`/`stloc.N` stores to.
-fn stored_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Stloc_0 => Some(0),
-        OpCode::Stloc_1 => Some(1),
-        OpCode::Stloc_2 => Some(2),
-        OpCode::Stloc_3 => Some(3),
-        OpCode::Stloc | OpCode::Stloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
+/// Whether `op` is a [pure](OpCode::is_pure) operator taking `operands` stack
+/// values and leaving one, whose result derives from its operands (`neg`,
+/// `conv.*`, `add`, `xor`, `ceq`, …). Division, remainder and the `.ovf` forms
+/// can throw, so they are not pure and count as sinks.
+fn pure_operator(op: OpCode, operands: u8) -> bool {
+    let effect = op.stack_behaviour();
+    op.is_pure() && effect.pop == Some(operands) && effect.push == Some(1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hao::dotnet::il::{Emitter, MethodBody};
+    use hao::dotnet::il::{Emitter, MethodBody, Operand};
     use hao::prelude::*;
 
     /// Writes a module containing `body`, which runs the IL writer's
@@ -342,7 +261,7 @@ mod tests {
     fn stores_to(body: &MethodBody, idx: u16) -> usize {
         body.instructions
             .iter()
-            .filter(|i| stored_local(i) == Some(idx))
+            .filter(|i| i.local_access() == Some((SlotAccess::Store, idx)))
             .count()
     }
 
@@ -361,7 +280,7 @@ mod tests {
             e.ldarg(0);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(remove_faint_locals(&mut blocks));
         let out = blocks.to_body();
         assert_eq!(
@@ -403,7 +322,7 @@ mod tests {
             e.stloc(junk);
             e.branch(OpCode::Br, head);
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(remove_faint_locals(&mut blocks));
         let out = blocks.to_body();
         assert_eq!(
@@ -428,7 +347,7 @@ mod tests {
             e.ldloc(x);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(!remove_faint_locals(&mut blocks));
         assert_eq!(stores_to(&blocks.to_body(), 0), 1);
     }
@@ -449,7 +368,7 @@ mod tests {
             e.ldc_i4(0);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(!remove_faint_locals(&mut blocks));
     }
 
@@ -466,7 +385,7 @@ mod tests {
             e.ldarg(0);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(!remove_faint_locals(&mut blocks));
         assert_eq!(stores_to(&blocks.to_body(), 0), 1);
     }

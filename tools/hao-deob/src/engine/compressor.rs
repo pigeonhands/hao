@@ -32,6 +32,7 @@
 use std::io::Read;
 
 use super::vm::isa::lcg_decrypt;
+use super::vm::{loaded_local, stored_local};
 use flate2::read::DeflateDecoder;
 use hao::dotnet::il::Const;
 
@@ -168,36 +169,6 @@ fn recover_key(instrs: &[Instruction]) -> Option<i32> {
 /// Whether `insn` is `ldc.i4 value`.
 fn is_i4(insn: &Instruction, value: i32) -> bool {
     insn.const_value() == Some(Const::I4(value))
-}
-
-/// The local index an `ldloc`/`ldloc.s`/`ldloc.N` loads.
-fn loaded_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldloc_0 => Some(0),
-        OpCode::Ldloc_1 => Some(1),
-        OpCode::Ldloc_2 => Some(2),
-        OpCode::Ldloc_3 => Some(3),
-        OpCode::Ldloc | OpCode::Ldloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The local index a `stloc`/`stloc.s`/`stloc.N` stores into.
-fn stored_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Stloc_0 => Some(0),
-        OpCode::Stloc_1 => Some(1),
-        OpCode::Stloc_2 => Some(2),
-        OpCode::Stloc_3 => Some(3),
-        OpCode::Stloc | OpCode::Stloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 /// Whether the callee's declaring type has the given full name

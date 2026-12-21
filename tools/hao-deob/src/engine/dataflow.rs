@@ -44,9 +44,7 @@
 
 use std::collections::VecDeque;
 
-use hao::dotnet::il::OpCode;
-
-use crate::engine::blocks::{Block, BlockId, Blocks, HandlerEntryStack};
+use crate::engine::blocks::{Block, BlockId, Blocks, HandlerEntryStack, Terminator};
 use crate::engine::emul::Emulator;
 use crate::engine::value::Value;
 
@@ -292,7 +290,7 @@ impl Analysis {
     /// The merged entry state of block `b`, or `None` if the block is unreachable
     /// from the analysis root (its state stayed ⊥).
     pub fn entry(&self, b: BlockId) -> Option<&State> {
-        self.entry_states.get(b).and_then(Option::as_ref)
+        self.entry_states.get(b.index()).and_then(Option::as_ref)
     }
 }
 
@@ -308,23 +306,21 @@ impl Analysis {
 /// The same exit state flows to *both* arms of a conditional branch (the analysis
 /// does not split on the branch condition) — a sound over-approximation.
 pub fn analyze(blocks: &Blocks, entry: State) -> Analysis {
-    let n = blocks.blocks.len();
+    let n = blocks.len();
     let mut entry_states: Vec<Option<State>> = vec![None; n];
-    if n == 0 {
-        return Analysis { entry_states };
-    }
     let mut queued = vec![false; n];
     let mut work: VecDeque<BlockId> = VecDeque::new();
 
     // An exception handler is entered by the runtime from anywhere in its
     // protected region, so it starts from ⊤ locals and arguments, with the
     // exception object (⊤) on the stack where one is pushed.
-    for (handler, stack) in blocks.handler_entries() {
+    for handler_entry in blocks.handler_entries() {
+        let handler = handler_entry.block.index();
         if handler >= n {
             continue;
         }
         let mut seeded = State::entry(entry.args.len(), entry.locals.len());
-        if stack == HandlerEntryStack::Exception {
+        if handler_entry.stack == HandlerEntryStack::Exception {
             seeded.stack.push(Lattice::top());
         }
         entry_states[handler] = Some(match &entry_states[handler] {
@@ -333,7 +329,7 @@ pub fn analyze(blocks: &Blocks, entry: State) -> Analysis {
         });
         if !queued[handler] {
             queued[handler] = true;
-            work.push_back(handler);
+            work.push_back(handler_entry.block);
         }
     }
     entry_states[0] = Some(match &entry_states[0] {
@@ -342,24 +338,22 @@ pub fn analyze(blocks: &Blocks, entry: State) -> Analysis {
     });
     if !queued[0] {
         queued[0] = true;
-        work.push_front(0);
+        work.push_front(blocks.entry());
     }
 
     while let Some(b) = work.pop_front() {
-        queued[b] = false;
+        queued[b.index()] = false;
         // Invariant: a queued block always has a (non-⊥) entry state.
-        let state = entry_states[b]
+        let state = entry_states[b.index()]
             .clone()
             .expect("a queued block has an entry state");
-        let mut exit = transfer(&blocks.blocks[b], &state);
-        if ends_in_leave(&blocks.blocks[b]) {
+        let mut exit = transfer(&blocks[b], &state);
+        if blocks[b].terminator() == Terminator::Leave {
             exit = exit.after_leave();
         }
 
-        for s in successors(&blocks.blocks[b]) {
-            if s >= n {
-                continue; // the half-open EH sentinel / a dropped edge
-            }
+        for successor in blocks.successors(b) {
+            let s = successor.index();
             let merged = match &entry_states[s] {
                 None => exit.clone(),
                 Some(cur) => cur.merge(&exit),
@@ -368,7 +362,7 @@ pub fn analyze(blocks: &Blocks, entry: State) -> Analysis {
                 entry_states[s] = Some(merged);
                 if !queued[s] {
                     queued[s] = true;
-                    work.push_back(s);
+                    work.push_back(successor);
                 }
             }
         }
@@ -388,27 +382,11 @@ fn transfer(block: &Block, entry: &State) -> State {
     State::from_emulator(&e)
 }
 
-/// Whether `block` exits its protected region with `leave`.
-fn ends_in_leave(block: &Block) -> bool {
-    block
-        .instructions
-        .last()
-        .is_some_and(|i| matches!(i.opcode, OpCode::Leave | OpCode::Leave_S))
-}
-
-/// A block's successors: its fall-through edge, then its explicit targets.
-fn successors(block: &Block) -> impl Iterator<Item = BlockId> + '_ {
-    block
-        .fall_through
-        .into_iter()
-        .chain(block.targets.iter().copied())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engine::blocks::Blocks;
-    use hao::dotnet::il::Emitter;
+    use hao::dotnet::il::{Emitter, OpCode};
     use hao::dotnet::signature::TypeSig;
 
     #[test]
@@ -462,10 +440,10 @@ mod tests {
             e.ret();
         });
 
-        let blocks = Blocks::from_body(&body);
+        let blocks = Blocks::from_body(&body).unwrap();
         // Blocks: 0=entry, 1=arm_a, 2=arm_b, 3=join.
         let analysis = analyze(&blocks, State::entry(1, blocks.locals.len()));
-        let join = &analysis.entry(3).expect("join reached").locals[0];
+        let join = &analysis.entry(BlockId(3)).expect("join reached").locals[0];
         assert_eq!(*join, Lattice::known(Value::I32(42)));
     }
 
@@ -492,9 +470,9 @@ mod tests {
             e.ret();
         });
 
-        let blocks = Blocks::from_body(&body);
+        let blocks = Blocks::from_body(&body).unwrap();
         let analysis = analyze(&blocks, State::entry(1, blocks.locals.len()));
-        let join = &analysis.entry(3).expect("join reached").locals[0];
+        let join = &analysis.entry(BlockId(3)).expect("join reached").locals[0];
         assert_eq!(*join, Lattice::top());
     }
 
@@ -521,11 +499,11 @@ mod tests {
             e.ret();
         });
 
-        let blocks = Blocks::from_body(&body);
+        let blocks = Blocks::from_body(&body).unwrap();
         let analysis = analyze(&blocks, State::entry(1, blocks.locals.len()));
         // Block 1 is the loop header; the counter is 1 on the first entry and 2+
         // on the back-edge, so it merges to ⊤ (and the analysis terminates).
-        let header = analysis.entry(1).expect("loop header reached");
+        let header = analysis.entry(BlockId(1)).expect("loop header reached");
         assert_eq!(header.locals[0], Lattice::top());
     }
 
@@ -540,10 +518,13 @@ mod tests {
             e.ldc_i4(1);
             e.ret();
         });
-        let blocks = Blocks::from_body(&body);
+        let blocks = Blocks::from_body(&body).unwrap();
         let analysis = analyze(&blocks, State::entry(0, blocks.locals.len()));
-        assert!(analysis.entry(0).is_some());
-        assert!(analysis.entry(1).is_none(), "the dead block stays ⊥");
+        assert!(analysis.entry(BlockId(0)).is_some());
+        assert!(
+            analysis.entry(BlockId(1)).is_none(),
+            "the dead block stays ⊥"
+        );
     }
 
     /// An array stored on one path must not show up on another: the state at a
@@ -571,10 +552,10 @@ mod tests {
             e.op(OpCode::Pop);
             e.ret();
         });
-        let blocks = Blocks::from_body(&body);
+        let blocks = Blocks::from_body(&body).unwrap();
         let analysis = analyze(&blocks, State::entry(1, blocks.locals.len()));
         let join = analysis
-            .entry(blocks.blocks.len() - 1)
+            .entry(BlockId(blocks.len() - 1))
             .expect("join reached");
         assert_eq!(join.locals[0], Lattice::top());
     }
@@ -601,13 +582,17 @@ mod tests {
             e.ldloc(x);
             e.ret();
         });
-        let blocks = Blocks::from_body(&body);
+        let blocks = Blocks::from_body(&body).unwrap();
         let analysis = analyze(&blocks, State::entry(0, blocks.locals.len()));
         // Blocks: 0 = `x = 0`, 1 = try, 2 = finally, 3 = after.
-        let handler = analysis.entry(2).expect("the finally handler is analyzed");
+        let handler = analysis
+            .entry(BlockId(2))
+            .expect("the finally handler is analyzed");
         assert_eq!(handler.locals[0], Lattice::top());
         assert!(handler.stack.is_empty());
-        let after = analysis.entry(3).expect("the leave target is reached");
+        let after = analysis
+            .entry(BlockId(3))
+            .expect("the leave target is reached");
         assert_eq!(after.locals[0], Lattice::top());
     }
 }

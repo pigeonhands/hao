@@ -15,7 +15,7 @@
 
 use std::collections::HashSet;
 
-use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::il::{Instruction, OpCode, Operand, SlotAccess};
 use hao::dotnet::signature::TypeSig;
 
 use crate::engine::blocks::Blocks;
@@ -33,7 +33,8 @@ pub fn prune_locals(blocks: &mut Blocks) -> bool {
 /// and re-materializes its fall-through edge on `to_body`.
 fn remove_nops(blocks: &mut Blocks) -> bool {
     let mut changed = false;
-    for block in &mut blocks.blocks {
+    for id in blocks.block_ids() {
+        let block = blocks.block_mut(id);
         let before = block.instructions.len();
         block.instructions.retain(|i| i.opcode != OpCode::Nop);
         if block.instructions.is_empty() {
@@ -56,9 +57,9 @@ fn compact_locals(blocks: &mut Blocks) -> bool {
 
     // Locals referenced by any local instruction, plus pinned locals.
     let mut used: HashSet<u16> = HashSet::new();
-    for block in &blocks.blocks {
+    for block in blocks.blocks() {
         for insn in &block.instructions {
-            if let Some((_, idx)) = local_ref(insn) {
+            if let Some((_, idx)) = insn.local_access() {
                 // A slot past the declared locals: malformed, don't renumber.
                 if usize::from(idx) >= n {
                     return false;
@@ -83,9 +84,9 @@ fn compact_locals(blocks: &mut Blocks) -> bool {
         new_index[old as usize] = Some(new as u16);
     }
 
-    for block in &mut blocks.blocks {
-        for insn in &mut block.instructions {
-            if let Some((kind, old)) = local_ref(insn) {
+    for id in blocks.block_ids() {
+        for insn in &mut blocks.block_mut(id).instructions {
+            if let Some((kind, old)) = insn.local_access() {
                 let new = new_index[old as usize].expect("referenced local is kept");
                 *insn = rebuild_local(kind, new);
             }
@@ -98,43 +99,13 @@ fn compact_locals(blocks: &mut Blocks) -> bool {
     true
 }
 
-/// How a local instruction touches its slot.
-#[derive(Clone, Copy)]
-enum LocalKind {
-    Load,
-    Store,
-    Address,
-}
-
-/// The `(kind, index)` of a local-referencing instruction, if it is one.
-fn local_ref(insn: &Instruction) -> Option<(LocalKind, u16)> {
-    let operand_index = || match insn.operand {
-        Operand::Local(i) => Some(i),
-        _ => None,
-    };
-    Some(match insn.opcode {
-        OpCode::Ldloc_0 => (LocalKind::Load, 0),
-        OpCode::Ldloc_1 => (LocalKind::Load, 1),
-        OpCode::Ldloc_2 => (LocalKind::Load, 2),
-        OpCode::Ldloc_3 => (LocalKind::Load, 3),
-        OpCode::Ldloc | OpCode::Ldloc_S => (LocalKind::Load, operand_index()?),
-        OpCode::Stloc_0 => (LocalKind::Store, 0),
-        OpCode::Stloc_1 => (LocalKind::Store, 1),
-        OpCode::Stloc_2 => (LocalKind::Store, 2),
-        OpCode::Stloc_3 => (LocalKind::Store, 3),
-        OpCode::Stloc | OpCode::Stloc_S => (LocalKind::Store, operand_index()?),
-        OpCode::Ldloca | OpCode::Ldloca_S => (LocalKind::Address, operand_index()?),
-        _ => return None,
-    })
-}
-
 /// A local instruction of `kind` addressing the (renumbered) slot `index`, in its
 /// shortest encoding.
-fn rebuild_local(kind: LocalKind, index: u16) -> Instruction {
+fn rebuild_local(kind: SlotAccess, index: u16) -> Instruction {
     match kind {
-        LocalKind::Load => Instruction::ldloc(index),
-        LocalKind::Store => Instruction::stloc(index),
-        LocalKind::Address => {
+        SlotAccess::Load => Instruction::ldloc(index),
+        SlotAccess::Store => Instruction::stloc(index),
+        SlotAccess::Address => {
             let op = if index <= u8::MAX as u16 {
                 OpCode::Ldloca_S
             } else {
@@ -180,7 +151,7 @@ mod tests {
             e.op(OpCode::Add);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(prune_locals(&mut blocks));
         // The dead local is gone; the two survivors remain.
         assert_eq!(blocks.locals.len(), 2);
@@ -190,7 +161,7 @@ mod tests {
         assert!(out
             .instructions
             .iter()
-            .filter_map(local_ref)
+            .filter_map(Instruction::local_access)
             .all(|(_, i)| i < 2));
         assert_valid_il(&out);
     }
@@ -208,7 +179,7 @@ mod tests {
             e.ldloc(used);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         prune_locals(&mut blocks);
         assert!(
             blocks
@@ -228,7 +199,7 @@ mod tests {
             e.ldloc(a);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(!prune_locals(&mut blocks));
     }
 
@@ -241,7 +212,7 @@ mod tests {
             e.ldloc(7);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         prune_locals(&mut blocks);
         assert_eq!(blocks.locals.len(), 1);
     }

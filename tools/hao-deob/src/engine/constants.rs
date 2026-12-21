@@ -93,7 +93,9 @@ pub fn decrypt_trusting(module: &Module, protector_type: fn(&TypeDef) -> bool) -
     };
     for method in &methods {
         method.edit_body(|body| {
-            let mut blocks = Blocks::from_body(body);
+            let Ok(mut blocks) = Blocks::from_body(body) else {
+                return;
+            };
             if inline::inline_calls(&mut blocks, &resolver) {
                 *body = blocks.to_body();
             }
@@ -157,8 +159,18 @@ fn runtime_mutated_array_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Fie
         let Some(body) = md.body.as_ref() else {
             continue;
         };
-        let blocks = Blocks::from_body(body);
-        for block in &blocks.blocks {
+        let Ok(blocks) = Blocks::from_body(body) else {
+            // A body the block graph can't represent: every array it loads
+            // may be written.
+            mutated.extend(
+                body.instructions
+                    .iter()
+                    .filter(|insn| insn.opcode == OpCode::Ldsfld)
+                    .filter_map(static_field),
+            );
+            continue;
+        };
+        for block in blocks.blocks() {
             // `stack[k] = Some(F)` means that evaluation-stack slot holds the
             // array reference loaded by `ldsfld F`.
             let mut stack: Vec<Option<Entry<Field>>> = Vec::new();
@@ -299,9 +311,12 @@ fn fold_readonly_static_scalars(
     let mut folded = 0usize;
     for method in methods {
         method.edit_body(|body| {
-            let mut blocks = Blocks::from_body(body);
+            let Ok(mut blocks) = Blocks::from_body(body) else {
+                return;
+            };
             let mut changed = false;
-            for block in &mut blocks.blocks {
+            for id in blocks.block_ids() {
+                let block = blocks.block_mut(id);
                 for insn in &mut block.instructions {
                     if insn.opcode != OpCode::Ldsfld {
                         continue;
@@ -363,9 +378,12 @@ fn fold_static_array_reads(
     let mut folded = 0usize;
     for method in methods {
         method.edit_body(|body| {
-            let mut blocks = Blocks::from_body(body);
+            let Ok(mut blocks) = Blocks::from_body(body) else {
+                return;
+            };
             let mut changed = false;
-            for block in &mut blocks.blocks {
+            for id in blocks.block_ids() {
+                let block = blocks.block_mut(id);
                 let code = &mut block.instructions;
                 let mut i = 0;
                 while i + 2 < code.len() {

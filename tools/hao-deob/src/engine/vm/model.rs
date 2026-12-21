@@ -40,7 +40,8 @@ use super::isa::{
     VmInstr,
 };
 use super::{
-    classify_elem, is_i4, is_run_shape, loaded_local, sig_is_object, stored_local, ElemKind,
+    classify_elem, is_i4, is_run_shape, loaded_arg, loaded_local, sig_is_object, stored_local,
+    ElemKind,
 };
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
@@ -164,16 +165,17 @@ pub(crate) fn recover_model(haovm: &Entry<TypeDef>) -> Option<RecoveredModel> {
         .or_else(|| td.methods.iter().find(|m| is_run_shape(&m.get())))?;
     let run = run.get();
     let body = run.body.as_ref()?;
-    let blocks = Blocks::from_body(body);
+    let blocks = Blocks::from_body(body).ok()?;
 
     // The dispatch is the single block ending in a `switch`; its `targets` are the
     // case entry blocks in canonical-index order.
-    let dispatch_id = blocks.blocks.iter().position(|b| {
-        b.instructions
+    let dispatch_id = blocks.block_ids().find(|&id| {
+        blocks[id]
+            .instructions
             .last()
             .is_some_and(|i| i.opcode == OpCode::Switch)
     })?;
-    let case_entries = blocks.blocks[dispatch_id].targets.clone();
+    let case_entries = blocks[dispatch_id].targets().to_vec();
     if case_entries.is_empty() {
         return None;
     }
@@ -229,8 +231,7 @@ fn case_blocks(blocks: &Blocks, dispatch_id: BlockId, entry: BlockId) -> Vec<Blo
             continue;
         }
         seen.push(id);
-        let b = &blocks.blocks[id];
-        for succ in b.fall_through.into_iter().chain(b.targets.iter().copied()) {
+        for succ in blocks.successors(id) {
             if succ != dispatch_id && !seen.contains(&succ) {
                 stack.push(succ);
             }
@@ -290,21 +291,21 @@ fn classify_case(
     let block_ids = case_blocks(blocks, dispatch_id, entry);
     let instrs: Vec<&Instruction> = block_ids
         .iter()
-        .flat_map(|&id| blocks.blocks[id].instructions.iter())
+        .flat_map(|&id| blocks[id].instructions.iter())
         .collect();
 
     // The ordered helper calls the case makes.
     let calls: Vec<Helper> = instrs.iter().filter_map(|i| helper_of(i, haovm)).collect();
 
     let has_ret = block_ids.iter().any(|&id| {
-        blocks.blocks[id]
+        blocks[id]
             .instructions
             .iter()
             .any(|i| i.opcode == OpCode::Ret)
     });
     let has_ldnull = instrs.iter().any(|i| i.opcode == OpCode::Ldnull);
     let has_cond = block_ids.iter().any(|&id| {
-        blocks.blocks[id]
+        blocks[id]
             .instructions
             .last()
             .is_some_and(|i| is_cond_branch(i.opcode))
@@ -528,16 +529,16 @@ fn branch_true_reads(
     haovm: &Entry<TypeDef>,
 ) -> Option<bool> {
     let test = block_ids.iter().copied().find(|&id| {
-        blocks.blocks[id]
+        blocks[id]
             .instructions
             .last()
             .is_some_and(|i| is_cond_branch(i.opcode))
     })?;
-    let b = &blocks.blocks[test];
+    let b = &blocks[test];
     let last = b.instructions.last()?;
     // The taken edge is `targets[0]`; the fall-through is the other side.
-    let taken = *b.targets.first()?;
-    let not_taken = b.fall_through?;
+    let taken = *b.targets().first()?;
+    let not_taken = b.fall_through()?;
     let (true_succ, _) = if branches_when_true(last.opcode) {
         (taken, not_taken)
     } else {
@@ -549,7 +550,7 @@ fn branch_true_reads(
 
 /// Whether the block calls a 4-byte reader (`ip = read_i4(ip)`).
 fn block_reads_i4(blocks: &Blocks, id: BlockId, haovm: &Entry<TypeDef>) -> bool {
-    blocks.blocks[id]
+    blocks[id]
         .instructions
         .iter()
         .any(|i| helper_of(i, haovm) == Some(Helper::Reader(4)))
@@ -952,21 +953,6 @@ fn decode_instr(
         // handler leaves the whole VM virtualized before decode runs.
         S::Unknown => return Err(IsaError::Truncated),
     })
-}
-
-/// The argument index an `ldarg`/`ldarg.s`/`ldarg.N` loads.
-fn loaded_arg(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldarg_0 => Some(0),
-        OpCode::Ldarg_1 => Some(1),
-        OpCode::Ldarg_2 => Some(2),
-        OpCode::Ldarg_3 => Some(3),
-        OpCode::Ldarg | OpCode::Ldarg_S => match insn.operand {
-            Operand::Arg(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
 }
 
 #[cfg(test)]

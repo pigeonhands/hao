@@ -65,7 +65,7 @@ use self::isa::{call_flags, Lcg, OperandCipher, TagPermutation, VmInstr, OPCODE_
 use crate::engine::blocks::method_arg_types;
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef, TypeDefOrRef};
-use hao::dotnet::il::{Const, EmitLabel, Emitter};
+use hao::dotnet::il::{Const, EmitLabel, Emitter, SlotAccess};
 use hao::dotnet::signature::TypeSig;
 
 /// Recovered contents of the `HaoVm` type's `.cctor`, everything the lifter needs
@@ -1227,32 +1227,26 @@ fn is_i4(insn: &Instruction, value: i32) -> bool {
     insn.const_value() == Some(Const::I4(value))
 }
 
-/// The local index an `ldloc`/`ldloc.s`/`ldloc.N` loads.
-fn loaded_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldloc_0 => Some(0),
-        OpCode::Ldloc_1 => Some(1),
-        OpCode::Ldloc_2 => Some(2),
-        OpCode::Ldloc_3 => Some(3),
-        OpCode::Ldloc | OpCode::Ldloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
+/// The local an instruction loads (any `ldloc` form).
+pub(crate) fn loaded_local(insn: &Instruction) -> Option<u16> {
+    match insn.local_access() {
+        Some((SlotAccess::Load, local)) => Some(local),
         _ => None,
     }
 }
 
-/// The local index a `stloc`/`stloc.s`/`stloc.N` stores into.
-fn stored_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Stloc_0 => Some(0),
-        OpCode::Stloc_1 => Some(1),
-        OpCode::Stloc_2 => Some(2),
-        OpCode::Stloc_3 => Some(3),
-        OpCode::Stloc | OpCode::Stloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
+/// The local an instruction stores into (any `stloc` form).
+pub(crate) fn stored_local(insn: &Instruction) -> Option<u16> {
+    match insn.local_access() {
+        Some((SlotAccess::Store, local)) => Some(local),
+        _ => None,
+    }
+}
+
+/// The argument an instruction loads (any `ldarg` form).
+pub(crate) fn loaded_arg(insn: &Instruction) -> Option<u16> {
+    match insn.arg_access() {
+        Some((SlotAccess::Load, arg)) => Some(arg),
         _ => None,
     }
 }
