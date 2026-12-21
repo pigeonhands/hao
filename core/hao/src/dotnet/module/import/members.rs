@@ -130,12 +130,8 @@ impl Module {
 
     /// The type spec for `signature`, reusing an equal one already here.
     pub(super) fn add_type_spec(&mut self, signature: TypeSig) -> TypeDefOrRef {
-        if let Some(existing) = self
-            .type_specs
-            .iter()
-            .find(|t| t.get().signature == signature)
-        {
-            return TypeDefOrRef::TypeSpec(existing.clone());
+        if let Some(existing) = self.lookup.known_type_spec(&self.type_specs, &signature) {
+            return TypeDefOrRef::TypeSpec(existing);
         }
         let spec = Entry::new(TypeSpec {
             signature,
@@ -164,11 +160,11 @@ impl Module {
                 ))
             }
         };
-        if let Some(existing) = self.method_specs.iter().find(|s| {
-            let s = s.get();
-            s.method == method && s.instantiation == generic_args
-        }) {
-            return Ok(MemberToken::MethodSpec(existing.clone()));
+        let existing = self
+            .lookup
+            .known_method_spec(&self.method_specs, &method, &generic_args);
+        if let Some(existing) = existing {
+            return Ok(MemberToken::MethodSpec(existing));
         }
         let spec = Entry::new(MethodSpec {
             method,
@@ -236,11 +232,11 @@ impl Module {
             TypeDefOrRef::TypeRef(t) => MemberRefParent::TypeRef(t),
             TypeDefOrRef::TypeSpec(t) => MemberRefParent::TypeSpec(t),
         };
-        if let Some(existing) = self.member_refs.iter().find(|m| {
-            let m = m.get();
-            m.parent == parent && m.name == name && m.signature == signature
-        }) {
-            return existing.clone();
+        let existing = self
+            .lookup
+            .known_member_ref(&self.member_refs, &parent, name, &signature);
+        if let Some(existing) = existing {
+            return existing;
         }
         let member_ref = Entry::new(MemberRef {
             parent,

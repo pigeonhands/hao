@@ -86,11 +86,24 @@ impl Module {
     /// may contain dots). A `name` of the form `Outer/Inner` names a nested
     /// type.
     fn find_type_named(&self, namespace: &str, name: &str) -> Option<Entry<TypeDef>> {
-        if let Some(def) = self.find_type((namespace, name)) {
+        self.find_type_named_with(namespace, name, |module, namespace, name| {
+            module.find_type((namespace, name))
+        })
+    }
+
+    /// [`find_type_named`](Self::find_type_named), finding the top-level type
+    /// with `find_top_level`.
+    fn find_type_named_with(
+        &self,
+        namespace: &str,
+        name: &str,
+        find_top_level: impl Fn(&Self, &str, &str) -> Option<Entry<TypeDef>>,
+    ) -> Option<Entry<TypeDef>> {
+        if let Some(def) = find_top_level(self, namespace, name) {
             return Some(def);
         }
         let mut parts = name.split('/');
-        let mut ty = self.find_type((namespace, parts.next()?))?;
+        let mut ty = find_top_level(self, namespace, parts.next()?)?;
         let mut nested = false;
         for part in parts {
             nested = true;
@@ -112,19 +125,29 @@ impl Module {
         namespace: &str,
         name: &str,
     ) -> Result<TypeDefOrRef> {
-        let full_name = display_name(namespace, name);
-        if let Some(def) = self.find_type_named(namespace, name) {
+        // The index alone answers for types defined here: a type renamed to
+        // this name since it was indexed is looked for again before a new
+        // reference is added.
+        let known = self.find_type_named_with(namespace, name, |module, namespace, name| {
+            module.lookup.known_type(&module.types, namespace, name)
+        });
+        if let Some(def) = known {
             return Ok(TypeDefOrRef::TypeDef(def));
         }
         // A nested reference has an empty namespace and could share a
         // top-level name, so only top-level references are reused.
-        if let Some(existing) = self.type_refs.iter().find(|t| {
-            let t = t.get();
-            t.full_name_is((namespace, name))
-                && !matches!(t.scope, Some(ResolutionScope::TypeRef(_)))
-        }) {
-            return Ok(TypeDefOrRef::TypeRef(existing.clone()));
+        let existing = self
+            .lookup
+            .known_type_ref(&self.type_refs, namespace, name, |t| {
+                !matches!(t.scope, Some(ResolutionScope::TypeRef(_)))
+            });
+        if let Some(existing) = existing {
+            return Ok(TypeDefOrRef::TypeRef(existing));
         }
+        if let Some(def) = self.find_type_named(namespace, name) {
+            return Ok(TypeDefOrRef::TypeDef(def));
+        }
+        let full_name = display_name(namespace, name);
         let assembly = self
             .assembly_refs
             .iter()
@@ -165,12 +188,13 @@ impl Module {
         namespace: &str,
         name: &str,
     ) -> Result<TypeDefOrRef> {
-        if let Some(existing) = self.type_refs.iter().find(|t| {
-            let t = t.get();
-            t.full_name_is((namespace, name))
-                && matches!(&t.scope, Some(ResolutionScope::AssemblyRef(a)) if a.get().name.eq_ignore_ascii_case(assembly))
-        }) {
-            return Ok(TypeDefOrRef::TypeRef(existing.clone()));
+        let existing = self
+            .lookup
+            .known_type_ref(&self.type_refs, namespace, name, |t| {
+                matches!(&t.scope, Some(ResolutionScope::AssemblyRef(a)) if a.get().name.eq_ignore_ascii_case(assembly))
+            });
+        if let Some(existing) = existing {
+            return Ok(TypeDefOrRef::TypeRef(existing));
         }
         let assembly = self
             .find_assembly_ref(assembly)

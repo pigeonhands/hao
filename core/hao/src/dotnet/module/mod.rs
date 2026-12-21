@@ -34,6 +34,7 @@ mod foreign_attribute;
 mod import;
 mod loaded;
 mod loader;
+mod lookup_index;
 mod new;
 mod original_rows;
 mod pdb;

@@ -251,6 +251,7 @@ impl Module {
             kind: super::super::ModuleKind::of_image(&metadata.pe_image.pe),
             original_rows,
             load_options: options,
+            lookup: Default::default(),
         })
     }
 
