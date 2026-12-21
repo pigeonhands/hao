@@ -44,7 +44,8 @@ use hao::prelude::well_known::{SystemReflectionEmitType, SystemReflectionType, S
 use hao::prelude::*;
 
 use crate::pipeline::{Context, Protection};
-use crate::protections::vm::interp_emit::{encrypt_blob, LCG_A, LCG_C};
+use crate::protections::vm::interp_emit::cipher::{emit_decrypt_in_place, DecryptLocals};
+use crate::protections::vm::interp_emit::encrypt_blob;
 use crate::Result;
 
 /// Method-body encryption (see [module docs](self)). Opt-in: register with
@@ -351,8 +352,7 @@ fn emit_holder(
         let info = e.declare_local(TypeSig::class(dynamic_il_ty.clone()));
         let sig = e.declare_local(bytes.clone());
         let code = e.declare_local(bytes.clone());
-        let state = e.declare_local(TypeSig::INT32);
-        let di = e.declare_local(TypeSig::INT32);
+        let decrypt_locals = DecryptLocals::declare(e);
 
         // int_type = typeof(int); owner_type = typeof(HaoBodies);
         e.ldtoken(int.clone())
@@ -409,33 +409,16 @@ fn emit_holder(
                     .ldc_i4(b as i32)
                     .op(OpCode::Stelem_I1);
             }
-            // Decrypt code in place with the shared LCG keystream seeded by `key`:
-            //   state = key;
-            //   for (di = 0; di < len; di++) {
-            //       code[di] = (byte)(code[di] ^ (state >> 24));
-            //       state = state * A + C;
-            //   }
-            e.ldc_i4(key).stloc(state);
-            e.ldc_i4(0).stloc(di);
-            let top = e.label();
-            let done = e.label();
-            e.mark(top);
-            e.ldloc(di)
-                .ldc_i4(enc.len() as i32)
-                .branch(OpCode::Bge, done);
-            e.ldloc(code).ldloc(di); // array, index
-            e.ldloc(code).ldloc(di).op(OpCode::Ldelem_U1);
-            e.ldloc(state).ldc_i4(24).op(OpCode::Shr_Un);
-            e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
-            e.ldloc(state)
-                .ldc_i4(LCG_A)
-                .op(OpCode::Mul)
-                .ldc_i4(LCG_C)
-                .op(OpCode::Add)
-                .stloc(state);
-            e.ldloc(di).ldc_i4(1).op(OpCode::Add).stloc(di);
-            e.branch(OpCode::Br, top);
-            e.mark(done);
+            emit_decrypt_in_place(
+                e,
+                decrypt_locals,
+                |e| {
+                    e.ldloc(code);
+                },
+                |e| {
+                    e.ldc_i4(key);
+                },
+            );
             // info.SetCode(code, maxStack);
             e.ldloc(info)
                 .ldloc(code)
