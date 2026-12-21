@@ -36,6 +36,7 @@ mod constant;
 pub mod debug;
 mod emit;
 mod emitter;
+mod macros;
 pub mod managed_body;
 mod opcodes;
 mod reader;
@@ -507,7 +508,8 @@ impl Instruction {
     /// [`OpCode::Beq`]) jumping to `target`. The writer keeps the form given,
     /// widening a short form whose offset doesn't fit a byte but never
     /// shrinking a long one, so pass the long opcode unless the short encoding
-    /// is wanted.
+    /// is wanted, or call [`MethodBody::optimize_branches`] to pick the
+    /// smallest form of every branch.
     pub fn branch(opcode: OpCode, target: Label) -> Self {
         Self::new(opcode, Operand::Target(target))
     }

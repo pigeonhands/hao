@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use super::{reader::*, stack::compute_max_stack, *};
+use super::{macros::widen_short_branches, reader::*, stack::compute_max_stack, *};
 use crate::error::{HaoError, Result};
 
 pub(crate) trait BodyEncoder {
@@ -280,24 +280,16 @@ fn fat_eh_section_size(clause_count: usize) -> Result<u32> {
     Ok(size as u32)
 }
 
-fn long_var_form(opcode: OpCode) -> Option<OpCode> {
-    Some(match opcode {
-        OpCode::Ldarg_S => OpCode::Ldarg,
-        OpCode::Ldarga_S => OpCode::Ldarga,
-        OpCode::Starg_S => OpCode::Starg,
-        OpCode::Ldloc_S => OpCode::Ldloc,
-        OpCode::Ldloca_S => OpCode::Ldloca,
-        OpCode::Stloc_S => OpCode::Stloc,
-        _ => return None,
-    })
-}
-
 /// The long form `instruction`'s short-form opcode must be promoted to because
 /// its operand no longer fits (a variable index over `0xFF`, or an `ldc.i4.s`
 /// value outside `i8`), or `None` when it already fits.
 fn promoted_var_or_ldc(instruction: &Instruction) -> Option<OpCode> {
     match (&instruction.operand, instruction.opcode) {
-        (Operand::Local(i) | Operand::Arg(i), op) if *i > 0xFF => long_var_form(op),
+        (Operand::Local(i) | Operand::Arg(i), op)
+            if *i > 0xFF && op.operand_type() == OperandType::ShortVar =>
+        {
+            Some(op.long_form())
+        }
         (Operand::Int32(v), OpCode::Ldc_I4_S) if i8::try_from(*v).is_err() => Some(OpCode::Ldc_I4),
         _ => None,
     }
@@ -310,7 +302,7 @@ fn any_short_branch_out_of_range(instructions: &[Instruction], offsets: &[u32]) 
         let Operand::Target(target) = instruction.operand else {
             continue;
         };
-        if instruction.opcode.long_branch().is_none() {
+        if instruction.opcode.operand_type() != OperandType::ShortBranch {
             continue;
         }
         let target = *offsets.get(target.0).ok_or(HaoError::WriteError(format!(
@@ -346,30 +338,9 @@ fn fix_operand_forms(instructions: &[Instruction]) -> Result<Cow<'_, [Instructio
         }
     }
 
-    loop {
-        let offsets = instruction_offsets(&instructions);
-        let mut changed = false;
-        for (index, instruction) in instructions.iter_mut().enumerate() {
-            let Operand::Target(target) = instruction.operand else {
-                continue;
-            };
-            let Some(long) = instruction.opcode.long_branch() else {
-                continue;
-            };
-            let target = *offsets.get(target.0).ok_or(HaoError::WriteError(format!(
-                "label {} is out of range",
-                target.0
-            )))? as i64;
-            let delta = target - offsets[index + 1] as i64;
-            if i8::try_from(delta).is_err() {
-                instruction.opcode = long;
-                changed = true;
-            }
-        }
-        if !changed {
-            return Ok(Cow::Owned(instructions));
-        }
-    }
+    widen_short_branches(&mut instructions)
+        .map_err(|label| HaoError::WriteError(format!("label {label} is out of range")))?;
+    Ok(Cow::Owned(instructions))
 }
 
 #[cfg(test)]
