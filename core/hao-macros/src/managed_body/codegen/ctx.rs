@@ -204,8 +204,18 @@ impl LowerCtx {
             );
             return quote!(::core::unreachable!());
         };
-        let token = format_ident!("__field_{}", self.stmt_id(s));
-        self.needs.borrow_mut().fields.push(FieldNeed {
+        let mut needs = self.needs.borrow_mut();
+        // A statement both reading and writing a field (`o.F = p.G;`) needs
+        // two tokens.
+        let id = self.stmt_id(s);
+        let token = (0..)
+            .map(|n: usize| match n {
+                0 => format_ident!("__field_{}", id),
+                n => format_ident!("__field_{}_{}", id, n),
+            })
+            .find(|token| needs.fields.iter().all(|f| f.token != *token))
+            .expect("an unused field token name");
+        needs.fields.push(FieldNeed {
             token: token.clone(),
             owner,
             field: field.clone(),

@@ -134,11 +134,12 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         input.parse::<Token![.]>()?;
         let field: Ident = input.parse()?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::LetFieldAddr {
-            dst,
-            ty,
-            obj,
-            field,
+        return Ok(Stmt::Bind {
+            target: Target::Let {
+                dst,
+                ty: Box::new(ty),
+            },
+            rhs: Rhs::FieldAddr { obj, field },
         });
     }
     // RHS starting with an ident: call / recv-call / array-index / binop. `null`
@@ -150,11 +151,15 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
             input.parse::<Token![::]>()?;
             let field: Ident = input.parse()?;
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::LetStaticField {
-                dst,
-                ty,
-                type_name: first,
-                field,
+            return Ok(Stmt::Bind {
+                target: Target::Let {
+                    dst,
+                    ty: Box::new(ty),
+                },
+                rhs: Rhs::Static {
+                    type_name: first,
+                    field,
+                },
             });
         }
         if input.peek(Token![.]) {
@@ -179,11 +184,15 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
             // local, `arr.Length` is its length instead (decided when lowering,
             // where the local's type is known).
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::LetField {
-                dst,
-                ty,
-                obj: first,
-                field: m,
+            return Ok(Stmt::Bind {
+                target: Target::Let {
+                    dst,
+                    ty: Box::new(ty),
+                },
+                rhs: Rhs::Field {
+                    obj: first,
+                    field: m,
+                },
             });
         }
         if input.peek(syn::token::Paren) {

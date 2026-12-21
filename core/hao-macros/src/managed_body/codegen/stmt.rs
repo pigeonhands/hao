@@ -5,7 +5,7 @@ use quote::quote;
 use syn::Ident;
 
 use super::super::model::{Cond, ResultSource, Stmt};
-use super::super::typing::{emit_binop, push_operand};
+use super::super::typing::push_operand;
 use super::bind::emit_bind;
 use super::calls::{
     emit_args, emit_array_length, emit_boxed_params, emit_call, emit_construct, emit_recv_call,
@@ -81,12 +81,16 @@ fn emit_stmt(
 ) -> TokenStream {
     let conv = rty.result_conv();
     match s {
-        Stmt::Bind { target, rhs } => emit_bind(target, rhs, ctx),
+        Stmt::Bind { target, rhs } => emit_bind(s, target, rhs, ctx),
         Stmt::LetStr { dst, ty, s } => {
             let decl = declare_local(dst, ty);
             quote! { __e.ldstr(#s); #decl #dst.store(__e); }
         }
-        Stmt::LetLen { dst, arr } => emit_array_length(dst, arr),
+        Stmt::LetLen { dst, arr } => {
+            let decl = declare_local(dst, &TypeToken::Primitive(Primitive::I32));
+            let len = emit_array_length(arr);
+            quote! { #len #decl #dst.store(__e); }
+        }
         Stmt::LetRaw {
             dst,
             ty,
@@ -159,77 +163,6 @@ fn emit_stmt(
                 __e.ldtoken(#token);
                 __e.call(__init_array.clone());
             }
-        }
-        Stmt::LetField {
-            dst,
-            ty,
-            obj,
-            field,
-        } => {
-            let decl = declare_local(dst, ty);
-            // `arr.Length` on an array local is its length (`ldlen`); on a bound
-            // object it is an ordinary field named `Length`.
-            if field == "Length" && ctx.element_type(obj).is_some() {
-                return emit_array_length(dst, obj);
-            }
-            let token = ctx.field_token(s, obj, field);
-            quote! { #obj.load_receiver(__e); __e.ldfld(#token); #decl #dst.store(__e); }
-        }
-        Stmt::LetFieldAddr {
-            dst,
-            ty,
-            obj,
-            field,
-        } => {
-            let decl = declare_local(dst, ty);
-            let token = ctx.field_token(s, obj, field);
-            quote! { #obj.load_receiver(__e); __e.ldflda(#token); #decl #dst.store(__e); }
-        }
-        Stmt::LetStaticField {
-            dst,
-            ty,
-            type_name,
-            field,
-        } => {
-            let decl = declare_local(dst, ty);
-            let token = ctx.static_field_token(type_name, field);
-            quote! { __e.ldsfld(#token); #decl #dst.store(__e); }
-        }
-        Stmt::StaticFieldStore {
-            type_name,
-            field,
-            val,
-        } => {
-            let token = ctx.static_field_token(type_name, field);
-            let push = push_operand(val, None);
-            quote! { #push __e.stsfld(#token); }
-        }
-        Stmt::StaticFieldStoreBinop {
-            type_name,
-            field,
-            a,
-            op,
-            b,
-        } => {
-            let token = ctx.static_field_token(type_name, field);
-            let value = emit_binop(&ctx.scope, a, *op, b, None);
-            quote! { #value __e.stsfld(#token); }
-        }
-        Stmt::FieldStore { obj, field, val } => {
-            let token = ctx.field_token(s, obj, field);
-            let push = push_operand(val, None);
-            quote! { #obj.load_receiver(__e); #push __e.stfld(#token); }
-        }
-        Stmt::FieldStoreBinop {
-            obj,
-            field,
-            a,
-            op,
-            b,
-        } => {
-            let token = ctx.field_token(s, obj, field);
-            let value = emit_binop(&ctx.scope, a, *op, b, None);
-            quote! { #obj.load_receiver(__e); #value __e.stfld(#token); }
         }
         Stmt::Construct { dst, ty, value } => emit_construct(s, dst, ty, value, ctx),
         Stmt::SetResult(src) => emit_result_store(src, &conv, ctx),

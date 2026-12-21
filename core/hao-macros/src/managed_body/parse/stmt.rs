@@ -191,21 +191,27 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
         let a = parse_operand_or_const(input)?;
         if input.peek(Token![;]) {
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::StaticFieldStore {
-                type_name: x,
-                field,
-                val: a,
+            return Ok(Stmt::Bind {
+                target: Target::Static {
+                    type_name: x,
+                    field,
+                },
+                rhs: Rhs::Operand(a),
             });
         }
         let op = parse_binop(input)?;
         let b: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::StaticFieldStoreBinop {
-            type_name: x,
-            field,
-            a,
-            op,
-            b,
+        return Ok(Stmt::Bind {
+            target: Target::Static {
+                type_name: x,
+                field,
+            },
+            rhs: Rhs::Binop {
+                a: Box::new(a),
+                op,
+                b: Box::new(b),
+            },
         });
     }
     // `recv.m(args);` or `obj.Field = val;`
@@ -229,21 +235,21 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
         let a: Operand = input.parse()?;
         if input.peek(Token![;]) {
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::FieldStore {
-                obj: x,
-                field: m,
-                val: a,
+            return Ok(Stmt::Bind {
+                target: Target::Field { obj: x, field: m },
+                rhs: Rhs::Operand(a),
             });
         }
         let op = parse_binop(input)?;
         let b: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::FieldStoreBinop {
-            obj: x,
-            field: m,
-            a,
-            op,
-            b,
+        return Ok(Stmt::Bind {
+            target: Target::Field { obj: x, field: m },
+            rhs: Rhs::Binop {
+                a: Box::new(a),
+                op,
+                b: Box::new(b),
+            },
         });
     }
     // `m(args);`

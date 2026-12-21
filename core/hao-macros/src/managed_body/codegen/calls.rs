@@ -41,14 +41,11 @@ pub(super) fn emit_call(m: &Ident) -> TokenStream {
     quote!(#m.emit_call(__e);)
 }
 
-/// `let dst: i32 = len(arr);` / `arr.Length` — `ldlen; conv.i4`.
-pub(super) fn emit_array_length(dst: &Ident, arr: &Ident) -> TokenStream {
+/// The length of the array local `arr`, as an `int32` (`ldlen; conv.i4`).
+pub(super) fn emit_array_length(arr: &Ident) -> TokenStream {
     quote! {
-        let #dst: ::hao::dotnet::il::ManagedLocal =
-            ::hao::dotnet::il::ManagedLocal::declare(__e, ::hao::dotnet::signature::TypeSig::INT32);
         #arr.load(__e);
         __e.op(::hao::dotnet::il::OpCode::Ldlen).op(::hao::dotnet::il::OpCode::Conv_I4);
-        #dst.store(__e);
     }
 }
 

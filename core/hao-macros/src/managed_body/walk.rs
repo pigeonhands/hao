@@ -18,7 +18,13 @@ impl Stmt {
                 ..
             } => Some((dst, (**ty).clone())),
             Stmt::Bind {
-                target: Target::Local(_) | Target::Elem { .. } | Target::Discard | Target::Effect,
+                target:
+                    Target::Local(_)
+                    | Target::Field { .. }
+                    | Target::Static { .. }
+                    | Target::Elem { .. }
+                    | Target::Discard
+                    | Target::Effect,
                 ..
             } => None,
             Stmt::LetStr { dst, ty, .. }
@@ -28,16 +34,9 @@ impl Stmt {
             | Stmt::LetCast { dst, ty, .. }
             | Stmt::LetTypeof { dst, ty, .. }
             | Stmt::LetBoxedParams { dst, ty }
-            | Stmt::LetField { dst, ty, .. }
-            | Stmt::LetFieldAddr { dst, ty, .. }
-            | Stmt::LetStaticField { dst, ty, .. }
             | Stmt::Construct { dst, ty, .. } => Some((dst, ty.clone())),
             Stmt::LetLen { dst, .. } => Some((dst, TypeToken::Primitive(Primitive::I32))),
             Stmt::InitArray { .. }
-            | Stmt::StaticFieldStore { .. }
-            | Stmt::StaticFieldStoreBinop { .. }
-            | Stmt::FieldStore { .. }
-            | Stmt::FieldStoreBinop { .. }
             | Stmt::SetResult(_)
             | Stmt::ReturnValue(_)
             | Stmt::Return
@@ -80,13 +79,6 @@ impl Stmt {
             | Stmt::LetTypeof { .. }
             | Stmt::LetBoxedParams { .. }
             | Stmt::InitArray { .. }
-            | Stmt::LetField { .. }
-            | Stmt::LetFieldAddr { .. }
-            | Stmt::LetStaticField { .. }
-            | Stmt::StaticFieldStore { .. }
-            | Stmt::StaticFieldStoreBinop { .. }
-            | Stmt::FieldStore { .. }
-            | Stmt::FieldStoreBinop { .. }
             | Stmt::Construct { .. }
             | Stmt::SetResult(_)
             | Stmt::ReturnValue(_)

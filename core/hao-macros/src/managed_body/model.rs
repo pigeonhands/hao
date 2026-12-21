@@ -236,58 +236,6 @@ pub(crate) enum Stmt {
         type_name: Ident,
         field: Ident,
     },
-    /// `let dst: ty = obj.Field;` — load a field of a `bind(T)` local.
-    LetField {
-        dst: Ident,
-        ty: TypeToken,
-        obj: Ident,
-        field: Ident,
-    },
-    /// `let dst: ty = &obj.Field;` — the address of a field of a `bind(T)` local
-    /// (`ldflda`), e.g. to pass a field by reference. Mirrors [`LetField`].
-    LetFieldAddr {
-        dst: Ident,
-        ty: TypeToken,
-        obj: Ident,
-        field: Ident,
-    },
-    /// `let dst: ty = Type::Field;` — read a static field (`ldsfld`). `Type` is a
-    /// `types`/`import`-bound type whose static field `Field` is resolved against
-    /// the module in the preamble.
-    LetStaticField {
-        dst: Ident,
-        ty: TypeToken,
-        type_name: Ident,
-        field: Ident,
-    },
-    /// `Type::Field = v;` — store into a static field (`stsfld`).
-    StaticFieldStore {
-        type_name: Ident,
-        field: Ident,
-        val: Operand,
-    },
-    /// `Type::Field = a <op> b;` — `stsfld` the result of a binary op.
-    StaticFieldStoreBinop {
-        type_name: Ident,
-        field: Ident,
-        a: Operand,
-        op: BinOp,
-        b: Operand,
-    },
-    /// `obj.Field = val;` — store into a field of a `bind(T)` local.
-    FieldStore {
-        obj: Ident,
-        field: Ident,
-        val: Operand,
-    },
-    /// `obj.Field = a <op> b;` — `stfld` the result of a binary op.
-    FieldStoreBinop {
-        obj: Ident,
-        field: Ident,
-        a: Operand,
-        op: BinOp,
-        b: Operand,
-    },
     /// `let dst: bind(T) = new(<expr: T value>);` — `newobj` the .NET type
     /// and stfld each (constant) field from `expr.dotnet_object()`.
     Construct {
@@ -340,6 +288,11 @@ pub(crate) enum Target {
     Let { dst: Ident, ty: Box<TypeToken> },
     /// `x = ..;` — an existing local.
     Local(Ident),
+    /// `obj.Field = ..;` — a field of a `bind(T)` local (`stfld`).
+    Field { obj: Ident, field: Ident },
+    /// `Type::Field = ..;` — a static field (`stsfld`) of a `types`/`import`-bound
+    /// type, resolved against the module in the preamble.
+    Static { type_name: Ident, field: Ident },
     /// `arr[idx] = ..;` — an array element (`stelem`, boxing a value-type
     /// operand stored into an `[object]` array). The index is boxed to keep
     /// [`Target`] small.
@@ -364,6 +317,14 @@ pub(crate) enum Rhs {
     },
     /// `arr[idx]` — an array element (`ldelem`).
     Index { arr: Ident, idx: Operand },
+    /// `obj.Field` — a field of a `bind(T)` local (`ldfld`), or the length of an
+    /// array local (`arr.Length`).
+    Field { obj: Ident, field: Ident },
+    /// `&obj.Field` — the address of a field (`ldflda`), e.g. to pass it by
+    /// reference.
+    FieldAddr { obj: Ident, field: Ident },
+    /// `Type::Field` — a static field (`ldsfld`).
+    Static { type_name: Ident, field: Ident },
     /// `[recv.]m(args)` — a call; with a receiver it resolves as a grouped
     /// static, a grouped instance or a flat instance call (see `emit_recv_call`).
     Call {
