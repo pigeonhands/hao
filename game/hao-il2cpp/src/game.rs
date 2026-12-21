@@ -26,6 +26,7 @@ use std::{
 
 use hao::dotnet::{
     entries::{ConstantValue, FieldSpecialName},
+    md::streams::tables_stream::{FieldFlags, MethodFlags},
     signature::ElementType,
 };
 
@@ -39,9 +40,6 @@ use crate::{
         TypeDefinitionIndex,
     },
 };
-
-const FIELD_STATIC: u16 = 0x10;
-const METHOD_STATIC: u16 = 0x10;
 
 /// A Unity Il2Cpp game: its metadata and the type table from its binary.
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -372,7 +370,8 @@ impl<'g> FieldView<'g> {
 
     /// Whether the field is `static` (from its type's `FieldAttributes`).
     pub fn is_static(&self) -> bool {
-        self.ty().is_some_and(|t| t.attrs & FIELD_STATIC != 0)
+        self.ty()
+            .is_some_and(|t| FieldFlags::from_bits_retain(t.attrs).contains(FieldFlags::Static))
     }
 
     /// The field's compile-time constant, if it has one (enum members and
@@ -479,7 +478,7 @@ impl<'g> MethodView<'g> {
 
     /// Whether the method is `static` (takes no `this`).
     pub fn is_static(&self) -> bool {
-        self.method.flags & METHOD_STATIC != 0
+        MethodFlags::from_bits_retain(self.method.flags).contains(MethodFlags::Static)
     }
 
     /// The return type from the binary's type table.
