@@ -22,6 +22,9 @@ use super::{
     DelegateMethod, IAsyncStateMachineMethod, TaskAwaiterMethod, TaskAwaiterTMethod,
     TaskCompletionSourceTMethod, YieldAwaitableMethod, YieldAwaiterMethod,
 };
+use super::{
+    BooleanMethod, DoubleMethod, Int16Method, SByteMethod, SingleMethod, UInt16Method, UInt64Method,
+};
 use super::{DateTimeMethod, DecimalMethod, GuidMethod, TimeSpanMethod};
 use super::{
     DynamicILInfoMethod, DynamicMethodMethod, ThreadStaticAttributeMethod,
@@ -502,6 +505,36 @@ pub enum CharMethod {
     ToString,
     #[sig(static "ToString" (char) -> string)]
     ToStringStatic,
+    #[sig(static "IsControl" (char) -> bool)]
+    IsControl,
+    #[sig(static "IsControl" (string, i32) -> bool)]
+    IsControlAt,
+    #[sig(static "IsNumber" (char) -> bool)]
+    IsNumber,
+    #[sig(static "IsNumber" (string, i32) -> bool)]
+    IsNumberAt,
+    #[sig(static "IsPunctuation" (char) -> bool)]
+    IsPunctuation,
+    #[sig(static "IsPunctuation" (string, i32) -> bool)]
+    IsPunctuationAt,
+    #[sig(static "IsSymbol" (char) -> bool)]
+    IsSymbol,
+    #[sig(static "IsSymbol" (string, i32) -> bool)]
+    IsSymbolAt,
+    #[sig(static "IsSeparator" (char) -> bool)]
+    IsSeparator,
+    #[sig(static "IsSeparator" (string, i32) -> bool)]
+    IsSeparatorAt,
+    #[sig(static "IsHighSurrogate" (char) -> bool)]
+    IsHighSurrogate,
+    #[sig(static "IsLowSurrogate" (char) -> bool)]
+    IsLowSurrogate,
+    #[sig(static "GetNumericValue" (char) -> f64)]
+    GetNumericValue,
+    #[sig(static "ConvertToUtf32" (char, char) -> i32)]
+    ConvertToUtf32,
+    #[sig(static "ConvertFromUtf32" (i32) -> string)]
+    ConvertFromUtf32,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -1373,6 +1406,18 @@ pub enum ConvertMethod {
     ToCharI32,
     #[sig(static "ToDouble" (i32) -> f64)]
     ToDoubleI32,
+    #[sig(static "ToSingle" (f64) -> f32)]
+    ToSingleF64,
+    #[sig(static "ToSingle" (i32) -> f32)]
+    ToSingleI32,
+    #[sig(static "ToSingle" (object) -> f32)]
+    ToSingleObj,
+    #[sig(static "ToSingle" (string) -> f32)]
+    ToSingleStr,
+    #[sig(static "ToBase64String" ([u8], i32, i32) -> string)]
+    ToBase64StringRange,
+    #[sig(static "FromBase64CharArray" ([char], i32, i32) -> [u8])]
+    FromBase64CharArray,
     #[sig(static "ToBoolean" (bool) -> bool)]
     ToBooleanBool,
     #[sig(static "ToBoolean" (u8) -> bool)]
@@ -1920,6 +1965,32 @@ pub enum EnumerableMethod {
     SumInt32,
     #[sig(static <TSource> "Sum" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (inst { SystemType::Func_2 } (generic TSource) i32)) -> i32)]
     SumSelectorInt32,
+    #[sig(static "Sum" ((inst { SystemCollectionsGenericType::IEnumerable_1 } i64)) -> i64)]
+    SumInt64,
+    #[sig(static "Sum" ((inst { SystemCollectionsGenericType::IEnumerable_1 } f64)) -> f64)]
+    SumDouble,
+    #[sig(static <TSource> "LongCount" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> i64)]
+    LongCount,
+    #[sig(static <TSource> "Contains" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), (generic TSource)) -> bool)]
+    Contains,
+    #[sig(static <TSource> "ElementAt" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), i32) -> (generic TSource))]
+    ElementAt,
+    #[sig(static <TSource> "ElementAtOrDefault" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), i32) -> (generic TSource))]
+    ElementAtOrDefault,
+    #[sig(static <TSource> "Last" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> (generic TSource))]
+    Last,
+    #[sig(static <TSource> "LastOrDefault" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> (generic TSource))]
+    LastOrDefault,
+    #[sig(static <TSource> "Min" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> (generic TSource))]
+    Min,
+    #[sig(static <TSource> "Max" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> (generic TSource))]
+    Max,
+    #[sig(static <TSource> "Reverse" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource))) -> (inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)))]
+    Reverse,
+    #[sig(static <TSource> "Skip" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), i32) -> (inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)))]
+    Skip,
+    #[sig(static <TSource> "Take" ((inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)), i32) -> (inst { SystemCollectionsGenericType::IEnumerable_1 } (generic TSource)))]
+    Take,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -2397,6 +2468,13 @@ well_known_methods_aggregate! {
     Int64(Int64Method) on SystemType::Int64,
     UInt32(UInt32Method) on SystemType::UInt32,
     Byte(ByteMethod) on SystemType::Byte,
+    SByte(SByteMethod) on SystemType::SByte,
+    Int16(Int16Method) on SystemType::Int16,
+    UInt16(UInt16Method) on SystemType::UInt16,
+    UInt64(UInt64Method) on SystemType::UInt64,
+    Double(DoubleMethod) on SystemType::Double,
+    Single(SingleMethod) on SystemType::Single,
+    Boolean(BooleanMethod) on SystemType::Boolean,
     Char(CharMethod) on SystemType::Char,
     Enum(EnumMethod) on SystemType::Enum,
     Stream(StreamMethod) on SystemIoType::Stream,

@@ -379,3 +379,60 @@ fn binding_flags_include_do_not_wrap_exceptions() {
     use hao::dotnet::entries::well_known::BindingFlags;
     assert_eq!(BindingFlags::DO_NOT_WRAP_EXCEPTIONS.bits(), 0x0200_0000);
 }
+
+#[test]
+fn primitive_char_convert_and_linq_overloads_round_trip() {
+    use hao::dotnet::entries::well_known::{
+        BooleanMethod, CharMethod, ConvertMethod, DoubleMethod, EnumerableMethod, Int16Method,
+        SByteMethod, SingleMethod, UInt16Method, UInt64Method, WellKnownMethod,
+    };
+    use hao::dotnet::il::CallKind;
+    use hao::dotnet::signature::TypeSig;
+    use hao::prelude::{Module, ModuleKind, TargetRuntime};
+    let mut module = Module::new("W", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let methods: [WellKnownMethod; 16] = [
+        SByteMethod::TryParseStyles.into(),
+        Int16Method::Parse.into(),
+        UInt16Method::ToStringFormat.into(),
+        UInt64Method::TryParse.into(),
+        DoubleMethod::ParseStylesProvider.into(),
+        DoubleMethod::IsNegative.into(),
+        SingleMethod::IsNaN.into(),
+        SingleMethod::TryParse.into(),
+        BooleanMethod::TryParse.into(),
+        CharMethod::IsPunctuationAt.into(),
+        CharMethod::ConvertToUtf32.into(),
+        ConvertMethod::ToSingleStr.into(),
+        ConvertMethod::FromBase64CharArray.into(),
+        ConvertMethod::ToBase64StringRange.into(),
+        EnumerableMethod::SumInt64.into(),
+        EnumerableMethod::SumDouble.into(),
+    ];
+    for method in methods {
+        let token = module.import_well_known_method(method).unwrap();
+        // Each overload is recognized as itself, not a same-named sibling.
+        assert_eq!(token.well_known_method(), Some(method), "{method:?}");
+    }
+
+    // The generic Enumerable operators import as a MethodSpec of arity 1.
+    for method in [
+        EnumerableMethod::Contains,
+        EnumerableMethod::ElementAtOrDefault,
+        EnumerableMethod::LastOrDefault,
+        EnumerableMethod::Skip,
+        EnumerableMethod::Max,
+    ] {
+        let method = WellKnownMethod::from(method);
+        assert_eq!(method.generic_param_count(), 1);
+        let token = module
+            .import_well_known_method_generic(method, &[], &[TypeSig::INT32])
+            .unwrap();
+        assert_eq!(token.well_known_method(), Some(method), "{method:?}");
+    }
+
+    // An instance method on a primitive calls with `call`, not `callvirt`.
+    assert_eq!(
+        WellKnownMethod::from(DoubleMethod::ToString).default_call_kind(),
+        CallKind::Instance
+    );
+}

@@ -3,7 +3,7 @@
 
 use hao::dotnet::il::MethodBody;
 use hao::prelude::well_known::{
-    BitConverterMethod, BitOperationsMethod, ConvertMethod, MathMethod,
+    BitConverterMethod, BitOperationsMethod, ConvertMethod, MathMethod, StringMethod,
 };
 use hao::prelude::*;
 use hao_vm::interp::eval;
@@ -196,6 +196,108 @@ fn convert_checks_ranges_and_reads_text() {
     }
     .unwrap();
     assert_eq!(run(&text, &[]), Some(Value::I32(66)));
+}
+
+#[test]
+fn convert_to_float_and_narrower_integers() {
+    let mut module = module();
+
+    // ToDouble(string) parses under the invariant culture.
+    let to_double = hao::managed_body! {
+        module: &mut module,
+        import { ToDouble = ConvertMethod::ToDoubleStr; }
+        result: f64,
+        body { return ToDouble(str " -2.5 "); },
+    }
+    .unwrap();
+    assert_eq!(run(&to_double, &[]), Some(f64(-2.5)));
+
+    // ToSingle(double) narrows through f32, tagging the result r4.
+    let to_single = hao::managed_body! {
+        module: &mut module,
+        import { ToSingle = ConvertMethod::ToSingleF64; }
+        params(x: f64),
+        result: f32,
+        body { return ToSingle(x); },
+    }
+    .unwrap();
+    assert_eq!(
+        run(&to_single, &[Value::F64(0.5, FloatWidth::R8)]),
+        Some(Value::F64(0.5, FloatWidth::R4))
+    );
+
+    // ToInt16 overflows beyond short.MaxValue.
+    let to_short = hao::managed_body! {
+        module: &mut module,
+        import { ToInt16 = ConvertMethod::ToInt16I32; }
+        params(n: i32),
+        result: i32,
+        body { return ToInt16(n); },
+    }
+    .unwrap();
+    assert_eq!(
+        run(&to_short, &[Value::I32(-32768)]),
+        Some(Value::I32(-32768))
+    );
+    assert_eq!(run(&to_short, &[Value::I32(40000)]), None);
+
+    // ToChar(string) accepts a single-unit string.
+    let to_char = hao::managed_body! {
+        module: &mut module,
+        import { ToChar = ConvertMethod::ToCharStr; }
+        result: i32,
+        body { return ToChar(str "Z"); },      // 90
+    }
+    .unwrap();
+    assert_eq!(run(&to_char, &[]), Some(Value::I32(90)));
+}
+
+#[test]
+fn convert_base64_ranges_and_char_arrays() {
+    let mut module = module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import {
+            ToBase64 = ConvertMethod::ToBase64StringRange;
+            FromChars = ConvertMethod::FromBase64CharArray;
+            ToBase64All = ConvertMethod::ToBase64String;
+            Concat = StringMethod::Concat2;
+        }
+        result: string,
+        body {
+            let bytes: [u8] = array(4);
+            bytes[0] = 0x41;
+            bytes[1] = 0x42;
+            bytes[2] = 0x43;
+            bytes[3] = 0x44;
+            let middle: string = ToBase64(bytes, const 1, const 2);   // "QkM="
+            let chars: [char] = array(6);
+            chars[0] = 120; // 'x'
+            chars[1] = 81; // 'Q'
+            chars[2] = 107; // 'k'
+            chars[3] = 77; // 'M'
+            chars[4] = 61; // '='
+            chars[5] = 121; // 'y'
+            let decoded: [u8] = FromChars(chars, const 1, const 4);  // "BC"
+            let again: string = ToBase64All(decoded);                 // "QkM="
+            return Concat(middle, again);
+        },
+    }
+    .unwrap();
+    assert_eq!(run(&body, &[]), Some(Value::Str("QkM=QkM=".into())));
+
+    // A range past the end of the array throws.
+    let past_end = hao::managed_body! {
+        module: &mut module,
+        import { ToBase64 = ConvertMethod::ToBase64StringRange; }
+        result: string,
+        body {
+            let bytes: [u8] = array(2);
+            return ToBase64(bytes, const 1, const 2);
+        },
+    }
+    .unwrap();
+    assert_eq!(run(&past_end, &[]), None);
 }
 
 #[test]

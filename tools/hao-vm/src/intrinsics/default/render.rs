@@ -10,7 +10,7 @@ use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
 use hao::dotnet::entries::{Entry, TypeDef};
 
-use crate::value::{BoxedType, ObjectVirtual, Value};
+use crate::value::{BoxedType, FloatWidth, ObjectVirtual, Value};
 
 /// `value` as a value of static type `ty` renders. `None` where the text
 /// isn't known.
@@ -95,20 +95,15 @@ fn default_to_string(ty: &Entry<TypeDef>) -> Option<String> {
     Some(name)
 }
 
-/// A `float`/`double` in its shortest round-trip form, while that is plain
-/// positional notation in both .NET and Rust. .NET switches to exponent form
-/// below 1E-04 and from 1E+15 (`double`) or 1E+07 (`float`).
+/// A `float`/`double` as `ToString()` writes it, where that text is known (see
+/// [`format_float`](super::system::format_float)).
 fn render_float(v: f64, single: bool) -> Option<String> {
-    let magnitude = v.abs();
-    let limit = if single { 1e7 } else { 1e15 };
-    if !v.is_finite() || (magnitude != 0.0 && !(1e-4..limit).contains(&magnitude)) {
-        return None;
-    }
-    Some(if single {
-        (v as f32).to_string()
+    let width = if single {
+        FloatWidth::R4
     } else {
-        v.to_string()
-    })
+        FloatWidth::R8
+    };
+    super::system::format_float(width, v, "")
 }
 
 #[cfg(test)]
@@ -134,13 +129,15 @@ mod tests {
     }
 
     #[test]
-    fn floats_render_only_in_positional_range() {
+    fn floats_render_where_dotnet_writes_no_exponent() {
         let double = TypeSig::FLOAT64;
         let r = |v: f64| render(&Value::F64(v, crate::value::FloatWidth::R8), &double);
         assert_eq!(r(0.1 + 0.2).as_deref(), Some("0.30000000000000004"));
         assert_eq!(r(-0.0).as_deref(), Some("-0"));
-        assert_eq!(r(1e15), None);
+        assert_eq!(r(1e16).as_deref(), Some("10000000000000000"));
+        assert_eq!(r(f64::NAN).as_deref(), Some("NaN"));
+        // .NET writes these with an exponent.
+        assert_eq!(r(1e17), None);
         assert_eq!(r(1e-5), None);
-        assert_eq!(r(f64::NAN), None);
     }
 }

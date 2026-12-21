@@ -476,12 +476,26 @@ and type, `null` first, and strings in culture order (digits before letters, cas
 lowercase first). That order is modeled for ASCII letters and digits, and a key with any other
 character stops the run.
 
-`ToList`, `ToArray`, `ToDictionary`, `Count`, `Any`, `All`, `First`, `FirstOrDefault` and `Sum`
-run the query as far as they need: `First` stops at the first match. `Count()` and `Any()` take
-the shortcuts .NET takes: `Count()` doesn't compute ordering keys, and `Any()` without a `Where`
-reads only the source's length. `First` of nothing throws `InvalidOperationException` ("Sequence
-contains no elements"), and an exception thrown inside a lambda leaves the operator for the
-caller's `catch`.
+`Reverse`, `Skip` and `Take` are deferred too: `Reverse` reads its whole source when first
+enumerated, then yields it backwards, and `Take` stops reading once it has its count. `Skip` and
+`Take` of a query with a `Where` or `Select` stop the run, since .NET's partitions can skip the
+selector for the elements they drop.
+
+`ToList`, `ToArray`, `ToDictionary`, `Count`, `LongCount`, `Any`, `All`, `Contains`, `First`,
+`FirstOrDefault`, `Min`, `Max` and `Sum` (of `int`, `long` and `double`) run the query as far as
+they need: `First` and `Contains` stop at the first match. `Count()` and `Any()` take the
+shortcuts .NET takes: `Count()` of an ordering (or a reversal) doesn't compute its keys, unless a
+`Where` or `Select` after it sees the elements in order, and `Any()` without a `Where` reads only
+the source's length. `Min` and `Max` compare as `Comparer<T>.Default` does, skipping `null`s of a
+reference type. `Last`, `LastOrDefault`, `ElementAt` and `ElementAtOrDefault` read a sequence
+that runs no lambda; over a query with one they stop the run, since .NET calls a `Select`'s
+selector only for the element it returns and tests a `Where` from the end.
+
+`First`, `Last`, `Min` and `Max` of nothing throw `InvalidOperationException` ("Sequence contains
+no elements"), `ElementAt` past the end throws `ArgumentOutOfRangeException`, and an exception
+thrown inside a lambda leaves the operator for the caller's `catch`. A `long` `Sum` that
+overflows stops the run (.NET sums arrays in vector lanes, which can pass an overflow a
+sequential sum throws on).
 
 ## Threading
 
@@ -612,7 +626,8 @@ exception, since the VM can't tell whether it matches. An exception nothing catc
 `Math` covers `Max`, `Min`, `Abs`, `Sign`, `Clamp`, `DivRem`, `BigMul`, `Floor`, `Ceiling`,
 `Truncate`, `Sqrt` and `Round` (with digits and `MidpointRounding`), with their `decimal`
 overloads (see [Decimals, dates, time spans and GUIDs](#decimals-dates-time-spans-and-guids)). `Convert` covers the
-checked integer, `char`, `bool` and `double` conversions, plus base 2/8/16 text and base64.
+checked integer, `char`, `bool`, `float` and `double` conversions (text parsed as `Double.Parse`
+does), plus base 2/8/16 text and base64, including the offset/length and `char[]` overloads.
 `BitConverter` covers `GetBytes`, the `To*` readers, `ToString(byte[])` and the
 `DoubleToInt64Bits` family. `System.Numerics.BitOperations` covers counts, `Log2` and
 rotations.
@@ -663,19 +678,33 @@ A run stops instead of guessing when it reaches any of these:
 
 ## Numbers and characters
 
-`Int32`, `Int64`, `UInt32` and `Byte` support `Parse` and `TryParse`, including the
-`NumberStyles` overloads for white space, a leading sign and hex. They also support `ToString`
-with the standard `D`, `X` and `G` formats. `TryParse` writes its `out` argument back to the
-caller's local. `Char` supports `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsWhiteSpace`,
-`IsUpper`, `IsLower`, `ToUpper`, `ToLower` and `ToString`.
+Every integer type (`SByte`/`Byte`, `Int16`/`UInt16`, `Int32`/`UInt32`, `Int64`/`UInt64`)
+supports `Parse` and `TryParse`, including the `NumberStyles` overloads for white space, a
+leading sign and hex. They also support `ToString` with the standard `D`, `X` and `G` formats.
+`Double` and `Single` support `Parse`/`TryParse` (white space, sign, decimal point, exponent, and
+`Infinity`/`NaN` in any case), `ToString` in its shortest round-trip form (`""`, `G`, `R`) and
+fixed point (`F[n]`), and `IsNaN`, `IsInfinity`, `IsPositiveInfinity`, `IsNegativeInfinity`,
+`IsFinite` and `IsNegative`. `Boolean` supports `Parse`, `TryParse` and `ToString`. `TryParse`
+writes its `out` argument back to the caller's local.
+
+`Char` supports `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsWhiteSpace`, `IsUpper`, `IsLower`,
+`IsControl`, `IsNumber`, `IsPunctuation`, `IsSymbol`, `IsSeparator`, `IsHighSurrogate`,
+`IsLowSurrogate`, `ToUpper`, `ToLower`, `ToString`, `GetNumericValue`, `ConvertToUtf32` and
+`ConvertFromUtf32`. The control and surrogate tests are exact for every code unit.
 
 Formatting and parsing follow the invariant culture. A run stops instead of guessing when it
 reaches any of these:
 - a failed `Parse`, which throws in the CLR;
 - a culture-dependent format such as `N0`, or a custom pattern;
-- a `NumberStyles` flag that isn't modeled, such as thousands separators or a decimal point;
+- a `NumberStyles` flag that isn't modeled, such as thousands separators or currency;
+- a floating-point `ToString` that .NET writes with an exponent (`1E+17`, `1E-05`), or with a
+  precision on `G`;
+- the sign of a NaN (`IsNegative`), which depends on how the runtime produced it;
 - `Char` classification or case mapping of a non-ASCII character, which .NET decides by
   Unicode category.
+
+The floating-point text is checked against the installed .NET runtime
+(`tests/float_text_dotnet.rs`).
 
 ## Decimals, dates, time spans and GUIDs
 
