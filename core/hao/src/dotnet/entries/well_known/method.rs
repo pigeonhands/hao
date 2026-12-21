@@ -24,11 +24,16 @@ use super::{
 };
 use super::{DateTimeMethod, DecimalMethod, GuidMethod, TimeSpanMethod};
 use super::{
+    DynamicILInfoMethod, DynamicMethodMethod, ThreadStaticAttributeMethod,
+    TypeInitializationExceptionMethod,
+};
+use super::{
     ListNestedType, StringBuilderNestedType, SystemCollectionsGenericType, SystemCollectionsType,
     SystemDiagnosticsType, SystemGlobalizationType, SystemIoCompressionType, SystemIoType,
-    SystemLinqType, SystemNumericsType, SystemReflectionType, SystemRuntimeCompilerServicesType,
-    SystemRuntimeInteropServicesType, SystemSecurityCryptographyType, SystemTextType,
-    SystemThreadingTasksType, SystemThreadingType, SystemType, WellKnown,
+    SystemLinqType, SystemNumericsType, SystemReflectionEmitType, SystemReflectionType,
+    SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
+    SystemSecurityCryptographyType, SystemTextType, SystemThreadingTasksType, SystemThreadingType,
+    SystemType, WellKnown,
 };
 use crate::MethodRegistry;
 
@@ -2071,6 +2076,10 @@ pub enum AssemblyMethod {
     GetTypes,
     #[sig(instance "GetManifestResourceStream" (string) -> { SystemIoType::Stream })]
     GetManifestResourceStream,
+    #[sig(static "Load" ([u8]) -> { SystemReflectionType::Assembly })]
+    LoadBytes,
+    #[sig(virtual "get_EntryPoint" () -> { SystemReflectionType::MethodInfo })]
+    GetEntryPoint,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -2090,6 +2099,11 @@ pub enum MethodBaseMethod {
     GetMethodFromHandleGeneric,
     #[sig(instance "Invoke" (object, [object]) -> object)]
     Invoke,
+    /// `Invoke(object obj, BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture)`:
+    /// with [`BindingFlags::DO_NOT_WRAP_EXCEPTIONS`](super::BindingFlags::DO_NOT_WRAP_EXCEPTIONS),
+    /// an exception the method throws isn't wrapped.
+    #[sig(virtual "Invoke" (object, { SystemReflectionType::BindingFlags }, { SystemReflectionType::Binder }, [object], { SystemGlobalizationType::CultureInfo }) -> object)]
+    InvokeWithBinder,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -2099,6 +2113,9 @@ pub enum MethodBaseMethod {
 pub enum ConstructorInfoMethod {
     #[sig(instance "Invoke" ([object]) -> object)]
     Invoke,
+    /// `Invoke(BindingFlags invokeAttr, Binder binder, object[] parameters, CultureInfo culture)`.
+    #[sig(virtual "Invoke" ({ SystemReflectionType::BindingFlags }, { SystemReflectionType::Binder }, [object], { SystemGlobalizationType::CultureInfo }) -> object)]
+    InvokeWithBinder,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -2478,6 +2495,10 @@ well_known_methods_aggregate! {
     IEnumerable(IEnumerableMethod) on SystemCollectionsType::IEnumerable,
     IEnumerator(IEnumeratorMethod) on SystemCollectionsType::IEnumerator,
     IDisposable(IDisposableMethod) on SystemType::IDisposable,
+    DynamicMethod(DynamicMethodMethod) on SystemReflectionEmitType::DynamicMethod,
+    DynamicILInfo(DynamicILInfoMethod) on SystemReflectionEmitType::DynamicILInfo,
+    TypeInitializationException(TypeInitializationExceptionMethod) on SystemType::TypeInitializationException,
+    ThreadStaticAttribute(ThreadStaticAttributeMethod) on SystemType::ThreadStaticAttribute,
 }
 
 impl WellKnownMethod {

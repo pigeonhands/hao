@@ -298,3 +298,84 @@ fn an_unlisted_overload_is_not_recognized_as_a_listed_one() {
         Some(WellKnownMethod::Math(MathMethod::AbsI32))
     );
 }
+
+#[test]
+fn reflection_emit_and_runtime_members_import_and_recognize() {
+    use hao::dotnet::entries::well_known::{
+        AssemblyMethod, ConstructorInfoMethod, DynamicILInfoMethod, DynamicMethodMethod,
+        MethodBaseMethod, ThreadStaticAttributeMethod, TypeInitializationExceptionMethod,
+        WellKnownMethod,
+    };
+    use hao::dotnet::entries::{MemberRefParent, ResolutionScope};
+    use hao::prelude::{MemberToken, Module, ModuleKind, TargetRuntime};
+
+    let mut module = Module::new("Emit", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let methods: Vec<WellKnownMethod> = [
+        DynamicMethodMethod::New,
+        DynamicMethodMethod::NewRestrictedSkipVisibility,
+        DynamicMethodMethod::NewOwnerType,
+        DynamicMethodMethod::NewOwnerModule,
+        DynamicMethodMethod::GetILGenerator,
+        DynamicMethodMethod::GetDynamicILInfo,
+        DynamicMethodMethod::CreateDelegate,
+        DynamicMethodMethod::CreateDelegateTarget,
+        DynamicMethodMethod::Invoke,
+    ]
+    .map(WellKnownMethod::from)
+    .into_iter()
+    .chain(
+        [
+            DynamicILInfoMethod::SetCode,
+            DynamicILInfoMethod::SetLocalSignature,
+            DynamicILInfoMethod::SetExceptions,
+            DynamicILInfoMethod::GetDynamicMethod,
+            DynamicILInfoMethod::GetTokenForSignature,
+            DynamicILInfoMethod::GetTokenForDynamicMethod,
+            DynamicILInfoMethod::GetTokenForFieldHandle,
+            DynamicILInfoMethod::GetTokenForFieldHandleInType,
+            DynamicILInfoMethod::GetTokenForMethodHandle,
+            DynamicILInfoMethod::GetTokenForMethodHandleInType,
+            DynamicILInfoMethod::GetTokenForTypeHandle,
+            DynamicILInfoMethod::GetTokenForString,
+        ]
+        .map(WellKnownMethod::from),
+    )
+    .chain([
+        TypeInitializationExceptionMethod::New.into(),
+        TypeInitializationExceptionMethod::GetTypeName.into(),
+        ThreadStaticAttributeMethod::New.into(),
+        MethodBaseMethod::Invoke.into(),
+        MethodBaseMethod::InvokeWithBinder.into(),
+        ConstructorInfoMethod::Invoke.into(),
+        ConstructorInfoMethod::InvokeWithBinder.into(),
+        AssemblyMethod::LoadBytes.into(),
+        AssemblyMethod::GetEntryPoint.into(),
+    ])
+    .collect();
+    for method in methods {
+        let token = module.import_well_known_method(method).unwrap();
+        // Each overload is recognized as itself, not a same-named sibling.
+        assert_eq!(token.well_known_method(), Some(method), "{method:?}");
+    }
+
+    // DynamicMethod is referenced from the Lightweight facade on .NET.
+    let token = module
+        .import_well_known_method(DynamicMethodMethod::GetDynamicILInfo)
+        .unwrap();
+    let MemberToken::MemberRef(reference) = token else {
+        panic!("a member reference");
+    };
+    let MemberRefParent::TypeRef(parent) = reference.get().parent.clone() else {
+        panic!("a type reference parent");
+    };
+    let Some(ResolutionScope::AssemblyRef(assembly)) = parent.get().scope.clone() else {
+        panic!("an assembly scope");
+    };
+    assert_eq!(assembly.get().name, "System.Reflection.Emit.Lightweight");
+}
+
+#[test]
+fn binding_flags_include_do_not_wrap_exceptions() {
+    use hao::dotnet::entries::well_known::BindingFlags;
+    assert_eq!(BindingFlags::DO_NOT_WRAP_EXCEPTIONS.bits(), 0x0200_0000);
+}

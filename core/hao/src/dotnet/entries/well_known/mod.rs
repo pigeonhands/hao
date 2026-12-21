@@ -34,8 +34,10 @@ mod framework;
 mod method;
 pub use method::*;
 
+mod reflection_emit_methods;
 mod runtime_methods;
 mod value_methods;
+pub use reflection_emit_methods::*;
 pub use runtime_methods::*;
 pub use value_methods::*;
 
@@ -133,6 +135,10 @@ bitflags! {
         const OPTIONAL_PARAM_BINDING = 0x4_0000;
         /// COM interop: ignore the member's return value.
         const IGNORE_RETURN = 0x100_0000;
+        /// `Invoke`: let an exception the invoked member throws propagate
+        /// as it is, rather than wrapped in a `TargetInvocationException`
+        /// (.NET Core 3.0 and later).
+        const DO_NOT_WRAP_EXCEPTIONS = 0x200_0000;
     }
 }
 
