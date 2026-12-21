@@ -18,7 +18,7 @@ use super::{
 };
 use crate::dotnet::{
     entries::Method,
-    il::{stack_effect, HandlerKind, Instruction, MethodBody, OpCode, Operand},
+    il::{stack_effect, stack_heights, HandlerKind, Instruction, MethodBody, OpCode, Operand},
     signature::{PrimitiveType, TypeSig},
 };
 
@@ -126,61 +126,30 @@ impl UnionFind {
 /// The entry stack depth of each reachable block, and whether it starts a
 /// catch or filter (whose one entry value is the exception).
 fn entry_depths(
-    insns: &[Instruction],
     body: &MethodBody,
     cfg: &Cfg,
     returns_value: bool,
 ) -> Result<(Vec<Option<usize>>, Vec<bool>), String> {
-    let mut depth: Vec<Option<usize>> = vec![None; cfg.blocks.len()];
+    // Normalization keeps instruction indices and stack effects, so the
+    // heights of the original body are the heights of the normalized one.
+    let heights = stack_heights(body, returns_value).map_err(|error| error.to_string())?;
+    let depth = cfg
+        .blocks
+        .iter()
+        .map(|block| heights[block.start].map(usize::from))
+        .collect();
     let mut exception_entry = vec![false; cfg.blocks.len()];
-    let mut work = vec![(0usize, 0usize)];
     for h in &body.exception_handlers {
-        let start = cfg.block_of.get(h.handler_start.0).copied();
-        let Some(start) = start.filter(|&s| s < cfg.blocks.len()) else {
-            continue;
-        };
-        let catches = matches!(h.kind, HandlerKind::Catch(_) | HandlerKind::Filter(_));
-        work.push((start, catches as usize));
-        exception_entry[start] |= catches;
-        if let HandlerKind::Filter(f) = h.kind {
-            if let Some(&f) = cfg.block_of.get(f.0).filter(|&&f| f < cfg.blocks.len()) {
-                work.push((f, 1));
-                exception_entry[f] = true;
+        let mut entries = vec![];
+        match h.kind {
+            HandlerKind::Catch(_) => entries.push(h.handler_start),
+            HandlerKind::Filter(filter_start) => entries.extend([h.handler_start, filter_start]),
+            HandlerKind::Finally | HandlerKind::Fault => {}
+        }
+        for entry in entries {
+            if let Some(&block) = cfg.block_of.get(entry.0) {
+                exception_entry[block] = true;
             }
-        }
-    }
-    while let Some((b, d)) = work.pop() {
-        // A corrupt body can name a block that isn't there.
-        if b >= cfg.blocks.len() {
-            return Err(format!(
-                "no block {b} (a branch or handler outside the body)"
-            ));
-        }
-        match depth[b] {
-            Some(old) if old == d => continue,
-            Some(old) => {
-                return Err(format!(
-                    "stack depth {} and {} meet at instruction {}",
-                    old, d, cfg.blocks[b].start
-                ))
-            }
-            None => depth[b] = Some(d),
-        }
-        let block = &cfg.blocks[b];
-        let mut h = d as i32;
-        for insn in &insns[block.start..block.end] {
-            let (pop, push) = stack_effect(insn, returns_value);
-            if h < pop {
-                return Err(format!("stack underflow in block at {}", block.start));
-            }
-            h = h - pop + push;
-        }
-        let last = &insns[block.end - 1];
-        if last.opcode == OpCode::Leave {
-            h = 0;
-        }
-        for &s in &block.succs {
-            work.push((s, h as usize));
         }
     }
     Ok((depth, exception_entry))
@@ -807,7 +776,7 @@ pub(crate) fn lift(
     offsets: &[u32],
 ) -> Result<Lifted, String> {
     let returns_value = !method.signature.ret.is_void();
-    let (depths, exception_entry) = entry_depths(insns, body, cfg, returns_value)?;
+    let (depths, exception_entry) = entry_depths(body, cfg, returns_value)?;
     let max_depth = depths.iter().flatten().copied().max().unwrap_or(0);
 
     // Slot `i` of block `b` is key `b * width + i`; slots joined by an edge

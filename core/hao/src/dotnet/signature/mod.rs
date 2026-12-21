@@ -628,7 +628,17 @@ impl MethodSig {
     /// plus the receiver of an instance method when `with_receiver` (it is not
     /// popped by `newobj`). With [`SignatureFlags::EXPLICIT_THIS`] the receiver
     /// is already listed as the first parameter, so it is counted only once.
-    pub(crate) fn stack_argument_count(&self, with_receiver: bool) -> usize {
+    ///
+    /// ```
+    /// use hao::dotnet::signature::{MethodSig, SignatureFlags, TypeSig};
+    ///
+    /// let mut sig = MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]);
+    /// assert_eq!(sig.stack_argument_count(true), 1);
+    /// sig.flags |= SignatureFlags::HAS_THIS;
+    /// assert_eq!(sig.stack_argument_count(true), 2); // call/callvirt
+    /// assert_eq!(sig.stack_argument_count(false), 1); // newobj
+    /// ```
+    pub fn stack_argument_count(&self, with_receiver: bool) -> usize {
         let explicit_this = self.has_this() && self.flags.contains(SignatureFlags::EXPLICIT_THIS);
         let declared =
             (self.params.len() + self.varargs.len()).saturating_sub(explicit_this as usize);

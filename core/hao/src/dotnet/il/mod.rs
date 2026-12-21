@@ -36,9 +36,13 @@ mod constant;
 pub mod debug;
 mod emit;
 mod emitter;
+mod macros;
 pub mod managed_body;
 mod opcodes;
+mod purity;
 mod reader;
+mod slots;
+mod stack;
 mod writer;
 
 pub use crate::callchain;
@@ -55,8 +59,10 @@ pub use emitter::{EmitLabel, Emitter};
 pub use managed_body::{CallKind, ElemKind, ManagedLocal, ManagedMethod};
 pub use opcodes::*;
 pub(crate) use reader::{BodyReader, BodyResolver};
-pub use writer::compute_max_stack;
-pub(crate) use writer::{body_il_offsets, encode_body, stack_effect, BodyEncoder};
+pub use slots::SlotAccess;
+pub(crate) use stack::stack_effect;
+pub use stack::{compute_max_stack, stack_heights, StackError};
+pub(crate) use writer::{body_il_offsets, encode_body, BodyEncoder};
 
 use crate::dotnet::entries::well_known::TypeRegistry;
 use crate::dotnet::{
@@ -505,7 +511,8 @@ impl Instruction {
     /// [`OpCode::Beq`]) jumping to `target`. The writer keeps the form given,
     /// widening a short form whose offset doesn't fit a byte but never
     /// shrinking a long one, so pass the long opcode unless the short encoding
-    /// is wanted.
+    /// is wanted, or call [`MethodBody::optimize_branches`] to pick the
+    /// smallest form of every branch.
     pub fn branch(opcode: OpCode, target: Label) -> Self {
         Self::new(opcode, Operand::Target(target))
     }
