@@ -23,9 +23,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         emu.pop();
         let returns = matches!(&insn.operand, Operand::Token(t) if t.with_method_sig(|s| !s.ret.is_void()) == Some(true));
         let mut reentry = Reentry {
-            opts,
-            statics,
-            report,
+            run: RunCtx::new(opts, statics, report),
             depth,
             generics,
         };
@@ -54,7 +52,13 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     };
     if let Some(method) = dispatch::override_for(insn, emu) {
         let site = CallSite::of(token, &method, emu, generics);
-        let result = invoke(&method, site, emu, opts, statics, depth, report);
+        let result = invoke(
+            &method,
+            site,
+            emu,
+            &mut RunCtx::new(opts, statics, report),
+            depth,
+        );
         return called(result, emu, pending);
     }
     if let Some(method) = token.well_known_method() {
@@ -66,9 +70,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         let cells = static_cells(emu, insn, statics);
         let call = IntrinsicCall::new(emu, token, code, pc);
         let reentry = Reentry {
-            opts,
-            statics: &mut *statics,
-            report: &mut *report,
+            run: RunCtx::new(opts, statics, report),
             depth,
             generics,
         };
@@ -87,7 +89,13 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         // sharing the static store (so a cctor can run a decoder).
         Some(method) => {
             let site = CallSite::of(token, &method, emu, generics);
-            let result = invoke(&method, site, emu, opts, statics, depth, report);
+            let result = invoke(
+                &method,
+                site,
+                emu,
+                &mut RunCtx::new(opts, statics, report),
+                depth,
+            );
             return called(result, emu, pending);
         }
         // A BCL method with no IL to interpret: consume its
@@ -133,7 +141,7 @@ pub(super) fn ask_intrinsic<'c>(
     reentry: Reentry<'c>,
     returns: bool,
 ) -> Asked {
-    let intrinsics = reentry.opts.host.intrinsics;
+    let intrinsics = reentry.run.opts.host.intrinsics;
     let base = call.emu.mark_args(insn.arg_count().unwrap_or(0));
     // A struct passed by value is the callee's own copy: a handler that keeps
     // it (a collection's `Add`) mustn't share the caller's storage. The

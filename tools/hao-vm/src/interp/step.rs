@@ -155,7 +155,9 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
                 return Some(Step::Advance);
             };
-            if let TypeInit::Threw(exception) = init_owner(&field, statics, opts, depth, report) {
+            if let TypeInit::Threw(exception) =
+                init_owner(&field, &mut RunCtx::new(opts, statics, report), depth)
+            {
                 return Some(Step::Throw(exception));
             }
             let value = statics.get_field(&field);
@@ -164,7 +166,9 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Ldsflda => {
             let field = static_field_operand(insn, generics)?;
-            if let TypeInit::Threw(exception) = init_owner(&field, statics, opts, depth, report) {
+            if let TypeInit::Threw(exception) =
+                init_owner(&field, &mut RunCtx::new(opts, statics, report), depth)
+            {
                 return Some(Step::Throw(exception));
             }
             emu.push(Value::StaticRef(field));
@@ -173,7 +177,9 @@ pub(super) fn builtin_step_inner(
         OpCode::Stsfld => {
             let value = emu.pop().value_copy();
             let field = static_field_operand(insn, generics)?;
-            if let TypeInit::Threw(exception) = init_owner(&field, statics, opts, depth, report) {
+            if let TypeInit::Threw(exception) =
+                init_owner(&field, &mut RunCtx::new(opts, statics, report), depth)
+            {
                 return Some(Step::Throw(exception));
             }
             statics.set_field(&field, value);
@@ -314,9 +320,7 @@ pub(super) fn builtin_step_inner(
                 }
                 let call = IntrinsicCall::new(emu, token, code, pc);
                 let reentry = reentry::Reentry {
-                    opts,
-                    statics: &mut *statics,
-                    report: &mut *report,
+                    run: RunCtx::new(opts, statics, report),
                     depth,
                     generics,
                 };
@@ -327,7 +331,13 @@ pub(super) fn builtin_step_inner(
                 }
             }
             if callee_method(token).is_some() {
-                match construct(insn, emu, generics, opts, statics, depth, report) {
+                match construct(
+                    insn,
+                    emu,
+                    generics,
+                    &mut RunCtx::new(opts, statics, report),
+                    depth,
+                ) {
                     CallEval::Threw(exception, left) => {
                         *pending = left;
                         return Some(Step::Throw(exception));
@@ -410,7 +420,13 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
             }
             site.vararg_types = vararg_types;
-            return match invoke(&method, site, emu, opts, statics, depth, report) {
+            return match invoke(
+                &method,
+                site,
+                emu,
+                &mut RunCtx::new(opts, statics, report),
+                depth,
+            ) {
                 CallEval::Value(value) => Some(Step::Return(value)),
                 CallEval::Void => Some(Step::Return(Value::Unknown)),
                 CallEval::Unevaluable => None,

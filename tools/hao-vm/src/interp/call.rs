@@ -206,11 +206,10 @@ pub(super) fn invoke(
     method: &Entry<Method>,
     site: CallSite,
     emu: &mut Emulator,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
+    run: &mut RunCtx<'_, '_>,
     depth: usize,
-    report: &mut VmReport,
 ) -> CallEval {
+    let opts = run.opts;
     let count = site.vararg_types.len();
     let varargs: Vec<_> = site
         .vararg_types
@@ -218,7 +217,7 @@ pub(super) fn invoke(
         .zip(emu.pop_many(count))
         .collect();
     if depth >= opts.limits.call_depth {
-        report.limit_hit = Some(Limit::CallDepth);
+        run.report.limit_hit = Some(Limit::CallDepth);
         return CallEval::Unevaluable;
     }
     // Hold the entry borrowed and pass `&body` into `run` rather than cloning the
@@ -236,7 +235,7 @@ pub(super) fn invoke(
             return CallEval::Unevaluable;
         }
         if m.impl_map.is_some()
-            && refuse_impure(opts, report, || {
+            && refuse_impure(opts, run.report, || {
                 crate::Impurity::Extern(format!(
                     "{}::{}",
                     m.declaring_type
@@ -310,16 +309,7 @@ pub(super) fn invoke(
         varargs,
         generics: site.generics,
     };
-    let result = run_frame_with(
-        Some(method),
-        body,
-        &call_args,
-        setup,
-        opts,
-        statics,
-        depth + 1,
-        report,
-    );
+    let result = run_frame_with(Some(method), body, &call_args, setup, run, depth + 1);
     let has_write_back = !write_back.is_empty();
     for (pointer, cell) in write_back {
         let value = cell.borrow()[0].clone();
@@ -350,27 +340,22 @@ pub(super) fn construct(
     insn: &Instruction,
     emu: &mut Emulator,
     caller: &Instantiation,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
+    run: &mut RunCtx<'_, '_>,
     depth: usize,
-    report: &mut VmReport,
 ) -> CallEval {
-    if depth >= opts.limits.call_depth {
-        report.limit_hit = Some(Limit::CallDepth);
+    if depth >= run.opts.limits.call_depth {
+        run.report.limit_hit = Some(Limit::CallDepth);
         return CallEval::Unevaluable;
     }
-    construct_object(insn, emu, caller, opts, statics, depth, report)
-        .unwrap_or(CallEval::Unevaluable)
+    construct_object(insn, emu, caller, run, depth).unwrap_or(CallEval::Unevaluable)
 }
 
 fn construct_object(
     insn: &Instruction,
     emu: &mut Emulator,
     caller: &Instantiation,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
+    run: &mut RunCtx<'_, '_>,
     depth: usize,
-    report: &mut VmReport,
 ) -> Option<CallEval> {
     let Operand::Token(token) = &insn.operand else {
         return None;
@@ -404,16 +389,7 @@ fn construct_object(
         varargs: Vec::new(),
         generics,
     };
-    match run_frame_with(
-        Some(&ctor),
-        body,
-        &call_args,
-        setup,
-        opts,
-        statics,
-        depth + 1,
-        report,
-    ) {
+    match run_frame_with(Some(&ctor), body, &call_args, setup, run, depth + 1) {
         Exit::Return(_) => {
             emu.push(Value::Object(obj));
             Some(CallEval::Void)
