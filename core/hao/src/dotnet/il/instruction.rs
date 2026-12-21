@@ -42,8 +42,8 @@ pub enum Operand {
     /// raw UTF-16 code units so it round-trips exactly. The reader yields this
     /// only for such literals; every valid one is a [`String`](Self::String).
     RawString(Vec<u16>),
-    /// The call-site signature of `calli`.
-    Sig(MethodSig),
+    /// The call-site signature of `calli`, boxed to keep [`Instruction`] small.
+    Sig(Box<MethodSig>),
 }
 
 impl From<&str> for Operand {
@@ -138,7 +138,7 @@ impl Instruction {
         [
             Self::new(OpCode::Ldc_I8, Operand::Int64(address as i64)),
             Self::simple(OpCode::Conv_I),
-            Self::new(OpCode::Calli, Operand::Sig(signature)),
+            Self::new(OpCode::Calli, Operand::Sig(Box::new(signature))),
         ]
     }
 
@@ -499,7 +499,6 @@ mod tests {
     #[test]
     fn is_managed_call_excludes_newobj_and_calli() {
         use crate::dotnet::entries::{Entry, TypeRef};
-        use crate::dotnet::signature::MethodSig;
         let token = MemberToken::TypeRef(Entry::new(TypeRef {
             namespace: "System".into(),
             name: "Object".into(),
@@ -519,7 +518,7 @@ mod tests {
         assert!(!newobj.is_managed_call());
         assert!(!OpCode::Newobj.is_managed_call());
 
-        let calli = Instruction::new(OpCode::Calli, Operand::Sig(MethodSig::default()));
+        let calli = Instruction::new(OpCode::Calli, Operand::Sig(Box::default()));
         assert!(calli.is_call());
         assert!(!calli.is_managed_call());
         assert!(!OpCode::Calli.is_managed_call());
@@ -538,5 +537,21 @@ mod tests {
         assert_eq!(brtrue.opcode, OpCode::Brtrue);
         assert_eq!(brtrue.operand, Operand::Target(Label(2)));
         assert!(brtrue.is_branch());
+    }
+
+    #[test]
+    fn instructions_and_signatures_stay_small() {
+        use crate::dotnet::signature::{MethodSig, TypeSig};
+        eprintln!(
+            "Instruction {} Operand {} TypeSig {} MethodSig {}",
+            size_of::<Instruction>(),
+            size_of::<Operand>(),
+            size_of::<TypeSig>(),
+            size_of::<MethodSig>()
+        );
+        // Bodies hold hundreds of thousands of instructions: large operands
+        // (calli signatures, array shapes) are boxed so the common ones stay compact.
+        assert!(size_of::<Instruction>() <= 40);
+        assert!(size_of::<TypeSig>() <= 40);
     }
 }

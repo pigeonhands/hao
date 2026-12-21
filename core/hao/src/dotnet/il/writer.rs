@@ -399,7 +399,7 @@ mod tests {
             },
             vec![TypeSig::INT32],
         );
-        let calli = Instruction::new(OpCode::Calli, Operand::Sig(init_setter));
+        let calli = Instruction::new(OpCode::Calli, Operand::Sig(Box::new(init_setter)));
         assert_eq!(stack_effect(&calli, false), (3, 0));
     }
 

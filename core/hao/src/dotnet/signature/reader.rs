@@ -166,11 +166,11 @@ impl<'a, R: TokenResolver> SignatureReader<'a, R> {
                     .collect::<Result<_>>()?;
                 TypeSig::Array {
                     element,
-                    shape: ArrayShape {
+                    shape: Box::new(ArrayShape {
                         rank,
                         sizes,
                         lo_bounds,
-                    },
+                    }),
                 }
             }
             _ => {

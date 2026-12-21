@@ -294,8 +294,8 @@ pub enum TypeSig {
     Array {
         /// The element type.
         element: Box<TypeSig>,
-        /// The rank, sizes and lower bounds.
-        shape: ArrayShape,
+        /// The rank, sizes and lower bounds, boxed to keep `TypeSig` small.
+        shape: Box<ArrayShape>,
     },
     /// A generic type with arguments, e.g. `List<int>`.
     GenericInst {
@@ -392,6 +392,21 @@ impl TypeSig {
     /// A single-dimension, zero-based array, `element[]`.
     pub fn sz_array(element: TypeSig) -> Self {
         Self::SzArray(Box::new(element))
+    }
+
+    /// Any other array, e.g. `element[,]` with a rank-2 `shape`.
+    ///
+    /// ```
+    /// use hao::dotnet::signature::{ArrayShape, TypeSig};
+    ///
+    /// let grid = TypeSig::array(TypeSig::INT32, ArrayShape { rank: 2, ..Default::default() });
+    /// assert!(matches!(grid, TypeSig::Array { ref shape, .. } if shape.rank == 2));
+    /// ```
+    pub fn array(element: TypeSig, shape: ArrayShape) -> Self {
+        Self::Array {
+            element: Box::new(element),
+            shape: Box::new(shape),
+        }
     }
 
     /// `byte[]`, the single-dimension array of [`U1`](Self::U1).
@@ -1031,7 +1046,7 @@ mod tests {
             panic!()
         };
         assert_eq!(
-            shape,
+            *shape,
             ArrayShape {
                 rank: 2,
                 sizes: vec![3, 4],
