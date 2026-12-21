@@ -6,10 +6,11 @@
 //! attaching a PDB (whose rows are indexed by MethodDef row) need exactly that,
 //! so the loader records it here once, and nothing changes it afterwards.
 
-use super::loader::Tables;
+use super::{loader::Tables, Module};
 use crate::dotnet::entries::{
     Entry, Field, MemberRef, Method, MethodSpec, TypeDef, TypeRef, TypeSpec, WeakEntry,
 };
+use crate::dotnet::{il::MemberToken, md::MDToken};
 
 /// Weak handles to the entries loaded from each table a method body or PDB
 /// names, indexed by `rid - 1`. Weak, so an entry removed from the module is
@@ -60,5 +61,55 @@ impl OriginalRows {
             type_specs: downgrade_all(&tables.type_specs),
             method_specs: downgrade_all(&tables.method_specs),
         }
+    }
+}
+
+/// The live entry of row `rid` (1-based) of `rows`, if it is still alive.
+fn row<T>(rows: &[WeakEntry<T>], rid: u32) -> Option<Entry<T>> {
+    rows.get(usize::try_from(rid).ok()?.checked_sub(1)?)?
+        .upgrade()
+}
+
+impl OriginalRows {
+    /// The entry a token of the loaded image names, from the tables IL
+    /// operands name.
+    fn lookup(&self, token: MDToken) -> Option<MemberToken> {
+        let rid = token.rid();
+        Some(match token.table() {
+            MDToken::TYPE_REF => MemberToken::TypeRef(row(&self.type_refs, rid)?),
+            MDToken::TYPE_DEF => MemberToken::TypeDef(row(&self.type_defs, rid)?),
+            MDToken::FIELD => MemberToken::Field(row(&self.fields, rid)?),
+            MDToken::METHOD_DEF => MemberToken::Method(row(&self.methods, rid)?),
+            MDToken::MEMBER_REF => MemberToken::MemberRef(row(&self.member_refs, rid)?),
+            MDToken::TYPE_SPEC => MemberToken::TypeSpec(row(&self.type_specs, rid)?),
+            MDToken::METHOD_SPEC => MemberToken::MethodSpec(row(&self.method_specs, rid)?),
+            // Not a type, field or method table.
+            _ => return None,
+        })
+    }
+}
+
+impl Module {
+    /// The type, field or method a metadata token of the loaded image names,
+    /// such as an IL operand or a `MemberInfo.MetadataToken` seen at run time:
+    /// `0x06000001` is the method loaded from MethodDef row 1.
+    ///
+    /// The lookup goes through the rows as loaded, so it still finds an entry
+    /// that was renamed, moved or given another [`rid`](crate::dotnet::entries::Entry::rid)
+    /// since. `None` for a token of another table, a row the image doesn't
+    /// have, an entry since dropped, and for a module that wasn't loaded from
+    /// an image.
+    ///
+    /// ```no_run
+    /// use hao::prelude::*;
+    ///
+    /// let module = Module::from_path("Example.dll")?;
+    /// if let Some(MemberToken::Method(method)) = module.lookup_token(0x0600_0001) {
+    ///     println!("first method: {}", method.get().name);
+    /// }
+    /// # Ok::<(), hao::error::HaoError>(())
+    /// ```
+    pub fn lookup_token(&self, token: u32) -> Option<MemberToken> {
+        self.original_rows.lookup(MDToken::from(token))
     }
 }

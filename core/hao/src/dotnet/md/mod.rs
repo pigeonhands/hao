@@ -36,11 +36,114 @@ pub mod pdb;
 pub mod streams;
 use bitflags::bitflags;
 
-/// A raw metadata token: table number in the high byte, 1-based row in the low
-/// 24 bits. Nothing in hao produces or consumes it yet; resolved tokens are
+/// A raw metadata token: the table number in the high byte and the 1-based
+/// row in the low 24 bits, as IL operands and reflection (`MemberInfo.MetadataToken`)
+/// spell a member. `0x06000001` is row 1 of the MethodDef table.
+///
+/// [`Entry::token`](crate::dotnet::entries::Entry::token) gives the token an
+/// entry was loaded from, and [`Module::lookup_token`](crate::Module::lookup_token)
+/// the entry a token of the loaded image names, as a
 /// [`MemberToken`](crate::dotnet::il::MemberToken).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// ```
+/// use hao::dotnet::md::MDToken;
+///
+/// let token = MDToken::new(MDToken::METHOD_DEF, 1);
+/// assert_eq!(token.raw(), 0x0600_0001);
+/// assert_eq!(MDToken::from(0x0200_0003).table(), MDToken::TYPE_DEF);
+/// assert_eq!(MDToken::from(0x0200_0003).rid(), 3);
+/// assert_eq!(token.to_string(), "0x06000001");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct MDToken(u32);
+
+impl MDToken {
+    /// The `Module` table.
+    pub const MODULE: u8 = 0x00;
+    /// The `TypeRef` table.
+    pub const TYPE_REF: u8 = 0x01;
+    /// The `TypeDef` table.
+    pub const TYPE_DEF: u8 = 0x02;
+    /// The `Field` table.
+    pub const FIELD: u8 = 0x04;
+    /// The `MethodDef` table.
+    pub const METHOD_DEF: u8 = 0x06;
+    /// The `Param` table.
+    pub const PARAM: u8 = 0x08;
+    /// The `MemberRef` table.
+    pub const MEMBER_REF: u8 = 0x0A;
+    /// The `StandAloneSig` table.
+    pub const STAND_ALONE_SIG: u8 = 0x11;
+    /// The `Event` table.
+    pub const EVENT: u8 = 0x14;
+    /// The `Property` table.
+    pub const PROPERTY: u8 = 0x17;
+    /// The `ModuleRef` table.
+    pub const MODULE_REF: u8 = 0x1A;
+    /// The `TypeSpec` table.
+    pub const TYPE_SPEC: u8 = 0x1B;
+    /// The `Assembly` table.
+    pub const ASSEMBLY: u8 = 0x20;
+    /// The `AssemblyRef` table.
+    pub const ASSEMBLY_REF: u8 = 0x23;
+    /// The `File` table.
+    pub const FILE: u8 = 0x26;
+    /// The `ExportedType` table.
+    pub const EXPORTED_TYPE: u8 = 0x27;
+    /// The `ManifestResource` table.
+    pub const MANIFEST_RESOURCE: u8 = 0x28;
+    /// The `GenericParam` table.
+    pub const GENERIC_PARAM: u8 = 0x2A;
+    /// The `MethodSpec` table.
+    pub const METHOD_SPEC: u8 = 0x2B;
+    /// Not a table: the `#US` heap, whose offsets `ldstr` operands carry.
+    pub const USER_STRING: u8 = 0x70;
+
+    /// The token of row `rid` (1-based; 0 is the null token) of `table`. Only
+    /// the low 24 bits of `rid` fit.
+    pub const fn new(table: u8, rid: u32) -> Self {
+        Self(((table as u32) << 24) | (rid & 0x00FF_FFFF))
+    }
+
+    /// The table number, the high byte.
+    pub const fn table(self) -> u8 {
+        (self.0 >> 24) as u8
+    }
+
+    /// The 1-based row, the low 24 bits; 0 for a null token.
+    pub const fn rid(self) -> u32 {
+        self.0 & 0x00FF_FFFF
+    }
+
+    /// The token as the 32-bit value IL and reflection use.
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    /// Whether this is a null token (row 0) of its table.
+    pub const fn is_null(self) -> bool {
+        self.rid() == 0
+    }
+}
+
+impl From<u32> for MDToken {
+    fn from(raw: u32) -> Self {
+        Self(raw)
+    }
+}
+
+impl From<MDToken> for u32 {
+    fn from(token: MDToken) -> Self {
+        token.0
+    }
+}
+
+impl std::fmt::Display for MDToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#010x}", self.0)
+    }
+}
 
 bitflags! {
     /// The tables stream header's `HeapSizes` byte (ECMA-335 §II.24.2.6), plus
