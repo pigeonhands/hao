@@ -54,7 +54,7 @@ impl ExceptionHandler {
 /// Build one with [`Emitter`], or edit a loaded one in place with
 /// [`insert`](Self::insert), [`prefix`](Self::prefix), [`postfix`](Self::postfix)
 /// and [`remove`](Self::remove), which keep branch targets pointing at the same
-/// instructions.
+/// instructions. For many edits, [`edit`](Self::edit) batches them into one pass.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct MethodBody {
@@ -77,7 +77,7 @@ pub struct MethodBody {
 }
 
 impl MethodBody {
-    fn remap_labels(&mut self, remap: impl Fn(usize) -> usize) {
+    pub(super) fn remap_labels(&mut self, remap: impl Fn(usize) -> usize) {
         let f = |l: &mut Label| l.0 = remap(l.0);
         for instruction in &mut self.instructions {
             match &mut instruction.operand {
@@ -116,6 +116,32 @@ impl MethodBody {
         self.instructions.splice(index..index, new);
     }
 
+    /// Inserts instructions before instruction `index`, like
+    /// [`insert`](Self::insert): branches to `index` still reach the original
+    /// instruction. For many edits use [`edit`](Self::edit).
+    pub fn insert_before(
+        &mut self,
+        index: usize,
+        instructions: impl IntoIterator<Item = Instruction>,
+    ) {
+        self.insert(index, instructions);
+    }
+
+    /// Inserts instructions right after instruction `index`; branches to the
+    /// instruction after it still reach that instruction.
+    pub fn insert_after(
+        &mut self,
+        index: usize,
+        instructions: impl IntoIterator<Item = Instruction>,
+    ) {
+        assert!(
+            index < self.instructions.len(),
+            "insert_after index {index} is past the body's {} instructions",
+            self.instructions.len()
+        );
+        self.insert(index + 1, instructions);
+    }
+
     /// Runs `instructions` when the method starts, before its original code.
     pub fn prefix(&mut self, instructions: impl IntoIterator<Item = Instruction>) {
         self.insert(0, instructions);
@@ -125,16 +151,19 @@ impl MethodBody {
     /// value (if any) on the stack; they must leave the value to return. Branches
     /// to a `ret` run the postfix too.
     pub fn postfix(&mut self, postfix: impl Fn() -> Vec<Instruction>) {
-        let rets: Vec<usize> = (0..self.instructions.len())
-            .filter(|&i| self.instructions[i].opcode == OpCode::Ret)
-            .collect();
-        for ret in rets.into_iter().rev() {
-            let mut code = postfix().into_iter();
-            let Some(first) = code.next() else { return };
-            // The `ret` becomes the postfix's first instruction, so branches to it run the postfix.
-            self.instructions[ret] = first;
-            self.insert(ret + 1, code.chain([Instruction::ret()]));
-        }
+        self.edit(|editor| {
+            let rets: Vec<usize> = (0..editor.instructions().len())
+                .filter(|&i| editor.instructions()[i].opcode == OpCode::Ret)
+                .collect();
+            for ret in rets {
+                let code = postfix();
+                if code.is_empty() {
+                    return;
+                }
+                // The `ret` becomes the postfix's first instruction, so branches to it run the postfix.
+                editor.replace(ret, code.into_iter().chain([Instruction::ret()]));
+            }
+        });
     }
 
     /// Removes the instruction at `index`. Branches to it now target the next instruction.

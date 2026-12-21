@@ -127,7 +127,9 @@ module.write_to_path("Generated.dll")?;
 `initobj`, `ldobj`/`stobj`, `ldtoken`, `ldftn`/`ldvirtftn`, ...), array-literal helpers
 (`new_array`, `int_array`), structured control flow (`if_else`, `if_then`, `while_loop`,
 `try_catch`) and `call_native` for calling a native function pointer. To patch an existing
-method, `MethodBody::prefix` runs code at its start and `postfix` before every return.
+method, `MethodBody::prefix` runs code at its start and `postfix` before every return;
+`MethodBody::edit` batches many `insert_before`/`insert_after`/`replace`/`remove` edits
+against the original instruction indices and rebuilds the body once, remapping every label.
 For control-flow rewrites, `il::cfg::BlockGraph::from_body` splits a body into basic blocks
 with explicit edges and exception regions; redirect edges, drop unreachable blocks or reorder
 them, and `to_body` lays it back out with every branch and handler boundary recomputed.
