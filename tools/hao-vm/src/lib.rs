@@ -149,7 +149,6 @@ mod raw;
 mod runtime_type;
 mod statics;
 mod storage;
-mod value_identity;
 
 /// The [`native`](https://crates.io/crates/native) crate, re-exported so an
 /// embedder using the `native` feature can reach its `Library`/`Function`/`Value`

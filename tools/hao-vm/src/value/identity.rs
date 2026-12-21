@@ -5,7 +5,7 @@
 use std::fmt;
 use std::rc::Rc;
 
-use crate::value::Value;
+use super::Value;
 
 impl PartialEq for Value {
     fn eq(&self, other: &Self) -> bool {
