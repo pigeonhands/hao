@@ -11,6 +11,8 @@ use hao::dotnet::entries::{Entry, Field, TypeDefOrRef};
 use hao::dotnet::il::{Instruction, OpCode, Operand};
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
+pub use crate::vm_string::VmString;
+
 mod array;
 mod defaults;
 mod identity;
@@ -73,7 +75,7 @@ pub enum Value {
     /// to `ldc.r4` (not `ldc.r8`) when folded or inlined.
     F64(f64, FloatWidth),
     /// A known string literal.
-    Str(String),
+    Str(VmString),
     /// A known single-dimension array (its length is known; elements may be
     /// individually `Unknown`).
     Array(Array),
@@ -184,7 +186,7 @@ impl Value {
     }
 
     /// The value as a string, if it is a known literal.
-    pub fn as_str(&self) -> Option<&str> {
+    pub fn as_str(&self) -> Option<&VmString> {
         match self {
             Value::Str(s) => Some(s),
             _ => None,
@@ -292,7 +294,8 @@ impl Value {
     /// string or null — not an array, pointer, stream or unknown).
     pub fn load_instruction(&self) -> Option<Instruction> {
         Some(match self {
-            Value::Str(s) => Instruction::ldstr(s.clone()),
+            // A string with a lone surrogate isn't inlined: `ldstr` takes UTF-8 text.
+            Value::Str(s) => Instruction::ldstr(s.to_string()?),
             Value::I32(n) => Instruction::ldc_i4(*n),
             Value::I64(n) => Instruction::new(OpCode::Ldc_I8, Operand::Int64(*n)),
             // Re-emit with the source width: an `r4` value becomes `ldc.r4` (its

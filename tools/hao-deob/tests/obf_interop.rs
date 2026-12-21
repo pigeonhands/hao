@@ -86,10 +86,10 @@ fn vm_interprets_hao_obf_string_decoder() {
             };
             if let Some(Value::Str(s)) = eval_with_statics(
                 decode_body,
-                &[Value::Str(encoded.clone())],
+                &[Value::Str(encoded.as_str().into())],
                 &mut StaticStore::new(),
             ) {
-                recovered = Some(s);
+                recovered = s.to_string();
             }
         }
     }

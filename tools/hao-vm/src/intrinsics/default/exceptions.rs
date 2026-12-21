@@ -8,7 +8,7 @@ use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{SystemType, WellKnown};
 
 use crate::emul::Emulator;
-use crate::value::{Native, NativeObject, Value};
+use crate::value::{Native, NativeObject, Value, VmString};
 
 /// An instance of a BCL exception type.
 #[derive(Debug, Clone)]
@@ -17,7 +17,7 @@ pub struct ExceptionObject {
     pub ty: SystemType,
     /// Its `Message`, when the constructor's arguments decide it; `None` for
     /// the type's default message (runtime- and culture-dependent text).
-    pub message: Option<String>,
+    pub message: Option<VmString>,
 }
 
 impl NativeObject for ExceptionObject {
@@ -127,7 +127,7 @@ pub(crate) fn runtime(ty: SystemType) -> Value {
 pub(crate) fn with_message(ty: SystemType, message: &str) -> Value {
     Value::Native(Native::new(ExceptionObject {
         ty,
-        message: Some(message.to_owned()),
+        message: Some(message.into()),
     }))
 }
 
@@ -183,7 +183,7 @@ pub(crate) fn describe(value: &Value) -> String {
         _ => return "an exception of unknown type".into(),
     };
     match exception.and_then(|e| e.message) {
-        Some(message) => format!("{name}: {message}"),
+        Some(message) => format!("{name}: {}", message.to_string_lossy()),
         None => name,
     }
 }

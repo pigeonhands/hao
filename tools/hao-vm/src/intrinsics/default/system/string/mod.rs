@@ -1,8 +1,8 @@
 //! `String`, including its `char[]` constructors.
 //!
-//! Indices and lengths count UTF-16 code units, as .NET's do. A result that
-//! would split a surrogate pair bails, since a Rust `String` can't hold half of
-//! one. Overloads share a catalog variant, so each call's own parameter types
+//! Indices and lengths count UTF-16 code units, as .NET's do, and work on the
+//! [`VmString`]'s units directly, so a result may split a surrogate pair as it
+//! can on the CLR. Overloads share a catalog variant, so each call's own parameter types
 //! pick its shape; a shape not handled (a span, a culture argument) bails.
 
 use hao::dotnet::il::MemberToken;
@@ -11,7 +11,7 @@ use hao::prelude::well_known::StringMethod;
 
 use crate::emul::Emulator;
 use crate::intrinsics::Intrinsic;
-use crate::value::Value;
+use crate::value::{Value, VmString};
 
 use super::super::member_param_count;
 use super::super::render::render;
@@ -20,6 +20,7 @@ mod edit;
 mod format;
 mod search;
 
+pub(crate) use edit::replace_units;
 use edit::Side;
 pub(crate) use format::pop_format_call;
 use search::{Cmp, Search};
@@ -63,18 +64,8 @@ fn side_of(m: StringMethod) -> Side {
     }
 }
 
-/// The UTF-16 code units of `s`.
-pub(super) fn units(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
-}
-
-/// The string of `units`, or `None` if they split a surrogate pair.
-pub(super) fn string_of(units: &[u16]) -> Option<String> {
-    String::from_utf16(units).ok()
-}
-
 /// Pops a known, non-null string.
-pub(crate) fn pop_str(emu: &mut Emulator) -> Option<String> {
+pub(crate) fn pop_str(emu: &mut Emulator) -> Option<VmString> {
     match emu.pop() {
         Value::Str(s) => Some(s),
         _ => None,
@@ -143,7 +134,7 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         | S::ConcatStrings
         | S::ConcatObjects => {
             let args = emu.pop_many(params.len());
-            let mut text = String::new();
+            let mut text: Vec<u16> = Vec::new();
             for (param, arg) in params.iter().zip(&args) {
                 match param {
                     TypeSig::SzArray(elem) => {
@@ -151,16 +142,16 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
                             return None;
                         };
                         for item in items.borrow().iter() {
-                            text.push_str(&render(item, elem)?);
+                            text.extend(render(item, elem)?.units());
                         }
                     }
                     p if *p == TypeSig::STRING || *p == TypeSig::OBJECT => {
-                        text.push_str(&render(arg, p)?)
+                        text.extend(render(arg, p)?.units())
                     }
                     _ => return None,
                 }
             }
-            Value::Str(text)
+            Value::Str(VmString::from_units(text))
         }
         S::IsNullOrEmpty => match emu.pop() {
             Value::Str(s) => Value::I32(s.is_empty() as i32),
@@ -168,7 +159,7 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
             _ => return None,
         },
         S::IsNullOrWhiteSpace => match emu.pop() {
-            Value::Str(s) => Value::I32(s.chars().all(char::is_whitespace) as i32),
+            Value::Str(s) => Value::I32(s.units().iter().all(|&unit| edit::white(unit)) as i32),
             Value::Null => Value::I32(1),
             _ => return None,
         },
@@ -179,10 +170,10 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
             let [a, b] = <[Value; 2]>::try_from(emu.pop_many(2)).ok()?;
             Value::I32(compare_ordinal(&a, &b)?)
         }
-        S::GetLength => Value::I32(units(&pop_str(emu)?).len() as i32),
+        S::GetLength => Value::I32(pop_str(emu)?.len() as i32),
         S::GetChars => {
             let at = index(&emu.pop())?;
-            Value::I32((*units(&pop_str(emu)?).get(at)?).into())
+            Value::I32((*pop_str(emu)?.units().get(at)?).into())
         }
         S::SubstringI32 | S::SubstringLen => {
             let len = if params.len() == 2 {
@@ -191,26 +182,26 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
                 None
             };
             let start = index(&emu.pop())?;
-            let text = units(&pop_str(emu)?);
+            let text = pop_str(emu)?;
             let end = match len {
                 Some(len) => start.checked_add(len)?,
                 None => text.len(),
             };
-            Value::Str(string_of(text.get(start..end)?)?)
+            Value::Str(VmString::from_units(text.units().get(start..end)?))
         }
         S::ToUpper | S::ToUpperInv | S::ToLower | S::ToLowerInv => {
             // The culture and invariant mappings agree on ASCII only.
             if !params.is_empty() {
                 return None;
             }
-            let text = pop_str(emu)?;
+            let text = pop_str(emu)?.to_string()?;
             if !text.is_ascii() {
                 return None;
             }
             Value::Str(if matches!(m, S::ToUpper | S::ToUpperInv) {
-                text.to_ascii_uppercase()
+                text.to_ascii_uppercase().into()
             } else {
-                text.to_ascii_lowercase()
+                text.to_ascii_lowercase().into()
             })
         }
         // `string.Intern(s)` returns the same string: leave it on the stack.
@@ -223,10 +214,10 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
             } else {
                 None
             };
-            let text = units(&pop_str(emu)?);
+            let text = pop_str(emu)?;
             let slice = match range {
-                Some((start, len)) => text.get(start..start.checked_add(len)?)?,
-                None => &text,
+                Some((start, len)) => text.units().get(start..start.checked_add(len)?)?,
+                None => text.units(),
             };
             let chars = slice.iter().map(|&u| Value::I32(u.into())).collect();
             Value::array(Some(TypeSig::CHAR), chars)
@@ -260,7 +251,9 @@ fn equals(negate: bool, emu: &mut Emulator, callee: &MemberToken) -> Option<Valu
         (Value::Null, _) if sig.has_this() => return None,
         (Value::Null, Value::Null) => true,
         (Value::Null, Value::Str(_)) | (Value::Str(_), Value::Null) => false,
-        (Value::Str(x), Value::Str(y)) => search::equal(x, y, cmp.unwrap_or(Cmp::Ordinal))?,
+        (Value::Str(x), Value::Str(y)) => {
+            search::equal(x.units(), y.units(), cmp.unwrap_or(Cmp::Ordinal))?
+        }
         _ => return None,
     };
     Some(Value::I32((equal != negate) as i32))
@@ -274,9 +267,9 @@ fn compare_ordinal(a: &Value, b: &Value) -> Option<i32> {
         (Value::Null, Value::Str(_)) => -1,
         (Value::Str(_), Value::Null) => 1,
         (Value::Str(a), Value::Str(b)) => {
-            let (a, b) = (units(a), units(b));
+            let (a, b) = (a.units(), b.units());
             a.iter()
-                .zip(&b)
+                .zip(b)
                 .find(|(x, y)| x != y)
                 .map_or(a.len() as i32 - b.len() as i32, |(x, y)| {
                     i32::from(*x) - i32::from(*y)
@@ -300,7 +293,7 @@ pub(crate) fn newobj_string(callee: &MemberToken, emu: &mut Emulator) -> Option<
         Value::Array(a) => a,
         _ => return None,
     };
-    // An unknown element or a lone surrogate leaves the text unknown.
+    // An unknown element leaves the text unknown.
     let units: Vec<u16> = array
         .borrow()
         .iter()
@@ -313,6 +306,6 @@ pub(crate) fn newobj_string(callee: &MemberToken, emu: &mut Emulator) -> Option<
         }
         _ => &units,
     };
-    emu.push(Value::Str(string_of(slice)?));
+    emu.push(Value::Str(VmString::from_units(slice)));
     Some(())
 }

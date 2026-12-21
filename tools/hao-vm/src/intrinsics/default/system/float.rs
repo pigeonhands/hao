@@ -122,10 +122,10 @@ fn to_string(width: FloatWidth, emu: &mut Emulator, callee: &MemberToken) -> Opt
     };
     let text = match format {
         Value::Null => format_float(width, v, "")?,
-        Value::Str(f) => format_float(width, v, &f)?,
+        Value::Str(f) => format_float(width, v, &f.to_string()?)?,
         _ => return None,
     };
-    emu.push(Value::Str(text));
+    emu.push(Value::Str(text.into()));
     Some(())
 }
 
@@ -220,7 +220,7 @@ fn parse(
         }
     }
     let parsed = match emu.pop() {
-        Value::Str(text) => parse_float(width, &text, styles)?,
+        Value::Str(text) => parse_float(width, &text.to_string()?, styles)?,
         // `Parse(null)` throws ArgumentNullException; `TryParse(null)` fails.
         Value::Null => Err(()),
         _ => return None,

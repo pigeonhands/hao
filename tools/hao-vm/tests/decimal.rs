@@ -100,7 +100,7 @@ fn text_of(value: Result<Value, VmError>, kind: Result_) -> String {
         Err(other) => return format!("stopped: {other}"),
     };
     match (kind, value) {
-        (Result_::Decimal | Result_::Text, Value::Str(text)) => text,
+        (Result_::Decimal | Result_::Text, Value::Str(text)) => text.to_string().unwrap(),
         (Result_::Int, Value::I32(n)) => n.to_string(),
         (Result_::Bool, Value::I32(n)) => (n != 0).to_string(),
         (Result_::Long, Value::I64(n)) => n.to_string(),

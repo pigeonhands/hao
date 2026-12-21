@@ -11,9 +11,9 @@ use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
-use crate::value::Value;
+use crate::value::{Value, VmString};
 
-use super::{code_unit, index, pop_str, units};
+use super::{code_unit, index, pop_str};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Search {
@@ -89,10 +89,9 @@ fn rfind(hay: &[u16], needle: &[u16], ignore_case: bool) -> Option<usize> {
         .find(|&i| same(&hay[i..i + needle.len()], needle, ignore_case))
 }
 
-pub(super) fn equal(a: &str, b: &str, cmp: Cmp) -> Option<bool> {
-    let (a, b) = (units(a), units(b));
-    let ignore_case = ignore_case(cmp, &[&a, &b])?;
-    Some(same(&a, &b, ignore_case))
+pub(super) fn equal(a: &[u16], b: &[u16], cmp: Cmp) -> Option<bool> {
+    let ignore_case = ignore_case(cmp, &[a, b])?;
+    Some(same(a, b, ignore_case))
 }
 
 pub(super) fn apply(search: Search, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
@@ -117,12 +116,13 @@ pub(super) fn apply(search: Search, emu: &mut Emulator, callee: &MemberToken) ->
     bounds.reverse();
     let is_char = *needle_type == TypeSig::CHAR;
     let needle = match emu.pop() {
-        v if is_char => vec![code_unit(&v)?],
-        Value::Str(s) if *needle_type == TypeSig::STRING => units(&s),
+        v if is_char => VmString::from_units([code_unit(&v)?]),
+        Value::Str(s) if *needle_type == TypeSig::STRING => s,
         // A null needle throws ArgumentNullException.
         _ => return None,
     };
-    let hay = units(&pop_str(emu)?);
+    let hay = pop_str(emu)?;
+    let (hay, needle) = (hay.units(), needle.units());
     // The char overloads and `Contains` are ordinal; the rest default to the
     // current culture.
     let cmp = explicit.unwrap_or(if is_char || search == Search::Contains {
@@ -130,7 +130,7 @@ pub(super) fn apply(search: Search, emu: &mut Emulator, callee: &MemberToken) ->
     } else {
         Cmp::Culture
     });
-    let ignore_case = ignore_case(cmp, &[&hay, &needle])?;
+    let ignore_case = ignore_case(cmp, &[hay, needle])?;
     let result = match search {
         Search::IndexOf => {
             let start = bounds.first().copied().unwrap_or(0);
@@ -139,7 +139,7 @@ pub(super) fn apply(search: Search, emu: &mut Emulator, callee: &MemberToken) ->
                 None => hay.len(),
             };
             let window = hay.get(..end).filter(|_| start <= end)?;
-            find(window, &needle, start, ignore_case).map_or(-1, |i| i as i32)
+            find(window, needle, start, ignore_case).map_or(-1, |i| i as i32)
         }
         Search::LastIndexOf => {
             // An empty needle's answer changed between .NET versions.
@@ -152,22 +152,22 @@ pub(super) fn apply(search: Search, emu: &mut Emulator, callee: &MemberToken) ->
                 Some(&start) if is_char && start < hay.len() => start + 1,
                 Some(_) => return None,
             };
-            rfind(&hay[..end], &needle, ignore_case).map_or(-1, |i| i as i32)
+            rfind(&hay[..end], needle, ignore_case).map_or(-1, |i| i as i32)
         }
         Search::StartsWith | Search::EndsWith | Search::Contains if !bounds.is_empty() => {
             return None
         }
         Search::StartsWith => {
             let found =
-                hay.len() >= needle.len() && same(&hay[..needle.len()], &needle, ignore_case);
+                hay.len() >= needle.len() && same(&hay[..needle.len()], needle, ignore_case);
             found as i32
         }
         Search::EndsWith => {
             let found = hay.len() >= needle.len()
-                && same(&hay[hay.len() - needle.len()..], &needle, ignore_case);
+                && same(&hay[hay.len() - needle.len()..], needle, ignore_case);
             found as i32
         }
-        Search::Contains => find(&hay, &needle, 0, ignore_case).is_some() as i32,
+        Search::Contains => find(hay, needle, 0, ignore_case).is_some() as i32,
     };
     emu.push(Value::I32(result));
     Some(())
@@ -177,16 +177,21 @@ pub(super) fn apply(search: Search, emu: &mut Emulator, callee: &MemberToken) ->
 mod tests {
     use super::*;
 
+    fn equal_text(a: &str, b: &str, cmp: Cmp) -> Option<bool> {
+        let (a, b): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
+        equal(&a, &b, cmp)
+    }
+
     #[test]
     fn culture_comparison_matches_ordinal_only_on_neutral_text() {
         assert_eq!(
-            equal("Hello, World", "Hello, World", Cmp::Culture),
+            equal_text("Hello, World", "Hello, World", Cmp::Culture),
             Some(true)
         );
-        assert_eq!(equal("abc", "ABC", Cmp::CultureIgnoreCase), Some(true));
-        assert_eq!(equal("co-op", "coop", Cmp::Culture), None);
-        assert_eq!(equal("a\r\nb", "a\nb", Cmp::Culture), None);
-        assert_eq!(equal("a\r\nb", "a\nb", Cmp::Ordinal), Some(false));
-        assert_eq!(equal("Ä", "ä", Cmp::OrdinalIgnoreCase), None);
+        assert_eq!(equal_text("abc", "ABC", Cmp::CultureIgnoreCase), Some(true));
+        assert_eq!(equal_text("co-op", "coop", Cmp::Culture), None);
+        assert_eq!(equal_text("a\r\nb", "a\nb", Cmp::Culture), None);
+        assert_eq!(equal_text("a\r\nb", "a\nb", Cmp::Ordinal), Some(false));
+        assert_eq!(equal_text("Ä", "ä", Cmp::OrdinalIgnoreCase), None);
     }
 }

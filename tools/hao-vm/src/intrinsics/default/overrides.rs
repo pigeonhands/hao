@@ -278,7 +278,7 @@ fn substitute(
                 _ => call.emu.stack[first..base + params].to_vec(),
             };
             let mut texts: Vec<Option<Value>> = vec![None; values.len()];
-            for index in placeholder_indices(&text) {
+            for index in placeholder_indices(&text.to_string_lossy()) {
                 let Some(value) = values.get(index) else {
                     // .NET throws `FormatException`; the format call does too.
                     break;

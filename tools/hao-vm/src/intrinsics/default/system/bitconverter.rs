@@ -76,7 +76,7 @@ pub(super) fn call(
             let len = i64::try_from(bytes.len()).ok()?;
             let start = args.get(1).map_or(Some(0), |a| a.as_i64())?;
             let count = args.get(2).map_or(Some(len - start), |a| a.as_i64())?;
-            Value::Str(hex_dashes(&bytes, start, count)?)
+            Value::Str(hex_dashes(&bytes, start, count)?.into())
         }
         (B::DoubleToInt64Bits, [_]) => match emu.pop() {
             Value::F64(v, _) if !v.is_nan() => Value::I64(v.to_bits() as i64),

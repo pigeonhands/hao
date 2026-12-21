@@ -42,7 +42,7 @@ mod value_struct;
 
 pub(crate) use float::format_float;
 pub(crate) use guid::new_guid;
-pub(crate) use string::{newobj_string, pop_format_call};
+pub(crate) use string::{newobj_string, pop_format_call, replace_units};
 pub(crate) use type_members::{activator, member_name};
 pub(crate) use value_struct::render as render_value_struct;
 
@@ -127,13 +127,16 @@ pub(super) fn call(
             boxed @ Value::Boxed(_) => {
                 super::render::render_object(&boxed).map_or(Value::Unknown, Value::Str)
             }
-            Value::I32(n) => Value::Str(n.to_string()),
-            Value::I64(n) => Value::Str(n.to_string()),
-            Value::F64(n, width) => {
-                float::format_float(width, n, "").map_or(Value::Unknown, Value::Str)
+            Value::I32(n) => Value::Str(n.to_string().into()),
+            Value::I64(n) => Value::Str(n.to_string().into()),
+            Value::F64(n, width) => float::format_float(width, n, "")
+                .map_or(Value::Unknown, |text| Value::Str(text.into())),
+            Value::Bcl(value) => {
+                value_struct::render(&value).map_or(Value::Unknown, |text| Value::Str(text.into()))
             }
-            Value::Bcl(value) => value_struct::render(&value).map_or(Value::Unknown, Value::Str),
-            Value::Type(ty) => ty.to_text().map_or(Value::Unknown, Value::Str),
+            Value::Type(ty) => ty
+                .to_text()
+                .map_or(Value::Unknown, |text| Value::Str(text.into())),
             _ => Value::Unknown,
         })),
         // `HasFlag(flag)`: (this & flag) == flag. Enum values model as integers.

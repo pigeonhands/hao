@@ -175,7 +175,7 @@ fn member(f: &mut Fixture, e: &mut Emitter, method: T) {
 
 fn text(value: Result<Value, VmError>) -> Option<String> {
     match value {
-        Ok(Value::Str(text)) => Some(text),
+        Ok(Value::Str(text)) => text.to_string(),
         Err(VmError::Unresolved(_)) => None,
         other => panic!("not a string: {other:?}"),
     }

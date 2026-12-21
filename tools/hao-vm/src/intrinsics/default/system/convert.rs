@@ -51,15 +51,15 @@ pub(super) fn call(
         _ if m.method_name() == "ToString" => to_string(emu, callee)?,
         C::FromBase64String => {
             let text = emu.pop();
-            Value::byte_array(&base64_decode(text.as_str()?)?)
+            Value::byte_array(&base64_decode(&text.as_str()?.to_string()?)?)
         }
-        C::ToBase64String => Value::Str(base64_encode(&emu.pop().as_bytes()?)),
+        C::ToBase64String => Value::Str(base64_encode(&emu.pop().as_bytes()?).into()),
         // `ToBase64String(bytes, offset, length)`: a range of the array. A
         // range outside it throws.
         C::ToBase64StringRange => {
             let args = emu.pop_many(3);
             let bytes = args[0].as_bytes()?;
-            Value::Str(base64_encode(bytes.get(range(&args[1], &args[2])?)?))
+            Value::Str(base64_encode(bytes.get(range(&args[1], &args[2])?)?).into())
         }
         // `FromBase64CharArray(chars, offset, length)`: a range of a `char[]`
         // decoded as `FromBase64String` decodes text.
@@ -127,7 +127,7 @@ fn to_string(emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
             };
             let args = emu.pop_many(2);
             let raw = args[0].as_i64()?;
-            Some(Value::Str(to_base(kind, raw, args[1].as_i32()?)?))
+            Some(Value::Str(to_base(kind, raw, args[1].as_i32()?)?.into()))
         }
         _ => None,
     }
@@ -175,7 +175,12 @@ fn convert(target: Scalar, emu: &mut Emulator, callee: &MemberToken) -> Option<V
     let params = source_params(callee)?;
     match params.as_slice() {
         [ty] if *ty == TypeSig::STRING || *ty == TypeSig::OBJECT => match emu.pop() {
-            Value::Str(text) => from_text(target, &text),
+            // `ToChar` takes a string of exactly one UTF-16 code unit.
+            Value::Str(text) if target == Scalar::Char => match text.units() {
+                [unit] => Some(Value::I32((*unit).into())),
+                _ => None,
+            },
+            Value::Str(text) => from_text(target, &text.to_string()?),
             // A null string or object converts to zero/false; `ToChar(null)`
             // throws.
             Value::Null if target != Scalar::Char => from_number(target, Number::Int(0)),
@@ -203,7 +208,11 @@ fn convert(target: Scalar, emu: &mut Emulator, callee: &MemberToken) -> Option<V
                 return None;
             };
             let args = emu.pop_many(2);
-            let number = parse_radix(args[0].as_str()?, args[1].as_i32()?, kind.bits())?;
+            let number = parse_radix(
+                &args[0].as_str()?.to_string()?,
+                args[1].as_i32()?,
+                kind.bits(),
+            )?;
             kind.checked(number)
         }
         _ => None,
@@ -240,14 +249,8 @@ fn from_text(target: Scalar, text: &str) -> Option<Value> {
         Scalar::Int(kind) => kind.checked(parse_integer(kind, text, NumberStyles::INTEGER)?.ok()?),
         // `Boolean.Parse`; text that isn't a boolean throws.
         Scalar::Bool => Some(Value::I32(parse_boolean(text)?? as i32)),
-        // A string of exactly one UTF-16 code unit.
-        Scalar::Char => {
-            let mut units = text.encode_utf16();
-            match (units.next(), units.next()) {
-                (Some(unit), None) => Some(Value::I32(unit.into())),
-                _ => None,
-            }
-        }
+        // `ToChar` reads the string's code units, before its text is needed.
+        Scalar::Char => None,
         // `Double.Parse`/`Single.Parse` with their default styles.
         Scalar::R4 => float_from_text(FloatWidth::R4, text),
         Scalar::R8 => float_from_text(FloatWidth::R8, text),

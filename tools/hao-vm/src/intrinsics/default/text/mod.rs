@@ -38,7 +38,7 @@ pub(super) fn call(
         // `GetString(byte[])` or `GetString(byte[], int, int)`.
         W::Encoding(E::GetString | E::GetStringPart) => {
             let s = get_string(emu, callee)?;
-            emu.push(Value::Str(s));
+            emu.push(Value::Str(s.into()));
         }
         W::Encoding(E::GetBytes) => {
             // GetBytes(string): receiver is the Encoding, arg is the string.
@@ -50,7 +50,8 @@ pub(super) fn call(
                 Value::Encoding(e) => e,
                 _ => return None,
             };
-            let bytes = scheme.encode(&text);
+            // Encoding replaces a lone surrogate with U+FFFD, as .NET's does.
+            let bytes = scheme.encode(&text.to_string_lossy());
             emu.push(Value::byte_array(&bytes));
         }
         // `StringBuilder.AppendInterpolatedStringHandler(int, int, StringBuilder)`:

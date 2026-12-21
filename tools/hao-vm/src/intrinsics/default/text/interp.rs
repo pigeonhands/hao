@@ -5,7 +5,7 @@
 use hao::dotnet::il::MemberToken;
 
 use crate::emul::Emulator;
-use crate::value::{Native, NativeObject, Value};
+use crate::value::{Native, NativeObject, Value, VmString};
 
 use hao::dotnet::signature::TypeSig;
 
@@ -38,7 +38,7 @@ pub(super) fn new_owned(emu: &mut Emulator, callee: &MemberToken) -> Option<()> 
     }
     let slot = pop_local_ref(emu)?;
     let handler = InterpHandler {
-        sink: InterpSink::Owned(String::new()),
+        sink: InterpSink::Owned(Vec::new()),
     };
     emu.set_local(slot, Value::Native(Native::new(handler)));
     Some(())
@@ -50,7 +50,7 @@ pub(super) fn append_literal(emu: &mut Emulator) -> Option<()> {
         Value::Str(s) => s,
         _ => return None,
     };
-    interp_append(emu, &literal)?;
+    interp_append(emu, literal.units())?;
     Some(())
 }
 
@@ -69,7 +69,7 @@ pub(super) fn append_formatted(emu: &mut Emulator, callee: &MemberToken) -> Opti
         other => other.clone(),
     };
     let text = render(&emu.pop(), &ty)?;
-    interp_append(emu, &text)?;
+    interp_append(emu, text.units())?;
     Some(())
 }
 
@@ -78,7 +78,7 @@ pub(super) fn to_string(emu: &mut Emulator) -> Option<()> {
     // ToStringAndClear() on an owned handler: take its accumulated text.
     let slot = pop_local_ref(emu)?;
     let taken = emu.local(slot).with_native_mut(InterpHandler::take_owned)?;
-    emu.push(Value::Str(taken?));
+    emu.push(Value::Str(VmString::from_units(taken?)));
     Some(())
 }
 
@@ -90,7 +90,7 @@ fn pop_local_ref(emu: &mut Emulator) -> Option<usize> {
 }
 
 /// Pops a `&handler` local-ref and appends `text` to whatever it writes into.
-fn interp_append(emu: &mut Emulator, text: &str) -> Option<()> {
+fn interp_append(emu: &mut Emulator, text: &[u16]) -> Option<()> {
     let slot = pop_local_ref(emu)?;
     emu.local(slot)
         .with_native_mut(|h: &mut InterpHandler| h.append(text))?
@@ -101,8 +101,8 @@ fn interp_append(emu: &mut Emulator, text: &str) -> Option<()> {
 enum InterpSink {
     /// Forward into a target `StringBuilder` (the nested handler).
     Builder(Native),
-    /// Accumulate an owned string (`DefaultInterpolatedStringHandler`).
-    Owned(String),
+    /// Accumulate owned UTF-16 text (`DefaultInterpolatedStringHandler`).
+    Owned(Vec<u16>),
 }
 
 /// A modeled interpolated-string handler: `AppendLiteral`/`AppendFormatted` grow
@@ -114,21 +114,21 @@ struct InterpHandler {
 impl InterpHandler {
     /// Appends `text` to the sink; `false` only if a `Builder` sink's target
     /// isn't actually a `StringBuilder`.
-    fn append(&mut self, text: &str) -> bool {
+    fn append(&mut self, text: &[u16]) -> bool {
         match &mut self.sink {
             InterpSink::Owned(buf) => {
-                buf.push_str(text);
+                buf.extend(text);
                 true
             }
             InterpSink::Builder(sb) => sb
-                .with_mut::<StringBuilder, _>(|b| b.text.push_str(text))
+                .with_mut::<StringBuilder, _>(|b| b.text.extend(text))
                 .is_some(),
         }
     }
 
     /// Takes the accumulated string of an owned handler, or `None` for a builder
     /// handler (whose result lives in its target instead).
-    fn take_owned(&mut self) -> Option<String> {
+    fn take_owned(&mut self) -> Option<Vec<u16>> {
         match &mut self.sink {
             InterpSink::Owned(buf) => Some(std::mem::take(buf)),
             InterpSink::Builder(_) => None,

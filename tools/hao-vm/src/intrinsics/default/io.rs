@@ -27,14 +27,14 @@ pub(super) fn call(
         // and the result is `Unknown`, exactly like an unmodeled call.
         W::File(FileMethod::ReadAllBytes) | W::File(FileMethod::ReadAllText) => {
             let path = match emu.pop() {
-                Value::Str(p) => p,
+                Value::Str(p) => p.to_string()?,
                 _ => return None,
             };
             let bytes = intrinsics.io.and_then(|io| io.read(&path));
             emu.push(match (m, bytes) {
                 (W::File(FileMethod::ReadAllBytes), Some(b)) => Value::byte_array(&b),
                 (W::File(FileMethod::ReadAllText), Some(b)) => {
-                    Value::Str(String::from_utf8_lossy(&b).into_owned())
+                    Value::Str(String::from_utf8_lossy(&b).into_owned().into())
                 }
                 _ => Value::Unknown,
             });
@@ -47,7 +47,10 @@ pub(super) fn call(
             let name = emu.pop();
             let _receiver = emu.pop();
             let bytes = match name {
-                Value::Str(n) => intrinsics.resources.and_then(|r| r.resource(&n)),
+                Value::Str(n) => {
+                    let n = n.to_string()?;
+                    intrinsics.resources.and_then(|r| r.resource(&n))
+                }
                 _ => None,
             };
             match bytes {

@@ -6,12 +6,12 @@
 
 use std::collections::HashMap;
 
-use crate::value::Value;
+use crate::value::{Value, VmString};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum IndexedKey {
     Null,
-    Str(String),
+    Str(VmString),
     I32(i32),
     I64(i64),
 }

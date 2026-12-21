@@ -216,7 +216,7 @@ pub(super) fn call(method: GuidMethod, emu: &mut Emulator, newobj: bool) -> Opti
         Some(match method {
             M::CtorString | M::Parse => match string(args.first()?)? {
                 None => Err(SystemType::ArgumentNullException),
-                Some(text) => parse(text).map(value).ok_or(SystemType::FormatException),
+                Some(text) => parse(&text).map(value).ok_or(SystemType::FormatException),
             },
             M::CtorBytes => bytes_of(args.first()?, 16)?.map(|bytes| {
                 let mut guid = [0; 16];
@@ -262,9 +262,9 @@ pub(super) fn call(method: GuidMethod, emu: &mut Emulator, newobj: bool) -> Opti
                 _ => Err(SystemType::ArgumentException),
             },
             M::GetHashCode => Ok(Value::I32(hash(&own()?))),
-            M::ToString => Ok(Value::Str(render(&own()?))),
-            M::ToStringFormat => match format(&own()?, string(args.first()?)?) {
-                Some(text) => Ok(Value::Str(text)),
+            M::ToString => Ok(Value::Str(render(&own()?).into())),
+            M::ToStringFormat => match format(&own()?, string(args.first()?)?.as_deref()) {
+                Some(text) => Ok(Value::Str(text.into())),
                 None => Err(SystemType::FormatException),
             },
             M::TryParse | M::NewGuid => unreachable!("handled before"),
@@ -277,7 +277,7 @@ pub(super) fn call(method: GuidMethod, emu: &mut Emulator, newobj: bool) -> Opti
 fn try_parse(emu: &mut Emulator) -> Option<Intrinsic> {
     let out = emu.pop();
     let (parsed, written) = match pop_deref(emu) {
-        Value::Str(text) => match parse(&text) {
+        Value::Str(text) => match parse(&text.to_string()?) {
             Some(bytes) => (Value::I32(1), value(bytes)),
             None => (Value::I32(0), value([0; 16])),
         },

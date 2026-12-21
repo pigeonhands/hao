@@ -16,13 +16,13 @@ pub(super) fn call(m: BooleanMethod, emu: &mut Emulator) -> Option<()> {
         }
         // A string that isn't a boolean, or null, throws.
         BooleanMethod::Parse => {
-            let parsed = parse_boolean(emu.pop().as_str()?)??;
+            let parsed = parse_boolean(&emu.pop().as_str()?.to_string()?)??;
             emu.push(Value::I32(parsed as i32));
         }
         BooleanMethod::TryParse => {
             let out = emu.pop();
             let parsed = match emu.pop() {
-                Value::Str(text) => parse_boolean(&text)?,
+                Value::Str(text) => parse_boolean(&text.to_string()?)?,
                 Value::Null => None,
                 _ => return None,
             };

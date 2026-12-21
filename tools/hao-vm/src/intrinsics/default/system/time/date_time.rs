@@ -355,7 +355,7 @@ pub(in super::super) fn call(
                     M::ToStringFormat | M::ToStringFormatProvider => string(args.first()?)?,
                     _ => None,
                 };
-                formatted(format::date_time(&date, format))
+                formatted(format::date_time(&date, format.as_deref()))
             }
         })
     })

@@ -44,7 +44,7 @@ fn as_receiver(f: &mut Fixture, e: &mut Emitter) {
 
 fn text(value: Result<Value, VmError>) -> String {
     match value {
-        Ok(Value::Str(text)) => text,
+        Ok(Value::Str(text)) => text.to_string().unwrap(),
         other => panic!("not a string: {other:?}"),
     }
 }

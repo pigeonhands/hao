@@ -148,7 +148,7 @@ pub(super) fn ask_intrinsic<'c>(
     // A string operation reads its strings: work in proportion to them.
     let text_read: usize = call.emu.stack[base..]
         .iter()
-        .map(|arg| arg.as_str().map_or(0, str::len))
+        .map(|arg| arg.as_str().map_or(0, crate::VmString::len))
         .sum();
     call.emu.charge_elements(text_read);
     let mut call = call.with_reentry(reentry);

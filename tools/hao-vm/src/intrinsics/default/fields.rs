@@ -14,7 +14,7 @@ use rust_decimal::Decimal;
 /// The value of a catalog static field.
 pub(super) fn static_field(field: WellKnownField) -> Intrinsic {
     Intrinsic::Value(match field {
-        WellKnownField::String(StringField::Empty) => Value::Str(String::new()),
+        WellKnownField::String(StringField::Empty) => Value::Str(String::new().into()),
         WellKnownField::Boolean(BooleanField::TrueString) => Value::Str("True".into()),
         WellKnownField::Boolean(BooleanField::FalseString) => Value::Str("False".into()),
         // Every platform .NET runs on is little-endian.

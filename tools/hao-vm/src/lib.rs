@@ -149,6 +149,7 @@ mod raw;
 mod runtime_type;
 mod statics;
 mod storage;
+mod vm_string;
 
 /// The [`native`](https://crates.io/crates/native) crate, re-exported so an
 /// embedder using the `native` feature can reach its `Library`/`Function`/`Value`
@@ -183,3 +184,4 @@ pub use value::{
     ObjectVirtual, TextEncoding, Value, VirtualDispatch,
 };
 pub use vm::{Inspector, OnMissing, OpCodeHandle, OpHandler, Vm};
+pub use vm_string::VmString;
