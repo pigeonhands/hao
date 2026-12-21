@@ -312,7 +312,82 @@ fn shift_targets(instr: &mut VmInstr, by: u32) {
                 *t += by;
             }
         }
-        _ => {}
+        // Every instruction that carries no branch/switch target: nothing to
+        // shift. Named in full (no wildcard) so a new target-carrying opcode is
+        // a compile error here rather than a silently un-shifted branch.
+        instr if is_non_target(instr) => {}
+        other => unreachable!("unhandled instruction in shift_targets: {other:?}"),
+    }
+}
+
+/// Whether `instr` carries no branch/switch target index — the instructions
+/// [`shift_targets`] and [`retarget`] leave untouched. Listing every variant
+/// (rather than a wildcard) makes adding a new target-carrying opcode a
+/// compile error, so it can't slip through unshifted or unretargeted.
+fn is_non_target(instr: &VmInstr) -> bool {
+    match instr {
+        VmInstr::Br(_)
+        | VmInstr::Brtrue(_)
+        | VmInstr::Brfalse(_)
+        | VmInstr::Beq(_)
+        | VmInstr::BneUn(_)
+        | VmInstr::Bge(_)
+        | VmInstr::BgeUn(_)
+        | VmInstr::Bgt(_)
+        | VmInstr::BgtUn(_)
+        | VmInstr::Ble(_)
+        | VmInstr::BleUn(_)
+        | VmInstr::Blt(_)
+        | VmInstr::BltUn(_)
+        | VmInstr::Switch(_) => false,
+        VmInstr::Nop
+        | VmInstr::Pop
+        | VmInstr::Dup
+        | VmInstr::LdNull
+        | VmInstr::LdcI4(_)
+        | VmInstr::LdcI8(_)
+        | VmInstr::LdcR4(_)
+        | VmInstr::LdcR8(_)
+        | VmInstr::Ldarg(_)
+        | VmInstr::Starg(_)
+        | VmInstr::Ldloc(_)
+        | VmInstr::Stloc(_)
+        | VmInstr::Add
+        | VmInstr::Sub
+        | VmInstr::Mul
+        | VmInstr::Div
+        | VmInstr::DivUn
+        | VmInstr::Rem
+        | VmInstr::RemUn
+        | VmInstr::And
+        | VmInstr::Or
+        | VmInstr::Xor
+        | VmInstr::Shl
+        | VmInstr::Shr
+        | VmInstr::ShrUn
+        | VmInstr::Neg
+        | VmInstr::Not
+        | VmInstr::ConvI4
+        | VmInstr::ConvI8
+        | VmInstr::ConvU4
+        | VmInstr::ConvU8
+        | VmInstr::ConvU1
+        | VmInstr::ConvU2
+        | VmInstr::ConvR4
+        | VmInstr::ConvR8
+        | VmInstr::ConvRUn
+        | VmInstr::Ceq
+        | VmInstr::Cgt
+        | VmInstr::CgtUn
+        | VmInstr::Clt
+        | VmInstr::CltUn
+        | VmInstr::Call { .. }
+        | VmInstr::Ldfld(_)
+        | VmInstr::Stfld(_)
+        | VmInstr::Ldsfld(_)
+        | VmInstr::Stsfld(_)
+        | VmInstr::Ldstr(_)
+        | VmInstr::Ret => true,
     }
 }
 
@@ -344,7 +419,8 @@ fn retarget(instr: &mut VmInstr, offsets: &[u32]) -> Result<(), CompileError> {
                 map(t)?;
             }
         }
-        _ => {}
+        instr if is_non_target(instr) => {}
+        other => unreachable!("unhandled instruction in retarget: {other:?}"),
     }
     Ok(())
 }
