@@ -12,14 +12,14 @@ use std::{
 use hao::{
     dotnet::{
         entries::{well_known::SystemRuntimeInteropServicesType, Method},
-        il::{Emitter, OpCode},
+        il::{Emitter, MethodBody, OpCode},
         md::streams::tables_stream::MethodImplFlags,
         module::{ModuleKind, TargetRuntime},
         signature::{MethodSig, TypeSig},
     },
     Module,
 };
-use hao_runtime::{jit, CoreClrOptions, Original, Runtime};
+use hao_runtime::{jit, CoreClrOptions, MethodHook, Original, Runtime};
 
 const ASSEMBLY: &str = "Tiering";
 const TYPE: &str = "Tiering.Work";
@@ -29,16 +29,21 @@ const CHILD: &str = "HAO_TIERING_CHILD";
 /// a background thread.
 const CALLS: i32 = 10_000;
 const ROUNDS: i32 = 10;
+/// Where `Count` stops.
+const COUNT_TO: i32 = 200_000;
 const PAUSE: Duration = Duration::from_millis(120);
 
 /// ```csharp
 /// public static class Work {
 ///     [NoInlining] public static int Step(int x) => x / 7 * 7 + x % 7 + 1;
+///     // Long enough to be replaced while it runs (on-stack replacement).
+///     [NoInlining] public static int Count(int x) { while (x < 200_000) x = x / 7 * 7 + x % 7 + 1; return x; }
 ///     [UnmanagedCallersOnly] public static int Run(int calls) {
 ///         int x = 0;
 ///         while (x < calls) x = Step(x);
 ///         return x;
 ///     }
+///     [UnmanagedCallersOnly] public static int RunCount(int x) => Count(x);
 /// }
 /// ```
 fn fixture() -> Vec<u8> {
@@ -52,14 +57,43 @@ fn fixture() -> Vec<u8> {
         .unwrap();
     let ty = module.add_static_class(ASSEMBLY, "Work").unwrap();
     let int_to_int = || MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]);
-    let mut step = Method::public_static("Step", int_to_int()).with_body(Emitter::build(|e| {
+    let increment = |e: &mut Emitter| {
         e.ldarg(0).ldc_i4(7).op(OpCode::Div);
         e.ldc_i4(7).op(OpCode::Mul);
         e.ldarg(0).ldc_i4(7).op(OpCode::Rem).op(OpCode::Add);
-        e.ldc_i4(1).op(OpCode::Add).ret();
-    }));
-    step.impl_flags |= MethodImplFlags::NoInlining;
-    let step = ty.add_method(step);
+        e.ldc_i4(1).op(OpCode::Add);
+    };
+    let target = |name: &str, body: MethodBody| {
+        let mut method = Method::public_static(name, int_to_int()).with_body(body);
+        method.impl_flags |= MethodImplFlags::NoInlining;
+        ty.add_method(method)
+    };
+    let step = target(
+        "Step",
+        Emitter::build(|e| {
+            increment(e);
+            e.ret();
+        }),
+    );
+    let count = target(
+        "Count",
+        Emitter::build(|e| {
+            let (top, end) = (e.label(), e.label());
+            e.mark(top);
+            e.ldarg(0).ldc_i4(COUNT_TO).branch(OpCode::Bge, end);
+            increment(e);
+            e.starg(0).branch(OpCode::Br, top);
+            e.mark(end);
+            e.ldarg(0).ret();
+        }),
+    );
+    ty.add_method(
+        Method::public_static("RunCount", int_to_int())
+            .with_attribute(uco.clone())
+            .with_body(Emitter::build(|e| {
+                e.ldarg(0).call(count).ret();
+            })),
+    );
     ty.add_method(
         Method::public_static("Run", int_to_int())
             .with_attribute(uco)
@@ -102,6 +136,9 @@ fn in_child(test: &str) -> bool {
     false
 }
 
+/// Hooked calls in this process.
+static HITS: AtomicI32 = AtomicI32::new(0);
+
 struct Fixture {
     runtime: Runtime,
     run: extern "C" fn(i32) -> i32,
@@ -139,21 +176,25 @@ impl Fixture {
 
     /// How many of the calls ran a hook on `Step`.
     fn hooked_calls(&self) -> i32 {
-        static HITS: AtomicI32 = AtomicI32::new(0);
-        let _hook = self
-            .runtime
+        let hook = self.hook("Step");
+        self.call_often();
+        hook.remove().unwrap();
+        HITS.load(Ordering::Relaxed)
+    }
+
+    /// Hooks a method to add to `HITS`.
+    fn hook(&self, method: &str) -> MethodHook {
+        self.runtime
             .hook_method(
                 ASSEMBLY,
                 TYPE,
-                "Step",
+                method,
                 |x: i32, original: Original<_, i32>| {
                     HITS.fetch_add(1, Ordering::Relaxed);
                     original.call((x,))
                 },
             )
-            .unwrap();
-        self.call_often();
-        HITS.load(Ordering::Relaxed)
+            .unwrap()
     }
 }
 
@@ -176,5 +217,90 @@ fn by_default_a_busy_method_is_recompiled() {
         let before = fixture.step_code();
         fixture.call_often();
         assert_ne!(fixture.step_code(), before);
+    }
+}
+
+/// The hooked method would be recompiled as in the test above, and is once the
+/// hook is gone and something else asks for it.
+#[test]
+fn a_hook_survives_the_method_being_called_often() {
+    if in_child("a_hook_survives_the_method_being_called_often") {
+        let fixture = Fixture::start(None);
+        assert_eq!(fixture.hooked_calls(), ROUNDS * CALLS);
+        assert_eq!((fixture.run)(CALLS), CALLS);
+        assert_eq!(HITS.load(Ordering::Relaxed), ROUNDS * CALLS, "removed");
+    }
+}
+
+/// Hooked right when its recompilation is due.
+#[test]
+fn a_hook_applied_to_a_busy_method_stays() {
+    if in_child("a_hook_applied_to_a_busy_method_stays") {
+        let fixture = Fixture::start(None);
+        // Loads what the first hook needs, and starts watching the JIT.
+        fixture.hook("Count").remove().unwrap();
+        assert_eq!((fixture.run)(CALLS), CALLS);
+        std::thread::sleep(Duration::from_millis(100));
+        for _ in 0..3 {
+            assert_eq!((fixture.run)(CALLS), CALLS);
+        }
+        assert_eq!(fixture.hooked_calls(), ROUNDS * CALLS);
+    }
+}
+
+/// The runtime also replaces a method in the middle of a long loop. That
+/// compilation has to go through, and must not detach the hook.
+#[test]
+fn a_hooked_method_with_a_long_loop_still_runs() {
+    if in_child("a_hooked_method_with_a_long_loop_still_runs") {
+        let fixture = Fixture::start(None);
+        let run: extern "C" fn(i32) -> i32 = unsafe {
+            std::mem::transmute(
+                fixture
+                    .runtime
+                    .function_pointer(ASSEMBLY, TYPE, "RunCount")
+                    .unwrap(),
+            )
+        };
+        let _hook = fixture.hook("Count");
+        for _ in 0..5 {
+            for _ in 0..40 {
+                assert_eq!(run(0), COUNT_TO);
+            }
+            std::thread::sleep(PAUSE);
+        }
+        assert_eq!(HITS.load(Ordering::Relaxed), 200);
+    }
+}
+
+/// A framework method comes precompiled, and is recompiled just the same.
+#[test]
+fn a_hook_on_a_precompiled_framework_method_stays() {
+    if in_child("a_hook_on_a_precompiled_framework_method_stays") {
+        let runtime = Runtime::coreclr().unwrap();
+        let (assembly, ty, method) = ("System.Private.CoreLib", "System.DateTime", "DaysInMonth");
+        let entry = runtime.method_pointer(assembly, ty, method).unwrap() as usize;
+        let february = || unsafe { runtime.invoke(entry, &[2024, 2]) }.unwrap() as i32;
+        assert_eq!(february(), 29);
+        let hook = runtime
+            .hook_method(
+                assembly,
+                ty,
+                method,
+                |year: i32, month: i32, original: Original<_, i32>| {
+                    HITS.fetch_add(1, Ordering::Relaxed);
+                    original.call((year, month)) + 1
+                },
+            )
+            .unwrap();
+        for _ in 0..ROUNDS {
+            for _ in 0..200 {
+                assert_eq!(february(), 30);
+            }
+            std::thread::sleep(PAUSE);
+        }
+        assert_eq!(HITS.load(Ordering::Relaxed), ROUNDS * 200);
+        hook.remove().unwrap();
+        assert_eq!(february(), 29);
     }
 }

@@ -63,8 +63,10 @@ let runtime = Runtime::mono(&MonoOptions {
       |health: i32, amount: i32, original: Original<_, i32>| original.call((health, amount / 4)),
   )?;
   ```
-  The runtime recompiles a method that is called often, which replaces the code a hook is in. A
-  runtime you start yourself can be told not to, with `CoreClrOptions::tiered_compilation`:
+  The runtime recompiles a method that is called often, which would replace the code a hook is in.
+  While a method is hooked its recompilation is refused, so the hook keeps running (.NET 8 to 10,
+  by hooking the JIT). Callers the method was inlined into still don't run it. A runtime you start
+  yourself can also be told not to recompile anything, with `CoreClrOptions::tiered_compilation`:
 
   ```rust
   let runtime = Runtime::coreclr_with(&CoreClrOptions {

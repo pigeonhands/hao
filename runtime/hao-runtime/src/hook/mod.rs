@@ -25,8 +25,12 @@
 //! - A caller the JIT inlined the method into doesn't run the hook.
 //! - A method whose code is shorter than the 5-byte patch can't be hooked, which
 //!   is an error. Nor can one whose code can't be found.
-//! - Tiered recompilation replaces the code the patch is in: see
-//!   [`CoreClrOptions::tiered_compilation`](crate::CoreClrOptions::tiered_compilation).
+//! - While hooked, a method isn't recompiled by tiered compilation, which would
+//!   replace the code the patch is in: a method hooked early keeps its
+//!   unoptimized code. This works by hooking the JIT (.NET 8 to 10); where that
+//!   isn't possible, a warning is logged and the hook stops running when its
+//!   method is recompiled, unless the runtime was started without
+//!   [`tiered_compilation`](crate::CoreClrOptions::tiered_compilation).
 //! - A hardware fault in the first instructions of the original, such as a null
 //!   instance being dereferenced there, crashes instead of throwing
 //!   `NullReferenceException`: those instructions run from the hook's memory.
@@ -36,6 +40,7 @@
 mod body;
 mod callback;
 mod describe;
+mod recompilation;
 mod signature;
 mod stub;
 
@@ -52,17 +57,25 @@ use crate::{
 };
 use callback::{HookContext, OriginalCode};
 use describe::{Describe, Handles, Prepare};
+use recompilation::KeepCode;
 use signature::TargetSignature;
 use stub::CallOriginal;
 
 /// An applied method hook. Dropping it leaves the hook in place; call
 /// [`remove`](Self::remove) to restore the method's original code.
-pub struct MethodHook(hooking::Hook<'static>);
+pub struct MethodHook {
+    hook: hooking::Hook<'static>,
+    /// Never dropped with the hook in place.
+    keep_code: std::mem::ManuallyDrop<KeepCode>,
+}
 
 impl MethodHook {
     /// Removes the hook, so calls run the method's original code again.
     pub fn remove(mut self) -> Result<()> {
-        unsafe { self.0.remove_hook() }.map_err(|e| Error::Other(format!("removing hook: {e:?}")))
+        unsafe { self.hook.remove_hook() }
+            .map_err(|e| Error::Other(format!("removing hook: {e:?}")))?;
+        drop(std::mem::ManuallyDrop::into_inner(self.keep_code));
+        Ok(())
     }
 }
 
@@ -98,7 +111,37 @@ impl TargetLookup {
             return Ok(lookup);
         }
         let lookup = Self::load(clr)?;
+        recompilation::watch_jit(clr.major(), |expect_compilation| {
+            let (method, _) =
+                lookup.describe(describe::ASSEMBLY, describe::CLASS, describe::NEVER_CALLED)?;
+            expect_compilation(method.method);
+            unsafe { (lookup.prepare)(method.method) };
+            Ok(())
+        });
         Ok(cell.get_or_init(|| lookup))
+    }
+}
+
+impl TargetLookup {
+    /// The handles and description of a method, or [`Error::NotFound`].
+    fn describe(&self, assembly: &str, type_name: &str, method: &str) -> Result<(Handles, String)> {
+        let mut handles = Handles::default();
+        let (type_w, assembly_w, method_w) = (wide(type_name), wide(assembly), wide(method));
+        let description = unsafe {
+            (self.describe)(
+                type_w.as_ptr(),
+                assembly_w.as_ptr(),
+                method_w.as_ptr(),
+                &mut handles,
+            )
+        };
+        if description.is_null() {
+            return Err(Error::NotFound(format!(
+                "method {type_name}::{method} in assembly \"{assembly}\" \
+                 (it must be the only one of that name)"
+            )));
+        }
+        Ok((handles, read_cotask_utf16(description)))
     }
 }
 
@@ -115,22 +158,7 @@ impl<'a> Target<'a> {
     fn find(clr: &'a CoreClr, assembly: &str, type_name: &str, method: &str) -> Result<Self> {
         let lookup = TargetLookup::get(clr.hook_targets(), clr)?;
         let name = format!("{type_name}::{method}");
-        let mut handles = Handles::default();
-        let (type_w, assembly_w, method_w) = (wide(type_name), wide(assembly), wide(method));
-        let description = unsafe {
-            (lookup.describe)(
-                type_w.as_ptr(),
-                assembly_w.as_ptr(),
-                method_w.as_ptr(),
-                &mut handles,
-            )
-        };
-        if description.is_null() {
-            return Err(Error::NotFound(format!(
-                "method {name} in assembly \"{assembly}\" (it must be the only one of that name)"
-            )));
-        }
-        let description = read_cotask_utf16(description);
+        let (handles, description) = lookup.describe(assembly, type_name, method)?;
         let signature = TargetSignature::parse(&description).ok_or_else(|| {
             Error::Other(format!(
                 "{name} has an unreadable signature: {description:?}"
@@ -144,8 +172,10 @@ impl<'a> Target<'a> {
         })
     }
 
-    /// Compiles the method if needed and returns the address of its code.
-    fn compiled_body(&self) -> Result<usize> {
+    /// Compiles the method if needed and returns the address of its code, which
+    /// it keeps while the [`KeepCode`] lives.
+    fn compiled_body(&self) -> Result<(usize, KeepCode)> {
+        let keep_code = KeepCode::of(self.handles.method);
         // SAFETY: the handle came from the runtime just now.
         let entry = unsafe { (self.lookup.prepare)(self.handles.method) } as usize;
         if entry == 0 {
@@ -155,12 +185,13 @@ impl<'a> Target<'a> {
             )));
         }
         // SAFETY: as above, and `entry` is that method's.
-        unsafe { body::find(entry, self.handles) }.ok_or_else(|| {
+        let body = unsafe { body::find(entry, self.handles) }.ok_or_else(|| {
             Error::Other(format!(
                 "could not find the compiled code of {}; a hook would never run",
                 self.name
             ))
-        })
+        })?;
+        Ok((body, keep_code))
     }
 
     fn create_hook(&self, body: usize, destination: *mut u8) -> Result<hooking::Hook<'static>> {
@@ -168,11 +199,14 @@ impl<'a> Target<'a> {
             .map_err(|e| Error::Other(format!("creating hook for {}: {e:?}", self.name)))
     }
 
-    fn apply(&self, mut hook: hooking::Hook<'static>) -> Result<MethodHook> {
+    fn apply(&self, mut hook: hooking::Hook<'static>, keep_code: KeepCode) -> Result<MethodHook> {
         unsafe { hook.apply_hook() }
             .map_err(|e| Error::Other(format!("applying hook for {}: {e:?}", self.name)))?;
         tracing::debug!("hooked {} at {:p}", self.name, hook.data.symbol_address);
-        Ok(MethodHook(hook))
+        Ok(MethodHook {
+            hook,
+            keep_code: std::mem::ManuallyDrop::new(keep_code),
+        })
     }
 }
 
@@ -222,7 +256,7 @@ impl Runtime {
             .map_err(|e| Error::Other(format!("can't hook {}: {e}", target.name)))?;
 
         // Find the code before anything is loaded or leaked for it.
-        let body = target.compiled_body()?;
+        let (body, keep_code) = target.compiled_body()?;
         let context: &'static HookContext<F> = Box::leak(Box::new(HookContext {
             callback,
             method: target.name.clone(),
@@ -252,7 +286,7 @@ impl Runtime {
             },
         };
         let _ = context.original.set(original);
-        target.apply(hook)
+        target.apply(hook, keep_code)
     }
 
     /// Like [`hook_method`](Self::hook_method) but installs a hand-written
@@ -280,8 +314,8 @@ impl Runtime {
     ) -> Result<MethodHook> {
         let clr = self.hookable_runtime()?;
         let target = Target::find(clr, assembly, type_name, method)?;
-        let body = target.compiled_body()?;
-        target.apply(target.create_hook(body, detour)?)
+        let (body, keep_code) = target.compiled_body()?;
+        target.apply(target.create_hook(body, detour)?, keep_code)
     }
 
     fn hookable_runtime(&self) -> Result<&CoreClr> {

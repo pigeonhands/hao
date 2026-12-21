@@ -22,6 +22,9 @@ use crate::error::{Error, Result};
 
 pub(super) const ASSEMBLY: &str = "Hao.HookTargets";
 pub(super) const CLASS: &str = "Hao.HookTargets";
+/// A method of the class that nothing calls, so it isn't compiled until asked
+/// for.
+pub(super) const NEVER_CALLED: &str = "NeverCalled";
 
 const FIELD_FLAGS: i32 = BindingFlags::INSTANCE
     .union(BindingFlags::PUBLIC)
@@ -296,6 +299,10 @@ pub(super) fn assembly(major: u16) -> Result<Vec<u8>> {
                         let joined: string = String.JoinObjects("\n", all);
                         result = Marshal.StringToCoTaskMemUni(joined);
                     },
+                };
+
+                fn NeverCalled() -> i32 = managed {
+                    body { return 0; },
                 };
 
                 #[unmanaged_callers_only]

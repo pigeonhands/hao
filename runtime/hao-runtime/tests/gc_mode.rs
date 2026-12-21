@@ -14,8 +14,8 @@
 //! reference (or runs while managed code executes in preemptive mode) shows up
 //! as a wrong value or a crash.
 //!
-//! The hooked tests run in a child process with tiered compilation off, so the
-//! hooked method keeps its code and every call can be counted.
+//! The hooked tests run in a child process each, with tiered compilation off (so
+//! the hooked code is optimized) or on.
 
 use std::sync::{
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -430,8 +430,10 @@ fn in_child<T>(test: &str, environment: &[(&str, &str)], body: impl FnOnce() -> 
     None
 }
 
-/// Every call of the hooked method must reach the callback.
-const EVERY_CALL_HOOKED: &[(&str, &str)] = &[("DOTNET_TieredCompilation", "0")];
+/// Hooks optimized code, which keeps more references in registers.
+const OPTIMIZED: &[(&str, &str)] = &[("DOTNET_TieredCompilation", "0")];
+/// Hooks unoptimized code that would be recompiled during the test.
+const TIERED: &[(&str, &str)] = &[("DOTNET_TieredCompilation", "1")];
 
 /// How many times the callback under test ran.
 static HITS: AtomicI32 = AtomicI32::new(0);
@@ -470,7 +472,7 @@ where
 #[test]
 fn hook_callback_calls_allocating_method_under_gc_pressure() {
     let test = "hook_callback_calls_allocating_method_under_gc_pressure";
-    in_child(test, EVERY_CALL_HOOKED, || {
+    in_child(test, OPTIMIZED, || {
         stress_hook(
             TYPE,
             "Target",
@@ -484,7 +486,7 @@ fn hook_callback_calls_allocating_method_under_gc_pressure() {
 #[test]
 fn an_object_argument_stays_put_while_the_callback_allocates() {
     let test = "an_object_argument_stays_put_while_the_callback_allocates";
-    in_child(test, EVERY_CALL_HOOKED, || {
+    in_child(test, OPTIMIZED, || {
         stress_hook(
             TYPE,
             "First",
@@ -504,7 +506,7 @@ fn an_object_argument_stays_put_while_the_callback_allocates() {
 #[test]
 fn a_returned_object_stays_alive_while_the_callback_allocates() {
     let test = "a_returned_object_stays_alive_while_the_callback_allocates";
-    in_child(test, EVERY_CALL_HOOKED, || {
+    in_child(test, OPTIMIZED, || {
         stress_hook(
             TYPE,
             "Create",
@@ -525,7 +527,7 @@ fn a_returned_object_stays_alive_while_the_callback_allocates() {
 #[test]
 fn a_virtual_method_is_hooked_before_its_first_call() {
     let test = "a_virtual_method_is_hooked_before_its_first_call";
-    in_child(test, EVERY_CALL_HOOKED, || {
+    in_child(test, TIERED, || {
         stress_hook(
             "GcStress.Virtual",
             "Next",
