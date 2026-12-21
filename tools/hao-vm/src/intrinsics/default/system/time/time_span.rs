@@ -190,7 +190,7 @@ pub(in super::super) fn call(
 
             M::ToString => formatted(format::time_span(own()?, None)),
             M::ToStringFormat | M::ToStringFormatProvider => {
-                formatted(format::time_span(own()?, string(args.first()?)?))
+                formatted(format::time_span(own()?, string(args.first()?)?.as_deref()))
             }
         })
     })

@@ -313,7 +313,7 @@ pub(super) fn call(method: DecimalMethod, emu: &mut Emulator, newobj: bool) -> O
 
             M::Parse | M::ParseProvider => match string(args.first()?)? {
                 None => Err(SystemType::ArgumentNullException),
-                Some(text) => match parse::parse(text) {
+                Some(text) => match parse::parse(&text) {
                     Ok(number) => decimal(number),
                     Err(parse::ParseFailure::Format) => Err(SystemType::FormatException),
                     Err(parse::ParseFailure::Overflow) => Err(OVERFLOW),
@@ -322,7 +322,7 @@ pub(super) fn call(method: DecimalMethod, emu: &mut Emulator, newobj: bool) -> O
             M::TryParse => unreachable!("handled before"),
             M::ToString | M::ToStringProvider => formatted(own()?, None),
             M::ToStringFormat | M::ToStringFormatProvider => {
-                formatted(own()?, string(args.first()?)?)
+                formatted(own()?, string(args.first()?)?.as_deref())
             }
         })
     })
@@ -333,7 +333,7 @@ pub(super) fn call(method: DecimalMethod, emu: &mut Emulator, newobj: bool) -> O
 fn try_parse(emu: &mut Emulator) -> Option<Intrinsic> {
     let out = emu.pop();
     let (parsed, written) = match pop_deref(emu) {
-        Value::Str(text) => match parse::parse(&text) {
+        Value::Str(text) => match parse::parse(&text.to_string()?) {
             Ok(number) => (Value::I32(1), Value::Bcl(BclValue::Decimal(number))),
             Err(_) => (Value::I32(0), Value::Bcl(BclValue::Decimal(Decimal::ZERO))),
         },

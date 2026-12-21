@@ -225,17 +225,77 @@ fn indices_count_utf16_code_units() {
     .unwrap();
     assert_eq!(run(body), text("abab"));
 
+    // Half a surrogate pair is a string like any other, as on the CLR.
     let split_pair = hao::managed_body! {
         module: &mut module,
         import { instance Substring = StringMethod::SubstringI32; }
         result: string,
         body {
             let s: string = "\u{1F600}ab";
-            return s.Substring(const 1);            // half a surrogate pair
+            return s.Substring(const 1);            // the low half, then "ab"
         },
     }
     .unwrap();
-    assert_eq!(run(split_pair), None);
+    let low_half = run(split_pair).unwrap();
+    let Value::Str(low_half_text) = &low_half else {
+        panic!("not a string: {low_half:?}");
+    };
+    assert_eq!(
+        low_half_text.units(),
+        [0xDE00, u16::from(b'a'), u16::from(b'b')]
+    );
+    assert_eq!(low_half_text.to_string(), None);
+    // `ldstr` takes text, so a lone surrogate isn't inlined.
+    assert_eq!(low_half.load_instruction(), None);
+
+    // Splitting the pair and joining the halves gives the original back.
+    let rejoined = hao::managed_body! {
+        module: &mut module,
+        import {
+            instance SubstringLen = StringMethod::SubstringLen;
+            instance Substring = StringMethod::SubstringI32;
+            Concat = StringMethod::Concat2;
+        }
+        result: string,
+        body {
+            let s: string = "\u{1F600}ab";
+            let high: string = s.SubstringLen(const 0, const 1);
+            let rest: string = s.Substring(const 1);
+            return Concat(high, rest);
+        },
+    }
+    .unwrap();
+    assert_eq!(run(rejoined), text("\u{1F600}ab"));
+}
+
+#[test]
+fn string_builder_holds_split_surrogate_pairs() {
+    let mut module = module();
+    let body = hao::managed_body! {
+        module: &mut module,
+        import {
+            class SystemTextType::StringBuilder {
+                StringBuilderMethod::New, StringBuilderMethod::AppendChar,
+                StringBuilderMethod::ToStringRange, StringBuilderMethod::ToString,
+            }
+            instance GetChars = StringMethod::GetChars;
+            Concat = StringMethod::Concat2;
+        }
+        result: string,
+        body {
+            let s: string = "\u{1F600}";
+            let high: char = s.GetChars(const 0);
+            let low: char = s.GetChars(const 1);
+            let sb: StringBuilder = new StringBuilder();
+            _ = sb.AppendChar(high);                       // the high half alone
+            let alone: string = sb.ToString();
+            _ = sb.AppendChar(low);                        // completes the pair
+            let second: string = sb.ToStringRange(const 1, const 1);
+            return Concat(alone, second);
+        },
+    }
+    .unwrap();
+    assert_eq!(run(body), text("\u{1F600}"));
 }
 
 #[test]

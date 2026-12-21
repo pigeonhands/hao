@@ -9,15 +9,14 @@ use hao::dotnet::il::MemberToken;
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
-use crate::value::Value;
+use crate::value::{Value, VmString};
 
 use super::super::super::render::render_object;
-use super::{string_of, units};
 
 /// Pops a `Format`-shaped call's arguments: an optional `IFormatProvider`, the
 /// format string, then one to three `object`s or an `object[]`. Returns the
 /// composed text, leaving any receiver on the stack.
-pub(crate) fn pop_format_call(emu: &mut Emulator, callee: &MemberToken) -> Option<String> {
+pub(crate) fn pop_format_call(emu: &mut Emulator, callee: &MemberToken) -> Option<VmString> {
     let params = callee.method_sig()?.params;
     let args = emu.pop_many(params.len());
     // An `IFormatProvider` first, then the format string. A `CompositeFormat`
@@ -42,14 +41,13 @@ pub(crate) fn pop_format_call(emu: &mut Emulator, callee: &MemberToken) -> Optio
         }
         _ => return None,
     };
-    composite(format, &values)
+    composite(format.units(), &values)
 }
 
 /// Expands `{index[,alignment][:format]}` items and `{{`/`}}` escapes. `None`
 /// where .NET throws `FormatException` or an argument doesn't render.
-pub(crate) fn composite(format: &str, args: &[Value]) -> Option<String> {
+pub(crate) fn composite(text: &[u16], args: &[Value]) -> Option<VmString> {
     let mut out: Vec<u16> = Vec::new();
-    let text = units(format);
     let at = |i: usize| text.get(i).copied();
     let is = |unit: Option<u16>, c: u8| unit == Some(u16::from(c));
     let digit = |unit: Option<u16>| unit.filter(|u| (b'0'.into()..=b'9'.into()).contains(u));
@@ -127,18 +125,19 @@ pub(crate) fn composite(format: &str, args: &[Value]) -> Option<String> {
             return None;
         }
         i += 1;
-        let rendered = units(&render_object(args.get(arg)?)?);
+        let rendered = render_object(args.get(arg)?)?;
+        let rendered = rendered.units();
         let width = usize::try_from(alignment.unsigned_abs()).ok()?;
         let padding = vec![u16::from(b' '); width.saturating_sub(rendered.len())];
         if alignment > 0 {
             out.extend(&padding);
-            out.extend(&rendered);
+            out.extend(rendered);
         } else {
-            out.extend(&rendered);
+            out.extend(rendered);
             out.extend(&padding);
         }
     }
-    string_of(&out)
+    Some(VmString::from_units(out))
 }
 
 #[cfg(test)]
@@ -149,24 +148,28 @@ mod tests {
         Value::Str(text.into())
     }
 
+    fn format(text: &str, args: &[Value]) -> Option<VmString> {
+        composite(VmString::from(text).units(), args)
+    }
+
     #[test]
     fn items_alignment_and_escapes() {
         let args = [s("ab"), Value::Null];
-        assert_eq!(composite("{0}-{1}-{0}", &args).as_deref(), Some("ab--ab"));
-        assert_eq!(composite("[{0,4}]", &args).as_deref(), Some("[  ab]"));
-        assert_eq!(composite("[{0,-4}]", &args).as_deref(), Some("[ab  ]"));
-        assert_eq!(composite("{{{0}}}", &args).as_deref(), Some("{ab}"));
-        assert_eq!(composite("{0:X8}", &args).as_deref(), Some("ab"));
+        assert_eq!(format("{0}-{1}-{0}", &args), Some("ab--ab".into()));
+        assert_eq!(format("[{0,4}]", &args), Some("[  ab]".into()));
+        assert_eq!(format("[{0,-4}]", &args), Some("[ab  ]".into()));
+        assert_eq!(format("{{{0}}}", &args), Some("{ab}".into()));
+        assert_eq!(format("{0:X8}", &args), Some("ab".into()));
     }
 
     #[test]
     fn malformed_or_unrenderable_items_fail() {
         let args = [s("ab"), Value::I32(5)];
-        assert_eq!(composite("{2}", &args), None);
-        assert_eq!(composite("{0", &args), None);
-        assert_eq!(composite("a}b", &args), None);
-        assert_eq!(composite("{x}", &args), None);
+        assert_eq!(format("{2}", &args), None);
+        assert_eq!(format("{0", &args), None);
+        assert_eq!(format("a}b", &args), None);
+        assert_eq!(format("{x}", &args), None);
         // A boxed int lost its type.
-        assert_eq!(composite("{1}", &args), None);
+        assert_eq!(format("{1}", &args), None);
     }
 }

@@ -653,7 +653,9 @@ where runtimes disagree:
 `Replace`, `Length`, its indexer and `ToString`. Interpolated strings (`$"..."`) are supported
 too.
 
-Indices and lengths count UTF-16 code units, as in .NET. Each call's declared parameter types
+A string value is a `VmString`: shared, immutable UTF-16 code units, as in .NET. Indices and
+lengths count code units, `Length` and the indexer are constant-time, and a string may hold half
+of a surrogate pair (`s.Substring(1)` of an emoji), which a Rust `String` can't. Each call's declared parameter types
 pick its overload, and they also decide how a value prints: an `I32` on the stack might be an
 `int`, a `char`, a `bool` or a `uint`.
 
@@ -674,7 +676,7 @@ A run stops instead of guessing when it reaches any of these:
   which ICU ignores, and `-` or `'`, which .NET Framework weights specially. Printable ASCII
   otherwise compares exactly.
 - Case mapping of non-ASCII text.
-- An edit that would split a surrogate pair.
+- Parsing or formatting with a string that holds a lone surrogate.
 
 ## Numbers and characters
 

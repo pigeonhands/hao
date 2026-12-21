@@ -76,9 +76,9 @@ pub(super) fn double(value: &Value) -> Option<f64> {
 }
 
 /// A `string` argument: `Some(None)` for `null`.
-pub(super) fn string(value: &Value) -> Option<Option<&str>> {
+pub(super) fn string(value: &Value) -> Option<Option<String>> {
     match value {
-        Value::Str(text) => Some(Some(text)),
+        Value::Str(text) => Some(Some(text.to_string()?)),
         Value::Null => Some(None),
         _ => None,
     }

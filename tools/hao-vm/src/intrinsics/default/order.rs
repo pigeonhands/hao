@@ -21,7 +21,7 @@ pub(super) fn compare(a: &Value, b: &Value, ty: Option<&TypeSig>) -> Option<Orde
         (Value::Null, Value::Null) => Ordering::Equal,
         (Value::Null, Value::Str(_)) => Ordering::Less,
         (Value::Str(_), Value::Null) => Ordering::Greater,
-        (Value::Str(x), Value::Str(y)) => culture_order(x, y)?,
+        (Value::Str(x), Value::Str(y)) => culture_order(&x.to_string()?, &y.to_string()?)?,
         (Value::I32(x), Value::I32(y)) => match primitive? {
             P::U4 => (*x as u32).cmp(&(*y as u32)),
             P::Boolean | P::Char | P::I1 | P::U1 | P::I2 | P::U2 | P::I4 => x.cmp(y),

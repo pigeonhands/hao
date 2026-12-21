@@ -178,7 +178,7 @@ fn to_string(kind: Kind, emu: &mut Emulator, callee: &MemberToken) -> Option<()>
     let raw = pop_deref(emu).as_i64()?;
     let text = match format {
         Value::Null => format_integer(kind, raw, "")?,
-        Value::Str(f) => format_integer(kind, raw, &f)?,
+        Value::Str(f) => format_integer(kind, raw, &f.to_string()?)?,
         _ => return None,
     };
     emu.push(Value::Str(text.into()));
@@ -241,7 +241,7 @@ fn parse(kind: Kind, emu: &mut Emulator, callee: &MemberToken, try_parse: bool) 
         }
     }
     let parsed = match emu.pop() {
-        Value::Str(text) => parse_integer(kind, &text, styles)?,
+        Value::Str(text) => parse_integer(kind, &text.to_string()?, styles)?,
         // `Parse(null)` throws ArgumentNullException; `TryParse(null)` fails.
         Value::Null => Err(()),
         _ => return None,

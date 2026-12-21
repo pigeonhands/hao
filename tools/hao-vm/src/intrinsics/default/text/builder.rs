@@ -1,7 +1,7 @@
 //! The modeled `System.Text.StringBuilder`.
 //!
-//! Indices and lengths count UTF-16 code units, as .NET's do; an edit that
-//! would split a surrogate pair bails. Overloads share a catalog variant, so
+//! The text is held as UTF-16 code units, so indices and lengths count them,
+//! as .NET's do, and an edit may split a surrogate pair. Overloads share a catalog variant, so
 //! each call's parameter types pick the shape, and a shape not handled (a
 //! span, a pointer, a `decimal`) bails.
 
@@ -11,16 +11,16 @@ use hao::prelude::well_known::StringBuilderMethod;
 
 use crate::emul::Emulator;
 use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
-use crate::value::{Native, NativeObject, ObjectVirtual, Value, VirtualDispatch};
+use crate::value::{Native, NativeObject, ObjectVirtual, Value, VirtualDispatch, VmString};
 
 use super::super::render::render;
-use super::super::system::pop_format_call;
+use super::super::system::{pop_format_call, replace_units};
 
 /// A modeled [`System.Text.StringBuilder`], holding its accumulated text.
 #[derive(Debug, Default)]
 pub struct StringBuilder {
-    /// The text built so far.
-    pub text: String,
+    /// The text built so far, as UTF-16 code units.
+    pub text: Vec<u16>,
 }
 
 impl NativeObject for StringBuilder {
@@ -36,17 +36,9 @@ impl NativeObject for StringBuilder {
 impl VirtualDispatch<ObjectVirtual> for StringBuilder {
     fn dispatch(&self, method: ObjectVirtual, _args: &[Value]) -> Option<Value> {
         match method {
-            ObjectVirtual::ToString => Some(Value::Str(self.text.clone().into())),
+            ObjectVirtual::ToString => Some(Value::Str(VmString::from_units(self.text.as_slice()))),
         }
     }
-}
-
-fn units(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
-}
-
-fn string_of(units: &[u16]) -> Option<String> {
-    String::from_utf16(units).ok()
 }
 
 fn index(value: &Value) -> Option<usize> {
@@ -57,18 +49,13 @@ fn code_unit(value: &Value) -> Option<u16> {
     u16::try_from(value.as_i32()?).ok()
 }
 
-/// Runs `edit` on the builder's text as code units and stores the result.
+/// Runs `edit` on the builder's code units in place.
 fn edit_units(builder: &Native, edit: impl FnOnce(&mut Vec<u16>) -> Option<()>) -> Option<()> {
-    builder.with_mut::<StringBuilder, _>(|b| {
-        let mut text = units(&b.text);
-        edit(&mut text)?;
-        b.text = string_of(&text)?;
-        Some(())
-    })?
+    builder.with_mut::<StringBuilder, _>(|b| edit(&mut b.text))?
 }
 
 /// The text one `Append`/`Insert` value contributes, by its parameter shape.
-fn value_text(params: &[TypeSig], args: &[Value]) -> Option<String> {
+fn value_text(params: &[TypeSig], args: &[Value]) -> Option<Vec<u16>> {
     let char_array = TypeSig::sz_array(TypeSig::CHAR);
     let chars = |value: &Value| -> Option<Vec<u16>> {
         match value {
@@ -78,21 +65,25 @@ fn value_text(params: &[TypeSig], args: &[Value]) -> Option<String> {
         }
     };
     match (params, args) {
-        ([ty], [value]) if *ty == char_array => string_of(&chars(value)?),
-        ([ty], [value]) => render(value, ty),
+        ([ty], [value]) if *ty == char_array => chars(value),
+        ([ty], [value]) => Some(render(value, ty)?.units().to_vec()),
         ([c, n], [value, count]) if *c == TypeSig::CHAR && *n == TypeSig::INT32 => {
-            string_of(&vec![code_unit(value)?; index(count)?])
+            Some(vec![code_unit(value)?; index(count)?])
         }
         ([ty, s, n], [value, start, count]) if *s == TypeSig::INT32 && *n == TypeSig::INT32 => {
             let source = if *ty == TypeSig::STRING {
-                units(value.as_str()?)
+                value.as_str()?.units().to_vec()
             } else if *ty == char_array {
                 chars(value)?
             } else {
                 return None;
             };
             let start = index(start)?;
-            string_of(source.get(start..start.checked_add(index(count)?)?)?)
+            Some(
+                source
+                    .get(start..start.checked_add(index(count)?)?)?
+                    .to_vec(),
+            )
         }
         _ => None,
     }
@@ -126,7 +117,7 @@ pub(super) fn call(
     let interpolated = matches!(params.as_slice(), [TypeSig::ByRef(_)]);
     let (args, builder) = if is_append_format(m) {
         let text = pop_format_call(emu, callee)?;
-        (vec![Value::Str(text.into())], emu.pop().into_native()?)
+        (vec![Value::Str(text)], emu.pop().into_native()?)
     } else {
         let args = emu.pop_many(params.len());
         (args, emu.pop().into_native()?)
@@ -168,19 +159,19 @@ pub(super) fn call(
         | S::AppendFormatProvider3
         | S::AppendFormatProviderObjects => {
             let mut text = match m {
-                _ if interpolated => String::new(),
-                _ if is_append_format(m) => args[0].as_str()?.to_owned(),
-                S::AppendLineStr | S::AppendLine if params.is_empty() => String::new(),
+                _ if interpolated => Vec::new(),
+                _ if is_append_format(m) => args[0].as_str()?.units().to_vec(),
+                S::AppendLineStr | S::AppendLine if params.is_empty() => Vec::new(),
                 _ => value_text(&params, &args)?,
             };
             if matches!(
                 m,
                 S::AppendLineStr | S::AppendLine | S::AppendLineInterpolated
             ) {
-                text.push_str(&intrinsics.env.new_line());
+                text.extend(intrinsics.env.new_line().encode_utf16());
             }
             emu.allocate(text.len())?;
-            builder.with_mut::<StringBuilder, _>(|b| b.text.push_str(&text))?;
+            builder.with_mut::<StringBuilder, _>(|b| b.text.extend(&text))?;
             Some(Value::Native(builder))
         }
         S::InsertStr
@@ -204,7 +195,7 @@ pub(super) fn call(
             if *at != TypeSig::INT32 {
                 return None;
             }
-            let value = units(&value_text(std::slice::from_ref(value_type), &args[1..])?);
+            let value = value_text(std::slice::from_ref(value_type), &args[1..])?;
             let at = index(&args[0])?;
             edit_units(&builder, |text| {
                 if at > text.len() {
@@ -239,20 +230,22 @@ pub(super) fn call(
                 })?;
             } else if params == [TypeSig::STRING, TypeSig::STRING] {
                 // A null or empty old value throws; a null new value removes.
-                let from = args[0].as_str().filter(|s| !s.is_empty())?.to_owned();
+                let from = args[0].as_str().filter(|s| !s.is_empty())?;
                 let to = match &args[1] {
-                    Value::Str(s) => s.to_string(),
-                    Value::Null => String::new(),
+                    Value::Str(s) => s.clone(),
+                    Value::Null => VmString::default(),
                     _ => return None,
                 };
-                builder.with_mut::<StringBuilder, _>(|b| b.text = b.text.replace(&from, &to))?;
+                builder.with_mut::<StringBuilder, _>(|b| {
+                    b.text = replace_units(&b.text, from.units(), to.units())
+                })?;
             } else {
                 return None;
             }
             Some(Value::Native(builder))
         }
         S::GetLength => {
-            let len = builder.with::<StringBuilder, _>(|b| units(&b.text).len())?;
+            let len = builder.with::<StringBuilder, _>(|b| b.text.len())?;
             Some(Value::I32(len as i32))
         }
         S::SetLength => {
@@ -267,7 +260,7 @@ pub(super) fn call(
         }
         S::GetChars => {
             let at = index(args.first()?)?;
-            let unit = builder.with::<StringBuilder, _>(|b| units(&b.text).get(at).copied())??;
+            let unit = builder.with::<StringBuilder, _>(|b| b.text.get(at).copied())??;
             Some(Value::I32(unit.into()))
         }
         S::SetChars => {
@@ -286,17 +279,19 @@ pub(super) fn call(
             Some(Value::Native(builder))
         }
         S::ToString | S::ToStringRange => {
-            let text = builder.with::<StringBuilder, _>(|b| b.text.clone())?;
-            match args.as_slice() {
-                [] => Some(Value::Str(text.into())),
+            let range = match args.as_slice() {
+                [] => None,
                 [start, count] => {
-                    let text = units(&text);
                     let start = index(start)?;
-                    let range = start..start.checked_add(index(count)?)?;
-                    Some(Value::Str(string_of(text.get(range)?)?.into()))
+                    Some(start..start.checked_add(index(count)?)?)
                 }
                 _ => return None,
-            }
+            };
+            let text = builder.with::<StringBuilder, _>(|b| match range {
+                None => Some(VmString::from_units(b.text.as_slice())),
+                Some(range) => Some(VmString::from_units(b.text.get(range)?)),
+            })??;
+            Some(Value::Str(text))
         }
         _ => return Some(Intrinsic::Unhandled),
     };
@@ -331,21 +326,21 @@ pub(crate) fn newobj_stringbuilder(callee: &MemberToken, emu: &mut Emulator) -> 
     let args = emu.pop_many(params.len());
     let int = TypeSig::INT32;
     let seed = |value: &Value| match value {
-        Value::Str(s) => Some(s.to_string()),
-        Value::Null => Some(String::new()),
+        Value::Str(s) => Some(s.units().to_vec()),
+        Value::Null => Some(Vec::new()),
         _ => None,
     };
     let text = match (params.as_slice(), args.as_slice()) {
-        ([], []) => String::new(),
-        (p, _) if p.iter().all(|t| *t == int) && p.len() <= 2 => String::new(),
+        ([], []) => Vec::new(),
+        (p, _) if p.iter().all(|t| *t == int) && p.len() <= 2 => Vec::new(),
         ([s], [value]) if *s == TypeSig::STRING => seed(value)?,
         ([s, c], [value, _]) if *s == TypeSig::STRING && *c == int => seed(value)?,
         ([s, a, b, c], [value, start, len, _])
             if *s == TypeSig::STRING && [a, b, c].iter().all(|t| **t == int) =>
         {
-            let text = units(value.as_str()?);
+            let text = value.as_str()?.units();
             let start = index(start)?;
-            string_of(text.get(start..start.checked_add(index(len)?)?)?)?
+            text.get(start..start.checked_add(index(len)?)?)?.to_vec()
         }
         _ => return None,
     };

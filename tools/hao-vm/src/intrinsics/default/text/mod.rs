@@ -50,7 +50,8 @@ pub(super) fn call(
                 Value::Encoding(e) => e,
                 _ => return None,
             };
-            let bytes = scheme.encode(&text);
+            // Encoding replaces a lone surrogate with U+FFFD, as .NET's does.
+            let bytes = scheme.encode(&text.to_string_lossy());
             emu.push(Value::byte_array(&bytes));
         }
         // `StringBuilder.AppendInterpolatedStringHandler(int, int, StringBuilder)`:

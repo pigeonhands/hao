@@ -144,7 +144,7 @@ pub(super) fn call(m: CharMethod, emu: &mut Emulator, callee: &MemberToken) -> O
             let unit = if member_param_count(callee) == 2 {
                 let index = usize::try_from(emu.pop().as_i32()?).ok()?;
                 let text = emu.pop();
-                text.as_str()?.encode_utf16().nth(index)?
+                *text.as_str()?.units().get(index)?
             } else {
                 code_unit(emu.pop())?
             };
