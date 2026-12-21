@@ -12,6 +12,7 @@ use quote::quote;
 
 use super::model::ManagedBody;
 
+mod bind;
 mod calls;
 mod cond;
 mod ctx;

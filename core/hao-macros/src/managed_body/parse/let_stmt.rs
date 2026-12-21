@@ -3,7 +3,7 @@
 use syn::parse::ParseStream;
 use syn::{parenthesized, Block, Expr, Ident, Token};
 
-use super::super::model::{Operand, Stmt};
+use super::super::model::{Operand, Rhs, Stmt, Target};
 use super::expr::{
     parse_args, parse_binop, parse_index, parse_operand_or_const, parse_typeof, peek_typeof,
 };
@@ -44,11 +44,12 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         }
         let args = parse_args(input)?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::LetNewObj {
-            dst,
-            ty,
-            type_name,
-            args,
+        return Ok(Stmt::Bind {
+            target: Target::Let {
+                dst,
+                ty: Box::new(ty),
+            },
+            rhs: Rhs::NewObj { type_name, args },
         });
     }
 
@@ -162,12 +163,16 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
             if input.peek(syn::token::Paren) {
                 let args = parse_args(input)?;
                 input.parse::<Token![;]>()?;
-                return Ok(Stmt::LetRecvCall {
-                    dst,
-                    ty,
-                    recv: first,
-                    m,
-                    args,
+                return Ok(Stmt::Bind {
+                    target: Target::Let {
+                        dst,
+                        ty: Box::new(ty),
+                    },
+                    rhs: Rhs::Call {
+                        recv: Some(first),
+                        m,
+                        args,
+                    },
                 });
             }
             // `let x: ty = obj.Field;` — field read (no call parens). On an array
@@ -184,11 +189,16 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         if input.peek(syn::token::Paren) {
             let args = parse_args(input)?;
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::LetCall {
-                dst,
-                ty,
-                m: first,
-                args,
+            return Ok(Stmt::Bind {
+                target: Target::Let {
+                    dst,
+                    ty: Box::new(ty),
+                },
+                rhs: Rhs::Call {
+                    recv: None,
+                    m: first,
+                    args,
+                },
             });
         }
         if input.peek(syn::token::Bracket) {

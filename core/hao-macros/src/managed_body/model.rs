@@ -169,6 +169,15 @@ pub(crate) enum Arg {
 }
 
 pub(crate) enum Stmt {
+    /// `<target> = <rhs>;` in all its spellings: a `let`, an assignment to a
+    /// local / field / static field / array element, a discarded (`_ = ..`) or
+    /// void call. The target decides where the value goes (and the type a
+    /// literal right-hand side is loaded at); the right-hand side decides how
+    /// the value is computed.
+    Bind {
+        target: Target,
+        rhs: Rhs,
+    },
     LetStr {
         dst: Ident,
         ty: TypeToken,
@@ -177,19 +186,6 @@ pub(crate) enum Stmt {
     LetLen {
         dst: Ident,
         arr: Ident,
-    },
-    LetRecvCall {
-        dst: Ident,
-        ty: TypeToken,
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    LetCall {
-        dst: Ident,
-        ty: TypeToken,
-        m: Ident,
-        args: Vec<Arg>,
     },
     LetRaw {
         dst: Ident,
@@ -319,28 +315,10 @@ pub(crate) enum Stmt {
         ty: TypeToken,
         value: Expr,
     },
-    /// `let dst: ty = new <Type>(args);` — `newobj` via the `<Type>` group's
-    /// constructor taking that many arguments (the member whose call kind is
-    /// `Ctor`, as the catalog declares it); `type_name` names that group.
-    LetNewObj {
-        dst: Ident,
-        ty: TypeToken,
-        type_name: Ident,
-        args: Vec<Arg>,
-    },
     /// `result = <source>;` — store into the return slot, no exit.
     SetResult(ResultSource),
     /// `return <source>;` — store into the return slot, then exit.
     ReturnValue(ResultSource),
-    DiscardRecvCall {
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    DiscardCall {
-        m: Ident,
-        args: Vec<Arg>,
-    },
     Return,
     /// `continue;` — branch to the enclosing loop's continue target.
     Continue,
@@ -377,17 +355,6 @@ pub(crate) enum Stmt {
         result_binding: Option<Ident>,
         body: Block,
     },
-    AssignRecvCall {
-        x: Ident,
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    AssignCall {
-        x: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
     AssignArrayIndex {
         x: Ident,
         arr: Ident,
@@ -409,15 +376,36 @@ pub(crate) enum Stmt {
         idx: Operand,
         val: Operand,
     },
-    VoidRecvCall {
-        recv: Ident,
+}
+
+/// Where a [`Stmt::Bind`] puts its value.
+pub(crate) enum Target {
+    /// `let dst: ty = ..;` — a fresh local, declared after the value is pushed
+    /// (so the right-hand side still sees a shadowed outer `dst`). The type is
+    /// boxed to keep [`Target`] small.
+    Let { dst: Ident, ty: Box<TypeToken> },
+    /// `x = ..;` — an existing local.
+    Local(Ident),
+    /// `_ = ..;` — the value is popped.
+    Discard,
+    /// `m(args);` / `recv.m(args);` — a call whose result (if any) is not
+    /// consumed: nothing is stored or popped.
+    Effect,
+}
+
+/// How a [`Stmt::Bind`] computes its value.
+pub(crate) enum Rhs {
+    /// `[recv.]m(args)` — a call; with a receiver it resolves as a grouped
+    /// static, a grouped instance or a flat instance call (see `emit_recv_call`).
+    Call {
+        recv: Option<Ident>,
         m: Ident,
         args: Vec<Arg>,
     },
-    VoidCall {
-        m: Ident,
-        args: Vec<Arg>,
-    },
+    /// `new <Type>(args)` — `newobj` via the `<Type>` group's constructor taking
+    /// that many arguments (the member whose call kind is `Ctor`, as the catalog
+    /// declares it).
+    NewObj { type_name: Ident, args: Vec<Arg> },
 }
 
 /// The right-hand side of `result = <source>;` and `return <source>;`: what to

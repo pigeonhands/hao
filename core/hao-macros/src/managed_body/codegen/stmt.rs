@@ -6,6 +6,7 @@ use syn::Ident;
 
 use super::super::model::{Cond, ResultSource, Stmt};
 use super::super::typing::{binop_opcodes, emit_binop, push_operand};
+use super::bind::emit_bind;
 use super::calls::{
     autobox_for_object_array, emit_args, emit_array_length, emit_boxed_params, emit_call,
     emit_construct, emit_recv_call,
@@ -14,13 +15,12 @@ use super::cond::{
     cond_label, emit_branch_if_false, emit_composed_if, emit_cond_value, emit_leaf_if,
 };
 use super::ctx::LowerCtx;
-use super::idents::new_obj_ident;
 use crate::type_token::{Primitive, TypeToken};
 
 /// Declares the local a `let` binds. Emitted right before the store of its
 /// value, after the right-hand side, so `let x = x + 1;` reads the shadowed `x`
 /// (declaring only reserves a slot; it emits no IL).
-fn declare_local(dst: &Ident, ty: &TypeToken) -> TokenStream {
+pub(super) fn declare_local(dst: &Ident, ty: &TypeToken) -> TokenStream {
     let sig = ty.type_sig();
     quote! {
         let #dst: ::hao::dotnet::il::ManagedLocal =
@@ -82,46 +82,12 @@ fn emit_stmt(
 ) -> TokenStream {
     let conv = rty.result_conv();
     match s {
+        Stmt::Bind { target, rhs } => emit_bind(target, rhs, ctx),
         Stmt::LetStr { dst, ty, s } => {
             let decl = declare_local(dst, ty);
             quote! { __e.ldstr(#s); #decl #dst.store(__e); }
         }
         Stmt::LetLen { dst, arr } => emit_array_length(dst, arr),
-        Stmt::LetRecvCall {
-            dst,
-            ty,
-            recv,
-            m,
-            args,
-        } => {
-            let decl = declare_local(dst, ty);
-            let call = emit_recv_call(recv, m, args, ctx);
-            quote! { #call #decl #dst.store(__e); }
-        }
-        Stmt::LetCall { dst, ty, m, args } => {
-            let decl = declare_local(dst, ty);
-            let a = emit_args(args, ctx);
-            let call = emit_call(m);
-            quote! { #a #call #decl #dst.store(__e); }
-        }
-        Stmt::LetNewObj {
-            dst,
-            ty,
-            type_name,
-            args,
-        } => {
-            // `new <Type>(args)` → `newobj` the group's constructor taking that
-            // many arguments, resolved in the preamble (see `emit_new_objs`).
-            let decl = declare_local(dst, ty);
-            let a = emit_args(args, ctx);
-            let entry = (type_name.clone(), args.len());
-            let mut needs = ctx.needs.borrow_mut();
-            if !needs.new_objs.contains(&entry) {
-                needs.new_objs.push(entry);
-            }
-            let call = emit_call(&new_obj_ident(&type_name.to_string(), args.len()));
-            quote! { #a #call #decl #dst.store(__e); }
-        }
         Stmt::LetRaw {
             dst,
             ty,
@@ -287,15 +253,6 @@ fn emit_stmt(
             let store = emit_result_store(src, &conv, ctx);
             quote! { #store __e.branch(#leave, __done); }
         }
-        Stmt::DiscardRecvCall { recv, m, args } => {
-            let call = emit_recv_call(recv, m, args, ctx);
-            quote! { #call __e.pop(); }
-        }
-        Stmt::DiscardCall { m, args } => {
-            let a = emit_args(args, ctx);
-            let call = emit_call(m);
-            quote! { #a #call __e.pop(); }
-        }
         Stmt::Return => quote! { __e.branch(#leave, __done); },
         Stmt::Continue => {
             if in_loop {
@@ -454,15 +411,6 @@ fn emit_stmt(
                 { let #binding: &mut ::hao::dotnet::il::Emitter = &mut *__e; #body }
             },
         },
-        Stmt::AssignRecvCall { x, recv, m, args } => {
-            let call = emit_recv_call(recv, m, args, ctx);
-            quote! { #call #x.store(__e); }
-        }
-        Stmt::AssignCall { x, m, args } => {
-            let a = emit_args(args, ctx);
-            let call = emit_call(m);
-            quote! { #a #call #x.store(__e); }
-        }
         Stmt::AssignArrayIndex { x, arr, idx } => {
             let push = push_operand(idx, Some(Primitive::I32));
             quote! { #arr.load(__e); #push #arr.load_elem(__e); #x.store(__e); }
@@ -490,12 +438,6 @@ fn emit_stmt(
             let pv = push_operand(val, element.as_ref().and_then(TypeToken::primitive));
             let boxing = autobox_for_object_array(element.as_ref(), val, ctx);
             quote! { #arr.load(__e); #pi #pv #boxing #arr.store_elem(__e); }
-        }
-        Stmt::VoidRecvCall { recv, m, args } => emit_recv_call(recv, m, args, ctx),
-        Stmt::VoidCall { m, args } => {
-            let a = emit_args(args, ctx);
-            let call = emit_call(m);
-            quote! { #a #call }
         }
     }
 }

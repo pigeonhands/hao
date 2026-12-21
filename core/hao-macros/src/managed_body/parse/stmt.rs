@@ -3,7 +3,7 @@
 use syn::parse::{Parse, ParseStream};
 use syn::{braced, parenthesized, Block, Ident, Token};
 
-use super::super::model::{Operand, Stmt};
+use super::super::model::{Operand, Rhs, Stmt, Target};
 use super::expr::{
     parse_args, parse_binop, parse_compound, parse_cond, parse_index, parse_operand_or_const,
     parse_result_source,
@@ -138,15 +138,25 @@ impl Parse for Stmt {
                 let m: Ident = input.parse()?;
                 let args = parse_args(input)?;
                 input.parse::<Token![;]>()?;
-                return Ok(Stmt::DiscardRecvCall {
-                    recv: first,
-                    m,
-                    args,
+                return Ok(Stmt::Bind {
+                    target: Target::Discard,
+                    rhs: Rhs::Call {
+                        recv: Some(first),
+                        m,
+                        args,
+                    },
                 });
             }
             let args = parse_args(input)?;
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::DiscardCall { m: first, args });
+            return Ok(Stmt::Bind {
+                target: Target::Discard,
+                rhs: Rhs::Call {
+                    recv: None,
+                    m: first,
+                    args,
+                },
+            });
         }
         // `init_array(arr, Type::Field);` — fill an array from a static data field.
         if input.peek(kw::init_array) && input.peek2(syn::token::Paren) {
@@ -205,7 +215,14 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
         if input.peek(syn::token::Paren) {
             let args = parse_args(input)?;
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::VoidRecvCall { recv: x, m, args });
+            return Ok(Stmt::Bind {
+                target: Target::Effect,
+                rhs: Rhs::Call {
+                    recv: Some(x),
+                    m,
+                    args,
+                },
+            });
         }
         // field write: `obj.Field = val;` or `obj.Field = a <op> b;`
         input.parse::<Token![=]>()?;
@@ -233,7 +250,14 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
     if input.peek(syn::token::Paren) {
         let args = parse_args(input)?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::VoidCall { m: x, args });
+        return Ok(Stmt::Bind {
+            target: Target::Effect,
+            rhs: Rhs::Call {
+                recv: None,
+                m: x,
+                args,
+            },
+        });
     }
     // `arr[idx] = val;`
     if input.peek(syn::token::Bracket) {
@@ -259,17 +283,26 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
             let m: Ident = input.parse()?;
             let args = parse_args(input)?;
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::AssignRecvCall {
-                x,
-                recv: first,
-                m,
-                args,
+            return Ok(Stmt::Bind {
+                target: Target::Local(x),
+                rhs: Rhs::Call {
+                    recv: Some(first),
+                    m,
+                    args,
+                },
             });
         }
         if input.peek(syn::token::Paren) {
             let args = parse_args(input)?;
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::AssignCall { x, m: first, args });
+            return Ok(Stmt::Bind {
+                target: Target::Local(x),
+                rhs: Rhs::Call {
+                    recv: None,
+                    m: first,
+                    args,
+                },
+            });
         }
         if input.peek(syn::token::Bracket) {
             let idx = parse_index(input)?;
