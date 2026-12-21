@@ -175,6 +175,8 @@ macro_rules! impl_metadata_table_row {
         }
     )*};
 }
+pub(crate) use for_each_metadata_table;
+
 for_each_metadata_table!(impl_metadata_table_row);
 
 #[cfg(test)]
