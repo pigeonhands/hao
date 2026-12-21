@@ -192,14 +192,37 @@ impl TypeDef {
         ty
     }
 
-    /// Public, and if nested, only inside other visible types.
+    /// Whether code outside the assembly can name this type: a public type,
+    /// or a nested type that is `public`, `protected` (`NestedFamily`) or
+    /// `protected internal` (`NestedFamORAssem`) inside a type that is itself
+    /// visible. A protected nested type counts because another assembly's
+    /// subclass of the enclosing type can use it, so renaming or hiding it
+    /// would break that assembly just as for a public one. `private`,
+    /// `internal` and `private protected` nested types are not visible.
+    ///
+    /// ```
+    /// use hao::prelude::*;
+    ///
+    /// let outer = Entry::new(TypeDef::new(TypeAttributes::Public, "Demo", "Outer", None));
+    /// let nested = |flags| outer.add_nested_type(TypeDef::new(flags, "", "Inner", None));
+    /// assert!(nested(TypeAttributes::NestedPublic).get().is_visible());
+    /// assert!(nested(TypeAttributes::NestedFamily).get().is_visible());
+    /// assert!(nested(TypeAttributes::NestedFamORAssem).get().is_visible());
+    /// assert!(!nested(TypeAttributes::NestedAssembly).get().is_visible());
+    /// assert!(!nested(TypeAttributes::NestedFamANDAssem).get().is_visible());
+    /// assert!(!nested(TypeAttributes::NestedPrivate).get().is_visible());
+    /// ```
     pub fn is_visible(&self) -> bool {
         let visibility = self.flags & TypeAttributes::VisibilityMask;
-        (visibility == TypeAttributes::Public || visibility == TypeAttributes::NestedPublic)
-            && self
-                .declaring_type
-                .upgrade()
-                .is_none_or(|parent| parent.get().is_visible())
+        let nested = self.declaring_type.upgrade();
+        // `Public` and `NestedPublic` are both taken as public wherever they
+        // appear, as malformed metadata mixes them up.
+        let externally_visible = visibility == TypeAttributes::Public
+            || visibility == TypeAttributes::NestedPublic
+            || (nested.is_some()
+                && (visibility == TypeAttributes::NestedFamily
+                    || visibility == TypeAttributes::NestedFamORAssem));
+        externally_visible && nested.is_none_or(|parent| parent.get().is_visible())
     }
 
     /// The namespace of the outermost declaring type, as nested types have none.
