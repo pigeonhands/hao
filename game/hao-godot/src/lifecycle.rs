@@ -324,12 +324,25 @@ pub fn intercept_process(
 
 /// The native entry point called from the IL-rewritten managed method.
 /// Exported so the P/Invoke can resolve it.
+///
+/// The game reaches this from inside its own managed method (e.g. `_Process`),
+/// which runs in cooperative GC mode. Unlike a [`hook_method`] callback — whose
+/// hao-generated managed stub makes a real preemptive transition — the bare
+/// `call` that [`patch_call`](hao_runtime::rewrite::patch_call) splices in does
+/// not, so the thread is still cooperative here. We mark it with
+/// [`CooperativeScope`](hao_runtime::gc_mode::CooperativeScope) so `tick`'s
+/// `Binding::call*`/`Runtime::invoke` take the direct path; entering an
+/// `[UnmanagedCallersOnly]` invoke helper from this cooperative thread would
+/// fatally abort the process. This mirrors the native [`pump_detour`] below.
+///
+/// [`hook_method`]: hao_runtime::Runtime::hook_method
 #[no_mangle]
 pub extern "C" fn hao_godot_tick() {
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         hao_runtime::attach::diag("tick: hao_godot_tick called for the first time");
     }
+    let _cooperative = unsafe { hao_runtime::gc_mode::CooperativeScope::enter() };
     tick();
 }
 

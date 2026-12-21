@@ -5,15 +5,17 @@
 //! normally runs in *preemptive* mode, where the GC ignores the thread. Rust
 //! code is reached from managed code in one of two ways:
 //!
-//! - through a P/Invoke (an IL-rewritten method calling an exported function, an
-//!   unmanaged `calli`, or a [`hook_method`] callback, which the hook's managed
-//!   stub calls that way): the runtime switches the thread to preemptive mode
-//!   first, and leaves a record on the stack that lets the GC find the managed
-//!   callers further up;
+//! - through a P/Invoke the runtime builds a full stub for (an unmanaged `calli`,
+//!   or a [`hook_method`] callback, which the hook's managed stub calls that
+//!   way): the runtime switches the thread to preemptive mode first, and leaves
+//!   a record on the stack that lets the GC find the managed callers further up;
 //! - by patching JIT-compiled code to jump straight to native code (a
-//!   [`hook_method_raw`] detour): no transition happens. The thread is still in
-//!   cooperative mode, and the GC can't see past the native frame, so whatever
-//!   can start a collection there leaves the callers with stale references.
+//!   [`hook_method_raw`] detour), or by splicing a bare `call` to an exported
+//!   function into a method's IL (hao-godot's `patch_call` pump): no transition
+//!   happens. The thread is still in cooperative mode, and the GC can't see past
+//!   the native frame, so whatever can start a collection there leaves the
+//!   callers with stale references. Such an entry point marks itself with
+//!   [`CooperativeScope::enter`].
 //!
 //! Neither way of calling managed code back works in both modes. Calling a
 //! JIT-compiled entry point directly from a preemptive thread runs managed code
