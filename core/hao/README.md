@@ -183,7 +183,7 @@ the attributes they carry.
 ## Unity and Mono
 
 `PathAssemblyResolver::for_game(game_dir)` resolves from a Unity game's `*_Data/Managed` folder
-and its bundled Mono. Assemblies referencing `mscorlib` are written the same way, and the tests
+(or a Godot .NET export's `data_*` folder) and its bundled Mono. Assemblies referencing `mscorlib` are written the same way, and the tests
 run a patched .NET Framework build with Mono when it is installed.
 
 ## C# output

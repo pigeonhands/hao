@@ -72,8 +72,9 @@ impl PathAssemblyResolver {
         }
     }
 
-    /// Resolver for a Unity game: the game's `Managed` folder, its bundled Mono
-    /// class libraries, then the system Mono and .NET installs.
+    /// Resolver for a Unity or Godot game: the game's assembly folders (see
+    /// [`find_game_managed_dirs`](Self::find_game_managed_dirs)), its bundled
+    /// Mono class libraries, then the system Mono and .NET installs.
     pub fn for_game(game_dir: &Path) -> Self {
         let mut search_paths: Vec<PathBuf> = Self::find_game_managed_dirs(game_dir);
         search_paths.push(game_dir.to_owned());
@@ -84,18 +85,36 @@ impl PathAssemblyResolver {
         Self::with_search_paths(search_paths)
     }
 
-    /// `<Game>_Data/Managed` (Windows, Linux) or `Contents/Resources/Data/Managed` (macOS).
+    /// A game's assembly folders: Unity's `<Game>_Data/Managed` (Windows,
+    /// Linux) or `Contents/Resources/Data/Managed` (macOS), and a Godot .NET
+    /// export's `data_<Project>_<platform>_<arch>`.
+    ///
+    /// ```
+    /// use hao::dotnet::module::resolver::PathAssemblyResolver;
+    ///
+    /// let game = std::env::temp_dir().join(format!("hao-game-dirs-{}", std::process::id()));
+    /// let unity = game.join("Game_Data").join("Managed");
+    /// let godot = game.join("data_Game_linuxbsd_x86_64");
+    /// std::fs::create_dir_all(&unity).unwrap();
+    /// std::fs::create_dir_all(&godot).unwrap();
+    /// assert_eq!(PathAssemblyResolver::find_game_managed_dirs(&game), [unity, godot]);
+    /// std::fs::remove_dir_all(&game).unwrap();
+    /// ```
     pub fn find_game_managed_dirs(game_dir: &Path) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = std::fs::read_dir(game_dir)
             .into_iter()
             .flatten()
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with("_Data"))
+            .filter_map(|p| {
+                let name = p.file_name()?.to_str()?;
+                if name.ends_with("_Data") {
+                    Some(p.join("Managed"))
+                } else if name.starts_with("data_") {
+                    Some(p)
+                } else {
+                    None
+                }
             })
-            .map(|p| p.join("Managed"))
             .chain([game_dir.join("Contents/Resources/Data/Managed")])
             .filter(|p| p.is_dir())
             .collect();
