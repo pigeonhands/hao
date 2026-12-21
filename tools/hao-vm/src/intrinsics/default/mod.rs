@@ -288,7 +288,5 @@ pub(super) fn member_param_count(callee: &MemberToken) -> usize {
 /// stack, but append a code unit vs a decimal rendering
 /// (`first_param_is(callee, &TypeSig::CHAR)`).
 pub(super) fn first_param_is(callee: &MemberToken, ty: &TypeSig) -> bool {
-    callee
-        .method_sig()
-        .is_some_and(|s| s.params.first() == Some(ty))
+    callee.with_method_sig(|s| s.params.first() == Some(ty)) == Some(true)
 }

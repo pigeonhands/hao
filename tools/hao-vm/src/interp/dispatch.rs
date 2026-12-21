@@ -47,7 +47,7 @@ impl Named {
                 })
             }
             MemberToken::MemberRef(r) => {
-                let signature = token.method_sig()?.clone();
+                let signature = token.method_sig()?;
                 if !signature.has_this() {
                     return None;
                 }

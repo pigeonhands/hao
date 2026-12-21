@@ -88,7 +88,6 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         search::apply(search, emu, callee)?;
         return Some(Intrinsic::Applied);
     }
-    let params = callee.method_sig()?.params;
     let result = match m {
         S::FormatObj
         | S::FormatObj2
@@ -131,6 +130,7 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         | S::ConcatObj3
         | S::ConcatStrings
         | S::ConcatObjects => {
+            let params = callee.method_sig()?.params;
             let args = emu.pop_many(params.len());
             let mut text: Vec<u16> = Vec::new();
             for (param, arg) in params.iter().zip(&args) {

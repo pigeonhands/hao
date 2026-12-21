@@ -147,7 +147,8 @@ pub(super) fn ask_intrinsic<'c>(
     // A struct passed by value is the callee's own copy: a handler that keeps
     // it (a collection's `Add`) mustn't share the caller's storage. The
     // receiver of an instance method is passed by reference.
-    let receiver = matches!(ask, Ask::Call) && insn.call_sig().is_some_and(|s| s.has_this());
+    let receiver =
+        matches!(ask, Ask::Call) && call.token.with_method_sig(|s| s.has_this()) == Some(true);
     let first_copied = base + usize::from(receiver);
     for arg in call.emu.stack.iter_mut().skip(first_copied) {
         if matches!(arg, Value::Object(_)) {
