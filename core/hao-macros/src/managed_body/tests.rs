@@ -615,3 +615,119 @@ fn malformed_strum_serialize_is_reported() {
     let s = crate::registry::expand_type_registry(&input).to_string();
     assert!(s.contains("compile_error"), "{s}");
 }
+
+/// The lowered body of `body`, up to the epilogue, for comparing two spellings.
+fn lowered(body: proc_macro2::TokenStream) -> String {
+    expand_str(quote! {
+        module: m,
+        types { T: class(t) },
+        params(o: bind(P), p: bind(P), xs: [i32], objs: [object], i: i32, n: i64, x: f64),
+        result: i64,
+        body { #body }
+    })
+}
+
+#[test]
+fn every_target_takes_every_right_hand_side() {
+    for target in [
+        quote!(let v: i32 =),
+        quote!(i =),
+        quote!(o.F =),
+        quote!(T::F =),
+        quote!(xs[i] =),
+        quote!(result =),
+        quote!(_ =),
+        quote!(return),
+    ] {
+        for rhs in [
+            quote!(i),
+            quote!(7),
+            quote!(const N),
+            quote!(null),
+            quote!(i + 1),
+            quote!(1 + i),
+            quote!(xs[i]),
+            quote!(p.G),
+            quote!(&p.G),
+            quote!(xs.Length),
+            quote!(T::G),
+            quote!(g(i)),
+            quote!(o.g(i)),
+            quote!("text"),
+            quote!(str TEXT),
+            quote!(box i),
+            quote!(o as i32),
+            quote!(o as! T),
+            quote!(typeof(T)),
+            quote!(boxed_params()),
+            quote!(
+                raw | e | {
+                    e.dup();
+                }
+            ),
+        ] {
+            let s = lowered(quote!(#target #rhs;));
+            assert!(!s.contains("compile_error"), "{target} {rhs}: {s}");
+        }
+    }
+}
+
+#[test]
+fn a_statement_reading_and_writing_a_field_names_two_tokens() {
+    let s = lowered(quote!(o.F = p.G;));
+    assert!(
+        s.contains("ldfld(__field_0_1.clone())") && s.contains("stfld(__field_0.clone())"),
+        "{s}"
+    );
+}
+
+#[test]
+fn literal_results_load_at_the_result_type() {
+    let s = lowered(quote!(return 5000000000;));
+    assert!(s.contains("ldc_i8(5000000000)"), "{s}");
+    assert!(!s.contains("Conv_I8"), "already an int64: {s}");
+    // A narrower operation is widened to the result type.
+    assert!(lowered(quote!(return i + 1;)).contains("Conv_I8"));
+}
+
+#[test]
+fn values_of_known_type_are_boxed_into_object_arrays() {
+    for rhs in [
+        quote!(i),
+        quote!(i + 1),
+        quote!(xs[0]),
+        quote!(xs.Length),
+        quote!(o as i32),
+    ] {
+        let s = lowered(quote!(objs[0] = #rhs;));
+        assert!(s.contains("box_(__tt_"), "{rhs}: {s}");
+    }
+    assert!(!lowered(quote!(objs[0] = "text";)).contains("box_("));
+}
+
+/// `new`, `str`, `raw`, `len` and `array` stay usable as names outside a `let`.
+#[test]
+fn form_names_are_still_valid_names_in_assignments() {
+    let s = expand_str(quote! {
+        params(new: i32, str: i32, raw: i32),
+        result: i32 = 0,
+        body {
+            new = str;
+            str = raw | new;
+            new = str + 1;
+            new = len(raw);
+            new = array(raw);
+            return new;
+        }
+    });
+    assert!(!s.contains("compile_error"), "{s}");
+    assert!(s.contains("len.emit_call") && s.contains("array.emit_call"));
+}
+
+#[test]
+fn only_a_call_stands_alone() {
+    for stmt in [quote!(i;), quote!(i + 1;), quote!(o.F;), quote!(xs[0];)] {
+        let body = quote! { params(o: object, i: i32, xs: [i32]), result: (), body { #stmt } };
+        assert!(syn::parse2::<ManagedBody>(body).is_err(), "{stmt}");
+    }
+}

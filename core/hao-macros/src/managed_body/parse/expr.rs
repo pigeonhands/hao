@@ -1,11 +1,11 @@
-//! Operands, binary and compound-assignment operators, call arguments, result sources and conditions.
+//! Operands, binary and compound-assignment operators, call arguments and conditions.
 
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
-use syn::{bracketed, parenthesized, Expr, Ident, LitInt, Token};
+use syn::{bracketed, parenthesized, Ident, LitInt, Token};
 
-use super::super::model::{Arg, BinOp, Cond, IfCond, Operand, ResultSource};
+use super::super::model::{Arg, BinOp, Cond, IfCond, Operand};
 use super::kw;
 use crate::type_token::TypeToken;
 
@@ -148,42 +148,6 @@ pub(super) fn parse_typeof(input: ParseStream) -> syn::Result<TypeToken> {
     let content;
     parenthesized!(content in input);
     content.parse()
-}
-
-/// Parse the right-hand side shared by `result = <source>;` and
-/// `return <source>;` (consuming the trailing `;`): a `const <expr>`, a bare
-/// local, a `recv.m(args)` instance call, or an `m(args)` direct call.
-pub(super) fn parse_result_source(input: ParseStream) -> syn::Result<ResultSource> {
-    if input.peek(Token![const]) {
-        input.parse::<Token![const]>()?;
-        let c: Expr = input.parse()?;
-        input.parse::<Token![;]>()?;
-        return Ok(ResultSource::Const(c));
-    }
-    if input.peek(kw::null) {
-        input.parse::<kw::null>()?;
-        input.parse::<Token![;]>()?;
-        return Ok(ResultSource::Null);
-    }
-    let first: Ident = input.call(Ident::parse_any)?;
-    if input.peek(Token![;]) {
-        input.parse::<Token![;]>()?;
-        return Ok(ResultSource::Local(first));
-    }
-    if input.peek(Token![.]) {
-        input.parse::<Token![.]>()?;
-        let m: Ident = input.parse()?;
-        let args = parse_args(input)?;
-        input.parse::<Token![;]>()?;
-        return Ok(ResultSource::RecvCall {
-            recv: first,
-            m,
-            args,
-        });
-    }
-    let args = parse_args(input)?;
-    input.parse::<Token![;]>()?;
-    Ok(ResultSource::Call { m: first, args })
 }
 
 /// A composable `if`/`while` condition: leaves joined by `&&`/`||` (with `||`

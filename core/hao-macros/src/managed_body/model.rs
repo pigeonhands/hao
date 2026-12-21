@@ -169,74 +169,14 @@ pub(crate) enum Arg {
 }
 
 pub(crate) enum Stmt {
-    LetStr {
-        dst: Ident,
-        ty: TypeToken,
-        s: Expr,
-    },
-    LetLen {
-        dst: Ident,
-        arr: Ident,
-    },
-    LetRecvCall {
-        dst: Ident,
-        ty: TypeToken,
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    LetCall {
-        dst: Ident,
-        ty: TypeToken,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    LetRaw {
-        dst: Ident,
-        ty: TypeToken,
-        binding: Ident,
-        body: Block,
-    },
-    LetArrayIndex {
-        dst: Ident,
-        ty: TypeToken,
-        arr: Ident,
-        idx: Operand,
-    },
-    /// `let a: [T] = array(n);` — allocate a single-dimension array of `T` with
-    /// `n` elements (`newarr`). `n` is a local or an integer literal.
-    LetArrayAlloc {
-        dst: Ident,
-        ty: TypeToken,
-        n: Operand,
-    },
-    /// `let o: object = box x;` — the value-type local `x` boxed (`box <x's type>`).
-    LetBox {
-        dst: Ident,
-        ty: TypeToken,
-        src: Ident,
-    },
-    /// `let v: T = x as T;` (`unbox.any`) or `let v: T = x as! T;` (`castclass`).
-    /// `target` is the explicit cast type; `unbox` picks the opcode.
-    LetCast {
-        dst: Ident,
-        ty: TypeToken,
-        src: Ident,
-        target: TypeToken,
-        unbox: bool,
-    },
-    /// `let t: Ty = typeof(T);` — materialize a `System.Type` (`ldtoken T; call
-    /// Type.GetTypeFromHandle`).
-    LetTypeof {
-        dst: Ident,
-        ty: TypeToken,
-        target: TypeToken,
-    },
-    /// `let a: [object] = boxed_params();` — an `object[]` of all the method's
-    /// params, each boxed (the reflection-invoke marshal array).
-    LetBoxedParams {
-        dst: Ident,
-        ty: TypeToken,
+    /// `<target> = <rhs>;` in all its spellings: a `let`, an assignment to a
+    /// local / field / static field / array element, a discarded (`_ = ..`) or
+    /// void call. The target decides where the value goes (and the type a
+    /// literal right-hand side is loaded at); the right-hand side decides how
+    /// the value is computed.
+    Bind {
+        target: Target,
+        rhs: Rhs,
     },
     /// `init_array(arr, Type::Field);` — fill the array `arr` from a static
     /// array-initializer data field (`ldtoken Type::Field; call
@@ -246,72 +186,6 @@ pub(crate) enum Stmt {
         type_name: Ident,
         field: Ident,
     },
-    LetConst {
-        dst: Ident,
-        ty: TypeToken,
-        /// A bare numeric constant RHS (an [`Operand::Int`] or [`Operand::Float`],
-        /// never a local); pushed with a load matching the declared type.
-        v: Operand,
-    },
-    LetBinop {
-        dst: Ident,
-        ty: TypeToken,
-        a: Operand,
-        op: BinOp,
-        b: Operand,
-    },
-    /// `let dst: ty = obj.Field;` — load a field of a `bind(T)` local.
-    LetField {
-        dst: Ident,
-        ty: TypeToken,
-        obj: Ident,
-        field: Ident,
-    },
-    /// `let dst: ty = &obj.Field;` — the address of a field of a `bind(T)` local
-    /// (`ldflda`), e.g. to pass a field by reference. Mirrors [`LetField`].
-    LetFieldAddr {
-        dst: Ident,
-        ty: TypeToken,
-        obj: Ident,
-        field: Ident,
-    },
-    /// `let dst: ty = Type::Field;` — read a static field (`ldsfld`). `Type` is a
-    /// `types`/`import`-bound type whose static field `Field` is resolved against
-    /// the module in the preamble.
-    LetStaticField {
-        dst: Ident,
-        ty: TypeToken,
-        type_name: Ident,
-        field: Ident,
-    },
-    /// `Type::Field = v;` — store into a static field (`stsfld`).
-    StaticFieldStore {
-        type_name: Ident,
-        field: Ident,
-        val: Operand,
-    },
-    /// `Type::Field = a <op> b;` — `stsfld` the result of a binary op.
-    StaticFieldStoreBinop {
-        type_name: Ident,
-        field: Ident,
-        a: Operand,
-        op: BinOp,
-        b: Operand,
-    },
-    /// `obj.Field = val;` — store into a field of a `bind(T)` local.
-    FieldStore {
-        obj: Ident,
-        field: Ident,
-        val: Operand,
-    },
-    /// `obj.Field = a <op> b;` — `stfld` the result of a binary op.
-    FieldStoreBinop {
-        obj: Ident,
-        field: Ident,
-        a: Operand,
-        op: BinOp,
-        b: Operand,
-    },
     /// `let dst: bind(T) = new(<expr: T value>);` — `newobj` the .NET type
     /// and stfld each (constant) field from `expr.dotnet_object()`.
     Construct {
@@ -319,36 +193,11 @@ pub(crate) enum Stmt {
         ty: TypeToken,
         value: Expr,
     },
-    /// `let dst: ty = new <Type>(args);` — `newobj` via the `<Type>` group's
-    /// constructor taking that many arguments (the member whose call kind is
-    /// `Ctor`, as the catalog declares it); `type_name` names that group.
-    LetNewObj {
-        dst: Ident,
-        ty: TypeToken,
-        type_name: Ident,
-        args: Vec<Arg>,
-    },
-    /// `result = <source>;` — store into the return slot, no exit.
-    SetResult(ResultSource),
-    /// `return <source>;` — store into the return slot, then exit.
-    ReturnValue(ResultSource),
-    DiscardRecvCall {
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    DiscardCall {
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    Return,
+    /// `return;` / `return <rhs>;` — store into the return slot (as
+    /// `result = <rhs>;` does), then exit.
+    Return(Option<Rhs>),
     /// `continue;` — branch to the enclosing loop's continue target.
     Continue,
-    /// `x = <local|int>;` — assign a bare operand to an existing local.
-    Assign {
-        x: Ident,
-        src: Operand,
-    },
     For {
         x: Ident,
         ty: TypeToken,
@@ -377,66 +226,88 @@ pub(crate) enum Stmt {
         result_binding: Option<Ident>,
         body: Block,
     },
-    AssignRecvCall {
-        x: Ident,
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    AssignCall {
-        x: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    AssignArrayIndex {
-        x: Ident,
-        arr: Ident,
-        idx: Operand,
-    },
-    AssignBinop {
-        x: Ident,
-        a: Operand,
-        op: BinOp,
-        b: Operand,
-    },
-    Compound {
-        x: Ident,
-        op: BinOp,
-        b: Operand,
-    },
-    ArrayStore {
-        arr: Ident,
-        idx: Operand,
-        val: Operand,
-    },
-    VoidRecvCall {
-        recv: Ident,
-        m: Ident,
-        args: Vec<Arg>,
-    },
-    VoidCall {
-        m: Ident,
-        args: Vec<Arg>,
-    },
 }
 
-/// The right-hand side of `result = <source>;` and `return <source>;`: what to
-/// push and store into the return slot. Shared so both spell the same shapes.
-pub(crate) enum ResultSource {
-    /// `const <expr>` — a constant pushed with `ldc_i4`.
-    Const(Expr),
-    /// `null` — a null reference (`ldnull`).
-    Null,
-    /// a local, loaded.
+/// Where a [`Stmt::Bind`] puts its value.
+pub(crate) enum Target {
+    /// `let dst: ty = ..;` — a fresh local, declared after the value is pushed
+    /// (so the right-hand side still sees a shadowed outer `dst`). The type is
+    /// boxed to keep [`Target`] small.
+    Let { dst: Ident, ty: Box<TypeToken> },
+    /// `x = ..;` — an existing local.
     Local(Ident),
-    /// `recv.m(args)` — an instance call.
-    RecvCall {
-        recv: Ident,
+    /// `obj.Field = ..;` — a field of a `bind(T)` local (`stfld`).
+    Field { obj: Ident, field: Ident },
+    /// `Type::Field = ..;` — a static field (`stsfld`) of a `types`/`import`-bound
+    /// type, resolved against the module in the preamble.
+    Static { type_name: Ident, field: Ident },
+    /// `arr[idx] = ..;` — an array element (`stelem`, boxing a value
+    /// type stored into an `[object]` array). The index is boxed to keep
+    /// [`Target`] small.
+    Elem { arr: Ident, idx: Box<Operand> },
+    /// `result = ..;` — the return slot, converting to the result type.
+    Result,
+    /// `_ = ..;` — the value is popped.
+    Discard,
+    /// `m(args);` / `recv.m(args);` — a call whose result (if any) is not
+    /// consumed: nothing is stored or popped.
+    Effect,
+}
+
+/// How a [`Stmt::Bind`] computes its value.
+pub(crate) enum Rhs {
+    /// A bare local, literal, `const <expr>` or `null`.
+    Operand(Operand),
+    /// `a <op> b`. A compound assignment `x <op>= b` is `x = x <op> b`. The
+    /// operands are boxed to keep [`Rhs`] small.
+    Binop {
+        a: Box<Operand>,
+        op: BinOp,
+        b: Box<Operand>,
+    },
+    /// `arr[idx]` — an array element (`ldelem`).
+    Index { arr: Ident, idx: Operand },
+    /// `obj.Field` — a field of a `bind(T)` local (`ldfld`), or the length of an
+    /// array local (`arr.Length`).
+    Field { obj: Ident, field: Ident },
+    /// `&obj.Field` — the address of a field (`ldflda`), e.g. to pass it by
+    /// reference.
+    FieldAddr { obj: Ident, field: Ident },
+    /// `Type::Field` — a static field (`ldsfld`).
+    Static { type_name: Ident, field: Ident },
+    /// `[recv.]m(args)` — a call; with a receiver it resolves as a grouped
+    /// static, a grouped instance or a flat instance call (see `emit_recv_call`).
+    Call {
+        recv: Option<Ident>,
         m: Ident,
         args: Vec<Arg>,
     },
-    /// `m(args)` — a static/direct call.
-    Call { m: Ident, args: Vec<Arg> },
+    /// `new <Type>(args)` — `newobj` via the `<Type>` group's constructor taking
+    /// that many arguments (the member whose call kind is `Ctor`, as the catalog
+    /// declares it).
+    NewObj { type_name: Ident, args: Vec<Arg> },
+    /// A string literal or `str <expr>` (`ldstr`).
+    Str(Expr),
+    /// `len(arr)` — the length of an array local, as an `i32`.
+    Len(Ident),
+    /// `array(n)` — a new single-dimension array of `n` elements of the `[T]`
+    /// type the enclosing `let` declares (`newarr`).
+    Alloc(Operand),
+    /// `box x` — the value-type local `x` boxed (`box <x's type>`).
+    Box(Ident),
+    /// `x as T` (`unbox.any`) or `x as! T` (`castclass`); `unbox` picks which.
+    Cast {
+        src: Ident,
+        target: Box<TypeToken>,
+        unbox: bool,
+    },
+    /// `typeof(T)` — a `System.Type` (`ldtoken T; call Type.GetTypeFromHandle`).
+    Typeof(Box<TypeToken>),
+    /// `boxed_params()` — an `object[]` of all the method's params, each boxed
+    /// (the reflection-invoke marshal array).
+    BoxedParams,
+    /// `raw |e| { .. }` — hand-written emitter code leaving one value.
+    Raw { binding: Ident, body: Block },
 }
 
 /// A composable boolean condition for `if`/`while`. A bare [`Cond::Leaf`] (or a

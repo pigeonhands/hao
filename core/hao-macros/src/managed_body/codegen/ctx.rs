@@ -73,6 +73,8 @@ pub(crate) struct LowerCtx {
     pub(super) has_this: bool,
     /// The full name of `this`'s type, for `this.Field`.
     this_type_name: Option<TokenStream>,
+    /// The method's result type, which `result = ..;` converts to.
+    pub(super) result: TypeToken,
     pub(super) scope: Scope,
     /// Each statement's position in a pre-order walk, naming its preamble
     /// bindings uniquely.
@@ -124,6 +126,7 @@ impl LowerCtx {
             params: mb.params.clone(),
             has_this: mb.this.is_some(),
             this_type_name,
+            result: mb.result.clone(),
             scope,
             stmt_ids,
             needs: RefCell::new(Needs::default()),
@@ -204,8 +207,18 @@ impl LowerCtx {
             );
             return quote!(::core::unreachable!());
         };
-        let token = format_ident!("__field_{}", self.stmt_id(s));
-        self.needs.borrow_mut().fields.push(FieldNeed {
+        let mut needs = self.needs.borrow_mut();
+        // A statement both reading and writing a field (`o.F = p.G;`) needs
+        // two tokens.
+        let id = self.stmt_id(s);
+        let token = (0..)
+            .map(|n: usize| match n {
+                0 => format_ident!("__field_{}", id),
+                n => format_ident!("__field_{}_{}", id, n),
+            })
+            .find(|token| needs.fields.iter().all(|f| f.token != *token))
+            .expect("an unused field token name");
+        needs.fields.push(FieldNeed {
             token: token.clone(),
             owner,
             field: field.clone(),

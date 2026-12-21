@@ -4,8 +4,8 @@
 
 use syn::Ident;
 
-use super::model::Stmt;
-use crate::type_token::{Primitive, TypeToken};
+use super::model::{Stmt, Target};
+use crate::type_token::TypeToken;
 
 impl Stmt {
     /// The local a `let` statement declares, visible to the statements after it
@@ -13,50 +13,26 @@ impl Stmt {
     /// loop itself declares nothing in the enclosing block.)
     pub(crate) fn declared_local(&self) -> Option<(&Ident, TypeToken)> {
         match self {
-            Stmt::LetStr { dst, ty, .. }
-            | Stmt::LetRecvCall { dst, ty, .. }
-            | Stmt::LetCall { dst, ty, .. }
-            | Stmt::LetRaw { dst, ty, .. }
-            | Stmt::LetArrayIndex { dst, ty, .. }
-            | Stmt::LetArrayAlloc { dst, ty, .. }
-            | Stmt::LetBox { dst, ty, .. }
-            | Stmt::LetCast { dst, ty, .. }
-            | Stmt::LetTypeof { dst, ty, .. }
-            | Stmt::LetBoxedParams { dst, ty }
-            | Stmt::LetConst { dst, ty, .. }
-            | Stmt::LetBinop { dst, ty, .. }
-            | Stmt::LetField { dst, ty, .. }
-            | Stmt::LetFieldAddr { dst, ty, .. }
-            | Stmt::LetStaticField { dst, ty, .. }
-            | Stmt::Construct { dst, ty, .. }
-            | Stmt::LetNewObj { dst, ty, .. } => Some((dst, ty.clone())),
-            Stmt::LetLen { dst, .. } => Some((dst, TypeToken::Primitive(Primitive::I32))),
+            Stmt::Bind { target, .. } => match target {
+                Target::Let { dst, ty } => Some((dst, (**ty).clone())),
+                Target::Local(_)
+                | Target::Field { .. }
+                | Target::Static { .. }
+                | Target::Elem { .. }
+                | Target::Result
+                | Target::Discard
+                | Target::Effect => None,
+            },
+            Stmt::Construct { dst, ty, .. } => Some((dst, ty.clone())),
             Stmt::InitArray { .. }
-            | Stmt::StaticFieldStore { .. }
-            | Stmt::StaticFieldStoreBinop { .. }
-            | Stmt::FieldStore { .. }
-            | Stmt::FieldStoreBinop { .. }
-            | Stmt::SetResult(_)
-            | Stmt::ReturnValue(_)
-            | Stmt::DiscardRecvCall { .. }
-            | Stmt::DiscardCall { .. }
-            | Stmt::Return
+            | Stmt::Return(_)
             | Stmt::Continue
-            | Stmt::Assign { .. }
             | Stmt::For { .. }
             | Stmt::Loop { .. }
             | Stmt::While { .. }
             | Stmt::Switch { .. }
             | Stmt::If { .. }
-            | Stmt::Raw { .. }
-            | Stmt::AssignRecvCall { .. }
-            | Stmt::AssignCall { .. }
-            | Stmt::AssignArrayIndex { .. }
-            | Stmt::AssignBinop { .. }
-            | Stmt::Compound { .. }
-            | Stmt::ArrayStore { .. }
-            | Stmt::VoidRecvCall { .. }
-            | Stmt::VoidCall { .. } => None,
+            | Stmt::Raw { .. } => None,
         }
     }
 
@@ -79,45 +55,12 @@ impl Stmt {
                 }
                 blocks
             }
-            Stmt::LetStr { .. }
-            | Stmt::LetLen { .. }
-            | Stmt::LetRecvCall { .. }
-            | Stmt::LetCall { .. }
-            | Stmt::LetRaw { .. }
-            | Stmt::LetArrayIndex { .. }
-            | Stmt::LetArrayAlloc { .. }
-            | Stmt::LetBox { .. }
-            | Stmt::LetCast { .. }
-            | Stmt::LetTypeof { .. }
-            | Stmt::LetBoxedParams { .. }
-            | Stmt::InitArray { .. }
-            | Stmt::LetConst { .. }
-            | Stmt::LetBinop { .. }
-            | Stmt::LetField { .. }
-            | Stmt::LetFieldAddr { .. }
-            | Stmt::LetStaticField { .. }
-            | Stmt::StaticFieldStore { .. }
-            | Stmt::StaticFieldStoreBinop { .. }
-            | Stmt::FieldStore { .. }
-            | Stmt::FieldStoreBinop { .. }
+            Stmt::Bind { .. }
             | Stmt::Construct { .. }
-            | Stmt::LetNewObj { .. }
-            | Stmt::SetResult(_)
-            | Stmt::ReturnValue(_)
-            | Stmt::DiscardRecvCall { .. }
-            | Stmt::DiscardCall { .. }
-            | Stmt::Return
+            | Stmt::InitArray { .. }
+            | Stmt::Return(_)
             | Stmt::Continue
-            | Stmt::Assign { .. }
-            | Stmt::Raw { .. }
-            | Stmt::AssignRecvCall { .. }
-            | Stmt::AssignCall { .. }
-            | Stmt::AssignArrayIndex { .. }
-            | Stmt::AssignBinop { .. }
-            | Stmt::Compound { .. }
-            | Stmt::ArrayStore { .. }
-            | Stmt::VoidRecvCall { .. }
-            | Stmt::VoidCall { .. } => Vec::new(),
+            | Stmt::Raw { .. } => Vec::new(),
         }
     }
 

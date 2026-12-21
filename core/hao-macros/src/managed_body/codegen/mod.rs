@@ -12,6 +12,7 @@ use quote::quote;
 
 use super::model::ManagedBody;
 
+mod bind;
 mod calls;
 mod cond;
 mod ctx;
@@ -60,7 +61,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
     // what the preamble must resolve.
     let build = if let Some(exc) = &mb.exception {
         let leave = quote!(::hao::dotnet::il::OpCode::Leave);
-        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false, &ctx);
+        let stmts = emit_stmts(&mb.body, &leave, false, &ctx);
         let catch = emit_catch(&mb.catch);
         quote! {{
             let __exc = #exc;
@@ -75,7 +76,7 @@ fn expand_inner(mb: &ManagedBody) -> syn::Result<TokenStream> {
         }}
     } else {
         let leave = quote!(::hao::dotnet::il::OpCode::Br);
-        let stmts = emit_stmts(&mb.body, &mb.result, &leave, false, &ctx);
+        let stmts = emit_stmts(&mb.body, &leave, false, &ctx);
         quote! {
             ::hao::dotnet::il::Emitter::build(|__e| {
                 #params

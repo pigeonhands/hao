@@ -4,7 +4,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Expr, Ident};
 
-use super::super::model::{Arg, Operand, Stmt};
+use super::super::model::{Arg, Stmt};
 use super::ctx::{ConstructNeed, LowerCtx};
 use super::idents::{
     boxes_as_value, construct_ctor_ident, construct_fields_ident, construct_sig_ident, group_key,
@@ -41,14 +41,11 @@ pub(super) fn emit_call(m: &Ident) -> TokenStream {
     quote!(#m.emit_call(__e);)
 }
 
-/// `let dst: i32 = len(arr);` / `arr.Length` — `ldlen; conv.i4`.
-pub(super) fn emit_array_length(dst: &Ident, arr: &Ident) -> TokenStream {
+/// The length of the array local `arr`, as an `int32` (`ldlen; conv.i4`).
+pub(super) fn emit_array_length(arr: &Ident) -> TokenStream {
     quote! {
-        let #dst: ::hao::dotnet::il::ManagedLocal =
-            ::hao::dotnet::il::ManagedLocal::declare(__e, ::hao::dotnet::signature::TypeSig::INT32);
         #arr.load(__e);
         __e.op(::hao::dotnet::il::OpCode::Ldlen).op(::hao::dotnet::il::OpCode::Conv_I4);
-        #dst.store(__e);
     }
 }
 
@@ -100,31 +97,6 @@ pub(super) fn emit_construct(
             __e.stfld(__f.clone());
         }
     }
-}
-
-/// The `box` to insert before a `store_elem` when storing into an `[object]`
-/// array: the array holds references, so a value-type element is boxed first.
-/// Empty for non-object arrays and reference/null values.
-pub(super) fn autobox_for_object_array(
-    element: Option<&TypeToken>,
-    val: &Operand,
-    ctx: &LowerCtx,
-) -> TokenStream {
-    if !matches!(element, Some(TypeToken::Primitive(Primitive::Object))) {
-        return TokenStream::new();
-    }
-    let ty = match val {
-        // A value-type local is boxed; a reference/unknown local is not.
-        Operand::Local(x) => match ctx.box_type(x) {
-            Some(t) => t,
-            None => return TokenStream::new(),
-        },
-        Operand::Int(_) | Operand::Const(_) => TypeToken::Primitive(Primitive::I32),
-        Operand::Float(_) => TypeToken::Primitive(Primitive::F64),
-        Operand::Null => return TokenStream::new(),
-    };
-    let tok = ctx.type_token(&ty);
-    quote!(__e.box_(#tok);)
 }
 
 /// A receiver-method call, resolved three ways:
