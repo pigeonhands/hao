@@ -334,7 +334,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                         MarshalMethod::StringToCoTaskMemUni,
                     }
                     class SystemType::String {
-                        StringMethod::Concat2,
+                        StringMethod::JoinObjects,
                     }
                     class SystemType::GC {
                         GcMethod::TryStartNoGCRegion,
@@ -482,7 +482,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     result: nint = 0,
                     body {
                         let asm_name: string = Marshal.PtrToStringAuto(asm_name_ptr);
-                        let acc: string = "";
+                        let names: List<object> = new List<object>();
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
                         let assemblies: [Assembly] = domain.GetAssemblies();
                         for current: Assembly in assemblies {
@@ -493,11 +493,13 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                             for ty: Type in types {
                                 let name: string = ty.GetFullName();
                                 if !name { continue; }
-                                if acc.GetLength() { acc = String.Concat2(acc, "\n"); }
-                                acc = String.Concat2(acc, name);
+                                names.Add(name);
                             }
-                            if acc.GetLength() {
-                                result = Marshal.StringToCoTaskMemUni(acc);
+                            // One join, not a concatenation per name.
+                            let all: [object] = names.ToArray();
+                            let joined: string = String.JoinObjects("\n", all);
+                            if joined.GetLength() {
+                                result = Marshal.StringToCoTaskMemUni(joined);
                             }
                             return;
                         }
@@ -513,7 +515,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     body {
                         let type_name: string = Marshal.PtrToStringAuto(type_name_ptr);
                         let asm_name: string = Marshal.PtrToStringAuto(asm_name_ptr);
-                        let acc: string = "";
+                        let names: List<object> = new List<object>();
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
                         let assemblies: [Assembly] = domain.GetAssemblies();
                         for current: Assembly in assemblies {
@@ -525,11 +527,12 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                             let methods: [MethodInfo] = found.GetMethodsBF(const BINDING_FLAGS);
                             for candidate: MethodInfo in methods {
                                 let name: string = candidate.GetName();
-                                if acc.GetLength() { acc = String.Concat2(acc, "\n"); }
-                                acc = String.Concat2(acc, name);
+                                names.Add(name);
                             }
-                            if acc.GetLength() {
-                                result = Marshal.StringToCoTaskMemUni(acc);
+                            let all: [object] = names.ToArray();
+                            let joined: string = String.JoinObjects("\n", all);
+                            if joined.GetLength() {
+                                result = Marshal.StringToCoTaskMemUni(joined);
                             }
                             return;
                         }

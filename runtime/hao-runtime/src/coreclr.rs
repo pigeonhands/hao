@@ -5,10 +5,11 @@
 //! no `.runtimeconfig.json` is needed.
 
 use std::{
+    collections::HashMap,
     ffi::{c_char, c_void},
     path::{Path, PathBuf},
     ptr,
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 pub use hao::dotnet::module::resolver::find_dotnet_root;
@@ -281,6 +282,40 @@ impl Host {
     }
 }
 
+/// Which loader helper resolved a method, part of a [`MethodKey`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum MethodLookup {
+    /// `GetMethod`: `Type.GetType` by assembly-qualified name.
+    ByTypeName,
+    /// `GetMethodFromLoaded`: the type from the loaded assembly, method by name.
+    FromLoaded,
+    /// `FindMethodFromLoaded`: by name, parameter count and first parameter.
+    ByArity { param_count: i32 },
+}
+
+/// A method lookup whose native entry point is cached in
+/// [`CoreClr::methods`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MethodKey {
+    lookup: MethodLookup,
+    assembly: String,
+    type_name: String,
+    method: String,
+    first_param: Option<String>,
+}
+
+impl MethodKey {
+    fn new(lookup: MethodLookup, assembly: &str, type_name: &str, method: &str) -> Self {
+        Self {
+            lookup,
+            assembly: assembly.to_string(),
+            type_name: type_name.to_string(),
+            method: method.to_string(),
+            first_param: None,
+        }
+    }
+}
+
 /// The `Hao.Loader` helpers, built and loaded on first use.
 struct Loader {
     load_from: LoadFrom,
@@ -320,6 +355,10 @@ pub(crate) struct CoreClr {
     enumerate: OnceLock<usize>,
     // `Hao.Loader::AllocString`, JIT-compiled and cached on first use.
     alloc_string: OnceLock<usize>,
+    // Native entry points found by the loader's reflection lookups. A prepared
+    // method's entry point doesn't change, so each lookup runs once; failures
+    // aren't cached (the assembly may load later).
+    methods: Mutex<HashMap<MethodKey, usize>>,
 }
 
 // The ComponentActivator delegates are thread safe.
@@ -341,6 +380,7 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
+            methods: Mutex::new(HashMap::new()),
             _coreclr: Some(coreclr),
         })
     }
@@ -370,6 +410,7 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
+            methods: Mutex::new(HashMap::new()),
             _coreclr: None,
         })
     }
@@ -459,16 +500,19 @@ impl CoreClr {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        let full_name = wide(&format!("{}, {}", type_name, assembly));
-        let name = wide(method);
-        let pointer = unsafe { (self.loader()?.get_method)(full_name.as_ptr(), name.as_ptr()) };
-        if pointer.is_null() {
-            return Err(Error::NotFound(format!(
-                "method {}::{} (is it a unique static method?)",
-                type_name, method
-            )));
-        }
-        Ok(pointer)
+        let key = MethodKey::new(MethodLookup::ByTypeName, assembly, type_name, method);
+        self.cached_method(key, || {
+            let full_name = wide(&format!("{}, {}", type_name, assembly));
+            let name = wide(method);
+            let pointer = unsafe { (self.loader()?.get_method)(full_name.as_ptr(), name.as_ptr()) };
+            if pointer.is_null() {
+                return Err(Error::NotFound(format!(
+                    "method {}::{} (is it a unique static method?)",
+                    type_name, method
+                )));
+            }
+            Ok(pointer)
+        })
     }
 
     /// Like [`method_pointer`](Self::method_pointer), but finds the type by
@@ -482,23 +526,26 @@ impl CoreClr {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        let type_name_w = wide(type_name);
-        let method_w = wide(method);
-        let asm_w = wide(assembly);
-        let pointer = unsafe {
-            (self.loader()?.get_method_from_loaded)(
-                type_name_w.as_ptr(),
-                method_w.as_ptr(),
-                asm_w.as_ptr(),
-            )
-        };
-        if pointer.is_null() {
-            return Err(Error::NotFound(format!(
-                "method {}::{} in loaded assembly \"{}\"",
-                type_name, method, assembly
-            )));
-        }
-        Ok(pointer)
+        let key = MethodKey::new(MethodLookup::FromLoaded, assembly, type_name, method);
+        self.cached_method(key, || {
+            let type_name_w = wide(type_name);
+            let method_w = wide(method);
+            let asm_w = wide(assembly);
+            let pointer = unsafe {
+                (self.loader()?.get_method_from_loaded)(
+                    type_name_w.as_ptr(),
+                    method_w.as_ptr(),
+                    asm_w.as_ptr(),
+                )
+            };
+            if pointer.is_null() {
+                return Err(Error::NotFound(format!(
+                    "method {}::{} in loaded assembly \"{}\"",
+                    type_name, method, assembly
+                )));
+            }
+            Ok(pointer)
+        })
     }
 
     /// Like [`method_pointer_from_loaded`](Self::method_pointer_from_loaded)
@@ -513,28 +560,56 @@ impl CoreClr {
         param_count: i32,
         first_param: Option<&str>,
     ) -> Result<*const c_void> {
-        let type_name_w = wide(type_name);
-        let method_w = wide(method);
-        let asm_w = wide(assembly);
-        let first_param_w = first_param.map(wide);
-        let pointer = unsafe {
-            (self.loader()?.find_method_from_loaded)(
-                type_name_w.as_ptr(),
-                method_w.as_ptr(),
-                asm_w.as_ptr(),
-                param_count,
-                first_param_w
-                    .as_ref()
-                    .map_or(std::ptr::null(), |w| w.as_ptr()),
+        let key = MethodKey {
+            first_param: first_param.map(str::to_string),
+            ..MethodKey::new(
+                MethodLookup::ByArity { param_count },
+                assembly,
+                type_name,
+                method,
             )
         };
-        if pointer.is_null() {
-            let first = first_param.map_or(String::new(), |p| format!(", first {p}"));
-            return Err(Error::NotFound(format!(
-                "method {}::{}({} params{}) in loaded assembly \"{}\"",
-                type_name, method, param_count, first, assembly
-            )));
+        self.cached_method(key, || {
+            let type_name_w = wide(type_name);
+            let method_w = wide(method);
+            let asm_w = wide(assembly);
+            let first_param_w = first_param.map(wide);
+            let pointer = unsafe {
+                (self.loader()?.find_method_from_loaded)(
+                    type_name_w.as_ptr(),
+                    method_w.as_ptr(),
+                    asm_w.as_ptr(),
+                    param_count,
+                    first_param_w
+                        .as_ref()
+                        .map_or(std::ptr::null(), |w| w.as_ptr()),
+                )
+            };
+            if pointer.is_null() {
+                let first = first_param.map_or(String::new(), |p| format!(", first {p}"));
+                return Err(Error::NotFound(format!(
+                    "method {}::{}({} params{}) in loaded assembly \"{}\"",
+                    type_name, method, param_count, first, assembly
+                )));
+            }
+            Ok(pointer)
+        })
+    }
+
+    /// The entry point cached under `key`, or `lookup`'s result, cached when
+    /// it succeeds. The lock isn't held during `lookup`, which runs managed
+    /// code; two threads may both look up a new key, with the same result.
+    fn cached_method(
+        &self,
+        key: MethodKey,
+        lookup: impl FnOnce() -> Result<*const c_void>,
+    ) -> Result<*const c_void> {
+        let methods = || self.methods.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&pointer) = methods().get(&key) {
+            return Ok(pointer as *const c_void);
         }
+        let pointer = lookup()?;
+        methods().insert(key, pointer as usize);
         Ok(pointer)
     }
 
