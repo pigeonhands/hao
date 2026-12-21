@@ -16,6 +16,7 @@ use crate::engine::{compressor, deadcode};
 use crate::prelude::*;
 use hao::dotnet::entries::{CustomAttribute, Entry, TypeDef};
 use hao::dotnet::il::{Instruction, OpCode};
+use hao::prelude::well_known::{DebuggerMethod, WellKnownMethod};
 
 /// hao-obf's injected runtime types with a fixed top-level (empty-namespace)
 /// name. Once their effect is reversed, they are dead and removed if nothing
@@ -155,11 +156,10 @@ fn strip_module_cctor_checks(module: &mut Module) {
                     b.instructions[n - 1].opcode,
                     OpCode::Brfalse | OpCode::Brfalse_S
                 )
-                && is_call_named(
-                    &b.instructions[n - 2],
-                    "System.Diagnostics.Debugger",
-                    "get_IsAttached",
-                )
+                && b.instructions[n - 2]
+                    .callee()
+                    .and_then(|c| c.well_known_method())
+                    == Some(WellKnownMethod::Debugger(DebuggerMethod::GetIsAttached))
                 && b.targets().len() == 1;
             if is_fragment {
                 let real = b.targets()[0];

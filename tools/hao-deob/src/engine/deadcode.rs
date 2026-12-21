@@ -39,8 +39,6 @@ use hao::dotnet::signature::{MethodSig, TypeSig};
 use hao::prelude::well_known::SystemRuntimeCompilerServicesType;
 use hao::Module;
 
-use crate::engine::access::type_externally_visible;
-
 /// Removes top-level types unreachable from the module's roots (see the module
 /// docs). Returns how many top-level types were removed. Never removes an
 /// externally-visible type, the global type, the entry type, or anything a kept
@@ -63,7 +61,7 @@ pub fn remove_unreachable_types(module: &mut Module) -> usize {
     // Roots: every visible type, the global type, the entry type, and the types
     // of any module/assembly custom attribute.
     for t in module.all_types() {
-        if type_externally_visible(&t) {
+        if t.get().is_visible() {
             mark(t, &mut reachable, &mut work);
         }
     }

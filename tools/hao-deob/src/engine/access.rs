@@ -59,22 +59,6 @@ impl MemberAccess {
     }
 }
 
-/// Whether another assembly can name `ty`: it is `public`, or nested `public`,
-/// `protected` or `protected internal` in a type that is itself externally
-/// visible.
-pub fn type_externally_visible(ty: &Entry<TypeDef>) -> bool {
-    let td = ty.get();
-    let visibility = td.flags & TypeAttributes::VisibilityMask;
-    let own = visibility == TypeAttributes::Public
-        || visibility == TypeAttributes::NestedPublic
-        || visibility == TypeAttributes::NestedFamily
-        || visibility == TypeAttributes::NestedFamORAssem;
-    own && td
-        .declaring_type
-        .upgrade()
-        .is_none_or(|outer| type_externally_visible(&outer))
-}
-
 /// Whether another assembly can reach `method`: its access lets it, on a type
 /// it can see.
 pub fn method_externally_visible(method: &Entry<Method>) -> bool {
@@ -83,7 +67,7 @@ pub fn method_externally_visible(method: &Entry<Method>) -> bool {
         && md
             .declaring_type
             .upgrade()
-            .is_none_or(|owner| type_externally_visible(&owner))
+            .is_none_or(|owner| owner.get().is_visible())
 }
 
 /// Whether another assembly can reach `field`: its access lets it, on a type
@@ -94,7 +78,7 @@ pub fn field_externally_visible(field: &Entry<Field>) -> bool {
         && fd
             .declaring_type
             .upgrade()
-            .is_none_or(|owner| type_externally_visible(&owner))
+            .is_none_or(|owner| owner.get().is_visible())
 }
 
 /// Whether code in `from` may reference `target` (a method or field token).

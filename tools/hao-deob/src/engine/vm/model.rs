@@ -47,8 +47,8 @@ use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
 use hao::dotnet::signature::TypeSig;
 use hao::prelude::well_known::{
-    ConstructorInfoMethod, FieldInfoMethod, MethodBaseMethod, SystemType, WellKnown,
-    WellKnownMethod,
+    ConstructorInfoMethod, FieldInfoMethod, MethodBaseMethod, SystemReflectionType, SystemType,
+    WellKnown, WellKnownMethod,
 };
 
 /// A name-neutral classification of one VM opcode, in 1:1 correspondence with the
@@ -620,24 +620,22 @@ fn classify_helper(md: &Method) -> Option<Helper> {
                         is_static: has_ldnull,
                     })
                 }
-                WellKnownMethod::MethodBase(MethodBaseMethod::Invoke)
-                | WellKnownMethod::ConstructorInfo(ConstructorInfoMethod::Invoke) => {
-                    return Some(Helper::Invoke)
-                }
+                // Either overload: the `BindingFlags`-carrying ones pass
+                // `DoNotWrapExceptions`.
+                WellKnownMethod::MethodBase(
+                    MethodBaseMethod::Invoke | MethodBaseMethod::InvokeWithBinder,
+                )
+                | WellKnownMethod::ConstructorInfo(
+                    ConstructorInfoMethod::Invoke | ConstructorInfoMethod::InvokeWithBinder,
+                ) => return Some(Helper::Invoke),
                 _ => {}
             }
         }
-        // `MethodBase`/`ConstructorInfo.Invoke` recognized by declaring type and
-        // name, so any overload counts — including the `BindingFlags`-carrying
-        // 5-/4-arg forms (used to pass `DoNotWrapExceptions`), which don't match
-        // the catalog's 2-arg `Invoke` entry by signature.
-        if callee.name() == "Invoke"
-            && callee.declaring_type().is_some_and(|t| {
-                matches!(
-                    t.name().as_str(),
-                    "MethodBase" | "MethodInfo" | "ConstructorInfo"
-                )
-            })
+        // `MethodInfo` declares no `Invoke` of its own, but a reference may
+        // still name it as the declaring type.
+        if callee.name_is("Invoke")
+            && callee.declaring_type().and_then(|t| t.well_known())
+                == Some(SystemReflectionType::MethodInfo.into())
         {
             return Some(Helper::Invoke);
         }
