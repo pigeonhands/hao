@@ -8,7 +8,7 @@ use super::super::imports::{import_method, import_type_sig};
 use super::super::model::{Catch, Import, ManagedBody, MethodDecl, ThisParam, TypeDecl, TypeKind};
 use super::super::parse::path_to_expr;
 use super::idents::{group_method_ident, param_boundsig_ident, this_ident};
-use crate::type_token::TypeToken;
+use crate::type_token::{Primitive, TypeToken};
 
 /// The `register(T)` ensure step: create `T`'s .NET type if the module lacks it.
 pub(super) fn ensure_registered(t: &Type, is_ensure: bool) -> TokenStream {
@@ -236,7 +236,7 @@ pub(super) fn emit_result_decl(mb: &ManagedBody) -> TokenStream {
     };
     match &mb.result_default {
         Some(def) => {
-            let conv = mb.result.result_conv();
+            let conv = mb.result.result_conv(Some(Primitive::I32));
             quote! {
                 let __result: ::hao::dotnet::il::ManagedLocal =
                     ::hao::dotnet::il::ManagedLocal::declare(__e, #sig);

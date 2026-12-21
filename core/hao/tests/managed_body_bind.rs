@@ -167,3 +167,61 @@ fn values_convert_to_their_destination() {
     .unwrap();
     assert_exit_code(module, &program.Main, "BindConversions", 32);
 }
+
+/// A result wider than the returned value extends it by the signedness of the
+/// value, not of the result: a `u32` above `i32::MAX` stays positive, and a
+/// negative `i32` keeps its sign bits.
+#[test]
+fn results_widen_by_the_signedness_of_the_value() {
+    let mut module = console("BindWidening");
+    let util = hao::dotnet_class! { &mut module =>
+        static class "App".Util {
+            fn UnsignedToLong() -> i64 = managed {
+                body { let u: u32 = 3000000000; return u; },
+            };
+            fn UnsignedSumToLong() -> i64 = managed {
+                body { let u: u32 = 2999999999; return u + 1; },
+            };
+            fn SignedToUnsignedLong() -> u64 = managed {
+                body { let i: i32 = 0; i -= 1; return i; },
+            };
+            fn UnsignedToDouble() -> f64 = managed {
+                body { let u: u32 = 3000000000; return u; },
+            };
+        }
+    }
+    .unwrap();
+    let (long, sum, signed, double) = (
+        util.UnsignedToLong.clone(),
+        util.UnsignedSumToLong.clone(),
+        util.SignedToUnsignedLong.clone(),
+        util.UnsignedToDouble.clone(),
+    );
+    let program = hao::dotnet_class! { &mut module =>
+        static class "App".Program {
+            fn Main() -> i32 = managed {
+                methods {
+                    long: static long, sum: static sum,
+                    signed: static signed, double: static double,
+                },
+                body {
+                    let passed: i32 = 0;
+                    let expected: i64 = 3000000000;
+                    let a: i64 = long();
+                    if a == expected { passed += 1; }
+                    let b: i64 = sum();
+                    if b == expected { passed += 2; }
+                    let all_ones: u64 = 18446744073709551615;
+                    let c: u64 = signed();
+                    if c == all_ones { passed += 4; }
+                    let expected_double: f64 = 3000000000.0;
+                    let d: f64 = double();
+                    if d == expected_double { passed += 8; }
+                    return passed;
+                },
+            };
+        }
+    }
+    .unwrap();
+    assert_exit_code(module, &program.Main, "BindWidening", 15);
+}

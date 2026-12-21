@@ -78,7 +78,8 @@ fn emit_target(s: &Stmt, target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> (TokenSt
             let conv = if is_literal(rhs) {
                 TokenStream::new()
             } else {
-                ctx.result.result_conv()
+                ctx.result
+                    .result_conv(pushed_type(rhs, ctx).and_then(|ty| ty.primitive()))
             };
             (TokenStream::new(), quote! { #conv __result.store(__e); })
         }

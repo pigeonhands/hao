@@ -376,20 +376,45 @@ impl TypeToken {
         }
     }
 
-    /// The conversion that turns a stacked `int32` (a `const` result or slot
-    /// default) into this result type.
-    pub(crate) fn result_conv(&self) -> TokenStream {
+    /// The conversion that turns a stacked value of type `source` into this
+    /// result type. A narrower integer is extended by its own signedness: a
+    /// `u32` zero-extends into an `i64`, an `i32` sign-extends into a `u64`.
+    /// With an unknown `source`, this type's signedness decides.
+    pub(crate) fn result_conv(&self, source: Option<Primitive>) -> TokenStream {
         let conv = |op: &str| {
             let op = format_ident!("{}", op);
             quote!(__e.op(::hao::dotnet::il::OpCode::#op);)
         };
+        // Integers narrower than 32 bits are already extended on the stack.
+        let zero_extends = matches!(
+            source,
+            Some(Primitive::U32 | Primitive::U64 | Primitive::Nuint)
+        );
+        let sign_extends = matches!(
+            source,
+            Some(
+                Primitive::I8 | Primitive::I16 | Primitive::I32 | Primitive::I64 | Primitive::Nint
+            )
+        );
+        // `conv.r4`/`conv.r8` read an integer as signed.
+        let from_unsigned = zero_extends.then(|| conv("Conv_R_Un"));
         match self.primitive() {
+            Some(Primitive::I64) if zero_extends => conv("Conv_U8"),
             Some(Primitive::I64) => conv("Conv_I8"),
+            Some(Primitive::U64) if sign_extends => conv("Conv_I8"),
             Some(Primitive::U64) => conv("Conv_U8"),
+            Some(Primitive::Nint) if zero_extends => conv("Conv_U"),
             Some(Primitive::Nint) => conv("Conv_I"),
+            Some(Primitive::Nuint) if sign_extends => conv("Conv_I"),
             Some(Primitive::Nuint) => conv("Conv_U"),
-            Some(Primitive::F32) => conv("Conv_R4"),
-            Some(Primitive::F64) => conv("Conv_R8"),
+            Some(Primitive::F32) => {
+                let to_float = conv("Conv_R4");
+                quote!(#from_unsigned #to_float)
+            }
+            Some(Primitive::F64) => {
+                let to_float = conv("Conv_R8");
+                quote!(#from_unsigned #to_float)
+            }
             Some(
                 Primitive::Bool
                 | Primitive::Char
