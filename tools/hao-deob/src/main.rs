@@ -27,6 +27,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut only: Vec<String> = Vec::new();
     let mut force = false;
     let mut cleanup = true;
+    let mut dry_run = false;
+    let mut max_rounds: Option<u32> = None;
     let mut symbols: Option<String> = None;
 
     while let Some(arg) = args.next() {
@@ -46,6 +48,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--symbols" => symbols = Some(args.next().ok_or("--symbols needs a path")?),
             "--force" => force = true,
             "--no-cleanup" => cleanup = false,
+            "--dry-run" => dry_run = true,
+            "--max-rounds" => {
+                let value = args.next().ok_or("--max-rounds needs a number")?;
+                max_rounds = Some(
+                    value
+                        .parse::<u32>()
+                        .map_err(|_| format!("--max-rounds: '{value}' is not a number"))?,
+                );
+            }
             other if other.starts_with('-') => {
                 return Err(format!("unknown option '{other}' (try --help)").into());
             }
@@ -66,6 +77,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let module = Module::from_path_no_resolve(&input)?;
 
     let mut pipe = Pipeline::new().cleanup(cleanup);
+    if let Some(rounds) = max_rounds {
+        pipe = pipe.max_rounds(rounds);
+    }
     let mut selected = 0usize;
     for d in pipeline::builtins() {
         let wanted = only.is_empty() || only.iter().any(|n| n.eq_ignore_ascii_case(d.name()));
@@ -101,6 +115,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         _ => {}
     })?;
 
+    if dry_run {
+        eprintln!("hao-deob: dry run — not writing (would write {out})");
+        return Ok(());
+    }
+
     // Opt-in symbol recovery: restore original names from an hao-obf symbols.map.
     if let Some(path) = &symbols {
         let text = std::fs::read_to_string(path)
@@ -134,7 +153,8 @@ fn print_help() {
         "hao-deob — a static .NET deobfuscator\n\
          \n\
          USAGE:\n\
-         \u{20}   hao-deob <input> [-o <output>] [--only <name>]... [--force] [--no-cleanup]\n\
+         \u{20}   hao-deob <input> [-o <output>] [--only <name>]... [--force]\n\
+         \u{20}            [--no-cleanup] [--max-rounds <n>] [--dry-run]\n\
          \u{20}   hao-deob --list\n\
          \n\
          ARGS:\n\
@@ -147,6 +167,10 @@ fn print_help() {
          \u{20}   --force            run the selected deobfuscators even if they don't detect the module\n\
          \u{20}   --no-cleanup       skip the generic cleanup of every method; change only what\n\
          \u{20}                      the selected deobfuscators touch\n\
+         \u{20}   --max-rounds <n>   cap the detect→deobfuscate→cleanup re-runs (default picks a\n\
+         \u{20}                      sensible ceiling); a hostile module can keep changing\n\
+         \u{20}   --dry-run          report detections and what each pass would do, without\n\
+         \u{20}                      writing an output file\n\
          \u{20}   --list             list the available deobfuscators and exit\n\
          \u{20}   -h, --help         show this help\n\
          \n\

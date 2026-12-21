@@ -174,7 +174,8 @@ Full strategies live under [`hao_deob::deobfuscators::protectors`](src/deobfusca
 `hao-deob` is both a library and a CLI:
 
 ```sh
-hao-deob <input> [-o <output>] [--only <name>]... [--symbols <path>] [--force] [--no-cleanup]
+hao-deob <input> [-o <output>] [--only <name>]... [--symbols <path>] [--force]
+         [--no-cleanup] [--max-rounds <n>] [--dry-run]
 hao-deob --list                 # list available deobfuscators
 hao-deob --help
 ```
@@ -185,6 +186,9 @@ hao-deob --help
 - `--force` — run the selected deobfuscators even if they don't detect the module (for
   samples whose marker was stripped)
 - `--no-cleanup` — skip the generic cleanup of every method (see below)
+- `--max-rounds <n>` — cap the detect→deobfuscate→cleanup re-runs (a hostile module can
+  keep changing; the default picks a sensible ceiling)
+- `--dry-run` — report detections and what each pass would do, without writing an output file
 
 ```sh
 hao-deob Protected.dll -o Clean.dll
