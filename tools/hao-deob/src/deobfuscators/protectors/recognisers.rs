@@ -1,7 +1,7 @@
 //! Identification-only recognizers for obfuscators hao-deob can *detect* but does
 //! not yet *deobfuscate*.
 //!
-//! Each entry is a [`MarkerProtector`] with a pure-metadata [`detect`](crate::detect)
+//! Each entry is a [`MarkerProtector`] with a pure-metadata [`detect`]
 //! fingerprint and a no-op `deobfuscate` (the protector-agnostic engine cleanup in
 //! the pipeline still runs). This gives `hao-deob` *identification* across many protectors cheaply; when one gains real undo work it
 //! graduates to its own module like [`confuserex`](super::confuserex).
@@ -17,9 +17,9 @@ use crate::prelude::*;
 
 /// A metadata-fingerprinted [`Deobfuscator`]: detection from a marker, plus an
 /// `action` run on a match. Obfuscators whose strings are a pure static decrypter
-/// (Xenocode, Phoenix, Dotfuscator) use [`run_generic`], which the VM-based
+/// (Xenocode, Phoenix, Dotfuscator) use `run_generic`, which the VM-based
 /// constant fold reverses by executing the decrypter; the rest are identify-only
-/// ([`identify_only`]) until they gain real undo work.
+/// (`identify_only`) until they gain real undo work.
 pub struct MarkerProtector {
     name: &'static str,
     detect: fn(&Module) -> Detection,

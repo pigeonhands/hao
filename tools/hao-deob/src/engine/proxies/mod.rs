@@ -29,12 +29,11 @@
 //! whose address is taken (`ldsflda`) is not a constant dispatcher.
 //!
 //! After inlining, a recognized field proxy with no remaining token references
-//! anywhere in the module is itself removed ([`remove_dead_field_proxies`]) —
+//! anywhere in the module is itself removed (`remove_dead_field_proxies`) —
 //! unless another assembly could call it. A reference-proxy forwarder on an
 //! injected type is swept with that type, but a field proxy lives on the
 //! user's own type, so it must be dropped individually.
 //!
-//! [`remove_dead_field_proxies`]: field_accessors::remove_dead_field_proxies
 
 mod delegates;
 mod field_accessors;

@@ -11,7 +11,7 @@
 //!   mutually-recursive IL-rewriting algorithms the deobfuscators wrap
 //!   (control-flow, inlining, cleanup, decryption, unflattening, devirtualization).
 //! - [`deobfuscators`] — the unified [`Deobfuscator`] model: one leaf per engine
-//!   algorithm ([`deobfuscators::generic`]), the [`Group`](deobfuscators::group::Group)
+//!   algorithm ([`deobfuscators::generic`]), the [`Group`]
 //!   combinator (which owns the shared per-method block fixpoint), and the
 //!   per-obfuscator composites ([`deobfuscators::protectors`]).
 //! - [`detect`] — pure-metadata fingerprint helpers shared by the protectors.

@@ -10,7 +10,7 @@
 //! This pass parses that file into a reverse map and renames every type, method,
 //! field and member-ref back. It is purely metadata (no IL is touched), and it
 //! is opt-in: you supply the map you captured at obfuscation time, as a
-//! [`Deobfuscator`] on a [`Pipeline`](crate::Pipeline) or via the CLI's
+//! [`Deobfuscator`] on a [`Pipeline`] or via the CLI's
 //! `--symbols` flag.
 
 use std::collections::HashMap;
@@ -131,7 +131,7 @@ pub fn rename_back(module: &Module, symbols: &SymbolMap) -> usize {
 
 /// An opt-in [`Deobfuscator`] that restores original names from a `symbols.map`.
 ///
-/// Register it on a [`Pipeline`](crate::Pipeline) with the map you captured when
+/// Register it on a [`Pipeline`] with the map you captured when
 /// you obfuscated the assembly; it detects ([`Detection::Certain`]) whenever it
 /// has any renames to apply, so `.with` runs it, and is otherwise a no-op.
 ///

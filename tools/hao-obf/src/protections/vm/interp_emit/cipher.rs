@@ -11,7 +11,7 @@ use hao::prelude::*;
 /// `.cctor` decrypts it at VM startup. Shared by
 /// the Rust-side encryption and the emitted decrypt loop so they stay in step.
 ///
-/// `pub` so every emitted decrypt loop ([`emit_decrypt_in_place`]) runs the
+/// `pub` so every emitted decrypt loop (`emit_decrypt_in_place`) runs the
 /// *same* recurrence.
 pub const LCG_A: i32 = 1_103_515_245;
 /// Increment of the keystream LCG (see [`LCG_A`]).

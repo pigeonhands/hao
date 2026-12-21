@@ -204,7 +204,7 @@ impl State {
     /// object, native object or a pointer into one) becomes ⊤: the emulator
     /// mutates such storage in place, so a block run later from the same
     /// state would see, and change, what this path stored (see
-    /// [`opaque_if_shared`]).
+    /// `opaque_if_shared`).
     pub fn from_emulator(e: &Emulator) -> Self {
         let cell = |v: &Value| Lattice::known(opaque_if_shared(v));
         Self {
@@ -244,7 +244,7 @@ fn opaque_if_shared(value: &Value) -> Value {
 }
 
 /// Whether `value` refers to storage the emulator mutates in place (see
-/// [`opaque_if_shared`]).
+/// `opaque_if_shared`).
 fn is_shared_storage(value: &Value) -> bool {
     match value {
         Value::Array(_)

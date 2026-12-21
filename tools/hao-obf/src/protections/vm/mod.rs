@@ -46,7 +46,7 @@ use crate::Result;
 /// opcodes [`compiler::supported`] admits — the integer core plus
 /// reflection-invoked calls (`call`/`callvirt`/`newobj`), `ldstr`, and field
 /// access (`ldfld`/`stfld`/`ldsfld`/`stsfld`) — and whose signature is
-/// [`signature_supported`] (int-family / `long` / reference params and non-void
+/// `signature_supported` (int-family / `long` / reference params and non-void
 /// return; instance methods with a reference `this`). Anything else is left
 /// untouched.
 #[derive(Debug, Clone, Default)]
@@ -122,7 +122,7 @@ fn signature_supported(sig: &MethodSig, declaring_is_value: bool) -> bool {
 /// `ldtoken`'d/resolved this way, which would fault the shared interpreter and
 /// so break *every* virtualized method, not just this one. These are left
 /// unvirtualized. (A generic method's own signature already fails
-/// [`signature_supported`] because a method-variable parameter has no
+/// `signature_supported` because a method-variable parameter has no
 /// [`abi_class`]; the enclosing-type check is the case that monomorphic
 /// signatures miss.)
 fn in_generic_context(method: &Method) -> bool {

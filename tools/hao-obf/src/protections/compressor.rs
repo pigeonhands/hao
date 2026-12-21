@@ -17,7 +17,7 @@
 //! VM protection uses for its bytecode blob — [`interp_emit::encrypt_blob`]), so
 //! the embedded `"payload"` resource is not a valid DEFLATE stream on its own.
 //! A random key has to be stored for the loader to decrypt, but it is emitted as
-//! a value-preserving arithmetic chain (see [`super::arithmetic::mutate_constant`])
+//! a value-preserving arithmetic chain (see `mutate_constant`)
 //! rather than a single plaintext `ldc.i4`, so recovering it statically means
 //! evaluating the randomized-shape chain, not reading one literal. The stub is a
 //! `static int Main(string[])` that propagates the inner entry point's exit code
@@ -255,7 +255,7 @@ impl Identity {
 /// ```
 ///
 /// `key_chain` is a value-preserving instruction chain that reconstructs the
-/// per-build keystream seed at runtime (see [`super::arithmetic::mutate_constant`]):
+/// per-build keystream seed at runtime (see `mutate_constant`):
 /// the seed is not a single plaintext `ldc.i4`. The decrypt loop is the exact
 /// inverse of [`interp_emit::encrypt_blob`].
 ///

@@ -2,7 +2,7 @@
 //!
 //! Replaces a primitive binary operation with an equal mixed bitwise/arithmetic
 //! expression. Each eligible op has *several* equivalent expansions and one is
-//! chosen at random per site (see [`expansions`]), so the same primitive does
+//! chosen at random per site (see `expansions`), so the same primitive does
 //! not always read as the same shape. All identities hold in two's-complement
 //! mod 2ⁿ, so they are valid on IL integers without range checks — for example:
 //!

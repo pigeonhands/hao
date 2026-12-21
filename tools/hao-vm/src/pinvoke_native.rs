@@ -196,7 +196,7 @@ pub fn value_from_native(v: &NativeValue) -> Result<Value, MarshalError> {
 /// Marshalling a resolved P/Invoke call site into the [`native`] crate. The
 /// returned pieces do no I/O and perform no call — see the [module docs](self).
 impl ExternCall<'_> {
-    /// The [`native::Signature`](Signature) for this call's .NET
+    /// The [`native::Signature`] for this call's .NET
     /// [`MethodSig`], using the platform's default calling convention. For a
     /// non-default convention (e.g. 32-bit `stdcall`), rebuild it with
     /// [`SignatureBuilder::conv`](native::SignatureBuilder::conv).
@@ -245,7 +245,7 @@ fn native_err(e: native::Error) -> MarshalError {
 impl ExternCall<'_> {
     /// Load this call's [`library`](Self::library), bind its
     /// [`entry_point`](Self::entry_point) with the marshalled signature, and
-    /// return the bound [`native::Function`](native::Function) — **ready to call,
+    /// return the bound [`native::Function`] — **ready to call,
     /// but not called**. Use this to inspect or cache the function; use
     /// [`call_native`](Self::call_native) to call it directly.
     pub fn native_function(&self) -> Result<native::Function, MarshalError> {

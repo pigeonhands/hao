@@ -231,7 +231,7 @@ impl Obfuscator {
     }
 
     /// Appends a protection, run after the ones already added. Works for both
-    /// the built-ins ([`protections`](crate::protections)) and your own types.
+    /// the built-ins ([`protections`]) and your own types.
     pub fn add_protection(mut self, protection: impl Protection + 'static) -> Self {
         self.protections.push(Registered {
             protection: Box::new(protection),

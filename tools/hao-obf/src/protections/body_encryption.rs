@@ -3,10 +3,10 @@
 //!
 //! Scoped to .NET Core / CoreCLR. Each eligible method's CIL instruction stream
 //! is XOR-encrypted with the shared LCG keystream
-//! ([`interp_emit::encrypt_blob`]) and stored as a byte array that the injected
+//! (`encrypt_blob`) and stored as a byte array that the injected
 //! `<Module>` initializer decrypts at load. Rather than patch the JIT's view of
 //! the body in memory (which depends on CoreCLR internals and is fragile), the
-//! loader rebuilds each body as a [`DynamicMethod`] from the decrypted IL — a
+//! loader rebuilds each body as a `DynamicMethod` from the decrypted IL — a
 //! supported CoreCLR reflection API (`DynamicILInfo.SetCode`) that JIT-compiles
 //! the freshly-decrypted IL on first call. The original method keeps its name
 //! and signature but its body becomes a small stub that invokes the rebuilt

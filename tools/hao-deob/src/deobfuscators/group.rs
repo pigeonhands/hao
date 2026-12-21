@@ -5,7 +5,7 @@
 //!
 //! 1. **module phase** — every member's whole-module hook
 //!    ([`deobfuscate`](Deobfuscator::deobfuscate)), in order, detect-gated;
-//! 2. **block phase** — one shared per-method [`Blocks`] fixpoint over every
+//! 2. **block phase** — one shared per-method [`Blocks`](crate::engine::blocks::Blocks) fixpoint over every
 //!    member's block hook ([`deobfuscate_block`](Deobfuscator::deobfuscate_block)),
 //!    so block-scoped members never rebuild the graph themselves and a module-only
 //!    member simply no-ops it.
@@ -15,7 +15,7 @@
 //! module hook takes `&mut self` and stashes the analysis in the member's own
 //! fields, which the block hook then reads. A round revisits only the methods
 //! whose block hooks could now change something (see
-//! [`BlockInputs`](crate::deobfuscators::BlockInputs)). The whole list repeats until a round
+//! [`BlockInputs`]). The whole list repeats until a round
 //! changes nothing (bounded by [`max_rounds`](Group::max_rounds)), so one member's
 //! work (unflattening, decryption) can unlock another's (MBA folding).
 
@@ -183,7 +183,7 @@ pub(crate) fn round_limit_event(description: String, what: String) -> ProgressEv
 /// Runs the default block cleanup ([`default_block_leaves`]) over every method body
 /// to a fixpoint; returns whether any method changed. The convenience behind the
 /// `Pipeline`'s per-round cleanup and the public
-/// [`simplify_methods`](crate::simplify_methods) entry point.
+/// [`simplify_methods`] entry point.
 pub fn simplify_methods(module: &Module) -> bool {
     simplify_methods_over(module, &default_block_leaves())
 }

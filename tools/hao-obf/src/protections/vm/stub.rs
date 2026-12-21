@@ -3,7 +3,7 @@
 //! The stub marshals the method's arguments into an `object[]`, calls
 //! `Run(methodId, args)`, and converts the `object` result back to the declared
 //! return type. Each slot crosses the boxed-`object[]` boundary by its
-//! [`AbiClass`](super::AbiClass): an int-family value is boxed as `Int32`, a
+//! `AbiClass`: an int-family value is boxed as `Int32`, a
 //! `long` as `Int64`, and a reference is stored as-is. For an instance method,
 //! `args[0]` is the receiver (`this`), so the VM body's `ldarg.0` finds it.
 

@@ -50,7 +50,7 @@ pub enum NameMode {
     Short,
     /// Sequential names assigned in shuffled visitation order.
     Sequential,
-    /// Confusable names built from Unicode homoglyph letters (see [`CONFUSABLE`]):
+    /// Confusable names built from Unicode homoglyph letters (see `CONFUSABLE`):
     /// maximally hostile to read while still loading. Assigned sequentially.
     Confusable,
 }

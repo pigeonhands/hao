@@ -17,7 +17,7 @@
 //!
 //! Feature-gated (`integrity`, on by default): build-time RSA/SHA-256 uses the
 //! `rsa`/`sha2` crates; the runtime verify uses only BCL crypto, so it is
-//! cross-platform. It is opt-in in the pipeline (requires [`Obfuscator::write`]
+//! cross-platform. It is opt-in in the pipeline (requires [`Obfuscator::write`](crate::Obfuscator::write)
 //! so the signature trailer is applied).
 #![cfg(feature = "integrity")]
 

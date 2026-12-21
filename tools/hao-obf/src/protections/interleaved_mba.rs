@@ -1,6 +1,6 @@
 //! Interleaved / procedural MBA substitution.
 //!
-//! Where [`mba`](super::mba) rewrites a single `a <op> b` site in place, this
+//! Where [`mba`](super::mba)(super::mba) rewrites a single `a <op> b` site in place, this
 //! pass takes *several* independent arithmetic sites in one basic block,
 //! MBA-expands each, and **interleaves** their computations so no single
 //! expression's obfuscation reads as a contiguous run of IL. Given
@@ -23,8 +23,8 @@
 //! [`controlflow`](super::controlflow) can reorder whole (stack-balanced) basic
 //! blocks.
 //!
-//! Correctness rests on the same mod-2ⁿ identities as [`mba`] (its
-//! [`expansions`](super::mba::expansions) are reused as the single source of
+//! Correctness rests on the same mod-2ⁿ identities as [`mba`](super::mba) (its
+//! `expansions` are reused as the single source of
 //! truth and lowered to three-address form here), and is proven by executing the
 //! obfuscated assembly — never by a deobfuscator reversing it. Runs by default
 //! right after `mba`.

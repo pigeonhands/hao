@@ -6,38 +6,38 @@
 //! thin stub that calls `HaoVm.Run(methodId, args)`. This pass recovers the
 //! original CIL statically, without running the interpreter, and without any
 //! Cargo dependency on hao-obf — the bytecode format is reverse-engineered in
-//! [`isa`] and this pass decodes with that local model. The two crates
+//! `isa` and this pass decodes with that local model. The two crates
 //! are independent adversaries: if a hao-obf build changes the VM encoding, this
 //! pass is allowed to fall behind until re-analyzed.
 //!
-//! 1. [`find_haovm`] recognizes the interpreter by its **observable surface**: a
+//! 1. `find_haovm` recognizes the interpreter by its **observable surface**: a
 //!    static, empty-namespace type named `HaoVm` with a `Run` method and a
 //!    `.cctor` that builds the `Code`/`OpMap`/`Entries` and
 //!    `Methods`/`Fields`/`Strings` tables. The operand stack is not part of
 //!    it: an interpreter may keep one in static fields or per call.
-//! 2. [`recover_tables`] statically reads the `.cctor` to recover the encrypted
-//!    blob bytes, the LCG keystream ([`recover_lcg`] — seed *and* recurrence), the
+//! 2. `recover_tables` statically reads the `.cctor` to recover the encrypted
+//!    blob bytes, the LCG keystream (`recover_lcg` — seed *and* recurrence), the
 //!    `OpMap` tag-inverse table, the `Entries` offsets, and the method/field/
 //!    string operand tables (the `Methods`/`Fields` tokens come straight off the
 //!    `ldtoken` operands). The `OpMap` recovered here *is* the per-build opcode
 //!    permutation, read by analysis.
-//! 3. [`model::recover_model`] recovers what each canonical opcode *means* from
+//! 3. `recover_model` recovers what each canonical opcode *means* from
 //!    the interpreter's dispatch `switch` (rather than assuming hao-obf's order),
 //!    and the length of the frame header in front of each method's bytecode.
-//!    The blob is decrypted, decoded per method with [`model::decode_all`]
-//!    (driven by the recovered [`TagPermutation`] and semantics), and [`lift`]
-//!    turns each [`VmInstr`] back into CIL, restored onto its stub method.
+//!    The blob is decrypted, decoded per method with `decode_all`
+//!    (driven by the recovered `TagPermutation` and semantics), and `lift`
+//!    turns each `VmInstr` back into CIL, restored onto its stub method.
 //!
 //! The leftover `HaoVm` type is then unreferenced (every stub now runs real
 //! code) and removed by the dead-type cleanup.
 //!
-//! **Coverage.** [`lift_one`] carries a `V::…` arm for every [`VmInstr`] the
+//! **Coverage.** `lift_one` carries a `V::…` arm for every `VmInstr` the
 //! local model decodes: the integer core — 32- *and* 64-bit (`ldc.i4`/`ldc.i8`,
 //! `conv.*`, and arithmetic/bitwise/compare/branch opcodes), **floating point**
 //! (`ldc.r4`/`ldc.r8`, `conv.r4`/`conv.r8`/`conv.r.un`), method calls, `ldstr`,
 //! and field access — instance (`ldfld`/`stfld`) and static (`ldsfld`/`stsfld`).
 //! Because the VM is type-erased (one `Add` serves every width),
-//! [`infer_local_types`] abstractly interprets the lifted stream to give each
+//! `infer_local_types` abstractly interprets the lifted stream to give each
 //! local its CIL type: `int32`/`int64`/`float32`/`float64` for numbers (a slot
 //! widens only when a wider value is provably stored into it), and for
 //! references the type stored into it (a string literal, a constructed class,
@@ -45,17 +45,11 @@
 //!
 //! **Not yet handled:** arrays (`newarr`/`ldelem`/`stelem`/`ldlen`), `ldflda`,
 //! `box`/`unbox`, and exception regions. An emitted method that uses any of
-//! these decodes to an unknown tag (or a [`VmInstr`] with no `lift_one` arm) and
+//! these decodes to an unknown tag (or a `VmInstr` with no `lift_one` arm) and
 //! is left virtualized rather than mis-lifted. Likewise, if any dispatch handler
-//! fails to classify ([`model::recover_model`] reports a
-//! [`Semantic::Unknown`](model::Semantic::Unknown)), the whole VM is left
+//! fails to classify (`recover_model` reports a
+//! `Semantic::Unknown`), the whole VM is left
 //! virtualized — the devirtualizer never acts on an ISA it cannot fully recover.
-//!
-//! [`recover_lcg`]: tables::recover_lcg
-//! [`lift`]: lift::lift
-//! [`lift_one`]: lift::lift_one
-//! [`infer_local_types`]: local_types::infer_local_types
-//! [`VmInstr`]: isa::VmInstr
 
 /// The devirtualizer's own reverse-engineered model of hao-obf's VM bytecode
 /// format and keystream — kept independent of `hao-obf` (no Cargo dep).

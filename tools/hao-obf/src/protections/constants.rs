@@ -34,7 +34,7 @@ pub enum LiteralStorage {
     /// All encrypted literals are packed into one `FieldRVA` `byte[]` buffer
     /// (filled via `RuntimeHelpers.InitializeArray` in a cctor); each site loads
     /// its `(offset, len)` and calls a buffer decoder. No `ldstr` blobs remain
-    /// at the call sites. See [`const_buffer`](super::const_buffer).
+    /// at the call sites. See `const_buffer`.
     Buffer,
 }
 

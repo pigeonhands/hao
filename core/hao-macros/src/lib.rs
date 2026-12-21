@@ -242,7 +242,7 @@ pub fn derive_dotnet_object(input: TokenStream) -> TokenStream {
 }
 
 /// Derives the type-registry surface for an enum whose variants name .NET types
-/// (see [`registry`]): `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`full_name`
+/// (see `registry`): `NAMESPACE`/`from_type_name`/`name`/`metadata_name`/`full_name`
 /// and `module` (both `const fn`),
 /// a `TypeName` impl (with `is_value_type` from `#[registry(value_type)]`), and a
 /// `RegistryImport` impl. Self-contained (no `strum` needed). On the enum,
@@ -259,7 +259,7 @@ pub fn derive_type_registry(input: TokenStream) -> TokenStream {
 }
 
 /// Derives a *namespace registry* for an enum whose variants name .NET namespaces
-/// (see [`registry`]). Each variant carries `#[registry(name = "System.Text", types =
+/// (see `registry`). Each variant carries `#[registry(name = "System.Text", types =
 /// <TypeRegistry>, nested(<Variant>(<TypeRegistry>), ..))]`; the enum's
 /// `#[registry(types = <Aggregate>)]` names the aggregate enum the derive generates,
 /// one variant per listed type registry, and `#[aggregate(..)]` attributes go on it.
@@ -277,7 +277,7 @@ pub fn derive_namespace_registry(input: TokenStream) -> TokenStream {
 }
 
 /// Derives a *method registry* for an enum whose variants name a declaring type's
-/// methods (see [`registry`]). `#[registry(on = <Type>)]` on the enum names the
+/// methods (see `registry`). `#[registry(on = <Type>)]` on the enum names the
 /// declaring type (any `TypeName`); each variant carries `#[sig(<kind> "<name>"
 /// ( <ty>, .. ) -> <ty>)]`. Generates a `RegistryImport` impl (the static/metadata
 /// path, so the methods import like hao's built-in `WellKnownMethod`s, including bare
@@ -296,7 +296,7 @@ pub fn derive_method_registry(input: TokenStream) -> TokenStream {
 }
 
 /// Derives a *field registry* for an enum whose variants name a declaring type's
-/// fields (see [`registry`]). `#[registry(on = <Type>)]` names the declaring type;
+/// fields (see `registry`). `#[registry(on = <Type>)]` names the declaring type;
 /// each variant carries `#[field(<static?> "<name>" : <ty>)]`. Generates a
 /// `RegistryImport` impl (a field `MemberToken`) plus inherent `field_name()`/
 /// `is_static()`/`declaring()` and `emit_load`/`emit_store` (import + emit

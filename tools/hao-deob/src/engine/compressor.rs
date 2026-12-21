@@ -1,6 +1,6 @@
 //! Unpacker for hao-obf's whole-assembly compressor/packer.
 //!
-//! hao-obf's [`Compressor`] replaces the real assembly with a tiny *loader stub*:
+//! hao-obf's `Compressor` replaces the real assembly with a tiny *loader stub*:
 //! a `Loader` type whose static `Main` reads an **encrypted**, raw-DEFLATE-
 //! compressed manifest resource (`"payload"`), XOR-decrypts it with an LCG
 //! keystream, decompresses it, `Assembly.Load`s the inner image and invokes its
@@ -9,7 +9,7 @@
 //!
 //! This pass reverses that transform statically, without running the stub:
 //!
-//! 1. [`recognize`] matches the loader by its *call sequence* (not exact IL
+//! 1. `recognize` matches the loader by its *call sequence* (not exact IL
 //!    offsets): a static entry point whose body calls
 //!    `GetManifestResourceStream(<name>)`, constructs a `DeflateStream`, calls
 //!    `Assembly.Load`, and `Invoke`s the loaded entry point. The string fed to
@@ -17,7 +17,7 @@
 //!    recover the keystream `key` from the loader's in-place decrypt loop, when
 //!    the seed is a readable `ldc.i4` literal.
 //! 2. [`unpack`] pulls those embedded bytes, **XOR-decrypts** them with the
-//!    recovered `key` via the [`lcg_decrypt`] keystream ([`super::vm::isa`]'s own
+//!    recovered `key` via the `lcg_decrypt` keystream (`vm::isa`'s own
 //!    model of the format, no hao-obf dependency), then raw-INFLATEs the result
 //!    (no zlib/gzip framing, matching .NET's `DeflateStream`), parses it as a
 //!    [`Module`] and *replaces the current module with it*.

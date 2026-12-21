@@ -4,9 +4,9 @@
 //! This is the Mono counterpart to `hao-godot`: the method-binding machinery
 //! ([`Binding`](hao_runtime::binding::Binding) and its typed call surface)
 //! lives in [`hao_runtime::binding`] and works for both CoreCLR and Mono, so
-//! this crate adds only the Unity-specific parts — a [`UnityType`](unity::UnityType)
+//! this crate adds only the Unity-specific parts — a [`UnityType`]
 //! registry, typed wrappers for common `UnityEngine` types, and field
-//! convenience ([`FieldOf`](field::FieldOf)) over [`hao_runtime::memory::Field`],
+//! convenience ([`FieldOf`]) over [`hao_runtime::memory::Field`],
 //! and texture readback ([`Sprite::read_rgba`](unity::Sprite::read_rgba)) for
 //! pulling a game's (usually GPU-only) images back to the CPU.
 //!

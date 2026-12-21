@@ -100,7 +100,7 @@ pub struct VmReport {
     /// Where the run stopped: the first instruction that couldn't be
     /// interpreted, in the innermost frame (its callers stop because it did).
     pub stop: Option<Box<StopSite>>,
-    /// Set when a [`Purity::Strict`](crate::Purity::Strict) run stopped on a
+    /// Set when a [`Purity::Strict`] run stopped on a
     /// call whose result or effect isn't the run's own.
     pub impurity: Option<Box<Impurity>>,
 }
@@ -260,7 +260,7 @@ pub enum VmError {
     /// The method threw an exception it doesn't catch, described as
     /// `System.FormatException: bad input`.
     Threw(String),
-    /// A [`Purity::Strict`](crate::Purity::Strict) run reached a call whose
+    /// A [`Purity::Strict`] run reached a call whose
     /// result or effect isn't the run's own (see [`VmReport::impurity`]).
     Impure(Impurity),
 }

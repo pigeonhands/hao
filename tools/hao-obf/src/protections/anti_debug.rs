@@ -1,7 +1,7 @@
 //! The anti-debug protection (managed, pure IL).
 //!
 //! Injects a check into the module's static constructor (`<Module>::.cctor`,
-//! created if absent) that calls [`Environment.Exit`] when a managed debugger is
+//! created if absent) that calls `Environment.Exit` when a managed debugger is
 //! attached (`System.Diagnostics.Debugger.IsAttached`). The module initializer
 //! runs before any of the module's code, so the check happens at startup.
 //!

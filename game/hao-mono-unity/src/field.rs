@@ -8,7 +8,7 @@
 //! (`f.bind(rt, obj)?.set(value)`) instead of hand-picking `read_u32` /
 //! `write_u32` against a raw offset.
 //!
-//! Declare one with the [`field!`](crate::field) macro, naming the declaring
+//! Declare one with the [`field!`](crate::field!) macro, naming the declaring
 //! type by a [`UnityType`](crate::unity::UnityType) (or any
 //! [`hao::TypeRegistry`]) variant:
 //!
@@ -37,7 +37,7 @@ use hao_runtime::memory::Field;
 use hao_runtime::{Result, Runtime};
 
 /// An instance field named by its declaring type, resolved to a byte offset on
-/// first use and cached. Declare these with [`field!`](crate::field).
+/// first use and cached. Declare these with [`field!`](crate::field!).
 pub struct FieldOf<T> {
     /// The assembly the declaring type lives in, e.g. `"UnityEngine.CoreModule"`.
     pub assembly: &'static str,
@@ -53,7 +53,7 @@ pub struct FieldOf<T> {
 
 impl<T: Copy> FieldOf<T> {
     /// A field that isn't resolved yet; usable in a `static`. Prefer the
-    /// [`field!`](crate::field) macro, which fills `assembly`/`type_name` from a
+    /// [`field!`](crate::field!) macro, which fills `assembly`/`type_name` from a
     /// [`hao::TypeRegistry`] variant.
     pub const fn new(assembly: &'static str, type_name: &'static str, field: &'static str) -> Self {
         Self {

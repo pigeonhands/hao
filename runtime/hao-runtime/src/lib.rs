@@ -322,7 +322,7 @@ impl Runtime {
 
     /// Resolves a well-known corlib method to a native-callable pointer,
     /// deriving the type name, method name and overload arity from the
-    /// [`WellKnownMethod`](hao::dotnet::entries::well_known::WellKnownMethod)
+    /// [`WellKnownMethod`]
     /// vocabulary instead of raw strings.
     ///
     /// On CoreCLR the method is found in the loaded `System.Private.CoreLib`;
@@ -585,7 +585,7 @@ impl Runtime {
     /// Unlike the raw [`invoke`](Self::invoke), which packs every argument into
     /// integer slots, this dispatches through a correctly typed `extern "C"`
     /// function, so `f32`/`f64` arguments are passed in floating-point registers
-    /// and the return type can be any [`ClrAbi`] type. See the [`call`](crate::call)
+    /// and the return type can be any [`ClrAbi`] type. See the [`call`]
     /// module for the marshalled types and their limits.
     ///
     /// ```no_run

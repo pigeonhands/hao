@@ -1,7 +1,7 @@
 //! The anti-tamper protection (cross-platform tamper detection).
 //!
 //! A FNV-1a-64 hash of the written image is appended as a self-describing frame
-//! trailer (see [`trailer`](super::trailer)) past the last section, which the
+//! trailer (see `trailer`) past the last section, which the
 //! CLR loader ignores. An injected check runs from the module constructor: it
 //! reads the assembly's own file, locates its own frame, hashes the body before
 //! it, and exits if the hash does not match. Pure managed BCL

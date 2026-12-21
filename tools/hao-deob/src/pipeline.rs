@@ -312,7 +312,7 @@ impl Pipeline {
         self.deobfuscators.iter().map(|r| r.deobfuscator.name())
     }
 
-    /// Sets the pipeline re-run ceiling (default [`DEFAULT_MAX_ROUNDS`]). The
+    /// Sets the pipeline re-run ceiling (default `DEFAULT_MAX_ROUNDS`). The
     /// pipeline re-runs the whole detect→deobfuscate→cleanup sequence until a
     /// full round changes nothing, bounded by this many rounds so a hostile or
     /// oscillating input cannot loop forever. `0` is treated as `1`.

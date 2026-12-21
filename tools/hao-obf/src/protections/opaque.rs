@@ -16,7 +16,7 @@
 //! ```
 //!
 //! A distinct predicate **form** is chosen per site from a small catalogue (see
-//! [`Form`]): some always-true (`brtrue` taken), some always-false (`brfalse`
+//! `Form`): some always-true (`brtrue` taken), some always-false (`brfalse`
 //! taken). Every form is a *value-agnostic* identity — it holds for all 32-bit
 //! `x` under two's-complement wrapping (`x | 1` is odd; `x*(x+1)` and `x*x + x`
 //! are even) — so the branch is invariant at runtime regardless of the actual

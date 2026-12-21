@@ -2,7 +2,7 @@
 //! each one, and progress reporting.
 //!
 //! A run builds a [`Context`] around the module and a seeded
-//! [`Random`](crate::rng::Random), then applies each protection in turn. Each
+//! [`Random`], then applies each protection in turn. Each
 //! protection draws from its own named RNG stream, so adding or reordering
 //! protections does not disturb another's choices.
 

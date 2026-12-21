@@ -6,7 +6,7 @@ use crate::emul::Fault;
 /// Executes one instruction's default semantics over the machine state (`emu`)
 /// and the run context (`ctx`), returning the [`Step`] the driver takes next.
 /// This is the single opcode-semantics core shared by the concrete driver
-/// ([`run`]) and, later, the abstract emulator — a `Bail` is the "couldn't
+/// (`run`) and, later, the abstract emulator — a `Bail` is the "couldn't
 /// evaluate; abandon the run" (`None`-is-a-bail) contract.
 pub fn builtin_step(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Step {
     builtin_step_inner(insn, emu, ctx).unwrap_or(Step::Bail)
