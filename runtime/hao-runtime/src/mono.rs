@@ -7,6 +7,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+use hao::dotnet::signature::PrimitiveType;
 use native::Library;
 
 use crate::error::{cstring, Error, Result};
@@ -912,38 +913,40 @@ impl Mono {
     }
 }
 
-/// The `System.*` name of a C# keyword alias (`int` → `System.Int32`), or the
-/// name unchanged. Lets callers spell parameter types either way.
-fn canonical_type_name(name: &str) -> &str {
+/// The primitive a parameter type name spells: by its `System` name
+/// (`System.Int32`) or its C# keyword (`int`, `nint`), and `intptr`/`uintptr`
+/// for the native integers. `None` for any other name.
+fn primitive_named(name: &str) -> Option<PrimitiveType> {
     match name {
-        "bool" => "System.Boolean",
-        "byte" => "System.Byte",
-        "sbyte" => "System.SByte",
-        "char" => "System.Char",
-        "short" => "System.Int16",
-        "ushort" => "System.UInt16",
-        "int" => "System.Int32",
-        "uint" => "System.UInt32",
-        "long" => "System.Int64",
-        "ulong" => "System.UInt64",
-        "float" => "System.Single",
-        "double" => "System.Double",
-        "string" => "System.String",
-        "object" => "System.Object",
-        "intptr" | "nint" => "System.IntPtr",
-        "uintptr" | "nuint" => "System.UIntPtr",
-        other => other,
+        "intptr" => return Some(PrimitiveType::I),
+        "uintptr" => return Some(PrimitiveType::U),
+        _ => {}
+    }
+    match name.strip_prefix("System.") {
+        Some(clr_name) => PrimitiveType::from_clr_name(clr_name)
+            .filter(|primitive| primitive.clr_name() == Some(clr_name)),
+        None => PrimitiveType::from_clr_name(name).filter(|primitive| primitive.keyword() == name),
+    }
+}
+
+/// Whether two parameter type names name the same type: the same primitive
+/// however each spells it (`int`, `System.Int32`), or else the same name.
+fn same_type_name(a: &str, b: &str) -> bool {
+    match (primitive_named(a), primitive_named(b)) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => a == b,
+        (Some(_), None) | (None, Some(_)) => false,
     }
 }
 
 /// Whether a method's parameter types (`actual`, as Mono names them) start
-/// with `leading`, comparing through [`canonical_type_name`].
+/// with `leading`, comparing through [`same_type_name`].
 fn params_match(actual: &[String], leading: &[&str]) -> bool {
     leading.len() <= actual.len()
         && actual
             .iter()
             .zip(leading)
-            .all(|(a, l)| canonical_type_name(a) == canonical_type_name(l))
+            .all(|(a, l)| same_type_name(a, l))
 }
 
 #[cfg(test)]
@@ -971,6 +974,11 @@ mod tests {
         // Aliases resolve either way round.
         let ints = names(&["int", "System.Int32"]);
         assert!(params_match(&ints, &["System.Int32", "int"]));
+        let natives = names(&["System.IntPtr", "System.UIntPtr", "System.Object"]);
+        assert!(params_match(&natives, &["nint", "uintptr", "object"]));
+        // Only a keyword or a `System` name spells a primitive.
+        assert!(!params_match(&names(&["Game.Int32"]), &["int"]));
+        assert!(!params_match(&names(&["Int32"]), &["int"]));
         // Asking for more parameters than the method has never matches.
         assert!(!params_match(&names(&["int"]), &["int", "int"]));
     }
