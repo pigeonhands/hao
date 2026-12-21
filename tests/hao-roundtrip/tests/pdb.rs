@@ -119,7 +119,7 @@ fn hao_reads_back_the_pdb_it_wrote() {
     // One local scope over MethodDef rid 1 (the only method).
     let scopes = pdb.local_scopes();
     assert_eq!(scopes.len(), 1);
-    assert_eq!(scopes[0].method, MethodTableOffset(1));
+    assert_eq!(scopes[0].method, MethodTableOffset::new(1));
     assert_eq!((scopes[0].start_offset, scopes[0].length), (0, 3));
 
     // The local's slot and name read back through the #Strings heap.

@@ -12,11 +12,7 @@ use crate::{
     dotnet::{
         entries::*,
         md::{
-            streams::tables_stream::{
-                coded_tokens::*,
-                metadata::{TableRowCount, TableRows},
-                *,
-            },
+            streams::tables_stream::{coded_tokens::*, *},
             MDStreamFlags,
         },
     },
@@ -54,7 +50,7 @@ impl<'m> ModuleWriter<'m> {
             self.field_data.extend_from_slice(&data);
             self.rows.field_rva.push(FieldRVATableRow {
                 rva,
-                field: FieldTableOffset(rid),
+                field: FieldTableOffset::new(rid),
             });
         }
 
@@ -83,50 +79,8 @@ impl<'m> ModuleWriter<'m> {
         Ok(())
     }
 
-    fn table_rows(&self) -> TableRows {
-        let r = &self.rows;
-        let c = |n: usize| TableRowCount(n as u32);
-        TableRows {
-            module: c(r.module.len()),
-            type_ref: c(r.type_ref.len()),
-            type_def: c(r.type_def.len()),
-            field: c(r.field.len()),
-            method: c(r.method.len()),
-            param: c(r.param.len()),
-            interface_impl: c(r.interface_impl.len()),
-            member_ref: c(r.member_ref.len()),
-            constant: c(r.constant.len()),
-            custom_attribute: c(r.custom_attribute.len()),
-            field_marshal: c(r.field_marshal.len()),
-            decl_security: c(r.decl_security.len()),
-            class_layout: c(r.class_layout.len()),
-            field_layout: c(r.field_layout.len()),
-            stand_alone_sig: c(r.stand_alone_sig.len()),
-            event_map: c(r.event_map.len()),
-            event: c(r.event.len()),
-            property_map: c(r.property_map.len()),
-            property: c(r.property.len()),
-            method_semantics: c(r.method_semantics.len()),
-            method_impl: c(r.method_impl.len()),
-            module_ref: c(r.module_ref.len()),
-            type_spec: c(r.type_spec.len()),
-            impl_map: c(r.impl_map.len()),
-            field_rva: c(r.field_rva.len()),
-            assembly: c(r.assembly.len()),
-            assembly_ref: c(r.assembly_ref.len()),
-            file: c(r.file.len()),
-            exported_type: c(r.exported_type.len()),
-            manifest_resource: c(r.manifest_resource.len()),
-            nested_class: c(r.nested_class.len()),
-            generic_param: c(r.generic_param.len()),
-            method_spec: c(r.method_spec.len()),
-            generic_param_constraint: c(r.generic_param_constraint.len()),
-            ..Default::default()
-        }
-    }
-
     fn tables_stream(&self) -> Result<Vec<u8>> {
-        let rows = self.table_rows();
+        let rows = self.rows.table_rows();
         let coded = CodedTokenSizes::from_header(&rows);
         let mut flags = MDStreamFlags::empty();
         if self.strings.data.len() > 0xFFFF {
@@ -147,71 +101,7 @@ impl<'m> ModuleWriter<'m> {
             overflow: None,
         };
 
-        let r = &self.rows;
-        let mut valid = 0u64;
-        let mut counts = Vec::new();
-        macro_rules! tables {
-            ($($bit:literal => $field:ident),* $(,)?) => {
-                $(
-                    {
-                        // The advertised count is the real row count unless the
-                        // mid-build seam overrode it (an oversized/mismatched
-                        // count trick); the row bodies below are written as-is.
-                        let actual = r.$field.len() as u32;
-                        let advertised = self
-                            .row_count_overrides
-                            .get(&$bit)
-                            .copied()
-                            .unwrap_or(actual);
-                        if actual != 0 || advertised != 0 {
-                            valid |= 1 << $bit;
-                            counts.push(advertised);
-                        }
-                    }
-                )*
-                $(
-                    for row in &r.$field {
-                        row.write_row(&mut w);
-                    }
-                )*
-            };
-        }
-        tables! {
-            0x00 => module,
-            0x01 => type_ref,
-            0x02 => type_def,
-            0x04 => field,
-            0x06 => method,
-            0x08 => param,
-            0x09 => interface_impl,
-            0x0A => member_ref,
-            0x0B => constant,
-            0x0C => custom_attribute,
-            0x0D => field_marshal,
-            0x0E => decl_security,
-            0x0F => class_layout,
-            0x10 => field_layout,
-            0x11 => stand_alone_sig,
-            0x12 => event_map,
-            0x14 => event,
-            0x15 => property_map,
-            0x17 => property,
-            0x18 => method_semantics,
-            0x19 => method_impl,
-            0x1A => module_ref,
-            0x1B => type_spec,
-            0x1C => impl_map,
-            0x1D => field_rva,
-            0x20 => assembly,
-            0x23 => assembly_ref,
-            0x26 => file,
-            0x27 => exported_type,
-            0x28 => manifest_resource,
-            0x29 => nested_class,
-            0x2A => generic_param,
-            0x2B => method_spec,
-            0x2C => generic_param_constraint,
-        }
+        let (valid, counts) = self.rows.write_tables(&self.row_count_overrides, &mut w);
 
         if let Some(value) = w.overflow {
             // Readers size an index column from the target's row count alone,

@@ -168,7 +168,7 @@ impl<'m> ModuleWriter<'m> {
     ) -> Result<()> {
         if let Some(m) = impl_map {
             let import_name = self.string(&m.import_name)?;
-            let import_scope = ModuleRefTableOffset(self.module_refs.add(&m.scope));
+            let import_scope = ModuleRefTableOffset::new(self.module_refs.add(&m.scope));
             self.rows.impl_map.push(ImplMapTableRow {
                 mapping_flags: m.flags,
                 member_forwarded: CodedToken::new(target, rid),

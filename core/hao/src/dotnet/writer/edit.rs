@@ -1,4 +1,4 @@
-//! The mid-build metadata-edit seam: [`MetadataEdit`] and [`MetadataTable`].
+//! The mid-build metadata-edit seam: [`MetadataEdit`].
 //!
 //! After [`ModuleWriter`](super::ModuleWriter) assembles the table rows and
 //! heaps but before they are serialized, a [`WriterHook`](super::WriterHook)
@@ -8,174 +8,13 @@
 use std::collections::HashMap;
 
 use super::heaps::{BlobHeap, GuidHeap, StringsHeap};
-use super::tables::{ValidateCx, ValidateRow};
+use super::tables::ValidateCx;
 use super::{err, Rows};
 use crate::dotnet::md::streams::tables_stream::{coded_tokens::HasCustomAttributeToken, *};
 use crate::error::Result;
 
-macro_rules! metadata_tables {
-    ($(
-        $(#[$doc:meta])*
-        $variant:ident => $field:ident : $row:ty [ $rows_fn:ident, $rows_mut_fn:ident ] = $bit:literal
-    ),* $(,)?) => {
-        /// One of the metadata tables hao writes, used to target a table through
-        /// the mid-build [`MetadataEdit`] seam (e.g. to duplicate its last row or
-        /// override its advertised row count).
-        ///
-        /// This enum is `#[non_exhaustive]`: new tables may be added.
-        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-        #[non_exhaustive]
-        pub enum MetadataTable {
-            $($(#[$doc])* $variant),*
-        }
-
-        impl MetadataTable {
-            /// The table's bit position in the tables-stream `Valid` mask.
-            pub(super) fn bit(self) -> u8 {
-                match self { $(Self::$variant => $bit),* }
-            }
-        }
-
-        impl Rows {
-            pub(super) fn table_len(&self, table: MetadataTable) -> usize {
-                match table { $(MetadataTable::$variant => self.$field.len()),* }
-            }
-
-            /// Clones the last row of `table` and appends the copy. Returns the
-            /// new row count, or `None` when the table is empty.
-            pub(super) fn duplicate_last(&mut self, table: MetadataTable) -> Option<usize> {
-                match table {
-                    $(MetadataTable::$variant => {
-                        let row = self.$field.last()?.clone();
-                        self.$field.push(row);
-                        Some(self.$field.len())
-                    })*
-                }
-            }
-
-            /// Reorders `table` so its new row `i` is the old row `order[i]`,
-            /// then renumbers every column that indexes `table` so references
-            /// still reach the same rows.
-            pub(super) fn permute(&mut self, table: MetadataTable, order: &[usize]) {
-                match table { $(MetadataTable::$variant => apply_order(&mut self.$field, order)),* }
-                self.renumber_referrers(table, order);
-            }
-
-            /// Runs every row of every table through its per-column structural
-            /// checks (see [`MetadataEdit::validate`]).
-            fn validate_columns(&self, cx: &ValidateCx) -> Result<()> {
-                $(
-                    for row in &self.$field {
-                        row.validate_row(cx)?;
-                    }
-                )*
-                Ok(())
-            }
-        }
-
-        impl MetadataEdit<'_> {
-            $(
-                #[doc = concat!(
-                    "The assembled `", stringify!($variant),
-                    "` table rows, read-only."
-                )]
-                pub fn $rows_fn(&self) -> &[$row] {
-                    &self.rows.$field
-                }
-
-                #[doc = concat!(
-                    "The assembled `", stringify!($variant),
-                    "` table rows as a mutable `Vec`, for arbitrary push/pop/edit."
-                )]
-                ///
-                /// This is the raw row store: edits are written verbatim with no
-                /// re-validation or fix-up. Heap offsets and coded tokens you
-                /// write must be valid, and if you add or reorder rows in a
-                /// sorted table either restore its order with
-                /// [`sort_table`](Self::sort_table) or clear its sort bit with
-                /// [`set_sorted(table, false)`](Self::set_sorted). Call
-                /// [`validate`](Self::validate) to catch accidental corruption.
-                pub fn $rows_mut_fn(&mut self) -> &mut Vec<$row> {
-                    &mut self.rows.$field
-                }
-            )*
-        }
-    };
-}
-
-metadata_tables! {
-    /// Module: this module's name and MVID.
-    Module => module: ModulesTableRow [module_rows, module_rows_mut] = 0x00,
-    /// TypeRef: references to types in other modules/assemblies.
-    TypeRef => type_ref: TypeRefTableRow [type_ref_rows, type_ref_rows_mut] = 0x01,
-    /// TypeDef: types defined in this module.
-    TypeDef => type_def: TypeDefTableRow [type_def_rows, type_def_rows_mut] = 0x02,
-    /// Field: fields defined in this module.
-    Field => field: FieldTableRow [field_rows, field_rows_mut] = 0x04,
-    /// MethodDef: methods defined in this module.
-    Method => method: MethodTableRow [method_rows, method_rows_mut] = 0x06,
-    /// Param: parameter names and flags.
-    Param => param: ParamTableRow [param_rows, param_rows_mut] = 0x08,
-    /// InterfaceImpl: interfaces each type implements.
-    InterfaceImpl => interface_impl: InterfaceImplTableRow [interface_impl_rows, interface_impl_rows_mut] = 0x09,
-    /// MemberRef: references to members of other types.
-    MemberRef => member_ref: MemberRefTableRow [member_ref_rows, member_ref_rows_mut] = 0x0A,
-    /// Constant: default values of fields, params and properties.
-    Constant => constant: ConstantTableRow [constant_rows, constant_rows_mut] = 0x0B,
-    /// CustomAttribute: custom attributes.
-    CustomAttribute => custom_attribute: CustomAttributeTableRow [custom_attribute_rows, custom_attribute_rows_mut] = 0x0C,
-    /// FieldMarshal: native marshalling of fields and params.
-    FieldMarshal => field_marshal: FieldMarshalTableRow [field_marshal_rows, field_marshal_rows_mut] = 0x0D,
-    /// DeclSecurity: declarative security attributes.
-    DeclSecurity => decl_security: DeclSecurityTableRow [decl_security_rows, decl_security_rows_mut] = 0x0E,
-    /// ClassLayout: explicit packing and size of types.
-    ClassLayout => class_layout: ClassLayoutTableRow [class_layout_rows, class_layout_rows_mut] = 0x0F,
-    /// FieldLayout: explicit field offsets.
-    FieldLayout => field_layout: FieldLayoutTableRow [field_layout_rows, field_layout_rows_mut] = 0x10,
-    /// StandAloneSig: local variable and `calli` signatures.
-    StandAloneSig => stand_alone_sig: StandAloneSigTableRow [stand_alone_sig_rows, stand_alone_sig_rows_mut] = 0x11,
-    /// EventMap: which events each type owns.
-    EventMap => event_map: EventMapTableRow [event_map_rows, event_map_rows_mut] = 0x12,
-    /// Event: events.
-    Event => event: EventTableRow [event_rows, event_rows_mut] = 0x14,
-    /// PropertyMap: which properties each type owns.
-    PropertyMap => property_map: PropertyMapTableRow [property_map_rows, property_map_rows_mut] = 0x15,
-    /// Property: properties.
-    Property => property: PropertyTableRow [property_rows, property_rows_mut] = 0x17,
-    /// MethodSemantics: links accessors to events/properties.
-    MethodSemantics => method_semantics: MethodSemanticsTableRow [method_semantics_rows, method_semantics_rows_mut] = 0x18,
-    /// MethodImpl: explicit method overrides.
-    MethodImpl => method_impl: MethodImplTableRow [method_impl_rows, method_impl_rows_mut] = 0x19,
-    /// ModuleRef: referenced modules.
-    ModuleRef => module_ref: ModuleRefTableRow [module_ref_rows, module_ref_rows_mut] = 0x1A,
-    /// TypeSpec: constructed/instantiated type signatures.
-    TypeSpec => type_spec: TypeSpecTableRow [type_spec_rows, type_spec_rows_mut] = 0x1B,
-    /// ImplMap: P/Invoke mappings.
-    ImplMap => impl_map: ImplMapTableRow [impl_map_rows, impl_map_rows_mut] = 0x1C,
-    /// FieldRVA: RVAs of mapped field data.
-    FieldRVA => field_rva: FieldRVATableRow [field_rva_rows, field_rva_rows_mut] = 0x1D,
-    /// Assembly: this assembly's identity.
-    Assembly => assembly: AssemblyTableRow [assembly_rows, assembly_rows_mut] = 0x20,
-    /// AssemblyRef: referenced assemblies.
-    AssemblyRef => assembly_ref: AssemblyRefTableRow [assembly_ref_rows, assembly_ref_rows_mut] = 0x23,
-    /// File: files in the assembly.
-    File => file: FileTableRow [file_rows, file_rows_mut] = 0x26,
-    /// ExportedType: types forwarded/exported by this assembly.
-    ExportedType => exported_type: ExportedTypeTableRow [exported_type_rows, exported_type_rows_mut] = 0x27,
-    /// ManifestResource: embedded or linked resources.
-    ManifestResource => manifest_resource: ManifestResourceTableRow [manifest_resource_rows, manifest_resource_rows_mut] = 0x28,
-    /// NestedClass: nesting relationships.
-    NestedClass => nested_class: NestedClassTableRow [nested_class_rows, nested_class_rows_mut] = 0x29,
-    /// GenericParam: generic parameters.
-    GenericParam => generic_param: GenericParamTableRow [generic_param_rows, generic_param_rows_mut] = 0x2A,
-    /// MethodSpec: generic method instantiations.
-    MethodSpec => method_spec: MethodSpecTableRow [method_spec_rows, method_spec_rows_mut] = 0x2B,
-    /// GenericParamConstraint: constraints on generic parameters.
-    GenericParamConstraint => generic_param_constraint: GenericParamConstraintTableRow [generic_param_constraint_rows, generic_param_constraint_rows_mut] = 0x2C,
-}
-
 /// Rearranges `rows` so the new row `i` is the old row `order[i]`.
-fn apply_order<R>(rows: &mut Vec<R>, order: &[usize]) {
+pub(super) fn apply_order<R>(rows: &mut Vec<R>, order: &[usize]) {
     debug_assert_eq!(rows.len(), order.len());
     let mut old: Vec<Option<R>> = std::mem::take(rows).into_iter().map(Some).collect();
     rows.extend(order.iter().map(|&index| {
@@ -233,7 +72,7 @@ impl Rows {
     /// it: `CustomAttribute.Parent` for InterfaceImpl, DeclSecurity,
     /// GenericParam and GenericParamConstraint, and
     /// `GenericParamConstraint.Owner` for GenericParam.
-    fn renumber_referrers(&mut self, table: MetadataTable, order: &[usize]) {
+    pub(super) fn renumber_referrers(&mut self, table: MetadataTable, order: &[usize]) {
         let parent_tag = match table {
             MetadataTable::InterfaceImpl => HasCustomAttributeToken::InterfaceImpl,
             MetadataTable::DeclSecurity => HasCustomAttributeToken::DeclSecurity,
@@ -283,6 +122,25 @@ impl Rows {
             Module | TypeRef | TypeDef | Field | Method | Param | MemberRef | StandAloneSig
             | EventMap | Event | PropertyMap | Property | ModuleRef | TypeSpec | Assembly
             | AssemblyRef | File | ExportedType | ManifestResource | MethodSpec => return false,
+            FieldPtr
+            | MethodPtr
+            | ParamPtr
+            | EventPtr
+            | PropertyPtr
+            | EncLog
+            | EncMap
+            | AssemblyProcessor
+            | AssemblyOs
+            | AssemblyRefProcessor
+            | AssemblyRefOs
+            | Document
+            | MethodDebugInformation
+            | LocalScope
+            | LocalVariable
+            | LocalConstant
+            | ImportScope
+            | StateMachineMethod
+            | CustomDebugInformation => return false,
         };
         self.permute(table, &order);
         true
@@ -461,7 +319,7 @@ impl MetadataEdit<'_> {
     /// renumbering its column may have broken that order.
     fn resort_referrers(&mut self, table: MetadataTable) {
         for &referrer in Rows::referrers(table) {
-            if *self.sorted_mask & (1u64 << referrer.bit()) != 0 {
+            if *self.sorted_mask & (1u64 << referrer.number()) != 0 {
                 self.rows.sort_table(referrer);
                 self.resort_referrers(referrer);
             }
@@ -570,13 +428,13 @@ impl MetadataEdit<'_> {
     /// encode the rows; crossing the 65535-row boundary therefore makes the
     /// header inconsistent with the body and the image will generally not load.
     pub fn set_advertised_row_count(&mut self, table: MetadataTable, count: u32) {
-        self.row_count_overrides.insert(table.bit(), count);
+        self.row_count_overrides.insert(table.number(), count);
     }
 
     /// Removes a previous [`set_advertised_row_count`](Self::set_advertised_row_count)
     /// override for `table`, restoring the real row count.
     pub fn clear_advertised_row_count(&mut self, table: MetadataTable) {
-        self.row_count_overrides.remove(&table.bit());
+        self.row_count_overrides.remove(&table.number());
     }
 
     /// Appends an extra metadata stream named `name` carrying `bytes`, emitted
@@ -607,7 +465,7 @@ impl MetadataEdit<'_> {
     /// table whose rows are not in sorted order keeps the header honest; setting
     /// it for an unsorted table is the mismatch that trips naive parsers.
     pub fn set_sorted(&mut self, table: MetadataTable, sorted: bool) {
-        let bit = 1u64 << table.bit();
+        let bit = 1u64 << table.number();
         if sorted {
             *self.sorted_mask |= bit;
         } else {

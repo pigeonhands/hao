@@ -73,24 +73,22 @@ macro_rules! heap_columns {
     )*};
 }
 
-macro_rules! table_columns {
-    ($($t:ty => $table:ident),* $(,)?) => {$(
-        impl Column for $t {
-            fn write_column(&self, w: &mut RowWriter) {
-                w.sized(<$t>::table_offset_size(w.rows), self.0);
-            }
-        }
-        impl ValidateColumn for $t {
-            fn validate_column(&self, cx: &ValidateCx) -> Result<()> {
-                cx.table(MetadataTable::$table, self.0)
-            }
-        }
-        impl ValidateListColumn for $t {
-            fn validate_list_column(&self, cx: &ValidateCx) -> Result<()> {
-                cx.run_list(MetadataTable::$table, self.0)
-            }
-        }
-    )*};
+impl<T: MetadataTableRow> Column for TableIndex<T> {
+    fn write_column(&self, w: &mut RowWriter) {
+        w.sized(Self::table_offset_size(w.rows), self.0);
+    }
+}
+
+impl<T: MetadataTableRow> ValidateColumn for TableIndex<T> {
+    fn validate_column(&self, cx: &ValidateCx) -> Result<()> {
+        cx.table(T::TABLE, self.0)
+    }
+}
+
+impl<T: MetadataTableRow> ValidateListColumn for TableIndex<T> {
+    fn validate_list_column(&self, cx: &ValidateCx) -> Result<()> {
+        cx.run_list(T::TABLE, self.0)
+    }
 }
 
 macro_rules! flag_columns {
@@ -113,16 +111,6 @@ heap_columns!(
     BlobStreamOffset,
     BlobStreamOffsetTypeSpec,
     GuidStreamOffset
-);
-table_columns!(
-    TypeDefTableOffset => TypeDef,
-    FieldTableOffset => Field,
-    MethodTableOffset => Method,
-    ParamTableOffset => Param,
-    EventTableOffset => Event,
-    PropertyTableOffset => Property,
-    ModuleRefTableOffset => ModuleRef,
-    GenericParamTableOffset => GenericParam
 );
 flag_columns!(
     TypeAttributes,

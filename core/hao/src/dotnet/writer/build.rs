@@ -98,8 +98,8 @@ impl<'m> ModuleWriter<'m> {
                 name: self.string(&ty.name)?,
                 namespace: self.string(&ty.namespace)?,
                 extends,
-                field_list: FieldTableOffset(field_cursor),
-                method_list: MethodTableOffset(method_cursor),
+                field_list: FieldTableOffset::new(field_cursor),
+                method_list: MethodTableOffset::new(method_cursor),
             };
             self.rows.type_def.push(row);
             field_cursor += ty.fields.len() as u32;
@@ -144,7 +144,7 @@ impl<'m> ModuleWriter<'m> {
                 flags: m.flags,
                 name: self.string(&m.name)?,
                 signature,
-                param_list: ParamTableOffset(param_cursor),
+                param_list: ParamTableOffset::new(param_cursor),
             };
             self.rows.method.push(row);
             param_cursor += m.params.len() as u32;
@@ -201,14 +201,14 @@ impl<'m> ModuleWriter<'m> {
             if let Some(parent) = enclosing_types.get(&ty_entry.key()) {
                 let enclosing = self.type_def_rid(parent)?;
                 self.rows.nested_class.push(NestedClassTableRow {
-                    nested_class: TypeDefTableOffset(rid),
-                    enclosing_class: TypeDefTableOffset(enclosing),
+                    nested_class: TypeDefTableOffset::new(rid),
+                    enclosing_class: TypeDefTableOffset::new(enclosing),
                 });
             }
             for interface in &ty.interfaces {
                 let token = self.type_def_or_ref(&interface.interface)?;
                 self.rows.interface_impl.push(InterfaceImplTableRow {
-                    class: TypeDefTableOffset(rid),
+                    class: TypeDefTableOffset::new(rid),
                     interface: token,
                 });
                 let impl_rid = self.rows.interface_impl.len() as u32;
@@ -222,12 +222,12 @@ impl<'m> ModuleWriter<'m> {
                 self.rows.class_layout.push(ClassLayoutTableRow {
                     packing_size: layout.packing_size,
                     class_size: layout.class_size,
-                    parent: TypeDefTableOffset(rid),
+                    parent: TypeDefTableOffset::new(rid),
                 });
             }
             for method_impl in &ty.method_impls {
                 let row = MethodImplTableRow {
-                    class: TypeDefTableOffset(rid),
+                    class: TypeDefTableOffset::new(rid),
                     method_body: self.method_def_or_ref(&method_impl.body)?,
                     method_declaration: self.method_def_or_ref(&method_impl.declaration)?,
                 };
@@ -235,14 +235,14 @@ impl<'m> ModuleWriter<'m> {
             }
             if let Some(first) = ty.properties.first() {
                 self.rows.property_map.push(PropertyMapTableRow {
-                    parent: TypeDefTableOffset(rid),
-                    property_list: PropertyTableOffset(self.properties.get(first).unwrap()),
+                    parent: TypeDefTableOffset::new(rid),
+                    property_list: PropertyTableOffset::new(self.properties.get(first).unwrap()),
                 });
             }
             if let Some(first) = ty.events.first() {
                 self.rows.event_map.push(EventMapTableRow {
-                    parent: TypeDefTableOffset(rid),
-                    event_list: EventTableOffset(self.events.get(first).unwrap()),
+                    parent: TypeDefTableOffset::new(rid),
+                    event_list: EventTableOffset::new(self.events.get(first).unwrap()),
                 });
             }
             for s in &ty.security {
@@ -261,7 +261,7 @@ impl<'m> ModuleWriter<'m> {
             if let Some(offset) = f.offset {
                 self.rows.field_layout.push(FieldLayoutTableRow {
                     offset,
-                    field: FieldTableOffset(rid),
+                    field: FieldTableOffset::new(rid),
                 });
             }
             if let Some(data) = &f.initial_value {
@@ -316,7 +316,7 @@ impl<'m> ModuleWriter<'m> {
             for (semantic, method) in semantics {
                 self.rows.method_semantics.push(MethodSemanticsTableRow {
                     semantic,
-                    method: MethodTableOffset(self.method_rid(method)?),
+                    method: MethodTableOffset::new(self.method_rid(method)?),
                     association,
                 });
             }
@@ -352,7 +352,7 @@ impl<'m> ModuleWriter<'m> {
             for (semantic, method) in semantics {
                 self.rows.method_semantics.push(MethodSemanticsTableRow {
                     semantic,
-                    method: MethodTableOffset(self.method_rid(method)?),
+                    method: MethodTableOffset::new(self.method_rid(method)?),
                     association,
                 });
             }
@@ -368,7 +368,7 @@ impl<'m> ModuleWriter<'m> {
                 self.rows
                     .generic_param_constraint
                     .push(GenericParamConstraintTableRow {
-                        owner: GenericParamTableOffset(rid),
+                        owner: GenericParamTableOffset::new(rid),
                         constraint: token,
                     });
                 let constraint_rid = self.rows.generic_param_constraint.len() as u32;

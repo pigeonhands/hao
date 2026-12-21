@@ -16,12 +16,14 @@ mod pdb;
 mod pe_layout;
 mod preserve;
 mod references;
+mod rows;
 #[cfg(feature = "signing")]
 mod signing;
 mod tables;
 mod tokens;
 
-pub use edit::{MetadataEdit, MetadataTable};
+pub use crate::dotnet::md::streams::tables_stream::MetadataTable;
+pub use edit::MetadataEdit;
 pub use hooks::{
     DecoyStreamHook, ShadowHeapHook, ShadowHeapKind, ShrinkDataDirectoriesHook, UnsortedTablesHook,
     DROP_CLR_HEADER_DIRECTORIES,
@@ -37,9 +39,10 @@ use metadata::{pad4, serialize_metadata_root};
 use std::collections::HashMap;
 
 use heaps::*;
+use rows::Rows;
 
 use crate::{
-    dotnet::{entries::*, md::streams::tables_stream::*},
+    dotnet::entries::*,
     error::{HaoError, Result},
     Module,
 };
@@ -89,44 +92,6 @@ impl<T> Rids<T> {
         }
         Ok(self.add(entry))
     }
-}
-
-#[derive(Default)]
-struct Rows {
-    module: Vec<ModulesTableRow>,
-    type_ref: Vec<TypeRefTableRow>,
-    type_def: Vec<TypeDefTableRow>,
-    field: Vec<FieldTableRow>,
-    method: Vec<MethodTableRow>,
-    param: Vec<ParamTableRow>,
-    interface_impl: Vec<InterfaceImplTableRow>,
-    member_ref: Vec<MemberRefTableRow>,
-    constant: Vec<ConstantTableRow>,
-    custom_attribute: Vec<CustomAttributeTableRow>,
-    field_marshal: Vec<FieldMarshalTableRow>,
-    decl_security: Vec<DeclSecurityTableRow>,
-    class_layout: Vec<ClassLayoutTableRow>,
-    field_layout: Vec<FieldLayoutTableRow>,
-    stand_alone_sig: Vec<StandAloneSigTableRow>,
-    event_map: Vec<EventMapTableRow>,
-    event: Vec<EventTableRow>,
-    property_map: Vec<PropertyMapTableRow>,
-    property: Vec<PropertyTableRow>,
-    method_semantics: Vec<MethodSemanticsTableRow>,
-    method_impl: Vec<MethodImplTableRow>,
-    module_ref: Vec<ModuleRefTableRow>,
-    type_spec: Vec<TypeSpecTableRow>,
-    impl_map: Vec<ImplMapTableRow>,
-    field_rva: Vec<FieldRVATableRow>,
-    assembly: Vec<AssemblyTableRow>,
-    assembly_ref: Vec<AssemblyRefTableRow>,
-    file: Vec<FileTableRow>,
-    exported_type: Vec<ExportedTypeTableRow>,
-    manifest_resource: Vec<ManifestResourceTableRow>,
-    nested_class: Vec<NestedClassTableRow>,
-    generic_param: Vec<GenericParamTableRow>,
-    method_spec: Vec<MethodSpecTableRow>,
-    generic_param_constraint: Vec<GenericParamConstraintTableRow>,
 }
 
 pub(super) struct ModuleWriter<'m> {
