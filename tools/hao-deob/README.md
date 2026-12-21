@@ -114,10 +114,11 @@ defeats it. hao-deob takes no non-dev dependency on hao-obf.
       stack VM with the same bytecode format. It then statically reads the `.cctor` to recover the
       bytecode blob + LCG keystream (`engine::vm::model::recover_lcg` — seed *and* recurrence), the
       opcode-tag permutation (`OpMap`), the per-method entry offsets, and the method/field/string
-      tables, recovers the **per-build operand cipher** — the three XOR keys (`u16`/`i32`/`i64`) that
+      tables (from element stores or from `FieldRVA` initial data), recovers the **per-build operand cipher** — the three XOR keys (`u16`/`i32`/`i64`) that
       mask every slot index, immediate, branch target and `switch` count — from the `ldc` literals
       baked into the interpreter's own byte readers, and recovers **what each opcode means** by
-      analysing the dispatch `switch` and handler bodies (`engine::vm::model`): the decoder is driven
+      analysing the dispatch `switch` and handler bodies (`engine::vm::model`), along with the length
+      of the frame header in front of each method's bytecode: the decoder is driven
       by the recovered semantics rather than a hardcoded opcode numbering, so a VM that orders or
       writes its handlers differently is decoded correctly where a fixed table would mis-decode it.
       It then decrypts and decodes each method with hao-deob's **own** reverse-engineered decoder
@@ -268,7 +269,8 @@ The shared generic engine (unpack → decrypt → the block fixpoint → proxy-i
 what every built-in protector runs, and the `Pipeline` applies that block fixpoint
 (`simplify_methods`) as a per-round cleanup so even an undetected module is tidied. VM
 devirtualization is not part of this engine: the `vm-devirt` built-in recognizes a VM interpreter
-structurally and detects/cleans up on its own, so it runs stand-alone on any VM-shaped module.
+structurally and detects/cleans up on its own, so it runs stand-alone on any VM-shaped module (and
+the hao-obf strategy runs it first, so the engine sees the real method bodies).
 
 ### Recovering original names
 

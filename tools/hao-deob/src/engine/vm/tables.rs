@@ -8,7 +8,9 @@ use crate::prelude::*;
 use hao::dotnet::entries::{Entry, TypeDef};
 use hao::dotnet::il::Const;
 use hao::dotnet::signature::TypeSig;
-use hao::prelude::well_known::{SystemReflectionType, SystemType};
+use hao::prelude::well_known::{
+    RuntimeHelpersMethod, SystemReflectionType, SystemType, WellKnownMethod,
+};
 
 /// What role an array-field's element type assigns the field. Classifies by the
 /// element type — primitive encoding *or* named `Class`/`ValueType` — so it holds
@@ -178,7 +180,7 @@ fn trailing_xor_const(instrs: &[Instruction]) -> Option<Const> {
 /// The slice of `.cctor` instructions that fills the array stored into static
 /// field `field_name`: from just after the array's `newarr` up to (not
 /// including) its `stsfld`. Each table is built `newarr …; (dup; …; stelem)*;
-/// stsfld F`, and the one non-array region in between (the in-place `Code`
+/// stsfld F` or `newarr …; dup; ldtoken data; call InitializeArray; stsfld F`, and the one non-array region in between (the in-place `Code`
 /// decrypt loop) contains no `newarr`, so the nearest preceding `newarr` always
 /// opens the right array.
 fn fill_region<'a>(instrs: &'a [Instruction], field_name: &str) -> Option<&'a [Instruction]> {
@@ -210,19 +212,47 @@ fn element_groups(region: &[Instruction]) -> Vec<&[Instruction]> {
         .collect()
 }
 
-/// Reads a `byte[]` table (`Code`, `OpMap`): the value in each group is the
-/// `ldc.i4` stored by `stelem.i1`.
+/// The bytes a fill region copies from a `FieldRVA` blob: the initial data of
+/// the field in `dup; ldtoken data; call RuntimeHelpers.InitializeArray`.
+fn initialized_bytes(region: &[Instruction]) -> Option<Vec<u8>> {
+    region.windows(2).find_map(|w| {
+        let initializes = w[1].callee()?.well_known_method()
+            == Some(WellKnownMethod::RuntimeHelpers(
+                RuntimeHelpersMethod::InitializeArray,
+            ));
+        match &w[0].operand {
+            Operand::Token(MemberToken::Field(data))
+                if initializes && w[0].opcode == OpCode::Ldtoken =>
+            {
+                data.get().initial_value.clone()
+            }
+            _ => None,
+        }
+    })
+}
+
+/// Reads a `byte[]` table (`Code`, `OpMap`): its `FieldRVA` data, or the
+/// `ldc.i4` that each group stores with `stelem.i1`.
 fn byte_array(instrs: &[Instruction], field: &str) -> Option<Vec<u8>> {
     let region = fill_region(instrs, field)?;
+    if let Some(bytes) = initialized_bytes(region) {
+        return Some(bytes);
+    }
     element_groups(region)
         .into_iter()
         .map(|g| group_i4(g).map(|v| v as u8))
         .collect()
 }
 
-/// Reads an `int[]` table (`Entries`).
+/// Reads an `int[]` table (`Entries`), from `FieldRVA` data or element stores.
 fn int_array(instrs: &[Instruction], field: &str) -> Option<Vec<i32>> {
     let region = fill_region(instrs, field)?;
+    if let Some(bytes) = initialized_bytes(region) {
+        let (values, []) = bytes.as_chunks::<4>() else {
+            return None;
+        };
+        return Some(values.iter().map(|v| i32::from_le_bytes(*v)).collect());
+    }
     element_groups(region).into_iter().map(group_i4).collect()
 }
 
@@ -307,4 +337,65 @@ fn recover_lcg_recurrence(instrs: &[Instruction], state: u16) -> Option<(u32, u3
             && stored_local(&w[5]) == Some(state))
         .then_some((a as u32, c as u32))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hao::prelude::*;
+
+    /// `F = new <element>[length] { … }`, filled by `fill`.
+    fn table(
+        module: &mut Module,
+        element: SystemType,
+        length: i32,
+        fill: impl FnOnce(&mut Emitter),
+    ) -> Vec<Instruction> {
+        let element = module.corlib_type(element).unwrap();
+        let field = Entry::new(Field::new(
+            FieldFlags::Static,
+            "F",
+            FieldSig {
+                ty: TypeSig::sz_array(TypeSig::INT32),
+            },
+        ));
+        Emitter::build(|e| {
+            e.ldc_i4(length).newarr(element);
+            fill(e);
+            e.stsfld(field).ret();
+        })
+        .instructions
+    }
+
+    #[test]
+    fn a_table_reads_the_same_from_element_stores_and_from_initial_data() {
+        let mut module = Module::new("T", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let values = [1i32, -2, 0x0102_0304];
+        let stored = table(&mut module, SystemType::Int32, 3, |e| {
+            for (i, value) in values.iter().enumerate() {
+                e.dup()
+                    .ldc_i4(i as i32)
+                    .ldc_i4(*value)
+                    .op(OpCode::Stelem_I4);
+            }
+        });
+        let initialize = module
+            .import_well_known_method(RuntimeHelpersMethod::InitializeArray)
+            .unwrap();
+        let mut data = Field::new(
+            FieldFlags::Static | FieldFlags::HasFieldRVA,
+            "D",
+            FieldSig { ty: TypeSig::INT32 },
+        );
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+        data.initial_value = Some(bytes.clone());
+        let data = Entry::new(data);
+        let initialized = table(&mut module, SystemType::Int32, 3, |e| {
+            e.dup().ldtoken(data).call(initialize);
+        });
+
+        assert_eq!(int_array(&stored, "F").unwrap(), values);
+        assert_eq!(int_array(&initialized, "F").unwrap(), values);
+        assert_eq!(byte_array(&initialized, "F").unwrap(), bytes);
+    }
 }
