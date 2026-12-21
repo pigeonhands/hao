@@ -16,10 +16,9 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
-use hao::dotnet::entries::{Entry, Field, MemberRefParent, Method, TypeDef, TypeDefOrRef};
+use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
 use hao::dotnet::il::{Const, Instruction, MemberToken, MethodBody, OpCode, Operand};
 use hao::dotnet::md::streams::tables_stream::FieldFlags;
-use hao::dotnet::signature::MemberRefSig;
 
 use crate::engine::access::field_externally_visible;
 use crate::engine::interp::{self, Host, ResourceProvider, StaticStore, VmOptions};
@@ -56,7 +55,7 @@ pub fn decrypt_trusting(module: &Module, protector_type: fn(&TypeDef) -> bool) -
     // Running the `.cctor`s fills the store; `incomplete` are the statics left by
     // a cctor that *bailed* partway (an unknown `brtrue`/unsupported op stops the
     // run with a partial store), whose values are not sound constants.
-    let incomplete = run_initializers(&methods, &mut statics, &resources);
+    let incomplete = run_initializers(module, &methods, &mut statics, &resources);
 
     // Static fields that are *not* invariant at runtime, so folding a read of
     // them to a cctor-time value would be stale: those reassigned at runtime
@@ -64,12 +63,12 @@ pub fn decrypt_trusting(module: &Module, protector_type: fn(&TypeDef) -> bool) -
     // elements are mutated (`stelem`/`ldelema`). Both folders below skip them.
     // A field left by an incomplete cctor is lumped in: it is folded only if its
     // declaring cctor ran to `ret` and no bailing cctor wrote it.
-    let mut written = runtime_written_statics(&methods);
+    let mut written = runtime_written_statics(module, &methods);
     written.extend(incomplete);
     // Another assembly may assign a visible static (unless it is readonly) or
     // write the elements of a visible array.
     let visible = externally_visible_statics(module, protector_type);
-    let mut array_mutated = runtime_mutated_array_statics(&methods);
+    let mut array_mutated = runtime_mutated_array_statics(module, &methods);
     array_mutated.extend(visible.iter().cloned());
     written.extend(
         visible
@@ -81,13 +80,20 @@ pub fn decrypt_trusting(module: &Module, protector_type: fn(&TypeDef) -> bool) -
     // cctor-only (effectively readonly) static scalars against the now populated
     // static store, before the call inlining — this turns field-keyed opaque
     // guards back into constant ones for the later control-flow simplification.
-    let pooled =
-        fold_static_array_reads(&methods, &mut statics, &resources, &written, &array_mutated);
+    let pooled = fold_static_array_reads(
+        module,
+        &methods,
+        &mut statics,
+        &resources,
+        &written,
+        &array_mutated,
+    );
     let scalars = fold_readonly_static_scalars(&methods, &mut statics, &resources, &written);
 
     let resolver = DecrypterResolver {
         statics: RefCell::new(statics),
         folded: Cell::new(0),
+        module,
         resources,
         unstable: written,
     };
@@ -114,7 +120,7 @@ pub fn decrypt_trusting(module: &Module, protector_type: fn(&TypeDef) -> bool) -
 /// or passed by-ref), so a field that is `ldsflda`'d at runtime is conservatively
 /// treated as mutable — otherwise a mutable field would be folded as readonly.
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
-fn runtime_written_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
+fn runtime_written_statics(module: &Module, methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
     let mut written: HashSet<Entry<Field>> = HashSet::new();
     for method in methods {
         let md = method.get();
@@ -125,7 +131,7 @@ fn runtime_written_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
             for insn in &body.instructions {
                 if matches!(insn.opcode, OpCode::Stsfld | OpCode::Ldsflda) {
                     if let Operand::Token(token) = &insn.operand {
-                        if let Some(f) = resolve_field(token) {
+                        if let Some(f) = token.resolve_field(module) {
                             written.insert(f);
                         }
                     }
@@ -149,7 +155,10 @@ fn runtime_written_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
 /// [`runtime_written_statics`]; this pass covers the orthogonal case where the
 /// field is never reassigned but the array object it points at is written into.
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
-fn runtime_mutated_array_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Field>> {
+fn runtime_mutated_array_statics(
+    module: &Module,
+    methods: &[Entry<Method>],
+) -> HashSet<Entry<Field>> {
     let mut mutated: HashSet<Entry<Field>> = HashSet::new();
     for method in methods {
         let md = method.get();
@@ -166,7 +175,7 @@ fn runtime_mutated_array_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Fie
                 body.instructions
                     .iter()
                     .filter(|insn| insn.opcode == OpCode::Ldsfld)
-                    .filter_map(static_field),
+                    .filter_map(|insn| static_field(module, insn)),
             );
             continue;
         };
@@ -195,7 +204,7 @@ fn runtime_mutated_array_statics(methods: &[Entry<Method>]) -> HashSet<Entry<Fie
                 }
                 for k in 0..push.max(0) as usize {
                     let slot = if k == 0 && insn.opcode == OpCode::Ldsfld {
-                        static_field(insn)
+                        static_field(module, insn)
                     } else {
                         None
                     };
@@ -246,52 +255,9 @@ fn externally_visible_statics(
 }
 
 /// The static field an `ldsfld`/`ldsflda` loads, if its operand resolves to one.
-fn static_field(insn: &Instruction) -> Option<Entry<Field>> {
+fn static_field(module: &Module, insn: &Instruction) -> Option<Entry<Field>> {
     match &insn.operand {
-        Operand::Token(token) => resolve_field(token),
-        _ => None,
-    }
-}
-
-/// The in-module [`FieldDef`](Field) a field token names, directly (`FieldDef`)
-/// or through a `MemberRef` on an in-module type — the form the IL of a generic
-/// type uses to reach its own static field (`stsfld !0 class Pool`1<!T>::Values`).
-///
-/// Write- and array-mutation detection keys on this resolved [`Entry<Field>`], so
-/// it matches the read-side folding (which the interpreter resolves the same
-/// way). Without it, a static written via a `MemberRef` was missed while a
-/// `FieldDef`-token read of the *same* field still folded — yielding a stale,
-/// cctor-time value. Mirrors `hao_vm::interp`'s own `field_of` (not public).
-fn resolve_field(token: &MemberToken) -> Option<Entry<Field>> {
-    match token {
-        MemberToken::Field(f) => Some(f.clone()),
-        MemberToken::MemberRef(r) => {
-            let r = r.get();
-            if !matches!(r.signature, MemberRefSig::Field(_)) {
-                return None;
-            }
-            let owner = member_ref_owner(&r.parent)?;
-            let owner = owner.get();
-            owner
-                .fields
-                .iter()
-                .find(|f| f.get().name == r.name)
-                .cloned()
-        }
-        _ => None,
-    }
-}
-
-/// The in-module type a `MemberRef`'s parent names: the type itself, or the
-/// generic definition behind an instantiation of it (`Pool`1<int>`). A type of
-/// another assembly is not one.
-fn member_ref_owner(parent: &MemberRefParent) -> Option<Entry<TypeDef>> {
-    match parent {
-        MemberRefParent::TypeDef(t) => Some(t.clone()),
-        MemberRefParent::TypeSpec(spec) => match spec.get().signature.type_def_or_ref()? {
-            TypeDefOrRef::TypeDef(t) => Some(t.clone()),
-            _ => None,
-        },
+        Operand::Token(token) => token.resolve_field(module),
         _ => None,
     }
 }
@@ -369,6 +335,7 @@ fn fold_readonly_static_scalars(
 /// reads were folded.
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 fn fold_static_array_reads(
+    module: &Module,
     methods: &[Entry<Method>],
     statics: &mut StaticStore,
     resources: &dyn ResourceProvider,
@@ -390,7 +357,7 @@ fn fold_static_array_reads(
                     if code[i].opcode == OpCode::Ldsfld
                         && matches!(code[i + 1].const_value(), Some(Const::I4(_)))
                         && is_int_ldelem(code[i + 2].opcode)
-                        && static_field(&code[i])
+                        && static_field(module, &code[i])
                             .is_none_or(|f| !written.contains(&f) && !array_mutated.contains(&f))
                     {
                         let synthetic = MethodBody {
@@ -466,6 +433,7 @@ fn is_int_ldelem(op: OpCode) -> bool {
 /// the store are not sound constants, and the caller never folds them.
 #[allow(clippy::mutable_key_type)] // Entry hashes by pointer identity; see `decrypt`.
 fn run_initializers(
+    module: &Module,
     methods: &[Entry<Method>],
     statics: &mut StaticStore,
     resources: &dyn ResourceProvider,
@@ -479,7 +447,7 @@ fn run_initializers(
             for insn in &body.instructions {
                 if insn.opcode == OpCode::Stsfld {
                     if let Operand::Token(token) = &insn.operand {
-                        incomplete.extend(resolve_field(token));
+                        incomplete.extend(token.resolve_field(module));
                     }
                 }
             }
@@ -546,6 +514,7 @@ impl DebugHook for CctorCompletion {
 struct DecrypterResolver<'a> {
     statics: RefCell<StaticStore>,
     folded: Cell<usize>,
+    module: &'a Module,
     resources: ModuleResources<'a>,
     /// Statics whose value at a call isn't the initialized one (written at
     /// runtime, by another assembly, or left by an incomplete `.cctor`).
@@ -567,7 +536,7 @@ impl inline::CallResolver for DecrypterResolver<'_> {
         // Nor one whose result depends on a static that changes at runtime.
         let reads_unstable = body.instructions.iter().any(|i| {
             i.opcode == OpCode::Ldsfld
-                && static_field(i).is_some_and(|f| self.unstable.contains(&f))
+                && static_field(self.module, i).is_some_and(|f| self.unstable.contains(&f))
         });
         if reads_unstable {
             return None;
@@ -662,13 +631,15 @@ mod tests {
         ));
 
         let methods = module.all_methods();
-        let written = runtime_written_statics(&methods);
+        let written = runtime_written_statics(&module, &methods);
         assert!(
             written.contains(&field),
             "a MemberRef stsfld must mark the resolved FieldDef as runtime-written"
         );
         // The resolver maps the MemberRef to that same FieldDef.
-        assert!(resolve_field(&token).is_some_and(|f| f.ptr_eq(&field)));
+        assert!(token
+            .resolve_field(&module)
+            .is_some_and(|f| f.ptr_eq(&field)));
     }
 
     fn void_method(name: &str, body: MethodBody) -> Method {
@@ -743,7 +714,7 @@ mod tests {
         let methods = module.all_methods();
         let mut statics = StaticStore::new();
         let resources = ModuleResources::new(&module);
-        let incomplete = run_initializers(&methods, &mut statics, &resources);
+        let incomplete = run_initializers(&module, &methods, &mut statics, &resources);
 
         assert!(
             incomplete.contains(&f),
@@ -783,7 +754,7 @@ mod tests {
         ));
 
         let methods = module.all_methods();
-        let written = runtime_written_statics(&methods);
+        let written = runtime_written_statics(&module, &methods);
         assert!(
             written.contains(&field),
             "ldsflda must mark the static as runtime-written"
@@ -818,7 +789,7 @@ mod tests {
         ));
 
         let methods = module.all_methods();
-        let mutated = runtime_mutated_array_statics(&methods);
+        let mutated = runtime_mutated_array_statics(&module, &methods);
         assert!(
             mutated.contains(&field),
             "stelem into a static array must mark it mutated"
@@ -853,7 +824,7 @@ mod tests {
         ));
 
         let methods = module.all_methods();
-        let mutated = runtime_mutated_array_statics(&methods);
+        let mutated = runtime_mutated_array_statics(&module, &methods);
         assert!(
             !mutated.contains(&field),
             "a read-only pool access must not be flagged mutated"
