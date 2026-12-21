@@ -1,10 +1,11 @@
 //! The primitive numeric types beside `Int32`, `Int64`, `UInt32` and `Byte`
-//! (which are in `method.rs`): `SByte`, `Int16`, `UInt16`, `UInt64`, `Double`
+//! (which are in `primitive.rs`): `SByte`, `Int16`, `UInt16`, `UInt64`, `Double`
 //! and `Single` formatting and parsing, the floating-point classification
 //! predicates, and `Boolean`'s. Overloads share a name, so a caller reading a
 //! call back tells them apart by its parameter types.
 
-use super::{SystemGlobalizationType, SystemType, WellKnownMethod};
+use super::super::{SystemGlobalizationType, SystemType};
+use super::WellKnownMethod;
 use crate::MethodRegistry;
 
 /// `SByte` formatting and parsing.

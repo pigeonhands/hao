@@ -6,7 +6,8 @@
 //! in what they return (`op_Explicit(decimal) → int`, `→ long`, …): a token
 //! is recognized by its return type too.
 
-use super::{SystemType, WellKnownMethod};
+use super::super::SystemType;
+use super::WellKnownMethod;
 use crate::MethodRegistry;
 
 /// `System.Decimal`: constructors, operators, the static arithmetic and
@@ -598,11 +599,11 @@ mod tests {
         let sig = DecimalMethod::op_Addition.method_sig(&mut module).unwrap();
         assert!(matches!(sig.ret, TypeSig::ValueType(_)), "{:?}", sig.ret);
         let field = module
-            .import_well_known_field(WellKnownField::Guid(super::super::GuidField::Empty))
+            .import_well_known_field(WellKnownField::Guid(super::super::super::GuidField::Empty))
             .unwrap();
         assert_eq!(
             field.well_known_field(),
-            Some(WellKnownField::Guid(super::super::GuidField::Empty))
+            Some(WellKnownField::Guid(super::super::super::GuidField::Empty))
         );
     }
 }

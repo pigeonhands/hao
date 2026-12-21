@@ -34,16 +34,6 @@ mod framework;
 mod method;
 pub use method::*;
 
-mod number_methods;
-pub use number_methods::*;
-
-mod reflection_emit_methods;
-mod runtime_methods;
-mod value_methods;
-pub use reflection_emit_methods::*;
-pub use runtime_methods::*;
-pub use value_methods::*;
-
 /// Whether the signature type `sig` is the registry type `ty`; the derived
 /// `matches_params` of a method registry compares named parameter types with
 /// it. See [`TypeSig::names_type`](crate::dotnet::signature::TypeSig::names_type).
