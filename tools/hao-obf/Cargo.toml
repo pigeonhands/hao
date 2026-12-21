@@ -35,6 +35,8 @@ body_encryption = []
 signing = ["hao/signing"]
 
 [dev-dependencies]
+# Enables `hao::testing` (run-under-dotnet helpers) for the integration tests.
+hao = { version = "0.0.25", path = "../../core/hao", features = ["testing"] }
 # For inspecting the written PE's COR20 header (strong-name flag) in tests.
 pewter = "0.0.14"
 # For asserting the compressor's embedded payload is encrypted (no longer a

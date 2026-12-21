@@ -2,8 +2,6 @@
 //! rebuilt at load, yet the program prints the same result under `dotnet`.
 #![cfg(feature = "body_encryption")]
 
-use std::process::Command;
-
 use hao::dotnet::il::OpCode;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
@@ -86,20 +84,9 @@ fn secret_module() -> Module {
     module
 }
 
-fn run_named(module: &Module, asm: &str, name: &str) -> Option<String> {
+fn run_named(module: &Module, asm: &str) -> Option<String> {
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{asm}.dll")), &data).unwrap();
-    std::fs::write(
-        dir.join(format!("{asm}.runtimeconfig.json")),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let out = Command::new("dotnet")
-        .arg(dir.join(format!("{asm}.dll")))
-        .output()
-        .ok()?;
+    let out = hao::testing::run_under_dotnet(&data, asm).ok()?;
     assert!(
         out.status.success(),
         "exe failed: {}",
@@ -175,8 +162,8 @@ fn body_encrypted_at_rest_and_runs_identically_under_dotnet() {
         "the obfuscated image has no plaintext marker IL (encrypted at rest)"
     );
 
-    let expected = run_named(&reference, "Enc", "enc_reference");
-    match (run_named(&module, "Enc", "enc_body"), expected) {
+    let expected = run_named(&reference, "Enc");
+    match (run_named(&module, "Enc"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want, "body-encrypted output matches the reference");
             let expected_second = 150i32.wrapping_add(MARKER);

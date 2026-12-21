@@ -329,33 +329,14 @@ fn hello() -> Module {
     module
 }
 
-fn has(cmd: &str) -> bool {
-    std::process::Command::new(cmd)
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
 /// Writes `bytes` as `Hello.dll` + runtimeconfig and runs it under CoreCLR,
 /// returning its stdout. `None` if `dotnet` isn't installed.
 fn run_coreclr(bytes: &[u8], name: &str) -> Option<String> {
-    if !has("dotnet") {
+    if !hao::testing::dotnet_available() {
         eprintln!("skipping: dotnet not installed");
         return None;
     }
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Hello.dll"), bytes).unwrap();
-    std::fs::write(
-        dir.join("Hello.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let out = std::process::Command::new("dotnet")
-        .arg(dir.join("Hello.dll"))
-        .output()
-        .expect("spawn dotnet");
+    let out = hao::testing::run_under_dotnet(bytes, "Hello").expect("spawn dotnet");
     assert!(
         out.status.success(),
         "{name} failed to run: {}",

@@ -1,8 +1,6 @@
 //! Interleaved MBA: a method with several arithmetic sites gets its expressions
 //! MBA-expanded and interleaved, yet the program prints the same under `dotnet`.
 
-use std::process::Command;
-
 use hao::dotnet::il::OpCode;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
@@ -92,20 +90,9 @@ fn four_site_module() -> Module {
     module
 }
 
-fn run_named(module: &Module, asm: &str, name: &str) -> Option<String> {
+fn run_named(module: &Module, asm: &str) -> Option<String> {
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{asm}.dll")), &data).unwrap();
-    std::fs::write(
-        dir.join(format!("{asm}.runtimeconfig.json")),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let out = Command::new("dotnet")
-        .arg(dir.join(format!("{asm}.dll")))
-        .output()
-        .ok()?;
+    let out = hao::testing::run_under_dotnet(&data, asm).ok()?;
     assert!(
         out.status.success(),
         "exe failed: {}",
@@ -134,7 +121,7 @@ fn f_was_transformed(module: &Module) -> bool {
 #[test]
 fn interleaved_method_runs_the_same_under_dotnet() {
     let reference = four_site_module();
-    let expected = run_named(&reference, "IMba", "imba_reference");
+    let expected = run_named(&reference, "IMba");
 
     // Several seeds exercise distinct interleavings; each must behave identically.
     for seed in [1u64, 42, 9999] {
@@ -146,7 +133,7 @@ fn interleaved_method_runs_the_same_under_dotnet() {
             .unwrap();
         assert!(f_was_transformed(&module), "F interleaved at seed {seed}");
 
-        match (run_named(&module, "IMba", "imba_obf"), expected.clone()) {
+        match (run_named(&module, "IMba"), expected.clone()) {
             (Some(got), Some(want)) => {
                 assert_eq!(got, want, "seed {seed}");
                 assert_eq!(got, "38\n-3\n", "seed {seed}");

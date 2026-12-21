@@ -1,8 +1,6 @@
 //! Reference proxy redirects static calls through generated forwarders, and the
 //! program still runs correctly under `dotnet`.
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::reference_proxy::{ProxyMode, ReferenceProxy};
@@ -77,15 +75,7 @@ fn proxied_executable_still_runs() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("proxy_run");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Hello.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Hello.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Hello.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Hello") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -128,15 +118,7 @@ fn delegate_mode_hides_static_calls_and_runs() {
     assert!(has_callvirt_forwarder, "forwarder invokes via the delegate");
 
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("proxy_delegate");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Hello.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Hello.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Hello.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Hello") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -312,15 +294,7 @@ fn instance_calls_run_through_proxy() {
     assert!(proxy_method_count(&module) >= 1);
 
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("proxy_instance");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Inst.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Inst.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Inst.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Inst") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };

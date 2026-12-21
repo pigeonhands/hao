@@ -2,8 +2,6 @@
 //! generic parameters and rewrites call sites to a method-spec; the program
 //! still runs under `dotnet`.
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::typescramble::{Aggression, TypeScramble};
@@ -370,20 +368,9 @@ fn holder_module() -> Module {
 
 /// Writes `module` as `asm` and runs it under dotnet, returning stdout (or
 /// `None` when dotnet is absent).
-fn run_module(module: &Module, asm: &str, name: &str) -> Option<String> {
+fn run_module(module: &Module, asm: &str) -> Option<String> {
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{asm}.dll")), &data).unwrap();
-    std::fs::write(
-        dir.join(format!("{asm}.runtimeconfig.json")),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let out = Command::new("dotnet")
-        .arg(dir.join(format!("{asm}.dll")))
-        .output()
-        .ok()?;
+    let out = hao::testing::run_under_dotnet(&data, asm).ok()?;
     assert!(
         out.status.success(),
         "exe failed: {}",
@@ -438,18 +425,7 @@ fn scrambled_program_still_runs() {
         .unwrap();
     let data = module.write().expect("write");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("scramble_run");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Scramble.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Scramble.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet")
-        .arg(dir.join("Scramble.dll"))
-        .output()
-    else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Scramble") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -537,8 +513,8 @@ fn max_scrambled_program_still_runs() {
         .obfuscate(&mut module)
         .unwrap();
     match (
-        run_module(&module, "Holder", "scramble_holder"),
-        run_module(&reference, "Holder", "scramble_holder_ref"),
+        run_module(&module, "Holder"),
+        run_module(&reference, "Holder"),
     ) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
@@ -588,10 +564,7 @@ fn aggressive_scrambled_program_still_runs() {
         .add_protection(TypeScramble::with_level(Aggression::Aggressive))
         .obfuscate(&mut module)
         .unwrap();
-    match (
-        run_module(&module, "Agg", "scramble_agg"),
-        run_module(&reference, "Agg", "scramble_agg_ref"),
-    ) {
+    match (run_module(&module, "Agg"), run_module(&reference, "Agg")) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "20\n");
@@ -609,8 +582,8 @@ fn moderate_scrambled_instance_method_still_runs() {
         .obfuscate(&mut module)
         .unwrap();
     match (
-        run_module(&module, "Widget", "scramble_widget"),
-        run_module(&reference, "Widget", "scramble_widget_ref"),
+        run_module(&module, "Widget"),
+        run_module(&reference, "Widget"),
     ) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);

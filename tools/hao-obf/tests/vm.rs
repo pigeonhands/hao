@@ -1,8 +1,6 @@
 //! VM virtualization: a method's body is replaced by a bytecode-interpreter
 //! stub, yet the program prints the same result when run under `dotnet`.
 
-use std::process::Command;
-
 use hao::dotnet::il::OpCode;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
@@ -153,20 +151,9 @@ fn sum_module() -> Module {
     module
 }
 
-fn run_named(module: &Module, asm: &str, name: &str) -> Option<String> {
+fn run_named(module: &Module, asm: &str) -> Option<String> {
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join(format!("{asm}.dll")), &data).unwrap();
-    std::fs::write(
-        dir.join(format!("{asm}.runtimeconfig.json")),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let out = Command::new("dotnet")
-        .arg(dir.join(format!("{asm}.dll")))
-        .output()
-        .ok()?;
+    let out = hao::testing::run_under_dotnet(&data, asm).ok()?;
     assert!(
         out.status.success(),
         "exe failed: {}",
@@ -219,8 +206,8 @@ fn virtualized_method_runs_the_same_under_dotnet() {
         .unwrap();
 
     // The protected program prints exactly what the original would.
-    let expected = run_named(&reference, "Vm", "vm_reference");
-    match (run_named(&module, "Vm", "vm_compute"), expected) {
+    let expected = run_named(&reference, "Vm");
+    match (run_named(&module, "Vm"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "25\n5\n");
@@ -240,8 +227,8 @@ fn virtualized_loop_runs_the_same_under_dotnet() {
     assert!(calls_haovm(&module));
 
     // A backward branch (the loop) survives virtualization.
-    let expected = run_named(&reference, "Sum", "vm_sum_reference");
-    match (run_named(&module, "Sum", "vm_sum"), expected) {
+    let expected = run_named(&reference, "Sum");
+    match (run_named(&module, "Sum"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "15\n");
@@ -423,8 +410,8 @@ fn virtualized_calls_run_the_same_under_dotnet() {
         "Make's newobj moved into the VM"
     );
 
-    let expected = run_named(&reference, "Calls", "vm_calls_reference");
-    match (run_named(&module, "Calls", "vm_calls"), expected) {
+    let expected = run_named(&reference, "Calls");
+    match (run_named(&module, "Calls"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "12\n5\n");
@@ -529,8 +516,8 @@ fn virtualized_static_field_runs_the_same_under_dotnet() {
         "Bump's static-field access moved into the VM"
     );
 
-    let expected = run_named(&reference, "VmSf", "vm_sf_reference");
-    match (run_named(&module, "VmSf", "vm_sf"), expected) {
+    let expected = run_named(&reference, "VmSf");
+    match (run_named(&module, "VmSf"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "5\n8\n");
@@ -662,8 +649,8 @@ fn virtualized_i64_runs_the_same_under_dotnet() {
         .unwrap();
     assert!(calls_haovm(&module), "Mix was virtualized");
 
-    let expected = run_named(&reference, "VmI64", "vm_i64_reference");
-    match (run_named(&module, "VmI64", "vm_i64"), expected) {
+    let expected = run_named(&reference, "VmI64");
+    match (run_named(&module, "VmI64"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want, "virtualized i64 output matches the reference");
             assert_eq!(got.lines().count(), 5, "five result lines");
@@ -900,8 +887,8 @@ fn virtualized_method_is_thread_safe_under_dotnet() {
 
     // No thrown exception escaped a worker (the process exited 0) and the single
     // printed value matches the unobfuscated reference.
-    let expected = run_named(&reference, "VmMt", "vm_mt_reference");
-    match (run_named(&module, "VmMt", "vm_mt"), expected) {
+    let expected = run_named(&reference, "VmMt");
+    match (run_named(&module, "VmMt"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want, "virtualized output matches the reference");
             assert_eq!(got.lines().count(), 1, "exactly one result line");
@@ -1020,8 +1007,8 @@ fn virtualized_stfld_runs_the_same_under_dotnet() {
     assert!(calls_haovm(&module));
 
     // The virtualized method writes and reads an instance field via the VM.
-    let expected = run_named(&reference, "Stfld", "vm_stfld_reference");
-    match (run_named(&module, "Stfld", "vm_stfld"), expected) {
+    let expected = run_named(&reference, "Stfld");
+    match (run_named(&module, "Stfld"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "12\n17\n");
@@ -1206,8 +1193,8 @@ fn virtualized_wide_signatures_run_the_same_under_dotnet() {
         .unwrap();
     assert!(calls_haovm(&module));
 
-    let expected = run_named(&reference, "Abi", "vm_abi_reference");
-    match (run_named(&module, "Abi", "vm_abi"), expected) {
+    let expected = run_named(&reference, "Abi");
+    match (run_named(&module, "Abi"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "41\n-31\n15\n107\nx\ny\n");
@@ -1410,8 +1397,8 @@ fn virtualized_floats_run_the_same_under_dotnet() {
         .unwrap();
     assert!(calls_haovm(&module));
 
-    let expected = run_named(&reference, "Float", "vm_float_reference");
-    match (run_named(&module, "Float", "vm_float"), expected) {
+    let expected = run_named(&reference, "Float");
+    match (run_named(&module, "Float"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want, "virtualized float output matches the reference");
             assert_eq!(got.lines().count(), 9, "nine result lines");
@@ -1588,8 +1575,8 @@ fn virtualized_reference_operands_run_the_same_under_dotnet() {
         .unwrap();
     assert!(calls_haovm(&module));
 
-    let expected = run_named(&reference, "VmRef", "vm_ref_reference");
-    match (run_named(&module, "VmRef", "vm_ref"), expected) {
+    let expected = run_named(&reference, "VmRef");
+    match (run_named(&module, "VmRef"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want, "virtualized reference-operand output matches");
             // IsNull(null)=1, IsNull(x)=0, NotNull(null)=0, NotNull(x)=1,
@@ -1715,8 +1702,8 @@ fn generic_type_methods_are_not_virtualized() {
         "Read in a generic type is left unvirtualized"
     );
 
-    let expected = run_named(&reference, "VmGen", "vm_gen_reference");
-    match (run_named(&module, "VmGen", "vm_gen"), expected) {
+    let expected = run_named(&reference, "VmGen");
+    match (run_named(&module, "VmGen"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "105\n");
@@ -1890,8 +1877,8 @@ fn base_call_is_not_virtualized() {
         "Derived.Who with a base call is left unvirtualized"
     );
 
-    let expected = run_named(&reference, "VmBase", "vm_base_reference");
-    match (run_named(&module, "VmBase", "vm_base"), expected) {
+    let expected = run_named(&reference, "VmBase");
+    match (run_named(&module, "VmBase"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "11\n");
@@ -2005,8 +1992,8 @@ fn narrow_field_access_is_not_virtualized() {
         "Read keeps its byte-field access (not virtualized)"
     );
 
-    let expected = run_named(&reference, "VmNarrow", "vm_narrow_reference");
-    match (run_named(&module, "VmNarrow", "vm_narrow"), expected) {
+    let expected = run_named(&reference, "VmNarrow");
+    match (run_named(&module, "VmNarrow"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "8\n12\n");
@@ -2143,8 +2130,8 @@ fn exception_through_vm_is_unwrapped_and_restores_sp() {
         .unwrap();
     assert!(calls_haovm(&module), "Caller was virtualized");
 
-    let expected = run_named(&reference, "VmThrow", "vm_throw_reference");
-    match (run_named(&module, "VmThrow", "vm_throw"), expected) {
+    let expected = run_named(&reference, "VmThrow");
+    match (run_named(&module, "VmThrow"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "2000\n");
@@ -2235,8 +2222,8 @@ fn uninitialized_local_is_typed_zero() {
         .unwrap();
     assert!(calls_haovm(&module), "Uninit was virtualized");
 
-    let expected = run_named(&reference, "VmInit", "vm_init_reference");
-    match (run_named(&module, "VmInit", "vm_init"), expected) {
+    let expected = run_named(&reference, "VmInit");
+    match (run_named(&module, "VmInit"), expected) {
         (Some(got), Some(want)) => {
             assert_eq!(got, want);
             assert_eq!(got, "5\n201\n");

@@ -3,8 +3,6 @@
 //! corrupted signature blocks execution. Cross-platform (validated on Linux).
 #![cfg(feature = "integrity")]
 
-use std::process::Command;
-
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::anti_tamper::AntiTamper;
@@ -63,19 +61,8 @@ fn obfuscated() -> Vec<u8> {
     obf.write(&module).expect("write with signature")
 }
 
-fn run(bytes: &[u8], name: &str) -> Option<(bool, String)> {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Integ.dll"), bytes).unwrap();
-    std::fs::write(
-        dir.join("Integ.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let out = Command::new("dotnet")
-        .arg(dir.join("Integ.dll"))
-        .output()
-        .ok()?;
+fn run(bytes: &[u8]) -> Option<(bool, String)> {
+    let out = hao::testing::run_under_dotnet(bytes, "Integ").ok()?;
     Some((
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -85,7 +72,7 @@ fn run(bytes: &[u8], name: &str) -> Option<(bool, String)> {
 #[test]
 fn untampered_runs() {
     let data = obfuscated();
-    match run(&data, "integ_ok") {
+    match run(&data) {
         Some((ok, stdout)) => {
             assert!(ok, "untampered signed exe should run");
             assert_eq!(stdout, "ok\n");
@@ -101,7 +88,7 @@ fn tampering_is_detected() {
     // signature no longer verifies against it.
     let n = data.len();
     data[n - 1] ^= 0xFF;
-    match run(&data, "integ_bad") {
+    match run(&data) {
         Some((_, stdout)) => assert_ne!(stdout, "ok\n", "tampered signed exe must not run Main"),
         None => eprintln!("skipping run: dotnet not installed"),
     }
@@ -139,7 +126,7 @@ fn both_obfuscated() -> Vec<u8> {
 #[test]
 fn both_protections_compose() {
     let data = both_obfuscated();
-    match run(&data, "both_ok") {
+    match run(&data) {
         Some((ok, stdout)) => {
             assert!(
                 ok,
@@ -158,7 +145,7 @@ fn both_protections_detect_tampering() {
     // body hash and the RSA signature are then over the wrong bytes, so neither
     // verify passes and Main never runs.
     data[512] ^= 0xFF;
-    match run(&data, "both_bad") {
+    match run(&data) {
         Some((_, stdout)) => assert_ne!(stdout, "ok\n", "tampered exe must not run Main"),
         None => eprintln!("skipping run: dotnet not installed"),
     }
