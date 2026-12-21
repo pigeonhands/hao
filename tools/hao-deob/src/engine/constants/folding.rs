@@ -28,6 +28,13 @@ pub(super) fn fold_readonly_static_scalars(
     let mut folded = 0usize;
     for method in methods {
         method.edit_body(|body| {
+            if !body
+                .instructions
+                .iter()
+                .any(|insn| loaded_static(insn).is_some_and(|f| !written.contains(f)))
+            {
+                return;
+            }
             let Ok(mut blocks) = Blocks::from_body(body) else {
                 return;
             };
@@ -35,15 +42,9 @@ pub(super) fn fold_readonly_static_scalars(
             for id in blocks.block_ids() {
                 let block = blocks.block_mut(id);
                 for insn in &mut block.instructions {
-                    if insn.opcode != OpCode::Ldsfld {
+                    // A field written at runtime isn't a constant.
+                    if loaded_static(insn).is_none_or(|f| written.contains(f)) {
                         continue;
-                    }
-                    let field = match &insn.operand {
-                        Operand::Token(MemberToken::Field(f)) => f.clone(),
-                        _ => continue,
-                    };
-                    if written.contains(&field) {
-                        continue; // mutated at runtime — not a constant
                     }
                     let synthetic = MethodBody {
                         instructions: vec![insn.clone(), Instruction::ret()],
@@ -96,6 +97,10 @@ pub(super) fn fold_static_array_reads(
     let mut folded = 0usize;
     for method in methods {
         method.edit_body(|body| {
+            // A read lies within one block, so in consecutive instructions.
+            if !body.instructions.windows(3).any(is_constant_index_read) {
+                return;
+            }
             let Ok(mut blocks) = Blocks::from_body(body) else {
                 return;
             };
@@ -105,9 +110,7 @@ pub(super) fn fold_static_array_reads(
                 let code = &mut block.instructions;
                 let mut i = 0;
                 while i + 2 < code.len() {
-                    if code[i].opcode == OpCode::Ldsfld
-                        && matches!(code[i + 1].const_value(), Some(Const::I4(_)))
-                        && is_int_ldelem(code[i + 2].opcode)
+                    if is_constant_index_read(&code[i..i + 3])
                         && static_field(module, &code[i])
                             .is_none_or(|f| !written.contains(&f) && !array_mutated.contains(&f))
                     {
@@ -147,6 +150,22 @@ pub(super) fn fold_static_array_reads(
         });
     }
     folded
+}
+
+/// The in-module static field `insn` loads, if it is an `ldsfld` of one.
+fn loaded_static(insn: &Instruction) -> Option<&Entry<Field>> {
+    match (insn.opcode, &insn.operand) {
+        (OpCode::Ldsfld, Operand::Token(MemberToken::Field(field))) => Some(field),
+        _ => None,
+    }
+}
+
+/// Whether `code` is `ldsfld <array>; ldc.i4 <index>; ldelem.<int>`.
+fn is_constant_index_read(code: &[Instruction]) -> bool {
+    matches!(code, [array, index, read]
+        if array.opcode == OpCode::Ldsfld
+            && matches!(index.const_value(), Some(Const::I4(_)))
+            && is_int_ldelem(read.opcode))
 }
 
 /// Whether `op` is an `ldelem` that pushes an `i32` (so its result can fold to

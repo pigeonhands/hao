@@ -18,43 +18,70 @@ use crate::engine::value::Value;
 /// arguments in parameter order (`this` first for instance methods).
 pub trait CallResolver {
     /// The value the call yields, or `None` if the callee isn't recognized.
+    /// Asked only about a callee [`may_resolve`](Self::may_resolve) accepts.
     fn resolve(&self, callee: &MemberToken, args: &[Value]) -> Option<Value>;
+
+    /// Whether [`resolve`](Self::resolve) may recognize `callee` at all, whatever
+    /// the arguments. A block with no such call is skipped, so a cheap `false`
+    /// saves tracking its values. `true` by default.
+    fn may_resolve(&self, _callee: &MemberToken) -> bool {
+        true
+    }
 }
 
 /// Inlines every resolvable call in `blocks`. Returns whether anything changed.
 pub fn inline_calls(blocks: &mut Blocks, resolver: &dyn CallResolver) -> bool {
+    inline_calls_counting(blocks, resolver) > 0
+}
+
+/// [`inline_calls`], returning how many calls were replaced.
+pub(crate) fn inline_calls_counting(blocks: &mut Blocks, resolver: &dyn CallResolver) -> usize {
     let num_locals = blocks.locals.len();
-    let mut changed = false;
+    let mut inlined = 0;
     for id in blocks.block_ids() {
+        // Values are tracked from the block's start up to the last call that
+        // could be replaced; a block without one needs no tracking.
+        let Some(last_candidate) = blocks[id]
+            .instructions
+            .iter()
+            .rposition(|insn| is_candidate(insn, resolver))
+        else {
+            continue;
+        };
         let block = blocks.block_mut(id);
         let mut e = Emulator::new(0, num_locals);
         let mut out = Vec::with_capacity(block.instructions.len());
-        let mut block_changed = false;
-        for insn in &block.instructions {
-            if matches!(insn.opcode, OpCode::Call | OpCode::Callvirt) {
-                if let Some((argc, result)) = try_resolve(&e, insn, resolver) {
-                    if let Some(load) = result.load_instruction() {
-                        // Discard the computed arguments, then push the constant.
-                        for _ in 0..argc {
-                            out.push(Instruction::simple(OpCode::Pop));
-                            e.pop();
-                        }
-                        out.push(load);
-                        e.push(result);
-                        block_changed = true;
-                        changed = true;
-                        continue;
+        let mut inlined_in_block = 0;
+        for insn in &block.instructions[..=last_candidate] {
+            if let Some((argc, result)) = try_resolve(&e, insn, resolver) {
+                if let Some(load) = result.load_instruction() {
+                    // Discard the computed arguments, then push the constant.
+                    for _ in 0..argc {
+                        out.push(Instruction::simple(OpCode::Pop));
+                        e.pop();
                     }
+                    out.push(load);
+                    e.push(result);
+                    inlined_in_block += 1;
+                    continue;
                 }
             }
             e.emulate(insn);
             out.push(insn.clone());
         }
-        if block_changed {
+        if inlined_in_block > 0 {
+            out.extend(block.instructions.drain(last_candidate + 1..));
             block.instructions = out;
+            inlined += inlined_in_block;
         }
     }
-    changed
+    inlined
+}
+
+/// Whether `insn` is a call `resolver` may recognize.
+pub(crate) fn is_candidate(insn: &Instruction, resolver: &dyn CallResolver) -> bool {
+    matches!(insn.opcode, OpCode::Call | OpCode::Callvirt)
+        && matches!(&insn.operand, Operand::Token(callee) if resolver.may_resolve(callee))
 }
 
 /// If `insn` is a call with all-known arguments that `resolver` recognizes,
@@ -64,6 +91,9 @@ fn try_resolve(
     insn: &Instruction,
     resolver: &dyn CallResolver,
 ) -> Option<(usize, Value)> {
+    if !is_candidate(insn, resolver) {
+        return None;
+    }
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
@@ -102,6 +132,14 @@ impl CallResolver for PureMethodResolver {
             return None;
         }
         interp::eval_pure(method.body.as_ref()?, args)
+    }
+
+    fn may_resolve(&self, callee: &MemberToken) -> bool {
+        let MemberToken::Method(method) = callee else {
+            return false;
+        };
+        let method = method.get();
+        method.is_static() && method.body.as_ref().is_some_and(interp::is_interpretable)
     }
 }
 

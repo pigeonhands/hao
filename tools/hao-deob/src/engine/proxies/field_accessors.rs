@@ -3,11 +3,11 @@
 
 use std::collections::HashSet;
 
-use super::forwarders::first_real_block;
+use super::forwarders::{first_real_block, forwards_arguments_somewhere, loads_arguments};
 use crate::engine::access::method_externally_visible;
 use crate::engine::blocks::Blocks;
 use hao::dotnet::entries::{Entry, Method, TypeDef};
-use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand, SlotAccess};
+use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::Module;
 
 /// If `method` is a thin **field accessor** — a static method whose whole body
@@ -38,6 +38,9 @@ pub(super) fn field_accessor_target(method: &Entry<Method>) -> Option<(OpCode, M
     }
     let body = md.body.as_ref()?;
     let nargs = md.signature.params.len();
+    if !forwards_arguments_somewhere(&body.instructions, nargs) {
+        return None;
+    }
 
     let blocks = Blocks::from_body(body).ok()?;
     let block = first_real_block(&blocks)?;
@@ -52,10 +55,8 @@ fn match_field_accessor(code: &[Instruction], nargs: usize) -> Option<(OpCode, M
     if code.len() != nargs + 2 || code[nargs + 1].opcode != OpCode::Ret {
         return None;
     }
-    for (i, insn) in code.iter().take(nargs).enumerate() {
-        if insn.arg_access() != Some((SlotAccess::Load, i as u16)) {
-            return None;
-        }
+    if !loads_arguments(&code[..nargs]) {
+        return None;
     }
     let access = &code[nargs];
     // The argument count pins down which access this must be, so a malformed

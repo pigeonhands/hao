@@ -19,11 +19,11 @@ mod mutability;
 #[cfg(test)]
 mod tests;
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
-use hao::dotnet::entries::{Entry, Field, TypeDef};
-use hao::dotnet::il::{MemberToken, OpCode};
+use hao::dotnet::entries::{Entry, Field, Method, TypeDef};
+use hao::dotnet::il::{MemberToken, MethodBody, OpCode};
 use hao::dotnet::md::streams::tables_stream::FieldFlags;
 
 use self::folding::{fold_readonly_static_scalars, fold_static_array_reads};
@@ -102,34 +102,62 @@ pub fn decrypt_trusting(module: &Module, protector_type: fn(&TypeDef) -> bool) -
 
     let resolver = DecrypterResolver {
         statics: RefCell::new(statics),
-        folded: Cell::new(0),
         module,
         resources,
         unstable: written,
+        read_only: RefCell::default(),
     };
+    let mut decrypted = 0;
     for method in &methods {
         method.edit_body(|body| {
+            if !body
+                .instructions
+                .iter()
+                .any(|insn| inline::is_candidate(insn, &resolver))
+            {
+                return;
+            }
             let Ok(mut blocks) = Blocks::from_body(body) else {
                 return;
             };
-            if inline::inline_calls(&mut blocks, &resolver) {
+            let inlined = inline::inline_calls_counting(&mut blocks, &resolver);
+            if inlined > 0 {
                 *body = blocks.to_body();
+                decrypted += inlined;
             }
         });
     }
-    resolver.folded.get() + pooled + scalars
+    decrypted + pooled + scalars
 }
 
 /// Resolves a decrypter call by running the (read-only) decrypter over the
 /// populated static store, with the module's resources available to it.
 struct DecrypterResolver<'a> {
     statics: RefCell<StaticStore>,
-    folded: Cell<usize>,
     module: &'a Module,
     resources: ModuleResources<'a>,
     /// Statics whose value at a call isn't the initialized one (written at
     /// runtime, by another assembly, or left by an incomplete `.cctor`).
     unstable: HashSet<Entry<Field>>,
+    /// [`is_read_only`](Self::is_read_only) for each callee met so far. Replacing
+    /// calls in a body never changes the answer for it.
+    read_only: RefCell<HashMap<Entry<Method>, bool>>,
+}
+
+impl DecrypterResolver<'_> {
+    /// Whether `method`'s `body` neither writes a static nor reads an unstable
+    /// one, so that a call of it may be replaced by the value it returns.
+    fn is_read_only(&self, method: &Method, body: &MethodBody) -> bool {
+        // A callee that writes a static could not be replaced by its return
+        // value without dropping that write.
+        method.is_static()
+            && !writes_static(body)
+            // Nor one whose result depends on a static that changes at runtime.
+            && !body.instructions.iter().any(|i| {
+                i.opcode == OpCode::Ldsfld
+                    && static_field(self.module, i).is_some_and(|f| self.unstable.contains(&f))
+            })
+    }
 }
 
 impl inline::CallResolver for DecrypterResolver<'_> {
@@ -139,19 +167,6 @@ impl inline::CallResolver for DecrypterResolver<'_> {
         let method = interp::callee_method(callee)?;
         let method = method.get();
         let body = method.body.as_ref()?;
-        // Only inline read-only decrypters: a callee that writes a static could
-        // not be replaced by its return value without dropping that write.
-        if !method.is_static() || writes_static(body) {
-            return None;
-        }
-        // Nor one whose result depends on a static that changes at runtime.
-        let reads_unstable = body.instructions.iter().any(|i| {
-            i.opcode == OpCode::Ldsfld
-                && static_field(self.module, i).is_some_and(|f| self.unstable.contains(&f))
-        });
-        if reads_unstable {
-            return None;
-        }
         // Strict: a decrypter that prints, reads the environment or reaches an
         // unmodeled call can't be replaced by the value one run computed.
         let opts = VmOptions {
@@ -163,16 +178,28 @@ impl inline::CallResolver for DecrypterResolver<'_> {
             init_types: true,
             ..VmOptions::default()
         };
-        let result =
-            interp::eval_with_statics_options(body, args, &mut self.statics.borrow_mut(), opts);
-        if result.is_some() {
-            self.folded.set(self.folded.get() + 1);
-        }
-        result
+        interp::eval_with_statics_options(body, args, &mut self.statics.borrow_mut(), opts)
+    }
+
+    fn may_resolve(&self, callee: &MemberToken) -> bool {
+        let Some(callee) = interp::callee_method(callee) else {
+            return false;
+        };
+        let method = callee.get();
+        // The method being rewritten has no body while it is.
+        let Some(body) = method.body.as_ref() else {
+            return false;
+        };
+        let read_only = *self
+            .read_only
+            .borrow_mut()
+            .entry(callee.clone())
+            .or_insert_with(|| self.is_read_only(&method, body));
+        read_only && interp::is_interpretable_with_statics(body)
     }
 }
 
 /// Whether a method body writes any static field.
-fn writes_static(body: &hao::dotnet::il::MethodBody) -> bool {
+fn writes_static(body: &MethodBody) -> bool {
     body.instructions.iter().any(|i| i.opcode == OpCode::Stsfld)
 }

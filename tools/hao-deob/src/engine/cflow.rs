@@ -9,14 +9,15 @@
 
 use hao::dotnet::il::{FlowControl, Instruction, OpCode, Operand};
 
-use crate::engine::blocks::{BlockId, Blocks, FIXPOINT_ROUND_LIMIT};
+use crate::engine::blocks::{Block, BlockId, Blocks, FIXPOINT_ROUND_LIMIT};
 use crate::engine::dataflow::{self, State};
 use crate::engine::emul::Emulator;
 use crate::engine::value::Value;
 
 /// Runs the control-flow cleanup to a fixpoint: resolve statically-known
 /// branches (per-block, then cross-block), then drop the blocks that resolution
-/// stranded, repeating until nothing changes. Returns whether the graph changed.
+/// stranded, repeating while the cross-block step finds something. Returns
+/// whether the graph changed.
 pub fn simplify(blocks: &mut Blocks) -> bool {
     let mut changed_any = false;
     let mut rounds = 0;
@@ -32,9 +33,12 @@ pub fn simplify(blocks: &mut Blocks) -> bool {
         // starts each block from an empty stack and unknown locals.
         let folded = fold_constant_branches(blocks);
         let removed = blocks.remove_unreachable();
-        if resolved || folded || removed {
-            changed_any = true;
-        } else {
+        changed_any |= resolved || folded || removed;
+        // Only a cross-block fold can give another round work: it cuts paths, so
+        // more values are constant on the ones left. The per-block step already
+        // ran to its own fixpoint before the dataflow analysis, and dropping
+        // unreachable blocks changes no state the analysis computed.
+        if !folded {
             break;
         }
     }
@@ -56,6 +60,9 @@ pub fn simplify(blocks: &mut Blocks) -> bool {
 /// argument count is unknown at this layer, so arguments are modeled as ⊤ (an
 /// argument-dependent branch simply never folds, which is correct).
 pub fn fold_constant_branches(blocks: &mut Blocks) -> bool {
+    if !blocks.blocks().iter().any(ends_in_conditional_branch) {
+        return false;
+    }
     let analysis = dataflow::analyze(blocks, State::entry(0, blocks.locals.len()));
     let mut changed = false;
     for i in blocks.block_ids() {
@@ -98,6 +105,14 @@ pub fn resolve_branches(blocks: &mut Blocks) -> bool {
     changed_any
 }
 
+/// Whether `block` ends in a conditional branch or a switch.
+fn ends_in_conditional_branch(block: &Block) -> bool {
+    block
+        .instructions
+        .last()
+        .is_some_and(|last| last.opcode.flow_control() == FlowControl::CondBranch)
+}
+
 /// If block `i` ends in a conditional branch/switch whose direction is known,
 /// returns the single surviving successor block.
 ///
@@ -107,10 +122,10 @@ pub fn resolve_branches(blocks: &mut Blocks) -> bool {
 /// [`resolve_branches`] and the cross-block [`fold_constant_branches`].
 fn resolve_block(blocks: &Blocks, i: BlockId, entry: Option<&State>) -> Option<BlockId> {
     let block = &blocks[i];
-    let last = block.instructions.last()?;
-    if last.opcode.flow_control() != FlowControl::CondBranch {
+    if !ends_in_conditional_branch(block) {
         return None;
     }
+    let last = block.instructions.last()?;
 
     // Emulate everything up to (not including) the branch. Seeded from the block's
     // merged entry state when the cross-block analysis supplies one, else from an

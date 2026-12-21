@@ -123,10 +123,28 @@ pub(super) fn forwarder_target(method: &Entry<Method>) -> Option<(OpCode, Member
     };
     let body = md.body.as_ref()?;
     let total = md.signature.params.len() + this_count;
+    if !forwards_arguments_somewhere(&body.instructions, total) {
+        return None;
+    }
 
     let blocks = Blocks::from_body(body).ok()?;
     let block = first_real_block(&blocks)?;
     match_thin_forwarder(&block.instructions, total, md.is_static(), method)
+}
+
+/// Whether `code` holds `ldarg.0 … ldarg.(total-1); <op>; ret` anywhere: the
+/// whole of a thin forwarder's or field accessor's real block, whatever jumps
+/// and dead code surround it. Cheap enough to ask before building the graph.
+pub(super) fn forwards_arguments_somewhere(code: &[Instruction], total: usize) -> bool {
+    code.windows(total + 2)
+        .any(|window| window[total + 1].opcode == OpCode::Ret && loads_arguments(&window[..total]))
+}
+
+/// Whether `code` is `ldarg.0; ldarg.1; …`, in order.
+pub(super) fn loads_arguments(code: &[Instruction]) -> bool {
+    code.iter()
+        .enumerate()
+        .all(|(i, insn)| insn.arg_access() == Some((SlotAccess::Load, i as u16)))
 }
 
 /// The first block control reaches from the entry that does more than jump
@@ -172,10 +190,8 @@ fn match_thin_forwarder(
     if code.len() != total + 2 || code[total + 1].opcode != OpCode::Ret {
         return None;
     }
-    for (i, insn) in code.iter().take(total).enumerate() {
-        if insn.arg_access() != Some((SlotAccess::Load, i as u16)) {
-            return None;
-        }
+    if !loads_arguments(&code[..total]) {
+        return None;
     }
     let call = &code[total];
     let allowed = match call.opcode {
