@@ -1,5 +1,4 @@
-//! The dispatcher: `Exec`, the fetch-decode `switch` loop over the blob, and
-//! `Run`, which brackets it with the per-thread stack setup and restore.
+//! The dispatcher: `Run`, the fetch-decode `switch` loop over the blob.
 
 use hao::dotnet::il::OpCode;
 use hao::prelude::*;
@@ -7,21 +6,18 @@ use hao::prelude::*;
 use super::reflection::ReflectionHelpers;
 use super::stack::StackHelpers;
 use super::value_ops::ValueOps;
-use super::{HaoVmType, MAX_LOCALS};
+use super::HaoVmType;
 
-/// Emits `Exec` and `Run`, returning the `Run` handle the call stubs target.
+/// Emits `Run`, returning the handle the call stubs target.
 pub(super) fn emit_dispatcher(
     vm: &HaoVmType,
     stack_helpers: &StackHelpers,
     value_ops: &ValueOps,
     reflection: &ReflectionHelpers,
-    ensure_stack: &Entry<Method>,
 ) -> Entry<Method> {
     let holder = &vm.holder;
     let object = &vm.imports.object;
     let StackHelpers {
-        get_sp,
-        set_sp,
         entry_of,
         read_byte,
         map_op,
@@ -81,12 +77,10 @@ pub(super) fn emit_dispatcher(
         store_field,
     } = reflection;
 
-    // ── the dispatcher worker, Exec(int methodId, object[] args) -> object ──
-    // `Run` (below) brackets this with EnsureStack + a try/finally that restores
-    // `Sp`, so an exception thrown out of a virtualized method (now unwrapped,
-    // see DoNotWrapExceptions) cannot leave the per-thread stack pointer raised.
-    let object_for_locals = object.clone();
-    let exec_body = hao::managed_body! {
+    // Run(int methodId, object[] args) -> object. The locals and the operand
+    // stack belong to the call, so nested, concurrent and unwound calls never
+    // see each other's; the helpers take the stack and its pointer as arguments.
+    let run_body = hao::managed_body! {
         methods {
             entry_of: static entry_of.clone(),
             read_byte: static read_byte.clone(),
@@ -145,109 +139,118 @@ pub(super) fn emit_dispatcher(
         params(method_id: i32, args: [object]),
         result: object,
         body {
+            // The frame header: how many locals and operand-stack slots the
+            // method needs.
             let ip: i32 = entry_of(method_id);
+            let local_count: i32 = read_u16(ip); ip += 2;
             let locals: [object] = raw |e| {
-                e.ldc_i4(MAX_LOCALS);
-                e.newarr(object_for_locals.clone());
+                local_count.load(e);
+                e.newarr(object.clone());
             };
+            let stack_slots: i32 = read_u16(ip); ip += 2;
+            let stack: [object] = raw |e| {
+                stack_slots.load(e);
+                e.newarr(object.clone());
+            };
+            let sp: i32 = 0;
             loop {
                 let raw: i32 = read_byte(ip);
                 ip += 1;
                 let op: i32 = map_op(raw);
                 switch (op) {
                     case { }                                                    // 0  Nop
-                    case { _ = pop(); }                                         // 1  Pop
-                    case { let v: object = pop(); push(v); push(v); }           // 2  Dup
-                    case { let z: object = raw |e| { e.ldnull(); }; push(z); }  // 3  LdNull
-                    case { let v: i32 = read_i4(ip); ip += 4; push_i4(v); }     // 4  LdcI4
+                    case { _ = pop(stack, ref sp); }                                         // 1  Pop
+                    case { let v: object = pop(stack, ref sp); push(v, stack, ref sp); push(v, stack, ref sp); }           // 2  Dup
+                    case { let z: object = raw |e| { e.ldnull(); }; push(z, stack, ref sp); }  // 3  LdNull
+                    case { let v: i32 = read_i4(ip); ip += 4; push_i4(v, stack, ref sp); }     // 4  LdcI4
                     case {                                                      // 5  Ldarg
                         let n: i32 = read_u16(ip); ip += 2;
-                        let a: object = args[n]; push(a);
+                        let a: object = args[n]; push(a, stack, ref sp);
                     }
                     case {                                                      // 6  Starg
                         let n: i32 = read_u16(ip); ip += 2;
-                        let v: object = pop(); args[n] = v;
+                        let v: object = pop(stack, ref sp); args[n] = v;
                     }
                     case {                                                      // 7  Ldloc
                         let n: i32 = read_u16(ip); ip += 2;
-                        let v: object = locals[n]; push(v);
+                        let v: object = locals[n]; push(v, stack, ref sp);
                     }
                     case {                                                      // 8  Stloc
                         let n: i32 = read_u16(ip); ip += 2;
-                        let v: object = pop(); locals[n] = v;
+                        let v: object = pop(stack, ref sp); locals[n] = v;
                     }
-                    case { add_op(); }                                          // 9  Add
-                    case { sub_op(); }                                          // 10 Sub
-                    case { mul_op(); }                                          // 11 Mul
-                    case { div_op(); }                                          // 12 Div
-                    case { div_un_op(); }                                       // 13 DivUn
-                    case { rem_op(); }                                          // 14 Rem
-                    case { rem_un_op(); }                                       // 15 RemUn
-                    case { and_op(); }                                          // 16 And
-                    case { or_op(); }                                           // 17 Or
-                    case { xor_op(); }                                          // 18 Xor
-                    case { shl_op(); }                                          // 19 Shl
-                    case { shr_op(); }                                          // 20 Shr
-                    case { shr_un_op(); }                                       // 21 ShrUn
-                    case { neg_op(); }                                          // 22 Neg
-                    case { not_op(); }                                          // 23 Not
-                    case { let s: i32 = cmp_eq(); push_i4(s); }                 // 24 Ceq
-                    case { let s: i32 = cmp_gt(); push_i4(s); }                 // 25 Cgt
-                    case { let s: i32 = cmp_gt_un(); push_i4(s); }              // 26 CgtUn
-                    case { let s: i32 = cmp_lt(); push_i4(s); }                 // 27 Clt
-                    case { let s: i32 = cmp_lt_un(); push_i4(s); }              // 28 CltUn
+                    case { add_op(stack, ref sp); }                                          // 9  Add
+                    case { sub_op(stack, ref sp); }                                          // 10 Sub
+                    case { mul_op(stack, ref sp); }                                          // 11 Mul
+                    case { div_op(stack, ref sp); }                                          // 12 Div
+                    case { div_un_op(stack, ref sp); }                                       // 13 DivUn
+                    case { rem_op(stack, ref sp); }                                          // 14 Rem
+                    case { rem_un_op(stack, ref sp); }                                       // 15 RemUn
+                    case { and_op(stack, ref sp); }                                          // 16 And
+                    case { or_op(stack, ref sp); }                                           // 17 Or
+                    case { xor_op(stack, ref sp); }                                          // 18 Xor
+                    case { shl_op(stack, ref sp); }                                          // 19 Shl
+                    case { shr_op(stack, ref sp); }                                          // 20 Shr
+                    case { shr_un_op(stack, ref sp); }                                       // 21 ShrUn
+                    case { neg_op(stack, ref sp); }                                          // 22 Neg
+                    case { not_op(stack, ref sp); }                                          // 23 Not
+                    case { let s: i32 = cmp_eq(stack, ref sp); push_i4(s, stack, ref sp); }                 // 24 Ceq
+                    case { let s: i32 = cmp_gt(stack, ref sp); push_i4(s, stack, ref sp); }                 // 25 Cgt
+                    case { let s: i32 = cmp_gt_un(stack, ref sp); push_i4(s, stack, ref sp); }              // 26 CgtUn
+                    case { let s: i32 = cmp_lt(stack, ref sp); push_i4(s, stack, ref sp); }                 // 27 Clt
+                    case { let s: i32 = cmp_lt_un(stack, ref sp); push_i4(s, stack, ref sp); }              // 28 CltUn
                     case { ip = read_i4(ip); }                                  // 29 Br
                     case {                                                      // 30 Brtrue
-                        let c: i32 = pop_bool();
+                        let c: i32 = pop_bool(stack, ref sp);
                         if c { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 31 Brfalse
-                        let c: i32 = pop_bool();
+                        let c: i32 = pop_bool(stack, ref sp);
                         if c { ip += 4; } else { ip = read_i4(ip); }
                     }
                     case {                                                      // 32 Beq
-                        let eq: i32 = cmp_eq();
+                        let eq: i32 = cmp_eq(stack, ref sp);
                         if eq { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 33 BneUn
-                        let eq: i32 = cmp_eq();
+                        let eq: i32 = cmp_eq(stack, ref sp);
                         if eq { ip += 4; } else { ip = read_i4(ip); }
                     }
                     case {                                                      // 34 Bge
-                        let ge: i32 = cmp_ge();
+                        let ge: i32 = cmp_ge(stack, ref sp);
                         if ge { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 35 BgeUn
-                        let ge: i32 = cmp_ge_un();
+                        let ge: i32 = cmp_ge_un(stack, ref sp);
                         if ge { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 36 Bgt
-                        let gt: i32 = cmp_gt();
+                        let gt: i32 = cmp_gt(stack, ref sp);
                         if gt { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 37 BgtUn
-                        let gt: i32 = cmp_gt_un();
+                        let gt: i32 = cmp_gt_un(stack, ref sp);
                         if gt { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 38 Ble
-                        let le: i32 = cmp_le();
+                        let le: i32 = cmp_le(stack, ref sp);
                         if le { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 39 BleUn
-                        let le: i32 = cmp_le_un();
+                        let le: i32 = cmp_le_un(stack, ref sp);
                         if le { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 40 Blt
-                        let lt: i32 = cmp_lt();
+                        let lt: i32 = cmp_lt(stack, ref sp);
                         if lt { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 41 BltUn
-                        let lt: i32 = cmp_lt_un();
+                        let lt: i32 = cmp_lt_un(stack, ref sp);
                         if lt { ip = read_i4(ip); } else { ip += 4; }
                     }
                     case {                                                      // 42 Switch
                         let count: i32 = read_i4(ip); ip += 4;
-                        let idx: i32 = pop_i4();
+                        let idx: i32 = pop_i4(stack, ref sp);
                         let inrange: i32 = raw |e| { idx.load(e); count.load(e); e.op(OpCode::Clt_Un); };
                         if inrange {
                             let off: i32 = idx * 4;
@@ -259,90 +262,61 @@ pub(super) fn emit_dispatcher(
                         }
                     }
                     case {                                                      // 43 Ret
-                        let r: object = pop();
+                        let r: object = pop(stack, ref sp);
                         return r;
                     }
                     case {                                                      // 44 Call
                         let m: i32 = read_u16(ip); ip += 2;
                         let ac: i32 = read_byte(ip); ip += 1;
                         let fl: i32 = read_byte(ip); ip += 1;
-                        invoke(m, ac, fl);
+                        invoke(stack, ref sp, m, ac, fl);
                     }
                     case {                                                      // 45 Ldfld
                         let n: i32 = read_u16(ip); ip += 2;
-                        load_field(n);
+                        load_field(stack, ref sp, n);
                     }
                     case {                                                      // 46 Ldstr
                         let n: i32 = read_u16(ip); ip += 2;
-                        load_str(n);
+                        load_str(stack, ref sp, n);
                     }
                     case {                                                      // 47 Ldsfld
                         let n: i32 = read_u16(ip); ip += 2;
-                        load_sfld(n);
+                        load_sfld(stack, ref sp, n);
                     }
                     case {                                                      // 48 Stsfld
                         let n: i32 = read_u16(ip); ip += 2;
-                        store_sfld(n);
+                        store_sfld(stack, ref sp, n);
                     }
                     case {                                                      // 49 LdcI8
-                        let v: i64 = read_i8(ip); ip += 8; push_i8(v);
+                        let v: i64 = read_i8(ip); ip += 8; push_i8(v, stack, ref sp);
                     }
-                    case { conv_i4(); }                                         // 50 ConvI4
-                    case { conv_i8(); }                                         // 51 ConvI8
-                    case { conv_u4(); }                                         // 52 ConvU4
-                    case { conv_u8(); }                                         // 53 ConvU8
-                    case { conv_u1(); }                                         // 54 ConvU1
-                    case { conv_u2(); }                                         // 55 ConvU2
+                    case { conv_i4(stack, ref sp); }                                         // 50 ConvI4
+                    case { conv_i8(stack, ref sp); }                                         // 51 ConvI8
+                    case { conv_u4(stack, ref sp); }                                         // 52 ConvU4
+                    case { conv_u8(stack, ref sp); }                                         // 53 ConvU8
+                    case { conv_u1(stack, ref sp); }                                         // 54 ConvU1
+                    case { conv_u2(stack, ref sp); }                                         // 55 ConvU2
                     case {                                                      // 56 Stfld
                         let n: i32 = read_u16(ip); ip += 2;
-                        store_field(n);
+                        store_field(stack, ref sp, n);
                     }
                     case {                                                      // 57 LdcR4
-                        let bits: i32 = read_i4(ip); ip += 4; push_r4(bits);
+                        let bits: i32 = read_i4(ip); ip += 4; push_r4(bits, stack, ref sp);
                     }
                     case {                                                      // 58 LdcR8
-                        let bits: i64 = read_i8(ip); ip += 8; push_r8(bits);
+                        let bits: i64 = read_i8(ip); ip += 8; push_r8(bits, stack, ref sp);
                     }
-                    case { conv_r4(); }                                         // 59 ConvR4
-                    case { conv_r8(); }                                         // 60 ConvR8
-                    case { conv_r_un(); }                                       // 61 ConvRUn
+                    case { conv_r4(stack, ref sp); }                                         // 59 ConvR4
+                    case { conv_r8(stack, ref sp); }                                         // 60 ConvR8
+                    case { conv_r_un(stack, ref sp); }                                       // 61 ConvRUn
                     default { }                                                 // unreachable (supported gate)
                 }
             }
         },
     };
-    let run_sig = || {
-        MethodSig::new_static(
-            TypeSig::OBJECT,
-            vec![TypeSig::INT32, TypeSig::sz_array(TypeSig::OBJECT)],
-        )
-    };
-    let exec = holder.add_method(Method::public_static("Exec", run_sig()).with_body(exec_body));
-
-    // Run(methodId, args): ensure this thread's stack, remember `Sp`, run the
-    // dispatcher, and restore `Sp` in a finally so that an exception thrown out
-    // of a virtualized method does not leak the per-thread stack pointer (which
-    // would corrupt every later Run on the thread). On the normal path the
-    // finally simply resets `Sp` to where this frame started.
-    let run_body = Emitter::build(|e| {
-        let result = e.declare_local(TypeSig::OBJECT);
-        let base = e.declare_local(TypeSig::INT32);
-        e.call(ensure_stack.clone());
-        e.call(get_sp.clone()).stloc(base);
-        let try_start = e.label();
-        let finally_start = e.label();
-        let end = e.label();
-        e.mark(try_start);
-        e.ldarg(0)
-            .ldarg(1)
-            .call(exec.clone())
-            .stloc(result)
-            .branch(OpCode::Leave, end);
-        e.mark(finally_start);
-        e.ldloc(base).call(set_sp.clone()).op(OpCode::Endfinally);
-        e.mark(end);
-        e.ldloc(result).ret();
-        e.exception_handler(None, try_start, finally_start, finally_start, end);
-    });
-    holder.add_method(Method::public_static("Run", run_sig()).with_body(run_body))
+    let run_sig = MethodSig::new_static(
+        TypeSig::OBJECT,
+        vec![TypeSig::INT32, TypeSig::sz_array(TypeSig::OBJECT)],
+    );
+    holder.add_method(Method::public_static("Run", run_sig).with_body(run_body))
 }

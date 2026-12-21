@@ -1,6 +1,9 @@
 //! The LCG keystream cipher over the bytecode blob, shared with the
 //! compressor and body-encryption payloads.
 
+use hao::dotnet::il::OpCode;
+use hao::prelude::*;
+
 /// Multiplier of the LCG keystream that encrypts the bytecode blob. The blob is
 /// stored xor'd with the keystream byte `(state >> 24)` — the LCG's high byte,
 /// whose period is the full state rather than the short cycle of the low bits —
@@ -8,9 +11,8 @@
 /// `.cctor` decrypts it at VM startup. Shared by
 /// the Rust-side encryption and the emitted decrypt loop so they stay in step.
 ///
-/// `pub` so the compressor's loader-stub decrypt loop emits the *same* recurrence
-/// over the same keystream rather than redefining the constants (see
-/// [`crate::protections::compressor`]).
+/// `pub` so every emitted decrypt loop ([`emit_decrypt_in_place`]) runs the
+/// *same* recurrence.
 pub const LCG_A: i32 = 1_103_515_245;
 /// Increment of the keystream LCG (see [`LCG_A`]).
 pub const LCG_C: i32 = 12_345;
@@ -19,10 +21,7 @@ pub const LCG_C: i32 = 12_345;
 /// decrypt loop the `.cctor` emits).
 ///
 /// The keystream is XORed byte-for-byte, so this function is its own inverse:
-/// a devirtualizer recovers `key` from the emitted `.cctor` and calls this to
-/// DECRYPT the blob before [`decode_all_with`](crate::protections::vm::isa::decode_all_with).
-/// It is `pub` for exactly that reuse — keeping the decrypt identical to the
-/// encrypt so the two can never drift.
+/// decrypting is encrypting again with the same `key`.
 pub fn decrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
     encrypt_blob(blob, key)
 }
@@ -42,6 +41,70 @@ pub fn encrypt_blob(blob: &[u8], key: i32) -> Vec<u8> {
             b ^ ks
         })
         .collect()
+}
+
+/// The two `int` locals of an emitted decrypt loop. A body with several loops
+/// declares them once.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DecryptLocals {
+    state: u16,
+    index: u16,
+}
+
+impl DecryptLocals {
+    /// Declares the locals in the body being emitted.
+    pub(crate) fn declare(e: &mut Emitter) -> Self {
+        Self {
+            state: e.declare_local(TypeSig::INT32),
+            index: e.declare_local(TypeSig::INT32),
+        }
+    }
+}
+
+/// Emits the loop that decrypts a `byte[]` in place, the inverse of
+/// [`encrypt_blob`]:
+///
+/// ```text
+/// state = <seed>;
+/// for (i = 0; i < array.Length; i++) {
+///     array[i] = (byte)(array[i] ^ (state >>> 24));
+///     state = state * LCG_A + LCG_C;
+/// }
+/// ```
+///
+/// `load_array` pushes the array and `load_seed` the seed.
+pub(crate) fn emit_decrypt_in_place(
+    e: &mut Emitter,
+    DecryptLocals { state, index }: DecryptLocals,
+    load_array: impl Fn(&mut Emitter),
+    load_seed: impl FnOnce(&mut Emitter),
+) {
+    load_seed(e);
+    e.stloc(state);
+    e.ldc_i4(0).stloc(index);
+    let top = e.label();
+    let done = e.label();
+    e.mark(top);
+    e.ldloc(index);
+    load_array(e);
+    e.op(OpCode::Ldlen)
+        .op(OpCode::Conv_I4)
+        .branch(OpCode::Bge, done);
+    load_array(e);
+    e.ldloc(index);
+    load_array(e);
+    e.ldloc(index).op(OpCode::Ldelem_U1);
+    e.ldloc(state).ldc_i4(24).op(OpCode::Shr_Un);
+    e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
+    e.ldloc(state)
+        .ldc_i4(LCG_A)
+        .op(OpCode::Mul)
+        .ldc_i4(LCG_C)
+        .op(OpCode::Add)
+        .stloc(state);
+    e.ldloc(index).ldc_i4(1).op(OpCode::Add).stloc(index);
+    e.branch(OpCode::Br, top);
+    e.mark(done);
 }
 
 #[cfg(test)]

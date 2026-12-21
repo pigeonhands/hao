@@ -2231,3 +2231,75 @@ fn uninitialized_local_is_typed_zero() {
         _ => eprintln!("skipping run: dotnet not installed"),
     }
 }
+
+/// A console app whose `Down(int n) -> int` recurses once per value of `n`,
+/// keeping `n` on the evaluation stack across the call; `Main` prints
+/// `Down(1500)` → 1125750.
+fn deep_recursion_module() -> Module {
+    let mut module = Module::new("Deep", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+    let down = program.add_method(Method::public_static(
+        "Down",
+        MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32]),
+    ));
+    down.get_mut().body = Some(Emitter::build(|e| {
+        let recurse = e.label();
+        e.ldarg(0).branch(OpCode::Brtrue, recurse);
+        e.ldc_i4(0).ret();
+        e.mark(recurse);
+        e.ldarg(0); // n stays on the stack across the call
+        e.ldarg(0).ldc_i4(1).op(OpCode::Sub).call(down.clone());
+        e.op(OpCode::Add).ret();
+    }));
+    let main = program.add_method(
+        Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![])).with_body(
+            Emitter::build(|e| {
+                e.ldc_i4(1500)
+                    .call(down.clone())
+                    .call(write_line_int.clone())
+                    .ret();
+            }),
+        ),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+#[test]
+fn deep_recursion_does_not_exhaust_the_operand_stack() {
+    let mut module = deep_recursion_module();
+    Obfuscator::new()
+        .add_protection_for(Vm::new(), Scope::named("Down"))
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module));
+
+    let Some(out) = run_named(&module, "Deep") else {
+        eprintln!("skipping: dotnet not available");
+        return;
+    };
+    assert_eq!(out.trim(), "1125750");
+}

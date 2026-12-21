@@ -5,12 +5,11 @@
 //! The dispatcher is written with the extended
 //! [`managed_body!`](hao::managed_body) — a `loop` over a `switch (op)` whose
 //! cases are the handlers — calling small helper methods for the operand-stack
-//! and blob reads. The operand stack and its pointer are `[ThreadStatic]` fields
-//! (`Stack`/`Sp`), so concurrent `Run` calls on different threads each get their
-//! own stack and cannot corrupt one another; within a single thread the `base`/
-//! `Sp` save-restore keeps a re-entrant (reflective) nested call correct. The
-//! stack is allocated lazily per thread by `EnsureStack` (a `.cctor` can only
-//! initialize a thread-static field for its own thread).
+//! and blob reads. Each call allocates its own locals and operand stack, sized
+//! by the [frame header](super::frame) its bytecode starts with, and passes the
+//! stack and its pointer to the helpers. Nothing mutable is shared between
+//! calls, so concurrent, re-entrant (reflective) and exception-unwound calls
+//! cannot disturb one another.
 //!
 //! Scope matches [`compiler`](super::compiler): the integer core, 32- and
 //! 64-bit. The operand stack holds boxed `int`s and boxed `long`s; the
@@ -25,7 +24,7 @@
 //! plaintext bytecode nor the canonical opcode table.
 
 mod cctor;
-mod cipher;
+pub(crate) mod cipher;
 mod dispatcher;
 mod reflection;
 mod stack;
@@ -33,7 +32,7 @@ mod value_ops;
 
 use hao::prelude::well_known::{
     BitConverterMethod, ConstructorInfoMethod, FieldInfoMethod, MethodBaseMethod,
-    SystemReflectionType, SystemType,
+    RuntimeHelpersMethod, SystemReflectionType, SystemType,
 };
 use hao::prelude::*;
 
@@ -41,11 +40,6 @@ use super::isa::{OperandCipher, TagPermutation};
 use crate::Result;
 
 pub use cipher::{decrypt_blob, encrypt_blob, LCG_A, LCG_C};
-
-/// Operand-stack depth and local-slot count a virtualized method may use.
-pub const STACK_SIZE: i32 = 1024;
-/// Max locals a virtualized method may declare (the per-call `locals` array).
-pub const MAX_LOCALS: i32 = 256;
 
 /// Handles into the emitted VM that the call stub needs.
 pub struct HaoVm {
@@ -73,6 +67,8 @@ struct Imports {
     field_set: MemberToken,
     get_method: MemberToken,
     get_field: MemberToken,
+    value_type: TypeDefOrRef,
+    initialize_array: MemberToken,
     bits_to_single: MemberToken,
     bits_to_double: MemberToken,
 }
@@ -82,8 +78,6 @@ struct VmFields {
     code: Entry<Field>,
     op_map: Entry<Field>,
     entries_f: Entry<Field>,
-    stack: Entry<Field>,
-    sp: Entry<Field>,
     methods_f: Entry<Field>,
     fields_f: Entry<Field>,
     strings_f: Entry<Field>,
@@ -134,21 +128,16 @@ pub fn emit(
     let get_method =
         module.import_well_known_method(MethodBaseMethod::GetMethodFromHandleGeneric)?;
     let get_field = module.import_well_known_method(FieldInfoMethod::GetFieldFromHandleGeneric)?;
+    // The `.cctor` fills its tables from FieldRVA data.
+    let value_type = module.corlib_type(SystemType::ValueType)?;
+    let initialize_array =
+        module.import_well_known_method(RuntimeHelpersMethod::InitializeArray)?;
     // Reinterpret the raw bits of a float literal (the compiler stores r4/r8 as
     // their IEEE bit pattern, carried through the `i32`/`i64` operand cipher).
     let bits_to_single = module.import_well_known_method(BitConverterMethod::Int32BitsToSingle)?;
     let bits_to_double = module.import_well_known_method(BitConverterMethod::Int64BitsToDouble)?;
 
     let holder = module.add_static_class("", "HaoVm")?;
-
-    // `[ThreadStatic]`: the evaluation stack and its pointer are *per thread*, so
-    // two threads running `Run` concurrently never share — and so never clobber —
-    // the operand stack (#11a). Single-thread re-entry (a virtualized method
-    // reflectively invoking another) still shares the one thread's stack, so the
-    // `base`/`Sp` save-restore in `Run` keeps nested frames correct. The
-    // devirtualizer keys only on the `.cctor` tables and `Run`, never on these
-    // fields, so marking them thread-static is transparent to it.
-    let thread_static = module.corlib_attribute(SystemType::ThreadStaticAttribute)?;
 
     // ── fields ──
     let field = |name: &str, ty: TypeSig| {
@@ -158,21 +147,9 @@ pub fn emit(
             FieldSig { ty },
         ))
     };
-    let thread_static_field = |name: &str, ty: TypeSig| {
-        let mut f = Field::new(
-            FieldFlags::Public | FieldFlags::Static,
-            name,
-            FieldSig { ty },
-        );
-        f.custom_attributes
-            .push(CustomAttribute::without_arguments(thread_static.clone()));
-        holder.add_field(f)
-    };
     let code = field("Code", TypeSig::sz_array(byte_sig.clone()));
     let op_map = field("OpMap", TypeSig::sz_array(byte_sig));
     let entries_f = field("Entries", TypeSig::sz_array(TypeSig::INT32));
-    let stack = thread_static_field("Stack", TypeSig::sz_array(TypeSig::OBJECT));
-    let sp = thread_static_field("Sp", TypeSig::INT32);
     let methods_f = field("Methods", TypeSig::sz_array(method_base_sig.clone()));
     let fields_f = field("Fields", TypeSig::sz_array(field_info_sig.clone()));
     let strings_f = field("Strings", TypeSig::sz_array(TypeSig::STRING));
@@ -197,6 +174,8 @@ pub fn emit(
             field_set,
             get_method,
             get_field,
+            value_type,
+            initialize_array,
             bits_to_single,
             bits_to_double,
         },
@@ -204,8 +183,6 @@ pub fn emit(
             code,
             op_map,
             entries_f,
-            stack,
-            sp,
             methods_f,
             fields_f,
             strings_f,
@@ -214,10 +191,8 @@ pub fn emit(
 
     let stack_helpers = stack::emit_stack_helpers(&vm, cipher);
     let value_ops = value_ops::emit_value_ops(&vm, &stack_helpers);
-    let ensure_stack = stack::emit_ensure_stack(&vm);
     let reflection = reflection::emit_reflection_helpers(&vm, &stack_helpers);
-    let run =
-        dispatcher::emit_dispatcher(&vm, &stack_helpers, &value_ops, &reflection, &ensure_stack);
+    let run = dispatcher::emit_dispatcher(&vm, &stack_helpers, &value_ops, &reflection);
     cctor::emit_cctor(&vm, blob, entries, tables, perm, key)?;
 
     Ok(HaoVm { run })

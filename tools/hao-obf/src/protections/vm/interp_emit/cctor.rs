@@ -4,9 +4,11 @@
 use hao::dotnet::il::OpCode;
 use hao::prelude::*;
 
-use super::{encrypt_blob, HaoVmType, Imports, VmFields, LCG_A, LCG_C};
+use super::cipher::{emit_decrypt_in_place, DecryptLocals};
+use super::{encrypt_blob, HaoVmType, Imports, VmFields};
+use crate::protections::array_data;
 use crate::protections::vm::compiler::Tables;
-use crate::protections::vm::isa::{TagPermutation, OPCODE_COUNT};
+use crate::protections::vm::isa::TagPermutation;
 use crate::Result;
 
 /// Emits the `HaoVm` `.cctor` that materializes `blob`, `entries` and `tables`.
@@ -31,6 +33,8 @@ pub(super) fn emit_cctor(
         field_info,
         get_method,
         get_field,
+        value_type,
+        initialize_array,
         ..
     } = imports;
     let VmFields {
@@ -66,76 +70,62 @@ pub(super) fn emit_cctor(
         .collect::<Result<_>>()?;
     let strings_tbl = tables.strings.clone();
 
-    // ── the type's .cctor: build Code, Entries, allocate Stack ──
     // The blob is stored xor-encrypted (LCG keystream) and the tag bytes are
     // already permuted by the compiler; the cctor decrypts Code in place and
     // builds the tag-inverse `OpMap` the dispatcher reads.
-    let encrypted = encrypt_blob(blob, key);
-    let inverse = *perm.inverse_table();
-    let entries = entries.to_vec();
-    let byte_for_map = byte.clone();
+    let data_field = |name: &str, bytes: Vec<u8>| {
+        let data_type = holder.add_nested_type(array_data::sized_value_type(
+            TypeAttributes::NestedPrivate,
+            &format!("{name}Bytes"),
+            value_type.clone(),
+            bytes.len(),
+        ));
+        holder.add_field(array_data::data_field(
+            &format!("{name}Data"),
+            data_type,
+            bytes,
+        ))
+    };
+    let code_data = &data_field("Code", encrypt_blob(blob, key));
+    let op_map_data = &data_field("OpMap", perm.inverse_table().to_vec());
+    let entries_data = data_field(
+        "Entries",
+        entries
+            .iter()
+            .flat_map(|entry| entry.to_le_bytes())
+            .collect(),
+    );
     let cctor_body = Emitter::build(|e| {
-        // Code = new byte[len]; Code[i] = encrypted[i];
-        e.ldc_i4(encrypted.len() as i32);
-        e.newarr(byte.clone());
-        for (i, &b) in encrypted.iter().enumerate() {
-            e.dup()
-                .ldc_i4(i as i32)
-                .ldc_i4(b as i32)
-                .op(OpCode::Stelem_I1);
+        for (table, data) in [(code, code_data), (op_map, op_map_data)] {
+            let length = data.get().initial_value.as_ref().map_or(0, Vec::len);
+            array_data::emit_initialized_array(
+                e,
+                byte.clone(),
+                length,
+                data.clone(),
+                initialize_array.clone(),
+            );
+            e.stsfld(table.clone());
         }
-        e.stsfld(code.clone());
-        // Decrypt Code in place: for (i=0; i<Code.Length; i++) {
-        //   Code[i] ^= (byte)(state >> 24); state = state*A + C; }
-        let state = e.declare_local(TypeSig::INT32);
-        let di = e.declare_local(TypeSig::INT32);
-        e.ldc_i4(key).stloc(state);
-        e.ldc_i4(0).stloc(di);
-        let top = e.label();
-        let done = e.label();
-        e.mark(top);
-        e.ldloc(di)
-            .ldsfld(code.clone())
-            .op(OpCode::Ldlen)
-            .op(OpCode::Conv_I4)
-            .branch(OpCode::Bge, done);
-        // Code[di] = (Code[di] ^ (state >> 24))
-        e.ldsfld(code.clone()).ldloc(di); // array, index
-        e.ldsfld(code.clone()).ldloc(di).op(OpCode::Ldelem_U1); // Code[di]
-        e.ldloc(state).ldc_i4(24).op(OpCode::Shr_Un);
-        e.op(OpCode::Xor).op(OpCode::Conv_U1).op(OpCode::Stelem_I1);
-        // state = state * A + C
-        e.ldloc(state)
-            .ldc_i4(LCG_A)
-            .op(OpCode::Mul)
-            .ldc_i4(LCG_C)
-            .op(OpCode::Add)
-            .stloc(state);
-        e.ldloc(di).ldc_i4(1).op(OpCode::Add).stloc(di);
-        e.branch(OpCode::Br, top);
-        e.mark(done);
-        // OpMap = new byte[OPCODE_COUNT]; OpMap[i] = inverse[i];
-        e.ldc_i4(OPCODE_COUNT as i32).newarr(byte_for_map.clone());
-        for (i, &canonical) in inverse.iter().enumerate() {
-            e.dup()
-                .ldc_i4(i as i32)
-                .ldc_i4(canonical as i32)
-                .op(OpCode::Stelem_I1);
-        }
-        e.stsfld(op_map.clone());
-        // Entries = new int[entries.len()]; Entries[i] = off;
-        e.ldc_i4(entries.len() as i32);
-        e.newarr(int.clone());
-        for (i, &off) in entries.iter().enumerate() {
-            e.dup()
-                .ldc_i4(i as i32)
-                .ldc_i4(off as i32)
-                .op(OpCode::Stelem_I4);
-        }
+        array_data::emit_initialized_array(
+            e,
+            int.clone(),
+            entries.len(),
+            entries_data,
+            initialize_array.clone(),
+        );
         e.stsfld(entries_f.clone());
-        // `Stack` is `[ThreadStatic]` and allocated lazily per thread by
-        // `EnsureStack` (a cctor can't initialize a thread-static field for every
-        // thread), so it is intentionally not allocated here.
+        let locals = DecryptLocals::declare(e);
+        emit_decrypt_in_place(
+            e,
+            locals,
+            |e| {
+                e.ldsfld(code.clone());
+            },
+            |e| {
+                e.ldc_i4(key);
+            },
+        );
         // Methods = new MethodBase[n]; Methods[i] = GetMethodFromHandle(m, t);
         e.ldc_i4(methods_tbl.len() as i32)
             .newarr(method_base.clone());

@@ -11,6 +11,7 @@
 //! The pieces:
 //! - [`isa`] — the normalized VM instruction set and its (de)serializer.
 //! - [`compiler`] — a method's CIL → VM bytecode, with the `supported` gate.
+//! - [`frame`] — the header giving the size of a method's locals and stack.
 //! - [`interp_emit`] — the emitted `HaoVm` interpreter class and its blob.
 //! - [`stub`] — the dispatcher that replaces each virtualized method.
 //!
@@ -24,6 +25,7 @@
 //! the modeled subset leaves the method unvirtualized.
 
 pub mod compiler;
+pub mod frame;
 pub mod interp_emit;
 pub mod isa;
 pub mod stub;
@@ -31,6 +33,7 @@ pub mod stub;
 use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
 
+use self::frame::FrameHeader;
 use self::isa::{OperandCipher, TagPermutation, OPCODE_COUNT};
 use crate::pipeline::{Context, Protection};
 use crate::Result;
@@ -185,11 +188,14 @@ impl Protection for Vm {
             if !signature_supported(&md.signature, declaring_is_value)
                 || in_generic_context(&md)
                 || !body.exception_handlers.is_empty()
-                || body.locals.len() > interp_emit::MAX_LOCALS as usize
             {
                 continue;
             }
-            let base = blob.len() as u32;
+            let Some(frame) = FrameHeader::of(body) else {
+                continue;
+            };
+            let entry = blob.len() as u32;
+            let base = entry + FrameHeader::LEN as u32;
             let saved = (
                 tables.methods.len(),
                 tables.fields.len(),
@@ -204,7 +210,8 @@ impl Protection for Vm {
             };
             drop(md);
             let id = entries.len() as i32;
-            entries.push(base);
+            entries.push(entry);
+            blob.extend_from_slice(&frame.encode(&cipher));
             blob.extend_from_slice(&bytecode);
             chosen.push((m.clone(), id));
         }

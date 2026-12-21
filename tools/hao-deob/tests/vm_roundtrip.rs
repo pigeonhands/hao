@@ -18,7 +18,7 @@
 
 mod support;
 
-use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode, Operand};
+use hao::dotnet::il::{Emitter, MethodBody, OpCode};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
 use hao_obf::protections::vm::Vm;
@@ -452,29 +452,13 @@ fn devirtualized_assembly_runs_identically() {
 fn virtualized_with_bad_entry() -> Module {
     let module = virtualized();
     let haovm = module.find_type(("", "HaoVm")).unwrap();
-    let cctor = haovm
-        .get()
-        .methods
-        .iter()
-        .find(|m| m.get().is_cctor())
-        .unwrap()
-        .clone();
-    cctor.edit_body(|body| {
-        let code = &mut body.instructions;
-        let stsfld = code
-            .iter()
-            .position(|i| {
-                i.opcode == OpCode::Stsfld
-                    && matches!(&i.operand, Operand::Token(t) if t.name() == "Entries")
-            })
-            .unwrap();
-        // The last element group's value is the `ldc` just before its stelem.
-        let last_store = code[..stsfld]
-            .iter()
-            .rposition(|i| i.opcode == OpCode::Stelem_I4)
-            .unwrap();
-        code[last_store - 1] = Instruction::ldc_i4(0x7fff_0000);
-    });
+    let entries = haovm.get().find_field("EntriesData").unwrap();
+    {
+        let mut field = entries.get_mut();
+        let data = field.initial_value.as_mut().unwrap();
+        let last = data.len() - 4;
+        data[last..].copy_from_slice(&0x7fff_0000i32.to_le_bytes());
+    }
     module
 }
 

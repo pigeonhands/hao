@@ -1080,5 +1080,6 @@ mod tests {
             expected(),
             "recovered ISA must match hao-obf's dispatch exactly"
         );
+        assert_eq!(model.header_len, 4, "two u16 array sizes");
     }
 }

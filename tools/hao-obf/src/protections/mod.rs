@@ -9,6 +9,7 @@ pub mod anti_dump;
 pub mod anti_ildasm;
 pub mod anti_tamper;
 pub mod arithmetic;
+pub(crate) mod array_data;
 #[cfg(feature = "body_encryption")]
 pub mod body_encryption;
 pub mod builtin;
