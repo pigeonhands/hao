@@ -78,6 +78,9 @@ pub mod prelude;
 #[cfg_attr(docsrs, doc(cfg(feature = "reflect")))]
 pub mod reflect;
 pub mod sync;
+#[cfg(feature = "testing")]
+#[cfg_attr(docsrs, doc(cfg(feature = "testing")))]
+pub mod testing;
 
 pub use dotnet::{
     module::{resolver, ModulePe},

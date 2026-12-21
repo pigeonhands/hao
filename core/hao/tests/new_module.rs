@@ -134,15 +134,7 @@ fn write_new_module() {
     );
     assert_eq!(reloaded.entry_point.as_ref().unwrap().get().name, "Main");
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("new_module");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Hello.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("Hello.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("Hello.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Hello") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };

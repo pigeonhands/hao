@@ -7,7 +7,6 @@
 use hao::dotnet::bind::DotnetObject;
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use std::process::Command;
 
 /// The Rust type bound to the in-module `Game.Player`.
 #[derive(DotnetObject)]
@@ -94,15 +93,7 @@ fn bind_field_read_write_runs_under_dotnet() {
     let reread = Module::from_bytes(&bytes).unwrap();
     assert!(reread.find_method("App.Program", "Bump").is_some());
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bind_fields");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("App.dll"), &bytes).unwrap();
-    std::fs::write(
-        dir.join("App.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("App.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&bytes, "App") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -181,15 +172,7 @@ fn dotnet_class_bind_param_runs_under_dotnet() {
     let bytes = module.write().unwrap();
     Module::from_bytes(&bytes).unwrap();
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bind_dc_param");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("App.dll"), &bytes).unwrap();
-    std::fs::write(
-        dir.join("App.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("App.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&bytes, "App") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };
@@ -247,15 +230,7 @@ fn new_runs_under_dotnet() {
     let bytes = module.write().unwrap();
     Module::from_bytes(&bytes).unwrap();
 
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bind_new");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("App.dll"), &bytes).unwrap();
-    std::fs::write(
-        dir.join("App.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let Ok(output) = Command::new("dotnet").arg(dir.join("App.dll")).output() else {
+    let Ok(output) = hao::testing::run_under_dotnet(&bytes, "App") else {
         eprintln!("skipping run: dotnet not installed");
         return;
     };

@@ -42,6 +42,13 @@ signing = ["dep:rsa", "dep:sha1", "dep:sha2"]
 # external consumer such as a scripting runtime. Implies `sync`: the entry graph
 # is `Arc`/`RwLock`, which facet can reflect, where `Rc`/`RefCell` cannot.
 reflect = ["dep:facet", "sync", "pewter/reflect"]
+# `hao::testing`: helpers for tests that run written assemblies under the
+# installed `dotnet`. Meant for dev-dependencies.
+testing = []
+
+[dev-dependencies]
+# hao's own tests use the `testing` helpers.
+hao = { path = ".", features = ["testing"] }
 
 [package.metadata.docs.rs]
 all-features = true

@@ -383,7 +383,10 @@ modules start with a short example. Where to start:
 | [`prelude`](https://docs.rs/hao/latest/hao/prelude/index.html) | the common imports |
 | [`dotnet::md`](https://docs.rs/hao/latest/hao/dotnet/md/index.html) | the raw metadata tables and heaps, if you need them |
 
-Features: `sync` (see [Thread safety](#thread-safety)) and `reflect` (see [Reflection](#reflection)).
+Features: `sync` (see [Thread safety](#thread-safety)), `reflect` (see [Reflection](#reflection)),
+`signing` (see [Strong-name signing](#strong-name-signing)) and `testing`, which adds
+`hao::testing` for tests that run written assemblies under the installed `dotnet`
+(`run_under_dotnet`, `runtimeconfig_json`, `dotnet_available`); enable it in dev-dependencies.
 
 ## Tests
 

@@ -6,8 +6,6 @@
 //! signatures were implemented but never exercised by creating a generic type;
 //! this proves them end to end (gating the type-level TypeScramble work).
 
-use std::process::Command;
-
 use hao::dotnet::il::{Instruction, OpCode};
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
@@ -133,20 +131,9 @@ fn box_module() -> Module {
     module
 }
 
-fn run(module: &Module, name: &str) -> Option<String> {
+fn run(module: &Module) -> Option<String> {
     let data = module.write().expect("write");
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("GenBox.dll"), &data).unwrap();
-    std::fs::write(
-        dir.join("GenBox.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let out = Command::new("dotnet")
-        .arg(dir.join("GenBox.dll"))
-        .output()
-        .ok()?;
+    let out = hao::testing::run_under_dotnet(&data, "GenBox").ok()?;
     assert!(
         out.status.success(),
         "exe failed: {}",
@@ -176,7 +163,7 @@ fn builds_a_generic_type_definition() {
 #[test]
 fn generic_type_runs_under_dotnet() {
     let module = box_module();
-    match run(&module, "generic_typedef") {
+    match run(&module) {
         Some(stdout) => assert_eq!(stdout, "42\n"),
         None => eprintln!("skipping run: dotnet not installed"),
     }
