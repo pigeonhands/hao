@@ -7,7 +7,7 @@ use crate::{
     io::ReadData,
 };
 
-use super::{coded_tokens::*, reader::TablesStreamReader, streams_offsets::*};
+use super::{coded_tokens::*, reader::TablesStreamReader, streams_offsets::*, table_index::*};
 pub use crate::dotnet::flags::{
     AssemblyFlags, EventFlags, FieldFlags, FileFlags, GenericParamFlags, ManifestResourceFlags,
     MethodFlags, MethodImplFlags, MethodSemanticsFlags, PInvokeMapFlags, ParamFlags, PropertyFlags,

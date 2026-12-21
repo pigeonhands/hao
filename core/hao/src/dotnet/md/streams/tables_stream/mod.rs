@@ -6,8 +6,8 @@
 //!
 //! - heap offsets: [`StringsStreamOffset`], [`BlobStreamOffset`],
 //!   [`GuidStreamOffset`];
-//! - row indexes into one table, 1-based with 0 for none: `<Table>TableOffset`,
-//!   e.g. [`FieldTableOffset`];
+//! - row indexes into one table, 1-based with 0 for none: [`TableIndex`], with
+//!   a `<Table>TableOffset` alias per table, e.g. [`FieldTableOffset`];
 //! - [coded indexes](coded_tokens) into one of several tables:
 //!   [`CodedToken`](coded_tokens::CodedToken).
 //!
@@ -19,6 +19,7 @@ pub mod metadata;
 mod reader;
 mod schema;
 mod streams_offsets;
+mod table_index;
 mod tables;
 
 use self::{
@@ -34,6 +35,7 @@ use crate::{
 pub use reader::*;
 pub use schema::*;
 pub use streams_offsets::*;
+pub use table_index::*;
 pub use tables::*;
 
 /// Where one table's rows are in the tables stream.
@@ -306,7 +308,7 @@ mod tests {
             .unwrap()
             .collect::<Result<_>>()
             .unwrap();
-        assert_eq!(read[0].method, MethodTableOffset(69_999));
+        assert_eq!(read[0].method, MethodTableOffset::new(69_999));
         assert_eq!((read[0].start_offset, read[0].length), (3, 4));
     }
 
@@ -342,9 +344,9 @@ mod tests {
             .collect::<Result<_>>()
             .unwrap();
         assert_eq!(read.len(), 2);
-        assert_eq!(read[1].method, MethodTableOffset(2));
-        assert_eq!(read[1].variable_list, LocalVariableTableOffset(1));
-        assert_eq!(read[1].constant_list, LocalConstantTableOffset(1));
+        assert_eq!(read[1].method, MethodTableOffset::new(2));
+        assert_eq!(read[1].variable_list, LocalVariableTableOffset::new(1));
+        assert_eq!(read[1].constant_list, LocalConstantTableOffset::new(1));
         assert_eq!((read[1].start_offset, read[1].length), (4, 6));
     }
 
@@ -448,11 +450,11 @@ mod tests {
         assert_eq!(machines.len(), 2);
         assert_eq!(
             (machines[0].move_next_method, machines[0].kickoff_method),
-            (MethodTableOffset(1), MethodTableOffset(2))
+            (MethodTableOffset::new(1), MethodTableOffset::new(2))
         );
         assert_eq!(
             (machines[1].move_next_method, machines[1].kickoff_method),
-            (MethodTableOffset(3), MethodTableOffset(4))
+            (MethodTableOffset::new(3), MethodTableOffset::new(4))
         );
 
         // Reads at the right offset only if StateMachineMethod consumed 4 bytes/row.

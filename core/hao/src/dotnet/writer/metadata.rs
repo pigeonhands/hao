@@ -50,7 +50,7 @@ impl<'m> ModuleWriter<'m> {
             self.field_data.extend_from_slice(&data);
             self.rows.field_rva.push(FieldRVATableRow {
                 rva,
-                field: FieldTableOffset(rid),
+                field: FieldTableOffset::new(rid),
             });
         }
 

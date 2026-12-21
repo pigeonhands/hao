@@ -87,8 +87,8 @@ fn non_monotonic_field_list_is_rejected() {
         // Both in range (Field has 2 rows, so 1..=3 are valid) but decreasing.
         let rows = md.type_def_rows_mut();
         let n = rows.len();
-        rows[n - 2].field_list = FieldTableOffset(2);
-        rows[n - 1].field_list = FieldTableOffset(1);
+        rows[n - 2].field_list = FieldTableOffset::new(2);
+        rows[n - 1].field_list = FieldTableOffset::new(1);
         Ok(())
     });
     assert!(

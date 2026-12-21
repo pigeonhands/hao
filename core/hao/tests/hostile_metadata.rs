@@ -116,8 +116,8 @@ fn nested_class_cycles_are_broken_on_load() {
         let b = type_def_rid(md, "B");
         let c = type_def_rid(md, "C");
         let row = |nested, enclosing| NestedClassTableRow {
-            nested_class: TypeDefTableOffset(nested),
-            enclosing_class: TypeDefTableOffset(enclosing),
+            nested_class: TypeDefTableOffset::new(nested),
+            enclosing_class: TypeDefTableOffset::new(enclosing),
         };
         md.nested_class_rows_mut()
             .extend([row(a, b), row(b, a), row(c, c)]);
