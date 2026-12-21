@@ -145,7 +145,7 @@ impl<'c> IntrinsicCall<'c> {
     /// [`EnvProvider::new_guid`](crate::EnvProvider::new_guid); `None`
     /// outside a run.
     pub(crate) fn next_guid_sequence(&mut self) -> Option<u64> {
-        Some(self.reentry.as_mut()?.statics.next_guid_sequence())
+        Some(self.reentry.as_mut()?.run.statics.next_guid_sequence())
     }
 
     /// Runs `delegate` (a delegate or function pointer) on `args`, the way

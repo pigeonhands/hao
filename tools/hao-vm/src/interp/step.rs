@@ -28,10 +28,11 @@ pub(super) fn builtin_step_inner(
     let report = &mut *ctx.report;
     let pending = &mut *ctx.pending;
     let generics = ctx.generics;
+    let caches = &mut *ctx.caches;
     // In a generic frame, a type the instruction names in terms of the
     // frame's type parameters (`box !T`, `newarr !!0`) is the type they stand
     // for here.
-    let resolved = generics.resolve_instruction(insn);
+    let resolved = caches.resolve_instruction(generics, insn);
     let insn = resolved.as_ref().unwrap_or(insn);
     if let Some(exception) = faults::dereference_fault(insn, emu) {
         return Some(Step::Throw(exception));
@@ -134,7 +135,7 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Ldsfld => {
-            let Some(field) = static_field_operand(insn, generics) else {
+            let Some(field) = static_field_operand(insn, generics, caches) else {
                 // A static of another assembly: the intrinsics answer for a
                 // catalog field; any other reads as unknown.
                 let Operand::Token(token) = &insn.operand else {
@@ -155,7 +156,11 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
                 return Some(Step::Advance);
             };
-            if let TypeInit::Threw(exception) = init_owner(&field, statics, opts, depth, report) {
+            if let TypeInit::Threw(exception) = init_owner(
+                &field,
+                &mut RunCtx::new(opts, statics, report, caches),
+                depth,
+            ) {
                 return Some(Step::Throw(exception));
             }
             let value = statics.get_field(&field);
@@ -163,17 +168,25 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Ldsflda => {
-            let field = static_field_operand(insn, generics)?;
-            if let TypeInit::Threw(exception) = init_owner(&field, statics, opts, depth, report) {
+            let field = static_field_operand(insn, generics, caches)?;
+            if let TypeInit::Threw(exception) = init_owner(
+                &field,
+                &mut RunCtx::new(opts, statics, report, caches),
+                depth,
+            ) {
                 return Some(Step::Throw(exception));
             }
-            emu.push(Value::StaticRef(field));
+            emu.push(Value::StaticRef(Box::new(field)));
             pc + 1
         }
         OpCode::Stsfld => {
             let value = emu.pop().value_copy();
-            let field = static_field_operand(insn, generics)?;
-            if let TypeInit::Threw(exception) = init_owner(&field, statics, opts, depth, report) {
+            let field = static_field_operand(insn, generics, caches)?;
+            if let TypeInit::Threw(exception) = init_owner(
+                &field,
+                &mut RunCtx::new(opts, statics, report, caches),
+                depth,
+            ) {
                 return Some(Step::Throw(exception));
             }
             statics.set_field(&field, value);
@@ -182,7 +195,7 @@ pub(super) fn builtin_step_inner(
         // Instance-field read/write on a modeled object (or a value-type
         // array element accessed through its `ldelema` pointer).
         OpCode::Ldfld => {
-            let field = field_operand(insn)?;
+            let field = caches.field_operand(insn)?;
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
             let value = obj.borrow().load(&field);
@@ -190,7 +203,7 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Stfld => {
-            let field = field_operand(insn)?;
+            let field = caches.field_operand(insn)?;
             let value = emu.pop().value_copy();
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
@@ -200,7 +213,7 @@ pub(super) fn builtin_step_inner(
         // `ldflda` — the address of a field, as a FieldRef pointer. Used to
         // access a value-type struct field in place or pass a field by ref.
         OpCode::Ldflda => {
-            let field = field_operand(insn)?;
+            let field = caches.field_operand(insn)?;
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
             emu.push(Value::FieldRef(obj, field));
@@ -304,7 +317,7 @@ pub(super) fn builtin_step_inner(
             };
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
-            if let Some(method) = token.well_known_method() {
+            if let Some(method) = caches.well_known_method(token) {
                 if crate::purity::has_effect_or_reads_environment(method)
                     && refuse_impure(opts, report, || {
                         crate::Impurity::EffectOrEnvironment(method)
@@ -314,9 +327,7 @@ pub(super) fn builtin_step_inner(
                 }
                 let call = IntrinsicCall::new(emu, token, code, pc);
                 let reentry = reentry::Reentry {
-                    opts,
-                    statics: &mut *statics,
-                    report: &mut *report,
+                    run: RunCtx::new(opts, statics, report, caches),
                     depth,
                     generics,
                 };
@@ -326,8 +337,14 @@ pub(super) fn builtin_step_inner(
                     return step;
                 }
             }
-            if callee_method(token).is_some() {
-                match construct(insn, emu, generics, opts, statics, depth, report) {
+            if caches.callee(token).is_some() {
+                match construct(
+                    insn,
+                    emu,
+                    generics,
+                    &mut RunCtx::new(opts, statics, report, caches),
+                    depth,
+                ) {
                     CallEval::Threw(exception, left) => {
                         *pending = left;
                         return Some(Step::Throw(exception));
@@ -341,7 +358,7 @@ pub(super) fn builtin_step_inner(
                 }) {
                     return None;
                 }
-                intrinsics::unmodeled_call(insn, emu, true, report)?;
+                intrinsics::unmodeled_call(insn, emu, true, report, caches)?;
             }
             pc + 1
         }
@@ -398,7 +415,7 @@ pub(super) fn builtin_step_inner(
             let Operand::Token(token) = &insn.operand else {
                 return None;
             };
-            let method = callee_method(token)?;
+            let method = caches.callee(token)?;
             for arg in emu.args().to_vec() {
                 emu.push(arg);
             }
@@ -410,7 +427,13 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
             }
             site.vararg_types = vararg_types;
-            return match invoke(&method, site, emu, opts, statics, depth, report) {
+            return match invoke(
+                &method,
+                site,
+                emu,
+                &mut RunCtx::new(opts, statics, report, caches),
+                depth,
+            ) {
                 CallEval::Value(value) => Some(Step::Return(value)),
                 CallEval::Void => Some(Step::Return(Value::Unknown)),
                 CallEval::Unevaluable => None,

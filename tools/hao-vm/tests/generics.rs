@@ -160,9 +160,20 @@ fn box_and_sizeof_see_the_argument() {
             e.call(instantiate(&size, vec![TypeSig::INT64])).ret();
         }),
     );
+    // Size<int>() * 100 + Size<long>(): one body, two instantiations in one run.
+    let both = entry(
+        "Both",
+        Emitter::build(|e| {
+            e.call(instantiate(&size, vec![TypeSig::INT32]));
+            e.ldc_i4(100).op(OpCode::Mul);
+            e.call(instantiate(&size, vec![TypeSig::INT64]));
+            e.op(OpCode::Add).ret();
+        }),
+    );
     assert_eq!(run_method(&int_is_int, &[]), Some(Value::I32(1)));
     assert_eq!(run_method(&string_is_int, &[]), Some(Value::I32(0)));
     assert_eq!(run_method(&size_of_long, &[]), Some(Value::I32(8)));
+    assert_eq!(run_method(&both, &[]), Some(Value::I32(408)));
 }
 
 /// `class Box<T> { public T Value; public T Get() => Value; }`

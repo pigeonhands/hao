@@ -32,6 +32,7 @@ use crate::{intrinsics, opcodes};
 use hao::prelude::well_known::{SystemType, WellKnownMethod};
 
 mod boxing;
+mod caches;
 mod call;
 mod casts;
 mod constrained;
@@ -45,10 +46,12 @@ mod indirect;
 mod options;
 pub(crate) mod reentry;
 mod route;
+mod run;
 mod step;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use caches::RunCaches;
 pub use call::callee_method;
 use call::*;
 pub(crate) use casts::instance_of;
@@ -58,171 +61,16 @@ pub use gate::{is_interpretable, is_interpretable_with_statics};
 pub(crate) use generics::type_token;
 pub use generics::Instantiation;
 pub use options::*;
+pub use run::*;
 pub use step::builtin_step;
-
-/// Interprets `body` with concrete `args`, returning the value it returns, if
-/// the method [is interpretable](is_interpretable), terminates within
-/// [`DEFAULT_BUDGET`] steps, and returns a known value.
-pub fn eval(body: &MethodBody, args: &[Value]) -> Option<Value> {
-    eval_with_budget(body, args, DEFAULT_BUDGET)
-}
-
-/// [`eval`] with an explicit step budget.
-pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Option<Value> {
-    if !is_interpretable(body) {
-        return None;
-    }
-    let opts = VmOptions {
-        limits: VmLimits {
-            steps: budget,
-            ..VmLimits::default()
-        },
-        ..VmOptions::default()
-    };
-    run(
-        None,
-        body,
-        args,
-        opts,
-        &mut StaticStore::new(),
-        0,
-        &mut VmReport::default(),
-    )
-    .filter(Value::is_known)
-}
-
-/// Like [`eval`], but under [`Purity::Strict`](crate::Purity::Strict): `None`
-/// as well when the body (or a method it calls) reaches an unmodeled call, a
-/// call with an effect or that reads the environment, or a P/Invoke call. A
-/// value it returns can replace the call it was computed for.
-pub fn eval_pure(body: &MethodBody, args: &[Value]) -> Option<Value> {
-    if !is_interpretable(body) {
-        return None;
-    }
-    let opts = VmOptions {
-        purity: crate::Purity::Strict,
-        ..VmOptions::default()
-    };
-    let mut report = VmReport::default();
-    run(
-        None,
-        body,
-        args,
-        opts,
-        &mut StaticStore::new(),
-        0,
-        &mut report,
-    )
-    .filter(Value::is_known)
-}
-
-/// Like [`eval`], but sharing `statics` across calls and permitting `ldsfld`/
-/// `stsfld` (which stateless [`eval`] rejects, since inlining a method that
-/// writes a global would drop the write). Used by the ConfuserEx constants
-/// strategy to run a decoder, then its decrypter, against one static store.
-pub fn eval_with_statics(
-    body: &MethodBody,
-    args: &[Value],
-    statics: &mut StaticStore,
-) -> Option<Value> {
-    eval_with_statics_options(body, args, statics, VmOptions::default())
-}
-
-/// [`eval_with_statics`] with explicit [`VmOptions`] — e.g. a
-/// [`resource provider`](crate::DefaultIntrinsics::resources) so a decrypter (or the `.cctor`
-/// that primes it) can read an embedded manifest resource.
-pub fn eval_with_statics_options(
-    body: &MethodBody,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Option<Value> {
-    if !is_interpretable_with_statics(body) {
-        return None;
-    }
-    run(None, body, args, opts, statics, 0, &mut VmReport::default()).filter(Value::is_known)
-}
-
-/// Interprets an in-module `method` with concrete `args`, returning the value it
-/// computes. An instance method takes its receiver (`this`) as argument 0 — build
-/// one with [`ObjectBuilder`](crate::value::ObjectBuilder). This is the entry
-/// point for running a method of a loaded module straight from its
-/// [`Method`] entry; it uses a fresh static store (see [`run_method_with`] to
-/// share one, e.g. after running type initializers).
-///
-/// Returns `None` if the method has no body, isn't interpretable, needs an
-/// argument that isn't known, or exceeds the step budget.
-pub fn run_method(method: &Entry<Method>, args: &[Value]) -> Option<Value> {
-    run_method_with(method, args, &mut StaticStore::new())
-}
-
-/// [`run_method`] against a caller-supplied static store, so static state (filled
-/// by a `.cctor` or a previous call) persists across invocations.
-pub fn run_method_with(
-    method: &Entry<Method>,
-    args: &[Value],
-    statics: &mut StaticStore,
-) -> Option<Value> {
-    run_method_with_options(method, args, statics, VmOptions::default())
-}
-
-/// [`run_method_with`] under explicit [`VmOptions`] — e.g. to raise the step
-/// budget or set [`io`](crate::DefaultIntrinsics::io) so the method may read files.
-pub fn run_method_with_options(
-    method: &Entry<Method>,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Option<Value> {
-    // Borrow the body straight from the entry: `run` only needs an owned copy when
-    // a debugger edits it, which it makes itself (its `Cow`), so the common path
-    // avoids deep-cloning the whole body.
-    let guard = method.get();
-    let body = guard.body.as_ref()?;
-    if !is_interpretable_with_statics(body) {
-        return None;
-    }
-    run(
-        Some(method),
-        body,
-        args,
-        opts,
-        statics,
-        0,
-        &mut VmReport::default(),
-    )
-    .filter(Value::is_known)
-}
-
-/// [`run_method_with_options`] for a generic method, or a method of a
-/// generic type, under `instantiation`: `Default<int>` is
-/// `run_method_instantiated(&default, &Instantiation::new(vec![], vec![TypeSig::INT32]), …)`.
-/// Its `!n` are `instantiation.type_args` and its `!!n`
-/// `instantiation.method_args`, and the statics it reaches are those of its
-/// type's instantiation.
-pub fn run_method_instantiated(
-    method: &Entry<Method>,
-    instantiation: &Instantiation,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Option<Value> {
-    let guard = method.get();
-    let body = guard.body.as_ref()?;
-    if !is_interpretable_with_statics(body) {
-        return None;
-    }
-    let report = &mut VmReport::default();
-    let generics = instantiation.clone();
-    run_instantiated(method, body, args, generics, opts, statics, 0, report).filter(Value::is_known)
-}
 
 /// What the interpreter collected about why a run produced no foldable value.
 #[derive(Debug, Default, Clone)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct VmReport {
-    /// BCL methods called that no intrinsics handler took, in the order
-    /// encountered. The first is usually the thing to implement next.
+    /// BCL methods called that no intrinsics handler took, each once, in the
+    /// order first encountered, and at most [`MAX_UNMODELED_CALLS`] of them.
+    /// The first is usually the thing to implement next.
     pub unmodeled_calls: Vec<UnmodeledCall>,
     /// A debugger stopped the run.
     pub stopped: bool,
@@ -255,6 +103,22 @@ pub struct VmReport {
     /// Set when a [`Purity::Strict`](crate::Purity::Strict) run stopped on a
     /// call whose result or effect isn't the run's own.
     pub impurity: Option<Box<Impurity>>,
+}
+
+/// The most distinct calls [`VmReport::unmodeled_calls`] records: a run that
+/// makes more is reporting the same gap many ways.
+pub const MAX_UNMODELED_CALLS: usize = 64;
+
+impl VmReport {
+    /// Records a call no handler took, unless it is already recorded or the
+    /// list is full.
+    pub(crate) fn record_unmodeled(&mut self, callee: UnmodeledCall) {
+        if self.unmodeled_calls.len() < MAX_UNMODELED_CALLS
+            && !self.unmodeled_calls.contains(&callee)
+        {
+            self.unmodeled_calls.push(callee);
+        }
+    }
 }
 
 /// The instruction a run stopped on (see [`VmReport::stop`]).
@@ -436,84 +300,15 @@ impl std::fmt::Display for VmError {
     }
 }
 
-/// Like [`run_method`], but on failure returns *why* — in particular the
-/// unmodeled BCL/intrinsic calls it hit — instead of a bare `None`.
-pub fn run_method_explained(method: &Entry<Method>, args: &[Value]) -> Result<Value, VmError> {
-    run_method_explained_with(method, args, &mut StaticStore::new(), VmOptions::default())
-}
-
-/// [`run_method_explained`] with an explicit static store and options.
-pub fn run_method_explained_with(
-    method: &Entry<Method>,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Result<Value, VmError> {
-    let guard = method.get();
-    let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
-    if !is_interpretable_with_statics(body) {
-        return Err(VmError::NotInterpretable);
-    }
-    let mut report = VmReport::default();
-    match run_top(method, body, args, opts, statics, &mut report).filter(Value::is_known) {
-        Some(v) => Ok(v),
-        None if report.stopped => Err(VmError::Stopped),
-        None if report.thrown.is_some() => Err(VmError::Threw(report.thrown.unwrap())),
-        None if report.limit_hit.is_some() => {
-            Err(VmError::LimitExceeded(report.limit_hit.unwrap()))
-        }
-        None if report.impurity.is_some() => Err(VmError::Impure(*report.impurity.unwrap())),
-        None if report.not_modeled.is_some() => {
-            Err(VmError::NotModeled(report.not_modeled.unwrap()))
-        }
-        // A disabled opcode under the `Error` policy surfaces loudly; under
-        // `Bail` it is an ordinary "couldn't fold".
-        None if report.missing.is_some() && opts.on_missing == OnMissing::Error => {
-            Err(VmError::MissingCapability(report.missing.unwrap()))
-        }
-        None => Err(VmError::Unresolved(report)),
-    }
-}
-
-/// Like [`run_method_explained_with`], but always returns the [`VmReport`]
-/// alongside the folded value (if the run produced a known one), whatever the
-/// outcome. For a caller that wants to inspect *why* a run did or did not fold —
-/// the unmodeled calls it hit, the limit it tripped, the opcode it was missing —
-/// rather than only a success/error. `Err` only when the method cannot be
-/// interpreted at all (no body, or a shape the interpreter rejects up front).
-pub fn run_method_reported_with(
-    method: &Entry<Method>,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Result<(Option<Value>, VmReport), VmError> {
-    let guard = method.get();
-    let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
-    if !is_interpretable_with_statics(body) {
-        return Err(VmError::NotInterpretable);
-    }
-    let mut report = VmReport::default();
-    let value = run_top(method, body, args, opts, statics, &mut report).filter(Value::is_known);
-    Ok((value, report))
-}
-
 /// Maximum nested in-module call depth before giving up (guards recursion).
 pub(crate) const MAX_CALL_DEPTH: usize = 64;
 
 /// Initializes the type that declares `field` (see
 /// [`ensure_init`](crate::statics::ensure_init)): [`TypeInit::Threw`] when its
 /// initializer threw, so the access throws `TypeInitializationException`.
-fn init_owner(
-    field: &StaticField,
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-    depth: usize,
-    report: &mut VmReport,
-) -> TypeInit {
+fn init_owner(field: &StaticField, run: &mut RunCtx<'_, '_>, depth: usize) -> TypeInit {
     match field.field.get().declaring_type.upgrade() {
-        Some(ty) => {
-            crate::statics::ensure_init(&ty, &field.type_args, statics, opts, depth, report)
-        }
+        Some(ty) => crate::statics::ensure_init(&ty, &field.type_args, run, depth),
         None => TypeInit::Ready,
     }
 }
@@ -575,6 +370,33 @@ pub struct Ctx<'c, 'm> {
     /// The frames an exception thrown by this step's call already left, for
     /// the frame's handlers to finish once one takes it.
     pub(crate) pending: &'c mut Vec<Suspended>,
+    /// The run's memoized lookups.
+    pub(crate) caches: &'c mut RunCaches,
+}
+
+/// What every frame of one run shares: its options, static store, report
+/// and memoized lookups.
+pub(crate) struct RunCtx<'r, 'm> {
+    pub(crate) opts: VmOptions<'m>,
+    pub(crate) statics: &'r mut StaticStore,
+    pub(crate) report: &'r mut VmReport,
+    pub(crate) caches: &'r mut RunCaches,
+}
+
+impl<'r, 'm> RunCtx<'r, 'm> {
+    pub(crate) fn new(
+        opts: VmOptions<'m>,
+        statics: &'r mut StaticStore,
+        report: &'r mut VmReport,
+        caches: &'r mut RunCaches,
+    ) -> Self {
+        Self {
+            opts,
+            statics,
+            report,
+            caches,
+        }
+    }
 }
 
 /// A frame being run: its method and body, machine state, exception-handling
@@ -601,34 +423,59 @@ pub(crate) struct FrameSetup {
 /// `fault` blocks ran: they run once a handler further out takes the
 /// exception (the runtime's second pass), or once nothing does.
 pub(crate) struct Suspended {
-    frame: FrameState<'static>,
+    method: Option<Entry<Method>>,
+    body: SuspendedBody,
+    emu: Emulator,
+    eh: eh::FrameEh,
+    depth: usize,
+    generics: Instantiation,
     throw_pc: usize,
+}
+
+/// The body a suspended frame resumes in.
+enum SuspendedBody {
+    /// Its method's own body, borrowed again when the frame resumes.
+    OfMethod,
+    /// A body of its own: a bare body the run was given, or one a debugger
+    /// edited.
+    Owned(Box<MethodBody>),
 }
 
 /// Runs `pending`'s `finally`/`fault` blocks, innermost frame first. `false`
 /// if one couldn't be run, or threw an exception of its own out of its frame
 /// (the runtime would start a new search there; this stops the run).
-fn finish_all(
-    pending: Vec<Suspended>,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
-    report: &mut VmReport,
-) -> bool {
-    pending
-        .into_iter()
-        .all(|frame| finish(frame, opts, statics, report))
+fn finish_all(pending: Vec<Suspended>, run: &mut RunCtx<'_, '_>) -> bool {
+    pending.into_iter().all(|frame| finish(frame, run))
 }
 
-fn finish(
-    suspended: Suspended,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
-    report: &mut VmReport,
-) -> bool {
+fn finish(suspended: Suspended, run: &mut RunCtx<'_, '_>) -> bool {
     let Suspended {
-        mut frame,
+        method,
+        body,
+        emu,
+        eh,
+        depth,
+        generics,
         throw_pc,
     } = suspended;
+    let owner = method.clone();
+    let guard = owner.as_ref().map(Entry::get);
+    let body = match body {
+        SuspendedBody::OfMethod => match guard.as_ref().and_then(|m| m.body.as_ref()) {
+            Some(body) => std::borrow::Cow::Borrowed(body),
+            None => return false,
+        },
+        SuspendedBody::Owned(body) => std::borrow::Cow::Owned(*body),
+    };
+    let mut frame = FrameState {
+        method,
+        body,
+        emu,
+        eh,
+        pc: throw_pc,
+        depth,
+        generics,
+    };
     let resume = frame
         .eh
         .unwind_escaped(&frame.body.exception_handlers, throw_pc, &mut frame.emu);
@@ -636,41 +483,10 @@ fn finish(
         eh::Resume::Unwound => true,
         eh::Resume::At(to) => {
             frame.pc = to;
-            matches!(drive(frame, opts, statics, report), Exit::Unwound)
+            matches!(drive(frame, run), Exit::Unwound)
         }
         _ => false,
     }
-}
-
-/// Runs a frame to its return value; an exception that leaves it is a bail.
-/// [`run`] of a generic method, or a method of a generic type, under the
-/// type arguments in `generics`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_instantiated(
-    method: &Entry<Method>,
-    body: &MethodBody,
-    args: &[Value],
-    generics: Instantiation,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
-    depth: usize,
-    report: &mut VmReport,
-) -> Option<Value> {
-    let setup = FrameSetup {
-        varargs: Vec::new(),
-        generics,
-    };
-    let exit = run_frame_with(
-        Some(method),
-        body,
-        args,
-        setup,
-        opts,
-        statics,
-        depth,
-        report,
-    );
-    exit_value(exit, opts, statics, report)
 }
 
 /// How a type initializer's run ended.
@@ -688,20 +504,18 @@ pub(crate) fn run_initializer(
     cctor: &Entry<Method>,
     body: &MethodBody,
     generics: Instantiation,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
+    run: &mut RunCtx<'_, '_>,
     depth: usize,
-    report: &mut VmReport,
 ) -> InitOutcome {
     let setup = FrameSetup {
         varargs: Vec::new(),
         generics,
     };
-    let exit = run_frame_with(Some(cctor), body, &[], setup, opts, statics, depth, report);
+    let exit = run_frame_with(Some(cctor), body, &[], setup, run, depth);
     match exit {
         Exit::Return(_) => InitOutcome::Completed,
         Exit::Throw(_, pending) => {
-            if finish_all(pending, opts, statics, report) {
+            if finish_all(pending, run) {
                 InitOutcome::Threw
             } else {
                 InitOutcome::Stopped
@@ -711,53 +525,25 @@ pub(crate) fn run_initializer(
     }
 }
 
-pub(crate) fn run(
+/// Runs a top-level frame under `generics`, recording an exception that
+/// leaves it in the report.
+fn run_top(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
     args: &[Value],
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
-    depth: usize,
-    report: &mut VmReport,
+    generics: Instantiation,
+    run: &mut RunCtx<'_, '_>,
 ) -> Option<Value> {
-    let exit = run_frame(method, body, args, opts, statics, depth, report);
-    exit_value(exit, opts, statics, report)
-}
-
-/// A run's result from how its frame ended.
-fn exit_value(
-    exit: Exit,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
-    report: &mut VmReport,
-) -> Option<Value> {
-    match exit {
-        Exit::Return(value) => Some(value),
-        // Nothing caught it: the frames it left still run their blocks.
-        Exit::Throw(_, pending) => {
-            finish_all(pending, opts, statics, report);
-            None
-        }
-        Exit::Unwound | Exit::Bail => None,
-    }
-}
-
-/// Runs a top-level frame, recording an exception that leaves it in the
-/// report.
-fn run_top(
-    method: &Entry<Method>,
-    body: &MethodBody,
-    args: &[Value],
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
-    report: &mut VmReport,
-) -> Option<Value> {
-    match run_frame(Some(method), body, args, opts, statics, 0, report) {
+    let setup = FrameSetup {
+        varargs: Vec::new(),
+        generics,
+    };
+    match run_frame_with(method, body, args, setup, run, 0) {
         Exit::Return(value) => Some(value),
         // Nothing caught it: the frames it left still run their blocks.
         Exit::Throw(exception, pending) => {
-            if finish_all(pending, opts, statics, report) {
-                report.thrown = Some(crate::intrinsics::exceptions::describe(&exception));
+            if finish_all(pending, run) {
+                run.report.thrown = Some(crate::intrinsics::exceptions::describe(&exception));
             }
             None
         }
@@ -765,30 +551,15 @@ fn run_top(
     }
 }
 
-pub(crate) fn run_frame(
-    method: Option<&Entry<Method>>,
-    body: &MethodBody,
-    args: &[Value],
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
-    depth: usize,
-    report: &mut VmReport,
-) -> Exit {
-    let setup = FrameSetup::default();
-    run_frame_with(method, body, args, setup, opts, statics, depth, report)
-}
-
-/// [`run_frame`] with what the frame starts with beyond its arguments.
-#[allow(clippy::too_many_arguments)]
+/// Runs `body` (of `method`, if any) in a new frame on `args`, started with
+/// `setup` beyond them.
 pub(crate) fn run_frame_with(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
     args: &[Value],
     setup: FrameSetup,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
+    run: &mut RunCtx<'_, '_>,
     depth: usize,
-    report: &mut VmReport,
 ) -> Exit {
     // Running a method of a type initializes the type first (its own static
     // constructor excepted).
@@ -799,7 +570,7 @@ pub(crate) fn run_frame_with(
                 drop(m);
                 let type_args = &setup.generics.type_args;
                 if let TypeInit::Threw(exception) =
-                    crate::statics::ensure_init(&ty, type_args, statics, opts, depth, report)
+                    crate::statics::ensure_init(&ty, type_args, run, depth)
                 {
                     return Exit::Throw(exception, Vec::new());
                 }
@@ -807,7 +578,7 @@ pub(crate) fn run_frame_with(
         }
     }
     let mut emu = Emulator::with_max_stack(args.len(), body.locals.len(), body.max_stack as usize);
-    emu.max_array_len = Some(opts.limits.array_len);
+    emu.max_array_len = Some(run.opts.limits.array_len);
     emu.concrete = true;
     for (i, a) in args.iter().enumerate() {
         emu.set_arg(i, a.clone());
@@ -822,18 +593,17 @@ pub(crate) fn run_frame_with(
         depth,
         generics: setup.generics,
     };
-    drive(frame, opts, statics, report)
+    drive(frame, run)
 }
 
 /// Runs `frame` from its current instruction until it returns, an exception
 /// leaves it (suspending it), or, for a suspended frame being finished, its
 /// `finally`/`fault` blocks are done.
-fn drive(
-    mut frame: FrameState<'_>,
-    opts: VmOptions<'_>,
-    statics: &mut StaticStore,
-    report: &mut VmReport,
-) -> Exit {
+fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
+    let opts = run.opts;
+    let statics = &mut *run.statics;
+    let report = &mut *run.report;
+    let caches = &mut *run.caches;
     let depth = frame.depth;
     let mut pending = Vec::new();
     while frame.pc < frame.body.instructions.len() {
@@ -845,15 +615,16 @@ fn drive(
             report.limit_hit = Some(Limit::Steps);
             return Exit::Bail;
         }
-        // With a debugger the frame gets its own copy of the body (made when
-        // it's first changed), so an edit affects this run of this frame only.
+        // With a debugger the frame gets its own copy of the body when the
+        // debugger first changes it, so an edit affects this run of this frame
+        // only.
         if let Some(hook) = opts.host.debug {
             let mut debug_frame = Frame {
                 method: frame.method.as_ref(),
                 depth,
                 pc,
                 emu: &mut frame.emu,
-                body: frame.body.to_mut(),
+                body: crate::debug::FrameBody::new(&mut frame.body),
                 statics,
             };
             match hook.step(&mut debug_frame) {
@@ -879,6 +650,7 @@ fn drive(
             pc,
             generics: &frame.generics,
             pending: &mut pending,
+            caches: &mut *caches,
         };
         let emu = &mut frame.emu;
         emu.heap_left = opts.limits.heap_bytes.saturating_sub(ctx.report.heap_bytes);
@@ -925,7 +697,7 @@ fn drive(
         // A handler took an exception that left callees: their blocks run
         // first, before any of this frame's.
         let caught = eh.take_finish();
-        if !finish_all(caught, opts, statics, report) {
+        if !finish_all(caught, &mut RunCtx::new(opts, statics, report, caches)) {
             return Exit::Bail;
         }
         match resume {
@@ -939,10 +711,7 @@ fn drive(
                 // Kept only with blocks still to run, so a frame with none
                 // doesn't copy its body.
                 if eh::has_blocks_to_run(&frame.body.exception_handlers, pc) {
-                    pending.push(Suspended {
-                        frame: frame.into_owned(),
-                        throw_pc: pc,
-                    });
+                    pending.push(frame.suspend(pc));
                 }
                 return Exit::Throw(exception, pending);
             }
@@ -969,7 +738,15 @@ pub(crate) fn refuse_impure(
 /// The callee of a call no handler models, as [`VmReport::unmodeled_calls`]
 /// records it.
 pub(crate) fn unmodeled_callee(token: &MemberToken) -> UnmodeledCall {
-    match token.well_known_method() {
+    unmodeled_callee_of(token, token.well_known_method())
+}
+
+/// [`unmodeled_callee`] of a token already looked up in the catalog.
+pub(crate) fn unmodeled_callee_of(
+    token: &MemberToken,
+    well_known: Option<WellKnownMethod>,
+) -> UnmodeledCall {
+    match well_known {
         Some(method) => UnmodeledCall::WellKnown(method),
         None => UnmodeledCall::Other(token.display_name()),
     }
@@ -990,16 +767,31 @@ pub(crate) fn collect_charges(emu: &mut Emulator, report: &mut VmReport, step: S
 }
 
 impl FrameState<'_> {
-    /// The frame with its own copy of the body, to outlive the call that ran it.
-    fn into_owned(self) -> FrameState<'static> {
-        FrameState {
+    /// The frame, thrown out of at `throw_pc`, made to outlive the call that
+    /// ran it. A frame running its method's own body borrows it again when it
+    /// resumes; any other copies its body.
+    fn suspend(self, throw_pc: usize) -> Suspended {
+        let of_method = match (&self.method, &self.body) {
+            (Some(method), std::borrow::Cow::Borrowed(body)) => method
+                .get()
+                .body
+                .as_ref()
+                .is_some_and(|own| std::ptr::eq(own, *body)),
+            _ => false,
+        };
+        let body = if of_method {
+            SuspendedBody::OfMethod
+        } else {
+            SuspendedBody::Owned(Box::new(self.body.into_owned()))
+        };
+        Suspended {
             method: self.method,
-            body: std::borrow::Cow::Owned(self.body.into_owned()),
+            body,
             emu: self.emu,
             eh: self.eh,
-            pc: self.pc,
             depth: self.depth,
             generics: self.generics,
+            throw_pc,
         }
     }
 }

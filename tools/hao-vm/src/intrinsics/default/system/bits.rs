@@ -30,19 +30,17 @@ pub(super) fn call(
     // The value's bits in the high end of a u64, so counts read the same at
     // either width.
     let high = bits << (64 - width);
-    let out = match (m, args.len()) {
-        (B::PopCount | B::PopCountU64, 1) => Value::I32(bits.count_ones() as i32),
-        (B::LeadingZeroCount | B::LeadingZeroCountU64, 1) => {
+    let out = match m {
+        B::PopCount | B::PopCountU64 => Value::I32(bits.count_ones() as i32),
+        B::LeadingZeroCount | B::LeadingZeroCountU64 => {
             Value::I32(high.leading_zeros().min(width) as i32)
         }
-        (B::TrailingZeroCount | B::TrailingZeroCountU64, 1) => {
+        B::TrailingZeroCount | B::TrailingZeroCountU64 => {
             Value::I32(bits.trailing_zeros().min(width) as i32)
         }
         // `Log2(0)` is 0.
-        (B::Log2 | B::Log2U64, 1) => {
-            Value::I32((width - 1).saturating_sub(high.leading_zeros()) as i32)
-        }
-        (B::RotateLeft | B::RotateLeftU64 | B::RotateRight | B::RotateRightU64, 2) => {
+        B::Log2 | B::Log2U64 => Value::I32((width - 1).saturating_sub(high.leading_zeros()) as i32),
+        B::RotateLeft | B::RotateLeftU64 | B::RotateRight | B::RotateRightU64 => {
             // The offset is masked to the width, so a negative one rotates the
             // other way.
             let offset = (args[1].as_i32()? as u32) & (width - 1);
@@ -58,11 +56,10 @@ pub(super) fn call(
             };
             kind.value(kind.number(rotated as i64))
         }
-        (B::IsPow2 | B::IsPow2U32 | B::IsPow2I64 | B::IsPow2U64, 1) => {
+        B::IsPow2 | B::IsPow2U32 | B::IsPow2I64 | B::IsPow2U64 => {
             let n = kind.number(bits as i64);
             Value::I32((n > 0 && n & (n - 1) == 0).into())
         }
-        _ => return None,
     };
     emu.push(out);
     Some(Intrinsic::Applied)

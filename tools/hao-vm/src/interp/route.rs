@@ -18,14 +18,13 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     let report = &mut *ctx.report;
     let pending = &mut *ctx.pending;
     let generics = ctx.generics;
+    let caches = &mut *ctx.caches;
     if let Some((delegate, argc)) = delegates::multicast_invoke(insn, emu) {
         let args = emu.pop_many(argc);
         emu.pop();
         let returns = matches!(&insn.operand, Operand::Token(t) if t.with_method_sig(|s| !s.ret.is_void()) == Some(true));
         let mut reentry = Reentry {
-            opts,
-            statics,
-            report,
+            run: RunCtx::new(opts, statics, report, caches),
             depth,
             generics,
         };
@@ -52,12 +51,18 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    if let Some(method) = dispatch::override_for(insn, emu) {
+    if let Some(method) = dispatch::override_for(insn, emu, caches) {
         let site = CallSite::of(token, &method, emu, generics);
-        let result = invoke(&method, site, emu, opts, statics, depth, report);
+        let result = invoke(
+            &method,
+            site,
+            emu,
+            &mut RunCtx::new(opts, statics, report, caches),
+            depth,
+        );
         return called(result, emu, pending);
     }
-    if let Some(method) = token.well_known_method() {
+    if let Some(method) = caches.well_known_method(token) {
         if has_effect_or_reads_environment(method)
             && refuse_impure(opts, report, || Impurity::EffectOrEnvironment(method))
         {
@@ -66,9 +71,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         let cells = static_cells(emu, insn, statics);
         let call = IntrinsicCall::new(emu, token, code, pc);
         let reentry = Reentry {
-            opts,
-            statics: &mut *statics,
-            report: &mut *report,
+            run: RunCtx::new(opts, statics, report, caches),
             depth,
             generics,
         };
@@ -82,12 +85,18 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
             return step;
         }
     }
-    match callee_method(token) {
+    match caches.callee(token) {
         // An in-module method: interpret its body recursively,
         // sharing the static store (so a cctor can run a decoder).
         Some(method) => {
             let site = CallSite::of(token, &method, emu, generics);
-            let result = invoke(&method, site, emu, opts, statics, depth, report);
+            let result = invoke(
+                &method,
+                site,
+                emu,
+                &mut RunCtx::new(opts, statics, report, caches),
+                depth,
+            );
             return called(result, emu, pending);
         }
         // A BCL method with no IL to interpret: consume its
@@ -98,7 +107,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
             }) {
                 return None;
             }
-            intrinsics::unmodeled_call(insn, emu, false, report)?
+            intrinsics::unmodeled_call(insn, emu, false, report, caches)?
         }
     }
     Some(Step::Advance)
@@ -133,12 +142,13 @@ pub(super) fn ask_intrinsic<'c>(
     reentry: Reentry<'c>,
     returns: bool,
 ) -> Asked {
-    let intrinsics = reentry.opts.host.intrinsics;
+    let intrinsics = reentry.run.opts.host.intrinsics;
     let base = call.emu.mark_args(insn.arg_count().unwrap_or(0));
     // A struct passed by value is the callee's own copy: a handler that keeps
     // it (a collection's `Add`) mustn't share the caller's storage. The
     // receiver of an instance method is passed by reference.
-    let receiver = matches!(ask, Ask::Call) && insn.call_sig().is_some_and(|s| s.has_this());
+    let receiver =
+        matches!(ask, Ask::Call) && call.token.with_method_sig(|s| s.has_this()) == Some(true);
     let first_copied = base + usize::from(receiver);
     for arg in call.emu.stack.iter_mut().skip(first_copied) {
         if matches!(arg, Value::Object(_)) {
@@ -264,7 +274,7 @@ pub(super) fn static_cells(
     let mut cells = Vec::new();
     for slot in &mut emu.stack[start..] {
         if let Value::StaticRef(field) = slot {
-            let field = field.clone();
+            let field = (**field).clone();
             let Value::Array(cell) = Value::array(None, vec![statics.get_field(&field)]) else {
                 unreachable!("Value::array builds an array");
             };

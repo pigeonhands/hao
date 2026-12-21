@@ -4,6 +4,9 @@
 //! arguments, locals, stack and instructions), move to another instruction, or
 //! stop the run. A debugger pauses by not returning until it's told to go on.
 
+use std::borrow::Cow;
+use std::ops::{Deref, DerefMut};
+
 use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::MethodBody;
 
@@ -20,11 +23,56 @@ pub struct Frame<'a> {
     pub pc: usize,
     /// The frame's arguments, locals and stack, to read or change.
     pub emu: &'a mut Emulator,
-    /// The frame's own copy of the method body: an edit changes this run of
-    /// this frame only, never the module.
-    pub body: &'a mut MethodBody,
+    /// The frame's method body. Reading it reads the body the run was given;
+    /// the first edit gives the frame its own copy, so an edit changes this
+    /// run of this frame only, never the module.
+    pub body: FrameBody<'a>,
     /// Static fields, shared by every frame of the run.
     pub statics: &'a mut StaticStore,
+}
+
+/// A frame's method body as a [`DebugHook`] sees it: it reads as a
+/// [`MethodBody`], and writing through it (`frame.body.instructions[2] = …`)
+/// first copies the body into the frame, so a hook that only reads costs no
+/// copy.
+pub struct FrameBody<'a> {
+    body: &'a mut dyn EditableBody,
+}
+
+impl<'a> FrameBody<'a> {
+    pub(crate) fn new(body: &'a mut Cow<'_, MethodBody>) -> Self {
+        Self { body }
+    }
+}
+
+impl Deref for FrameBody<'_> {
+    type Target = MethodBody;
+
+    fn deref(&self) -> &MethodBody {
+        self.body.read()
+    }
+}
+
+impl DerefMut for FrameBody<'_> {
+    fn deref_mut(&mut self) -> &mut MethodBody {
+        self.body.edit()
+    }
+}
+
+/// A body that is borrowed until it is first edited.
+trait EditableBody {
+    fn read(&self) -> &MethodBody;
+    fn edit(&mut self) -> &mut MethodBody;
+}
+
+impl EditableBody for Cow<'_, MethodBody> {
+    fn read(&self) -> &MethodBody {
+        self
+    }
+
+    fn edit(&mut self) -> &mut MethodBody {
+        self.to_mut()
+    }
 }
 
 /// What a [`DebugHook`] wants done next.
@@ -176,6 +224,92 @@ mod tests {
             },
         };
         run(&mul(), &[Value::I32(7), Value::I32(3)], &hook);
+    }
+
+    #[test]
+    fn a_hook_that_only_reads_sees_the_body_itself() {
+        // No edit, no copy: every step's body is the one the run was given.
+        let body = mul();
+        let original: *const MethodBody = &body;
+        let hook = Recorder {
+            seen: RefCell::new(Vec::new()),
+            f: |frame: &mut Frame<'_>| {
+                assert!(std::ptr::eq(&*frame.body, original));
+                DebugAction::Continue
+            },
+        };
+        assert_eq!(
+            run(&body, &[Value::I32(7), Value::I32(3)], &hook),
+            Some(Value::I32(21))
+        );
+        assert_eq!(hook.seen.borrow().len(), 4);
+    }
+
+    #[test]
+    fn a_finally_run_after_its_exception_is_caught_reads_the_method_s_body() {
+        // Thrower: try { throw new Exception(); } finally { }
+        // Caller:  try { Thrower(); } catch (Exception) { } return 5;
+        use hao::prelude::well_known::{ExceptionMethod, SystemType};
+        let mut module = Module::new("Dbg", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let exception = module.corlib_type(SystemType::Exception).unwrap();
+        let new_exception = module
+            .import_well_known_method(ExceptionMethod::New)
+            .unwrap();
+        let holder = module.add_static_class("Dbg", "Holder").unwrap();
+        let thrower = holder.add_method(
+            Method::public_static("Thrower", MethodSig::new_static(TypeSig::VOID, vec![]))
+                .with_body(Emitter::build(move |e| {
+                    let (try_start, handler, end) = (e.label(), e.label(), e.label());
+                    e.mark(try_start);
+                    e.newobj(new_exception).op(OpCode::Throw);
+                    e.mark(handler);
+                    e.op(OpCode::Endfinally);
+                    e.mark(end);
+                    e.ret();
+                    e.exception_handler(None, try_start, handler, handler, end);
+                })),
+        );
+        let callee = thrower.clone();
+        let caller = holder.add_method(
+            Method::public_static("Caller", MethodSig::new_static(TypeSig::INT32, vec![]))
+                .with_body(Emitter::build(move |e| {
+                    e.try_catch(
+                        exception,
+                        |e| {
+                            e.call(callee);
+                        },
+                        |e| {
+                            e.op(OpCode::Pop);
+                        },
+                    );
+                    e.ldc_i4(5).ret();
+                })),
+        );
+        let finally_steps = RefCell::new(0);
+        let hook = Recorder {
+            seen: RefCell::new(Vec::new()),
+            f: |frame: &mut Frame<'_>| {
+                if frame.method == Some(&thrower)
+                    && frame.body.instructions[frame.pc].opcode == OpCode::Endfinally
+                {
+                    *finally_steps.borrow_mut() += 1;
+                    let method = thrower.get();
+                    assert!(std::ptr::eq(&*frame.body, method.body.as_ref().unwrap()));
+                }
+                DebugAction::Continue
+            },
+        };
+        let opts = VmOptions {
+            host: Host {
+                debug: Some(&hook),
+                ..Host::default()
+            },
+            ..VmOptions::default()
+        };
+        let result =
+            crate::interp::run_method_with_options(&caller, &[], &mut StaticStore::new(), opts);
+        assert_eq!(result, Some(Value::I32(5)));
+        assert_eq!(*finally_steps.borrow(), 1);
     }
 
     #[test]

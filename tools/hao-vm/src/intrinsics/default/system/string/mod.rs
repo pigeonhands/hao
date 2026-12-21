@@ -88,7 +88,6 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         search::apply(search, emu, callee)?;
         return Some(Intrinsic::Applied);
     }
-    let params = callee.method_sig()?.params;
     let result = match m {
         S::FormatObj
         | S::FormatObj2
@@ -106,18 +105,16 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         | S::TrimStartChars
         | S::TrimEnd
         | S::TrimEndChar
-        | S::TrimEndChars => edit::trim(side_of(m), emu, &params)?,
-        S::PadLeft | S::PadLeftChar | S::PadRight | S::PadRightChar => {
-            edit::pad(side_of(m), emu, &params)?
-        }
-        S::RemoveFrom | S::RemoveRange => edit::remove(emu, &params)?,
-        S::Insert => edit::insert(emu, &params)?,
-        S::ReplaceStr | S::ReplaceChar => edit::replace(emu, &params)?,
+        | S::TrimEndChars => edit::trim(m, emu)?,
+        S::PadLeft | S::PadLeftChar | S::PadRight | S::PadRightChar => edit::pad(m, emu)?,
+        S::RemoveFrom | S::RemoveRange => edit::remove(m, emu)?,
+        S::Insert => edit::insert(emu)?,
+        S::ReplaceStr | S::ReplaceChar => edit::replace(m, emu)?,
         S::SplitChars | S::SplitChar | S::SplitCharsOptions | S::SplitString | S::SplitStrings => {
-            edit::split(emu, &params)?
+            edit::split(m, emu)?
         }
         S::JoinStrings | S::JoinObjects | S::JoinCharStrings | S::JoinCharObjects => {
-            edit::join(emu, &params)?
+            edit::join(m, emu)?
         }
         S::EqualsStr
         | S::EqualsStatic
@@ -133,6 +130,7 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         | S::ConcatObj3
         | S::ConcatStrings
         | S::ConcatObjects => {
+            let params = callee.method_sig()?.params;
             let args = emu.pop_many(params.len());
             let mut text: Vec<u16> = Vec::new();
             for (param, arg) in params.iter().zip(&args) {
@@ -164,9 +162,6 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
             _ => return None,
         },
         S::CompareOrdinal => {
-            if params != [TypeSig::STRING, TypeSig::STRING] {
-                return None;
-            }
             let [a, b] = <[Value; 2]>::try_from(emu.pop_many(2)).ok()?;
             Value::I32(compare_ordinal(&a, &b)?)
         }
@@ -176,10 +171,9 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
             Value::I32((*pop_str(emu)?.units().get(at)?).into())
         }
         S::SubstringI32 | S::SubstringLen => {
-            let len = if params.len() == 2 {
-                Some(index(&emu.pop())?)
-            } else {
-                None
+            let len = match m {
+                S::SubstringLen => Some(index(&emu.pop())?),
+                _ => None,
             };
             let start = index(&emu.pop())?;
             let text = pop_str(emu)?;
@@ -191,9 +185,6 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         }
         S::ToUpper | S::ToUpperInv | S::ToLower | S::ToLowerInv => {
             // The culture and invariant mappings agree on ASCII only.
-            if !params.is_empty() {
-                return None;
-            }
             let text = pop_str(emu)?.to_string()?;
             if !text.is_ascii() {
                 return None;
@@ -207,12 +198,13 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         // `string.Intern(s)` returns the same string: leave it on the stack.
         S::Intern => return Some(Intrinsic::Applied),
         S::ToCharArray | S::ToCharArrayRange => {
-            let range = if member_param_count(callee) >= 2 {
-                let len = index(&emu.pop())?;
-                let start = index(&emu.pop())?;
-                Some((start, len))
-            } else {
-                None
+            let range = match m {
+                S::ToCharArrayRange => {
+                    let len = index(&emu.pop())?;
+                    let start = index(&emu.pop())?;
+                    Some((start, len))
+                }
+                _ => None,
             };
             let text = pop_str(emu)?;
             let slice = match range {

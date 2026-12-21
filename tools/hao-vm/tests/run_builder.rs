@@ -1,0 +1,110 @@
+//! The `Run` builder: what each target allows by default, and that every way
+//! of starting a run sees the same store, options and instantiation.
+
+use hao::dotnet::entries::TypeSpec;
+use hao::dotnet::il::{Emitter, Instruction, MemberToken, MethodBody, OpCode, Operand};
+use hao::prelude::well_known::ExceptionMethod;
+use hao::prelude::*;
+use hao_vm::{Instantiation, Limit, Run, StaticStore, Value, VmError, VmLimits, VmOptions};
+
+fn module() -> Module {
+    Module::new("R", ModuleKind::Dll, TargetRuntime::NetCore(9))
+}
+
+#[test]
+fn a_bare_body_reaches_statics_only_with_a_store() {
+    // Count = Count + 1; return Count;
+    let mut module = module();
+    let holder = module.add_static_class("R", "H").unwrap();
+    let count = holder.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "Count",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    let body = Emitter::build(|e| {
+        e.emit(Instruction::new(
+            OpCode::Ldsfld,
+            Operand::Token(count.clone().into()),
+        ));
+        e.ldc_i4(1).op(OpCode::Add);
+        e.emit(Instruction::new(
+            OpCode::Stsfld,
+            Operand::Token(count.clone().into()),
+        ));
+        e.emit(Instruction::new(
+            OpCode::Ldsfld,
+            Operand::Token(count.clone().into()),
+        ));
+        e.ret();
+    });
+    assert!(matches!(
+        Run::body(&body).explained(),
+        Err(VmError::NotInterpretable)
+    ));
+
+    let mut statics = StaticStore::new();
+    statics.set(&count, Value::I32(41));
+    assert_eq!(
+        Run::body(&body).statics(&mut statics).value(),
+        Some(Value::I32(42))
+    );
+    // The store outlives the run.
+    assert_eq!(
+        Run::body(&body).statics(&mut statics).value(),
+        Some(Value::I32(43))
+    );
+}
+
+#[test]
+fn a_bare_body_explains_what_stopped_it() {
+    let mut module = module();
+    let new_exception = module
+        .import_well_known_method(ExceptionMethod::NewMessage)
+        .unwrap();
+    let throws = Emitter::build(|e| {
+        e.ldstr("boom").newobj(new_exception).op(OpCode::Throw);
+    });
+    match Run::body(&throws).explained() {
+        Err(VmError::Threw(what)) => assert_eq!(what, "System.Exception: boom"),
+        other => panic!("{other:?}"),
+    }
+
+    let spins = MethodBody {
+        instructions: vec![Instruction::br(hao::dotnet::il::Label(0))],
+        ..Default::default()
+    };
+    let options = VmOptions {
+        limits: VmLimits {
+            steps: 10,
+            ..VmLimits::default()
+        },
+        ..VmOptions::default()
+    };
+    let (value, report) = Run::body(&spins).options(options).reported().unwrap();
+    assert_eq!(value, None);
+    assert_eq!(report.limit_hit, Some(Limit::Steps));
+}
+
+#[test]
+fn an_instantiation_applies_to_a_reported_run() {
+    // static int Size<T>() => sizeof(T);
+    let mut module = module();
+    let holder = module.add_static_class("R", "H").unwrap();
+    let parameter = MemberToken::TypeSpec(Entry::new(TypeSpec {
+        signature: TypeSig::MVar(0),
+        custom_attributes: Vec::new(),
+    }));
+    let mut sig = MethodSig::new_static(TypeSig::INT32, vec![]);
+    sig.generic_param_count = 1;
+    let size = holder.add_method(Method::public_static("Size", sig).with_body(Emitter::build(
+        |e| {
+            e.emit(Instruction::new(OpCode::Sizeof, Operand::Token(parameter)));
+            e.ret();
+        },
+    )));
+    size.add_generic_param(GenericParam::new(0, "T"));
+    let long = Instantiation::new(vec![], vec![TypeSig::INT64]);
+    let (value, report) = Run::method(&size).instantiation(long).reported().unwrap();
+    assert_eq!(value, Some(Value::I32(8)));
+    assert_eq!(report.steps, 2);
+}

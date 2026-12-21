@@ -302,3 +302,43 @@ fn unmodeled_calls_name_catalog_methods_by_their_catalog_entry() {
     );
     assert_eq!(report.unmodeled_calls[0].to_string(), "System.Math::Max");
 }
+
+#[test]
+fn an_unmodeled_call_in_a_loop_is_recorded_once() {
+    // for (i = 0; i < 1000; i++) Math.NotInTheCatalog();
+    let mut module = module();
+    module.import_well_known_method(MathMethod::MaxI32).unwrap();
+    let other = module
+        .import_method(
+            ("System", "Math"),
+            "NotInTheCatalog",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .unwrap();
+    let body = Emitter::build(move |e| {
+        let i = e.declare_local(TypeSig::INT32);
+        e.ldc_i4(0).stloc(i);
+        e.while_loop(
+            |e| {
+                e.ldloc(i).ldc_i4(1000).op(OpCode::Clt);
+            },
+            |e| {
+                e.call(other.clone());
+                e.ldloc(i).ldc_i4(1).op(OpCode::Add).stloc(i);
+            },
+        );
+        e.ldloc(i).ret();
+    });
+    let holder = module.add_static_class("I", "H").unwrap();
+    let method = holder.add_method(
+        Method::public_static("F", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(body),
+    );
+    let (value, report) =
+        run_method_reported_with(&method, &[], &mut StaticStore::new(), VmOptions::default())
+            .unwrap();
+    assert_eq!(value, Some(Value::I32(1000)));
+    assert_eq!(
+        report.unmodeled_calls,
+        [UnmodeledCall::Other("System.Math::NotInTheCatalog".into())]
+    );
+}

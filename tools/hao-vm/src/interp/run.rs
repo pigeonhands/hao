@@ -1,0 +1,337 @@
+//! Starting a run: the [`Run`] builder, and the functions that cover its
+//! common configurations.
+
+use hao::dotnet::entries::{Entry, Method};
+use hao::dotnet::il::MethodBody;
+
+use super::{
+    is_interpretable, is_interpretable_with_statics, run_top, Instantiation, RunCaches, RunCtx,
+    StaticStore, VmError, VmLimits, VmOptions, VmReport,
+};
+use crate::purity::Purity;
+use crate::value::Value;
+use crate::vm::OnMissing;
+
+/// A run of a method or a bare body: what to run, with which arguments,
+/// against which static store and under which options. Everything but the
+/// target has a default, and one of three methods starts it:
+///
+/// - [`value`](Run::value): the value it returns, or `None`;
+/// - [`explained`](Run::explained): the value, or why there is none;
+/// - [`reported`](Run::reported): the value, if any, and the full [`VmReport`].
+///
+/// ```
+/// use hao::dotnet::il::{Emitter, OpCode};
+/// use hao_vm::{Limit, Run, StaticStore, Value, VmError, VmLimits, VmOptions};
+///
+/// // int Triple(int x) => x * 3;
+/// let body = Emitter::build(|e| {
+///     e.ldarg(0).ldc_i4(3).op(OpCode::Mul).ret();
+/// });
+/// let args = [Value::I32(7)];
+/// assert_eq!(Run::body(&body).args(&args).value(), Some(Value::I32(21)));
+///
+/// // With a store to keep statics in, and a tight step budget.
+/// let mut statics = StaticStore::new();
+/// let options = VmOptions {
+///     limits: VmLimits { steps: 2, ..VmLimits::default() },
+///     ..VmOptions::default()
+/// };
+/// let run = Run::body(&body).args(&args).statics(&mut statics).options(options);
+/// assert!(matches!(run.explained(), Err(VmError::LimitExceeded(Limit::Steps))));
+/// ```
+#[must_use = "a run starts when `value`, `explained` or `reported` is called"]
+pub struct Run<'a> {
+    target: Target<'a>,
+    args: &'a [Value],
+    instantiation: Instantiation,
+    statics: Option<&'a mut StaticStore>,
+    options: VmOptions<'a>,
+}
+
+enum Target<'a> {
+    Method(&'a Entry<Method>),
+    Body(&'a MethodBody),
+}
+
+impl<'a> Run<'a> {
+    /// A run of an in-module `method`. An instance method takes its receiver
+    /// (`this`) as argument 0; build one with
+    /// [`ObjectBuilder`](crate::value::ObjectBuilder).
+    pub fn method(method: &'a Entry<Method>) -> Self {
+        Self::of(Target::Method(method))
+    }
+
+    /// A run of a body on its own. Without a [store](Self::statics) it may
+    /// not touch static fields (see [`is_interpretable`]): the value it
+    /// computes then replaces a call without dropping a write.
+    pub fn body(body: &'a MethodBody) -> Self {
+        Self::of(Target::Body(body))
+    }
+
+    fn of(target: Target<'a>) -> Self {
+        Self {
+            target,
+            args: &[],
+            instantiation: Instantiation::default(),
+            statics: None,
+            options: VmOptions::default(),
+        }
+    }
+
+    /// The arguments, `this` first for an instance method. None by default.
+    pub fn args(mut self, args: &'a [Value]) -> Self {
+        self.args = args;
+        self
+    }
+
+    /// The type arguments a generic method, or a method of a generic type,
+    /// runs under: its `!n` are `type_args`, its `!!n` `method_args`, and the
+    /// statics it reaches are those of its type's instantiation.
+    pub fn instantiation(mut self, instantiation: Instantiation) -> Self {
+        self.instantiation = instantiation;
+        self
+    }
+
+    /// The static store to run against, so static state (filled by a
+    /// `.cctor` or a previous run) persists across runs. A method gets a
+    /// fresh one by default.
+    pub fn statics(mut self, statics: &'a mut StaticStore) -> Self {
+        self.statics = Some(statics);
+        self
+    }
+
+    /// The limits, host and policies to run under;
+    /// [`VmOptions::default`] unless set.
+    pub fn options(mut self, options: VmOptions<'a>) -> Self {
+        self.options = options;
+        self
+    }
+
+    /// The value the run returns; `None` when the target can't be
+    /// interpreted, the run stopped or threw, or the value isn't known.
+    pub fn value(self) -> Option<Value> {
+        self.reported().ok()?.0
+    }
+
+    /// The value the run returns, or why it gave none.
+    pub fn explained(self) -> Result<Value, VmError> {
+        let on_missing = self.options.on_missing;
+        let (value, report) = self.reported()?;
+        value.ok_or_else(|| failure(report, on_missing))
+    }
+
+    /// The value the run returned, if it returned a known one, with the
+    /// report of what it ran into. `Err` only when the target can't be
+    /// interpreted at all (no body, or a shape rejected up front).
+    pub fn reported(self) -> Result<(Option<Value>, VmReport), VmError> {
+        let Run {
+            target,
+            args,
+            instantiation,
+            statics,
+            options,
+        } = self;
+        // The body stays borrowed from the method for the whole run.
+        let guard;
+        let (method, body) = match target {
+            Target::Method(method) => {
+                guard = method.get();
+                let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
+                (Some(method), body)
+            }
+            Target::Body(body) => (None, body),
+        };
+        let runnable = if method.is_some() || statics.is_some() {
+            is_interpretable_with_statics(body)
+        } else {
+            is_interpretable(body)
+        };
+        if !runnable {
+            return Err(VmError::NotInterpretable);
+        }
+        let mut fresh = StaticStore::new();
+        let statics = statics.unwrap_or(&mut fresh);
+        let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
+        let run = &mut RunCtx::new(options, statics, &mut report, &mut caches);
+        let value = run_top(method, body, args, instantiation, run).filter(Value::is_known);
+        Ok((value, report))
+    }
+}
+
+/// Why a run that gave no known value stopped.
+fn failure(report: VmReport, on_missing: OnMissing) -> VmError {
+    if report.stopped {
+        return VmError::Stopped;
+    }
+    if let Some(exception) = report.thrown {
+        return VmError::Threw(exception);
+    }
+    if let Some(limit) = report.limit_hit {
+        return VmError::LimitExceeded(limit);
+    }
+    if let Some(impurity) = report.impurity {
+        return VmError::Impure(*impurity);
+    }
+    if let Some(opcode) = report.not_modeled {
+        return VmError::NotModeled(opcode);
+    }
+    match report.missing {
+        // A disabled opcode under the `Error` policy surfaces loudly; under
+        // `Bail` it is an ordinary "couldn't fold".
+        Some(opcode) if on_missing == OnMissing::Error => VmError::MissingCapability(opcode),
+        _ => VmError::Unresolved(report),
+    }
+}
+
+/// Interprets `body` with concrete `args`, returning the value it returns, if
+/// the method [is interpretable](is_interpretable), terminates within
+/// [`DEFAULT_BUDGET`](crate::interp::DEFAULT_BUDGET) steps, and returns a known value.
+pub fn eval(body: &MethodBody, args: &[Value]) -> Option<Value> {
+    Run::body(body).args(args).value()
+}
+
+/// [`eval`] with an explicit step budget.
+pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Option<Value> {
+    let limits = VmLimits {
+        steps: budget,
+        ..VmLimits::default()
+    };
+    let options = VmOptions {
+        limits,
+        ..VmOptions::default()
+    };
+    Run::body(body).args(args).options(options).value()
+}
+
+/// Like [`eval`], but under [`Purity::Strict`]: `None` as well when the body
+/// (or a method it calls) reaches an unmodeled call, a call with an effect or
+/// that reads the environment, or a P/Invoke call. A value it returns can
+/// replace the call it was computed for.
+pub fn eval_pure(body: &MethodBody, args: &[Value]) -> Option<Value> {
+    let options = VmOptions {
+        purity: Purity::Strict,
+        ..VmOptions::default()
+    };
+    Run::body(body).args(args).options(options).value()
+}
+
+/// Like [`eval`], but sharing `statics` across calls and permitting `ldsfld`/
+/// `stsfld` (which stateless [`eval`] rejects, since inlining a method that
+/// writes a global would drop the write): a decoder, then the decrypter that
+/// reads what it wrote, run against one static store.
+pub fn eval_with_statics(
+    body: &MethodBody,
+    args: &[Value],
+    statics: &mut StaticStore,
+) -> Option<Value> {
+    Run::body(body).args(args).statics(statics).value()
+}
+
+/// [`eval_with_statics`] with explicit [`VmOptions`] — e.g. a
+/// [`resource provider`](crate::DefaultIntrinsics::resources) so a decrypter (or the `.cctor`
+/// that primes it) can read an embedded manifest resource.
+pub fn eval_with_statics_options(
+    body: &MethodBody,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Option<Value> {
+    Run::body(body)
+        .args(args)
+        .statics(statics)
+        .options(opts)
+        .value()
+}
+
+/// Interprets an in-module `method` with concrete `args`, returning the value it
+/// computes. An instance method takes its receiver (`this`) as argument 0 — build
+/// one with [`ObjectBuilder`](crate::value::ObjectBuilder). It uses a fresh
+/// static store (see [`run_method_with`] to share one, e.g. after running type
+/// initializers).
+///
+/// Returns `None` if the method has no body, isn't interpretable, needs an
+/// argument that isn't known, or exceeds the step budget.
+pub fn run_method(method: &Entry<Method>, args: &[Value]) -> Option<Value> {
+    Run::method(method).args(args).value()
+}
+
+/// [`run_method`] against a caller-supplied static store, so static state (filled
+/// by a `.cctor` or a previous call) persists across invocations.
+pub fn run_method_with(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+) -> Option<Value> {
+    Run::method(method).args(args).statics(statics).value()
+}
+
+/// [`run_method_with`] under explicit [`VmOptions`] — e.g. to raise the step
+/// budget or set [`io`](crate::DefaultIntrinsics::io) so the method may read files.
+pub fn run_method_with_options(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Option<Value> {
+    Run::method(method)
+        .args(args)
+        .statics(statics)
+        .options(opts)
+        .value()
+}
+
+/// [`run_method_with_options`] for a generic method, or a method of a
+/// generic type, under `instantiation`: `Default<int>` is
+/// `run_method_instantiated(&default, &Instantiation::new(vec![], vec![TypeSig::INT32]), …)`
+/// (see [`Run::instantiation`]).
+pub fn run_method_instantiated(
+    method: &Entry<Method>,
+    instantiation: &Instantiation,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Option<Value> {
+    Run::method(method)
+        .args(args)
+        .instantiation(instantiation.clone())
+        .statics(statics)
+        .options(opts)
+        .value()
+}
+
+/// Like [`run_method`], but on failure returns *why* — in particular the
+/// unmodeled BCL/intrinsic calls it hit — instead of a bare `None`.
+pub fn run_method_explained(method: &Entry<Method>, args: &[Value]) -> Result<Value, VmError> {
+    Run::method(method).args(args).explained()
+}
+
+/// [`run_method_explained`] with an explicit static store and options.
+pub fn run_method_explained_with(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Result<Value, VmError> {
+    Run::method(method)
+        .args(args)
+        .statics(statics)
+        .options(opts)
+        .explained()
+}
+
+/// Like [`run_method_explained_with`], but always returns the [`VmReport`]
+/// alongside the folded value (if the run produced a known one), whatever the
+/// outcome (see [`Run::reported`]).
+pub fn run_method_reported_with(
+    method: &Entry<Method>,
+    args: &[Value],
+    statics: &mut StaticStore,
+    opts: VmOptions<'_>,
+) -> Result<(Option<Value>, VmReport), VmError> {
+    Run::method(method)
+        .args(args)
+        .statics(statics)
+        .options(opts)
+        .reported()
+}

@@ -11,8 +11,7 @@
 //!
 //! This is the seam for sandboxing (register only the opcodes untrusted code may
 //! use, so it *cannot* allocate or call) and for overriding or tracing specific
-//! opcodes. Dispatch is a single `HashMap` lookup falling back to a base handle,
-//! so a VM is cheap to build and clone.
+//! opcodes. Dispatch is one lookup in a table with a slot per opcode.
 //!
 //! Build one from a preset — [`Vm::full`] (every opcode enabled) or
 //! [`Vm::sandbox`] (full minus allocation and calls) — and adjust it with
@@ -52,7 +51,6 @@
 //! assert_eq!(adds.get(), 1);
 //! ```
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use hao::dotnet::il::{Instruction, MethodBody, OpCode};
@@ -97,8 +95,7 @@ pub enum OpCodeHandle {
     Handler(OpHandler),
 }
 
-/// A VM: a per-opcode decision of how each opcode is handled, resolved as a base
-/// handle plus a set of overrides. Build one from a preset ([`Vm::full`]) and
+/// A VM: a per-opcode decision of how each opcode is handled. Build one from a preset ([`Vm::full`]) and
 /// adjust it ([`Vm::override_op`], [`Vm::disable`]), then run through
 /// [`VmOptions::vm`](crate::VmOptions::vm).
 /// A per-instruction observer installed with [`Vm::inspect`] — called just
@@ -107,9 +104,23 @@ pub type Inspector = Rc<dyn Fn(&Instruction)>;
 
 #[derive(Clone)]
 pub struct Vm {
-    overrides: HashMap<OpCode, OpCodeHandle>,
-    base: OpCodeHandle,
+    /// Each opcode's handle, in its [`slot`].
+    handles: Vec<OpCodeHandle>,
     inspector: Option<Inspector>,
+}
+
+/// The number of slots: 256 for the one-byte opcodes and as many again for
+/// the `0xFE`-prefixed ones.
+const SLOTS: usize = 0x200;
+
+/// The index of `op`'s handle in [`Vm::handles`].
+fn slot(op: OpCode) -> usize {
+    let value = usize::from(op.value());
+    if value < 0x100 {
+        value
+    } else {
+        0x100 + (value & 0xFF)
+    }
 }
 
 impl Vm {
@@ -117,8 +128,7 @@ impl Vm {
     /// a VM at all (the plain interpreter). The starting point for overrides.
     pub fn full() -> Self {
         Vm {
-            overrides: HashMap::new(),
-            base: OpCodeHandle::Default,
+            handles: vec![OpCodeHandle::Default; SLOTS],
             inspector: None,
         }
     }
@@ -144,13 +154,13 @@ impl Vm {
         op: OpCode,
         f: impl Fn(&Instruction, &mut Emulator, &mut Ctx<'_, '_>) -> Step + 'static,
     ) -> Self {
-        self.overrides.insert(op, OpCodeHandle::Handler(Rc::new(f)));
+        self.handles[slot(op)] = OpCodeHandle::Handler(Rc::new(f));
         self
     }
 
     /// Turn one opcode off: reaching it stops the run.
     pub fn disable(mut self, op: OpCode) -> Self {
-        self.overrides.insert(op, OpCodeHandle::Disabled);
+        self.handles[slot(op)] = OpCodeHandle::Disabled;
         self
     }
 
@@ -180,7 +190,7 @@ impl Vm {
 
     /// How `op` is handled in this VM.
     pub(crate) fn handle(&self, op: OpCode) -> &OpCodeHandle {
-        self.overrides.get(&op).unwrap_or(&self.base)
+        &self.handles[slot(op)]
     }
 
     /// Runs the installed inspector (if any) on `insn` before it executes.
@@ -194,5 +204,21 @@ impl Vm {
 impl Default for Vm {
     fn default() -> Self {
         Self::full()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_opcode_has_its_own_slot() {
+        let opcodes: Vec<OpCode> = (0..=u16::MAX).filter_map(OpCode::from_repr).collect();
+        assert!(opcodes.len() > 200);
+        let mut slots: Vec<usize> = opcodes.iter().map(|op| slot(*op)).collect();
+        assert!(slots.iter().all(|slot| *slot < SLOTS));
+        slots.sort_unstable();
+        slots.dedup();
+        assert_eq!(slots.len(), opcodes.len());
     }
 }

@@ -6,7 +6,7 @@ use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::signature::TypeSig;
 
 use crate::interp::{
-    is_interpretable_with_statics, run_initializer, InitOutcome, Instantiation, VmOptions, VmReport,
+    is_interpretable_with_statics, run_initializer, InitOutcome, Instantiation, RunCtx,
 };
 use hao::prelude::well_known::SystemType;
 
@@ -246,7 +246,7 @@ impl StaticStore {
 }
 
 /// Runs the static constructor of `ty` instantiated with `type_args` against
-/// `statics` if the run initializes types ([`VmOptions::init_types`]) and
+/// `statics` if the run initializes types ([`VmOptions::init_types`](crate::VmOptions::init_types)) and
 /// this store hasn't started that initialization yet. The constructor runs
 /// under the instantiation, so its `!0` is `type_args[0]`.
 ///
@@ -263,11 +263,11 @@ impl StaticStore {
 pub(crate) fn ensure_init(
     ty: &Entry<TypeDef>,
     type_args: &[TypeSig],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
+    run: &mut RunCtx<'_, '_>,
     depth: usize,
-    report: &mut VmReport,
 ) -> TypeInit {
+    let opts = run.opts;
+    let statics = &mut *run.statics;
     if !opts.init_types {
         return TypeInit::Ready;
     }
@@ -278,7 +278,7 @@ pub(crate) fn ensure_init(
         };
     }
     if depth >= opts.limits.call_depth {
-        report.limit_hit = Some(crate::interp::Limit::CallDepth);
+        run.report.limit_hit = Some(crate::interp::Limit::CallDepth);
         return TypeInit::Ready;
     }
     statics.mark_initialized_in(ty, type_args);
@@ -301,14 +301,16 @@ pub(crate) fn ensure_init(
         return TypeInit::Ready;
     };
     let generics = Instantiation::new(type_args.to_vec(), Vec::new());
-    match run_initializer(&cctor, body, generics, opts, statics, depth + 1, report) {
+    match run_initializer(&cctor, body, generics, run, depth + 1) {
         InitOutcome::Completed => TypeInit::Ready,
         InitOutcome::Stopped => {
-            statics.mark_failed_in(ty, type_args, InitFailure::Stopped);
+            run.statics
+                .mark_failed_in(ty, type_args, InitFailure::Stopped);
             TypeInit::Ready
         }
         InitOutcome::Threw => {
-            statics.mark_failed_in(ty, type_args, InitFailure::Threw);
+            run.statics
+                .mark_failed_in(ty, type_args, InitFailure::Threw);
             TypeInit::threw(ty, type_args)
         }
     }
@@ -349,7 +351,7 @@ impl TypeInit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::interp::run_method_explained_with;
+    use crate::interp::{run_method_explained_with, VmOptions};
     use hao::dotnet::il::{Emitter, OpCode};
     use hao::prelude::well_known::SystemType;
     use hao::prelude::*;

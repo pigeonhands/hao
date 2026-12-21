@@ -9,6 +9,7 @@ use hao::dotnet::il::{Instruction, MemberToken, OpCode, Operand};
 use hao::dotnet::signature::{MethodSig, SigComparer, TypeSig};
 use hao::prelude::MethodFlags;
 
+use super::RunCaches;
 use crate::emul::Emulator;
 use crate::value::Value;
 
@@ -46,7 +47,7 @@ impl Named {
                 })
             }
             MemberToken::MemberRef(r) => {
-                let signature = token.method_sig()?.clone();
+                let signature = token.method_sig()?;
                 if !signature.has_this() {
                     return None;
                 }
@@ -216,7 +217,11 @@ fn explicit(level: &Level, named: &Named, signature: &MethodSig) -> Option<Entry
 /// On a boxed struct the method runs on the struct inside the box, so that
 /// struct replaces the box as the receiver: a write through `this` changes
 /// the boxed value.
-pub(super) fn override_for(insn: &Instruction, emu: &mut Emulator) -> Option<Entry<Method>> {
+pub(super) fn override_for(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    caches: &mut RunCaches,
+) -> Option<Entry<Method>> {
     if insn.opcode != OpCode::Callvirt {
         return None;
     }
@@ -225,7 +230,10 @@ pub(super) fn override_for(insn: &Instruction, emu: &mut Emulator) -> Option<Ent
     };
     let depth = token.with_method_sig(|sig| sig.params.len())?;
     let receiver = emu.stack.len().checked_sub(depth + 1)?;
-    let method = resolve(token, &emu.stack[receiver])?;
+    let (ty, type_args) = receiver_type(&emu.stack[receiver])?;
+    let method = caches.override_of(ty, type_args, token, |ty, type_args| {
+        resolve_on(token, ty, type_args)
+    })?;
     if let Some(object) = emu.stack[receiver].boxed_object().cloned() {
         emu.stack[receiver] = Value::Object(object);
     }
@@ -250,14 +258,7 @@ pub(super) fn override_named(
         reference: None,
         type_args: Vec::new(),
     };
-    let object = match receiver {
-        Value::Object(object) => object,
-        boxed => boxed.boxed_object()?,
-    };
-    let (ty, type_args) = {
-        let state = object.borrow();
-        (state.ty.clone(), state.type_args.clone())
-    };
+    let (ty, type_args) = receiver_type(receiver)?;
     let signature = named.signature_in(None);
     chain(ty, type_args).iter().find_map(|level| {
         explicit(level, &named, &signature).or_else(|| declared(level, &named, &signature))
@@ -267,17 +268,30 @@ pub(super) fn override_named(
 /// The override of the method `token` names that `receiver` runs, when it
 /// isn't that method (see [`override_for`]).
 pub(super) fn resolve(token: &MemberToken, receiver: &Value) -> Option<Entry<Method>> {
-    let named = Named::of(token)?;
-    // A boxed struct's methods run on the struct inside the box.
+    let (ty, type_args) = receiver_type(receiver)?;
+    resolve_on(token, &ty, &type_args)
+}
+
+/// The type (and its type arguments) a virtual call dispatches on for
+/// `receiver`: an object's, or that of the struct inside a box. `None` for
+/// a value that isn't an object.
+fn receiver_type(receiver: &Value) -> Option<(Entry<TypeDef>, Vec<TypeSig>)> {
     let object = match receiver {
         Value::Object(object) => object,
         boxed => boxed.boxed_object()?,
     };
-    let (ty, type_args) = {
-        let state = object.borrow();
-        (state.ty.clone(), state.type_args.clone())
-    };
-    let types = chain(ty, type_args);
+    let state = object.borrow();
+    Some((state.ty.clone(), state.type_args.clone()))
+}
+
+/// [`resolve`] for a receiver of type `ty` instantiated with `type_args`.
+fn resolve_on(
+    token: &MemberToken,
+    ty: &Entry<TypeDef>,
+    type_args: &[TypeSig],
+) -> Option<Entry<Method>> {
+    let named = Named::of(token)?;
+    let types = chain(ty.clone(), type_args.to_vec());
     // Where the named method's slot starts: an override above it can't apply,
     // and a `newslot` method below it starts an unrelated slot. A method of a
     // type outside the chain (an interface, a BCL class) is implemented

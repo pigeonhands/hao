@@ -13,9 +13,7 @@ use crate::intrinsics::{Invoked, Thrown};
 
 /// What a callback borrows from the run the intrinsic was called in.
 pub(crate) struct Reentry<'c> {
-    pub(crate) opts: VmOptions<'c>,
-    pub(crate) statics: &'c mut StaticStore,
-    pub(crate) report: &'c mut VmReport,
+    pub(crate) run: RunCtx<'c, 'c>,
     pub(crate) depth: usize,
     pub(crate) generics: &'c Instantiation,
 }
@@ -32,27 +30,29 @@ impl Reentry<'_> {
         let mut emu = Emulator::with_max_stack(0, 0, args.len() + 1);
         emu.concrete = true;
         emu.heap_left = self
+            .run
             .opts
             .limits
             .heap_bytes
-            .saturating_sub(self.report.heap_bytes);
+            .saturating_sub(self.run.report.heap_bytes);
         for value in receiver.into_iter().chain(args.iter().cloned()) {
             emu.push(value.value_copy());
         }
         let insn = Instruction::new(OpCode::Call, Operand::Token(method));
         let mut pending = Vec::new();
         let mut ctx = Ctx {
-            opts: self.opts,
-            statics: self.statics,
+            opts: self.run.opts,
+            statics: self.run.statics,
             depth: self.depth,
-            report: self.report,
+            report: self.run.report,
             code: &[],
             pc: 0,
             generics: self.generics,
             pending: &mut pending,
+            caches: self.run.caches,
         };
         let step = route::dispatch_call(&insn, &mut emu, &mut ctx).unwrap_or(Step::Bail);
-        match collect_charges(&mut emu, self.report, step) {
+        match collect_charges(&mut emu, self.run.report, step) {
             Step::Advance if returns => Invoked::Value(emu.pop()),
             Step::Advance => Invoked::Void,
             Step::Throw(exception) => Invoked::Threw(Thrown { exception, pending }),
@@ -75,15 +75,8 @@ impl Reentry<'_> {
             emu.push(value.clone().value_copy());
         }
         let insn = Instruction::new(OpCode::Newobj, Operand::Token(constructor));
-        let made = super::call::construct(
-            &insn,
-            &mut emu,
-            self.generics,
-            self.opts,
-            self.statics,
-            self.depth,
-            self.report,
-        );
+        let made =
+            super::call::construct(&insn, &mut emu, self.generics, &mut self.run, self.depth);
         match made {
             CallEval::Void => Invoked::Value(emu.pop()),
             CallEval::Threw(exception, pending) => Invoked::Threw(Thrown { exception, pending }),
@@ -95,7 +88,7 @@ impl Reentry<'_> {
     /// blocks it left run, and the exception is the caller's. `None` when one
     /// of them couldn't be run to the end.
     pub(crate) fn catch(&mut self, thrown: Thrown) -> Option<Value> {
-        finish_all(thrown.pending, self.opts, self.statics, self.report).then_some(thrown.exception)
+        finish_all(thrown.pending, &mut self.run).then_some(thrown.exception)
     }
 
     /// Runs `delegate` (or a function pointer) on `args`.

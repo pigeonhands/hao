@@ -125,7 +125,7 @@ pub enum Value {
     /// A managed pointer to a static field (`&Type.field`, of one
     /// instantiation of a generic type), as produced by `ldsflda`: read and
     /// written through the run's static store.
-    StaticRef(crate::statics::StaticField),
+    StaticRef(Box<crate::statics::StaticField>),
     /// A value-type value boxed into an object by `box`: a non-null reference
     /// that remembers the type it was boxed as, for `unbox.any`, `isinst` and
     /// `ToString`. Equal to another box of the same type and value.
@@ -328,6 +328,14 @@ impl Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_value_is_24_bytes() {
+        // Values are copied on every push, pop and local access, so a variant
+        // larger than a fat pointer and a tag belongs in a box.
+        assert_eq!(std::mem::size_of::<Value>(), 24);
+    }
 
     #[test]
     fn encodings_replace_what_they_cannot_represent() {
