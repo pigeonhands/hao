@@ -111,10 +111,32 @@ impl ProbePipe {
     }
 }
 
+/// Whether every page of the `len` bytes at `addr` is committed and readable,
+/// as the memory manager describes them.
+#[cfg(windows)]
+fn pages_readable(addr: usize, len: usize) -> bool {
+    use windows_sys::Win32::System::Memory::{
+        VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
+    };
+    let end = addr + len;
+    let mut next = addr;
+    while next < end {
+        let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let size = size_of::<MEMORY_BASIC_INFORMATION>();
+        if unsafe { VirtualQuery(next as *const _, &mut region, size) } == 0
+            || region.State != MEM_COMMIT
+            || region.Protect & (PAGE_GUARD | PAGE_NOACCESS) != 0
+        {
+            return false;
+        }
+        next = region.BaseAddress as usize + region.RegionSize;
+    }
+    true
+}
+
 /// Best-effort check that `len` bytes at `addr` are mapped and readable. On
 /// unix the range is copied through a pipe, where an unmapped byte is a kernel
-/// `EFAULT` rather than a crash; elsewhere only a low-address guard applies.
-#[cfg_attr(not(unix), allow(unused_variables, clippy::needless_bool))]
+/// `EFAULT` rather than a crash; on Windows the pages are looked up.
 fn probe_readable(addr: usize, len: usize) -> bool {
     if addr < 0x1000 || addr.checked_add(len).is_none() {
         return false;
@@ -127,8 +149,16 @@ fn probe_readable(addr: usize, len: usize) -> bool {
                 .unwrap_or_else(|e| e.into_inner())
                 .copy_through(addr, len);
         }
+        true
     }
-    true
+    #[cfg(windows)]
+    {
+        pages_readable(addr, len)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
 }
 
 /// Validates that `len` bytes at `addr` are readable, returning [`Error::Memory`]
@@ -292,6 +322,14 @@ impl<T: Copy> Field<T> {
 mod tests {
     use super::*;
 
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn unmapped_addresses_are_unreadable() {
+        // In no process's user memory, though not a null or low address.
+        assert!(check_readable(0x7FFF_FFFF_FFFF_0000, 8).is_err());
+        assert!(check_readable(0x3FFA_25FF_0000, 8).is_err());
+    }
+
     #[test]
     fn null_and_low_addresses_are_unreadable() {
         assert!(check_readable(0, 4).is_err());
@@ -320,7 +358,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn unmapped_addresses_are_unreadable() {
+    fn addresses_that_are_not_pointers_are_unreadable() {
         let addr = inaccessible_page();
         assert!(check_readable(addr, 4).is_err());
         unsafe {
