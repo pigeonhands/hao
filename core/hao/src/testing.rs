@@ -97,6 +97,17 @@ fn run_directory(name: &str) -> io::Result<PathBuf> {
 /// `Ok` output with a failing status: check
 /// [`status`](std::process::Output::status) and stderr.
 pub fn run_under_dotnet(assembly_bytes: &[u8], name: &str) -> io::Result<Output> {
+    run_under_dotnet_with_args(assembly_bytes, name, &[])
+}
+
+/// Like [`run_under_dotnet`], but passes `args` to the assembly as its
+/// command-line arguments (the `string[]` an `int Main(string[])` receives),
+/// for exercising a program that reads `argv`.
+pub fn run_under_dotnet_with_args(
+    assembly_bytes: &[u8],
+    name: &str,
+    args: &[&str],
+) -> io::Result<Output> {
     let dir = run_directory(name)?;
     let assembly = dir.join(format!("{name}.dll"));
     std::fs::write(&assembly, assembly_bytes)?;
@@ -106,6 +117,7 @@ pub fn run_under_dotnet(assembly_bytes: &[u8], name: &str) -> io::Result<Output>
     )?;
     let output = Command::new("dotnet")
         .arg(&assembly)
+        .args(args)
         .current_dir(&dir)
         .output();
     // Best effort: a leftover directory only costs space in the temp dir.
