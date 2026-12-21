@@ -46,6 +46,7 @@ mod indirect;
 mod options;
 pub(crate) mod reentry;
 mod route;
+mod run;
 mod step;
 #[cfg(test)]
 mod tests;
@@ -60,147 +61,8 @@ pub use gate::{is_interpretable, is_interpretable_with_statics};
 pub(crate) use generics::type_token;
 pub use generics::Instantiation;
 pub use options::*;
+pub use run::*;
 pub use step::builtin_step;
-
-/// Interprets `body` with concrete `args`, returning the value it returns, if
-/// the method [is interpretable](is_interpretable), terminates within
-/// [`DEFAULT_BUDGET`] steps, and returns a known value.
-pub fn eval(body: &MethodBody, args: &[Value]) -> Option<Value> {
-    eval_with_budget(body, args, DEFAULT_BUDGET)
-}
-
-/// [`eval`] with an explicit step budget.
-pub fn eval_with_budget(body: &MethodBody, args: &[Value], budget: usize) -> Option<Value> {
-    if !is_interpretable(body) {
-        return None;
-    }
-    let opts = VmOptions {
-        limits: VmLimits {
-            steps: budget,
-            ..VmLimits::default()
-        },
-        ..VmOptions::default()
-    };
-    let (mut statics, mut report) = (StaticStore::new(), VmReport::default());
-    let mut caches = RunCaches::default();
-    let run = &mut RunCtx::new(opts, &mut statics, &mut report, &mut caches);
-    run_value(None, body, args, run, 0).filter(Value::is_known)
-}
-
-/// Like [`eval`], but under [`Purity::Strict`](crate::Purity::Strict): `None`
-/// as well when the body (or a method it calls) reaches an unmodeled call, a
-/// call with an effect or that reads the environment, or a P/Invoke call. A
-/// value it returns can replace the call it was computed for.
-pub fn eval_pure(body: &MethodBody, args: &[Value]) -> Option<Value> {
-    if !is_interpretable(body) {
-        return None;
-    }
-    let opts = VmOptions {
-        purity: crate::Purity::Strict,
-        ..VmOptions::default()
-    };
-    let (mut statics, mut report) = (StaticStore::new(), VmReport::default());
-    let mut caches = RunCaches::default();
-    let run = &mut RunCtx::new(opts, &mut statics, &mut report, &mut caches);
-    run_value(None, body, args, run, 0).filter(Value::is_known)
-}
-
-/// Like [`eval`], but sharing `statics` across calls and permitting `ldsfld`/
-/// `stsfld` (which stateless [`eval`] rejects, since inlining a method that
-/// writes a global would drop the write). Used by the ConfuserEx constants
-/// strategy to run a decoder, then its decrypter, against one static store.
-pub fn eval_with_statics(
-    body: &MethodBody,
-    args: &[Value],
-    statics: &mut StaticStore,
-) -> Option<Value> {
-    eval_with_statics_options(body, args, statics, VmOptions::default())
-}
-
-/// [`eval_with_statics`] with explicit [`VmOptions`] — e.g. a
-/// [`resource provider`](crate::DefaultIntrinsics::resources) so a decrypter (or the `.cctor`
-/// that primes it) can read an embedded manifest resource.
-pub fn eval_with_statics_options(
-    body: &MethodBody,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Option<Value> {
-    if !is_interpretable_with_statics(body) {
-        return None;
-    }
-    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
-    let run = &mut RunCtx::new(opts, statics, &mut report, &mut caches);
-    run_value(None, body, args, run, 0).filter(Value::is_known)
-}
-
-/// Interprets an in-module `method` with concrete `args`, returning the value it
-/// computes. An instance method takes its receiver (`this`) as argument 0 — build
-/// one with [`ObjectBuilder`](crate::value::ObjectBuilder). This is the entry
-/// point for running a method of a loaded module straight from its
-/// [`Method`] entry; it uses a fresh static store (see [`run_method_with`] to
-/// share one, e.g. after running type initializers).
-///
-/// Returns `None` if the method has no body, isn't interpretable, needs an
-/// argument that isn't known, or exceeds the step budget.
-pub fn run_method(method: &Entry<Method>, args: &[Value]) -> Option<Value> {
-    run_method_with(method, args, &mut StaticStore::new())
-}
-
-/// [`run_method`] against a caller-supplied static store, so static state (filled
-/// by a `.cctor` or a previous call) persists across invocations.
-pub fn run_method_with(
-    method: &Entry<Method>,
-    args: &[Value],
-    statics: &mut StaticStore,
-) -> Option<Value> {
-    run_method_with_options(method, args, statics, VmOptions::default())
-}
-
-/// [`run_method_with`] under explicit [`VmOptions`] — e.g. to raise the step
-/// budget or set [`io`](crate::DefaultIntrinsics::io) so the method may read files.
-pub fn run_method_with_options(
-    method: &Entry<Method>,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Option<Value> {
-    // Borrow the body straight from the entry: `run` only needs an owned copy when
-    // a debugger edits it, which it makes itself (its `Cow`), so the common path
-    // avoids deep-cloning the whole body.
-    let guard = method.get();
-    let body = guard.body.as_ref()?;
-    if !is_interpretable_with_statics(body) {
-        return None;
-    }
-    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
-    let run = &mut RunCtx::new(opts, statics, &mut report, &mut caches);
-    run_value(Some(method), body, args, run, 0).filter(Value::is_known)
-}
-
-/// [`run_method_with_options`] for a generic method, or a method of a
-/// generic type, under `instantiation`: `Default<int>` is
-/// `run_method_instantiated(&default, &Instantiation::new(vec![], vec![TypeSig::INT32]), …)`.
-/// Its `!n` are `instantiation.type_args` and its `!!n`
-/// `instantiation.method_args`, and the statics it reaches are those of its
-/// type's instantiation.
-pub fn run_method_instantiated(
-    method: &Entry<Method>,
-    instantiation: &Instantiation,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Option<Value> {
-    let guard = method.get();
-    let body = guard.body.as_ref()?;
-    if !is_interpretable_with_statics(body) {
-        return None;
-    }
-    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
-    let run = &mut RunCtx::new(opts, statics, &mut report, &mut caches);
-    let generics = instantiation.clone();
-    run_instantiated(method, body, args, generics, run, 0).filter(Value::is_known)
-}
 
 /// What the interpreter collected about why a run produced no foldable value.
 #[derive(Debug, Default, Clone)]
@@ -438,74 +300,6 @@ impl std::fmt::Display for VmError {
     }
 }
 
-/// Like [`run_method`], but on failure returns *why* — in particular the
-/// unmodeled BCL/intrinsic calls it hit — instead of a bare `None`.
-pub fn run_method_explained(method: &Entry<Method>, args: &[Value]) -> Result<Value, VmError> {
-    run_method_explained_with(method, args, &mut StaticStore::new(), VmOptions::default())
-}
-
-/// [`run_method_explained`] with an explicit static store and options.
-pub fn run_method_explained_with(
-    method: &Entry<Method>,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Result<Value, VmError> {
-    let guard = method.get();
-    let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
-    if !is_interpretable_with_statics(body) {
-        return Err(VmError::NotInterpretable);
-    }
-    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
-    let value = run_top(
-        method,
-        body,
-        args,
-        &mut RunCtx::new(opts, statics, &mut report, &mut caches),
-    );
-    match value.filter(Value::is_known) {
-        Some(v) => Ok(v),
-        None if report.stopped => Err(VmError::Stopped),
-        None if report.thrown.is_some() => Err(VmError::Threw(report.thrown.unwrap())),
-        None if report.limit_hit.is_some() => {
-            Err(VmError::LimitExceeded(report.limit_hit.unwrap()))
-        }
-        None if report.impurity.is_some() => Err(VmError::Impure(*report.impurity.unwrap())),
-        None if report.not_modeled.is_some() => {
-            Err(VmError::NotModeled(report.not_modeled.unwrap()))
-        }
-        // A disabled opcode under the `Error` policy surfaces loudly; under
-        // `Bail` it is an ordinary "couldn't fold".
-        None if report.missing.is_some() && opts.on_missing == OnMissing::Error => {
-            Err(VmError::MissingCapability(report.missing.unwrap()))
-        }
-        None => Err(VmError::Unresolved(report)),
-    }
-}
-
-/// Like [`run_method_explained_with`], but always returns the [`VmReport`]
-/// alongside the folded value (if the run produced a known one), whatever the
-/// outcome. For a caller that wants to inspect *why* a run did or did not fold —
-/// the unmodeled calls it hit, the limit it tripped, the opcode it was missing —
-/// rather than only a success/error. `Err` only when the method cannot be
-/// interpreted at all (no body, or a shape the interpreter rejects up front).
-pub fn run_method_reported_with(
-    method: &Entry<Method>,
-    args: &[Value],
-    statics: &mut StaticStore,
-    opts: VmOptions<'_>,
-) -> Result<(Option<Value>, VmReport), VmError> {
-    let guard = method.get();
-    let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
-    if !is_interpretable_with_statics(body) {
-        return Err(VmError::NotInterpretable);
-    }
-    let (mut report, mut caches) = (VmReport::default(), RunCaches::default());
-    let run = &mut RunCtx::new(opts, statics, &mut report, &mut caches);
-    let value = run_top(method, body, args, run).filter(Value::is_known);
-    Ok((value, report))
-}
-
 /// Maximum nested in-module call depth before giving up (guards recursion).
 pub(crate) const MAX_CALL_DEPTH: usize = 64;
 
@@ -695,25 +489,6 @@ fn finish(suspended: Suspended, run: &mut RunCtx<'_, '_>) -> bool {
     }
 }
 
-/// Runs a frame to its return value; an exception that leaves it is a bail.
-/// [`run`] of a generic method, or a method of a generic type, under the
-/// type arguments in `generics`.
-pub(crate) fn run_instantiated(
-    method: &Entry<Method>,
-    body: &MethodBody,
-    args: &[Value],
-    generics: Instantiation,
-    run: &mut RunCtx<'_, '_>,
-    depth: usize,
-) -> Option<Value> {
-    let setup = FrameSetup {
-        varargs: Vec::new(),
-        generics,
-    };
-    let exit = run_frame_with(Some(method), body, args, setup, run, depth);
-    exit_value(exit, run)
-}
-
 /// How a type initializer's run ended.
 pub(crate) enum InitOutcome {
     /// It returned.
@@ -750,40 +525,20 @@ pub(crate) fn run_initializer(
     }
 }
 
-/// Runs `body` (of `method`, if any) to the value it returns.
-pub(crate) fn run_value(
+/// Runs a top-level frame under `generics`, recording an exception that
+/// leaves it in the report.
+fn run_top(
     method: Option<&Entry<Method>>,
     body: &MethodBody,
     args: &[Value],
-    run: &mut RunCtx<'_, '_>,
-    depth: usize,
-) -> Option<Value> {
-    let exit = run_frame(method, body, args, run, depth);
-    exit_value(exit, run)
-}
-
-/// A run's result from how its frame ended.
-fn exit_value(exit: Exit, run: &mut RunCtx<'_, '_>) -> Option<Value> {
-    match exit {
-        Exit::Return(value) => Some(value),
-        // Nothing caught it: the frames it left still run their blocks.
-        Exit::Throw(_, pending) => {
-            finish_all(pending, run);
-            None
-        }
-        Exit::Unwound | Exit::Bail => None,
-    }
-}
-
-/// Runs a top-level frame, recording an exception that leaves it in the
-/// report.
-fn run_top(
-    method: &Entry<Method>,
-    body: &MethodBody,
-    args: &[Value],
+    generics: Instantiation,
     run: &mut RunCtx<'_, '_>,
 ) -> Option<Value> {
-    match run_frame(Some(method), body, args, run, 0) {
+    let setup = FrameSetup {
+        varargs: Vec::new(),
+        generics,
+    };
+    match run_frame_with(method, body, args, setup, run, 0) {
         Exit::Return(value) => Some(value),
         // Nothing caught it: the frames it left still run their blocks.
         Exit::Throw(exception, pending) => {
@@ -796,17 +551,8 @@ fn run_top(
     }
 }
 
-pub(crate) fn run_frame(
-    method: Option<&Entry<Method>>,
-    body: &MethodBody,
-    args: &[Value],
-    run: &mut RunCtx<'_, '_>,
-    depth: usize,
-) -> Exit {
-    run_frame_with(method, body, args, FrameSetup::default(), run, depth)
-}
-
-/// [`run_frame`] with what the frame starts with beyond its arguments.
+/// Runs `body` (of `method`, if any) in a new frame on `args`, started with
+/// `setup` beyond them.
 pub(crate) fn run_frame_with(
     method: Option<&Entry<Method>>,
     body: &MethodBody,

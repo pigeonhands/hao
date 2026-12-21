@@ -152,6 +152,11 @@ let body = Emitter::build(|e| {
 assert_eq!(eval(&body, &[Value::I32(5)]), Some(Value::I32(10))); // 0+1+2+3+4
 ```
 
+[`Run`] is the configurable form: a target (`Run::method` or `Run::body`), then any of `args`,
+`instantiation`, `statics` and `options`, then how to end. `value()` gives the value or `None`,
+`explained()` the value or a `VmError` saying why there is none, and `reported()` the value with
+the full `VmReport`. `eval`, `run_method` and their `_with` forms are shorthands for it.
+
 A run that stops says where. `VmReport::stop` is the first instruction that couldn't be
 interpreted, in the innermost frame: a branch on a value that isn't known, or a call the model
 can't answer, with the member it names.
@@ -159,7 +164,7 @@ can't answer, with the member it names.
 ```rust
 use hao::dotnet::il::{Emitter, OpCode};
 use hao::prelude::*;
-use hao_vm::{run_method_reported_with, StaticStore, Value, VmOptions};
+use hao_vm::{Run, Value};
 
 // static int Branch(bool flag) => flag ? 2 : 1;
 let mut module = Module::new("Stops", ModuleKind::Dll, TargetRuntime::NetCore(9));
@@ -175,9 +180,7 @@ let method = holder.add_method(
     Method::public_static("Branch", MethodSig::new_static(TypeSig::INT32, vec![TypeSig::BOOL]))
         .with_body(body),
 );
-let (_, report) =
-    run_method_reported_with(&method, &[Value::Unknown], &mut StaticStore::new(), VmOptions::default())
-        .unwrap();
+let (_, report) = Run::method(&method).args(&[Value::Unknown]).reported().unwrap();
 let stop = report.stop.unwrap();
 assert_eq!(stop.to_string(), "Stops.Holder::Branch [1] Brtrue");
 ```
@@ -556,13 +559,13 @@ as `Unwrap<long>` gets `long`). So `default(T)`, `initobj`, `box`, `unbox.any`, 
 `castclass`, `newarr`, `sizeof` and `constrained.` on `!0`/`!!0` act on the real type, an unset
 field of type `T` reads as that type's zero, and a BCL call on `List<T>` reaches its intrinsic
 as a call on `List<int>`. A frame's arguments are in `Ctx::generics` (an `Instantiation`), and
-`run_method_instantiated` runs a generic method directly under arguments you give:
+`Run::instantiation` runs a generic method directly under arguments you give:
 
 ```rust
 use hao::dotnet::il::{Emitter, MemberToken};
 use hao::dotnet::entries::TypeSpec;
 use hao::prelude::*;
-use hao_vm::{run_method_instantiated, Instantiation, StaticStore, Value, VmOptions};
+use hao_vm::{Instantiation, Run, Value};
 
 // static T Default<T>() { T t = default; return t; }
 let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
@@ -583,7 +586,7 @@ default.add_generic_param(GenericParam::new(0, "T"));
 
 // Default<long>()
 let long = Instantiation::new(vec![], vec![TypeSig::INT64]);
-let zero = run_method_instantiated(&default, &long, &[], &mut StaticStore::new(), VmOptions::default());
+let zero = Run::method(&default).instantiation(long).value();
 assert_eq!(zero, Some(Value::I64(0)));
 ```
 
