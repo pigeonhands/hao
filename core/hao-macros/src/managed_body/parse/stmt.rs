@@ -271,7 +271,14 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
     if let Some(op) = parse_compound(input)? {
         let b: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::Compound { x, op, b });
+        return Ok(Stmt::Bind {
+            target: Target::Local(x.clone()),
+            rhs: Rhs::Binop {
+                a: Box::new(Operand::Local(x)),
+                op,
+                b: Box::new(b),
+            },
+        });
     }
     // `x = ...`
     input.parse::<Token![=]>()?;
@@ -312,29 +319,41 @@ fn parse_ident_stmt(input: ParseStream) -> syn::Result<Stmt> {
         // `x = y;` — a bare local, no operator.
         if input.peek(Token![;]) {
             input.parse::<Token![;]>()?;
-            return Ok(Stmt::Assign {
-                x,
-                src: Operand::Local(first),
+            return Ok(Stmt::Bind {
+                target: Target::Local(x),
+                rhs: Rhs::Operand(Operand::Local(first)),
             });
         }
         let op = parse_binop(input)?;
         let b: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::AssignBinop {
-            x,
-            a: Operand::Local(first),
-            op,
-            b,
+        return Ok(Stmt::Bind {
+            target: Target::Local(x),
+            rhs: Rhs::Binop {
+                a: Box::new(Operand::Local(first)),
+                op,
+                b: Box::new(b),
+            },
         });
     }
     let a: Operand = input.parse()?;
     // `x = 5;` — a bare integer, no operator.
     if input.peek(Token![;]) {
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::Assign { x, src: a });
+        return Ok(Stmt::Bind {
+            target: Target::Local(x),
+            rhs: Rhs::Operand(a),
+        });
     }
     let op = parse_binop(input)?;
     let b: Operand = input.parse()?;
     input.parse::<Token![;]>()?;
-    Ok(Stmt::AssignBinop { x, a, op, b })
+    Ok(Stmt::Bind {
+        target: Target::Local(x),
+        rhs: Rhs::Binop {
+            a: Box::new(a),
+            op,
+            b: Box::new(b),
+        },
+    })
 }

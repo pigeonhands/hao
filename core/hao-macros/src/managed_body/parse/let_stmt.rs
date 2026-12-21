@@ -232,12 +232,16 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
         let op = parse_binop(input)?;
         let b: Operand = input.parse()?;
         input.parse::<Token![;]>()?;
-        return Ok(Stmt::LetBinop {
-            dst,
-            ty,
-            a: Operand::Local(first),
-            op,
-            b,
+        return Ok(Stmt::Bind {
+            target: Target::Let {
+                dst,
+                ty: Box::new(ty),
+            },
+            rhs: Rhs::Binop {
+                a: Box::new(Operand::Local(first)),
+                op,
+                b: Box::new(b),
+            },
         });
     }
     // RHS starting with a literal: bare constant, or binop with a literal left operand.
@@ -245,10 +249,26 @@ pub(super) fn parse_let(input: ParseStream) -> syn::Result<Stmt> {
     if input.peek(Token![;]) {
         input.parse::<Token![;]>()?;
         // A bare numeric constant (int or float); the declared type picks the load.
-        return Ok(Stmt::LetConst { dst, ty, v: a });
+        return Ok(Stmt::Bind {
+            target: Target::Let {
+                dst,
+                ty: Box::new(ty),
+            },
+            rhs: Rhs::Operand(a),
+        });
     }
     let op = parse_binop(input)?;
     let b: Operand = input.parse()?;
     input.parse::<Token![;]>()?;
-    Ok(Stmt::LetBinop { dst, ty, a, op, b })
+    Ok(Stmt::Bind {
+        target: Target::Let {
+            dst,
+            ty: Box::new(ty),
+        },
+        rhs: Rhs::Binop {
+            a: Box::new(a),
+            op,
+            b: Box::new(b),
+        },
+    })
 }

@@ -29,8 +29,6 @@ impl Stmt {
             | Stmt::LetCast { dst, ty, .. }
             | Stmt::LetTypeof { dst, ty, .. }
             | Stmt::LetBoxedParams { dst, ty }
-            | Stmt::LetConst { dst, ty, .. }
-            | Stmt::LetBinop { dst, ty, .. }
             | Stmt::LetField { dst, ty, .. }
             | Stmt::LetFieldAddr { dst, ty, .. }
             | Stmt::LetStaticField { dst, ty, .. }
@@ -45,7 +43,6 @@ impl Stmt {
             | Stmt::ReturnValue(_)
             | Stmt::Return
             | Stmt::Continue
-            | Stmt::Assign { .. }
             | Stmt::For { .. }
             | Stmt::Loop { .. }
             | Stmt::While { .. }
@@ -53,8 +50,6 @@ impl Stmt {
             | Stmt::If { .. }
             | Stmt::Raw { .. }
             | Stmt::AssignArrayIndex { .. }
-            | Stmt::AssignBinop { .. }
-            | Stmt::Compound { .. }
             | Stmt::ArrayStore { .. } => None,
         }
     }
@@ -89,8 +84,6 @@ impl Stmt {
             | Stmt::LetTypeof { .. }
             | Stmt::LetBoxedParams { .. }
             | Stmt::InitArray { .. }
-            | Stmt::LetConst { .. }
-            | Stmt::LetBinop { .. }
             | Stmt::LetField { .. }
             | Stmt::LetFieldAddr { .. }
             | Stmt::LetStaticField { .. }
@@ -103,11 +96,8 @@ impl Stmt {
             | Stmt::ReturnValue(_)
             | Stmt::Return
             | Stmt::Continue
-            | Stmt::Assign { .. }
             | Stmt::Raw { .. }
             | Stmt::AssignArrayIndex { .. }
-            | Stmt::AssignBinop { .. }
-            | Stmt::Compound { .. }
             | Stmt::ArrayStore { .. } => Vec::new(),
         }
     }

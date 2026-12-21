@@ -5,7 +5,7 @@ use quote::quote;
 use syn::Ident;
 
 use super::super::model::{Cond, ResultSource, Stmt};
-use super::super::typing::{binop_opcodes, emit_binop, push_operand};
+use super::super::typing::{emit_binop, push_operand};
 use super::bind::emit_bind;
 use super::calls::{
     autobox_for_object_array, emit_args, emit_array_length, emit_boxed_params, emit_call,
@@ -166,16 +166,6 @@ fn emit_stmt(
                 __e.call(__init_array.clone());
             }
         }
-        Stmt::LetConst { dst, ty, v } => {
-            let decl = declare_local(dst, ty);
-            let push = push_operand(v, ty.primitive());
-            quote! { #push #decl #dst.store(__e); }
-        }
-        Stmt::LetBinop { dst, ty, a, op, b } => {
-            let decl = declare_local(dst, ty);
-            let value = emit_binop(&ctx.scope, a, *op, b, ty.primitive());
-            quote! { #value #decl #dst.store(__e); }
-        }
         Stmt::LetField {
             dst,
             ty,
@@ -261,14 +251,6 @@ fn emit_stmt(
                 quote! { ::core::compile_error!("`continue;` is only valid inside a loop"); }
             }
         }
-        Stmt::Assign { x, src } => {
-            let push = push_operand(src, ctx.scope.primitive(x));
-            quote! { #push #x.store(__e); }
-        }
-        // Loops are emitted manually (not via `Emitter::while_loop`) so each has a
-        // `__continue` label a nested `continue;` can branch to. Block-scoped, so
-        // nested loops' `__continue`/`__idx` shadow correctly. A `for`'s
-        // `__continue` precedes the index bump, so `continue;` still advances.
         Stmt::For { x, ty, arr, body } => {
             let xdecl = ty.type_sig();
             let b = ctx.scope.nested(|| {
@@ -414,23 +396,6 @@ fn emit_stmt(
         Stmt::AssignArrayIndex { x, arr, idx } => {
             let push = push_operand(idx, Some(Primitive::I32));
             quote! { #arr.load(__e); #push #arr.load_elem(__e); #x.store(__e); }
-        }
-        Stmt::AssignBinop { x, a, op, b } => {
-            let value = emit_binop(&ctx.scope, a, *op, b, ctx.scope.primitive(x));
-            quote! { #value #x.store(__e); }
-        }
-        Stmt::Compound { x, op, b } => {
-            let ty = ctx.scope.primitive(x);
-            let push = push_operand(
-                b,
-                if op.is_shift() {
-                    Some(Primitive::I32)
-                } else {
-                    ty
-                },
-            );
-            let code = binop_opcodes(*op, ty);
-            quote! { #x.load(__e); #push #code #x.store(__e); }
         }
         Stmt::ArrayStore { arr, idx, val } => {
             let element = ctx.element_type(arr);

@@ -242,20 +242,6 @@ pub(crate) enum Stmt {
         type_name: Ident,
         field: Ident,
     },
-    LetConst {
-        dst: Ident,
-        ty: TypeToken,
-        /// A bare numeric constant RHS (an [`Operand::Int`] or [`Operand::Float`],
-        /// never a local); pushed with a load matching the declared type.
-        v: Operand,
-    },
-    LetBinop {
-        dst: Ident,
-        ty: TypeToken,
-        a: Operand,
-        op: BinOp,
-        b: Operand,
-    },
     /// `let dst: ty = obj.Field;` — load a field of a `bind(T)` local.
     LetField {
         dst: Ident,
@@ -322,11 +308,6 @@ pub(crate) enum Stmt {
     Return,
     /// `continue;` — branch to the enclosing loop's continue target.
     Continue,
-    /// `x = <local|int>;` — assign a bare operand to an existing local.
-    Assign {
-        x: Ident,
-        src: Operand,
-    },
     For {
         x: Ident,
         ty: TypeToken,
@@ -360,17 +341,6 @@ pub(crate) enum Stmt {
         arr: Ident,
         idx: Operand,
     },
-    AssignBinop {
-        x: Ident,
-        a: Operand,
-        op: BinOp,
-        b: Operand,
-    },
-    Compound {
-        x: Ident,
-        op: BinOp,
-        b: Operand,
-    },
     ArrayStore {
         arr: Ident,
         idx: Operand,
@@ -395,6 +365,15 @@ pub(crate) enum Target {
 
 /// How a [`Stmt::Bind`] computes its value.
 pub(crate) enum Rhs {
+    /// A bare local, literal, `const <expr>` or `null`.
+    Operand(Operand),
+    /// `a <op> b`. A compound assignment `x <op>= b` is `x = x <op> b`. The
+    /// operands are boxed to keep [`Rhs`] small.
+    Binop {
+        a: Box<Operand>,
+        op: BinOp,
+        b: Box<Operand>,
+    },
     /// `[recv.]m(args)` — a call; with a receiver it resolves as a grouped
     /// static, a grouped instance or a flat instance call (see `emit_recv_call`).
     Call {

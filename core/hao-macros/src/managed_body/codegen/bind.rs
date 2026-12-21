@@ -6,16 +6,29 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use super::super::model::{Rhs, Target};
+use super::super::typing::{emit_binop, push_operand};
 use super::calls::{emit_args, emit_call, emit_recv_call};
 use super::ctx::LowerCtx;
 use super::idents::new_obj_ident;
 use super::stmt::declare_local;
+use crate::type_token::Primitive;
 
-/// Lower `target = rhs` (statement `s`).
+/// Lower `target = rhs`.
 pub(super) fn emit_bind(target: &Target, rhs: &Rhs, ctx: &LowerCtx) -> TokenStream {
     let (before, after) = emit_target(target);
-    let value = emit_rhs(rhs, ctx);
+    let value = emit_rhs(rhs, expected_type(target, ctx), ctx);
     quote! { #before #value #after }
+}
+
+/// The type a literal right-hand side is loaded at (and a binary operation of
+/// untyped operands computes in): the declared type of the destination when
+/// the macro knows it.
+fn expected_type(target: &Target, ctx: &LowerCtx) -> Option<Primitive> {
+    match target {
+        Target::Let { ty, .. } => ty.primitive(),
+        Target::Local(x) => ctx.scope.primitive(x),
+        Target::Discard | Target::Effect => None,
+    }
 }
 
 /// What a target emits before and after the pushed value.
@@ -31,9 +44,11 @@ fn emit_target(target: &Target) -> (TokenStream, TokenStream) {
     }
 }
 
-/// Push the value of `rhs`.
-fn emit_rhs(rhs: &Rhs, ctx: &LowerCtx) -> TokenStream {
+/// Push the value of `rhs`; `expected` is the destination's type, if known.
+fn emit_rhs(rhs: &Rhs, expected: Option<Primitive>, ctx: &LowerCtx) -> TokenStream {
     match rhs {
+        Rhs::Operand(operand) => push_operand(operand, expected),
+        Rhs::Binop { a, op, b } => emit_binop(&ctx.scope, a, *op, b, expected),
         Rhs::Call {
             recv: Some(recv),
             m,
