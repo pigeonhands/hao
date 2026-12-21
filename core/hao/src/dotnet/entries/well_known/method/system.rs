@@ -120,6 +120,21 @@ pub enum TypeMethod {
     GetTypeHandle,
     #[sig(virtual "get_Assembly" () -> { SystemReflectionType::Assembly })]
     GetAssembly,
+    #[sig(instance "get_IsByRef" () -> bool)]
+    GetIsByRef,
+    #[sig(instance "get_IsPointer" () -> bool)]
+    GetIsPointer,
+    #[sig(instance "get_IsPrimitive" () -> bool)]
+    GetIsPrimitive,
+    #[sig(instance "get_IsLayoutSequential" () -> bool)]
+    GetIsLayoutSequential,
+    /// .NET 8 and later: whether the type is a function pointer (`delegate*`).
+    #[sig(virtual "get_IsFunctionPointer" () -> bool)]
+    GetIsFunctionPointer,
+    #[sig(virtual "GetEnumUnderlyingType" () -> { SystemType::Type })]
+    GetEnumUnderlyingType,
+    #[sig(virtual "GetFields" ({ SystemReflectionType::BindingFlags }) -> [{ SystemReflectionType::FieldInfo }])]
+    GetFieldsBF,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]

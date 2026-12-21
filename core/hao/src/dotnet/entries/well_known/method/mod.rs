@@ -53,9 +53,9 @@ use super::{
     AwaitableNestedType, ListNestedType, StringBuilderNestedType, SystemCollectionsGenericType,
     SystemCollectionsType, SystemDiagnosticsType, SystemIoCompressionType, SystemIoType,
     SystemLinqType, SystemNumericsType, SystemReflectionEmitType, SystemReflectionType,
-    SystemRuntimeCompilerServicesType, SystemRuntimeInteropServicesType,
-    SystemSecurityCryptographyType, SystemTextType, SystemThreadingTasksType, SystemThreadingType,
-    SystemType, WellKnown,
+    SystemRuntimeCompilerServicesType, SystemRuntimeExceptionServicesType,
+    SystemRuntimeInteropServicesType, SystemSecurityCryptographyType, SystemTextType,
+    SystemThreadingTasksType, SystemThreadingType, SystemType, WellKnown,
 };
 
 // The vocabulary. Each group is a `#[derive(MethodRegistry)]` enum; the
@@ -131,6 +131,7 @@ well_known_methods_aggregate! {
     Array(ArrayMethod) on SystemType::Array,
     Enumerable(EnumerableMethod) on SystemLinqType::Enumerable,
     Exception(ExceptionMethod) on SystemType::Exception,
+    ExceptionDispatchInfo(ExceptionDispatchInfoMethod) on SystemRuntimeExceptionServicesType::ExceptionDispatchInfo,
     SystemException(SystemExceptionMethod) on SystemType::SystemException,
     AggregateException(AggregateExceptionMethod) on SystemType::AggregateException,
     ArgumentException(ArgumentExceptionMethod) on SystemType::ArgumentException,
@@ -150,10 +151,12 @@ well_known_methods_aggregate! {
     ObjectDisposedException(ObjectDisposedExceptionMethod) on SystemType::ObjectDisposedException,
     Assembly(AssemblyMethod) on SystemReflectionType::Assembly,
     MethodBase(MethodBaseMethod) on SystemReflectionType::MethodBase,
+    MethodInfo(MethodInfoMethod) on SystemReflectionType::MethodInfo,
     ConstructorInfo(ConstructorInfoMethod) on SystemReflectionType::ConstructorInfo,
     FieldInfo(FieldInfoMethod) on SystemReflectionType::FieldInfo,
     ParameterInfo(ParameterInfoMethod) on SystemReflectionType::ParameterInfo,
     RuntimeMethodHandle(RuntimeMethodHandleMethod) on SystemType::RuntimeMethodHandle,
+    RuntimeTypeHandle(RuntimeTypeHandleMethod) on SystemType::RuntimeTypeHandle,
     RuntimeHelpers(RuntimeHelpersMethod) on SystemRuntimeCompilerServicesType::RuntimeHelpers,
     Buffer(BufferMethod) on SystemType::Buffer,
     BitOperations(BitOperationsMethod) on SystemNumericsType::BitOperations,

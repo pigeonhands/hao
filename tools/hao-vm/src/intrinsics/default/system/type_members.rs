@@ -197,7 +197,16 @@ pub(super) fn call(method: TypeMethod, emu: &mut Emulator) -> Option<Intrinsic> 
             return answer(Ok(boolean(same)));
         }
         // Reflection over members, the assembly and name lookups: not modeled.
-        T::GetMethodStr | T::GetMethodBF | T::GetMethodsBF | T::GetTypeStatic | T::GetAssembly => {
+        T::GetMethodStr
+        | T::GetMethodBF
+        | T::GetMethodsBF
+        | T::GetFieldsBF
+        | T::GetTypeStatic
+        | T::GetAssembly
+        | T::GetEnumUnderlyingType
+        | T::GetIsPrimitive
+        | T::GetIsLayoutSequential
+        | T::GetIsFunctionPointer => {
             return Some(Intrinsic::Unhandled);
         }
         _ => {}
@@ -234,6 +243,8 @@ pub(super) fn call(method: TypeMethod, emu: &mut Emulator) -> Option<Intrinsic> 
         T::GetIsAbstract => boolean(ty.is_abstract()),
         T::GetIsSealed => boolean(ty.is_sealed()),
         T::GetIsArray => boolean(Some(ty.is_array())),
+        T::GetIsByRef => boolean(Some(matches!(ty.sig(), TypeSig::ByRef(_)))),
+        T::GetIsPointer => boolean(Some(matches!(ty.sig(), TypeSig::Ptr(_)))),
         T::GetIsGenericType => boolean(Some(ty.is_generic())),
         T::GetIsGenericTypeDefinition => boolean(Some(ty.is_generic_definition())),
         T::GetElementType => ty.element().map_or(Value::Null, Value::Type),
@@ -303,8 +314,13 @@ pub(super) fn call(method: TypeMethod, emu: &mut Emulator) -> Option<Intrinsic> 
         | T::GetMethodStr
         | T::GetMethodBF
         | T::GetMethodsBF
+        | T::GetFieldsBF
         | T::GetTypeStatic
-        | T::GetAssembly => unreachable!("answered before the receiver"),
+        | T::GetAssembly
+        | T::GetEnumUnderlyingType
+        | T::GetIsPrimitive
+        | T::GetIsLayoutSequential
+        | T::GetIsFunctionPointer => unreachable!("answered before the receiver"),
     }))
 }
 

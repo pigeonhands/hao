@@ -1,7 +1,7 @@
-//! `Exception` and the constructors every BCL exception type shares, with
+//! `Exception`, `ExceptionDispatchInfo`, and the constructors every BCL exception type shares, with
 //! [`ExceptionConstructor`] to treat them alike.
 
-use super::super::SystemType;
+use super::super::{SystemRuntimeExceptionServicesType, SystemType};
 use super::WellKnownMethod;
 use crate::MethodRegistry;
 
@@ -20,6 +20,16 @@ pub enum ExceptionMethod {
     NewInner,
     #[sig(virtual "get_Message" () -> string)]
     GetMessage,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemRuntimeExceptionServicesType::ExceptionDispatchInfo, member_of = WellKnownMethod::ExceptionDispatchInfo)]
+pub enum ExceptionDispatchInfoMethod {
+    /// Rethrows an exception, keeping the stack trace it was caught with.
+    #[sig(static "Throw" ({ SystemType::Exception }) -> void)]
+    Throw,
 }
 
 /// The constructors every BCL exception type has: `()`, `(string)` and

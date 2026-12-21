@@ -41,6 +41,11 @@ pub enum MarshalMethod {
     ReadInt32,
     #[sig(static "WriteInt32" (nint, i32, i32) -> void)]
     WriteInt32,
+    #[sig(static "WriteIntPtr" (nint, i32, nint) -> void)]
+    WriteIntPtr,
+    /// The unmanaged size of a non-generic type.
+    #[sig(static "SizeOf" ({ SystemType::Type }) -> i32)]
+    SizeOfType,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]

@@ -1,5 +1,6 @@
 //! `System.Reflection`: `Assembly`, `AssemblyName`, `MemberInfo`, `MethodBase`,
-//! `ConstructorInfo`, `FieldInfo`, `ParameterInfo` and `RuntimeMethodHandle`.
+//! `MethodInfo`, `ConstructorInfo`, `FieldInfo`, `ParameterInfo`,
+//! `RuntimeMethodHandle` and `RuntimeTypeHandle`.
 
 use super::super::{SystemGlobalizationType, SystemIoType, SystemReflectionType, SystemType};
 use super::WellKnownMethod;
@@ -41,6 +42,8 @@ pub enum MethodBaseMethod {
     GetParameters,
     #[sig(instance "get_IsGenericMethodDefinition" () -> bool)]
     GetIsGenericMethodDefinition,
+    #[sig(instance "get_IsStatic" () -> bool)]
+    GetIsStatic,
     #[sig(static "GetMethodFromHandle" ({ SystemType::RuntimeMethodHandle }) -> { SystemReflectionType::MethodBase })]
     GetMethodFromHandle,
     #[sig(static "GetMethodFromHandle" ({ SystemType::RuntimeMethodHandle }, { SystemType::RuntimeTypeHandle }) -> { SystemReflectionType::MethodBase })]
@@ -79,6 +82,8 @@ pub enum FieldInfoMethod {
     GetValue,
     #[sig(instance "SetValue" (object, object) -> void)]
     SetValue,
+    #[sig(virtual "get_FieldType" () -> { SystemType::Type })]
+    GetFieldType,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -97,6 +102,29 @@ pub enum ParameterInfoMethod {
 pub enum RuntimeMethodHandleMethod {
     #[sig(instance "GetFunctionPointer" () -> nint)]
     GetFunctionPointer,
+    #[sig(instance "get_Value" () -> nint)]
+    GetValue,
+    /// .NET 7 and later: the handle whose `Value` is the argument.
+    #[sig(static "FromIntPtr" (nint) -> { SystemType::RuntimeMethodHandle })]
+    FromIntPtr,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemType::RuntimeTypeHandle, member_of = WellKnownMethod::RuntimeTypeHandle)]
+pub enum RuntimeTypeHandleMethod {
+    #[sig(instance "get_Value" () -> nint)]
+    GetValue,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+#[allow(non_camel_case_types, missing_docs)]
+#[registry(on = SystemReflectionType::MethodInfo, member_of = WellKnownMethod::MethodInfo)]
+pub enum MethodInfoMethod {
+    #[sig(virtual "get_ReturnType" () -> { SystemType::Type })]
+    GetReturnType,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, MethodRegistry)]
@@ -119,4 +147,6 @@ pub enum MemberInfoMethod {
     // A plain `call` to it is invalid IL ("Bad IL format").
     #[sig(virtual "get_Name" () -> string)]
     GetName,
+    #[sig(virtual "get_DeclaringType" () -> { SystemType::Type })]
+    GetDeclaringType,
 }
