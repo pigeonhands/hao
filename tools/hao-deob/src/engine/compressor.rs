@@ -32,8 +32,10 @@
 use std::io::Read;
 
 use super::vm::isa::lcg_decrypt;
+use super::vm::{loaded_local, stored_local};
 use flate2::read::DeflateDecoder;
 use hao::dotnet::il::Const;
+use hao::prelude::well_known::{SystemReflectionType, WellKnown};
 
 use crate::prelude::*;
 
@@ -117,22 +119,33 @@ fn recognize(module: &Module) -> Option<(String, i32)> {
             continue;
         };
         let name = callee.name();
+        let on_assembly = declared_on(callee, SystemReflectionType::Assembly);
         match name.as_str() {
-            "GetManifestResourceStream" => {
+            "GetManifestResourceStream" if on_assembly => {
                 got_resource = true;
                 // The resource name is the string argument pushed before the
                 // call: the most recent `ldstr` seen.
                 resource_name = last_string.clone();
             }
-            "Load" if callee_declared_on(callee, "System.Reflection.Assembly") => {
+            "Load" if on_assembly => {
                 got_load = true;
             }
-            "Invoke" => {
+            "Invoke"
+                if declared_on(callee, SystemReflectionType::MethodBase)
+                    || declared_on(callee, SystemReflectionType::MethodInfo)
+                    || declared_on(callee, SystemReflectionType::ConstructorInfo) =>
+            {
                 got_invoke = true;
             }
             _ => {}
         }
-        if callee.is_ctor() && callee_type_named(callee, "DeflateStream") {
+        // By simple name: on .NET Framework the type lives in `System.dll`,
+        // which isn't a well-known module, so the catalog can't place it.
+        if callee.is_ctor()
+            && callee
+                .declaring_type()
+                .is_some_and(|d| d.name() == "DeflateStream")
+        {
             got_deflate = true;
         }
     }
@@ -170,48 +183,10 @@ fn is_i4(insn: &Instruction, value: i32) -> bool {
     insn.const_value() == Some(Const::I4(value))
 }
 
-/// The local index an `ldloc`/`ldloc.s`/`ldloc.N` loads.
-fn loaded_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldloc_0 => Some(0),
-        OpCode::Ldloc_1 => Some(1),
-        OpCode::Ldloc_2 => Some(2),
-        OpCode::Ldloc_3 => Some(3),
-        OpCode::Ldloc | OpCode::Ldloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The local index a `stloc`/`stloc.s`/`stloc.N` stores into.
-fn stored_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Stloc_0 => Some(0),
-        OpCode::Stloc_1 => Some(1),
-        OpCode::Stloc_2 => Some(2),
-        OpCode::Stloc_3 => Some(3),
-        OpCode::Stloc | OpCode::Stloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// Whether the callee's declaring type has the given full name
-/// (`Namespace.Name`).
-fn callee_declared_on(callee: &MemberToken, full_name: &str) -> bool {
-    callee
-        .declaring_type()
-        .is_some_and(|d| d.full_name() == full_name)
-}
-
-/// Whether the callee's declaring type has the given simple name (namespace
-/// insensitive) — e.g. `DeflateStream`, wherever the loader referenced it from.
-fn callee_type_named(callee: &MemberToken, name: &str) -> bool {
-    callee.declaring_type().is_some_and(|d| d.name() == name)
+/// Whether the callee is declared on the well-known type `ty`, by any of its
+/// overloads and wherever the stub referenced the type from.
+fn declared_on(callee: &MemberToken, ty: impl Into<WellKnown>) -> bool {
+    callee.declaring_type().and_then(|t| t.well_known()) == Some(ty.into())
 }
 
 /// Raw INFLATE (no zlib/gzip framing, wbits -15), the inverse of hao-obf's
@@ -244,6 +219,109 @@ mod tests {
         assert!(!is_loader_stub(&empty));
         let mut empty = empty;
         assert!(!unpack(&mut empty).unwrap());
+    }
+
+    /// The loader's call sequence over references a stub really makes: the
+    /// reflection types from the core library, `DeflateStream` from `System`.
+    fn loader_stub(runtime: TargetRuntime, invoke_on: SystemReflectionType) -> Module {
+        use hao::prelude::well_known::SystemType;
+        let mut module = Module::new("Stub", ModuleKind::Console, runtime);
+        let compression = match runtime {
+            TargetRuntime::NetFramework => "System",
+            _ => "System.IO.Compression",
+        };
+        module.add_assembly_ref((
+            compression,
+            Version {
+                major: 4,
+                ..Default::default()
+            },
+        ));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let assembly = module.corlib_type(SystemReflectionType::Assembly).unwrap();
+        let invoke_type = module.corlib_type(invoke_on).unwrap();
+        let stream = module.corlib_type(("System.IO", "Stream")).unwrap();
+        let deflate = module
+            .import_type_from(compression, ("System.IO.Compression", "DeflateStream"))
+            .unwrap();
+        let get_resource = module
+            .import_method_on(
+                &assembly,
+                "GetManifestResourceStream",
+                MethodSig::new_instance(TypeSig::class(stream.clone()), vec![TypeSig::STRING]),
+            )
+            .unwrap();
+        let deflate_ctor = module
+            .import_method_on(
+                &deflate,
+                ".ctor",
+                MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::class(stream)]),
+            )
+            .unwrap();
+        let load = module
+            .import_method_on(
+                &assembly,
+                "Load",
+                MethodSig::new_static(
+                    TypeSig::class(assembly.clone()),
+                    vec![TypeSig::sz_array(TypeSig::BYTE)],
+                ),
+            )
+            .unwrap();
+        let invoke = module
+            .import_method_on(
+                &invoke_type,
+                "Invoke",
+                MethodSig::new_instance(
+                    TypeSig::OBJECT,
+                    vec![TypeSig::OBJECT, TypeSig::sz_array(TypeSig::OBJECT)],
+                ),
+            )
+            .unwrap();
+        let body = hao::dotnet::il::Emitter::build(|e| {
+            let state = e.declare_local(TypeSig::INT32);
+            e.ldc_i4(0x1234).stloc(state);
+            e.ldloc(state).ldc_i4(0xff).op(OpCode::And).op(OpCode::Pop);
+            e.op(OpCode::Ldnull).ldstr("payload");
+            e.emit(Instruction::new(
+                OpCode::Callvirt,
+                Operand::Token(get_resource),
+            ));
+            e.emit(Instruction::new(
+                OpCode::Newobj,
+                Operand::Token(deflate_ctor),
+            ));
+            e.op(OpCode::Pop).op(OpCode::Ldnull);
+            e.emit(Instruction::new(OpCode::Call, Operand::Token(load)));
+            e.op(OpCode::Ldnull).op(OpCode::Ldnull);
+            e.emit(Instruction::new(OpCode::Callvirt, Operand::Token(invoke)));
+            e.op(OpCode::Pop).ret();
+        });
+        let program = module.add_static_class("", "Program").unwrap();
+        let _ = object;
+        let main = program.add_method(
+            Method::public_static("Main", MethodSig::new_static(TypeSig::VOID, vec![]))
+                .with_body(body),
+        );
+        module.entry_point = Some(main);
+        module
+    }
+
+    #[test]
+    fn loader_stub_is_recognized_by_its_call_sequence() {
+        for runtime in [TargetRuntime::NetCore(9), TargetRuntime::NetFramework] {
+            for invoke_on in [
+                SystemReflectionType::MethodBase,
+                SystemReflectionType::MethodInfo,
+            ] {
+                let stub = loader_stub(runtime, invoke_on);
+                assert_eq!(
+                    recognize(&stub),
+                    Some(("payload".to_owned(), 0x1234)),
+                    "{runtime:?}, Invoke on {invoke_on:?}"
+                );
+            }
+        }
     }
 
     #[test]

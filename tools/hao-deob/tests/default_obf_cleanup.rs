@@ -51,7 +51,7 @@ fn faint_removal_preserves_value() {
     let before = eval_i32(&body, 7);
     assert_eq!(before, 8);
 
-    let mut blocks = Blocks::from_body(&body);
+    let mut blocks = Blocks::from_body(&body).unwrap();
     assert!(
         cleanup(&mut blocks),
         "cleanup should remove the faint local's work"

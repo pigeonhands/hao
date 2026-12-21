@@ -160,7 +160,11 @@ pub fn simplify_methods_reporting(
         let mut limits_hit: Vec<&'static str> = Vec::new();
         let changed = method
             .edit_body(|body| {
-                let mut blocks = Blocks::from_body(body).with_arg_types(arg_types);
+                // A body the block graph can't represent is left as it is.
+                let Ok(blocks) = Blocks::from_body(body) else {
+                    return false;
+                };
+                let mut blocks = blocks.with_arg_types(arg_types);
                 let mut changed = false;
                 let mut rounds = 0;
                 loop {

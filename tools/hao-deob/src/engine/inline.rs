@@ -25,7 +25,8 @@ pub trait CallResolver {
 pub fn inline_calls(blocks: &mut Blocks, resolver: &dyn CallResolver) -> bool {
     let num_locals = blocks.locals.len();
     let mut changed = false;
-    for block in &mut blocks.blocks {
+    for id in blocks.block_ids() {
+        let block = blocks.block_mut(id);
         let mut e = Emulator::new(0, num_locals);
         let mut out = Vec::with_capacity(block.instructions.len());
         let mut block_changed = false;

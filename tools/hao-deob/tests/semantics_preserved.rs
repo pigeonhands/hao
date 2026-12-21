@@ -4,7 +4,7 @@
 //! deobfuscates it, and checks the rewrite did not happen — and, when `dotnet`
 //! is installed, that the program prints the same before and after.
 
-use std::process::Command;
+mod support;
 
 use hao::dotnet::il::{Emitter, Instruction, MethodBody, OpCode, Operand};
 use hao::prelude::well_known::{
@@ -59,35 +59,15 @@ impl Program {
     }
 }
 
-/// Runs `bytes` under `dotnet` as `<name>.dll`; `None` when dotnet is missing.
-fn run(name: &str, bytes: &[u8]) -> Option<String> {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("semantics")
-        .join(name);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join(format!("{name}.runtimeconfig.json")),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-    let dll = dir.join(format!("{name}.dll"));
-    std::fs::write(&dll, bytes).unwrap();
-    match Command::new("dotnet").arg(&dll).output() {
-        Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).into_owned()),
-        Ok(o) => panic!("dotnet failed: {}", String::from_utf8_lossy(&o.stderr)),
-        Err(_) => None,
-    }
-}
-
 /// Deobfuscates `build()`, asserts the output still behaves like the input
 /// under `dotnet` (when installed), and returns the reloaded result for
 /// structural checks.
 fn deobfuscate_and_compare(name: &str, build: impl Fn() -> Module) -> Module {
     let before = build().write().unwrap();
     let after = hao_deob::deobfuscate(build()).unwrap().write().unwrap();
-    match run(name, &before) {
+    match support::run_stdout(&before, name) {
         Some(expected) => {
-            let actual = run(name, &after).unwrap();
+            let actual = support::run_stdout(&after, name).unwrap();
             assert_eq!(expected, actual, "deobfuscation changed what {name} prints");
         }
         None => eprintln!("skipping run: dotnet not installed"),
@@ -107,9 +87,9 @@ fn transform_and_compare(
     let mut module = build();
     pass(&mut module);
     let after = module.write().unwrap();
-    match run(name, &before) {
+    match support::run_stdout(&before, name) {
         Some(expected) => {
-            let actual = run(name, &after).unwrap();
+            let actual = support::run_stdout(&after, name).unwrap();
             assert_eq!(expected, actual, "{name}: the pass changed what it prints");
         }
         None => eprintln!("skipping run: dotnet not installed"),

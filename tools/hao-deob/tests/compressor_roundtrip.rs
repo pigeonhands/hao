@@ -132,7 +132,7 @@ fn deob_stays_sound_and_the_stub_still_runs() {
     std::fs::write(dir.join("Echo.dll"), &data).unwrap();
     std::fs::write(
         dir.join("Echo.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
+        hao::testing::runtimeconfig_json(9),
     )
     .unwrap();
 

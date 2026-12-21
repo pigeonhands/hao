@@ -522,7 +522,7 @@ mod tests {
             e.ret();
         });
 
-        let mut folded = Blocks::from_body(&body);
+        let mut folded = Blocks::from_body(&body).unwrap();
         assert!(
             Cleanup.deobfuscate_block(&mut folded),
             "cleanup folds the constant add"
@@ -533,7 +533,7 @@ mod tests {
             .iter()
             .any(|i| i.operand == Operand::Int32(42)));
 
-        let mut untouched = Blocks::from_body(&body);
+        let mut untouched = Blocks::from_body(&body).unwrap();
         assert!(
             !Cflow.deobfuscate_block(&mut untouched),
             "cflow leaves straight-line arithmetic alone"

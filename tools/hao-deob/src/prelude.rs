@@ -34,7 +34,10 @@
 //!         let mut simplified = 0;
 //!         for method in module.all_methods() {
 //!             method.edit_body(|body| {
-//!                 let mut blocks = Blocks::from_body(body);
+//!                 // A body the block graph can't represent is left alone.
+//!                 let Ok(mut blocks) = Blocks::from_body(body) else {
+//!                     return;
+//!                 };
 //!                 // drive the engine passes you need:
 //!                 if cflow::simplify(&mut blocks) {
 //!                     *body = blocks.to_body();

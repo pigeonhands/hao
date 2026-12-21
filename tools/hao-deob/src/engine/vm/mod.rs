@@ -65,8 +65,9 @@ use self::isa::{call_flags, Lcg, OperandCipher, TagPermutation, VmInstr, OPCODE_
 use crate::engine::blocks::method_arg_types;
 use crate::prelude::*;
 use hao::dotnet::entries::{Entry, Method, TypeDef, TypeDefOrRef};
-use hao::dotnet::il::{Const, EmitLabel, Emitter};
+use hao::dotnet::il::{Const, EmitLabel, Emitter, SlotAccess};
 use hao::dotnet::signature::TypeSig;
+use hao::prelude::well_known::{SystemReflectionType, SystemType};
 
 /// Recovered contents of the `HaoVm` type's `.cctor`, everything the lifter needs
 /// to turn the blob back into CIL.
@@ -241,20 +242,16 @@ fn is_run_shape(md: &Method) -> bool {
 }
 
 /// Whether a signature type is `System.Object`, in either encoding: the compact
-/// `ELEMENT_TYPE_OBJECT` primitive, or a named `Class`/`ValueType` reference.
-/// Named types resolve to the stable BCL name, so this is rename-independent.
+/// `ELEMENT_TYPE_OBJECT` primitive, or a named reference. BCL names survive any
+/// rename, so this is rename-independent.
 fn sig_is_object(ty: &TypeSig) -> bool {
-    use hao::dotnet::signature::PrimitiveType as P;
-    matches!(ty, TypeSig::Primitive(P::Object))
-        || matches!(ty, TypeSig::Class(t) | TypeSig::ValueType(t) if t.name() == "Object")
+    ty.is_well_known(SystemType::Object)
 }
 
 /// Whether a signature type is `System.Int32`, in either encoding (compact
 /// primitive or a named reference).
 fn sig_is_int32(ty: &TypeSig) -> bool {
-    use hao::dotnet::signature::PrimitiveType as P;
-    matches!(ty, TypeSig::Primitive(P::I4))
-        || matches!(ty, TypeSig::Class(t) | TypeSig::ValueType(t) if t.name() == "Int32")
+    ty.is_well_known(SystemType::Int32)
 }
 
 /// What role an array-field's element type assigns the field. Classifies by the
@@ -278,20 +275,18 @@ enum ElemKind {
 
 /// Classifies an array field's element type into the table role it fills.
 fn classify_elem(elem: &TypeSig) -> ElemKind {
-    use hao::dotnet::signature::PrimitiveType as P;
-    match elem {
-        TypeSig::Primitive(P::U1) => ElemKind::Byte,
-        TypeSig::Primitive(P::I4) => ElemKind::Int,
-        TypeSig::Primitive(P::String) => ElemKind::Str,
-        TypeSig::Class(t) | TypeSig::ValueType(t) => match t.name().as_str() {
-            "Byte" => ElemKind::Byte,
-            "Int32" => ElemKind::Int,
-            "String" => ElemKind::Str,
-            "MethodBase" => ElemKind::Methods,
-            "FieldInfo" => ElemKind::Fields,
-            _ => ElemKind::Other,
-        },
-        _ => ElemKind::Other,
+    if elem.is_well_known(SystemType::Byte) {
+        ElemKind::Byte
+    } else if elem.is_well_known(SystemType::Int32) {
+        ElemKind::Int
+    } else if elem.is_well_known(SystemType::String) {
+        ElemKind::Str
+    } else if elem.is_well_known(SystemReflectionType::MethodBase) {
+        ElemKind::Methods
+    } else if elem.is_well_known(SystemReflectionType::FieldInfo) {
+        ElemKind::Fields
+    } else {
+        ElemKind::Other
     }
 }
 
@@ -1227,32 +1222,26 @@ fn is_i4(insn: &Instruction, value: i32) -> bool {
     insn.const_value() == Some(Const::I4(value))
 }
 
-/// The local index an `ldloc`/`ldloc.s`/`ldloc.N` loads.
-fn loaded_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldloc_0 => Some(0),
-        OpCode::Ldloc_1 => Some(1),
-        OpCode::Ldloc_2 => Some(2),
-        OpCode::Ldloc_3 => Some(3),
-        OpCode::Ldloc | OpCode::Ldloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
+/// The local an instruction loads (any `ldloc` form).
+pub(crate) fn loaded_local(insn: &Instruction) -> Option<u16> {
+    match insn.local_access() {
+        Some((SlotAccess::Load, local)) => Some(local),
         _ => None,
     }
 }
 
-/// The local index a `stloc`/`stloc.s`/`stloc.N` stores into.
-fn stored_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Stloc_0 => Some(0),
-        OpCode::Stloc_1 => Some(1),
-        OpCode::Stloc_2 => Some(2),
-        OpCode::Stloc_3 => Some(3),
-        OpCode::Stloc | OpCode::Stloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
+/// The local an instruction stores into (any `stloc` form).
+pub(crate) fn stored_local(insn: &Instruction) -> Option<u16> {
+    match insn.local_access() {
+        Some((SlotAccess::Store, local)) => Some(local),
+        _ => None,
+    }
+}
+
+/// The argument an instruction loads (any `ldarg` form).
+pub(crate) fn loaded_arg(insn: &Instruction) -> Option<u16> {
+    match insn.arg_access() {
+        Some((SlotAccess::Load, arg)) => Some(arg),
         _ => None,
     }
 }

@@ -16,6 +16,7 @@ use crate::engine::{compressor, deadcode};
 use crate::prelude::*;
 use hao::dotnet::entries::{CustomAttribute, Entry, TypeDef};
 use hao::dotnet::il::{Instruction, OpCode};
+use hao::prelude::well_known::{DebuggerMethod, WellKnownMethod};
 
 /// hao-obf's injected runtime types with a fixed top-level (empty-namespace)
 /// name. Once their effect is reversed, they are dead and removed if nothing
@@ -124,12 +125,15 @@ fn strip_module_cctor_checks(module: &mut Module) {
     };
 
     cctor.edit_body(|body| {
-        let mut blocks = Blocks::from_body(body);
+        let Ok(mut blocks) = Blocks::from_body(body) else {
+            return;
+        };
         let mut changed = false;
 
         // 1) Drop standalone guard calls (void, no args): the integrity/anti-tamper
         //    `HaoIntegrity::Verify` and the anti-dump `Hao.AntiDump::Scrub`.
-        for block in &mut blocks.blocks {
+        for id in blocks.block_ids() {
+            let block = blocks.block_mut(id);
             let before = block.instructions.len();
             block.instructions.retain(|insn| {
                 !is_call_named(insn, "HaoIntegrity", "Verify")
@@ -144,32 +148,29 @@ fn strip_module_cctor_checks(module: &mut Module) {
         //    edge goes to `L` (the real code), the fall-through to `ldc.i4.0;
         //    call Environment::Exit`. Rewire the block straight to `L` and let
         //    `remove_unreachable` drop the dead exit block.
-        for i in 0..blocks.blocks.len() {
-            let b = &blocks.blocks[i];
+        for i in blocks.block_ids() {
+            let b = &blocks[i];
             let n = b.instructions.len();
             let is_fragment = n >= 2
                 && matches!(
                     b.instructions[n - 1].opcode,
                     OpCode::Brfalse | OpCode::Brfalse_S
                 )
-                && is_call_named(
-                    &b.instructions[n - 2],
-                    "System.Diagnostics.Debugger",
-                    "get_IsAttached",
-                )
-                && b.targets.len() == 1;
+                && b.instructions[n - 2]
+                    .callee()
+                    .and_then(|c| c.well_known_method())
+                    == Some(WellKnownMethod::Debugger(DebuggerMethod::GetIsAttached))
+                && b.targets().len() == 1;
             if is_fragment {
-                let real = b.targets[0];
-                let b = &mut blocks.blocks[i];
-                b.instructions.truncate(n - 2);
-                b.fall_through = Some(real);
-                b.targets.clear();
+                let real = b.targets()[0];
+                blocks.block_mut(i).instructions.truncate(n - 2);
+                blocks.set_targets(i, Vec::new());
+                blocks.set_fall_through(i, Some(real));
                 changed = true;
             }
         }
 
         if changed {
-            blocks.recompute_sources();
             blocks.remove_unreachable();
             *body = blocks.to_body();
         }

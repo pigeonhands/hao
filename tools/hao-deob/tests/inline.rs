@@ -3,7 +3,7 @@
 //! obfuscated arithmetic. After `deobfuscate` the call is gone, replaced by the
 //! literal — and `dotnet` confirms the output is unchanged.
 
-use std::process::Command;
+mod support;
 
 use hao::dotnet::il::{Emitter, OpCode, Operand};
 use hao::prelude::well_known::SystemType;
@@ -100,22 +100,7 @@ fn inlines_pure_call_to_literal() {
 
 #[test]
 fn preserves_behaviour_under_dotnet() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("inl");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("Inl.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-
-    let run = |bytes: &[u8]| -> Option<String> {
-        std::fs::write(dir.join("Inl.dll"), bytes).unwrap();
-        match Command::new("dotnet").arg(dir.join("Inl.dll")).output() {
-            Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).into_owned()),
-            Ok(o) => panic!("dotnet failed: {}", String::from_utf8_lossy(&o.stderr)),
-            Err(_) => None,
-        }
-    };
+    let run = |bytes: &[u8]| support::run_stdout(bytes, "Inl");
 
     let before = program_with_pure_call().write().unwrap();
     let after = hao_deob::deobfuscate(program_with_pure_call())

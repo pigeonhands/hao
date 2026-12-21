@@ -4,7 +4,7 @@
 //! [`deobfuscate`], then check the dispatcher is gone and — when `dotnet` is
 //! available — that the program still prints the same value.
 
-use std::process::Command;
+mod support;
 
 use hao::dotnet::entries::{CustomAttribute, CustomAttributeCtor};
 use hao::dotnet::il::{Emitter, OpCode};
@@ -117,22 +117,7 @@ fn unflattens_main() {
 
 #[test]
 fn preserves_behaviour_under_dotnet() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("flat");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("Flat.runtimeconfig.json"),
-        r#"{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}"#,
-    )
-    .unwrap();
-
-    let run = |bytes: &[u8]| -> Option<String> {
-        std::fs::write(dir.join("Flat.dll"), bytes).unwrap();
-        match Command::new("dotnet").arg(dir.join("Flat.dll")).output() {
-            Ok(o) if o.status.success() => Some(String::from_utf8_lossy(&o.stdout).into_owned()),
-            Ok(o) => panic!("dotnet failed: {}", String::from_utf8_lossy(&o.stderr)),
-            Err(_) => None,
-        }
-    };
+    let run = |bytes: &[u8]| support::run_stdout(bytes, "Flat");
 
     let before = flattened_confused_program().write().unwrap();
     let after = hao_deob::deobfuscate(flattened_confused_program())

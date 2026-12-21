@@ -56,13 +56,9 @@ pub fn simplify(blocks: &mut Blocks) -> bool {
 /// argument count is unknown at this layer, so arguments are modeled as ⊤ (an
 /// argument-dependent branch simply never folds, which is correct).
 pub fn fold_constant_branches(blocks: &mut Blocks) -> bool {
-    let n = blocks.blocks.len();
-    if n == 0 {
-        return false;
-    }
     let analysis = dataflow::analyze(blocks, State::entry(0, blocks.locals.len()));
     let mut changed = false;
-    for i in 0..n {
+    for i in blocks.block_ids() {
         // Only fold a reachable block; an unreachable one (⊥ entry state) is left
         // for dead-block removal.
         let Some(entry) = analysis.entry(i) else {
@@ -72,9 +68,6 @@ pub fn fold_constant_branches(blocks: &mut Blocks) -> bool {
             make_unconditional(blocks, i, surviving);
             changed = true;
         }
-    }
-    if changed {
-        blocks.recompute_sources();
     }
     changed
 }
@@ -91,7 +84,7 @@ pub fn resolve_branches(blocks: &mut Blocks) -> bool {
         }
         rounds += 1;
         let mut changed = false;
-        for i in 0..blocks.blocks.len() {
+        for i in blocks.block_ids() {
             if let Some(surviving) = resolve_block(blocks, i, None) {
                 make_unconditional(blocks, i, surviving);
                 changed = true;
@@ -100,7 +93,6 @@ pub fn resolve_branches(blocks: &mut Blocks) -> bool {
         if !changed {
             break;
         }
-        blocks.recompute_sources();
         changed_any = true;
     }
     changed_any
@@ -114,7 +106,7 @@ pub fn resolve_branches(blocks: &mut Blocks) -> bool {
 /// unknown args/locals), so this one routine serves both the per-block
 /// [`resolve_branches`] and the cross-block [`fold_constant_branches`].
 fn resolve_block(blocks: &Blocks, i: BlockId, entry: Option<&State>) -> Option<BlockId> {
-    let block = &blocks.blocks[i];
+    let block = &blocks[i];
     let last = block.instructions.last()?;
     if last.opcode.flow_control() != FlowControl::CondBranch {
         return None;
@@ -131,8 +123,8 @@ fn resolve_block(blocks: &Blocks, i: BlockId, entry: Option<&State>) -> Option<B
     for insn in &block.instructions[..block.instructions.len() - 1] {
         e.emulate(insn);
     }
-    let fall_through = block.fall_through?;
-    let taken = *block.targets.first()?;
+    let fall_through = block.fall_through()?;
+    let taken = *block.targets().first()?;
 
     match last.opcode {
         OpCode::Brtrue | OpCode::Brtrue_S => Some(if e.peek().as_bool()? {
@@ -148,7 +140,7 @@ fn resolve_block(blocks: &Blocks, i: BlockId, entry: Option<&State>) -> Option<B
         OpCode::Switch => {
             let index = e.peek().as_i32()?;
             let index = usize::try_from(index).ok()?;
-            Some(block.targets.get(index).copied().unwrap_or(fall_through))
+            Some(block.targets().get(index).copied().unwrap_or(fall_through))
         }
         // Two-operand comparison branches (`beq`/`bge`/…): when both operands are
         // statically known, fold to the taken or not-taken edge. The second
@@ -235,7 +227,7 @@ fn compare_branch(op: OpCode, a: &Value, b: &Value) -> Option<bool> {
 /// condition (replace the branch with `pop`s to keep the stack balanced) and a
 /// `br`, and set the edges to the single target.
 fn make_unconditional(blocks: &mut Blocks, i: BlockId, surviving: BlockId) {
-    let block = &mut blocks.blocks[i];
+    let block = blocks.block_mut(i);
     let branch = block.instructions.pop().expect("conditional terminator");
     let pops = branch.opcode.stack_behaviour().pop.unwrap_or(0);
     for _ in 0..pops {
@@ -246,8 +238,8 @@ fn make_unconditional(blocks: &mut Blocks, i: BlockId, surviving: BlockId) {
         OpCode::Br,
         Operand::Target(hao::dotnet::il::Label(0)),
     ));
-    block.fall_through = None;
-    block.targets = vec![surviving];
+    blocks.set_fall_through(i, None);
+    blocks.set_targets(i, vec![surviving]);
 }
 
 #[cfg(test)]
@@ -287,15 +279,15 @@ mod tests {
             e.ret();
         });
 
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(resolve_branches(&mut blocks));
 
-        let entry = &blocks.blocks[0];
-        assert_eq!(entry.fall_through, None);
-        assert_eq!(entry.targets, vec![1]); // the then-block
+        let entry = &blocks[BlockId(0)];
+        assert_eq!(entry.fall_through(), None);
+        assert_eq!(entry.targets(), [BlockId(1)]); // the then-block
         assert_eq!(entry.instructions.last().unwrap().opcode, OpCode::Br);
         // the else-block (block 2) is now unreachable
-        assert!(blocks.blocks[2].sources.is_empty());
+        assert!(blocks.predecessors(BlockId(2)).is_empty());
 
         assert_valid_il(&blocks.to_body());
     }
@@ -314,11 +306,11 @@ mod tests {
             e.ldc_i4(0);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
-        assert_eq!(blocks.blocks.len(), 3);
+        let mut blocks = Blocks::from_body(&body).unwrap();
+        assert_eq!(blocks.len(), 3);
         assert!(simplify(&mut blocks));
-        assert_eq!(blocks.blocks.len(), 2); // else-block dropped
-        assert_eq!(blocks.blocks[0].targets, vec![1]);
+        assert_eq!(blocks.len(), 2); // else-block dropped
+        assert_eq!(blocks[BlockId(0)].targets(), [BlockId(1)]);
         let out = blocks.to_body();
         // the dead `ldc.i4.0; ret` is gone
         assert!(!out
@@ -340,9 +332,9 @@ mod tests {
             e.ldc_i4(0);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(!resolve_branches(&mut blocks));
-        assert!(blocks.blocks[0].fall_through.is_some());
+        assert!(blocks[BlockId(0)].fall_through().is_some());
     }
 
     #[test]
@@ -362,13 +354,13 @@ mod tests {
             e.ret();
         });
 
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(resolve_branches(&mut blocks));
-        let entry = &blocks.blocks[0];
-        assert_eq!(entry.fall_through, None);
-        assert_eq!(entry.targets, vec![2]); // the hit-block
+        let entry = &blocks[BlockId(0)];
+        assert_eq!(entry.fall_through(), None);
+        assert_eq!(entry.targets(), [BlockId(2)]); // the hit-block
         assert_eq!(entry.instructions.last().unwrap().opcode, OpCode::Br);
-        assert!(blocks.blocks[1].sources.is_empty()); // miss-block stranded
+        assert!(blocks.predecessors(BlockId(1)).is_empty()); // miss-block stranded
         assert_valid_il(&blocks.to_body());
     }
 
@@ -387,11 +379,11 @@ mod tests {
             e.ldc_i4(1);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(resolve_branches(&mut blocks));
-        let entry = &blocks.blocks[0];
-        assert_eq!(entry.fall_through, None);
-        assert_eq!(entry.targets, vec![1]); // fall-through (not-taken) block
+        let entry = &blocks[BlockId(0)];
+        assert_eq!(entry.fall_through(), None);
+        assert_eq!(entry.targets(), [BlockId(1)]); // fall-through (not-taken) block
         assert_valid_il(&blocks.to_body());
     }
 
@@ -409,10 +401,10 @@ mod tests {
             e.ldc_i4(1);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(resolve_branches(&mut blocks));
-        let entry = &blocks.blocks[0];
-        assert_eq!(entry.targets, vec![2]); // the hit-block (unsigned compare)
+        let entry = &blocks[BlockId(0)];
+        assert_eq!(entry.targets(), [BlockId(2)]); // the hit-block (unsigned compare)
         assert_valid_il(&blocks.to_body());
     }
 
@@ -430,9 +422,9 @@ mod tests {
             e.ldc_i4(1);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(!resolve_branches(&mut blocks));
-        assert!(blocks.blocks[0].fall_through.is_some());
+        assert!(blocks[BlockId(0)].fall_through().is_some());
     }
 
     #[test]
@@ -453,11 +445,11 @@ mod tests {
             e.ldc_i4(20);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(resolve_branches(&mut blocks));
-        let entry = &blocks.blocks[0];
-        assert_eq!(entry.targets.len(), 1);
-        assert_eq!(entry.fall_through, None);
+        let entry = &blocks[BlockId(0)];
+        assert_eq!(entry.targets().len(), 1);
+        assert_eq!(entry.fall_through(), None);
         assert_valid_il(&blocks.to_body());
     }
 
@@ -501,7 +493,7 @@ mod tests {
     fn cross_block_fold_resolves_join_branch() {
         // Both arms set flag = 1, so the join's `brfalse` is never taken.
         let body = diamond_const_flag(1, 1);
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
 
         // The per-block pass alone cannot fold the join branch: from the join's own
         // (unknown-local) view, `flag` is `Unknown`.
@@ -532,7 +524,7 @@ mod tests {
         // Arms disagree (1 vs 0), so `flag` merges to `Unknown` at the join and the
         // branch must survive — folding it would change semantics.
         let body = diamond_const_flag(1, 0);
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(!fold_constant_branches(&mut blocks));
         let out = blocks.to_body();
         assert!(out.instructions.iter().any(|i| i.opcode == OpCode::Brfalse));

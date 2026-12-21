@@ -9,7 +9,7 @@
 //! control-flow edges, and a block has no internal branch targets — the block
 //! model keeps branches correct across the edits.
 
-use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::il::{Instruction, OpCode, SlotAccess};
 use hao::dotnet::signature::TypeSig;
 
 use crate::engine::blocks::{Blocks, FIXPOINT_ROUND_LIMIT};
@@ -49,14 +49,14 @@ pub fn cleanup(blocks: &mut Blocks) -> bool {
 /// fixpoint by [`cleanup`], this reduces whole constant expression trees.
 fn fold_constants(blocks: &mut Blocks) -> bool {
     let mut changed = false;
-    for block in &mut blocks.blocks {
-        let code = &mut block.instructions;
+    for id in blocks.block_ids() {
+        let code = &mut blocks.block_mut(id).instructions;
         let mut i = 0;
         while i < code.len() {
             // binary: const, const, op
             if i + 2 < code.len()
-                && is_const_load(code[i].opcode)
-                && is_const_load(code[i + 1].opcode)
+                && code[i].opcode.is_constant_load()
+                && code[i + 1].opcode.is_constant_load()
                 && is_foldable_binary(code[i + 2].opcode)
             {
                 if let Some(folded) = eval_fold(&code[i..=i + 2]) {
@@ -68,7 +68,7 @@ fn fold_constants(blocks: &mut Blocks) -> bool {
             }
             // unary: const, op
             if i + 1 < code.len()
-                && is_const_load(code[i].opcode)
+                && code[i].opcode.is_constant_load()
                 && is_foldable_unary(code[i + 1].opcode)
             {
                 if let Some(folded) = eval_fold(&code[i..=i + 1]) {
@@ -95,32 +95,6 @@ fn eval_fold(window: &[Instruction]) -> Option<Instruction> {
         v @ (Value::I32(_) | Value::I64(_)) => v.load_instruction(),
         _ => None,
     }
-}
-
-/// Whether `op` pushes a statically-known constant (an `ldc`/`ldstr`/`ldnull`,
-/// not an `ldarg`/`ldloc` whose value is unknown).
-fn is_const_load(op: OpCode) -> bool {
-    use OpCode::*;
-    matches!(
-        op,
-        Ldnull
-            | Ldc_I4_M1
-            | Ldc_I4_0
-            | Ldc_I4_1
-            | Ldc_I4_2
-            | Ldc_I4_3
-            | Ldc_I4_4
-            | Ldc_I4_5
-            | Ldc_I4_6
-            | Ldc_I4_7
-            | Ldc_I4_8
-            | Ldc_I4_S
-            | Ldc_I4
-            | Ldc_I8
-            | Ldc_R4
-            | Ldc_R8
-            | Ldstr
-    )
 }
 
 fn is_foldable_binary(op: OpCode) -> bool {
@@ -173,9 +147,9 @@ fn demote_dead_stores(blocks: &mut Blocks) -> bool {
         .map(|t| matches!(t, TypeSig::Pinned(_)))
         .collect();
     let mut changed = false;
-    for block in &mut blocks.blocks {
-        for insn in &mut block.instructions {
-            if let Some(local) = stored_local(insn) {
+    for id in blocks.block_ids() {
+        for insn in &mut blocks.block_mut(id).instructions {
+            if let Some((SlotAccess::Store, local)) = insn.local_access() {
                 if !live.contains(&local) && !pinned.get(local as usize).copied().unwrap_or(false) {
                     *insn = Instruction::simple(OpCode::Pop);
                     changed = true;
@@ -196,8 +170,8 @@ fn demote_dead_stores(blocks: &mut Blocks) -> bool {
 /// `ldc; pop` is just the length-1 case.
 fn remove_dead_pure_values(blocks: &mut Blocks) -> bool {
     let mut changed = false;
-    for block in &mut blocks.blocks {
-        let code = &mut block.instructions;
+    for id in blocks.block_ids() {
+        let code = &mut blocks.block_mut(id).instructions;
         let mut i = 0;
         while i < code.len() {
             if code[i].opcode == OpCode::Pop {
@@ -238,35 +212,24 @@ fn pure_producer_start(code: &[Instruction], pop_idx: usize) -> Option<usize> {
     None
 }
 
-/// The `(consumed, produced)` stack effect of an opcode that is side-effect-free
-/// and cannot throw — so a dead one is safe to delete. `None` for everything else
-/// (calls, stores, loads through pointers, branches, `div`/`rem`, the `.ovf`
-/// forms, …), which bounds the pure window.
+/// The `(consumed, produced)` stack effect of a [pure](OpCode::is_pure) opcode,
+/// so a dead one is safe to delete. `None` for everything else (calls, stores,
+/// loads through pointers, branches, `div`/`rem`, the `.ovf` forms, …), which
+/// bounds the pure window.
 fn pure_delta(op: OpCode) -> Option<(usize, usize)> {
-    use OpCode::*;
-    Some(match op {
-        // Loads and constants: push one, consume nothing.
-        Ldnull | Ldc_I4_M1 | Ldc_I4_0 | Ldc_I4_1 | Ldc_I4_2 | Ldc_I4_3 | Ldc_I4_4 | Ldc_I4_5
-        | Ldc_I4_6 | Ldc_I4_7 | Ldc_I4_8 | Ldc_I4_S | Ldc_I4 | Ldc_I8 | Ldc_R4 | Ldc_R8 | Ldstr
-        | Ldarg_0 | Ldarg_1 | Ldarg_2 | Ldarg_3 | Ldarg | Ldarg_S | Ldarga | Ldarga_S | Ldloc_0
-        | Ldloc_1 | Ldloc_2 | Ldloc_3 | Ldloc | Ldloc_S | Ldloca | Ldloca_S => (0, 1),
-        // `dup` reads the top value (so it needs one below) and leaves two.
-        Dup => (1, 2),
-        // Non-throwing unary operators.
-        Neg | Not | Conv_I1 | Conv_I2 | Conv_I4 | Conv_I8 | Conv_U1 | Conv_U2 | Conv_U4
-        | Conv_U8 | Conv_R4 | Conv_R8 | Conv_R_Un | Conv_I | Conv_U => (1, 1),
-        // Non-throwing binary operators (division/remainder can throw, so excluded).
-        Add | Sub | Mul | And | Or | Xor | Shl | Shr | Shr_Un => (2, 1),
-        _ => return None,
-    })
+    if !op.is_pure() {
+        return None;
+    }
+    let effect = op.stack_behaviour();
+    Some((effect.pop? as usize, effect.push? as usize))
 }
 
 /// The set of locals loaded (or address-taken) anywhere in the method.
 fn loaded_locals(blocks: &Blocks) -> std::collections::HashSet<u16> {
     let mut live = std::collections::HashSet::new();
-    for block in &blocks.blocks {
+    for block in blocks.blocks() {
         for insn in &block.instructions {
-            if let Some(local) = loaded_local(insn) {
+            if let Some((SlotAccess::Load | SlotAccess::Address, local)) = insn.local_access() {
                 live.insert(local);
             }
         }
@@ -274,40 +237,10 @@ fn loaded_locals(blocks: &Blocks) -> std::collections::HashSet<u16> {
     live
 }
 
-/// The local index an instruction loads or takes the address of, if any.
-fn loaded_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Ldloc_0 => Some(0),
-        OpCode::Ldloc_1 => Some(1),
-        OpCode::Ldloc_2 => Some(2),
-        OpCode::Ldloc_3 => Some(3),
-        OpCode::Ldloc | OpCode::Ldloc_S | OpCode::Ldloca | OpCode::Ldloca_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
-/// The local index an instruction stores to, if any.
-fn stored_local(insn: &Instruction) -> Option<u16> {
-    match insn.opcode {
-        OpCode::Stloc_0 => Some(0),
-        OpCode::Stloc_1 => Some(1),
-        OpCode::Stloc_2 => Some(2),
-        OpCode::Stloc_3 => Some(3),
-        OpCode::Stloc | OpCode::Stloc_S => match insn.operand {
-            Operand::Local(i) => Some(i),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hao::dotnet::il::Emitter;
+    use hao::dotnet::il::{Emitter, Operand};
     use hao::dotnet::signature::TypeSig;
 
     #[test]
@@ -319,7 +252,7 @@ mod tests {
             e.op(OpCode::Add);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(cleanup(&mut blocks));
         let out = blocks.to_body();
         assert!(out
@@ -340,7 +273,7 @@ mod tests {
             e.op(OpCode::Add);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(cleanup(&mut blocks));
         let out = blocks.to_body();
         assert!(out
@@ -361,7 +294,7 @@ mod tests {
             e.ldc_i4(1);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(cleanup(&mut blocks));
         let out = blocks.to_body();
         // Only `ldc.i4.1; ret` remain.
@@ -381,7 +314,7 @@ mod tests {
             e.ldc_i4(1);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(cleanup(&mut blocks));
         let out = blocks.to_body();
         assert!(!out
@@ -406,7 +339,7 @@ mod tests {
             e.ldc_i4(1);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         // Nothing is safely removable: the pinned store stays.
         assert!(!cleanup(&mut blocks));
         let out = blocks.to_body();
@@ -427,7 +360,7 @@ mod tests {
             e.ldloc(x);
             e.ret();
         });
-        let mut blocks = Blocks::from_body(&body);
+        let mut blocks = Blocks::from_body(&body).unwrap();
         assert!(!cleanup(&mut blocks));
     }
 }
