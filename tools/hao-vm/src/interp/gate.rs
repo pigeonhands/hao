@@ -103,7 +103,7 @@ pub(super) fn call_target_ok(insn: &Instruction) -> bool {
             if callee_method(token).is_some() {
                 true
             } else {
-                token.method_sig().is_some()
+                token.with_method_sig(|_| ()).is_some()
             }
         }
         _ => false,

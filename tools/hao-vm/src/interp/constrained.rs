@@ -58,7 +58,7 @@ fn rewrite(
     if next.opcode != OpCode::Callvirt {
         return None;
     }
-    let params = token.method_sig()?.params.len();
+    let params = token.with_method_sig(|sig| sig.params.len())?;
     let receiver = emu.stack.len().checked_sub(params + 1)?;
     let pointer = emu.stack[receiver].clone();
     let value = indirect::load(&pointer, emu, statics)?;

@@ -54,11 +54,25 @@ pub struct Model {
 }
 
 fn bindable_type(t: &TypeDef) -> bool {
-    t.is_visible()
+    is_public(t)
         && t.generic_params.is_empty()
         && !t.is_value_type()
         && !t.is_delegate()
         && !t.name.starts_with('<')
+}
+
+/// Whether the thunk assembly can name `t`: a public type, or a nested public
+/// type of one. A `protected` nested type is visible to other assemblies'
+/// subclasses of its enclosing type ([`TypeDef::is_visible`] counts it), but
+/// the thunks don't derive from it, so a call into it would fail the
+/// runtime's access check.
+fn is_public(t: &TypeDef) -> bool {
+    let visibility = t.flags & TypeAttributes::VisibilityMask;
+    t.is_visible()
+        && (visibility == TypeAttributes::Public || visibility == TypeAttributes::NestedPublic)
+        && t.declaring_type
+            .upgrade()
+            .is_none_or(|enclosing| is_public(&enclosing.get()))
 }
 
 impl Model {
@@ -178,4 +192,37 @@ fn bind_method(method: &Entry<Method>, types: &[Entry<TypeDef>]) -> Option<Bound
         rust_name,
         thunk: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use hao::prelude::{well_known::SystemType, *};
+
+    use super::*;
+
+    #[test]
+    fn protected_nested_types_get_no_bindings() {
+        let mut module = Module::new("Bound", ModuleKind::Dll, TargetRuntime::NetCore(9));
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let outer = module.add_type(TypeDef::new(
+            TypeAttributes::Public,
+            "Bound",
+            "Outer",
+            Some(object.clone()),
+        ));
+        for (flags, name) in [
+            (TypeAttributes::NestedPublic, "Open"),
+            (TypeAttributes::NestedFamily, "Family"),
+            (TypeAttributes::NestedFamORAssem, "FamilyOrAssembly"),
+            (TypeAttributes::NestedPrivate, "Hidden"),
+        ] {
+            outer.add_nested_type(TypeDef::new(flags, "", name, Some(object.clone())));
+        }
+        let bound: Vec<String> = Model::new(&module, None)
+            .types
+            .iter()
+            .map(|t| t.ty.get().name.clone())
+            .collect();
+        assert_eq!(bound, ["Outer", "Open"]);
+    }
 }

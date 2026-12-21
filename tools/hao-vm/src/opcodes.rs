@@ -5,6 +5,15 @@
 use hao::dotnet::il::OpCode;
 
 /// Whether `op` pushes/combines values with no side effect or control flow.
+///
+/// This is not [`OpCode::is_pure`]: it means "the emulator evaluates this on
+/// the model stack, locals and args", not "deleting or repeating it can't
+/// change the method". So it includes local and argument stores (`stloc`,
+/// `starg`), which only change frame state the run tracks, and the throwing
+/// arithmetic (`div`, `rem`, the `.ovf` forms), which the run turns into a
+/// thrown exception; and it leaves out `ldloca` (an address the interpreter
+/// handles itself) and `arglist`, both admitted by the interpretability gate
+/// on their own, which `is_pure` counts.
 pub(crate) fn is_value(op: OpCode) -> bool {
     use OpCode::*;
     matches!(

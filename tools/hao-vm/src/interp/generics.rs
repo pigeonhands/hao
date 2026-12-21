@@ -3,12 +3,13 @@
 //! `Box<T>` called on a `Box<int>` runs with `T` = `int`, so `default(T)` is
 //! `0`, `box T` boxes an `int` and `Box<int>`'s statics are its own.
 
+use hao::dotnet::entries::well_known::{TypeRegistry, WellKnown};
 use hao::dotnet::entries::{
     AssemblyRef, Entry, MemberRef, MemberRefParent, Method, MethodDefOrRef, MethodSpec,
     ResolutionScope, TypeDef, TypeDefOrRef, TypeRef, TypeSpec,
 };
 use hao::dotnet::il::{Instruction, MemberToken, Operand};
-use hao::dotnet::signature::TypeSig;
+use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
 use crate::value::{ObjectState, Value};
 
@@ -253,17 +254,16 @@ pub(crate) fn type_args_on(
     None
 }
 
-/// A token for the type `sig` names (see [`Instantiation::resolve_type`]).
-/// The tokens it makes belong to no module: the run uses them to tell types
-/// apart and never writes them.
-/// A token for the type `sig` names: a class or value type by its own
-/// token, a primitive by a reference to its `System` type, and anything else
-/// by a type spec of its own.
+/// A token for the type `sig` names (see [`Instantiation::resolve_type`]):
+/// a class or value type by its own token, a primitive by a reference to its
+/// `System` type in the assembly the catalog places it, and anything else by
+/// a type spec of its own. The tokens it makes belong to no module: the run
+/// uses them to tell types apart and never writes them.
 pub(crate) fn type_token(sig: TypeSig) -> TypeDefOrRef {
     match sig {
         TypeSig::Class(t) | TypeSig::ValueType(t) => t,
-        TypeSig::Primitive(p) => match p.clr_name() {
-            Some(name) => system_type_ref(name),
+        TypeSig::Primitive(p) => match primitive_type_ref(p) {
+            Some(reference) => reference,
             None => type_spec(TypeSig::Primitive(p)),
         },
         other => type_spec(other),
@@ -277,16 +277,54 @@ fn type_spec(signature: TypeSig) -> TypeDefOrRef {
     }))
 }
 
-/// A reference to `System.<name>` in the core library.
-fn system_type_ref(name: &str) -> TypeDefOrRef {
-    let corlib = Entry::new(AssemblyRef {
-        name: "System.Runtime".into(),
+/// A reference to the `System` type a primitive names (`System.Int32` for
+/// `int`), scoped to the catalog's assembly for it.
+fn primitive_type_ref(primitive: PrimitiveType) -> Option<TypeDefOrRef> {
+    let known = WellKnown::from_full_name("System", primitive.clr_name()?)?;
+    let assembly = Entry::new(AssemblyRef {
+        name: known.module().assembly_name().into(),
         ..Default::default()
     });
-    TypeDefOrRef::TypeRef(Entry::new(TypeRef {
-        scope: Some(ResolutionScope::AssemblyRef(corlib)),
-        name: name.into(),
-        namespace: "System".into(),
-        custom_attributes: Vec::new(),
-    }))
+    Some(TypeDefOrRef::TypeRef(Entry::new(TypeRef::new(
+        ResolutionScope::AssemblyRef(assembly),
+        known.metadata_namespace(),
+        known.metadata_name(),
+    ))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_named_primitive_has_a_system_type_ref() {
+        use PrimitiveType as P;
+        for primitive in [
+            P::Boolean,
+            P::Char,
+            P::I1,
+            P::U1,
+            P::I2,
+            P::U2,
+            P::I4,
+            P::U4,
+            P::I8,
+            P::U8,
+            P::R4,
+            P::R8,
+            P::String,
+            P::TypedByRef,
+            P::I,
+            P::U,
+            P::Object,
+        ] {
+            let TypeDefOrRef::TypeRef(reference) = type_token(TypeSig::Primitive(primitive)) else {
+                panic!("{primitive:?} gave no type reference");
+            };
+            let reference = reference.get();
+            assert_eq!(reference.namespace, "System");
+            assert_eq!(Some(reference.name.as_str()), primitive.clr_name());
+            assert!(reference.is_corlib() || reference.well_known().is_some());
+        }
+    }
 }

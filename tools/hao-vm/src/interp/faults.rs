@@ -49,7 +49,7 @@ fn access(insn: &Instruction) -> Option<Access> {
         | O::Stelem_Ref => Access::Element(2),
         // `callvirt` checks its receiver, which is below the arguments.
         O::Callvirt => match &insn.operand {
-            Operand::Token(token) => Access::Object(token.method_sig()?.params.len()),
+            Operand::Token(token) => Access::Object(token.with_method_sig(|sig| sig.params.len())?),
             _ => return None,
         },
         _ => return None,

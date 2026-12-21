@@ -2,7 +2,9 @@
 //! type, through base types, interfaces, `newslot` hiding and in-module
 //! overrides of BCL virtuals.
 
+use hao::dotnet::entries::{AssemblyRef, ResolutionScope, TypeRef};
 use hao::dotnet::il::{Emitter, MemberToken, OpCode};
+use hao::dotnet::signature::SignatureFlags;
 use hao::prelude::well_known::{ExceptionMethod, ObjectMethod, SystemType};
 use hao::prelude::*;
 use hao_vm::{run_method, Value};
@@ -202,4 +204,91 @@ fn in_module_overrides_of_bcl_virtuals_run() {
         .unwrap();
     let m = call_on(&mut module, "Message", &custom, message, TypeSig::STRING);
     assert_eq!(run_method(&m, &[]), Some(Value::Str("custom".into())));
+}
+
+/// A virtual instance method taking `params` and returning `value`.
+fn virtual_taking(
+    ty: &Entry<TypeDef>,
+    name: &str,
+    signature: MethodSig,
+    value: i32,
+) -> Entry<Method> {
+    ty.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Virtual | MethodFlags::HideBySig,
+            name,
+            signature,
+        )
+        .with_body(Emitter::build(move |e| {
+            e.ldc_i4(value).ret();
+        })),
+    )
+}
+
+#[test]
+fn an_override_naming_a_parameter_type_by_reference_overrides() {
+    // class Token {}
+    // class Base { virtual int Take(Token t) => 1; }
+    // class Derived : Base { override int Take(Token t) => 2; }
+    // with Derived's `Token` written as a TypeRef to the in-module TypeDef.
+    let mut module = module();
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let token = class(&mut module, "Token", object.clone());
+    let token_by_reference = TypeDefOrRef::TypeRef(Entry::new(TypeRef::new(
+        ResolutionScope::AssemblyRef(Entry::new(AssemblyRef {
+            name: "Dispatch".into(),
+            ..Default::default()
+        })),
+        "Dispatch",
+        "Token",
+    )));
+    let base = class(&mut module, "Base", object);
+    let take = virtual_taking(
+        &base,
+        "Take",
+        MethodSig::new_instance(
+            TypeSig::INT32,
+            vec![TypeSig::class(TypeDefOrRef::TypeDef(token))],
+        ),
+        1,
+    );
+    let derived = class(&mut module, "Derived", TypeDefOrRef::TypeDef(base));
+    virtual_taking(
+        &derived,
+        "Take",
+        MethodSig::new_instance(TypeSig::INT32, vec![TypeSig::class(token_by_reference)]),
+        2,
+    );
+    let derived_ctor = ctor(&derived);
+    let holder = module.add_static_class("Dispatch", "Calls").unwrap();
+    let call = holder.add_method(
+        Method::public_static("Call", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(move |e| {
+                e.newobj(derived_ctor).ldnull().callvirt(take).ret();
+            }),
+        ),
+    );
+    assert_eq!(run_method(&call, &[]), Some(Value::I32(2)));
+}
+
+#[test]
+fn a_generic_method_of_the_same_name_does_not_override() {
+    // class Base { virtual int Pick() => 1; }
+    // class Derived : Base { virtual int Pick<T>() => 2; }
+    let mut module = module();
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let base = class(&mut module, "Base", object);
+    let pick = virtual_taking(
+        &base,
+        "Pick",
+        MethodSig::new_instance(TypeSig::INT32, vec![]),
+        1,
+    );
+    let derived = class(&mut module, "Derived", TypeDefOrRef::TypeDef(base));
+    let mut generic = MethodSig::new_instance(TypeSig::INT32, vec![]);
+    generic.flags |= SignatureFlags::GENERIC;
+    generic.generic_param_count = 1;
+    virtual_taking(&derived, "Pick", generic, 2);
+    let call = call_on(&mut module, "Call", &derived, pick, TypeSig::INT32);
+    assert_eq!(run_method(&call, &[]), Some(Value::I32(1)));
 }

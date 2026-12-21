@@ -41,7 +41,8 @@ pub(crate) fn parent(ty: SystemType) -> Option<SystemType> {
         | S::IndexOutOfRangeException
         | S::InvalidCastException
         | S::ArithmeticException
-        | S::TimeoutException => S::SystemException,
+        | S::TimeoutException
+        | S::TypeInitializationException => S::SystemException,
         S::ArgumentNullException | S::ArgumentOutOfRangeException => S::ArgumentException,
         S::OverflowException | S::DivideByZeroException => S::ArithmeticException,
         S::ObjectDisposedException => S::InvalidOperationException,

@@ -24,6 +24,7 @@ use crate::emul::Emulator;
 use crate::intrinsics::{DefaultIntrinsics, Intrinsic, IntrinsicCall, Intrinsics};
 use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 use crate::purity::{Impurity, Purity};
+use crate::statics::TypeInit;
 pub use crate::statics::{StaticField, StaticStore};
 use crate::value::{Object, ObjectState, Value};
 use crate::vm::{OnMissing, OpCodeHandle, Vm};
@@ -499,24 +500,21 @@ pub fn run_method_reported_with(
 /// Maximum nested in-module call depth before giving up (guards recursion).
 pub(crate) const MAX_CALL_DEPTH: usize = 64;
 
-/// Initializes the type declaring static `field` (see [`VmOptions::init_types`]).
 /// Initializes the type that declares `field` (see
-/// [`ensure_init`](crate::statics::ensure_init)); `None` when its initializer
-/// threw, so the access would throw `TypeInitializationException`.
+/// [`ensure_init`](crate::statics::ensure_init)): [`TypeInit::Threw`] when its
+/// initializer threw, so the access throws `TypeInitializationException`.
 fn init_owner(
     field: &StaticField,
     statics: &mut StaticStore,
     opts: VmOptions<'_>,
     depth: usize,
     report: &mut VmReport,
-) -> Option<()> {
-    let owner = field.field.get().declaring_type.upgrade();
-    match owner {
+) -> TypeInit {
+    match field.field.get().declaring_type.upgrade() {
         Some(ty) => {
             crate::statics::ensure_init(&ty, &field.type_args, statics, opts, depth, report)
-                .then_some(())
         }
-        None => Some(()),
+        None => TypeInit::Ready,
     }
 }
 
@@ -800,8 +798,10 @@ pub(crate) fn run_frame_with(
             if let Some(ty) = m.declaring_type.upgrade() {
                 drop(m);
                 let type_args = &setup.generics.type_args;
-                if !crate::statics::ensure_init(&ty, type_args, statics, opts, depth, report) {
-                    return Exit::Bail;
+                if let TypeInit::Threw(exception) =
+                    crate::statics::ensure_init(&ty, type_args, statics, opts, depth, report)
+                {
+                    return Exit::Throw(exception, Vec::new());
                 }
             }
         }

@@ -11,6 +11,7 @@ use std::{
     sync::OnceLock,
 };
 
+pub use hao::dotnet::module::resolver::find_dotnet_root;
 use native::Library;
 
 use crate::error::{cstring, Error, Result};
@@ -124,24 +125,6 @@ fn newest_dir(dir: &Path) -> Option<PathBuf> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_dir())
         .max_by_key(|p| parse_version(&p.file_name().unwrap_or_default().to_string_lossy()))
-}
-
-const DOTNET_ROOTS: &[&str] = &[
-    "/usr/share/dotnet",
-    "/usr/lib/dotnet",
-    "/usr/local/share/dotnet",
-    "/opt/dotnet",
-    r"C:\Program Files\dotnet",
-];
-
-/// The .NET install to run: `DOTNET_ROOT` if set, else the first standard
-/// location with a `shared/Microsoft.NETCore.App` framework folder.
-pub fn find_dotnet_root() -> Option<PathBuf> {
-    std::env::var_os("DOTNET_ROOT")
-        .map(PathBuf::from)
-        .into_iter()
-        .chain(DOTNET_ROOTS.iter().map(PathBuf::from))
-        .find(|p| p.join("shared").join("Microsoft.NETCore.App").is_dir())
 }
 
 fn coreclr_name() -> &'static str {

@@ -21,7 +21,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     if let Some((delegate, argc)) = delegates::multicast_invoke(insn, emu) {
         let args = emu.pop_many(argc);
         emu.pop();
-        let returns = matches!(&insn.operand, Operand::Token(t) if t.method_sig().is_some_and(|s| !s.ret.is_void()));
+        let returns = matches!(&insn.operand, Operand::Token(t) if t.with_method_sig(|s| !s.ret.is_void()) == Some(true));
         let mut reentry = Reentry {
             opts,
             statics,
@@ -72,7 +72,7 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
             depth,
             generics,
         };
-        let returns = token.method_sig().is_some_and(|s| !s.ret.is_void());
+        let returns = token.with_method_sig(|s| !s.ret.is_void()) == Some(true);
         let asked = ask_intrinsic(Ask::Call, method, insn, call, reentry, returns);
         for (field, cell) in cells {
             let value = cell.borrow().first().cloned()?;

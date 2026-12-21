@@ -109,20 +109,14 @@ pub(super) fn builtin_step_inner(
         // zero-initialize a value-type local and lets value-type method/field
         // access reach the struct in place.
         OpCode::Ldloca | OpCode::Ldloca_S => {
-            let n = match &insn.operand {
-                Operand::Local(n) => *n as usize,
-                _ => return None,
-            };
-            emu.push(Value::LocalRef(n));
+            let (_, n) = insn.local_access()?;
+            emu.push(Value::LocalRef(n as usize));
             pc + 1
         }
         // The address of an argument, as an `ArgRef` pointer.
         OpCode::Ldarga | OpCode::Ldarga_S => {
-            let n = match &insn.operand {
-                Operand::Arg(n) => *n as usize,
-                _ => return None,
-            };
-            emu.push(Value::ArgRef(n));
+            let (_, n) = insn.arg_access()?;
+            emu.push(Value::ArgRef(n as usize));
             pc + 1
         }
         // `initobj T` zero-initializes the pointed-to storage: a fresh object
@@ -161,21 +155,27 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
                 return Some(Step::Advance);
             };
-            init_owner(&field, statics, opts, depth, report)?;
+            if let TypeInit::Threw(exception) = init_owner(&field, statics, opts, depth, report) {
+                return Some(Step::Throw(exception));
+            }
             let value = statics.get_field(&field);
             emu.push(value);
             pc + 1
         }
         OpCode::Ldsflda => {
             let field = static_field_operand(insn, generics)?;
-            init_owner(&field, statics, opts, depth, report)?;
+            if let TypeInit::Threw(exception) = init_owner(&field, statics, opts, depth, report) {
+                return Some(Step::Throw(exception));
+            }
             emu.push(Value::StaticRef(field));
             pc + 1
         }
         OpCode::Stsfld => {
             let value = emu.pop().value_copy();
             let field = static_field_operand(insn, generics)?;
-            init_owner(&field, statics, opts, depth, report)?;
+            if let TypeInit::Threw(exception) = init_owner(&field, statics, opts, depth, report) {
+                return Some(Step::Throw(exception));
+            }
             statics.set_field(&field, value);
             pc + 1
         }
