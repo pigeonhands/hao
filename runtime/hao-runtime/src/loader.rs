@@ -114,6 +114,18 @@ impl InvokeHelper {
         }
     }
 
+    /// The name of this helper's cooperative-mode twin — the same `try`/`catch`
+    /// body emitted without the `[UnmanagedCallersOnly]` prolog, so a thread
+    /// already in cooperative mode (a hook callback) can call its JIT entry
+    /// directly. `None` for the call shapes the cooperative path does not use.
+    fn coop_name(&self) -> Option<&'static str> {
+        match self.name {
+            "InvokeI64" => Some("CoopInvokeI64"),
+            "InvokeF64" => Some("CoopInvokeF64"),
+            _ => None,
+        }
+    }
+
     fn body(&self, exception: &TypeDefOrRef, hresult: &MemberToken) -> hao::dotnet::il::MethodBody {
         let result_arg = self.args.len() as u16 + 1;
         Emitter::build(|e| {
@@ -604,6 +616,20 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     .with_attribute(unmanaged_callers_only.clone())
                     .with_body(helper.body(&invoke_catch, &hresult_getter)),
             );
+            // Cooperative-mode twin: the same `try`/`catch` invoke body, but
+            // without the `[UnmanagedCallersOnly]` prolog, so a thread already in
+            // cooperative mode (a hook callback — e.g. a `_Process` detour) can
+            // call its JIT entry directly. Such a thread cannot re-enter a UCO
+            // helper (that switches GC mode), so without this twin a managed
+            // exception the call throws unwinds into native code and aborts the
+            // process; the twin's `catch` turns it into the `HResult` return
+            // instead. Only the shapes the cooperative path uses get a twin.
+            if let Some(coop) = helper.coop_name() {
+                loader.add_method(
+                    Method::public_static(coop, helper.signature())
+                        .with_body(helper.body(&invoke_catch, &hresult_getter)),
+                );
+            }
         }
         module.write()
     };

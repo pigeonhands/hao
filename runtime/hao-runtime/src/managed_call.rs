@@ -28,6 +28,19 @@ impl Runtime {
         }
     }
 
+    /// The CoreCLR backend regardless of the thread's GC mode (unlike
+    /// [`invoke_route`](Self::invoke_route), which is `None` in cooperative
+    /// mode); `None` on Mono. Used by the `try_call*` family, which choose the
+    /// right invoke path themselves.
+    #[cfg(feature = "coreclr")]
+    fn coreclr_backend(&self) -> Option<&crate::coreclr::CoreClr> {
+        match &*self.0 {
+            Inner::CoreClr(clr) => Some(clr),
+            #[cfg(feature = "mono")]
+            Inner::Mono(_) => None,
+        }
+    }
+
     /// Calls `ptr` with up to six integer/pointer arguments, returning the raw
     /// integer return register.
     pub(crate) fn call_integers(&self, ptr: usize, args: &[u64]) -> Result<u64> {
@@ -45,6 +58,47 @@ impl Runtime {
             return clr.invoke_float(ptr, args);
         }
         Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
+    }
+
+    /// Calls `ptr` with up to six integer/pointer args, turning any managed
+    /// exception the call throws into an [`Error::Managed`](crate::Error::Managed)
+    /// rather than a process abort. The call is **direct** — the same mechanism
+    /// [`call_integers`](Self::call_integers) uses on its direct path — but routed
+    /// through a managed `try`/`catch` wrapper; unlike `call_integers`, it never
+    /// enters the `[UnmanagedCallersOnly]` helpers, so it is correct from any
+    /// thread already running managed code (an inline-hook pump callback, or an OS
+    /// thread CoreCLR attached cooperative), where that helper would fatal-error.
+    /// Warm it once off such a thread with [`warm_try_call`](Self::warm_try_call);
+    /// unwarmed, it is an uncaught direct call, exactly as before. Prefer this for
+    /// calls into untrusted game code that may throw.
+    pub fn try_call_integers(&self, ptr: usize, args: &[u64]) -> Result<u64> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.coreclr_backend() {
+            return clr.try_call(ptr, args);
+        }
+        Ok(unsafe { crate::jit::call_native(ptr, args) }?)
+    }
+
+    /// As [`try_call_integers`](Self::try_call_integers), for a `double` return.
+    pub fn try_call_f64(&self, ptr: usize, args: &[u64]) -> Result<f64> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.coreclr_backend() {
+            return clr.try_call_float(ptr, args);
+        }
+        Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
+    }
+
+    /// Prepares [`try_call_integers`](Self::try_call_integers) and
+    /// [`try_call_f64`](Self::try_call_f64) for use from a cooperative-mode
+    /// thread by JIT-compiling their managed `try`/`catch` wrappers now. Call
+    /// once off the hook thread (e.g. at init); a no-op on Mono and when there is
+    /// no CoreCLR. Idempotent.
+    pub fn warm_try_call(&self) -> Result<()> {
+        #[cfg(feature = "coreclr")]
+        if let Some(clr) = self.coreclr_backend() {
+            clr.warm_try_call()?;
+        }
+        Ok(())
     }
 
     /// Calls the parameterless instance method `ptr` on `instance`, returning

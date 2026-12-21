@@ -371,6 +371,13 @@ pub(crate) struct CoreClr {
     enumerate: OnceLock<usize>,
     // `Hao.Loader::AllocString`, JIT-compiled and cached on first use.
     alloc_string: OnceLock<usize>,
+    // `Hao.Loader::CoopInvoke{I64,F64}` — the non-`[UnmanagedCallersOnly]` twins
+    // of the invoke helpers, JIT-compiled and cached (via `warm_try_call`, off a
+    // cooperative-mode thread) so [`try_call`](Self::try_call) can invoke a
+    // target through their managed `try`/`catch` from a cooperative-mode thread,
+    // turning a managed exception into an error instead of a process abort.
+    coop_invoke_i64: OnceLock<usize>,
+    coop_invoke_f64: OnceLock<usize>,
     // Native entry points found by the loader's reflection lookups. A prepared
     // method's entry point doesn't change, so each lookup runs once; failures
     // aren't cached (the assembly may load later).
@@ -398,6 +405,8 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
+            coop_invoke_i64: OnceLock::new(),
+            coop_invoke_f64: OnceLock::new(),
             methods: Mutex::new(HashMap::new()),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -430,6 +439,8 @@ impl CoreClr {
             loader_init: std::sync::Mutex::new(()),
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
+            coop_invoke_i64: OnceLock::new(),
+            coop_invoke_f64: OnceLock::new(),
             methods: Mutex::new(HashMap::new()),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -696,6 +707,82 @@ impl CoreClr {
     /// return values.
     pub fn invoke_float(&self, ptr: usize, args: &[u64]) -> Result<f64> {
         self.invoke_integers(|loader| loader.invoke_f64, ptr, args)
+    }
+
+    /// Calls `ptr` with up to six integer/pointer args, catching any managed
+    /// exception the call throws and returning it as [`Error::Managed`] instead
+    /// of letting it unwind into native code and abort the process. The invoke
+    /// path is chosen by the calling thread's GC mode (the
+    /// [`is_cooperative`](crate::gc_mode::is_cooperative) flag):
+    ///
+    /// - **Preemptive** (the common case: a native thread, or a per-frame pump
+    ///   reached through a P/Invoke): go through the `[UnmanagedCallersOnly]`
+    ///   [`invoke`](Self::invoke) helper, which makes the GC transition, catches
+    ///   the exception, and leaves the thread preemptive on return. Crucially it
+    ///   does **not** poison the thread into cooperative mode — a direct call
+    ///   would, and then a later UCO call on the same thread (e.g. a
+    ///   [`Binding`](crate::Binding)) would fatal-error ("cannot call an
+    ///   UnmanagedCallersOnly method from managed code").
+    /// - **Cooperative** (already inside managed code, e.g. a hao hook callback):
+    ///   the UCO helper cannot be re-entered, so go direct through the
+    ///   `CoopInvokeI64` twin, whose managed `try`/`catch` still turns a throw
+    ///   into the error. Warm it first with
+    ///   [`warm_try_call`](Self::warm_try_call); unwarmed, it falls back to an
+    ///   uncaught direct call (the legacy behaviour).
+    ///
+    /// Keying this off the same flag as `Binding`'s `call*` keeps every managed
+    /// call on a given thread on one path, so direct and UCO calls never mix —
+    /// the mix is what fatal-errors.
+    pub fn try_call(&self, ptr: usize, args: &[u64]) -> Result<u64> {
+        if !crate::gc_mode::is_cooperative() {
+            return self.invoke(ptr, args);
+        }
+        match self.coop_invoke_i64.get() {
+            Some(&entry) => {
+                let helper = unsafe { std::mem::transmute::<usize, InvokeIntegers<u64>>(entry) };
+                let [a, b, c, d, e, f] = invoke_slots(args)?;
+                let mut result = 0u64;
+                check_invoke(unsafe { helper(ptr, a, b, c, d, e, f, &mut result) })?;
+                Ok(result)
+            }
+            None => Ok(unsafe { crate::jit::call_native(ptr, args) }?),
+        }
+    }
+
+    /// As [`try_call`](Self::try_call), for a `double` return (`invoke_float`
+    /// when preemptive, the `CoopInvokeF64` twin when cooperative).
+    pub fn try_call_float(&self, ptr: usize, args: &[u64]) -> Result<f64> {
+        if !crate::gc_mode::is_cooperative() {
+            return self.invoke_float(ptr, args);
+        }
+        match self.coop_invoke_f64.get() {
+            Some(&entry) => {
+                let helper = unsafe { std::mem::transmute::<usize, InvokeIntegers<f64>>(entry) };
+                let [a, b, c, d, e, f] = invoke_slots(args)?;
+                let mut result = 0f64;
+                check_invoke(unsafe { helper(ptr, a, b, c, d, e, f, &mut result) })?;
+                Ok(result)
+            }
+            None => Ok(unsafe { crate::jit::call_native_float(ptr, args) }?),
+        }
+    }
+
+    /// JIT-compiles and caches the `CoopInvoke{I64,F64}` helpers so
+    /// [`try_call`](Self::try_call)/[`try_call_float`](Self::try_call_float) can
+    /// use them from a cooperative-mode thread. Resolution goes through the
+    /// `[UnmanagedCallersOnly]` loader helpers, so this MUST be called off such a
+    /// thread (e.g. at init, like [`warm_enumerate`](Self::warm_enumerate)).
+    /// Idempotent.
+    pub fn warm_try_call(&self) -> Result<()> {
+        if self.coop_invoke_i64.get().is_none() {
+            let ptr = self.method_pointer(LOADER, "Hao.Loader", "CoopInvokeI64")? as usize;
+            let _ = self.coop_invoke_i64.set(ptr);
+        }
+        if self.coop_invoke_f64.get().is_none() {
+            let ptr = self.method_pointer(LOADER, "Hao.Loader", "CoopInvokeF64")? as usize;
+            let _ = self.coop_invoke_f64.set(ptr);
+        }
+        Ok(())
     }
 
     /// As [`invoke`](Self::invoke), for a method returning `float`.
