@@ -31,10 +31,10 @@
 
 use std::collections::HashMap;
 
+use hao::dotnet::il::cfg::{BlockGraph, BlockId};
 use hao::dotnet::il::{Const, Instruction, OpCode, Operand};
 use hao::dotnet::signature::TypeSig;
 
-use crate::blocks::Cfg;
 use crate::pipeline::{Context, Protection};
 use crate::protections::mba::{arg_index, expansions, is_pure_load, loads_integer, local_index};
 use crate::rng::Random;
@@ -68,7 +68,7 @@ impl Protection for InterleavedMba {
         for method in cx.target_methods() {
             // Read the body, build the block view, then release the read borrow
             // before writing the rewritten body back.
-            let (cfg, has_this, params, locals) = {
+            let (mut graph, has_this, params, locals) = {
                 let md = method.get();
                 let Some(body) = md.body.as_ref() else {
                     continue;
@@ -78,12 +78,11 @@ impl Protection for InterleavedMba {
                 if !body.exception_handlers.is_empty() {
                     continue;
                 }
-                let cfg = Cfg::parse(body);
-                if cfg.is_empty() {
+                let Ok(graph) = BlockGraph::from_body(body) else {
                     continue;
-                }
+                };
                 (
-                    cfg,
+                    graph,
                     md.signature.has_this(),
                     md.signature.params.clone(),
                     body.locals.clone(),
@@ -92,11 +91,15 @@ impl Protection for InterleavedMba {
 
             let base = locals.len() as u16;
             let mut next_temp = base;
-            let mut new_blocks: Vec<Vec<Instruction>> = Vec::with_capacity(cfg.len());
             let mut changed = false;
-            for block in cfg.blocks() {
+            // Rewrite each block's instructions in place; edges are unchanged, so
+            // `to_body` relinearizes with the original control flow. Each rewrite
+            // keeps the block's single entry and its terminator as the last
+            // instruction, so the relinearized branch operands stay correct.
+            for index in 0..graph.len() {
+                let id = BlockId(index);
                 let (instrs, sites) = rewrite_block(
-                    &block.instructions,
+                    &graph.block(id).instructions,
                     has_this,
                     &params,
                     &locals,
@@ -107,14 +110,14 @@ impl Protection for InterleavedMba {
                     changed = true;
                     substituted += sites;
                 }
-                new_blocks.push(instrs);
+                graph.block_mut(id).instructions = instrs;
             }
 
             if changed {
                 let extra = (next_temp - base) as usize;
-                let extra_locals = vec![TypeSig::INT32; extra];
-                let new_body = cfg.generate_with(&new_blocks, &extra_locals);
-                method.get_mut().body = Some(new_body);
+                graph.locals.extend(vec![TypeSig::INT32; extra]);
+                graph.init_locals = graph.init_locals || extra > 0;
+                method.get_mut().body = Some(graph.to_body());
             }
         }
 
