@@ -5,6 +5,7 @@ pub mod bind;
 pub mod class;
 pub mod csharp;
 pub mod entries;
+pub mod flags;
 pub mod il;
 pub mod md;
 pub mod metadata;
