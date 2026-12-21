@@ -2,7 +2,11 @@
 //! expressions, and `x = e; return x;`.
 
 use super::super::{
-    ast::{count_uses, substitute, walk_blocks_mut, BinOp, Const, Expr, Stmt, StmtKind},
+    ast::{
+        count_uses_by, substitute, temp_use_counts, walk_blocks_mut, BinOp, Const, Expr, Stmt,
+        StmtKind,
+    },
+    names::Var,
     types::token_type,
 };
 use super::temps::{head_exprs, scan, temp_store, Scan};
@@ -109,7 +113,7 @@ fn decode_array(ty: &MemberToken, data: &[u8], n: usize) -> Option<Vec<Expr>> {
 
 /// `t = x; x = x + 1; use(t)` into `use(x++)`, and the `++x` form.
 pub(super) fn increments_in_expressions(stmts: &mut Vec<Stmt>) {
-    let snapshot = stmts.clone();
+    let temp_uses = temp_use_counts(stmts);
     walk_blocks_mut(stmts, &mut |list| {
         let mut i = 0;
         while i + 2 < list.len() {
@@ -134,7 +138,8 @@ pub(super) fn increments_in_expressions(stmts: &mut Vec<Stmt>) {
                 } else {
                     return None;
                 };
-                if count_uses(&snapshot, t) != 2 {
+                let Expr::Temp(temp) = t else { unreachable!() };
+                if temp_uses.get(temp) != Some(&2) {
                     return None;
                 }
                 Some((
@@ -169,7 +174,6 @@ pub(super) fn increments_in_expressions(stmts: &mut Vec<Stmt>) {
 
 /// `x = e; return x;` into `return e;` when `x` is read nowhere else.
 pub(super) fn return_locals(stmts: &mut Vec<Stmt>) {
-    let snapshot = stmts.clone();
     let mut candidates: Vec<(Expr, usize)> = Vec::new();
     fn find(list: &[Stmt], out: &mut Vec<(Expr, usize)>) {
         for w in list.windows(2) {
@@ -188,10 +192,16 @@ pub(super) fn return_locals(stmts: &mut Vec<Stmt>) {
             s.blocks(&mut |b| find(b, out));
         }
     }
-    find(&snapshot, &mut candidates);
+    find(stmts, &mut candidates);
+    if candidates.is_empty() {
+        return;
+    }
+    // Uses before any pair is collapsed.
+    let uses = count_uses_by(stmts, Var::of);
     for (var, pairs) in candidates {
         // Each pair has one store and one read; anything else keeps the variable.
-        if count_uses(&snapshot, &var) != pairs * 2 {
+        let count = Var::of(&var).and_then(|v| uses.get(&v)).copied();
+        if count.unwrap_or(0) != pairs * 2 {
             continue;
         }
         walk_blocks_mut(stmts, &mut |list| {

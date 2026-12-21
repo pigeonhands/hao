@@ -1,7 +1,7 @@
 //! The decompiler's intermediate form: C#-shaped expressions and statements
 //! that the stages build, rewrite and finally print.
 
-use std::ops::Range;
+use std::{collections::HashMap, hash::Hash, ops::Range};
 
 use crate::dotnet::{il::MemberToken, signature::PrimitiveType};
 
@@ -796,7 +796,7 @@ impl Stmt {
     }
 
     /// Calls `f` on each nested statement list.
-    pub fn blocks(&self, f: &mut impl FnMut(&Vec<Stmt>)) {
+    pub fn blocks<'a>(&'a self, f: &mut impl FnMut(&'a Vec<Stmt>)) {
         match &self.kind {
             StmtKind::If(_, a, b) => {
                 f(a);
@@ -872,6 +872,32 @@ pub(crate) fn count_uses(stmts: &[Stmt], var: &Expr) -> usize {
         });
     });
     n
+}
+
+/// How many times each expression `key` picks out occurs in `stmts`: what
+/// [`count_uses`] gives for every one of them, from a single walk.
+pub(crate) fn count_uses_by<K: Hash + Eq>(
+    stmts: &[Stmt],
+    key: impl Fn(&Expr) -> Option<K>,
+) -> HashMap<K, usize> {
+    let mut counts = HashMap::new();
+    walk_exprs(stmts, &mut |e| {
+        e.any(&mut |x| {
+            if let Some(k) = key(x) {
+                *counts.entry(k).or_insert(0) += 1;
+            }
+            false
+        });
+    });
+    counts
+}
+
+/// [`count_uses_by`] for stack temps, by temp number.
+pub(crate) fn temp_use_counts(stmts: &[Stmt]) -> HashMap<u32, usize> {
+    count_uses_by(stmts, |e| match e {
+        Expr::Temp(t) => Some(*t),
+        _ => None,
+    })
 }
 
 /// Replaces every occurrence of `var` in `e` with `value`.
