@@ -77,6 +77,19 @@ pub enum HaoError {
     /// A custom attribute blob could not be decoded or encoded.
     #[error("Invalid custom attribute: {0}")]
     InvalidCustomAttribute(String),
+
+    /// A type with no native layout, or a method whose compiled code no
+    /// native signature describes (see [`Method::native_signature`]).
+    ///
+    /// [`Method::native_signature`]: crate::dotnet::entries::Method::native_signature
+    #[cfg(feature = "native")]
+    #[error("`{type_name}` has no native signature: {reason}")]
+    NotNative {
+        /// The type, or the method, that has none.
+        type_name: String,
+        /// Why not.
+        reason: String,
+    },
     /// A value is too big for its encoding, e.g. an integer over the compressed-integer limit.
     #[error("Value too large to encode as a {0}.")]
     ValueTooLarge(&'static str),

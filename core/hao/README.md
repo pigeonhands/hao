@@ -371,6 +371,24 @@ reserved slot; set `Assembly.public_key` to the key's `sn -p` blob); a public-on
 delay-signs. Image-bytes hooks that edit signed content get the image re-signed. It pulls
 in the `rsa`/`sha1`/`sha2` crates, so the default write path stays dependency-free.
 
+## Native signatures
+
+The `native` feature describes a method's compiled code as a native function:
+`Method::native_signature` gives the [`native::Signature`](https://docs.rs/native) it is called
+with on this platform (`this` first, as a pointer), so native code can call or hook a JIT-compiled
+method with no hand-written type list. Primitives map to their native types, references (classes,
+strings, arrays, `ref T`) to pointers, enums to their underlying integer, and structs to a
+`native::Struct` of their instance fields, generic arguments included:
+
+```rust,ignore
+let teleport = player.get().find_method("Teleport").unwrap(); // void Teleport(Vector3, int)
+let signature = teleport.get().native_signature()?; // (Pointer, {F32, F32, F32}, I32) -> Void
+```
+
+A layout the runtime chooses itself (an auto-layout struct, or one holding an object reference
+next to other fields), one C can't express (a union), and shared generic code fail with
+`HaoError::NotNative` instead of describing the method wrongly.
+
 ## Documentation
 
 The API docs are on [docs.rs](https://docs.rs/hao/latest/hao/); every item is documented, and the main
@@ -387,7 +405,8 @@ modules start with a short example. Where to start:
 | [`dotnet::md`](https://docs.rs/hao/latest/hao/dotnet/md/index.html) | the raw metadata tables and heaps, if you need them |
 
 Features: `sync` (see [Thread safety](#thread-safety)), `reflect` (see [Reflection](#reflection)),
-`signing` (see [Strong-name signing](#strong-name-signing)) and `testing`, which adds
+`signing` (see [Strong-name signing](#strong-name-signing)), `native` (see
+[Native signatures](#native-signatures)) and `testing`, which adds
 `hao::testing` for tests that run written assemblies under the installed `dotnet`
 (`run_under_dotnet`, `runtimeconfig_json`, `dotnet_available`); enable it in dev-dependencies.
 
