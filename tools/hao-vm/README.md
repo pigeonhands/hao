@@ -612,7 +612,8 @@ exception, since the VM can't tell whether it matches. An exception nothing catc
 `Math` covers `Max`, `Min`, `Abs`, `Sign`, `Clamp`, `DivRem`, `BigMul`, `Floor`, `Ceiling`,
 `Truncate`, `Sqrt` and `Round` (with digits and `MidpointRounding`), with their `decimal`
 overloads (see [Decimals, dates, time spans and GUIDs](#decimals-dates-time-spans-and-guids)). `Convert` covers the
-checked integer, `char`, `bool` and `double` conversions, plus base 2/8/16 text and base64.
+checked integer, `char`, `bool`, `float` and `double` conversions (text parsed as `Double.Parse`
+does), plus base 2/8/16 text and base64, including the offset/length and `char[]` overloads.
 `BitConverter` covers `GetBytes`, the `To*` readers, `ToString(byte[])` and the
 `DoubleToInt64Bits` family. `System.Numerics.BitOperations` covers counts, `Log2` and
 rotations.
@@ -663,19 +664,33 @@ A run stops instead of guessing when it reaches any of these:
 
 ## Numbers and characters
 
-`Int32`, `Int64`, `UInt32` and `Byte` support `Parse` and `TryParse`, including the
-`NumberStyles` overloads for white space, a leading sign and hex. They also support `ToString`
-with the standard `D`, `X` and `G` formats. `TryParse` writes its `out` argument back to the
-caller's local. `Char` supports `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsWhiteSpace`,
-`IsUpper`, `IsLower`, `ToUpper`, `ToLower` and `ToString`.
+Every integer type (`SByte`/`Byte`, `Int16`/`UInt16`, `Int32`/`UInt32`, `Int64`/`UInt64`)
+supports `Parse` and `TryParse`, including the `NumberStyles` overloads for white space, a
+leading sign and hex. They also support `ToString` with the standard `D`, `X` and `G` formats.
+`Double` and `Single` support `Parse`/`TryParse` (white space, sign, decimal point, exponent, and
+`Infinity`/`NaN` in any case), `ToString` in its shortest round-trip form (`""`, `G`, `R`) and
+fixed point (`F[n]`), and `IsNaN`, `IsInfinity`, `IsPositiveInfinity`, `IsNegativeInfinity`,
+`IsFinite` and `IsNegative`. `Boolean` supports `Parse`, `TryParse` and `ToString`. `TryParse`
+writes its `out` argument back to the caller's local.
+
+`Char` supports `IsDigit`, `IsLetter`, `IsLetterOrDigit`, `IsWhiteSpace`, `IsUpper`, `IsLower`,
+`IsControl`, `IsNumber`, `IsPunctuation`, `IsSymbol`, `IsSeparator`, `IsHighSurrogate`,
+`IsLowSurrogate`, `ToUpper`, `ToLower`, `ToString`, `GetNumericValue`, `ConvertToUtf32` and
+`ConvertFromUtf32`. The control and surrogate tests are exact for every code unit.
 
 Formatting and parsing follow the invariant culture. A run stops instead of guessing when it
 reaches any of these:
 - a failed `Parse`, which throws in the CLR;
 - a culture-dependent format such as `N0`, or a custom pattern;
-- a `NumberStyles` flag that isn't modeled, such as thousands separators or a decimal point;
+- a `NumberStyles` flag that isn't modeled, such as thousands separators or currency;
+- a floating-point `ToString` that .NET writes with an exponent (`1E+17`, `1E-05`), or with a
+  precision on `G`;
+- the sign of a NaN (`IsNegative`), which depends on how the runtime produced it;
 - `Char` classification or case mapping of a non-ASCII character, which .NET decides by
   Unicode category.
+
+The floating-point text is checked against the installed .NET runtime
+(`tests/float_text_dotnet.rs`).
 
 ## Decimals, dates, time spans and GUIDs
 

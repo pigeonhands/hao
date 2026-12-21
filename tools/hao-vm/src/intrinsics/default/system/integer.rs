@@ -1,4 +1,5 @@
-//! `ToString`, `Parse` and `TryParse` on `Int32`, `Int64`, `UInt32` and `Byte`.
+//! `ToString`, `Parse` and `TryParse` on every integer type: `SByte`/`Byte`,
+//! `Int16`/`UInt16`, `Int32`/`UInt32` and `Int64`/`UInt64`.
 //!
 //! The overloads of a name share one implementation, so the call's own
 //! parameter types pick the shape (format string, `NumberStyles`, provider,
@@ -119,9 +120,10 @@ impl Kind {
     }
 }
 
-/// One parameter of a `ToString`/`Parse`/`TryParse` overload.
+/// One parameter of a `ToString`/`Parse`/`TryParse` overload, of an integer
+/// or a floating-point type.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Param {
+pub(super) enum Param {
     Str,
     /// `NumberStyles`, the only value-type parameter these overloads declare.
     Styles,
@@ -130,7 +132,9 @@ enum Param {
     Out,
 }
 
-fn params(callee: &MemberToken) -> Option<Vec<Param>> {
+/// The shape of a `ToString`/`Parse`/`TryParse` overload; `None` for one
+/// these don't model (a `ReadOnlySpan<char>` parameter).
+pub(super) fn params(callee: &MemberToken) -> Option<Vec<Param>> {
     let token = callee;
     token
         .method_sig()?
@@ -262,15 +266,27 @@ fn parse(kind: Kind, emu: &mut Emulator, callee: &MemberToken, try_parse: bool) 
 pub(crate) struct NumberStyles(pub(crate) u32);
 
 impl NumberStyles {
-    const ALLOW_LEADING_WHITE: u32 = 0x1;
-    const ALLOW_TRAILING_WHITE: u32 = 0x2;
-    const ALLOW_LEADING_SIGN: u32 = 0x4;
-    const ALLOW_HEX_SPECIFIER: u32 = 0x200;
+    pub(super) const ALLOW_LEADING_WHITE: u32 = 0x1;
+    pub(super) const ALLOW_TRAILING_WHITE: u32 = 0x2;
+    pub(super) const ALLOW_LEADING_SIGN: u32 = 0x4;
+    pub(super) const ALLOW_TRAILING_SIGN: u32 = 0x8;
+    pub(super) const ALLOW_PARENTHESES: u32 = 0x10;
+    pub(super) const ALLOW_DECIMAL_POINT: u32 = 0x20;
+    pub(super) const ALLOW_THOUSANDS: u32 = 0x40;
+    pub(super) const ALLOW_EXPONENT: u32 = 0x80;
+    pub(super) const ALLOW_CURRENCY_SYMBOL: u32 = 0x100;
+    pub(super) const ALLOW_HEX_SPECIFIER: u32 = 0x200;
     /// `NumberStyles.Integer`, the default of the overloads without a style.
     pub(crate) const INTEGER: Self =
         Self(Self::ALLOW_LEADING_WHITE | Self::ALLOW_TRAILING_WHITE | Self::ALLOW_LEADING_SIGN);
 
-    fn has(self, flag: u32) -> bool {
+    /// `NumberStyles.Float | NumberStyles.AllowThousands`, the default of the
+    /// floating-point overloads without a style.
+    pub(crate) const FLOAT_AND_THOUSANDS: Self = Self(
+        Self::INTEGER.0 | Self::ALLOW_DECIMAL_POINT | Self::ALLOW_EXPONENT | Self::ALLOW_THOUSANDS,
+    );
+
+    pub(super) fn has(self, flag: u32) -> bool {
         self.0 & flag != 0
     }
 }
@@ -296,22 +312,25 @@ pub(crate) fn parse_integer(
         // An invalid combination: .NET throws ArgumentException.
         return None;
     }
-    // Number parsing treats only U+0009..U+000D and space as white space.
-    let white = |c: char| matches!(c, '\t'..='\r' | ' ');
     let mut rest = text;
     if styles.has(NumberStyles::ALLOW_LEADING_WHITE) {
-        rest = rest.trim_start_matches(white);
+        rest = rest.trim_start_matches(is_number_white);
     }
     // Trailing NUL characters after the number are ignored.
     rest = rest.trim_end_matches('\0');
     if styles.has(NumberStyles::ALLOW_TRAILING_WHITE) {
-        rest = rest.trim_end_matches(white);
+        rest = rest.trim_end_matches(is_number_white);
     }
     Some(if hex {
         parse_hex(kind, rest)
     } else {
         parse_decimal(kind, rest, styles.has(NumberStyles::ALLOW_LEADING_SIGN))
     })
+}
+
+/// Number parsing treats only U+0009..U+000D and space as white space.
+pub(super) fn is_number_white(c: char) -> bool {
+    matches!(c, '\t'..='\r' | ' ')
 }
 
 fn parse_hex(kind: Kind, digits: &str) -> Result<i128, ()> {

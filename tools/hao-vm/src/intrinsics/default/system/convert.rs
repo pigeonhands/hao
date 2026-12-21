@@ -2,7 +2,8 @@
 //!
 //! The method name gives the target type and the call's parameter types the
 //! source: `ToInt32(double)` rounds half to even, `ToInt32(string)` parses,
-//! `ToInt32(string, 16)` reads hex bits. Out-of-range values, bad text and
+//! `ToInt32(string, 16)` reads hex bits, `ToDouble(string)` parses as
+//! `Double.Parse` does. Out-of-range values, bad text and
 //! the conversions .NET rejects (`ToChar(double)`) bail where .NET throws.
 
 use hao::dotnet::il::MemberToken;
@@ -11,9 +12,11 @@ use hao::prelude::well_known::ConvertMethod;
 
 use crate::emul::Emulator;
 use crate::intrinsics::Intrinsic;
-use crate::value::{BoxedType, Value};
+use crate::value::{BoxedType, FloatWidth, Value};
 
 use super::super::render::render;
+use super::boolean::parse_boolean;
+use super::float::parse_float;
 use super::integer::{parse_integer, Kind, NumberStyles};
 use super::number::{Number, Scalar};
 
@@ -32,6 +35,7 @@ fn target(m: ConvertMethod) -> Option<Scalar> {
         "ToUInt32" => int(Kind::U32),
         "ToInt64" => int(Kind::I64),
         "ToUInt64" => int(Kind::U64),
+        "ToSingle" => Scalar::R4,
         "ToDouble" => Scalar::R8,
         _ => return None,
     })
@@ -50,12 +54,47 @@ pub(super) fn call(
             Value::byte_array(&base64_decode(text.as_str()?)?)
         }
         C::ToBase64String => Value::Str(base64_encode(&emu.pop().as_bytes()?)),
+        // `ToBase64String(bytes, offset, length)`: a range of the array. A
+        // range outside it throws.
+        C::ToBase64StringRange => {
+            let args = emu.pop_many(3);
+            let bytes = args[0].as_bytes()?;
+            Value::Str(base64_encode(bytes.get(range(&args[1], &args[2])?)?))
+        }
+        // `FromBase64CharArray(chars, offset, length)`: a range of a `char[]`
+        // decoded as `FromBase64String` decodes text.
+        C::FromBase64CharArray => {
+            let args = emu.pop_many(3);
+            let units = char_units(&args[0])?;
+            let text = String::from_utf16(units.get(range(&args[1], &args[2])?)?).ok()?;
+            Value::byte_array(&base64_decode(&text)?)
+        }
         _ => match target(m) {
             Some(target) => convert(target, emu, callee)?,
             None => return Some(Intrinsic::Unhandled),
         },
     };
     Some(Intrinsic::Value(out))
+}
+
+/// `offset..offset + length` from two `int` arguments; `None` for a negative
+/// one.
+fn range(offset: &Value, length: &Value) -> Option<std::ops::Range<usize>> {
+    let offset = usize::try_from(offset.as_i32()?).ok()?;
+    let length = usize::try_from(length.as_i32()?).ok()?;
+    Some(offset..offset.checked_add(length)?)
+}
+
+/// The UTF-16 code units of a `char[]` whose elements are all known.
+fn char_units(value: &Value) -> Option<Vec<u16>> {
+    match value {
+        Value::Array(array) => array
+            .borrow()
+            .iter()
+            .map(|unit| u16::try_from(unit.as_i32()?).ok())
+            .collect(),
+        _ => None,
+    }
 }
 
 /// The parameter types with a trailing `IFormatProvider` dropped: conversions
@@ -113,14 +152,14 @@ fn from_scalar(target: Scalar, source: Scalar, value: &Value) -> Option<Value> {
     let number = source.read(value)?;
     // `char` converts only to and from integers.
     if matches!(source, Scalar::Bool | Scalar::R4 | Scalar::R8) && target == Scalar::Char
-        || source == Scalar::Char && matches!(target, Scalar::Bool | Scalar::R8)
+        || source == Scalar::Char && matches!(target, Scalar::Bool | Scalar::R4 | Scalar::R8)
     {
         return None;
     }
     // A `ulong` beyond 2^53 rounds when widened, and runtimes have disagreed
     // on that rounding.
     if source == Scalar::Int(Kind::U64)
-        && target == Scalar::R8
+        && matches!(target, Scalar::R4 | Scalar::R8)
         && matches!(number, Number::Int(n) if n > 1 << 53)
     {
         return None;
@@ -187,7 +226,9 @@ fn from_number(target: Scalar, number: Number) -> Option<Value> {
             }
             kind.checked(rounded as i128)
         }
-        (Scalar::R4 | Scalar::R8, Number::Int(n)) => target.float(n as f64),
+        // Straight to `f32`: through `f64` first would round twice.
+        (Scalar::R4, Number::Int(n)) => target.float(f64::from(n as f32)),
+        (Scalar::R8, Number::Int(n)) => target.float(n as f64),
         (Scalar::R4 | Scalar::R8, Number::Float(v)) => target.float(v),
         _ => None,
     }
@@ -197,19 +238,8 @@ fn from_number(target: Scalar, number: Number) -> Option<Value> {
 fn from_text(target: Scalar, text: &str) -> Option<Value> {
     match target {
         Scalar::Int(kind) => kind.checked(parse_integer(kind, text, NumberStyles::INTEGER)?.ok()?),
-        // `Boolean.Parse`: "True"/"False" in any case, with white space and
-        // NULs around it. Non-ASCII text could case-fold onto those letters.
-        Scalar::Bool => {
-            let trimmed = text.trim_matches(|c: char| c.is_whitespace() || c == '\0');
-            if !trimmed.is_ascii() {
-                return None;
-            }
-            match trimmed.to_ascii_lowercase().as_str() {
-                "true" => Some(Value::I32(1)),
-                "false" => Some(Value::I32(0)),
-                _ => None,
-            }
-        }
+        // `Boolean.Parse`; text that isn't a boolean throws.
+        Scalar::Bool => Some(Value::I32(parse_boolean(text)?? as i32)),
         // A string of exactly one UTF-16 code unit.
         Scalar::Char => {
             let mut units = text.encode_utf16();
@@ -218,9 +248,15 @@ fn from_text(target: Scalar, text: &str) -> Option<Value> {
                 _ => None,
             }
         }
-        // Floating-point parsing isn't modeled.
-        Scalar::R4 | Scalar::R8 => None,
+        // `Double.Parse`/`Single.Parse` with their default styles.
+        Scalar::R4 => float_from_text(FloatWidth::R4, text),
+        Scalar::R8 => float_from_text(FloatWidth::R8, text),
     }
+}
+
+fn float_from_text(width: FloatWidth, text: &str) -> Option<Value> {
+    let v = parse_float(width, text, NumberStyles::FLOAT_AND_THOUSANDS)?.ok()?;
+    Some(Value::F64(v, width))
 }
 
 /// Parses `text` in base 2, 8, 10 or 16 as .NET's `Convert.ToInt32(string,
