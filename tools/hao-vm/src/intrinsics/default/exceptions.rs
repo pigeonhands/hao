@@ -103,7 +103,7 @@ fn pop_exception(
             | SystemType::ObjectDisposedException
     );
     let text = |v: &Value| match v {
-        Value::Str(s) => Some(s.clone()),
+        Value::Str(s) => Some(s.to_string()),
         _ => None,
     };
     let message = match params.as_slice() {
@@ -165,7 +165,7 @@ pub(crate) fn get_message(emu: &mut Emulator) -> Option<()> {
     let receiver = emu.pop();
     let message = exception_of(&receiver)
         .and_then(|e| e.message)
-        .map_or(Value::Unknown, Value::Str);
+        .map_or(Value::Unknown, |text| Value::Str(text.into()));
     emu.push(message);
     Some(())
 }

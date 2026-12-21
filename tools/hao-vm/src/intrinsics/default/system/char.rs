@@ -81,7 +81,7 @@ pub(super) fn call(m: CharMethod, emu: &mut Emulator, callee: &MemberToken) -> O
             // `ToString(char)` the char itself.
             let unit = code_unit(pop_deref(emu))?;
             // A lone surrogate has no `String` form.
-            emu.push(Value::Str(String::from_utf16(&[unit]).ok()?));
+            emu.push(Value::Str(String::from_utf16(&[unit]).ok()?.into()));
         }
         // An ASCII digit is its value and any other ASCII character -1; past
         // ASCII (fractions, other numeral systems) isn't modeled.
@@ -111,7 +111,7 @@ pub(super) fn call(m: CharMethod, emu: &mut Emulator, callee: &MemberToken) -> O
         // point past U+10FFFF throws.
         C::ConvertFromUtf32 => {
             let code_point = u32::try_from(emu.pop().as_i32()?).ok()?;
-            emu.push(Value::Str(char::from_u32(code_point)?.to_string()));
+            emu.push(Value::Str(char::from_u32(code_point)?.to_string().into()));
         }
         C::IsDigit
         | C::IsDigitAt

@@ -181,7 +181,7 @@ fn to_string(kind: Kind, emu: &mut Emulator, callee: &MemberToken) -> Option<()>
         Value::Str(f) => format_integer(kind, raw, &f)?,
         _ => return None,
     };
-    emu.push(Value::Str(text));
+    emu.push(Value::Str(text.into()));
     Some(())
 }
 

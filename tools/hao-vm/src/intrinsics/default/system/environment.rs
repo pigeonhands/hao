@@ -14,7 +14,9 @@ pub(super) fn call(m: EnvironmentMethod, intrinsics: &DefaultIntrinsics) -> Intr
         EnvironmentMethod::GetProcessorCount => {
             Intrinsic::Value(Value::I32(intrinsics.env.processor_count()))
         }
-        EnvironmentMethod::GetNewLine => Intrinsic::Value(Value::Str(intrinsics.env.new_line())),
+        EnvironmentMethod::GetNewLine => {
+            Intrinsic::Value(Value::Str(intrinsics.env.new_line().into()))
+        }
         _ => Intrinsic::Unhandled,
     }
 }

@@ -36,7 +36,7 @@ impl NativeObject for StringBuilder {
 impl VirtualDispatch<ObjectVirtual> for StringBuilder {
     fn dispatch(&self, method: ObjectVirtual, _args: &[Value]) -> Option<Value> {
         match method {
-            ObjectVirtual::ToString => Some(Value::Str(self.text.clone())),
+            ObjectVirtual::ToString => Some(Value::Str(self.text.clone().into())),
         }
     }
 }
@@ -126,7 +126,7 @@ pub(super) fn call(
     let interpolated = matches!(params.as_slice(), [TypeSig::ByRef(_)]);
     let (args, builder) = if is_append_format(m) {
         let text = pop_format_call(emu, callee)?;
-        (vec![Value::Str(text)], emu.pop().into_native()?)
+        (vec![Value::Str(text.into())], emu.pop().into_native()?)
     } else {
         let args = emu.pop_many(params.len());
         (args, emu.pop().into_native()?)
@@ -241,7 +241,7 @@ pub(super) fn call(
                 // A null or empty old value throws; a null new value removes.
                 let from = args[0].as_str().filter(|s| !s.is_empty())?.to_owned();
                 let to = match &args[1] {
-                    Value::Str(s) => s.clone(),
+                    Value::Str(s) => s.to_string(),
                     Value::Null => String::new(),
                     _ => return None,
                 };
@@ -288,12 +288,12 @@ pub(super) fn call(
         S::ToString | S::ToStringRange => {
             let text = builder.with::<StringBuilder, _>(|b| b.text.clone())?;
             match args.as_slice() {
-                [] => Some(Value::Str(text)),
+                [] => Some(Value::Str(text.into())),
                 [start, count] => {
                     let text = units(&text);
                     let start = index(start)?;
                     let range = start..start.checked_add(index(count)?)?;
-                    Some(Value::Str(string_of(text.get(range)?)?))
+                    Some(Value::Str(string_of(text.get(range)?)?.into()))
                 }
                 _ => return None,
             }
@@ -331,7 +331,7 @@ pub(crate) fn newobj_stringbuilder(callee: &MemberToken, emu: &mut Emulator) -> 
     let args = emu.pop_many(params.len());
     let int = TypeSig::INT32;
     let seed = |value: &Value| match value {
-        Value::Str(s) => Some(s.clone()),
+        Value::Str(s) => Some(s.to_string()),
         Value::Null => Some(String::new()),
         _ => None,
     };

@@ -11,7 +11,7 @@ use hao::prelude::well_known::StringMethod;
 
 use crate::emul::Emulator;
 use crate::intrinsics::Intrinsic;
-use crate::value::Value;
+use crate::value::{Value, VmString};
 
 use super::super::member_param_count;
 use super::super::render::render;
@@ -74,7 +74,7 @@ pub(super) fn string_of(units: &[u16]) -> Option<String> {
 }
 
 /// Pops a known, non-null string.
-pub(crate) fn pop_str(emu: &mut Emulator) -> Option<String> {
+pub(crate) fn pop_str(emu: &mut Emulator) -> Option<VmString> {
     match emu.pop() {
         Value::Str(s) => Some(s),
         _ => None,
@@ -106,7 +106,7 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         | S::FormatProviderObjects
         | S::FormatProviderObj
         | S::FormatProviderObj2
-        | S::FormatProviderObj3 => Value::Str(pop_format_call(emu, callee)?),
+        | S::FormatProviderObj3 => Value::Str(pop_format_call(emu, callee)?.into()),
         S::Trim
         | S::TrimChar
         | S::TrimChars
@@ -160,7 +160,7 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
                     _ => return None,
                 }
             }
-            Value::Str(text)
+            Value::Str(text.into())
         }
         S::IsNullOrEmpty => match emu.pop() {
             Value::Str(s) => Value::I32(s.is_empty() as i32),
@@ -196,7 +196,7 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
                 Some(len) => start.checked_add(len)?,
                 None => text.len(),
             };
-            Value::Str(string_of(text.get(start..end)?)?)
+            Value::Str(string_of(text.get(start..end)?)?.into())
         }
         S::ToUpper | S::ToUpperInv | S::ToLower | S::ToLowerInv => {
             // The culture and invariant mappings agree on ASCII only.
@@ -208,9 +208,9 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
                 return None;
             }
             Value::Str(if matches!(m, S::ToUpper | S::ToUpperInv) {
-                text.to_ascii_uppercase()
+                text.to_ascii_uppercase().into()
             } else {
-                text.to_ascii_lowercase()
+                text.to_ascii_lowercase().into()
             })
         }
         // `string.Intern(s)` returns the same string: leave it on the stack.
@@ -313,6 +313,6 @@ pub(crate) fn newobj_string(callee: &MemberToken, emu: &mut Emulator) -> Option<
         }
         _ => &units,
     };
-    emu.push(Value::Str(string_of(slice)?));
+    emu.push(Value::Str(string_of(slice)?.into()));
     Some(())
 }

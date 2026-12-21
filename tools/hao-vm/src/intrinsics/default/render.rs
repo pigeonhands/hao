@@ -46,7 +46,7 @@ pub(super) fn render(value: &Value, ty: &TypeSig) -> Option<String> {
 /// concatenation and formatting do) or a modeled object's own `ToString`.
 pub(super) fn render_object(value: &Value) -> Option<String> {
     match value {
-        Value::Str(s) => Some(s.clone()),
+        Value::Str(s) => Some(s.to_string()),
         Value::Null => Some(String::new()),
         Value::Boxed(b) if matches!(b.value, Value::Object(_)) => render_object(&b.value),
         Value::Boxed(b) if matches!(b.value, Value::Bcl(_)) => render_object(&b.value),
@@ -58,7 +58,7 @@ pub(super) fn render_object(value: &Value) -> Option<String> {
         },
         Value::Object(object) => default_to_string(&object.borrow().ty),
         Value::Native(n) => match n.object_virtual(ObjectVirtual::ToString, &[])? {
-            Value::Str(s) => Some(s),
+            Value::Str(s) => Some(s.to_string()),
             _ => None,
         },
         _ => None,

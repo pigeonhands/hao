@@ -34,7 +34,7 @@ fn boolean(value: Option<bool>) -> Value {
 }
 
 fn text(value: Option<String>) -> Value {
-    value.map_or(Value::Unknown, Value::Str)
+    value.map_or(Value::Unknown, |text| Value::Str(text.into()))
 }
 
 fn type_value(ty: Option<RuntimeType>) -> Value {

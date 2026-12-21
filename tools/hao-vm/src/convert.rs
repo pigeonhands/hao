@@ -102,7 +102,7 @@ fn const_to_value(c: Const) -> Value {
         Const::I8(v) => Value::I64(v),
         Const::R4(v) => Value::F64(v as f64, FloatWidth::R4),
         Const::R8(v) => Value::F64(v, FloatWidth::R8),
-        Const::Str(s) => Value::Str(s),
+        Const::Str(s) => Value::Str(s.into()),
         Const::Null => Value::Null,
         Const::Bool(b) => Value::I32(b as i32),
         Const::Char(c) => Value::I32(c as i32),
@@ -143,6 +143,6 @@ impl_into_vm_value! {
     char => |v| Value::I32(v as i32);
     f32 => |v| Value::F64(v as f64, FloatWidth::R4);
     f64 => |v| Value::F64(v, FloatWidth::R8);
-    String => |v| Value::Str(v);
-    &str => |v| Value::Str(v.to_owned());
+    String => |v| Value::Str(v.into());
+    &str => |v| Value::Str(v.to_owned().into());
 }

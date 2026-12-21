@@ -457,7 +457,7 @@ fn in_module_call_is_interpretable() {
     assert!(is_interpretable(&caller));
     // And it actually folds: the stateless `eval` follows the in-module call
     // (the identity decoder returns its argument).
-    assert_eq!(eval(&caller, &[]), Some(Value::Str("<enc>".to_owned())));
+    assert_eq!(eval(&caller, &[]), Some(Value::Str("<enc>".into())));
 }
 
 #[test]

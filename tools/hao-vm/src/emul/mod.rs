@@ -269,7 +269,7 @@ impl Emulator {
             O::Ldnull => self.push(Value::Null),
             O::Ldstr => {
                 if let Operand::String(s) = &insn.operand {
-                    self.push(Value::Str(s.clone()));
+                    self.push(Value::Str(s.clone().into()));
                 } else {
                     self.push(Value::Unknown);
                 }

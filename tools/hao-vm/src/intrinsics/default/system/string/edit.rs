@@ -3,7 +3,7 @@
 use hao::dotnet::signature::TypeSig;
 
 use crate::emul::Emulator;
-use crate::value::Value;
+use crate::value::{Value, VmString};
 
 use super::super::super::render::render;
 use super::{code_unit, index, pop_str, string_of, units};
@@ -70,7 +70,7 @@ pub(super) fn trim(side: Side, emu: &mut Emulator, params: &[TypeSig]) -> Option
         Some(set) => trim_units(&text, side, |u| set.contains(&u)),
         None => trim_units(&text, side, white),
     };
-    Some(Value::Str(string_of(trimmed)?))
+    Some(Value::Str(string_of(trimmed)?.into()))
 }
 
 /// `PadLeft`/`PadRight(totalWidth[, char])`.
@@ -91,7 +91,7 @@ pub(super) fn pad(side: Side, emu: &mut Emulator, params: &[TypeSig]) -> Option<
     } else {
         [text, padding].concat()
     };
-    Some(Value::Str(string_of(&padded)?))
+    Some(Value::Str(string_of(&padded)?.into()))
 }
 
 /// `Remove(start)` / `Remove(start, count)`.
@@ -109,7 +109,7 @@ pub(super) fn remove(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
         None => return None,
     };
     let kept = [text.get(..start)?, text.get(end..)?].concat();
-    Some(Value::Str(string_of(&kept)?))
+    Some(Value::Str(string_of(&kept)?.into()))
 }
 
 /// `Insert(start, value)`.
@@ -121,7 +121,7 @@ pub(super) fn insert(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
     let start = index(&emu.pop())?;
     let text = units(&pop_str(emu)?);
     let joined = [text.get(..start)?, &value, &text[start..]].concat();
-    Some(Value::Str(string_of(&joined)?))
+    Some(Value::Str(string_of(&joined)?.into()))
 }
 
 /// `Replace(string, string)` (ordinal) and `Replace(char, char)`.
@@ -133,14 +133,14 @@ pub(super) fn replace(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
             .into_iter()
             .map(|u| if u == from { to } else { u })
             .collect();
-        return Some(Value::Str(string_of(&text)?));
+        return Some(Value::Str(string_of(&text)?.into()));
     }
     if params != [TypeSig::STRING, TypeSig::STRING] {
         return None;
     }
     let to = match emu.pop() {
         Value::Str(s) => s,
-        Value::Null => String::new(),
+        Value::Null => VmString::default(),
         _ => return None,
     };
     // A null or empty old value throws.
@@ -150,9 +150,9 @@ pub(super) fn replace(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
     }
     let text = pop_str(emu)?;
     // Refuse an outsized result before building it.
-    let grown = text.matches(from.as_str()).count() * to.len().saturating_sub(from.len());
+    let grown = text.matches(&*from).count() * to.len().saturating_sub(from.len());
     emu.can_allocate(text.len() + grown)?;
-    Some(Value::Str(text.replace(&from, &to)))
+    Some(Value::Str(text.replace(&*from, &to).into()))
 }
 
 /// What a `Split` call splits on.
@@ -250,7 +250,7 @@ pub(super) fn split(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
         if options & REMOVE_EMPTY != 0 && piece.is_empty() {
             continue;
         }
-        out.push(Value::Str(string_of(piece)?));
+        out.push(Value::Str(string_of(piece)?.into()));
     }
     Some(Value::array(Some(TypeSig::STRING), out))
 }
@@ -282,5 +282,5 @@ pub(super) fn join(emu: &mut Emulator, params: &[TypeSig]) -> Option<Value> {
         .iter()
         .map(|item| render(item, elem))
         .collect::<Option<_>>()?;
-    Some(Value::Str(parts.join(&separator)))
+    Some(Value::Str(parts.join(&separator).into()))
 }

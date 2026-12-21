@@ -38,7 +38,7 @@ pub(super) fn call(
         // `GetString(byte[])` or `GetString(byte[], int, int)`.
         W::Encoding(E::GetString | E::GetStringPart) => {
             let s = get_string(emu, callee)?;
-            emu.push(Value::Str(s));
+            emu.push(Value::Str(s.into()));
         }
         W::Encoding(E::GetBytes) => {
             // GetBytes(string): receiver is the Encoding, arg is the string.

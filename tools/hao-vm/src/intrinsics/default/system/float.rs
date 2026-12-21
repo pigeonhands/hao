@@ -125,7 +125,7 @@ fn to_string(width: FloatWidth, emu: &mut Emulator, callee: &MemberToken) -> Opt
         Value::Str(f) => format_float(width, v, &f)?,
         _ => return None,
     };
-    emu.push(Value::Str(text));
+    emu.push(Value::Str(text.into()));
     Some(())
 }
 

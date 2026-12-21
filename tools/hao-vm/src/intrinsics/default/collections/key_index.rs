@@ -20,7 +20,7 @@ impl IndexedKey {
     fn of(value: &Value) -> Option<Self> {
         Some(match value {
             Value::Null => IndexedKey::Null,
-            Value::Str(s) => IndexedKey::Str(s.clone()),
+            Value::Str(s) => IndexedKey::Str(s.to_string()),
             Value::I32(v) => IndexedKey::I32(*v),
             Value::I64(v) => IndexedKey::I64(*v),
             _ => return None,

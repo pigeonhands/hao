@@ -51,7 +51,9 @@ impl Intrinsics for Custom {
         match method {
             WellKnownMethod::StringBuilder(StringBuilderMethod::NewStr) => {
                 let [text] = <[Value; 1]>::try_from(call.pop_args()).unwrap();
-                Intrinsic::Value(Value::Str(format!("built from {}", text.as_str().unwrap())))
+                Intrinsic::Value(Value::Str(
+                    format!("built from {}", text.as_str().unwrap()).into(),
+                ))
             }
             _ => self.default.construct(method, call),
         }

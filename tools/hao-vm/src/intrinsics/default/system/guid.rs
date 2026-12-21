@@ -262,9 +262,9 @@ pub(super) fn call(method: GuidMethod, emu: &mut Emulator, newobj: bool) -> Opti
                 _ => Err(SystemType::ArgumentException),
             },
             M::GetHashCode => Ok(Value::I32(hash(&own()?))),
-            M::ToString => Ok(Value::Str(render(&own()?))),
+            M::ToString => Ok(Value::Str(render(&own()?).into())),
             M::ToStringFormat => match format(&own()?, string(args.first()?)?) {
-                Some(text) => Ok(Value::Str(text)),
+                Some(text) => Ok(Value::Str(text.into())),
                 None => Err(SystemType::FormatException),
             },
             M::TryParse | M::NewGuid => unreachable!("handled before"),

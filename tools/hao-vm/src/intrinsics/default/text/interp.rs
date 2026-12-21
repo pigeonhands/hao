@@ -78,7 +78,7 @@ pub(super) fn to_string(emu: &mut Emulator) -> Option<()> {
     // ToStringAndClear() on an owned handler: take its accumulated text.
     let slot = pop_local_ref(emu)?;
     let taken = emu.local(slot).with_native_mut(InterpHandler::take_owned)?;
-    emu.push(Value::Str(taken?));
+    emu.push(Value::Str(taken?.into()));
     Some(())
 }
 

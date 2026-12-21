@@ -34,7 +34,7 @@ pub(super) fn call(
             emu.push(match (m, bytes) {
                 (W::File(FileMethod::ReadAllBytes), Some(b)) => Value::byte_array(&b),
                 (W::File(FileMethod::ReadAllText), Some(b)) => {
-                    Value::Str(String::from_utf8_lossy(&b).into_owned())
+                    Value::Str(String::from_utf8_lossy(&b).into_owned().into())
                 }
                 _ => Value::Unknown,
             });

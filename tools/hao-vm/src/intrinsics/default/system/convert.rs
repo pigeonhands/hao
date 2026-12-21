@@ -53,13 +53,13 @@ pub(super) fn call(
             let text = emu.pop();
             Value::byte_array(&base64_decode(text.as_str()?)?)
         }
-        C::ToBase64String => Value::Str(base64_encode(&emu.pop().as_bytes()?)),
+        C::ToBase64String => Value::Str(base64_encode(&emu.pop().as_bytes()?).into()),
         // `ToBase64String(bytes, offset, length)`: a range of the array. A
         // range outside it throws.
         C::ToBase64StringRange => {
             let args = emu.pop_many(3);
             let bytes = args[0].as_bytes()?;
-            Value::Str(base64_encode(bytes.get(range(&args[1], &args[2])?)?))
+            Value::Str(base64_encode(bytes.get(range(&args[1], &args[2])?)?).into())
         }
         // `FromBase64CharArray(chars, offset, length)`: a range of a `char[]`
         // decoded as `FromBase64String` decodes text.
@@ -119,7 +119,7 @@ fn to_string(emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
             v @ (Value::Str(_) | Value::Null) => Some(v),
             _ => None,
         },
-        [ty] => Some(Value::Str(render(&emu.pop(), ty)?)),
+        [ty] => Some(Value::Str(render(&emu.pop(), ty)?.into())),
         // `ToString(value, toBase)`.
         [ty, base] if *base == TypeSig::INT32 => {
             let Some(Scalar::Int(kind)) = Scalar::of(ty) else {
@@ -127,7 +127,7 @@ fn to_string(emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
             };
             let args = emu.pop_many(2);
             let raw = args[0].as_i64()?;
-            Some(Value::Str(to_base(kind, raw, args[1].as_i32()?)?))
+            Some(Value::Str(to_base(kind, raw, args[1].as_i32()?)?.into()))
         }
         _ => None,
     }

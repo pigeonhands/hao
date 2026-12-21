@@ -177,7 +177,7 @@ fn smaller(left: Decimal, right: Decimal) -> Decimal {
 /// the culture, so the text isn't known.
 fn formatted(number: Decimal, format: Option<&str>) -> Outcome {
     Ok(match format {
-        None | Some("" | "G" | "g") => Value::Str(to_string(&number)),
+        None | Some("" | "G" | "g") => Value::Str(to_string(&number).into()),
         Some(_) => Value::Unknown,
     })
 }

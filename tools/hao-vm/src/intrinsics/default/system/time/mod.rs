@@ -70,7 +70,7 @@ fn equals_object(
 /// A formatted string: unknown where it depends on the culture.
 fn formatted(text: Result<String, format::NotFormatted>) -> Outcome {
     match text {
-        Ok(text) => Ok(Value::Str(text)),
+        Ok(text) => Ok(Value::Str(text.into())),
         Err(format::NotFormatted::Culture) => Ok(Value::Unknown),
         Err(format::NotFormatted::Invalid) => Err(SystemType::FormatException),
     }
