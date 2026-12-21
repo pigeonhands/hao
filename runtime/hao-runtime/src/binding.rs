@@ -43,17 +43,17 @@
 //!
 //! On CoreCLR a `call*` enters managed code the way the calling thread's GC
 //! mode allows (see [`crate::gc_mode`]): from a thread outside managed code — a
-//! Rust thread, or a callback reached through a P/Invoke — it goes through the
+//! Rust thread, a hook callback, or one reached through a P/Invoke — it goes through the
 //! loader's `[UnmanagedCallersOnly]` invoke helpers, which switch the thread to
 //! cooperative mode for the call and turn a managed exception into
-//! [`Error::Managed`](crate::Error::Managed); from inside a hook callback, which
-//! is already in cooperative mode, it calls the entry point directly.
+//! [`Error::Managed`](crate::Error::Managed); from a raw detour marked with
+//! [`CooperativeScope`](crate::gc_mode::CooperativeScope), it calls the entry
+//! point directly.
 //!
 //! Resolving a binding the first time looks it up through those same helpers,
-//! so it can't happen inside a hook callback (it fails with an error there).
-//! Resolve every binding a hook or per-frame pump will use beforehand, from a
-//! thread outside managed code — at initialisation, or the first time a
-//! P/Invoke callback runs — with [`Runtime::resolve_all`]:
+//! so it can't happen inside a raw detour (it fails with an error there). There,
+//! and anywhere the first call shouldn't be the slow one, resolve the bindings
+//! beforehand with [`Runtime::resolve_all`]:
 //!
 //! ```no_run
 //! # use hao_runtime::{Binding, Runtime};
@@ -183,7 +183,7 @@ impl Binding {
 
     /// The method's native entry point, looked up in the loaded assembly on the
     /// first call and cached after that. Fails if the method isn't found, or
-    /// (on CoreCLR) if the first lookup happens inside a hook callback; see
+    /// (on CoreCLR) if the first lookup happens inside a raw detour; see
     /// [`Runtime::resolve_all`].
     pub fn resolve(&self, rt: &Runtime) -> Result<usize> {
         if let Some(&ptr) = self.cache.get() {
@@ -395,9 +395,9 @@ impl Runtime {
     /// anything up. Stops at the first binding that fails to resolve.
     ///
     /// Call this from a thread outside managed code (initialisation, a thread
-    /// you started, or a P/Invoke callback): resolution goes through the
+    /// you started, a hook or P/Invoke callback): resolution goes through the
     /// loader's `[UnmanagedCallersOnly]` helpers, which can't be entered from a
-    /// hook callback. See [the module docs](crate::binding#gc-mode-and-warm-up).
+    /// raw detour. See [the module docs](crate::binding#gc-mode-and-warm-up).
     pub fn resolve_all(&self, bindings: &[&Binding]) -> Result<()> {
         self.attach_thread();
         for binding in bindings {

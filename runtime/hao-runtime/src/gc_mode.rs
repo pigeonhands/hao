@@ -5,12 +5,15 @@
 //! normally runs in *preemptive* mode, where the GC ignores the thread. Rust
 //! code is reached from managed code in one of two ways:
 //!
-//! - through a P/Invoke (e.g. an IL-rewritten method calling an exported
-//!   function, or an unmanaged `calli`): the runtime switches the thread to
-//!   preemptive mode first;
-//! - through an inline hook on JIT-compiled code (a [`hook_method`] callback, a
-//!   native pump detour): no transition happens, so the thread is still in
-//!   cooperative mode.
+//! - through a P/Invoke (an IL-rewritten method calling an exported function, an
+//!   unmanaged `calli`, or a [`hook_method`] callback, which the hook's managed
+//!   stub calls that way): the runtime switches the thread to preemptive mode
+//!   first, and leaves a record on the stack that lets the GC find the managed
+//!   callers further up;
+//! - by patching JIT-compiled code to jump straight to native code (a
+//!   [`hook_method_raw`] detour): no transition happens. The thread is still in
+//!   cooperative mode, and the GC can't see past the native frame, so whatever
+//!   can start a collection there leaves the callers with stale references.
 //!
 //! Neither way of calling managed code back works in both modes. Calling a
 //! JIT-compiled entry point directly from a preemptive thread runs managed code
@@ -24,12 +27,11 @@
 //! aborting when called while the flag is set; resolve bindings beforehand with
 //! [`Runtime::resolve_all`].
 //!
-//! hao-runtime's own hook trampolines set the flag around their callbacks. A
-//! hand-written detour installed with [`hook_method_raw`] (or any other inline
-//! hook on managed code) marks itself with [`CooperativeScope::enter`].
-//!
 //! The flag is per thread and defaults to "not cooperative", which is right for
-//! threads that never entered managed code and for P/Invoke callbacks.
+//! threads that never entered managed code, for P/Invoke callbacks and for
+//! [`hook_method`] callbacks (which clear it while they run). Only a detour that
+//! managed code jumps to directly, installed with [`hook_method_raw`] or by other
+//! means, marks itself with [`CooperativeScope::enter`].
 //!
 //! [`hook_method`]: crate::Runtime::hook_method
 //! [`hook_method_raw`]: crate::Runtime::hook_method_raw
@@ -83,6 +85,31 @@ impl Drop for CooperativeScope {
     }
 }
 
+/// Marks the calling thread as outside managed code until dropped, for native
+/// code reached through a transition from a thread that was marked cooperative.
+#[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
+pub(crate) struct PreemptiveScope {
+    previous: bool,
+    _thread_bound: PhantomData<*const ()>,
+}
+
+#[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
+impl PreemptiveScope {
+    pub(crate) fn enter() -> Self {
+        Self {
+            previous: COOPERATIVE.with(|flag| flag.replace(false)),
+            _thread_bound: PhantomData,
+        }
+    }
+}
+
+#[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
+impl Drop for PreemptiveScope {
+    fn drop(&mut self) {
+        COOPERATIVE.with(|flag| flag.set(self.previous));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +127,17 @@ mod tests {
             assert!(is_cooperative(), "leaving the inner scope keeps the outer");
         }
         assert!(!is_cooperative());
+    }
+
+    #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
+    #[test]
+    fn a_transition_inside_a_cooperative_scope_is_preemptive() {
+        let _detour = unsafe { CooperativeScope::enter() };
+        {
+            let _callback = PreemptiveScope::enter();
+            assert!(!is_cooperative());
+        }
+        assert!(is_cooperative());
     }
 
     #[test]

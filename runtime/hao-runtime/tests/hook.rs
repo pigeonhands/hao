@@ -34,6 +34,11 @@ fn math_assembly(name: &str) -> Vec<u8> {
     module.write().unwrap()
 }
 
+/// Calls a static `int(int, int)` from outside managed code.
+fn call(runtime: &Runtime, entry: usize, a: i32, b: i32) -> i32 {
+    unsafe { runtime.invoke(entry, &[a as u64, b as u64]) }.unwrap() as i32
+}
+
 #[test]
 fn hook_by_name_runs_callback_and_calls_original() {
     if hao_runtime::find_dotnet_root().is_none() {
@@ -49,7 +54,7 @@ fn hook_by_name_runs_callback_and_calls_original() {
     let add_ptr = runtime
         .method_pointer("HookAdd", "HookAdd.Math", "Add")
         .unwrap() as usize;
-    let add: extern "C" fn(i32, i32) -> i32 = unsafe { std::mem::transmute(add_ptr) };
+    let add = |a: i32, b: i32| call(&runtime, add_ptr, a, b);
     assert_eq!(add(2, 3), 5, "sanity: original adds");
 
     // Hook by name: the callback adds 100 on top of the original result.
@@ -102,7 +107,7 @@ fn a_panicking_hook_callback_falls_back_to_the_original() {
     let sub_ptr = runtime
         .method_pointer("HookSub", "HookSub.Math", "Sub")
         .unwrap() as usize;
-    let sub: extern "C" fn(i32, i32) -> i32 = unsafe { std::mem::transmute(sub_ptr) };
+    let sub = |a: i32, b: i32| call(&runtime, sub_ptr, a, b);
     assert_eq!(sub(9, 4), 5, "sanity: original subtracts");
 
     let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

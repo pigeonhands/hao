@@ -66,7 +66,7 @@ use std::{ffi::c_void, path::Path, sync::Arc};
 
 pub use binding::{Binding, FromReturnRegister};
 pub use bindings::{BoundAssembly, Object};
-pub use call::{CallArgs, ClrAbi, ClrObject};
+pub use call::{CallArgs, ClrAbi, ClrKind, ClrObject};
 pub use error::{Error, Result};
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub use hook::{HookCallback, MethodHook, Original};
@@ -557,8 +557,8 @@ impl Runtime {
     /// On CoreCLR a thread outside managed code goes through a
     /// `[UnmanagedCallersOnly]` helper that makes the GC transition (attaching
     /// an unknown thread) and reports a managed exception as
-    /// [`Error::Managed`]; a thread inside a hook callback (see [`gc_mode`])
-    /// calls the pointer directly. Mono always calls directly.
+    /// [`Error::Managed`]; a thread marked as inside managed code (see
+    /// [`gc_mode`]) calls the pointer directly. Mono always calls directly.
     ///
     /// # Safety
     /// `ptr` must be a native-callable managed method taking `args.len()`
@@ -602,6 +602,11 @@ impl Runtime {
     /// parameters and return pass exactly like `Args` and `R` (hao-runtime does
     /// not reflect the real signature here), exactly as for a transmuted
     /// [`method_pointer`](Self::method_pointer).
+    ///
+    /// On CoreCLR the thread must be in cooperative GC mode (see [`gc_mode`]),
+    /// unless the method neither allocates nor reaches a GC safepoint. A
+    /// [`hook_method`](Self::hook_method) callback isn't; use a [`Binding`] or
+    /// [`invoke`](Self::invoke) there.
     pub unsafe fn call<Args: CallArgs, R: ClrAbi>(&self, method: usize, args: Args) -> Result<R> {
         // A no-op on CoreCLR; registers the thread with the GC on Mono.
         self.attach_thread();
@@ -704,8 +709,9 @@ impl Runtime {
     /// read by hand — lazy iterators, LINQ chains, dictionary views.
     ///
     /// Call [`warm_enumerate`](Self::warm_enumerate) once off a cooperative-mode
-    /// thread first; this call must run ON the cooperative (game) thread, like
-    /// any [`method_pointer`](Self::method_pointer) call.
+    /// thread first. On CoreCLR the addresses are only good until the next
+    /// collection, which a thread outside managed code (a Rust thread, a hook
+    /// callback) doesn't hold up: read or use the elements promptly.
     ///
     /// On Mono the returned addresses are live `MonoObject*`s that SGen may move
     /// at the next GC (each step of the walk is a safepoint), so read or pin

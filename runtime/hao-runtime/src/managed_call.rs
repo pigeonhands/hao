@@ -3,7 +3,7 @@
 //!
 //! On CoreCLR, a thread outside managed code goes through the loader's
 //! `[UnmanagedCallersOnly]` invoke helpers, which make the GC transition; a
-//! thread already in cooperative mode (a hook callback) calls the entry point
+//! thread already in cooperative mode (a raw detour) calls the entry point
 //! directly, since it can't re-enter through those helpers. Mono has no such
 //! split here: every call is direct.
 //!

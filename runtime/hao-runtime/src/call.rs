@@ -11,8 +11,10 @@
 //! six integer slots and so cannot pass floating-point arguments at all, but
 //! picks a GC-safe way in from the calling thread's mode (see
 //! [`gc_mode`](crate::gc_mode)). A typed call always calls the pointer directly,
-//! which is only safe on a thread already in cooperative mode (inside a hook
-//! callback) or for methods that neither allocate nor reach a GC safepoint.
+//! which is only safe on a thread already in cooperative mode (inside a raw
+//! detour) or for methods that neither allocate nor reach a GC safepoint. A
+//! [`hook_method`](crate::Runtime::hook_method) callback is not in cooperative
+//! mode: call back through a [`Binding`](crate::Binding) there.
 //!
 //! Marshalled argument/return types: every integer width, `f32`/`f64`, `bool`,
 //! raw pointers, and [`ClrObject`] (a managed object reference held by address).
@@ -69,6 +71,51 @@ impl ClrObject {
     }
 }
 
+/// Which kind of managed value a [`ClrAbi`] type stands for. With the type's
+/// size, this is what [`hook_method`](crate::Runtime::hook_method) compares with
+/// the hooked method's real signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet), repr(u8))]
+pub enum ClrKind {
+    /// An integer, `bool`, `char`, enum or pointer. A pointer-sized one also
+    /// stands for an object or a `ref` by its address.
+    Integer,
+    /// A `float` or `double`.
+    Float,
+    /// An object reference ([`ClrObject`]).
+    Object,
+    /// No value: the `void` return type.
+    Void,
+}
+
+/// A [`ClrAbi`] type's kind and size, as a value.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClrValue {
+    pub(crate) kind: ClrKind,
+    pub(crate) size: usize,
+}
+
+impl ClrValue {
+    pub(crate) const fn of<T: ClrAbi>() -> Self {
+        Self {
+            kind: T::KIND,
+            size: size_of::<T>(),
+        }
+    }
+}
+
+impl std::fmt::Display for ClrValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind {
+            ClrKind::Integer => write!(f, "a {}-byte integer", self.size),
+            ClrKind::Float => write!(f, "a {}-byte float", self.size),
+            ClrKind::Object => f.write_str("an object"),
+            ClrKind::Void => f.write_str("nothing"),
+        }
+    }
+}
+
 /// A Rust type that is passed to or returned from managed code with the same
 /// register representation as the matching managed type, so it can be an argument
 /// or the return type of a typed [`call`](crate::Runtime::call).
@@ -76,33 +123,41 @@ impl ClrObject {
 /// # Safety
 /// Implementors must have the exact size and register class (integer vs.
 /// floating-point vs. pointer) of the managed type they stand in for, so that a
-/// transmuted `extern "C"` function pointer passes them correctly.
-pub unsafe trait ClrAbi: Copy {}
-
-macro_rules! clr_abi {
-    ($($t:ty),* $(,)?) => {$( unsafe impl ClrAbi for $t {} )*};
+/// transmuted `extern "C"` function pointer passes them correctly, and be at
+/// most 8 bytes. [`KIND`](Self::KIND) must name that class.
+///
+/// ```
+/// use hao_runtime::{ClrAbi, ClrKind};
+///
+/// /// `enum Suit : int`, kept as the number managed code uses.
+/// #[repr(transparent)]
+/// #[derive(Clone, Copy)]
+/// struct Suit(i32);
+///
+/// unsafe impl ClrAbi for Suit {
+///     const KIND: ClrKind = ClrKind::Integer;
+/// }
+/// ```
+pub unsafe trait ClrAbi: Copy {
+    /// The kind of managed value this type stands for.
+    const KIND: ClrKind;
 }
 
-// Unit is the void return type; the rest cover the marshalled value kinds.
-clr_abi!(
-    (),
-    bool,
-    i8,
-    u8,
-    i16,
-    u16,
-    i32,
-    u32,
-    i64,
-    u64,
-    isize,
-    usize,
-    f32,
-    f64,
-    ClrObject,
-);
-unsafe impl ClrAbi for *const c_void {}
-unsafe impl ClrAbi for *mut c_void {}
+macro_rules! clr_abi {
+    ($($kind:ident: $($t:ty),*;)*) => {$($(
+        unsafe impl ClrAbi for $t {
+            const KIND: ClrKind = ClrKind::$kind;
+        }
+    )*)*};
+}
+
+clr_abi! {
+    Void: ();
+    Integer: bool, i8, u8, i16, u16, i32, u32, i64, u64, isize, usize,
+        *const c_void, *mut c_void;
+    Float: f32, f64;
+    Object: ClrObject;
+}
 
 /// A tuple of [`ClrAbi`] arguments for a typed [`call`](crate::Runtime::call).
 ///
@@ -116,6 +171,23 @@ pub trait CallArgs {
     /// `code` must be a native-callable pointer to a managed method whose
     /// parameter and return types pass exactly like `Self`'s elements and `R`.
     unsafe fn call<R: ClrAbi>(self, code: usize) -> R;
+
+    /// The kind and size of each argument.
+    #[doc(hidden)]
+    fn values() -> Vec<ClrValue>;
+
+    /// Each argument in the low bytes of its own 8-byte slot.
+    #[doc(hidden)]
+    fn slots(self) -> [u64; 6];
+}
+
+/// `value` in the low bytes of an otherwise zero 8-byte slot.
+fn slot<T: ClrAbi>(value: T) -> u64 {
+    const { assert!(size_of::<T>() <= 8, "a ClrAbi type is at most 8 bytes") };
+    let mut slot = 0u64;
+    // SAFETY: the value fits the slot, which any bytes are valid for.
+    unsafe { (&raw mut slot).cast::<T>().write_unaligned(value) };
+    slot
 }
 
 macro_rules! call_args {
@@ -127,6 +199,19 @@ macro_rules! call_args {
                 let f: extern "C" fn($($t,)*) -> R =
                     unsafe { std::mem::transmute::<usize, extern "C" fn($($t,)*) -> R>(code) };
                 f($($v,)*)
+            }
+
+            fn values() -> Vec<ClrValue> {
+                vec![$(ClrValue::of::<$t>(),)*]
+            }
+
+            #[allow(unused_mut, unused_assignments, unused_variables, non_snake_case)]
+            fn slots(self) -> [u64; 6] {
+                let ($($v,)*) = self;
+                let mut slots = [0; 6];
+                let mut next = slots.iter_mut();
+                $(*next.next().expect("at most six arguments") = slot($v);)*
+                slots
             }
         }
     };
@@ -170,6 +255,18 @@ mod tests {
         let r: ClrObject =
             unsafe { (ClrObject::from_addr(0xABCD),).call(identity_obj as *const () as usize) };
         assert_eq!(r.addr(), 0xABCD);
+    }
+
+    #[test]
+    fn arguments_fill_one_slot_each() {
+        assert_eq!(
+            (-1i32, 1.5f64, true).slots(),
+            [0xFFFF_FFFF, 1.5f64.to_bits(), 1, 0, 0, 0]
+        );
+        assert_eq!(
+            <(ClrObject, f32)>::values(),
+            [ClrValue::of::<ClrObject>(), ClrValue::of::<f32>()]
+        );
     }
 
     #[test]

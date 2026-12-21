@@ -20,12 +20,12 @@ use crate::math::{Vector2, Vector3};
 
 /// A `char_t`, the character type the hosting APIs take. Wide on Windows.
 #[cfg(windows)]
-type CharT = u16;
+pub(crate) type CharT = u16;
 #[cfg(not(windows))]
-type CharT = c_char;
+pub(crate) type CharT = c_char;
 
 /// Encodes a string as a nul-terminated `char_t` array.
-fn wide(value: &str) -> Vec<CharT> {
+pub(crate) fn wide(value: &str) -> Vec<CharT> {
     #[cfg(windows)]
     return value.encode_utf16().chain([0]).collect();
     #[cfg(not(windows))]
@@ -359,6 +359,8 @@ pub(crate) struct CoreClr {
     // method's entry point doesn't change, so each lookup runs once; failures
     // aren't cached (the assembly may load later).
     methods: Mutex<HashMap<MethodKey, usize>>,
+    #[cfg(target_arch = "x86_64")]
+    hook_targets: OnceLock<crate::hook::TargetLookup>,
 }
 
 // The ComponentActivator delegates are thread safe.
@@ -381,6 +383,8 @@ impl CoreClr {
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
             methods: Mutex::new(HashMap::new()),
+            #[cfg(target_arch = "x86_64")]
+            hook_targets: OnceLock::new(),
             _coreclr: Some(coreclr),
         })
     }
@@ -411,12 +415,14 @@ impl CoreClr {
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
             methods: Mutex::new(HashMap::new()),
+            #[cfg(target_arch = "x86_64")]
+            hook_targets: OnceLock::new(),
             _coreclr: None,
         })
     }
 
     /// The `Hao.Loader` helpers, generated with hao and loaded once. Fails on a
-    /// thread inside a hook callback, which can't enter them (see
+    /// thread inside managed code, which can't enter them (see
     /// [`crate::gc_mode`]).
     fn loader(&self) -> Result<&Loader> {
         outside_managed_code("calling a Hao.Loader helper")?;
@@ -777,10 +783,9 @@ impl CoreClr {
     /// and reading the resulting `object[]`.
     ///
     /// Call [`warm_enumerate`](Self::warm_enumerate) once off a cooperative-mode
-    /// thread first; this call itself must run ON the cooperative (game) thread,
-    /// like any [`method_pointer`](Self::method_pointer) call. The returned
-    /// addresses are read while the thread holds the array with no safepoint in
-    /// between, so the GC cannot move it mid-read.
+    /// thread first. On a cooperative-mode thread the array is read with no
+    /// safepoint in between, so the GC can't move it; any other thread enters
+    /// the helper with a GC transition and reads the array straight after.
     pub fn enumerate(&self, obj: usize) -> Result<Vec<usize>> {
         if obj == 0 {
             return Ok(Vec::new());
@@ -788,8 +793,12 @@ impl CoreClr {
         let ptr = *self.enumerate.get().ok_or_else(|| {
             Error::Other("Enumerate not warmed; call warm_enumerate() off the game thread".into())
         })?;
-        let func: Enumerate = unsafe { std::mem::transmute::<usize, Enumerate>(ptr) };
-        let array = unsafe { func(obj) };
+        let array = if crate::gc_mode::is_cooperative() {
+            let func: Enumerate = unsafe { std::mem::transmute::<usize, Enumerate>(ptr) };
+            unsafe { func(obj) }
+        } else {
+            self.invoke(ptr, &[obj as u64])? as usize
+        };
         if array == 0 {
             return Ok(Vec::new());
         }
@@ -860,6 +869,12 @@ impl CoreClr {
         Some(String::from_utf16_lossy(slice))
     }
 
+    /// Where the hook module keeps its lookup helpers.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn hook_targets(&self) -> &OnceLock<crate::hook::TargetLookup> {
+        &self.hook_targets
+    }
+
     /// The .NET major version this runtime was started or attached with.
     pub fn major(&self) -> u16 {
         self.major
@@ -897,15 +912,15 @@ impl CoreClr {
 
 const LOADER: &str = "Hao.Loader";
 
-/// Fails with [`Error::Other`] when the calling thread is inside a hook
-/// callback (cooperative GC mode), where `operation` — which enters managed
+/// Fails with [`Error::Other`] when the calling thread is marked as inside
+/// managed code (cooperative GC mode, in a raw detour), where `operation` — which enters managed
 /// code through an `[UnmanagedCallersOnly]` entry point — would abort the
 /// process instead.
 fn outside_managed_code(operation: &str) -> Result<()> {
     if crate::gc_mode::is_cooperative() {
         return Err(Error::Other(format!(
-            "{operation} is not possible inside a hook callback (the thread is already \
-             in managed code); resolve bindings beforehand with Runtime::resolve_all"
+            "{operation} is not possible inside a raw detour (the thread is already in \
+             managed code); resolve bindings beforehand with Runtime::resolve_all"
         )));
     }
     Ok(())
@@ -941,7 +956,7 @@ fn invoke_slots(args: &[u64]) -> Result<[u64; 6]> {
 /// Reads a null-terminated UTF-16 LE string from a `CoTaskMem`-allocated
 /// pointer and frees the memory.  `Marshal.StringToCoTaskMemUni` always
 /// writes UTF-16 on all platforms.
-fn read_cotask_utf16(ptr: *mut CharT) -> String {
+pub(crate) fn read_cotask_utf16(ptr: *mut CharT) -> String {
     unsafe {
         let mut len = 0usize;
         let base = ptr as *const u16;

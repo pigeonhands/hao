@@ -48,10 +48,13 @@ let runtime = Runtime::mono(&MonoOptions {
   let sum: f64 = runtime.call(add, (2i32, 3.5f64, 1.25f32))?;
   ```
 - `hook_method` (CoreCLR, x86-64) hooks a method that is *already compiled*, by name: it resolves
-  `Ns.Type::Method`, JIT-compiles it, follows the precode to its native body and inline-hooks it
-  with a typed closure that gets the arguments (the instance first for instance methods) and an
-  `Original` for calling the original code — the same ergonomics as
-  [`hao-il2cpp-runtime`](../hao-il2cpp-runtime)'s `method.hook`. This complements the pre-load IL
+  `Ns.Type::Method`, compiles it, finds its native body and patches it to run a typed closure that
+  gets the arguments (the instance first for instance methods) and an `Original` for calling the
+  original code. The closure is checked against the method's real signature, and it is called
+  through a managed stub, like a P/Invoke: it can allocate, call back into managed code and resolve
+  bindings while other threads collect garbage, with its object arguments pinned. An exception from
+  the original goes on to the managed caller. `hook_method_raw` installs a detour with no stub in
+  between, for code that does none of that. This complements the pre-load IL
   rewrite (`rewrite`, the `hook_managed` example), which edits a method before it is ever compiled.
 
   ```rust
@@ -61,11 +64,11 @@ let runtime = Runtime::mono(&MonoOptions {
   )?;
   ```
 - On CoreCLR, `Binding::call*` and `invoke` pick how to enter managed code from the calling
-  thread's GC mode (the `gc_mode` module): from a Rust thread or a P/Invoke callback they go
+  thread's GC mode (the `gc_mode` module): from a Rust thread, a hook or a P/Invoke callback they go
   through `[UnmanagedCallersOnly]` helpers that make the GC transition and report a managed
-  exception as `Error::Managed`; inside a hook callback, already in cooperative mode, they call
-  the method directly. Lookups can't run inside a hook callback, so resolve the bindings a hook
-  or per-frame pump uses beforehand, from outside managed code:
+  exception as `Error::Managed`; inside a raw detour, already in cooperative mode, they call the
+  method directly. Lookups can't run inside a raw detour, so resolve the bindings it uses
+  beforehand:
 
   ```rust
   runtime.resolve_all(&[&GET_NAME, &GET_PARENT])?;
