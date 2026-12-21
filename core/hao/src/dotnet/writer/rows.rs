@@ -77,15 +77,12 @@ macro_rules! row_store {
                 }
             }
 
-            /// Writes the rows of every table to `w`, in table order, and
-            /// returns the `Valid` mask and the row counts the header
-            /// advertises. A count in `row_count_overrides` (keyed by table
-            /// number) replaces the real one in the header (an oversized or
-            /// mismatched count trick); the rows are written as they are.
-            pub(super) fn write_tables(
+            /// The `Valid` mask and the row counts the header advertises. A
+            /// count in `row_count_overrides` (keyed by table number) replaces
+            /// the real one (an oversized or mismatched count trick).
+            pub(super) fn advertised_counts(
                 &self,
                 row_count_overrides: &HashMap<u8, u32>,
-                w: &mut RowWriter,
             ) -> (u64, Vec<u32>) {
                 let mut valid = 0u64;
                 let mut counts = Vec::new();
@@ -100,12 +97,31 @@ macro_rules! row_store {
                         counts.push(advertised);
                     }
                 })*
+                (valid, counts)
+            }
+
+            /// Writes the rows of every table to `w`, in table order.
+            pub(super) fn write_rows(&self, w: &mut RowWriter) {
                 $(
                     for row in &self.$field {
                         row.write_row(w);
                     }
                 )*
-                (valid, counts)
+            }
+
+            /// How many bytes [`write_rows`](Self::write_rows) appends. The
+            /// rows of one table all encode to one size, so it is measured by
+            /// writing a single row of each to the scratch writer `w`.
+            pub(super) fn encoded_len(&self, w: &mut RowWriter) -> usize {
+                let mut total = 0;
+                $(
+                    if let Some(row) = self.$field.first() {
+                        w.buf.clear();
+                        row.write_row(w);
+                        total += w.buf.len() * self.$field.len();
+                    }
+                )*
+                total
             }
         }
 

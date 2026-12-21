@@ -6,11 +6,14 @@
 //! [`write_module_with_image`] reads as the list of phases it drives:
 //! [`resolve_base_image`] → [`locate_content`] → build tables →
 //! [`run_metadata_seam`] → [`assemble_section_data`] → [`patch_cor20`] →
-//! [`assemble_pe_image`] → serialize + sign + image-bytes hooks.
+//! [`assemble_pe_image`] → serialize + sign + image-bytes hooks. The payload is
+//! assembled directly in the code section, and the image is serialized once;
+//! the one field that needs the final file layout is patched afterwards
+//! ([`patch_debug_pointer`]).
 
 use pewter::pe::{
-    coff::ImageFileCharacteristics,
-    definition::{align_up, PEImageDef},
+    coff::{CoffFileHeader, ImageFileCharacteristics},
+    definition::{align_up, pe_checksum, PEImageDef, SectionDefinitions, SectionHeap},
     optional_header::data_directories::ImageDataDirectory,
     sections::cor20::{Cor20Flags, ImageCor20Header},
     sections::debug::{CodeViewPdb70, DebugEntry, DebugType},
@@ -33,10 +36,10 @@ struct ContentLocation {
     section_rva: u32,
 }
 
-/// The assembled `.text` payload plus the RVAs and sizes the COR20 header needs
-/// to point at it (and the reserved strong-name signature slot, if any).
-struct SectionData {
-    data: Vec<u8>,
+/// Where the parts of the assembled `.text` payload are, as the RVAs and sizes
+/// the COR20 header needs to point at them (and the reserved strong-name
+/// signature slot, if any).
+struct SectionLayout {
     metadata_rva: u32,
     metadata_len: u32,
     resources_rva: u32,
@@ -51,9 +54,6 @@ struct SectionData {
 struct DebugPlacement {
     /// RVA of the one-entry `IMAGE_DEBUG_DIRECTORY`.
     dir_rva: u32,
-    /// Offset of that directory within the assembled section payload, so the
-    /// entry's `PointerToRawData` can be patched after layout.
-    dir_offset: usize,
     /// RVA of the `RSDS` blob the entry points at.
     blob_rva: u32,
 }
@@ -94,6 +94,7 @@ pub(crate) fn write_module_and_pdb(
 
     let mut image = resolve_base_image(module, base)?;
     let loc = locate_content(&image)?;
+    clear_old_content(&mut image, &loc)?;
 
     // Preserve RIDs only when asked and when the model still maps cleanly onto
     // the original tables; otherwise fall back to the normal rebuild.
@@ -133,9 +134,11 @@ pub(crate) fn write_module_and_pdb(
     }
     run_metadata_seam(&mut writer, &mut options)?;
 
-    let section = assemble_section_data(&mut writer, loc.section_rva, &options, debug_id.as_ref())?;
+    let section =
+        assemble_section_data(&mut writer, &mut image, &loc, &options, debug_id.as_ref())?;
     patch_cor20(&mut cor20, &mut image, module, &writer, &section)?;
-    assemble_pe_image(&mut image, &loc, &section.data)?;
+    drop(writer);
+    assemble_pe_image(&mut image, &loc)?;
     if let Some(placement) = &section.debug {
         apply_debug_directory(&mut image, placement);
     }
@@ -147,15 +150,12 @@ pub(crate) fn write_module_and_pdb(
         .map_err(HaoError::PeError)?;
     image.strip_certificate();
 
-    // The debug entry's file pointer needs the final layout. Serialize once to
-    // resolve it, patch it into the section data, so the real write below (and
-    // any strong-name re-serialize) carries the correct, hashed value.
-    if let Some(placement) = &section.debug {
-        let probe = image.write_file().map_err(HaoError::PeError)?;
-        patch_debug_pointer(&mut image, &loc, placement, &probe)?;
-    }
-
     let mut bytes = image.write_file().map_err(HaoError::PeError)?;
+    // Before signing, so the signature covers the patched field.
+    if let Some(placement) = &section.debug {
+        patch_debug_pointer(&mut bytes, placement)?;
+    }
+    drop(image);
 
     // Strong-name sign the serialized image (the certificate is stripped and
     // the slot reserved as zero), then let each hook edit the bytes. A hook
@@ -234,6 +234,26 @@ fn locate_content(image: &PEImageDef) -> Result<ContentLocation> {
     })
 }
 
+/// Drops the code section's content after the COR20 header, which the rebuilt
+/// payload replaces.
+fn clear_old_content(image: &mut PEImageDef, loc: &ContentLocation) -> Result<()> {
+    let section = code_section(&mut image.sections, loc)?;
+    section.virtual_size = 0;
+    section.data.resize(loc.content_offset, 0);
+    section.data.shrink_to_fit();
+    Ok(())
+}
+
+/// The section holding the COR20 header, which the payload is written into.
+fn code_section<'i>(
+    sections: &'i mut SectionDefinitions,
+    loc: &ContentLocation,
+) -> Result<&'i mut SectionHeap> {
+    sections
+        .find_rva_mut(loc.cor20_rva as usize)
+        .ok_or_else(|| err("CLR runtime header section disappeared"))
+}
+
 /// The mid-build seam: the metadata rows and heaps are assembled but not yet
 /// serialized. Every registered hook's `on_metadata` runs here, in order, then
 /// the structural validator (unless disabled). Validation defaults on when a
@@ -254,37 +274,62 @@ fn run_metadata_seam(writer: &mut ModuleWriter, options: &mut WriterOptions) -> 
     Ok(())
 }
 
-/// Lays out the `.text` section payload — code, field data, resources, then the
-/// serialized metadata — and reserves a zeroed strong-name signature slot after
-/// it, returning the RVAs/sizes the COR20 header needs.
+/// Appends the payload to the code section — code, field data, resources, then
+/// the serialized metadata — and reserves a zeroed strong-name signature slot
+/// after it, returning the RVAs/sizes the COR20 header needs. Takes the
+/// writer's buffers, releasing each as soon as it is copied.
 fn assemble_section_data(
     writer: &mut ModuleWriter,
-    section_rva: u32,
+    image: &mut PEImageDef,
+    loc: &ContentLocation,
     options: &WriterOptions,
     debug_id: Option<&([u8; 20], String)>,
-) -> Result<SectionData> {
-    let mut data = std::mem::take(&mut writer.code);
+) -> Result<SectionLayout> {
+    /// Room for the alignment gaps, signature slot, debug directory, import
+    /// block and startup stub around the payload proper. Only a hint: the
+    /// section grows if they need more.
+    const TRAILING_CONTENT: usize = 0x1000;
+
+    let section = code_section(&mut image.sections, loc)?;
+    // `content_offset` is 8-aligned, so aligning an offset in the section
+    // aligns it in the payload too.
+    let section_va = section.virtual_address;
+    let data = &mut section.data;
+
+    let code = std::mem::take(&mut writer.code);
+    let field_data = std::mem::take(&mut writer.field_data);
+    let resources = std::mem::take(&mut writer.resources);
+    let metadata = writer.take_metadata();
+    let metadata_len = metadata.len();
+    data.reserve_exact(
+        code.len() + field_data.len() + resources.len() + metadata_len + TRAILING_CONTENT,
+    );
+
+    data.extend_from_slice(&code);
+    drop(code);
     data.resize(align_up(data.len(), 8), 0);
-    data.extend_from_slice(&writer.field_data);
+    data.extend_from_slice(&field_data);
+    drop(field_data);
     data.resize(align_up(data.len(), 8), 0);
 
-    let resources_rva = section_rva + data.len() as u32;
-    let resources_len = writer.resources.len() as u32;
-    data.extend_from_slice(&writer.resources);
+    let resources_rva = section_va + data.len() as u32;
+    let resources_len = resources.len() as u32;
+    data.extend_from_slice(&resources);
+    drop(resources);
     data.resize(align_up(data.len(), 4), 0);
 
-    let metadata = writer.metadata()?;
-    let metadata_rva = section_rva + data.len() as u32;
-    let metadata_len = metadata.len() as u32;
-    data.extend_from_slice(&metadata);
+    let metadata_rva = section_va + data.len() as u32;
+    let metadata_start = data.len();
+    metadata.write_to(data)?;
+    debug_assert_eq!(data.len() - metadata_start, metadata_len);
+    let metadata_len = metadata_len as u32;
 
-    let sign_slot = reserve_sign_slot(&mut data, section_rva, options);
+    let sign_slot = reserve_sign_slot(data, section_va, options);
     let debug = debug_id
-        .map(|(id, path)| place_debug_directory(&mut data, section_rva, id, path))
+        .map(|(id, path)| place_debug_directory(data, section_va, id, path))
         .transpose()?;
 
-    Ok(SectionData {
-        data,
+    Ok(SectionLayout {
         metadata_rva,
         metadata_len,
         resources_rva,
@@ -295,7 +340,7 @@ fn assemble_section_data(
 }
 
 /// Appends a CodeView `RSDS` blob and a one-entry `IMAGE_DEBUG_DIRECTORY` to the
-/// section payload, so a debugger can find the matching Portable PDB. The 20-byte
+/// section, so a debugger can find the matching Portable PDB. The 20-byte
 /// PDB `id` splits into the RSDS GUID (first 16 bytes) and the directory entry's
 /// timestamp (last 4) — the pairing a debugger matches against the `.pdb`. The
 /// entry's version marks it as naming a Portable PDB rather than a Windows one.
@@ -303,7 +348,7 @@ fn assemble_section_data(
 /// once the section's file offset is known.
 fn place_debug_directory(
     data: &mut Vec<u8>,
-    section_rva: u32,
+    section_va: u32,
     id: &[u8; 20],
     path: &str,
 ) -> Result<DebugPlacement> {
@@ -314,12 +359,11 @@ fn place_debug_directory(
     let codeview = CodeViewPdb70::portable_pdb(guid, path);
 
     data.resize(align_up(data.len(), 4), 0);
-    let blob_rva = section_rva + data.len() as u32;
+    let blob_rva = section_va + data.len() as u32;
     data.write(&codeview).map_err(HaoError::PeError)?;
 
     data.resize(align_up(data.len(), 4), 0);
-    let dir_offset = data.len();
-    let dir_rva = section_rva + dir_offset as u32;
+    let dir_rva = section_va + data.len() as u32;
     let entry = DebugEntry {
         time_date_stamp: stamp,
         major_version: DebugEntry::PORTABLE_PDB_MAJOR_VERSION,
@@ -331,11 +375,7 @@ fn place_debug_directory(
     };
     data.write(&entry).map_err(HaoError::PeError)?;
 
-    Ok(DebugPlacement {
-        dir_rva,
-        dir_offset,
-        blob_rva,
-    })
+    Ok(DebugPlacement { dir_rva, blob_rva })
 }
 
 /// Points the PE's debug data directory at the laid-out `IMAGE_DEBUG_DIRECTORY`.
@@ -348,29 +388,29 @@ fn apply_debug_directory(image: &mut PEImageDef, placement: &DebugPlacement) {
     };
 }
 
-/// Fills in the debug entry's `PointerToRawData` by patching the section's own
-/// data (so a later strong-name re-serialize keeps it, and the field stays in
-/// the signed hash). `probe` is a provisional serialization used only to resolve
-/// the RSDS blob's RVA to a file offset.
-fn patch_debug_pointer(
-    image: &mut PEImageDef,
-    loc: &ContentLocation,
-    placement: &DebugPlacement,
-    probe: &[u8],
-) -> Result<()> {
-    let parsed = crate::io::PEFile::parse(probe).map_err(HaoError::PeError)?;
-    let blob_file = parsed
-        .rva_to_offset(placement.blob_rva)
-        .ok_or_else(|| err("debug RSDS blob RVA is unmapped"))? as u32;
+/// Fills in the debug entry's `PointerToRawData` in the serialized image, where
+/// the headers give the file offset of the RSDS blob, and refreshes the PE
+/// checksum if the image carries one.
+fn patch_debug_pointer(bytes: &mut [u8], placement: &DebugPlacement) -> Result<()> {
+    let file = crate::io::PEFile::parse(bytes).map_err(HaoError::PeError)?;
+    let file_offset = |rva: u32| {
+        file.rva_to_offset(rva)
+            .ok_or_else(|| err("debug directory is not mapped from the file"))
+    };
+    let blob = file_offset(placement.blob_rva)? as u32;
+    let field = file_offset(placement.dir_rva)? + DebugEntry::POINTER_TO_RAW_DATA_OFFSET;
+    let has_checksum = file
+        .optional_header
+        .as_ref()
+        .is_some_and(|header| header.windows_specific_fields.check_sum() != 0);
+    // `CheckSum` is 64 bytes into the optional header, which follows the 4-byte
+    // signature and the COFF header.
+    let checksum = file.dos_header.e_lfanew as usize + 4 + CoffFileHeader::SIZE + 64;
 
-    let section = image
-        .sections
-        .find_rva_mut(loc.cor20_rva as usize)
-        .ok_or_else(|| err("CLR runtime header section disappeared"))?;
-    // The entry sits at content_offset + dir_offset in the section.
-    let field = loc.content_offset + placement.dir_offset + DebugEntry::POINTER_TO_RAW_DATA_OFFSET;
-    if field + 4 <= section.data.len() {
-        section.data[field..field + 4].copy_from_slice(&blob_file.to_le_bytes());
+    bytes[field..field + 4].copy_from_slice(&blob.to_le_bytes());
+    if has_checksum {
+        let value = pe_checksum(bytes, checksum);
+        bytes[checksum..checksum + 4].copy_from_slice(&value.to_le_bytes());
     }
     Ok(())
 }
@@ -382,12 +422,12 @@ fn patch_debug_pointer(
 #[cfg(feature = "signing")]
 fn reserve_sign_slot(
     data: &mut Vec<u8>,
-    section_rva: u32,
+    section_va: u32,
     options: &WriterOptions,
 ) -> Option<(u32, u32)> {
     options.signing_key.as_ref().map(|key| {
         data.resize(align_up(data.len(), 4), 0);
-        let rva = section_rva + data.len() as u32;
+        let rva = section_va + data.len() as u32;
         data.resize(data.len() + key.signature_len(), 0);
         (rva, key.signature_len() as u32)
     })
@@ -397,7 +437,7 @@ fn reserve_sign_slot(
 #[cfg(not(feature = "signing"))]
 fn reserve_sign_slot(
     _data: &mut [u8],
-    _section_rva: u32,
+    _section_va: u32,
     _options: &WriterOptions,
 ) -> Option<(u32, u32)> {
     None
@@ -411,7 +451,7 @@ fn patch_cor20(
     image: &mut PEImageDef,
     module: &Module,
     writer: &ModuleWriter,
-    section: &SectionData,
+    section: &SectionLayout,
 ) -> Result<()> {
     cor20.metadata = ImageDataDirectory {
         virtual_address: section.metadata_rva,
@@ -459,10 +499,10 @@ fn patch_cor20(
     Ok(())
 }
 
-/// Splices the assembled payload into the code section, rebuilds the import
-/// directory and entry-point startup stub, pushes any now-overlapping sections
-/// forward, and fixes the affected data directories and `.reloc` relocation.
-fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8]) -> Result<()> {
+/// Rebuilds the import directory and entry-point startup stub after the payload
+/// in the code section, pushes any now-overlapping sections forward, and fixes
+/// the affected data directories and `.reloc` relocation.
+fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation) -> Result<()> {
     let is_pe32_plus = image.optional_header.windows_specific_fields.is_pe32_plus();
     let is_dll = image
         .coff_header
@@ -470,13 +510,7 @@ fn assemble_pe_image(image: &mut PEImageDef, loc: &ContentLocation, data: &[u8])
         .contains(ImageFileCharacteristics::FILE_DLL);
     let entry_size = if is_pe32_plus { 8u32 } else { 4 };
     let original_iat = image.optional_header.data_directories.ita.virtual_address;
-    let section = image
-        .sections
-        .find_rva_mut(loc.cor20_rva as usize)
-        .ok_or_else(|| err("CLR runtime header section disappeared"))?;
-    section.virtual_size = 0;
-    section.data.truncate(loc.content_offset);
-    section.data.extend_from_slice(data);
+    let section = code_section(&mut image.sections, loc)?;
     // Reuse the conventional IAT slot at the section start only when the
     // original image put it there and the COR20 header doesn't share those
     // bytes; otherwise the IAT goes into the rebuilt import block.

@@ -10,12 +10,10 @@
 //! MethodDebugInformation is indexed 1:1 with MethodDef, so this runs after
 //! [`ModuleWriter::build`](super::ModuleWriter::build) has assigned method RIDs.
 
-use std::borrow::Cow;
-
 use uuid::Uuid;
 
 use super::heaps::{BlobHeap, GuidHeap, StringsHeap, UserStringHeap};
-use super::{pad4, serialize_metadata_root, ModuleWriter};
+use super::{write_root_header, write_stream, ModuleWriter};
 use crate::dotnet::il::{body_il_offsets, Document, SequencePoint, SourceSpan};
 use crate::dotnet::signature::encode_compressed_u32;
 use crate::error::{HaoError, Result};
@@ -228,19 +226,24 @@ impl ModuleWriter<'_> {
             pdb.extend_from_slice(&rows.to_le_bytes());
         }
 
-        let version = b"PDB v1.0\0".to_vec();
-        let streams: [(Cow<'_, str>, Vec<u8>); 6] = [
-            (Cow::Borrowed("#Pdb"), pad4(pdb)),
-            (Cow::Borrowed("#~"), pad4(tables)),
-            (Cow::Borrowed("#Strings"), pad4(strings.data.clone())),
-            (Cow::Borrowed("#US"), pad4(user_strings.data.clone())),
-            (Cow::Borrowed("#GUID"), guids.data.clone()),
-            (Cow::Borrowed("#Blob"), pad4(blobs.data.clone())),
+        let streams: [(&str, &[u8]); 6] = [
+            ("#Pdb", &pdb),
+            ("#~", &tables),
+            ("#Strings", &strings.data),
+            ("#US", &user_strings.data),
+            ("#GUID", &guids.data),
+            ("#Blob", &blobs.data),
         ];
-        // `strings`/`user_strings`/`guids`/`blobs` are read above for the header
-        // flags, so clone their buffers here rather than moving them out.
-        let _ = &mut strings;
-        Ok(Some((serialize_metadata_root(&version, &streams), pdb_id)))
+        let mut out = Vec::new();
+        write_root_header(
+            &mut out,
+            "PDB v1.0",
+            &streams.map(|(name, data)| (name, data.len())),
+        );
+        for (_, data) in streams {
+            write_stream(&mut out, data);
+        }
+        Ok(Some((out, pdb_id)))
     }
 }
 
@@ -791,6 +794,53 @@ mod tests {
             "the local's name is in #Strings"
         );
     }
+
+    /// The debug entry's file pointer is filled in after the image (and its
+    /// checksum) is serialized; both must describe the final bytes.
+    #[test]
+    fn debug_file_pointer_and_checksum_match_the_final_image() {
+        use crate::io::PEFile;
+        use pewter::pe::definition::pe_checksum;
+
+        let checksum_offset =
+            |image: &[u8]| u32::from_le_bytes(image[0x3C..0x40].try_into().unwrap()) as usize + 88;
+        let mut base = module_with_body(|e| {
+            e.ret();
+        })
+        .write()
+        .unwrap();
+        // The writer keeps a checksum up to date only if the image had one.
+        let at = checksum_offset(&base);
+        base[at] = 1;
+        let module = Module::from_bytes(&base).unwrap();
+        for method in module.all_methods() {
+            method.get_mut().body = Some(Emitter::build(|e| {
+                e.set_document(Document::new("Points.cs"));
+                e.hidden_sequence_point().ret();
+            }));
+        }
+
+        let image = module
+            .write_with_debug(WriterOptions::default().emit_pdb("Points.pdb"))
+            .unwrap()
+            .pe;
+        let file = PEFile::parse(&image).unwrap();
+        let directory = file
+            .optional_header
+            .as_ref()
+            .unwrap()
+            .data_directories
+            .debug;
+        let entry = file.rva_to_offset(directory.virtual_address).unwrap();
+        let pointer = u32::from_le_bytes(image[entry + 24..entry + 28].try_into().unwrap());
+        assert!(image[pointer as usize..].starts_with(b"RSDS"));
+
+        let at = checksum_offset(&image);
+        let stored = u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+        assert_ne!(stored, 0);
+        assert_eq!(stored, pe_checksum(&image, at));
+    }
+
     /// A module with one static method `M` whose body `build_body` emits.
     fn module_with_body(build_body: impl FnOnce(&mut Emitter)) -> Module {
         let mut module = Module::new("Points", ModuleKind::Dll, TargetRuntime::NetCore(9));

@@ -10,7 +10,7 @@ use crate::dotnet::md::{
 use crate::error::Result;
 
 pub(crate) struct RowWriter<'a> {
-    pub buf: Vec<u8>,
+    pub buf: &'a mut Vec<u8>,
     pub rows: &'a TableRows,
     pub flags: MDStreamFlags,
     pub coded: &'a CodedTokenSizes,
