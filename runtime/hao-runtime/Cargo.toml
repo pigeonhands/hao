@@ -41,6 +41,26 @@ required-features = ["mono"]
 name = "mono_attach"
 required-features = ["mono"]
 
+[[example]]
+name = "call_any_method"
+required-features = ["coreclr"]
+
+[[example]]
+name = "generate_and_call"
+required-features = ["coreclr"]
+
+[[example]]
+name = "hook_managed"
+required-features = ["coreclr"]
+
+[[example]]
+name = "patch_in_memory"
+required-features = ["coreclr"]
+
+[[example]]
+name = "registry_emit"
+required-features = ["coreclr"]
+
 [features]
 default = ["coreclr"]
 coreclr = ["hao"]
