@@ -76,7 +76,7 @@ pub struct Label(pub usize);
 
 /// A metadata token operand, resolved to its entry: the type, field or method
 /// an instruction such as `call`, `ldfld` or `newarr` refers to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum MemberToken {

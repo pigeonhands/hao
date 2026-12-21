@@ -24,8 +24,11 @@
 //! assert_eq!(sig.params.len(), 2);
 //! ```
 
+mod compare;
 mod reader;
 mod writer;
+
+pub use compare::SigComparer;
 
 pub(crate) use reader::{decode_compressed_u32, SignatureReader, StandAloneSig, TokenResolver};
 pub(crate) use writer::{encode_compressed_u32, SignatureWriter, TokenEncoder};
@@ -232,7 +235,7 @@ impl PrimitiveType {
 ///
 /// `int[,]` is rank 2 with no sizes or bounds. Sizes and bounds may cover fewer
 /// dimensions than the rank; the rest are unspecified.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ArrayShape {
     /// Number of dimensions.
@@ -267,7 +270,7 @@ pub struct ArrayShape {
 /// [`Module::corlib_type`](crate::Module::corlib_type) or
 /// [`Module::import_type_from`](crate::Module::import_type_from), then
 /// [`TypeSig::class`] or [`TypeSig::generic_class`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum TypeSig {
@@ -599,7 +602,7 @@ bitflags! {
 /// let to_string = MethodSig::new_instance(TypeSig::STRING, vec![]);
 /// assert!(to_string.has_this());
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct MethodSig {
     /// How it is called: [`Default`](CallingConvention::Default) for managed
@@ -699,7 +702,7 @@ impl MethodSig {
 }
 
 /// A field's signature: just its type.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct FieldSig {
     /// The field's type.
@@ -714,7 +717,7 @@ impl FieldSig {
 }
 
 /// A property's signature: its type and, for indexers, parameter types.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct PropertySig {
     /// Whether it is an instance property.
@@ -763,7 +766,7 @@ impl PropertySig {
 }
 
 /// Signature of a [`MemberRef`](crate::dotnet::entries::MemberRef).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum MemberRefSig {

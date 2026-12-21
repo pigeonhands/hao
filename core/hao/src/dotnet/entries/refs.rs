@@ -11,7 +11,7 @@ use crate::{
 
 /// A type token: a type defined here, one referenced from elsewhere, or a
 /// constructed one. Used for base types, interfaces and attribute/IL operands.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum TypeDefOrRef {
@@ -166,7 +166,7 @@ impl TypeDefOrRef {
 const MAX_SCOPE_DEPTH: usize = 64;
 
 /// Where a [`TypeRef`] is defined.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum ResolutionScope {
@@ -365,7 +365,7 @@ impl EntryName for TypeSpec {
 }
 
 /// The type (or module, or method) a [`MemberRef`] belongs to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum MemberRefParent {
@@ -425,7 +425,7 @@ impl EntryName for MemberRef {
 }
 
 /// A method token: one defined here or one referenced from elsewhere.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[cfg_attr(feature = "reflect", repr(C))]
 pub enum MethodDefOrRef {
