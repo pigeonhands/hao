@@ -325,8 +325,9 @@ impl Instruction {
     }
 
     /// Runs `f` on the signature [`call_sig`](Self::call_sig) would clone,
-    /// borrowed in place.
-    fn with_call_sig<R>(&self, f: impl FnOnce(&MethodSig) -> R) -> Option<R> {
+    /// borrowed in place — no clone when you only need to read it (an arity, a
+    /// return type). `None` if this is not a call.
+    pub fn with_call_sig<R>(&self, f: impl FnOnce(&MethodSig) -> R) -> Option<R> {
         match &self.operand {
             Operand::Token(token) if self.is_call() => token.with_method_sig(f),
             Operand::Sig(sig) if self.opcode == OpCode::Calli => Some(f(sig)),

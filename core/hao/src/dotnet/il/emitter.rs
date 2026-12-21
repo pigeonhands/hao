@@ -68,6 +68,7 @@ enum PendingTarget {
 enum PendingKind {
     Catch(TypeDefOrRef),
     Finally,
+    Fault,
     /// A filter block starting at this label, running up to the handler.
     Filter(EmitLabel),
 }
@@ -484,6 +485,73 @@ impl Emitter {
         self
     }
 
+    /// Emits `try { body } finally { cleanup }`: `cleanup` always runs when the
+    /// `try` block exits, whether normally or by an exception. Execution
+    /// continues after the region either way.
+    pub fn try_finally(
+        &mut self,
+        body: impl FnOnce(&mut Self),
+        cleanup: impl FnOnce(&mut Self),
+    ) -> &mut Self {
+        let (try_start, handler_start, end) = (self.label(), self.label(), self.label());
+        self.mark(try_start);
+        body(self);
+        self.branch(OpCode::Leave, end);
+        self.mark(handler_start);
+        cleanup(self);
+        self.op(OpCode::Endfinally);
+        self.mark(end);
+        self.exception_handler(None, try_start, handler_start, handler_start, end);
+        self
+    }
+
+    /// Emits `try { body } fault { cleanup }`: `cleanup` runs only when the
+    /// `try` block exits by an exception (there is no C# keyword for it). The
+    /// fault handler ends by re-raising, so execution continues after the region
+    /// only on the normal path.
+    pub fn try_fault(
+        &mut self,
+        body: impl FnOnce(&mut Self),
+        cleanup: impl FnOnce(&mut Self),
+    ) -> &mut Self {
+        let (try_start, handler_start, end) = (self.label(), self.label(), self.label());
+        self.mark(try_start);
+        body(self);
+        self.branch(OpCode::Leave, end);
+        self.mark(handler_start);
+        cleanup(self);
+        self.op(OpCode::Endfinally); // `endfault` shares this opcode
+        self.mark(end);
+        self.exception_fault(try_start, handler_start, handler_start, end);
+        self
+    }
+
+    /// Emits `try { body } catch when (filter) { handler }`. The exception is on
+    /// the stack at the start of both `filter` and `handler`; `filter` must
+    /// leave an `int` (non-zero to run the handler), and `endfilter` is emitted
+    /// for it. Both blocks continue after the region.
+    pub fn try_filter(
+        &mut self,
+        body: impl FnOnce(&mut Self),
+        filter: impl FnOnce(&mut Self),
+        handler: impl FnOnce(&mut Self),
+    ) -> &mut Self {
+        let (try_start, filter_start, handler_start, end) =
+            (self.label(), self.label(), self.label(), self.label());
+        self.mark(try_start);
+        body(self);
+        self.branch(OpCode::Leave, end);
+        self.mark(filter_start);
+        filter(self);
+        self.op(OpCode::Endfilter);
+        self.mark(handler_start);
+        handler(self);
+        self.branch(OpCode::Leave, end);
+        self.mark(end);
+        self.exception_filter(try_start, filter_start, filter_start, handler_start, end);
+        self
+    }
+
     /// Appends a branch (`br`, `brtrue`, `beq`, `leave`, ...) to `target`, which
     /// may be marked later.
     ///
@@ -560,6 +628,24 @@ impl Emitter {
         });
     }
 
+    /// Records a `try` region with a `fault` handler, which runs only when the
+    /// region exits by an exception.
+    pub fn exception_fault(
+        &mut self,
+        try_start: EmitLabel,
+        try_end: EmitLabel,
+        handler_start: EmitLabel,
+        handler_end: EmitLabel,
+    ) {
+        self.handlers.push(PendingHandler {
+            kind: PendingKind::Fault,
+            try_start,
+            try_end,
+            handler_start,
+            handler_end,
+        });
+    }
+
     /// Sets the source [`Document`] this body's sequence points and scopes refer
     /// to. Needed for the written debug info to point a debugger at source.
     pub fn set_document(&mut self, document: Document) -> &mut Self {
@@ -610,6 +696,7 @@ impl Emitter {
                 kind: match h.kind {
                     PendingKind::Catch(ty) => HandlerKind::Catch(ty),
                     PendingKind::Finally => HandlerKind::Finally,
+                    PendingKind::Fault => HandlerKind::Fault,
                     PendingKind::Filter(start) => HandlerKind::Filter(resolve(start)),
                 },
                 try_start: resolve(h.try_start),
@@ -680,6 +767,72 @@ mod tests {
         assert_eq!(h.kind, HandlerKind::Filter(Label(2)));
         assert_eq!((h.try_start, h.try_end), (Label(0), Label(2)));
         assert_eq!((h.handler_start, h.handler_end), (Label(5), Label(7)));
+    }
+
+    #[test]
+    fn try_finally_records_a_finally_region() {
+        let body = Emitter::build(|e| {
+            e.try_finally(
+                |e| {
+                    e.op(OpCode::Nop);
+                },
+                |e| {
+                    e.op(OpCode::Nop);
+                },
+            );
+            e.op(OpCode::Ret);
+        });
+        let [h] = body.exception_handlers.as_slice() else {
+            panic!("one region");
+        };
+        assert_eq!(h.kind, HandlerKind::Finally);
+        // try is [start, handler_start); handler is [handler_start, end).
+        assert_eq!(h.try_end, h.handler_start);
+        assert!(h.try_start.0 < h.handler_start.0 && h.handler_start.0 < h.handler_end.0);
+    }
+
+    #[test]
+    fn try_fault_records_a_fault_region() {
+        let body = Emitter::build(|e| {
+            e.try_fault(
+                |e| {
+                    e.op(OpCode::Nop);
+                },
+                |e| {
+                    e.op(OpCode::Nop);
+                },
+            );
+            e.op(OpCode::Ret);
+        });
+        let [h] = body.exception_handlers.as_slice() else {
+            panic!("one region");
+        };
+        assert_eq!(h.kind, HandlerKind::Fault);
+        assert_eq!(h.try_end, h.handler_start);
+    }
+
+    #[test]
+    fn try_filter_records_a_filtered_region() {
+        let body = Emitter::build(|e| {
+            e.try_filter(
+                |e| {
+                    e.op(OpCode::Nop);
+                },
+                |e| {
+                    e.pop().ldc_i4(1);
+                },
+                |e| {
+                    e.pop();
+                },
+            );
+            e.op(OpCode::Ret);
+        });
+        let [h] = body.exception_handlers.as_slice() else {
+            panic!("one region");
+        };
+        // The filter starts where the try ends.
+        assert_eq!(h.kind, HandlerKind::Filter(h.try_end));
+        assert!(h.try_end.0 < h.handler_start.0);
     }
 
     #[test]

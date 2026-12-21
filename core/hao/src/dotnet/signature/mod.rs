@@ -389,6 +389,17 @@ impl TypeSig {
         Self::Ptr(Box::new(element))
     }
 
+    /// A managed reference, `ref element` (also `in` / `out`).
+    pub fn by_ref(element: TypeSig) -> Self {
+        Self::ByRef(Box::new(element))
+    }
+
+    /// A pinned local, `element` that the GC will not move. Only valid on a
+    /// local's type.
+    pub fn pinned(element: TypeSig) -> Self {
+        Self::Pinned(Box::new(element))
+    }
+
     /// A single-dimension, zero-based array, `element[]`.
     pub fn sz_array(element: TypeSig) -> Self {
         Self::SzArray(Box::new(element))
@@ -1096,5 +1107,17 @@ mod tests {
             TypeSig::Modified { required: true, .. }
         ));
         assert_eq!(write_method(&sig, &mut tokens), blob);
+    }
+
+    #[test]
+    fn by_ref_and_pinned_wrap_their_element() {
+        assert_eq!(
+            TypeSig::by_ref(TypeSig::INT32),
+            TypeSig::ByRef(Box::new(TypeSig::INT32))
+        );
+        assert_eq!(
+            TypeSig::pinned(TypeSig::OBJECT),
+            TypeSig::Pinned(Box::new(TypeSig::OBJECT))
+        );
     }
 }

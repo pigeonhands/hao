@@ -188,11 +188,53 @@ impl MethodBody {
     pub fn position(&self, f: impl Fn(&Instruction) -> bool) -> Option<usize> {
         self.instructions.iter().position(f)
     }
+
+    /// The IL byte offset of each instruction, in order — the offset of
+    /// instruction `i` is `il_offsets()[i]`, so the result has one entry per
+    /// instruction. The same offsets the writer encodes and that branch targets
+    /// and debug info are keyed by.
+    pub fn il_offsets(&self) -> Vec<u32> {
+        // `instruction_offsets` appends the total code size; drop it so the
+        // result lines up one-to-one with the instructions.
+        let mut offsets = instruction_offsets(&self.instructions);
+        offsets.truncate(self.instructions.len());
+        offsets
+    }
+
+    /// The index of the instruction that begins at IL byte `offset`, or `None`
+    /// if no instruction starts exactly there (e.g. `offset` is mid-instruction
+    /// or past the end). Useful for following a raw branch target or a PDB
+    /// sequence point back to an instruction.
+    pub fn instruction_at_offset(&self, offset: u32) -> Option<usize> {
+        self.il_offsets().binary_search(&offset).ok()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offsets_map_instructions_to_their_il_bytes() {
+        // A 5-byte `ldc.i4 1000` (no short form) so there is a gap to test.
+        let body = MethodBody {
+            instructions: vec![
+                Instruction::new(OpCode::Ldc_I4, Operand::Int32(1000)),
+                Instruction::ret(),
+            ],
+            ..Default::default()
+        };
+        let offsets = body.il_offsets();
+        // One entry per instruction: the 5-byte load, then `ret`.
+        assert_eq!(offsets, vec![0, 5]);
+        // Each instruction is found at its own offset.
+        for (index, &offset) in offsets.iter().enumerate() {
+            assert_eq!(body.instruction_at_offset(offset), Some(index));
+        }
+        // Inside the load, and the end-of-code offset, resolve to nothing.
+        assert_eq!(body.instruction_at_offset(2), None);
+        assert_eq!(body.instruction_at_offset(6), None);
+    }
 
     #[test]
     fn postfix_runs_before_every_return() {
