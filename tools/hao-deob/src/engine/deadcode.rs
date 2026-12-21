@@ -32,10 +32,11 @@ use std::collections::HashSet;
 
 use hao::dotnet::entries::TypeDefOrRef;
 use hao::dotnet::entries::{
-    CAValue, CustomAttribute, CustomAttributeCtor, Entry, GenericParam, MethodDefOrRef, TypeDef,
+    CAValue, CustomAttribute, CustomAttributeCtor, Entry, GenericParam, MemberRef, MethodDefOrRef,
+    TypeDef,
 };
 use hao::dotnet::il::{HandlerKind, MemberToken};
-use hao::dotnet::signature::{MethodSig, TypeSig};
+use hao::dotnet::signature::{MemberRefSig, MethodSig, TypeSig};
 use hao::prelude::well_known::SystemRuntimeCompilerServicesType;
 use hao::Module;
 
@@ -337,36 +338,42 @@ fn push_token(tok: &MemberToken, out: &mut Vec<Entry<TypeDef>>) {
                 push_sig(arg, out);
             }
         }
-        _ => {}
+        MemberToken::MemberRef(member) => push_member_ref(member, out),
+        MemberToken::TypeRef(_) | MemberToken::Field(_) | MemberToken::Method(_) => {}
     }
     if let Some(tdr) = tok.declaring_type() {
         push_tdr(&tdr, out);
     }
 }
 
-/// Pushes the in-module type a [`TypeDefOrRef`] resolves to (unwrapping a
-/// type-spec), if it is defined in this module.
+/// Pushes the in-module types a [`TypeDefOrRef`] names, a type-spec's generic
+/// arguments included.
 fn push_tdr(tdr: &TypeDefOrRef, out: &mut Vec<Entry<TypeDef>>) {
     match tdr {
         TypeDefOrRef::TypeDef(t) => out.push(t.clone()),
-        TypeDefOrRef::TypeSpec(ts) => {
-            if let Some(inner) = ts.get().signature.type_def_or_ref() {
-                push_tdr(inner, out);
-            }
-        }
+        TypeDefOrRef::TypeSpec(ts) => push_sig(&ts.get().signature, out),
         TypeDefOrRef::TypeRef(_) => {}
     }
 }
 
-/// Pushes the declaring in-module type of a method def-or-ref.
+/// Pushes the in-module types a member reference names: in its parent and its
+/// signature.
+fn push_member_ref(member: &Entry<MemberRef>, out: &mut Vec<Entry<TypeDef>>) {
+    let member = member.get();
+    if let Some(parent) = member.parent.as_type() {
+        push_tdr(&parent, out);
+    }
+    match &member.signature {
+        MemberRefSig::Method(sig) => push_method_sig(sig, out),
+        MemberRefSig::Field(sig) => push_sig(&sig.ty, out),
+    }
+}
+
+/// Pushes the in-module types a method def-or-ref names.
 fn push_mdor(mdor: &MethodDefOrRef, out: &mut Vec<Entry<TypeDef>>) {
     match mdor {
         MethodDefOrRef::Method(m) => out.extend(m.get().declaring_type.upgrade()),
-        MethodDefOrRef::MemberRef(mr) => {
-            if let Some(tdr) = mr.get().parent.as_type() {
-                push_tdr(&tdr, out);
-            }
-        }
+        MethodDefOrRef::MemberRef(member) => push_member_ref(member, out),
     }
 }
 
@@ -410,11 +417,11 @@ fn push_sig(sig: &TypeSig, out: &mut Vec<Entry<TypeDef>>) {
 mod tests {
     use super::*;
     use hao::dotnet::entries::{
-        CustomAttributeValue, Event, GenericParamConstraint, Param, Property,
+        CustomAttributeValue, Event, GenericParamConstraint, Param, Property, TypeSpec,
     };
     use hao::dotnet::il::{Emitter, Instruction, OpCode, Operand};
     use hao::dotnet::signature::PropertySig;
-    use hao::prelude::well_known::SystemType;
+    use hao::prelude::well_known::{SystemCollectionsGenericType, SystemType};
     use hao::prelude::*;
 
     fn has_type(module: &Module, name: &str) -> bool {
@@ -761,6 +768,52 @@ mod tests {
             .push(GenericParamConstraint::new(TypeDefOrRef::TypeDef(dead)));
         method.add_generic_param(param);
         assert_kept(module, "generic constraint");
+    }
+
+    /// `class P : LinkedList<Dead>`: `Dead` is only an argument of the base type.
+    #[test]
+    fn keeps_a_base_type_generic_argument() {
+        let (mut module, dead, program) = module_with_unreferenced_helper();
+        let list = module
+            .import_well_known_type(SystemCollectionsGenericType::LinkedList_1)
+            .unwrap();
+        let base = Entry::new(TypeSpec {
+            signature: TypeSig::generic_class(
+                list,
+                vec![TypeSig::Class(TypeDefOrRef::TypeDef(dead))],
+            ),
+            custom_attributes: Vec::new(),
+        });
+        program.get_mut().extends = Some(TypeDefOrRef::TypeSpec(base));
+        assert_kept(module, "a base type's generic argument");
+    }
+
+    /// `Object.M(Dead)`: `Dead` is only in the reference's signature.
+    #[test]
+    fn keeps_a_type_in_a_member_reference_signature() {
+        let (mut module, dead, program) = module_with_unreferenced_helper();
+        let object = module.corlib_type(SystemType::Object).unwrap();
+        let TypeDefOrRef::TypeRef(object) = object else {
+            panic!("corlib types are references");
+        };
+        let method = Entry::new(MemberRef {
+            parent: MemberRefParent::TypeRef(object),
+            name: "M".into(),
+            signature: MemberRefSig::Method(MethodSig::new_static(
+                TypeSig::VOID,
+                vec![TypeSig::Class(TypeDefOrRef::TypeDef(dead))],
+            )),
+            custom_attributes: Vec::new(),
+        });
+        program.add_method(void_method("Calls").with_body(Emitter::build(|e| {
+            e.op(OpCode::Ldnull)
+                .emit(Instruction::new(
+                    OpCode::Call,
+                    Operand::Token(MemberToken::MemberRef(method)),
+                ))
+                .ret();
+        })));
+        assert_kept(module, "a member reference's signature");
     }
 
     #[test]
