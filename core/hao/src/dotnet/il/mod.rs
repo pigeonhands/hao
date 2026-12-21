@@ -32,6 +32,7 @@
 
 mod analysis;
 pub mod callchain;
+pub mod cfg;
 mod constant;
 pub mod debug;
 mod emit;
@@ -45,6 +46,7 @@ pub use crate::callchain;
 pub use crate::managed_body;
 pub use analysis::CallArg;
 pub use callchain::ChainImports;
+pub use cfg::BlockGraph;
 pub use constant::Const;
 pub use debug::{
     CustomDebugInformationKind, Document, DocumentHash, DocumentLanguage, HashAlgorithm,
