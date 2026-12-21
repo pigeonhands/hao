@@ -34,6 +34,9 @@ mod framework;
 mod method;
 pub use method::*;
 
+mod number_methods;
+pub use number_methods::*;
+
 mod reflection_emit_methods;
 mod runtime_methods;
 mod value_methods;
