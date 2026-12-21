@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 
 use hao::dotnet::il::cfg::{BlockGraph, BlockId};
-use hao::dotnet::il::{Const, Instruction, OpCode, Operand};
+use hao::dotnet::il::{Const, Instruction, OpCode, SlotAccess};
 use hao::dotnet::signature::TypeSig;
 
 use crate::pipeline::{Context, Protection};
@@ -248,7 +248,7 @@ fn find_sites(
         let op = instrs[k].opcode;
         let la = &instrs[k - 2];
         let lb = &instrs[k - 1];
-        let both_pure = is_pure_load(la.opcode) && is_pure_load(lb.opcode);
+        let both_pure = is_pure_load(la) && is_pure_load(lb);
         let eligible = both_pure
             && match op {
                 OpCode::Add | OpCode::Sub => {
@@ -284,31 +284,22 @@ fn written_in_block(instrs: &[Instruction]) -> (Vec<u16>, Vec<u16>) {
     (args, locals)
 }
 
-/// The argument index a store-argument opcode targets, if it is one.
+/// The argument index a store-argument opcode targets, if it is one (`starg`
+/// in any encoding).
 fn store_arg_index(instr: &Instruction) -> Option<u16> {
-    match instr.opcode {
-        OpCode::Starg | OpCode::Starg_S => match instr.operand {
-            Operand::Arg(i) => Some(i),
-            _ => None,
-        },
+    match instr.arg_access() {
+        Some((SlotAccess::Store, index)) => Some(index),
         _ => None,
     }
 }
 
-/// The local index a store-local opcode targets, if it is one.
+/// The local index a store-local opcode targets, if it is one (`stloc` in any
+/// encoding).
 fn store_local_index(instr: &Instruction) -> Option<u16> {
-    use OpCode::*;
-    Some(match instr.opcode {
-        Stloc_0 => 0,
-        Stloc_1 => 1,
-        Stloc_2 => 2,
-        Stloc_3 => 3,
-        Stloc | Stloc_S => match instr.operand {
-            Operand::Local(i) => i,
-            _ => return None,
-        },
-        _ => return None,
-    })
+    match instr.local_access() {
+        Some((SlotAccess::Store, index)) => Some(index),
+        _ => None,
+    }
 }
 
 /// Lowers a straight-line pure stack program to three-address steps, allocating
@@ -326,7 +317,7 @@ fn lower(program: &[Instruction], next_temp: &mut u16) -> (Vec<Step>, u16) {
     for insn in program {
         if let Some(Const::I4(v)) = insn.const_value() {
             stack.push(Src::Const(v));
-        } else if is_pure_load(insn.opcode) {
+        } else if is_pure_load(insn) {
             stack.push(Src::Load(insn.clone()));
         } else if insn.opcode == OpCode::Not {
             let x = stack.pop().expect("unary operand");

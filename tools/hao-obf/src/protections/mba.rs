@@ -32,7 +32,7 @@
 //! Refs: Zhou et al. (WISA'07); OLLVM instruction substitution; the identities are
 //! the standard carry/borrow forms (Warren, *Hacker's Delight*).
 
-use hao::dotnet::il::{Instruction, OpCode, Operand};
+use hao::dotnet::il::{Instruction, OpCode, SlotAccess};
 use hao::dotnet::signature::{PrimitiveType, TypeSig};
 
 use crate::pipeline::{Context, Protection};
@@ -90,8 +90,8 @@ impl Protection for Mba {
                     // required.
                     OpCode::Or | OpCode::And | OpCode::Xor => {
                         i >= 2
-                            && is_pure_load(body.instructions[i - 2].opcode)
-                            && is_pure_load(body.instructions[i - 1].opcode)
+                            && is_pure_load(&body.instructions[i - 2])
+                            && is_pure_load(&body.instructions[i - 1])
                     }
                     _ => false,
                 };
@@ -180,25 +180,25 @@ pub(crate) fn expansions(
     }
 }
 
-/// Whether `op` is a side-effect-free, idempotent value load, so it can be
-/// re-emitted to duplicate an operand.
-pub(crate) fn is_pure_load(op: OpCode) -> bool {
+/// Whether `instr` is a side-effect-free, idempotent value load, so it can be
+/// re-emitted to duplicate an operand: an argument or local *load* (in any
+/// encoding) or an `int32` constant. Address loads (`ldloca`/`ldarga`), wider
+/// and floating constants, and `ldnull`/`ldstr` are excluded — the MBA
+/// identities splice `ldc.i4` constants and are only valid on int32-stack
+/// operands.
+pub(crate) fn is_pure_load(instr: &Instruction) -> bool {
+    matches!(instr.arg_access(), Some((SlotAccess::Load, _)))
+        || matches!(instr.local_access(), Some((SlotAccess::Load, _)))
+        || loads_int32_constant(instr.opcode)
+}
+
+/// Whether `op` pushes an `int32` constant carried by the instruction: an
+/// `ldc.i4` in any form.
+fn loads_int32_constant(op: OpCode) -> bool {
     use OpCode::*;
     matches!(
         op,
-        Ldarg_0
-            | Ldarg_1
-            | Ldarg_2
-            | Ldarg_3
-            | Ldarg
-            | Ldarg_S
-            | Ldloc_0
-            | Ldloc_1
-            | Ldloc_2
-            | Ldloc_3
-            | Ldloc
-            | Ldloc_S
-            | Ldc_I4
+        Ldc_I4
             | Ldc_I4_S
             | Ldc_I4_0
             | Ldc_I4_1
@@ -223,60 +223,42 @@ pub(crate) fn loads_integer(
     params: &[TypeSig],
     locals: &[TypeSig],
 ) -> bool {
-    use OpCode::*;
-    match instr.opcode {
-        Ldc_I4 | Ldc_I4_S | Ldc_I4_0 | Ldc_I4_1 | Ldc_I4_2 | Ldc_I4_3 | Ldc_I4_4 | Ldc_I4_5
-        | Ldc_I4_6 | Ldc_I4_7 | Ldc_I4_8 | Ldc_I4_M1 => true,
-        _ => {
-            if let Some(idx) = arg_index(instr) {
-                // `ldarg.0` is `this` in an instance method; parameters follow it.
-                let param = if has_this {
-                    (idx as usize).checked_sub(1)
-                } else {
-                    Some(idx as usize)
-                };
-                param
-                    .and_then(|p| params.get(p))
-                    .is_some_and(is_integer_sig)
-            } else if let Some(idx) = local_index(instr) {
-                locals.get(idx as usize).is_some_and(is_integer_sig)
-            } else {
-                false
-            }
-        }
+    if loads_int32_constant(instr.opcode) {
+        return true;
+    }
+    if let Some(idx) = arg_index(instr) {
+        // `ldarg.0` is `this` in an instance method; parameters follow it.
+        let param = if has_this {
+            (idx as usize).checked_sub(1)
+        } else {
+            Some(idx as usize)
+        };
+        param
+            .and_then(|p| params.get(p))
+            .is_some_and(is_integer_sig)
+    } else if let Some(idx) = local_index(instr) {
+        locals.get(idx as usize).is_some_and(is_integer_sig)
+    } else {
+        false
     }
 }
 
-/// The argument index a load-argument opcode refers to, if it is one.
+/// The argument index a load-argument opcode refers to, if it is one (any
+/// `ldarg` encoding; not `starg`/`ldarga`).
 pub(crate) fn arg_index(instr: &Instruction) -> Option<u16> {
-    use OpCode::*;
-    Some(match instr.opcode {
-        Ldarg_0 => 0,
-        Ldarg_1 => 1,
-        Ldarg_2 => 2,
-        Ldarg_3 => 3,
-        Ldarg | Ldarg_S => match instr.operand {
-            Operand::Arg(i) => i,
-            _ => return None,
-        },
-        _ => return None,
-    })
+    match instr.arg_access() {
+        Some((SlotAccess::Load, index)) => Some(index),
+        _ => None,
+    }
 }
 
-/// The local index a load-local opcode refers to, if it is one.
+/// The local index a load-local opcode refers to, if it is one (any `ldloc`
+/// encoding; not `stloc`/`ldloca`).
 pub(crate) fn local_index(instr: &Instruction) -> Option<u16> {
-    use OpCode::*;
-    Some(match instr.opcode {
-        Ldloc_0 => 0,
-        Ldloc_1 => 1,
-        Ldloc_2 => 2,
-        Ldloc_3 => 3,
-        Ldloc | Ldloc_S => match instr.operand {
-            Operand::Local(i) => i,
-            _ => return None,
-        },
-        _ => return None,
-    })
+    match instr.local_access() {
+        Some((SlotAccess::Load, index)) => Some(index),
+        _ => None,
+    }
 }
 
 /// Whether a signature type is an integer that lives on the IL stack as
