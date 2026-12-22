@@ -351,36 +351,46 @@ fn loaded_coreclr() -> Option<&'static native::Library> {
 }
 
 fn hook_coreclr_init() {
-    if INIT_HOOKED.swap(true, Ordering::SeqCst) {
+    once_until_it_succeeds(&INIT_HOOKED, || {
+        let lib = loaded_coreclr().ok_or_else(|| format!("{CORECLR} is not loaded"))?;
+        let init = unsafe { lib.get::<CoreclrInitialize>(c"coreclr_initialize") };
+        let create = unsafe { lib.get::<CoreclrCreateDelegate>(c"coreclr_create_delegate") };
+        let (Ok(init), Ok(create)) = (init, create) else {
+            return Err(format!(
+                "coreclr_initialize or coreclr_create_delegate not found in {CORECLR}"
+            ));
+        };
+        let init_addr = NonNull::new((*init) as usize as *mut c_void)
+            .ok_or("coreclr_initialize resolved to a null address")?;
+        CREATE_DELEGATE.store((*create) as usize, Ordering::SeqCst);
+
+        tracing::info!("hooking coreclr_initialize");
+        unsafe {
+            hooking::detour_raw(
+                init_addr,
+                detour_address(coreclr_init_detour as *const ()),
+                Some(&CORECLR_INITIALIZE),
+            )
+        }
+        .map_err(|e| format!("{e:?}"))?
+        .leak();
+        Ok(())
+    });
+}
+
+/// Runs `attempt` unless `done` says an earlier attempt succeeded or one is
+/// under way, and leaves `done` set only if it succeeds: a failed attempt can
+/// be made again, e.g. when a later library load turns out to be the runtime.
+fn once_until_it_succeeds(
+    done: &AtomicBool,
+    attempt: impl FnOnce() -> std::result::Result<(), String>,
+) {
+    if done.swap(true, Ordering::SeqCst) {
         return;
     }
-    let Some(lib) = loaded_coreclr() else {
-        tracing::error!("{CORECLR} is not loaded, not hooking coreclr_initialize");
-        INIT_HOOKED.store(false, Ordering::SeqCst);
-        return;
-    };
-    let init = unsafe { lib.get::<CoreclrInitialize>(c"coreclr_initialize") };
-    let create = unsafe { lib.get::<CoreclrCreateDelegate>(c"coreclr_create_delegate") };
-    let (Ok(init), Ok(create)) = (init, create) else {
-        tracing::error!("coreclr_initialize or coreclr_create_delegate not found in {CORECLR}");
-        return;
-    };
-    let Some(init_addr) = NonNull::new((*init) as usize as *mut c_void) else {
-        tracing::error!("coreclr_initialize resolved to a null address");
-        return;
-    };
-    CREATE_DELEGATE.store((*create) as usize, Ordering::SeqCst);
-
-    tracing::info!("hooking coreclr_initialize");
-    match unsafe {
-        hooking::detour_raw(
-            init_addr,
-            detour_address(coreclr_init_detour as *const ()),
-            Some(&CORECLR_INITIALIZE),
-        )
-    } {
-        Ok(hook) => hook.leak(),
-        Err(e) => tracing::error!("hooking coreclr_initialize failed: {e:?}"),
+    if let Err(error) = attempt() {
+        tracing::error!("not hooking coreclr_initialize: {error}");
+        done.store(false, Ordering::SeqCst);
     }
 }
 
@@ -693,5 +703,33 @@ mod tests {
         };
         assert!(Library::loaded(NAME).is_ok(), "{NAME} is loaded");
         drop(loaded);
+    }
+}
+
+#[cfg(test)]
+mod hook_attempt_tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::once_until_it_succeeds;
+
+    #[test]
+    fn a_failed_attempt_can_be_made_again() {
+        let done = AtomicBool::new(false);
+        let mut attempts = 0;
+        once_until_it_succeeds(&done, || {
+            attempts += 1;
+            Err("the export is missing".into())
+        });
+        assert!(!done.load(Ordering::SeqCst));
+        once_until_it_succeeds(&done, || {
+            attempts += 1;
+            Ok(())
+        });
+        assert!(done.load(Ordering::SeqCst));
+        once_until_it_succeeds(&done, || {
+            attempts += 1;
+            Ok(())
+        });
+        assert_eq!(attempts, 2, "nothing is attempted after a success");
     }
 }
