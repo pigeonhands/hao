@@ -134,7 +134,8 @@ let body = Emitter::build(|e| {
 assert_eq!(eval(&body, &[Value::I32(5)]), Some(Value::I32(10))); // 0+1+2+3+4
 ```
 
-[`Run`] is the configurable form: a target (`Run::method` or `Run::body`), then any of `args`,
+[`Run`] is the configurable form: a target (`Run::method`, `Run::body`, or `Run::body_of` for a
+body run as a given method's, whose declaring type it then uses and initializes), then any of `args`,
 `instantiation`, `statics` and `options`, then how to end. `value()` gives the value or `None`,
 `explained()` the value or a `VmError` saying why there is none, `reported()` the value with
 the full `VmReport`, and `explained_with_report()` both the value or its `VmError` and the

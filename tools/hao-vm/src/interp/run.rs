@@ -12,7 +12,8 @@ use crate::purity::Purity;
 use crate::value::Value;
 use crate::vm::OnMissing;
 
-/// A run of a method or a bare body: what to run, with which arguments,
+/// A run of a method or a body ([on its own](Run::body) or
+/// [as a method's](Run::body_of)): what to run, with which arguments,
 /// against which static store and under which options. Everything but the
 /// target has a default, and one of four methods starts it:
 ///
@@ -55,6 +56,7 @@ pub struct Run<'a> {
 enum Target<'a> {
     Method(&'a Entry<Method>),
     Body(&'a MethodBody),
+    BodyOf(&'a Entry<Method>, &'a MethodBody),
 }
 
 impl<'a> Run<'a> {
@@ -72,6 +74,46 @@ impl<'a> Run<'a> {
     /// it computes then replaces a call without dropping a write.
     pub fn body(body: &'a MethodBody) -> Self {
         Self::of(Target::Body(body))
+    }
+
+    /// A run of `body` as the body of `method`: a body held apart from its
+    /// method (a copy being rewritten, say) that runs in the method's place.
+    ///
+    /// The frame is the method's, as a callee's is. Its declaring type is
+    /// [used](crate::StaticsUsed::types), and initialized first when the run
+    /// [initializes types](VmOptions::init_types); its arguments are passed
+    /// as its signature says; and it is the method a
+    /// [`StopSite`](crate::StopSite) and a debugger name. `method`'s own
+    /// body is what a call back to it runs.
+    ///
+    /// What the run may do with statics is what a bare [`body`](Self::body)
+    /// may: nothing without a [store](Self::statics).
+    ///
+    /// ```
+    /// use hao::dotnet::il::Emitter;
+    /// use hao::prelude::*;
+    /// use hao_vm::{Run, Value, VmOptions};
+    ///
+    /// // static class Holder { static int One() => 1; }
+    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let holder = module.add_static_class("Demo", "Holder").unwrap();
+    /// let body = Emitter::build(|e| {
+    ///     e.ldc_i4(1).ret();
+    /// });
+    /// let signature = MethodSig::new_static(TypeSig::INT32, vec![]);
+    /// let one = holder.add_method(Method::public_static("One", signature).with_body(body.clone()));
+    ///
+    /// let options = VmOptions { record_statics: true, ..VmOptions::default() };
+    /// let (value, report) = Run::body_of(&one, &body).options(options).reported().unwrap();
+    /// assert_eq!(value, Some(Value::I32(1)));
+    /// assert_eq!(report.statics.unwrap().types[0].ty, holder);
+    ///
+    /// // The body alone belongs to no type.
+    /// let (_, report) = Run::body(&body).options(options).reported().unwrap();
+    /// assert!(report.statics.unwrap().types.is_empty());
+    /// ```
+    pub fn body_of(method: &'a Entry<Method>, body: &'a MethodBody) -> Self {
+        Self::of(Target::BodyOf(method, body))
     }
 
     fn of(target: Target<'a>) -> Self {
@@ -188,22 +230,23 @@ impl<'a> Run<'a> {
         } = self;
         // The body stays borrowed from the method for the whole run.
         let guard;
-        let (method, body) = match target {
+        let (method, body, has_own_store) = match target {
             Target::Method(method) => {
                 guard = method.get();
                 let body = guard.body.as_ref().ok_or(VmError::NotInterpretable)?;
-                (Some(method), body)
+                (Some(method), body, true)
             }
-            Target::Body(body) => (None, body),
+            Target::Body(body) => (None, body, false),
+            Target::BodyOf(method, body) => (Some(method), body, false),
         };
-        let allow_statics = method.is_some() || statics.is_some();
-        let runnable = interpretable(body, allow_statics, options.host.external);
+        // A body with no store has nowhere to keep a static write, so it
+        // may not name a static, and a write made anywhere in the run costs
+        // it its value.
+        let keeps_statics = has_own_store || statics.is_some();
+        let runnable = interpretable(body, keeps_statics, options.host.external);
         if !runnable {
             return Err(VmError::NotInterpretable);
         }
-        // A bare body with no store has nowhere to keep a static write, so
-        // one made anywhere in the run costs it its value.
-        let keeps_statics = method.is_some() || statics.is_some();
         let guard = match options.purity {
             Purity::ArgumentsOnly => Some(crate::provenance::guard_run(true)),
             Purity::Permissive | Purity::Strict => {

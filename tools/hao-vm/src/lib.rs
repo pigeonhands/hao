@@ -36,7 +36,8 @@
 //! # Running
 //!
 //! [`Run::method`] targets a method of a loaded or built [`hao::Module`],
-//! [`Run::body`] a bare body. Before it starts, a run takes its
+//! [`Run::body`] a bare body, [`Run::body_of`] a body run as a given
+//! method's. Before it starts, a run takes its
 //! [arguments](Run::args), a [`StaticStore`](Run::statics) that keeps static
 //! fields from one run to the next, [`VmOptions`](Run::options), the
 //! [type arguments](Run::instantiation) of a generic method, and a

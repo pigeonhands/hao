@@ -376,3 +376,122 @@ fn a_type_says_how_it_was_used() {
         [app_entered, ("Counter".to_owned(), entered_and_accessed)]
     );
 }
+
+#[test]
+fn a_body_run_as_its_methods_uses_the_methods_type() {
+    let f = fixture();
+    let entry = f.entry.get();
+    let body = entry.body.as_ref().unwrap();
+    let mut statics = StaticStore::new();
+    statics.set(&f.scale, Value::I32(10));
+    let options = VmOptions {
+        init_types: true,
+        ..recording()
+    };
+
+    // On its own the body belongs to no type: `App` is used by the call of
+    // `Scaled` alone.
+    let run = Run::body(body).statics(&mut statics).options(options);
+    let (value, report) = run.reported().unwrap();
+    assert_eq!(value, Some(Value::I32(44)));
+    assert_eq!(
+        report.statics.unwrap().types,
+        [
+            app_used(&f, Initialization::ByThisRun),
+            config_used(&f, Initialization::ByThisRun)
+        ]
+    );
+
+    // As `Entry`'s, it uses `App` before anything it does.
+    let only_entered = |initialization| TypeUsed {
+        uses: TypeUses {
+            method_entered: true,
+            ..TypeUses::default()
+        },
+        ..app_used(&f, initialization)
+    };
+    // static int Three() => 3;
+    let three = Emitter::build(|e| {
+        e.ldc_i4(3).ret();
+    });
+    let mut statics = StaticStore::new();
+    let run = Run::body_of(&f.entry, &three)
+        .statics(&mut statics)
+        .options(options);
+    let (value, report) = run.reported().unwrap();
+    assert_eq!(value, Some(Value::I32(3)));
+    assert_eq!(
+        report.statics.unwrap().types,
+        [only_entered(Initialization::ByThisRun)]
+    );
+    assert!(statics.is_initialized(&f.app));
+    let (_, report) = Run::body(&three).options(options).reported().unwrap();
+    assert_eq!(report.statics.unwrap().types, []);
+}
+
+#[test]
+fn a_body_run_as_its_methods_initializes_the_methods_type() {
+    let f = fixture();
+    // static int Five() => 5;   declared by `Config`, whose `.cctor` sets `Level`
+    let five = Emitter::build(|e| {
+        e.ldc_i4(5).ret();
+    });
+    let signature = MethodSig::new_static(TypeSig::INT32, vec![]);
+    let method = f
+        .config
+        .add_method(Method::public_static("Five", signature).with_body(five.clone()));
+    let options = VmOptions {
+        init_types: true,
+        ..recording()
+    };
+
+    let mut statics = StaticStore::new();
+    let run = Run::body_of(&method, &five)
+        .statics(&mut statics)
+        .options(options);
+    assert_eq!(run.value(), Some(Value::I32(5)));
+    assert_eq!(statics.get(&f.level), Value::I32(4));
+
+    let mut statics = StaticStore::new();
+    let run = Run::body(&five).statics(&mut statics).options(options);
+    assert_eq!(run.value(), Some(Value::I32(5)));
+    assert!(!statics.is_initialized(&f.config));
+}
+
+#[test]
+fn a_body_run_as_its_methods_keeps_a_bare_bodys_rules() {
+    let f = fixture();
+    let entry = f.entry.get();
+    let body = entry.body.as_ref().unwrap();
+    // `Entry` reads a static, which a body with no store may not.
+    assert!(matches!(
+        Run::body(body).explained(),
+        Err(VmError::NotInterpretable)
+    ));
+    assert!(matches!(
+        Run::body_of(&f.entry, body).explained(),
+        Err(VmError::NotInterpretable)
+    ));
+    // The method itself runs against a store of its own.
+    assert!(!matches!(
+        Run::method(&f.entry).explained(),
+        Err(VmError::NotInterpretable)
+    ));
+
+    // The frame is named after the method.
+    let stops = Emitter::build(|e| {
+        let done = e.label();
+        e.ldarg(0);
+        e.branch(OpCode::Brtrue, done);
+        e.mark(done);
+        e.ldc_i4(1).ret();
+    });
+    let unknown = [Value::Unknown];
+    let (_, report) = Run::body_of(&f.entry, &stops)
+        .args(&unknown)
+        .reported()
+        .unwrap();
+    assert_eq!(report.stop.unwrap().method, "Used.App::Entry");
+    let (_, report) = Run::body(&stops).args(&unknown).reported().unwrap();
+    assert_eq!(report.stop.unwrap().method, "");
+}
