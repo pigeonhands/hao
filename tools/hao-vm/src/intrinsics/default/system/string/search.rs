@@ -95,82 +95,83 @@ pub(super) fn equal(a: &[u16], b: &[u16], cmp: Cmp) -> Option<bool> {
 }
 
 pub(super) fn apply(search: Search, emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
-    let sig = callee.method_sig()?;
-    let mut params = sig.params.as_slice();
-    let explicit = match params {
-        [rest @ .., TypeSig::ValueType(_)] => {
-            params = rest;
-            Some(comparison(&emu.pop())?)
-        }
-        _ => None,
-    };
-    // The needle, then up to two `int`s: a start index and a count.
-    let (needle_type, ints) = params.split_first()?;
-    if ints.len() > 2 || ints.iter().any(|p| *p != TypeSig::INT32) {
-        return None;
-    }
-    let mut bounds = Vec::new();
-    for _ in ints {
-        bounds.push(index(&emu.pop())?);
-    }
-    bounds.reverse();
-    let is_char = *needle_type == TypeSig::CHAR;
-    let needle = match emu.pop() {
-        v if is_char => VmString::from_units([code_unit(&v)?]),
-        Value::Str(s) if *needle_type == TypeSig::STRING => s,
-        // A null needle throws ArgumentNullException.
-        _ => return None,
-    };
-    let hay = pop_str(emu)?;
-    let (hay, needle) = (hay.units(), needle.units());
-    // The char overloads and `Contains` are ordinal; the rest default to the
-    // current culture.
-    let cmp = explicit.unwrap_or(if is_char || search == Search::Contains {
-        Cmp::Ordinal
-    } else {
-        Cmp::Culture
-    });
-    let ignore_case = ignore_case(cmp, &[hay, needle])?;
-    let result = match search {
-        Search::IndexOf => {
-            let start = bounds.first().copied().unwrap_or(0);
-            let end = match bounds.get(1) {
-                Some(count) => start.checked_add(*count)?,
-                None => hay.len(),
-            };
-            let window = hay.get(..end).filter(|_| start <= end)?;
-            find(window, needle, start, ignore_case).map_or(-1, |i| i as i32)
-        }
-        Search::LastIndexOf => {
-            // An empty needle's answer changed between .NET versions.
-            if needle.is_empty() || bounds.len() > 1 {
-                return None;
+    callee.with_method_sig(|sig| {
+        let mut params = sig.params.as_slice();
+        let explicit = match params {
+            [rest @ .., TypeSig::ValueType(_)] => {
+                params = rest;
+                Some(comparison(&emu.pop())?)
             }
-            let end = match bounds.first() {
-                None => hay.len(),
-                // `LastIndexOf(char, start)` searches back from `start`.
-                Some(&start) if is_char && start < hay.len() => start + 1,
-                Some(_) => return None,
-            };
-            rfind(&hay[..end], needle, ignore_case).map_or(-1, |i| i as i32)
+            _ => None,
+        };
+        // The needle, then up to two `int`s: a start index and a count.
+        let (needle_type, ints) = params.split_first()?;
+        if ints.len() > 2 || ints.iter().any(|p| *p != TypeSig::INT32) {
+            return None;
         }
-        Search::StartsWith | Search::EndsWith | Search::Contains if !bounds.is_empty() => {
-            return None
+        let mut bounds = Vec::new();
+        for _ in ints {
+            bounds.push(index(&emu.pop())?);
         }
-        Search::StartsWith => {
-            let found =
-                hay.len() >= needle.len() && same(&hay[..needle.len()], needle, ignore_case);
-            found as i32
-        }
-        Search::EndsWith => {
-            let found = hay.len() >= needle.len()
-                && same(&hay[hay.len() - needle.len()..], needle, ignore_case);
-            found as i32
-        }
-        Search::Contains => find(hay, needle, 0, ignore_case).is_some() as i32,
-    };
-    emu.push(Value::I32(result));
-    Some(())
+        bounds.reverse();
+        let is_char = *needle_type == TypeSig::CHAR;
+        let needle = match emu.pop() {
+            v if is_char => VmString::from_units([code_unit(&v)?]),
+            Value::Str(s) if *needle_type == TypeSig::STRING => s,
+            // A null needle throws ArgumentNullException.
+            _ => return None,
+        };
+        let hay = pop_str(emu)?;
+        let (hay, needle) = (hay.units(), needle.units());
+        // The char overloads and `Contains` are ordinal; the rest default to the
+        // current culture.
+        let cmp = explicit.unwrap_or(if is_char || search == Search::Contains {
+            Cmp::Ordinal
+        } else {
+            Cmp::Culture
+        });
+        let ignore_case = ignore_case(cmp, &[hay, needle])?;
+        let result = match search {
+            Search::IndexOf => {
+                let start = bounds.first().copied().unwrap_or(0);
+                let end = match bounds.get(1) {
+                    Some(count) => start.checked_add(*count)?,
+                    None => hay.len(),
+                };
+                let window = hay.get(..end).filter(|_| start <= end)?;
+                find(window, needle, start, ignore_case).map_or(-1, |i| i as i32)
+            }
+            Search::LastIndexOf => {
+                // An empty needle's answer changed between .NET versions.
+                if needle.is_empty() || bounds.len() > 1 {
+                    return None;
+                }
+                let end = match bounds.first() {
+                    None => hay.len(),
+                    // `LastIndexOf(char, start)` searches back from `start`.
+                    Some(&start) if is_char && start < hay.len() => start + 1,
+                    Some(_) => return None,
+                };
+                rfind(&hay[..end], needle, ignore_case).map_or(-1, |i| i as i32)
+            }
+            Search::StartsWith | Search::EndsWith | Search::Contains if !bounds.is_empty() => {
+                return None
+            }
+            Search::StartsWith => {
+                let found =
+                    hay.len() >= needle.len() && same(&hay[..needle.len()], needle, ignore_case);
+                found as i32
+            }
+            Search::EndsWith => {
+                let found = hay.len() >= needle.len()
+                    && same(&hay[hay.len() - needle.len()..], needle, ignore_case);
+                found as i32
+            }
+            Search::Contains => find(hay, needle, 0, ignore_case).is_some() as i32,
+        };
+        emu.push(Value::I32(result));
+        Some(())
+    })?
 }
 
 #[cfg(test)]

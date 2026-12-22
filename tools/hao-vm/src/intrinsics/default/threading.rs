@@ -28,105 +28,106 @@ pub(super) fn call(
     use ThreadMethod as T;
     use VolatileMethod as V;
     use WellKnownMethod as W;
-    let sig = callee.method_sig()?;
-    let params = sig.params;
-    let args = emu.pop_many(params.len());
-    match method {
-        // `Increment`/`Decrement`/`Add`: the new value.
-        W::Interlocked(
-            m @ (I::Increment
-            | I::IncrementI64
-            | I::Decrement
-            | I::DecrementI64
-            | I::Add
-            | I::AddI64),
-        ) => {
-            let location = &args[0];
-            let wide = match &params[0] {
-                TypeSig::ByRef(inner) if **inner == TypeSig::INT32 => false,
-                TypeSig::ByRef(inner) if **inner == TypeSig::INT64 => true,
-                _ => return None,
-            };
-            let old = deref(emu, location.clone());
-            let delta = match m {
-                I::Increment | I::IncrementI64 => 1,
-                I::Decrement | I::DecrementI64 => -1,
-                _ => args[1].as_i64()?,
-            };
-            // Wraps on overflow, as the atomic add does.
-            let new = if wide {
-                Value::I64(old.as_i64()?.wrapping_add(delta))
-            } else {
-                Value::I32(old.as_i32()?.wrapping_add(delta as i32))
-            };
-            write_ref(emu, location, new.clone())?;
-            emu.push(new);
-        }
-        // `Exchange`: the old value.
-        W::Interlocked(I::Exchange | I::ExchangeI64 | I::ExchangeObject | I::ExchangeT) => {
-            let old = known(deref(emu, args[0].clone()))?;
-            write_ref(emu, &args[0], args[1].clone())?;
-            emu.push(old);
-        }
-        // `CompareExchange(ref location, value, comparand)`: the old value.
-        W::Interlocked(
-            I::CompareExchange
-            | I::CompareExchangeI64
-            | I::CompareExchangeObject
-            | I::CompareExchangeT,
-        ) => {
-            let old = known(deref(emu, args[0].clone()))?;
-            if same(&old, &args[2])? {
+    callee.with_method_sig(|sig| {
+        let params = &sig.params;
+        let args = emu.pop_many(params.len());
+        match method {
+            // `Increment`/`Decrement`/`Add`: the new value.
+            W::Interlocked(
+                m @ (I::Increment
+                | I::IncrementI64
+                | I::Decrement
+                | I::DecrementI64
+                | I::Add
+                | I::AddI64),
+            ) => {
+                let location = &args[0];
+                let wide = match &params[0] {
+                    TypeSig::ByRef(inner) if **inner == TypeSig::INT32 => false,
+                    TypeSig::ByRef(inner) if **inner == TypeSig::INT64 => true,
+                    _ => return None,
+                };
+                let old = deref(emu, location.clone());
+                let delta = match m {
+                    I::Increment | I::IncrementI64 => 1,
+                    I::Decrement | I::DecrementI64 => -1,
+                    _ => args[1].as_i64()?,
+                };
+                // Wraps on overflow, as the atomic add does.
+                let new = if wide {
+                    Value::I64(old.as_i64()?.wrapping_add(delta))
+                } else {
+                    Value::I32(old.as_i32()?.wrapping_add(delta as i32))
+                };
+                write_ref(emu, location, new.clone())?;
+                emu.push(new);
+            }
+            // `Exchange`: the old value.
+            W::Interlocked(I::Exchange | I::ExchangeI64 | I::ExchangeObject | I::ExchangeT) => {
+                let old = known(deref(emu, args[0].clone()))?;
                 write_ref(emu, &args[0], args[1].clone())?;
+                emu.push(old);
             }
-            emu.push(old);
-        }
-        W::Interlocked(I::Read) | W::Volatile(V::Read | V::ReadI64 | V::ReadT) => {
-            let value = deref(emu, args[0].clone());
-            // Only a pointer reads through; anything else isn't a location.
-            if matches!(
-                args[0],
-                Value::LocalRef(_)
-                    | Value::ArgRef(_)
-                    | Value::BoxRef(_)
-                    | Value::ElemRef(..)
-                    | Value::FieldRef(..)
-            ) {
-                emu.push(value);
-            } else {
-                return None;
+            // `CompareExchange(ref location, value, comparand)`: the old value.
+            W::Interlocked(
+                I::CompareExchange
+                | I::CompareExchangeI64
+                | I::CompareExchangeObject
+                | I::CompareExchangeT,
+            ) => {
+                let old = known(deref(emu, args[0].clone()))?;
+                if same(&old, &args[2])? {
+                    write_ref(emu, &args[0], args[1].clone())?;
+                }
+                emu.push(old);
             }
-        }
-        W::Volatile(V::Write | V::WriteI64 | V::WriteT) => {
-            write_ref(emu, &args[0], args[1].clone())?
-        }
-        // `Monitor.Enter`/`TryEnter`/`Exit`: always acquired, so a `ref bool
-        // lockTaken` is set and `TryEnter` returns `true`.
-        W::Monitor(M::Enter | M::Exit | M::EnterTaken | M::TryEnter) => {
-            // Locking `null` throws ArgumentNullException.
-            if matches!(args[0], Value::Null | Value::Unknown) {
-                return None;
-            }
-            // `Enter(obj, ref lockTaken)`, `TryEnter(obj, [timeout,] ref lockTaken)`.
-            for (param, arg) in params.iter().zip(&args) {
-                if matches!(param, TypeSig::ByRef(_)) {
-                    write_ref(emu, arg, Value::I32(1))?;
+            W::Interlocked(I::Read) | W::Volatile(V::Read | V::ReadI64 | V::ReadT) => {
+                let value = deref(emu, args[0].clone());
+                // Only a pointer reads through; anything else isn't a location.
+                if matches!(
+                    args[0],
+                    Value::LocalRef(_)
+                        | Value::ArgRef(_)
+                        | Value::BoxRef(_)
+                        | Value::ElemRef(..)
+                        | Value::FieldRef(..)
+                ) {
+                    emu.push(value);
+                } else {
+                    return None;
                 }
             }
-            // `TryEnter(obj[, timeout])` returns whether it was acquired.
-            if !sig.ret.is_void() {
-                emu.push(Value::I32(1));
+            W::Volatile(V::Write | V::WriteI64 | V::WriteT) => {
+                write_ref(emu, &args[0], args[1].clone())?
             }
+            // `Monitor.Enter`/`TryEnter`/`Exit`: always acquired, so a `ref bool
+            // lockTaken` is set and `TryEnter` returns `true`.
+            W::Monitor(M::Enter | M::Exit | M::EnterTaken | M::TryEnter) => {
+                // Locking `null` throws ArgumentNullException.
+                if matches!(args[0], Value::Null | Value::Unknown) {
+                    return None;
+                }
+                // `Enter(obj, ref lockTaken)`, `TryEnter(obj, [timeout,] ref lockTaken)`.
+                for (param, arg) in params.iter().zip(&args) {
+                    if matches!(param, TypeSig::ByRef(_)) {
+                        write_ref(emu, arg, Value::I32(1))?;
+                    }
+                }
+                // `TryEnter(obj[, timeout])` returns whether it was acquired.
+                if !sig.ret.is_void() {
+                    emu.push(Value::I32(1));
+                }
+            }
+            // `Thread.Yield()`: with no other thread to run, `false`.
+            W::Thread(T::Yield) => emu.push(Value::I32(0)),
+            // Barriers, `Sleep`, `SpinWait`: no effect.
+            W::Interlocked(I::MemoryBarrier)
+            | W::Thread(T::MemoryBarrier | T::Sleep | T::SpinWait) => {}
+            // `Monitor.IsEntered` would need the enters and exits counted.
+            _ => return Some(Intrinsic::Unhandled),
         }
-        // `Thread.Yield()`: with no other thread to run, `false`.
-        W::Thread(T::Yield) => emu.push(Value::I32(0)),
-        // Barriers, `Sleep`, `SpinWait`: no effect.
-        W::Interlocked(I::MemoryBarrier) | W::Thread(T::MemoryBarrier | T::Sleep | T::SpinWait) => {
-        }
-        // `Monitor.IsEntered` would need the enters and exits counted.
-        _ => return Some(Intrinsic::Unhandled),
-    }
-    Some(Intrinsic::Applied)
+        Some(Intrinsic::Applied)
+    })?
 }
 
 /// `value`, unless it is unknown (no location a pointer resolves to).

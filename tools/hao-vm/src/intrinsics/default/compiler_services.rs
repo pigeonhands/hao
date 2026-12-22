@@ -39,8 +39,8 @@ fn runtime_helpers(
         RuntimeHelpersMethod::InitializeArray => {
             emu.pop(); // the field handle
             let array = emu.pop();
-            if let (Value::Array(a), Some(bytes)) = (array, field_rva_before(code, pc)) {
-                fill_array(&a, &bytes);
+            if let Value::Array(a) = array {
+                with_field_rva_before(code, pc, |bytes| fill_array(&a, bytes));
             }
         }
         _ => return Some(Intrinsic::Unhandled),
@@ -48,15 +48,19 @@ fn runtime_helpers(
     Some(Intrinsic::Applied)
 }
 
-/// The FieldRVA bytes of the field in the `ldtoken` immediately before `pc`.
-fn field_rva_before(code: &[Instruction], pc: usize) -> Option<Vec<u8>> {
-    let prev = code.get(pc.checked_sub(1)?)?;
+/// Runs `read` on the FieldRVA bytes of the field in the `ldtoken`
+/// immediately before `pc`, when there is one.
+fn with_field_rva_before(code: &[Instruction], pc: usize, read: impl FnOnce(&[u8])) {
+    let Some(prev) = pc.checked_sub(1).and_then(|at| code.get(at)) else {
+        return;
+    };
     if prev.opcode != OpCode::Ldtoken {
-        return None;
+        return;
     }
-    match &prev.operand {
-        Operand::Token(MemberToken::Field(f)) => f.get().initial_value.clone(),
-        _ => None,
+    if let Operand::Token(MemberToken::Field(field)) = &prev.operand {
+        if let Some(bytes) = &field.get().initial_value {
+            read(bytes);
+        }
     }
 }
 
@@ -80,6 +84,19 @@ fn fill_array(array: &Array, bytes: &[u8]) {
         Some(width) => width,
         None => bytes.len() / a.len(),
     };
+    // Bytes, the usual case, without assembling a word for each.
+    if width == 1 {
+        let signed = primitive == Some(PrimitiveType::I1);
+        for (slot, &byte) in a.iter_mut().zip(bytes) {
+            let value = if signed {
+                byte as i8 as i32
+            } else {
+                byte.into()
+            };
+            *slot = Value::I32(value);
+        }
+        return;
+    }
     for (i, slot) in a.iter_mut().enumerate() {
         let Some(chunk) = bytes.get(i * width..(i + 1) * width) else {
             break;

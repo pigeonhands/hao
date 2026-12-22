@@ -39,64 +39,66 @@ pub(super) fn call(
     callee: &MemberToken,
 ) -> Option<Intrinsic> {
     use BitConverterMethod as B;
-    let params = callee.method_sig()?.params;
-    let to = target(m);
-    let out = match (m, params.as_slice()) {
-        (
-            B::GetBytesI32
-            | B::GetBytesI64
-            | B::GetBytesBool
-            | B::GetBytesChar
-            | B::GetBytesI16
-            | B::GetBytesF64
-            | B::GetBytesU16
-            | B::GetBytesU32
-            | B::GetBytesU64
-            | B::GetBytesF32,
-            [ty],
-        ) => {
-            let ty = Scalar::of(ty)?;
-            Value::byte_array(&bytes_of(ty, ty.read(&emu.pop())?)?)
-        }
-        // The `ReadOnlySpan<byte>` overloads bail.
-        (_, [TypeSig::SzArray(_), index]) if to.is_some() && *index == TypeSig::INT32 => {
-            let ty = to?;
-            let args = emu.pop_many(2);
-            let bytes = args[0].as_bytes()?;
-            let start = usize::try_from(args[1].as_i32()?).ok()?;
-            // A start past the end, or too few bytes after it, throws.
-            from_bytes(ty, bytes.get(start..start.checked_add(width(ty))?)?)?
-        }
-        (
-            B::ToStringBytes | B::ToStringRange | B::ToStringFrom,
-            [TypeSig::SzArray(_), rest @ ..],
-        ) if rest.len() <= 2 && rest.iter().all(|p| *p == TypeSig::INT32) => {
-            let args = emu.pop_many(params.len());
-            let bytes = args[0].as_bytes()?;
-            let len = i64::try_from(bytes.len()).ok()?;
-            let start = args.get(1).map_or(Some(0), |a| a.as_i64())?;
-            let count = args.get(2).map_or(Some(len - start), |a| a.as_i64())?;
-            Value::Str(hex_dashes(&bytes, start, count)?.into())
-        }
-        (B::DoubleToInt64Bits, [_]) => match emu.pop() {
-            Value::F64(v, _) if !v.is_nan() => Value::I64(v.to_bits() as i64),
+    callee.with_method_sig(|sig| {
+        let params = &sig.params;
+        let to = target(m);
+        let out = match (m, params.as_slice()) {
+            (
+                B::GetBytesI32
+                | B::GetBytesI64
+                | B::GetBytesBool
+                | B::GetBytesChar
+                | B::GetBytesI16
+                | B::GetBytesF64
+                | B::GetBytesU16
+                | B::GetBytesU32
+                | B::GetBytesU64
+                | B::GetBytesF32,
+                [ty],
+            ) => {
+                let ty = Scalar::of(ty)?;
+                Value::byte_array(&bytes_of(ty, ty.read(&emu.pop())?)?)
+            }
+            // The `ReadOnlySpan<byte>` overloads bail.
+            (_, [TypeSig::SzArray(_), index]) if to.is_some() && *index == TypeSig::INT32 => {
+                let ty = to?;
+                let args = emu.pop_many(2);
+                let bytes = args[0].as_bytes()?;
+                let start = usize::try_from(args[1].as_i32()?).ok()?;
+                // A start past the end, or too few bytes after it, throws.
+                from_bytes(ty, bytes.get(start..start.checked_add(width(ty))?)?)?
+            }
+            (
+                B::ToStringBytes | B::ToStringRange | B::ToStringFrom,
+                [TypeSig::SzArray(_), rest @ ..],
+            ) if rest.len() <= 2 && rest.iter().all(|p| *p == TypeSig::INT32) => {
+                let args = emu.pop_many(params.len());
+                let bytes = args[0].as_bytes()?;
+                let len = i64::try_from(bytes.len()).ok()?;
+                let start = args.get(1).map_or(Some(0), |a| a.as_i64())?;
+                let count = args.get(2).map_or(Some(len - start), |a| a.as_i64())?;
+                Value::Str(hex_dashes(&bytes, start, count)?.into())
+            }
+            (B::DoubleToInt64Bits, [_]) => match emu.pop() {
+                Value::F64(v, _) if !v.is_nan() => Value::I64(v.to_bits() as i64),
+                _ => return None,
+            },
+            (B::SingleToInt32Bits, [_]) => match emu.pop() {
+                Value::F64(v, _) if !v.is_nan() => Value::I32((v as f32).to_bits() as i32),
+                _ => return None,
+            },
+            (B::Int64BitsToDouble, [_]) => {
+                let v = f64::from_bits(emu.pop().as_i64()? as u64);
+                Scalar::R8.float(v).filter(|_| !v.is_nan())?
+            }
+            (B::Int32BitsToSingle, [_]) => {
+                let v = f32::from_bits(emu.pop().as_i32()? as u32);
+                Scalar::R4.float(v.into()).filter(|_| !v.is_nan())?
+            }
             _ => return None,
-        },
-        (B::SingleToInt32Bits, [_]) => match emu.pop() {
-            Value::F64(v, _) if !v.is_nan() => Value::I32((v as f32).to_bits() as i32),
-            _ => return None,
-        },
-        (B::Int64BitsToDouble, [_]) => {
-            let v = f64::from_bits(emu.pop().as_i64()? as u64);
-            Scalar::R8.float(v).filter(|_| !v.is_nan())?
-        }
-        (B::Int32BitsToSingle, [_]) => {
-            let v = f32::from_bits(emu.pop().as_i32()? as u32);
-            Scalar::R4.float(v.into()).filter(|_| !v.is_nan())?
-        }
-        _ => return None,
-    };
-    Some(Intrinsic::Value(out))
+        };
+        Some(Intrinsic::Value(out))
+    })?
 }
 
 /// How many bytes a scalar of `ty` occupies.

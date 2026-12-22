@@ -99,38 +99,38 @@ fn char_units(value: &Value) -> Option<Vec<u16>> {
 
 /// The parameter types with a trailing `IFormatProvider` dropped: conversions
 /// follow the invariant culture.
-fn source_params(callee: &MemberToken) -> Option<Vec<TypeSig>> {
-    let mut params = callee.method_sig()?.params;
-    if params.len() == 2 && matches!(params[1], TypeSig::Class(_)) {
-        params.pop();
+fn source_params(params: &[TypeSig]) -> &[TypeSig] {
+    match params {
+        [source, TypeSig::Class(_)] => std::slice::from_ref(source),
+        all => all,
     }
-    Some(params)
 }
 
 fn to_string(emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
-    let provider = callee.method_sig()?.params.len() == 2 && source_params(callee)?.len() == 1;
-    if provider {
-        emu.pop();
-    }
-    let params = source_params(callee)?;
-    match params.as_slice() {
-        // `ToString((string)null)` is null; `ToString((object)null)` is "".
-        [ty] if *ty == TypeSig::STRING => match emu.pop() {
-            v @ (Value::Str(_) | Value::Null) => Some(v),
-            _ => None,
-        },
-        [ty] => Some(Value::Str(render(&emu.pop(), ty)?)),
-        // `ToString(value, toBase)`.
-        [ty, base] if *base == TypeSig::INT32 => {
-            let Some(Scalar::Int(kind)) = Scalar::of(ty) else {
-                return None;
-            };
-            let args = emu.pop_many(2);
-            let raw = args[0].as_i64()?;
-            Some(Value::Str(to_base(kind, raw, args[1].as_i32()?)?.into()))
+    callee.with_method_sig(|sig| {
+        let params = source_params(&sig.params);
+        if params.len() != sig.params.len() {
+            emu.pop();
         }
-        _ => None,
-    }
+        match params {
+            // `ToString((string)null)` is null; `ToString((object)null)` is "".
+            [ty] if *ty == TypeSig::STRING => match emu.pop() {
+                v @ (Value::Str(_) | Value::Null) => Some(v),
+                _ => None,
+            },
+            [ty] => Some(Value::Str(render(&emu.pop(), ty)?)),
+            // `ToString(value, toBase)`.
+            [ty, base] if *base == TypeSig::INT32 => {
+                let Some(Scalar::Int(kind)) = Scalar::of(ty) else {
+                    return None;
+                };
+                let args = emu.pop_many(2);
+                let raw = args[0].as_i64()?;
+                Some(Value::Str(to_base(kind, raw, args[1].as_i32()?)?.into()))
+            }
+            _ => None,
+        }
+    })?
 }
 
 /// `value` in base 2, 8, 10 or 16. Base 10 is the signed number; the others
@@ -168,55 +168,56 @@ fn from_scalar(target: Scalar, source: Scalar, value: &Value) -> Option<Value> {
 }
 
 fn convert(target: Scalar, emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
-    let provider = callee.method_sig()?.params.len() == 2 && source_params(callee)?.len() == 1;
-    if provider {
-        emu.pop();
-    }
-    let params = source_params(callee)?;
-    match params.as_slice() {
-        [ty] if *ty == TypeSig::STRING || *ty == TypeSig::OBJECT => match emu.pop() {
-            // `ToChar` takes a string of exactly one UTF-16 code unit.
-            Value::Str(text) if target == Scalar::Char => match text.units() {
-                [unit] => Some(Value::I32((*unit).into())),
+    callee.with_method_sig(|sig| {
+        let params = source_params(&sig.params);
+        if params.len() != sig.params.len() {
+            emu.pop();
+        }
+        match params {
+            [ty] if *ty == TypeSig::STRING || *ty == TypeSig::OBJECT => match emu.pop() {
+                // `ToChar` takes a string of exactly one UTF-16 code unit.
+                Value::Str(text) if target == Scalar::Char => match text.units() {
+                    [unit] => Some(Value::I32((*unit).into())),
+                    _ => None,
+                },
+                Value::Str(text) => from_text(target, &text.to_string()?),
+                // A null string or object converts to zero/false; `ToChar(null)`
+                // throws.
+                Value::Null if target != Scalar::Char => from_number(target, Number::Int(0)),
+                // A boxed primitive converts as its own type does.
+                Value::Boxed(b) => match &b.ty {
+                    BoxedType::Primitive(p) => {
+                        from_scalar(target, Scalar::of(&TypeSig::Primitive(*p))?, &b.value)
+                    }
+                    // An enum converts as its underlying type.
+                    BoxedType::ValueType(ty) => {
+                        let primitive = crate::enums::underlying(ty)?;
+                        from_scalar(
+                            target,
+                            Scalar::of(&TypeSig::Primitive(primitive))?,
+                            &b.value,
+                        )
+                    }
+                },
                 _ => None,
             },
-            Value::Str(text) => from_text(target, &text.to_string()?),
-            // A null string or object converts to zero/false; `ToChar(null)`
-            // throws.
-            Value::Null if target != Scalar::Char => from_number(target, Number::Int(0)),
-            // A boxed primitive converts as its own type does.
-            Value::Boxed(b) => match &b.ty {
-                BoxedType::Primitive(p) => {
-                    from_scalar(target, Scalar::of(&TypeSig::Primitive(*p))?, &b.value)
-                }
-                // An enum converts as its underlying type.
-                BoxedType::ValueType(ty) => {
-                    let primitive = crate::enums::underlying(ty)?;
-                    from_scalar(
-                        target,
-                        Scalar::of(&TypeSig::Primitive(primitive))?,
-                        &b.value,
-                    )
-                }
-            },
+            [ty] => from_scalar(target, Scalar::of(ty)?, &emu.pop()),
+            // `ToInt32(string, fromBase)` and `ToInt64(string, fromBase)`.
+            [text, base] if *text == TypeSig::STRING && *base == TypeSig::INT32 => {
+                let Scalar::Int(kind @ (Kind::I32 | Kind::I64)) = target else {
+                    return None;
+                };
+                let args = emu.pop_many(2);
+                let number = parse_radix(
+                    &args[0].as_str()?.to_string()?,
+                    args[1].as_i32()?,
+                    kind.bits(),
+                )?;
+                kind.checked(number)
+            }
             _ => None,
-        },
-        [ty] => from_scalar(target, Scalar::of(ty)?, &emu.pop()),
-        // `ToInt32(string, fromBase)` and `ToInt64(string, fromBase)`.
-        [text, base] if *text == TypeSig::STRING && *base == TypeSig::INT32 => {
-            let Scalar::Int(kind @ (Kind::I32 | Kind::I64)) = target else {
-                return None;
-            };
-            let args = emu.pop_many(2);
-            let number = parse_radix(
-                &args[0].as_str()?.to_string()?,
-                args[1].as_i32()?,
-                kind.bits(),
-            )?;
-            kind.checked(number)
         }
-        _ => None,
-    }
+    })?
 }
 
 /// A number converted to `target`, checked: out of range throws

@@ -58,19 +58,21 @@ pub(super) fn append_literal(emu: &mut Emulator) -> Option<()> {
 pub(super) fn append_formatted(emu: &mut Emulator, callee: &MemberToken) -> Option<()> {
     // Only the one-value `AppendFormatted<T>(T)`/`(string)` fold; the alignment
     // and format overloads (`$"{x,5}"`, `$"{x:N0}"`, `(object, int, string)`) bail.
-    let params = callee.method_sig()?.params;
-    let [param] = params.as_slice() else {
-        return None;
-    };
-    // `T` is the call's generic argument: whether a stacked `I32` was a `char`,
-    // `bool`, `int` or `uint` decides its text.
-    let ty = match param {
-        TypeSig::MVar(_) => method_type_arg(callee, 0)?,
-        other => other.clone(),
-    };
-    let text = render(&emu.pop(), &ty)?;
-    interp_append(emu, text.units())?;
-    Some(())
+    callee.with_method_sig(|sig| {
+        let params = &sig.params;
+        let [param] = params.as_slice() else {
+            return None;
+        };
+        // `T` is the call's generic argument: whether a stacked `I32` was a `char`,
+        // `bool`, `int` or `uint` decides its text.
+        let ty = match param {
+            TypeSig::MVar(_) => method_type_arg(callee, 0)?,
+            other => other.clone(),
+        };
+        let text = render(&emu.pop(), &ty)?;
+        interp_append(emu, text.units())?;
+        Some(())
+    })?
 }
 
 /// `DefaultInterpolatedStringHandler.ToStringAndClear()`.

@@ -17,31 +17,33 @@ use super::super::super::render::render_object;
 /// format string, then one to three `object`s or an `object[]`. Returns the
 /// composed text, leaving any receiver on the stack.
 pub(crate) fn pop_format_call(emu: &mut Emulator, callee: &MemberToken) -> Option<VmString> {
-    let params = callee.method_sig()?.params;
-    let args = emu.pop_many(params.len());
-    // An `IFormatProvider` first, then the format string. A `CompositeFormat`
-    // (also a class) in the second position doesn't match.
-    let first = match params.first()? {
-        TypeSig::Class(_) if params.get(1) == Some(&TypeSig::STRING) => 1,
-        p if *p == TypeSig::STRING => 0,
-        _ => return None,
-    };
-    let Value::Str(format) = &args[first] else {
-        // A null format string throws ArgumentNullException.
-        return None;
-    };
-    let rest = &params[first + 1..];
-    let values: Vec<Value> = match rest {
-        [TypeSig::SzArray(elem)] if **elem == TypeSig::OBJECT => match &args[first + 1] {
-            Value::Array(items) => items.borrow().to_vec(),
+    callee.with_method_sig(|sig| {
+        let params = &sig.params;
+        let args = emu.pop_many(params.len());
+        // An `IFormatProvider` first, then the format string. A `CompositeFormat`
+        // (also a class) in the second position doesn't match.
+        let first = match params.first()? {
+            TypeSig::Class(_) if params.get(1) == Some(&TypeSig::STRING) => 1,
+            p if *p == TypeSig::STRING => 0,
             _ => return None,
-        },
-        _ if (1..=3).contains(&rest.len()) && rest.iter().all(|p| *p == TypeSig::OBJECT) => {
-            args[first + 1..].to_vec()
-        }
-        _ => return None,
-    };
-    composite(format.units(), &values)
+        };
+        let Value::Str(format) = &args[first] else {
+            // A null format string throws ArgumentNullException.
+            return None;
+        };
+        let rest = &params[first + 1..];
+        let values: Vec<Value> = match rest {
+            [TypeSig::SzArray(elem)] if **elem == TypeSig::OBJECT => match &args[first + 1] {
+                Value::Array(items) => items.borrow().to_vec(),
+                _ => return None,
+            },
+            _ if (1..=3).contains(&rest.len()) && rest.iter().all(|p| *p == TypeSig::OBJECT) => {
+                args[first + 1..].to_vec()
+            }
+            _ => return None,
+        };
+        composite(format.units(), &values)
+    })?
 }
 
 /// Expands `{index[,alignment][:format]}` items and `{{`/`}}` escapes. `None`

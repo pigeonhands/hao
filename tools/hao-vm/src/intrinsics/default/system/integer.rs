@@ -135,19 +135,18 @@ pub(super) enum Param {
 /// The shape of a `ToString`/`Parse`/`TryParse` overload; `None` for one
 /// these don't model (a `ReadOnlySpan<char>` parameter).
 pub(super) fn params(callee: &MemberToken) -> Option<Vec<Param>> {
-    let token = callee;
-    token
-        .method_sig()?
-        .params
-        .iter()
-        .map(|p| match p {
-            p if *p == TypeSig::STRING => Some(Param::Str),
-            TypeSig::ValueType(_) => Some(Param::Styles),
-            TypeSig::Class(_) => Some(Param::Provider),
-            TypeSig::ByRef(_) => Some(Param::Out),
-            _ => None,
-        })
-        .collect()
+    callee.with_method_sig(|sig| {
+        sig.params
+            .iter()
+            .map(|p| match p {
+                p if *p == TypeSig::STRING => Some(Param::Str),
+                TypeSig::ValueType(_) => Some(Param::Styles),
+                TypeSig::Class(_) => Some(Param::Provider),
+                TypeSig::ByRef(_) => Some(Param::Out),
+                _ => None,
+            })
+            .collect()
+    })?
 }
 
 /// `member` of the integer type `kind`.

@@ -121,41 +121,43 @@ fn pop_exception(
     callee: &MemberToken,
 ) -> Option<ExceptionObject> {
     use ExceptionConstructorKind as K;
-    let params = callee.method_sig()?.params;
-    let args = emu.pop_many(params.len());
-    // These take a parameter or object name as their single string, not a
-    // message.
-    let name_only = matches!(
-        ctor.exception,
-        WellKnown::System(
-            SystemType::ArgumentNullException
-                | SystemType::ArgumentOutOfRangeException
-                | SystemType::ObjectDisposedException
-        )
-    );
-    let text = |v: &Value| match v {
-        Value::Str(s) => Some(s.clone()),
-        _ => None,
-    };
-    let message = match ctor.kind {
-        K::NewMessage if !name_only => text(&args[0]),
-        K::NewInner => text(&args[0]),
-        // The type's default message: runtime- and culture-dependent text.
-        K::New | K::NewMessage => None,
-        // The message with the parameter or object name (and the actual
-        // value) appended, which .NET Framework and .NET Core word
-        // differently: left unknown.
-        K::NewMessageParamName
-        | K::NewMessageParamNameInner
-        | K::NewParamNameMessage
-        | K::NewParamNameValueMessage => None,
-        // The default message with the unmatched value appended: left unknown.
-        K::NewUnmatchedValue => None,
-    };
-    Some(ExceptionObject {
-        ty: ctor.exception,
-        message,
-    })
+    callee.with_method_sig(|sig| {
+        let params = &sig.params;
+        let args = emu.pop_many(params.len());
+        // These take a parameter or object name as their single string, not a
+        // message.
+        let name_only = matches!(
+            ctor.exception,
+            WellKnown::System(
+                SystemType::ArgumentNullException
+                    | SystemType::ArgumentOutOfRangeException
+                    | SystemType::ObjectDisposedException
+            )
+        );
+        let text = |v: &Value| match v {
+            Value::Str(s) => Some(s.clone()),
+            _ => None,
+        };
+        let message = match ctor.kind {
+            K::NewMessage if !name_only => text(&args[0]),
+            K::NewInner => text(&args[0]),
+            // The type's default message: runtime- and culture-dependent text.
+            K::New | K::NewMessage => None,
+            // The message with the parameter or object name (and the actual
+            // value) appended, which .NET Framework and .NET Core word
+            // differently: left unknown.
+            K::NewMessageParamName
+            | K::NewMessageParamNameInner
+            | K::NewParamNameMessage
+            | K::NewParamNameValueMessage => None,
+            // The default message with the unmatched value appended: left unknown.
+            K::NewUnmatchedValue => None,
+        };
+        Some(ExceptionObject {
+            ty: ctor.exception,
+            message,
+        })
+    })?
 }
 
 /// The BCL exception the runtime itself throws (a failed cast, a division

@@ -130,25 +130,27 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
         | S::ConcatObj3
         | S::ConcatStrings
         | S::ConcatObjects => {
-            let params = callee.method_sig()?.params;
-            let args = emu.pop_many(params.len());
-            let mut text: Vec<u16> = Vec::new();
-            for (param, arg) in params.iter().zip(&args) {
-                match param {
-                    TypeSig::SzArray(elem) => {
-                        let Value::Array(items) = arg else {
-                            return None;
-                        };
-                        for item in items.borrow().iter() {
-                            text.extend(render(item, elem)?.units());
+            let text = callee.with_method_sig(|sig| {
+                let args = emu.pop_many(sig.params.len());
+                let mut text: Vec<u16> = Vec::new();
+                for (param, arg) in sig.params.iter().zip(&args) {
+                    match param {
+                        TypeSig::SzArray(elem) => {
+                            let Value::Array(items) = arg else {
+                                return None;
+                            };
+                            for item in items.borrow().iter() {
+                                text.extend(render(item, elem)?.units());
+                            }
                         }
+                        p if *p == TypeSig::STRING || *p == TypeSig::OBJECT => {
+                            text.extend(render(arg, p)?.units())
+                        }
+                        _ => return None,
                     }
-                    p if *p == TypeSig::STRING || *p == TypeSig::OBJECT => {
-                        text.extend(render(arg, p)?.units())
-                    }
-                    _ => return None,
                 }
-            }
+                Some(text)
+            })??;
             Value::Str(VmString::from_units(text))
         }
         S::IsNullOrEmpty => match emu.pop() {
@@ -224,31 +226,32 @@ pub(super) fn call(m: StringMethod, emu: &mut Emulator, callee: &MemberToken) ->
 /// `op_Equality` and `op_Inequality`. A null instance receiver throws.
 /// `String.Equals` and `==`, or `!=` when `negate`.
 fn equals(negate: bool, emu: &mut Emulator, callee: &MemberToken) -> Option<Value> {
-    let sig = callee.method_sig()?;
-    let mut params = sig.params.as_slice();
-    let cmp = match params {
-        [rest @ .., TypeSig::ValueType(_)] => {
-            params = rest;
-            Some(search::comparison(&emu.pop())?)
+    callee.with_method_sig(|sig| {
+        let mut params = sig.params.as_slice();
+        let cmp = match params {
+            [rest @ .., TypeSig::ValueType(_)] => {
+                params = rest;
+                Some(search::comparison(&emu.pop())?)
+            }
+            _ => None,
+        };
+        let arity = if sig.has_this() { 1 } else { 2 };
+        if params.len() != arity {
+            return None;
         }
-        _ => None,
-    };
-    let arity = if sig.has_this() { 1 } else { 2 };
-    if params.len() != arity {
-        return None;
-    }
-    let b = emu.pop();
-    let a = emu.pop();
-    let equal = match (&a, &b) {
-        (Value::Null, _) if sig.has_this() => return None,
-        (Value::Null, Value::Null) => true,
-        (Value::Null, Value::Str(_)) | (Value::Str(_), Value::Null) => false,
-        (Value::Str(x), Value::Str(y)) => {
-            search::equal(x.units(), y.units(), cmp.unwrap_or(Cmp::Ordinal))?
-        }
-        _ => return None,
-    };
-    Some(Value::I32((equal != negate) as i32))
+        let b = emu.pop();
+        let a = emu.pop();
+        let equal = match (&a, &b) {
+            (Value::Null, _) if sig.has_this() => return None,
+            (Value::Null, Value::Null) => true,
+            (Value::Null, Value::Str(_)) | (Value::Str(_), Value::Null) => false,
+            (Value::Str(x), Value::Str(y)) => {
+                search::equal(x.units(), y.units(), cmp.unwrap_or(Cmp::Ordinal))?
+            }
+            _ => return None,
+        };
+        Some(Value::I32((equal != negate) as i32))
+    })?
 }
 
 /// `String.CompareOrdinal`: the difference of the first differing code units,
