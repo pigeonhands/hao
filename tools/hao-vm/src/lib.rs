@@ -192,7 +192,7 @@ pub use purity::{has_effect_or_reads_environment, Impurity, Purity};
 pub use runtime_type::{BaseType, RuntimeType};
 pub use value::{
     Array, ArrayEnumerator, ByteStream, Native, NativeObject, ObjectBuilder, ObjectState,
-    ObjectVirtual, TextEncoding, Value, VirtualDispatch,
+    ObjectVirtual, StreamWriteError, TextEncoding, Value, VirtualDispatch,
 };
 pub use vm::{Inspector, OnMissing, OpCodeHandle, OpHandler, Vm};
 pub use vm_string::VmString;

@@ -140,7 +140,7 @@ impl std::fmt::Debug for Native {
 
 /// A modeled .NET `MemoryStream`: a shared backing byte buffer (so
 /// writes are visible through the `byte[]` it was built over), a read/write
-/// position, and whether it was opened writable.
+/// position, whether it was opened writable, and whether it may grow.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ByteStream {
     /// The backing buffer; each element holds one byte as `Value::I32` (0..=255).
@@ -149,15 +149,43 @@ pub struct ByteStream {
     pub pos: usize,
     /// Whether writes are permitted (`CanWrite`).
     pub writable: bool,
+    /// Whether a write at the end appends: so for a stream that owns its
+    /// buffer (`new MemoryStream()`), not for one over a caller's `byte[]`,
+    /// whose length is fixed.
+    pub expandable: bool,
+}
+
+/// Why [`ByteStream::write_byte`] wrote nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StreamWriteError {
+    /// The stream isn't writable, or the write would grow a stream over a
+    /// fixed array: .NET throws `NotSupportedException`.
+    NotSupported,
+    /// The write can't be modeled: it would leave a gap past the end, or
+    /// the run in progress may not write the buffer.
+    Unevaluable,
 }
 
 impl ByteStream {
-    /// A stream over `buf`, positioned at the start.
+    /// A stream over `buf`, positioned at the start. It can't grow past
+    /// `buf`'s length.
     pub fn new(buf: Array, writable: bool) -> Self {
         Self {
             buf,
             pos: 0,
             writable,
+            expandable: false,
+        }
+    }
+
+    /// An empty, writable stream that grows as it is written.
+    pub fn growable() -> Self {
+        Self {
+            buf: std::rc::Rc::new(std::cell::RefCell::new(super::ArrayData::bytes(&[]))),
+            pos: 0,
+            writable: true,
+            expandable: true,
         }
     }
 
@@ -172,33 +200,44 @@ impl ByteStream {
     }
 
     /// Reads the next byte and advances; `-1` at end, as `Stream.ReadByte`.
-    pub fn read_byte(&mut self) -> i32 {
-        let byte = self.buf.borrow().get(self.pos).and_then(|v| v.as_i32());
-        match byte {
-            Some(b) => {
-                self.pos += 1;
-                b & 0xff
-            }
-            None => -1,
-        }
+    /// `None`, without advancing, when the next byte isn't known.
+    pub fn read_byte(&mut self) -> Option<i32> {
+        let byte = match self.buf.borrow().get(self.pos) {
+            Some(byte) => byte.as_i32()?,
+            None => return Some(-1),
+        };
+        self.pos += 1;
+        Some(byte & 0xff)
+    }
+
+    /// How many bytes a write of `count` bytes at the current position would
+    /// add to the buffer.
+    pub fn growth(&self, count: usize) -> usize {
+        self.pos.saturating_add(count).saturating_sub(self.len())
     }
 
     /// Writes one byte at the current position — overwriting, or appending if at
-    /// the buffer's end — and advances. Returns `None` if the stream isn't
-    /// writable or the write would leave a gap past the end.
-    pub fn write_byte(&mut self, byte: u8) -> Option<()> {
+    /// the end of a stream that may grow — and advances.
+    pub fn write_byte(&mut self, byte: u8) -> Result<(), StreamWriteError> {
         if !self.writable {
-            return None;
+            return Err(StreamWriteError::NotSupported);
         }
-        let mut buf = crate::provenance::write(&self.buf)?;
-        match self.pos.cmp(&buf.len()) {
-            std::cmp::Ordering::Less => buf[self.pos] = Value::I32(byte as i32),
-            std::cmp::Ordering::Equal => buf.push(Value::I32(byte as i32)),
-            std::cmp::Ordering::Greater => return None,
+        let len = self.len();
+        if self.pos > len {
+            return Err(StreamWriteError::Unevaluable);
+        }
+        if self.pos == len && !self.expandable {
+            return Err(StreamWriteError::NotSupported);
+        }
+        let mut buf = crate::provenance::write(&self.buf).ok_or(StreamWriteError::Unevaluable)?;
+        if self.pos < len {
+            buf[self.pos] = Value::I32(byte as i32);
+        } else {
+            buf.push(Value::I32(byte as i32));
         }
         drop(buf);
         self.pos += 1;
-        Some(())
+        Ok(())
     }
 }
 

@@ -23,8 +23,8 @@ pub(crate) use array::elem_sig;
 pub use array::{Array, ArrayData};
 pub(crate) use defaults::{element_default, type_default, zero_default};
 pub use native::{
-    ArrayEnumerator, ByteStream, Collection, Native, NativeObject, ObjectVirtual, TextEncoding,
-    VirtualDispatch,
+    ArrayEnumerator, ByteStream, Collection, Native, NativeObject, ObjectVirtual, StreamWriteError,
+    TextEncoding, VirtualDispatch,
 };
 pub use object::{Object, ObjectBuilder, ObjectState};
 

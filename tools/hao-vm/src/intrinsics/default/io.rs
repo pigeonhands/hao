@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use hao::dotnet::il::MemberToken;
 use hao::prelude::well_known::{
-    AssemblyMethod, FileMethod, MemoryStreamMethod, StreamMethod, WellKnownMethod,
+    AssemblyMethod, FileMethod, MemoryStreamMethod, StreamMethod, SystemType, WellKnownMethod,
 };
 
 use crate::emul::Emulator;
-use crate::intrinsics::{DefaultIntrinsics, Intrinsic};
-use crate::value::{ArrayData, ByteStream, Native, Value};
+use crate::intrinsics::{exceptions, DefaultIntrinsics, Intrinsic, Thrown};
+use crate::value::{ArrayData, ByteStream, Native, StreamWriteError, Value};
 
 use super::member_param_count;
 
@@ -69,7 +69,7 @@ pub(super) fn call(
         W::Stream(S::ReadByte) => {
             let byte = emu
                 .pop()
-                .with_native_mut(|s: &mut ByteStream| s.read_byte())?;
+                .with_native_mut(|s: &mut ByteStream| s.read_byte())??;
             emu.push(Value::I32(byte));
         }
         W::Stream(S::Read) => {
@@ -79,25 +79,22 @@ pub(super) fn call(
             let Value::Array(dst) = buffer else {
                 return None;
             };
-            let n = stream.with_native_mut(|st: &mut ByteStream| {
-                let mut n = 0usize;
-                for k in 0..count {
-                    let byte = st.read_byte();
-                    if byte < 0 {
-                        break; // end of stream
+            let room = dst.borrow().len().checked_sub(offset)?;
+            let read = stream.with_native_mut(|st: &mut ByteStream| {
+                let mut bytes = Vec::new();
+                while bytes.len() < count.min(room) {
+                    match st.read_byte()? {
+                        -1 => break,
+                        byte => bytes.push(Value::I32(byte)),
                     }
-                    let Some(mut dst) = crate::provenance::write(&dst) else {
-                        break;
-                    };
-                    match dst.get_mut(offset + k) {
-                        Some(slot) => *slot = Value::I32(byte),
-                        None => break, // past the destination buffer
-                    }
-                    n += 1;
                 }
-                n
-            })?;
-            emu.push(Value::I32(n as i32));
+                Some(bytes)
+            })??;
+            emu.charge_elements(read.len());
+            crate::provenance::write(&dst)?
+                .get_mut(offset..offset + read.len())?
+                .clone_from_slice(&read);
+            emu.push(Value::I32(read.len() as i32));
         }
         W::Stream(S::Write) => {
             let count = usize::try_from(emu.pop().as_i32()?).ok()?;
@@ -106,20 +103,16 @@ pub(super) fn call(
             let Value::Array(src) = buffer else {
                 return None;
             };
-            stream.with_native_mut(|st: &mut ByteStream| {
-                for k in 0..count {
-                    // Read the source byte (borrow released before the stream
-                    // write, so a stream written from its own buffer doesn't
-                    // double-borrow).
-                    let byte = src
-                        .borrow()
-                        .get(offset + k)
-                        .and_then(|v| v.as_i32())
-                        .unwrap_or(0) as u8;
-                    st.write_byte(byte)?;
-                }
-                Some(())
-            })??;
+            // Read first: a stream written from its own buffer must not see
+            // the bytes it is writing. A byte that isn't known can't be
+            // written as if it were.
+            let bytes: Vec<u8> = src
+                .borrow()
+                .get(offset..offset.checked_add(count)?)?
+                .iter()
+                .map(|byte| Some(byte.as_i32()? as u8))
+                .collect::<Option<_>>()?;
+            return write_all(&stream, &bytes, emu);
         }
         // `source.CopyTo(dest)`: read every remaining byte of the source stream
         // and append it to the destination stream — the fold point for
@@ -130,28 +123,25 @@ pub(super) fn call(
             let bytes = src.with_native_mut(|st: &mut ByteStream| {
                 let mut out = Vec::new();
                 loop {
-                    let byte = st.read_byte();
-                    if byte < 0 {
-                        break;
+                    match st.read_byte()? {
+                        -1 => break,
+                        byte => out.push(byte as u8),
                     }
-                    out.push(byte as u8);
                 }
-                out
-            })?;
-            dest.with_native_mut(|st: &mut ByteStream| {
-                for byte in bytes {
-                    st.write_byte(byte)?;
-                }
-                Some(())
+                Some(out)
             })??;
+            emu.charge_elements(bytes.len());
+            return write_all(&dest, &bytes, emu);
         }
         // `MemoryStream.ToArray()`: a fresh `byte[]` of the stream's whole buffer,
         // independent of position (as `MemoryStream.ToArray` returns the written
         // bytes, not just those from the current position).
         W::MemoryStream(MemoryStreamMethod::ToArray) => {
-            let bytes = emu
-                .pop()
-                .with_native(|st: &ByteStream| st.buf.borrow().clone())?;
+            let stream = emu.pop();
+            let len = stream.with_native(|st: &ByteStream| st.len())?;
+            emu.allocate(len.checked_mul(crate::emul::ELEMENT_BYTES)?)?;
+            emu.charge_elements(len);
+            let bytes = stream.with_native(|st: &ByteStream| st.buf.borrow().clone())?;
             emu.push(Value::Array(Rc::new(RefCell::new(bytes))));
         }
         _ => return Some(Intrinsic::Unhandled),
@@ -159,30 +149,56 @@ pub(super) fn call(
     Some(Intrinsic::Applied)
 }
 
+/// `stream.Write(bytes)`: every byte or none. What the stream grows by is
+/// charged to the heap budget, and the bytes written to the step budget. A
+/// stream that isn't writable, or one over a fixed array the write would
+/// run past, throws `NotSupportedException`.
+fn write_all(stream: &Value, bytes: &[u8], emu: &mut Emulator) -> Option<Intrinsic> {
+    let not_supported = || {
+        Intrinsic::Threw(Thrown::new(exceptions::runtime(
+            SystemType::NotSupportedException,
+        )))
+    };
+    let (writable, expandable, growth) = stream
+        .with_native(|st: &ByteStream| (st.writable, st.expandable, st.growth(bytes.len())))?;
+    if !writable || (growth > 0 && !expandable) {
+        return Some(not_supported());
+    }
+    emu.allocate(growth.checked_mul(crate::emul::ELEMENT_BYTES)?)?;
+    emu.charge_elements(bytes.len());
+    let written = stream.with_native_mut(|st: &mut ByteStream| {
+        bytes.iter().try_for_each(|byte| st.write_byte(*byte))
+    })?;
+    Some(match written {
+        Ok(()) => Intrinsic::Applied,
+        Err(StreamWriteError::NotSupported) => not_supported(),
+        Err(StreamWriteError::Unevaluable) => return None,
+    })
+}
+
 /// Handles a modeled `MemoryStream` ctor, distinguished by argument count:
 /// `MemoryStream()` is an empty growable writable stream;
-/// `MemoryStream(byte[])` is read-only over the array; `MemoryStream(byte[], bool)`
-/// takes its writable flag. The backing storage is shared, so writes land in the
-/// `byte[]` the caller keeps.
+/// `MemoryStream(byte[])` is writable over the array, whose length it can't
+/// change; `MemoryStream(byte[], bool)` takes its writable flag. The backing
+/// storage is shared, so writes land in the `byte[]` the caller keeps.
 pub(crate) fn newobj_stream(callee: &MemberToken, emu: &mut Emulator) -> Option<()> {
-    let (buf, writable) = match member_param_count(callee) {
-        // `MemoryStream()` — empty, growable, writable.
-        0 => (Rc::new(RefCell::new(ArrayData::bytes(&[]))), true),
+    let stream = match member_param_count(callee) {
+        0 => ByteStream::growable(),
         // `MemoryStream(byte[])` / `MemoryStream(byte[], bool)` — the optional
         // trailing `bool` (on top of the array) is the writable flag.
         n => {
             let writable = if n >= 2 {
                 emu.pop().as_i32()? != 0
             } else {
-                false
+                true
             };
             match emu.pop() {
-                Value::Array(a) => (a, writable),
+                Value::Array(a) => ByteStream::new(a, writable),
                 _ => return None,
             }
         }
     };
-    emu.push(Value::Native(Native::new(ByteStream::new(buf, writable))));
+    emu.push(Value::Native(Native::new(stream)));
     Some(())
 }
 
