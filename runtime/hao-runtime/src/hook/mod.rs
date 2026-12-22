@@ -265,16 +265,19 @@ impl Runtime {
             .check(&Args::values(), ClrValue::of::<R>())
             .map_err(|e| Error::Other(format!("can't hook {}: {e}", target.name)))?;
 
-        // Find the code before anything is loaded or leaked for it.
+        // Find the code before anything is loaded for it.
         let (body, keep_code) = target.compiled_body()?;
-        let context: &'static HookContext<F> = Box::leak(Box::new(HookContext {
+        // Owned until the hook is applied: a failure before that drops the
+        // callback with it.
+        let context = Box::new(HookContext {
             callback,
             method: target.name.clone(),
             returns_object: target.signature.returns == signature::Passed::Object,
             original: OnceLock::new(),
-        }));
-        let context_address = std::ptr::from_ref(context) as usize;
-        // The context is never freed, so its address names one assembly.
+        });
+        let context_address = std::ptr::from_ref(&*context) as usize;
+        // A context that goes into use is never freed, so its address names
+        // one assembly.
         let stub_assembly = format!("Hao.Hook.{context_address:x}");
         clr.load_assembly_bytes(&stub::assembly(
             clr.major(),
@@ -296,7 +299,11 @@ impl Runtime {
             },
         };
         let _ = context.original.set(original);
-        target.apply(hook, keep_code)
+        let hook = target.apply(hook, keep_code)?;
+        // The patched method reaches the context from here on, and a thread
+        // can still be inside the stub after the hook is removed.
+        Box::leak(context);
+        Ok(hook)
     }
 
     /// Like [`hook_method`](Self::hook_method) but installs a hand-written
