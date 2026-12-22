@@ -83,7 +83,10 @@ let runtime = Runtime::mono(&MonoOptions {
   `call_on_handle` calls an instance method on a rooted receiver, and
   `call_on_handle_returning_handle` and `call_on_handle_returning_string` do so for a method
   returning an object or a `string`. A raw address from `invoke` is valid only until the collector
-  next runs.
+  next runs. `ObjectHandle::from_object_address` roots an object held by address while that
+  address is still good (in a raw detour, or inside a no-collection region),
+  `ObjectHandle::target_address` reads the object's current address back, and
+  `ObjectHandle::try_clone` makes a second, independent handle to the same object.
 
   ```rust
   use hao_runtime::{ObjectHandle, Result, Runtime};
@@ -299,6 +302,7 @@ operation.
 | `try_call_integers`, `try_call_f64`, `try_call_void_f32`, `try_call_void_f64` | yes, routed by GC mode; an exception is an error in a raw detour too | a direct call, which does not catch an exception |
 | `call_returning_handle`, `call_returning_string`, `ObjectHandle` | yes | yes |
 | `call_on_handle`, `call_on_handle_returning_handle`, `call_on_handle_returning_string` | yes | yes |
+| `ObjectHandle::from_object_address`, `target_address`, `try_clone` | yes, through managed code (`GCHandle`) | yes (`mono_gchandle_new`, `mono_gchandle_get_target`) |
 | `new_managed_string`, `read_managed_string` | yes | yes |
 | `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
 | `Error::Managed` with type name and message | yes | yes |

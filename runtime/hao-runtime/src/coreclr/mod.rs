@@ -186,6 +186,8 @@ pub(crate) struct CoreClr {
     float_argument_helpers: invoke_float_argument::PreemptiveFloatArgumentHelpers,
     // `Hao.Loader::FreeHandle`, JIT-compiled and cached on first use.
     free_handle: OnceLock<usize>,
+    // `Hao.Loader::Identity`, JIT-compiled and cached on first use.
+    identity: OnceLock<usize>,
     // Native entry points found by the loader's reflection lookups. A prepared
     // method's entry point doesn't change, so each lookup runs once.
     methods: MethodCache,
@@ -215,6 +217,7 @@ impl CoreClr {
             cooperative: OnceLock::new(),
             float_argument_helpers: Default::default(),
             free_handle: OnceLock::new(),
+            identity: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -250,6 +253,7 @@ impl CoreClr {
             cooperative: OnceLock::new(),
             float_argument_helpers: Default::default(),
             free_handle: OnceLock::new(),
+            identity: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
@@ -669,6 +673,18 @@ impl crate::backend::RuntimeBackend for CoreClr {
 
     fn free_object_handle(&self, handle: isize) -> Result<()> {
         self.free_handle(handle)
+    }
+
+    unsafe fn object_handle_from_address(&self, object_address: usize) -> Result<isize> {
+        CoreClr::handle_from_object_address(self, object_address)
+    }
+
+    fn object_handle_target_address(&self, handle: isize) -> Result<usize> {
+        self.handle_target_address(handle)
+    }
+
+    fn clone_object_handle(&self, handle: isize) -> Result<isize> {
+        self.clone_handle(handle)
     }
 
     fn as_coreclr(&self) -> Option<&CoreClr> {

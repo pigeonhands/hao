@@ -78,7 +78,8 @@ impl CoreClr {
         }
     }
 
-    /// JIT-compiles and caches the loader's `Coop*` helpers and `FreeHandle`, so
+    /// JIT-compiles and caches the loader's `Coop*` helpers, `FreeHandle` and
+    /// `Identity`, so
     /// that [`try_call`](Self::try_call), [`try_call_float`](Self::try_call_float),
     /// [`try_call_void_with_float`](Self::try_call_void_with_float) and the
     /// handle and string calls work from a cooperative-mode thread.
@@ -101,7 +102,8 @@ impl CoreClr {
                 void_with_float: self.cooperative_float_argument_helpers()?,
             });
         }
-        self.free_handle_entry().map(drop)
+        self.free_handle_entry()?;
+        self.identity_entry().map(drop)
     }
 
     /// The invoke helper for the calling thread's GC mode: the
@@ -203,6 +205,36 @@ impl CoreClr {
     pub fn free_handle(&self, handle: isize) -> Result<()> {
         let entry = self.free_handle_entry()?;
         self.try_call(entry, &[handle as u64]).map(drop)
+    }
+
+    /// `Hao.Loader::Identity`'s entry point, compiled on first use.
+    fn identity_entry(&self) -> Result<usize> {
+        if let Some(&entry) = self.identity.get() {
+            return Ok(entry);
+        }
+        let entry = self.method_pointer(LOADER_ASSEMBLY, "Hao.Loader", "Identity")? as usize;
+        Ok(*self.identity.get_or_init(|| entry))
+    }
+
+    /// A new `GCHandle` to the object at `object_address`, which the caller
+    /// keeps valid until the call is inside managed code.
+    pub fn handle_from_object_address(&self, object_address: usize) -> Result<isize> {
+        let identity = self.identity_entry()?;
+        self.call_returning_handle(identity, &[object_address as u64])
+    }
+
+    /// The address of the target of the `GCHandle` `handle`, read inside
+    /// managed code.
+    pub fn handle_target_address(&self, handle: isize) -> Result<usize> {
+        let identity = self.identity_entry()?;
+        Ok(self.call_on_handle(identity, handle, &[])? as usize)
+    }
+
+    /// A second `GCHandle` to the target of the `GCHandle` `handle`, made
+    /// inside managed code.
+    pub fn clone_handle(&self, handle: isize) -> Result<isize> {
+        let identity = self.identity_entry()?;
+        self.call_on_handle_returning_handle(identity, handle, &[])
     }
 
     /// As [`invoke`](Self::invoke), for a method returning `float`.

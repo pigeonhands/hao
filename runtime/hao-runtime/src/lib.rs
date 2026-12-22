@@ -21,6 +21,7 @@
 //! | [`Runtime::try_call_void_f32`], [`Runtime::try_call_void_f64`] | such a call to a `void` method taking integer-sized arguments and then one `float` or `double` |
 //! | [`Runtime::call_returning_handle`], [`Runtime::call_returning_string`] | calls whose object or string result comes back rooted ([`ObjectHandle`]) or copied |
 //! | [`Runtime::call_on_handle`], [`Runtime::call_on_handle_returning_handle`], [`Runtime::call_on_handle_returning_string`] | calls on a rooted receiver, returning an integer, a rooted object or a copied string |
+//! | [`ObjectHandle::from_object_address`], [`ObjectHandle::target_address`], [`ObjectHandle::try_clone`] | a rooted handle for an object held by address, the address of a handle's object, and a second handle to it |
 //! | [`Binding`], [`bindings!`] | a method named once in a `static`, resolved on first use, with typed `call*` methods |
 //!
 //! Nothing can check that a raw pointer is a method with the signature a call

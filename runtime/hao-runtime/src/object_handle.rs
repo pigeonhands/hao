@@ -34,6 +34,28 @@
 //! }
 //! ```
 //!
+//! Code that already holds a bare address moves to a handle with
+//! [`ObjectHandle::from_object_address`], at a point where the address is
+//! still known to be good. [`ObjectHandle::target_address`] gives the
+//! object's address back for the moment a raw call needs it, and
+//! [`ObjectHandle::try_clone`] makes a second, independent handle to the same
+//! object.
+//!
+//! ```no_run
+//! use hao_runtime::{ObjectHandle, Result, Runtime};
+//!
+//! /// Keeps the object a raw detour was called with past the detour's return.
+//! /// The detour's thread is in cooperative mode, so the collector cannot
+//! /// have moved the object since the detour read `object_address`.
+//! unsafe fn keep(runtime: &Runtime, object_address: usize) -> Result<ObjectHandle> {
+//!     unsafe { ObjectHandle::from_object_address(runtime, object_address) }
+//! }
+//!
+//! fn share(kept: &ObjectHandle) -> Result<ObjectHandle> {
+//!     kept.try_clone()
+//! }
+//! ```
+//!
 //! On CoreCLR a thread in cooperative mode (see [`gc_mode`](crate::gc_mode))
 //! can make these calls once [`Runtime::warm_try_call`] has run.
 
@@ -84,6 +106,113 @@ impl ObjectHandle {
     /// Whether the handle is for `null` rather than an object.
     pub fn is_null(&self) -> bool {
         self.raw == 0
+    }
+
+    /// Makes a strong (not pinning) GC handle to the object at
+    /// `object_address`. Address 0 gives the handle for `null`.
+    ///
+    /// On CoreCLR the handle is a `GCHandle.Alloc` made inside managed code,
+    /// on Mono a `mono_gchandle_new`. A failure to make it (CoreCLR: an
+    /// exception such as `OutOfMemoryException`, or a cooperative-mode thread
+    /// calling before [`Runtime::warm_try_call`] has run) is an error.
+    ///
+    /// ```no_run
+    /// use hao_runtime::{ObjectHandle, Result, Runtime};
+    ///
+    /// fn keep_a_new_string(runtime: &Runtime) -> Result<ObjectHandle> {
+    ///     // On CoreCLR no collection can start while the address is the only
+    ///     // reference. Mono has no such region and needs none: its collector
+    ///     // finds the address on this thread's stack.
+    ///     let in_region = runtime.suppress_gc(1 << 20)?;
+    ///     let text = runtime.new_managed_string("kept")?;
+    ///     // SAFETY: nothing can have moved or freed the string yet.
+    ///     let kept = unsafe { ObjectHandle::from_object_address(runtime, text.addr()) };
+    ///     if in_region {
+    ///         runtime.resume_gc()?;
+    ///     }
+    ///     kept
+    /// }
+    /// ```
+    ///
+    /// # Safety
+    /// `object_address` is 0 or the address of a live managed object of
+    /// `runtime` right now, and the collector cannot move or free that object
+    /// between the moment the caller read the address and this call. That
+    /// holds:
+    ///
+    /// - on CoreCLR, on a thread that has been in cooperative mode since it
+    ///   read the address (a raw detour, see [`gc_mode`](crate::gc_mode)): no
+    ///   collection runs until the thread reaches a safe point, and this call
+    ///   roots the object at its first one. On a thread in preemptive mode a
+    ///   collection can run at any instruction, so the address is good only
+    ///   if something else holds the object in place: a pinning handle, a
+    ///   `fixed` statement up the stack, or a no-collection region
+    ///   ([`Runtime::suppress_gc`]) entered before the address was read;
+    /// - on Mono, on a thread attached to the runtime
+    ///   ([`Runtime::attach_thread`]) that has held the address in a local
+    ///   variable or register since it got it from the runtime: the collector
+    ///   scans an attached thread's stack and registers conservatively and
+    ///   neither moves nor frees what they point at. An address read back
+    ///   from native heap memory the collector does not scan has no such
+    ///   guarantee.
+    pub unsafe fn from_object_address(runtime: &Runtime, object_address: usize) -> Result<Self> {
+        if object_address == 0 {
+            return Ok(Self::null(runtime));
+        }
+        runtime.attach_thread();
+        let raw = unsafe { runtime.0.object_handle_from_address(object_address) }?;
+        Ok(Self {
+            raw,
+            runtime: runtime.clone(),
+        })
+    }
+
+    /// The address of the handle's object right now, or 0 for `null`.
+    ///
+    /// The handle keeps the object alive but does not pin it: the address is
+    /// only good while the caller keeps the collector from moving the object,
+    /// under the conditions [`from_object_address`](Self::from_object_address)
+    /// lists (CoreCLR: the calling thread is in cooperative mode and has not
+    /// reached a safe point since, or the object is pinned, or a
+    /// no-collection region is open; Mono: the thread is attached and keeps
+    /// the address on its stack). Anywhere else, treat it as an identity to
+    /// compare or log at most, and prefer
+    /// [`Runtime::call_on_handle`], which reads the object out of the handle
+    /// inside managed code.
+    pub fn target_address(&self) -> Result<usize> {
+        if self.raw == 0 {
+            return Ok(0);
+        }
+        self.runtime.attach_thread();
+        self.runtime.0.object_handle_target_address(self.raw)
+    }
+
+    /// Makes a second handle to the same object, or another handle for
+    /// `null`. The two are independent: dropping either leaves the other
+    /// keeping the object alive.
+    ///
+    /// The object is read out of this handle and rooted again without its
+    /// address leaving the runtime's sight, so this is safe on any thread.
+    /// There is no `Clone` for the type, because making a handle can fail
+    /// (see [`from_object_address`](Self::from_object_address)).
+    pub fn try_clone(&self) -> Result<Self> {
+        if self.raw == 0 {
+            return Ok(Self::null(&self.runtime));
+        }
+        self.runtime.attach_thread();
+        let raw = self.runtime.0.clone_object_handle(self.raw)?;
+        Ok(Self {
+            raw,
+            runtime: self.runtime.clone(),
+        })
+    }
+
+    /// The handle for `null`.
+    fn null(runtime: &Runtime) -> Self {
+        Self {
+            raw: 0,
+            runtime: runtime.clone(),
+        }
     }
 }
 
@@ -239,5 +368,225 @@ impl Runtime {
             self.0
                 .call_on_handle_returning_string(method_pointer, receiver.raw, arguments)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashMap,
+        ffi::c_void,
+        path::Path,
+        sync::{Arc, Mutex},
+    };
+
+    use super::*;
+    use crate::{backend::RuntimeBackend, Backend, Error};
+
+    /// A backend that keeps handles in a table and runs no managed code.
+    /// `supports_handles` off leaves the handle operations at their defaults.
+    #[derive(Default)]
+    struct TableBackend {
+        supports_handles: bool,
+        /// Live handles and the object address each one names.
+        handles: Mutex<HashMap<isize, usize>>,
+        next_handle: Mutex<isize>,
+    }
+
+    impl TableBackend {
+        fn new_handle(&self, object_address: usize) -> isize {
+            let mut next = self.next_handle.lock().unwrap();
+            *next += 8;
+            self.handles.lock().unwrap().insert(*next, object_address);
+            *next
+        }
+
+        fn target(&self, handle: isize) -> Result<usize> {
+            let handles = self.handles.lock().unwrap();
+            let target = handles.get(&handle).copied();
+            target.ok_or_else(|| Error::Other(format!("handle {handle:#x} is not live")))
+        }
+    }
+
+    impl RuntimeBackend for TableBackend {
+        fn backend(&self) -> Backend {
+            Backend::Mono
+        }
+
+        fn load_assembly(&self, _path: &Path) -> Result<()> {
+            Err(self.unsupported("load_assembly"))
+        }
+
+        fn load_assembly_bytes(&self, _name: &str, _bytes: &[u8]) -> Result<()> {
+            Err(self.unsupported("load_assembly_bytes"))
+        }
+
+        fn function_pointer(
+            &self,
+            _assembly: &str,
+            _type_name: &str,
+            _method: &str,
+        ) -> Result<*const c_void> {
+            Err(self.unsupported("function_pointer"))
+        }
+
+        fn method_pointer(
+            &self,
+            _assembly: &str,
+            _type_name: &str,
+            _method: &str,
+        ) -> Result<*const c_void> {
+            Err(self.unsupported("method_pointer"))
+        }
+
+        #[cfg(feature = "hao")]
+        fn corlib_method_pointer(
+            &self,
+            _namespace: &str,
+            _type_name: &str,
+            _method: &str,
+            _param_count: i32,
+        ) -> Result<*const c_void> {
+            Err(self.unsupported("corlib_method_pointer"))
+        }
+
+        fn find_method(
+            &self,
+            _assembly: &str,
+            _type_name: &str,
+            _method: &str,
+            _param_count: i32,
+        ) -> Result<*const c_void> {
+            Err(self.unsupported("find_method"))
+        }
+
+        fn find_method_by_parameter_types(
+            &self,
+            _assembly: &str,
+            _type_name: &str,
+            _method: &str,
+            _param_count: i32,
+            _leading_parameter_types: &[&str],
+        ) -> Result<*const c_void> {
+            Err(self.unsupported("find_method_by_parameter_types"))
+        }
+
+        fn new_managed_string(&self, _value: &str) -> Result<usize> {
+            Err(self.unsupported("new_managed_string"))
+        }
+
+        fn warm_enumerate(&self) -> Result<()> {
+            Err(self.unsupported("warm_enumerate"))
+        }
+
+        fn enumerate(&self, _object: usize) -> Result<Vec<usize>> {
+            Err(self.unsupported("enumerate"))
+        }
+
+        fn type_names(&self, _assembly: &str) -> Result<Vec<String>> {
+            Err(self.unsupported("type_names"))
+        }
+
+        fn method_names(&self, _assembly: &str, _type_name: &str) -> Result<Vec<String>> {
+            Err(self.unsupported("method_names"))
+        }
+
+        fn free_object_handle(&self, handle: isize) -> Result<()> {
+            let freed = self.handles.lock().unwrap().remove(&handle);
+            freed
+                .map(drop)
+                .ok_or_else(|| Error::Other(format!("handle {handle:#x} is not live")))
+        }
+
+        unsafe fn object_handle_from_address(&self, object_address: usize) -> Result<isize> {
+            if !self.supports_handles {
+                return Err(self.unsupported("object_handle_from_address"));
+            }
+            assert_ne!(object_address, 0, "null never reaches the backend");
+            Ok(self.new_handle(object_address))
+        }
+
+        fn object_handle_target_address(&self, handle: isize) -> Result<usize> {
+            if !self.supports_handles {
+                return Err(self.unsupported("object_handle_target_address"));
+            }
+            self.target(handle)
+        }
+
+        fn clone_object_handle(&self, handle: isize) -> Result<isize> {
+            if !self.supports_handles {
+                return Err(self.unsupported("clone_object_handle"));
+            }
+            Ok(self.new_handle(self.target(handle)?))
+        }
+    }
+
+    fn table_runtime(supports_handles: bool) -> (Runtime, Arc<TableBackend>) {
+        let backend = Arc::new(TableBackend {
+            supports_handles,
+            ..TableBackend::default()
+        });
+        (Runtime(backend.clone()), backend)
+    }
+
+    fn live_handles(backend: &TableBackend) -> usize {
+        backend.handles.lock().unwrap().len()
+    }
+
+    #[test]
+    fn address_zero_is_the_null_handle_and_asks_the_backend_nothing() {
+        // The backend refuses every handle operation, so each `Ok` below was
+        // answered without it.
+        let (runtime, backend) = table_runtime(false);
+        let nothing = unsafe { ObjectHandle::from_object_address(&runtime, 0) }.unwrap();
+        assert!(nothing.is_null());
+        assert_eq!(nothing.as_raw(), 0);
+        assert_eq!(nothing.target_address().unwrap(), 0);
+        let still_nothing = nothing.try_clone().unwrap();
+        assert!(still_nothing.is_null());
+        assert_eq!(still_nothing.target_address().unwrap(), 0);
+        drop(nothing);
+        drop(still_nothing);
+        assert_eq!(live_handles(&backend), 0);
+    }
+
+    #[test]
+    fn a_null_handle_from_raw_has_no_address_and_clones_to_null() {
+        let (runtime, _backend) = table_runtime(false);
+        let nothing = unsafe { ObjectHandle::from_raw(&runtime, 0) };
+        assert_eq!(nothing.target_address().unwrap(), 0);
+        assert!(nothing.try_clone().unwrap().is_null());
+    }
+
+    #[test]
+    fn a_backend_without_handles_reports_which_operation_is_missing() {
+        let (runtime, backend) = table_runtime(false);
+        let unsupported = |result: Result<usize>, operation: &str| match result {
+            Err(Error::UnsupportedOnBackend { op, .. }) => assert_eq!(op, operation),
+            other => panic!("expected {operation} to be unsupported, got {other:?}"),
+        };
+        let made = unsafe { ObjectHandle::from_object_address(&runtime, 0x1000) };
+        unsupported(made.map(|_| 0), "object_handle_from_address");
+        // A handle made some other way still cannot be read or cloned.
+        let raw = backend.new_handle(0x1000);
+        let handle = unsafe { ObjectHandle::from_raw(&runtime, raw) };
+        unsupported(handle.target_address(), "object_handle_target_address");
+        unsupported(handle.try_clone().map(|_| 0), "clone_object_handle");
+    }
+
+    #[test]
+    fn a_clone_is_a_second_handle_that_outlives_the_first() {
+        let (runtime, backend) = table_runtime(true);
+        let first = unsafe { ObjectHandle::from_object_address(&runtime, 0x2000) }.unwrap();
+        assert!(!first.is_null());
+        assert_eq!(first.target_address().unwrap(), 0x2000);
+        let second = first.try_clone().unwrap();
+        assert_ne!(second.as_raw(), first.as_raw());
+        assert_eq!(live_handles(&backend), 2);
+        drop(first);
+        assert_eq!(live_handles(&backend), 1);
+        assert_eq!(second.target_address().unwrap(), 0x2000);
+        drop(second);
+        assert_eq!(live_handles(&backend), 0);
     }
 }

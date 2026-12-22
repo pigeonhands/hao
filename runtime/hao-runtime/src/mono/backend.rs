@@ -208,6 +208,24 @@ impl crate::backend::RuntimeBackend for Mono {
         unsafe { (self.api.gchandle_free)(handle as u32) };
         Ok(())
     }
+
+    unsafe fn object_handle_from_address(&self, object_address: usize) -> Result<isize> {
+        self.attach_thread();
+        Ok(self.object_handle(object_address as u64))
+    }
+
+    fn object_handle_target_address(&self, handle: isize) -> Result<usize> {
+        self.attach_thread();
+        Ok(unsafe { (self.api.gchandle_get_target)(handle as u32) } as usize)
+    }
+
+    fn clone_object_handle(&self, handle: isize) -> Result<isize> {
+        self.attach_thread();
+        // The target's address stays on this attached thread's stack, which
+        // the collector scans, until the new handle roots it.
+        let object = unsafe { (self.api.gchandle_get_target)(handle as u32) };
+        Ok(self.object_handle(object as u64))
+    }
 }
 
 impl Mono {

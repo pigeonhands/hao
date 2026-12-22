@@ -274,6 +274,47 @@ fn object_and_string_results_are_handed_over_rooted() {
 }
 
 #[test]
+fn a_handle_from_an_address_reports_it_and_clones() {
+    let Some(runtime) = mono() else { return };
+    runtime
+        .load_assembly_bytes("MonoHandles", &exports_assembly("MonoHandles"))
+        .unwrap();
+    let text_of = runtime
+        .method_pointer("MonoHandles", "Native.Exports", "TextOf")
+        .unwrap() as usize;
+    // The address stays in this attached thread's frame, which the collector
+    // scans, so the string neither moves nor dies while it is held here.
+    let made = runtime.new_managed_string("kept").unwrap();
+    // SAFETY: `made` is a live string on this thread's stack.
+    let original =
+        unsafe { hao_runtime::ObjectHandle::from_object_address(&runtime, made.addr()) }.unwrap();
+    assert!(!original.is_null());
+    assert_eq!(original.target_address().unwrap(), made.addr());
+    let clone = original.try_clone().unwrap();
+    assert!(!clone.is_null());
+    assert_ne!(clone.as_raw(), original.as_raw());
+    assert_eq!(clone.target_address().unwrap(), made.addr());
+    drop(original);
+    // SAFETY: `TextOf` takes one object.
+    let text = unsafe { runtime.call_on_handle_returning_string(text_of, &clone, &[]) };
+    assert_eq!(text.unwrap().as_deref(), Some("kept"));
+    // The address read back names the same string.
+    // SAFETY: the handle keeps the string alive and `made` keeps it in place.
+    let read_back = unsafe { hao_runtime::ClrObject::from_addr(clone.target_address().unwrap()) };
+    assert_eq!(
+        runtime.read_managed_string(read_back).unwrap().as_deref(),
+        Some("kept")
+    );
+    assert_eq!(made.addr(), read_back.addr());
+
+    // SAFETY: address 0 is `null`.
+    let nothing = unsafe { hao_runtime::ObjectHandle::from_object_address(&runtime, 0) }.unwrap();
+    assert!(nothing.is_null());
+    assert_eq!(nothing.target_address().unwrap(), 0);
+    assert!(nothing.try_clone().unwrap().is_null());
+}
+
+#[test]
 fn strings_cross_in_both_directions() {
     let Some(runtime) = mono() else { return };
     let made = runtime.new_managed_string("héllo, 世界").unwrap();

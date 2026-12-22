@@ -571,6 +571,8 @@ pub(crate) fn float_argument_helper_name(float: FloatArgument, integer_count: us
 ///   6) call a `void` method taking `n` integers and then one `float` or
 ///   `double`.
 /// - `void FreeHandle(IntPtr handle)` — frees such a `GCHandle`.
+/// - `object Identity(object value)` — returns its argument, for the handle
+///   helpers to root an object given by address or read a handle's target.
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
         let mut module = Module::new(
@@ -965,6 +967,19 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     .ldloca(handle)
                     .call(thrown.handle_free.clone())
                     .ret();
+            })),
+        );
+        // `static object Identity(object value) => value;`
+        // Called through the handle helpers, which root what it returns or
+        // pass it a handle's target: a handle to the object at an address, the
+        // address of a handle's object, or a second handle to that object.
+        loader.add_method(
+            Method::public_static(
+                "Identity",
+                MethodSig::new_static(TypeSig::OBJECT, vec![TypeSig::OBJECT]),
+            )
+            .with_body(Emitter::build(|e| {
+                e.ldarg(0).ret();
             })),
         );
         add_assembly_load_watch(&mut module, &loader, unmanaged_callers_only.clone())?;

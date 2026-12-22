@@ -231,6 +231,25 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         Err(self.unsupported("free_object_handle"))
     }
 
+    /// A new GC handle to the object at `object_address`, which is not 0.
+    ///
+    /// # Safety
+    /// `object_address` is a managed object that the collector cannot move or
+    /// free before this call has rooted it.
+    unsafe fn object_handle_from_address(&self, _object_address: usize) -> Result<isize> {
+        Err(self.unsupported("object_handle_from_address"))
+    }
+
+    /// The address of the object behind the live GC handle `handle`.
+    fn object_handle_target_address(&self, _handle: isize) -> Result<usize> {
+        Err(self.unsupported("object_handle_target_address"))
+    }
+
+    /// A second GC handle to the object behind the live GC handle `handle`.
+    fn clone_object_handle(&self, _handle: isize) -> Result<isize> {
+        Err(self.unsupported("clone_object_handle"))
+    }
+
     /// How many assemblies the runtime has loaded since this backend began
     /// counting, when it can count them. While the number stands, a lookup
     /// that found nothing would find nothing again.
