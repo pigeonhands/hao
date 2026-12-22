@@ -17,9 +17,9 @@
 //! Without `HAO_GODOTSHARP` the example still compiles (it just does nothing),
 //! so a plain workspace build is unaffected.
 //!
-//! These calls currently run on the attach background thread; most Godot APIs
-//! are main-thread-only, so this is limited to the thread-agnostic ones until
-//! the main-thread lifecycle hook lands.
+//! These calls run on the attach background thread, so the example keeps to
+//! thread-agnostic ones; most Godot APIs are main-thread-only, and a mod makes
+//! those from a [`lifecycle`](hao_godot::lifecycle) callback.
 
 #[cfg(hao_godotsharp)]
 mod bindings {
@@ -41,9 +41,6 @@ mod bindings {
 mod demo {
     use super::bindings::godot::{Engine, Time, OS};
 
-    // Slay the Spire 2 runs on .NET 9.
-    const DOTNET_MAJOR: u16 = 9;
-
     #[used]
     #[link_section = ".init_array"]
     static LOAD: extern "C" fn() = load;
@@ -61,7 +58,7 @@ mod demo {
     fn run(host: hao_godot::ClrHost) -> hao_runtime::Result<()> {
         // Let the game settle before touching managed code (see call.rs).
         std::thread::sleep(std::time::Duration::from_secs(10));
-        let runtime = host.attach(DOTNET_MAJOR)?;
+        let runtime = host.attach_detected()?;
 
         // Static GodotSharp calls through the generated bindings.
         tracing::info!("OS.GetName() = {:?}", OS::get_name(&runtime)?);

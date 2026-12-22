@@ -7,8 +7,9 @@ Attach to a Godot (or any CoreCLR / .NET) game from a native mod and call into i
 A mod is a `cdylib` loaded before the game starts its runtime (on Linux with `LD_PRELOAD`). Unlike
 Mono, CoreCLR has no "attach to the running runtime" API, so hao captures the host as the game
 creates it — hooking the loader to see `libcoreclr` arrive, then `coreclr_initialize` to read its
-handle. `on_clr_init` hands you that [`ClrHost`], and `host.attach(major)` builds a
-[`hao_runtime::Runtime`](https://docs.rs/hao-runtime) bound to the game's CLR.
+handle. `on_clr_init` hands you that [`ClrHost`], and `host.attach_detected()` builds a
+[`hao_runtime::Runtime`](https://docs.rs/hao-runtime) bound to the game's CLR, whichever .NET
+version that is.
 
 ```rust
 #[used]
@@ -17,21 +18,41 @@ static LOAD: extern "C" fn() = load;
 
 extern "C" fn load() {
     hao_godot::init_logging();
+    // Before the CLR loads GodotSharp: has the engine's per-frame method call the mod.
+    hao_godot::lifecycle::hook_scene_tree("libmymod.so");
     hao_godot::on_clr_init(|host| {
-        // Attach to the game's CLR (9 = its .NET major version), then call into
-        // its managed code through the returned Runtime.
-        let _runtime = host.attach(9).unwrap();
+        // Attach to the game's CLR and keep the runtime for the rest of the mod.
+        let runtime = host.attach_detected().unwrap();
+        let _ = hao_godot::set_runtime(runtime.clone());
+        // Patches the compiled method instead if GodotSharp was already loaded.
+        hao_godot::lifecycle::ensure_scene_tree_pump(&runtime).unwrap();
+        hao_godot::on_process(|| {
+            // Every frame, on Godot's main thread, where the engine's API may be called.
+            let runtime = hao_godot::runtime().unwrap();
+            if let Ok(frames) = hao_godot::engine::engine::get_process_frames(runtime) {
+                if frames % 600 == 0 {
+                    tracing::info!("{frames} frames");
+                }
+            }
+        });
     });
 }
 ```
 
 - the attach machinery lives in [`hao_runtime::attach`](https://docs.rs/hao-runtime) and is
-  re-exported here; `init_logging` is a one-call `tracing` setup (console + stderr) for an injected
-  mod
-- the callback runs on a background thread, not the game's init thread — managed work during
-  `coreclr_initialize` corrupts the runtime's bootstrap
-- with the `Runtime` you can call any managed method; generate typed bindings for the game's own
-  assemblies (e.g. GodotSharp) with [`hao-runtime-macros`](../hao-runtime-macros)
+  re-exported here, as are the stored runtime (`set_runtime` / `runtime`); `init_logging` is a
+  one-call `tracing` setup (console + stderr) for an injected mod
+- the `on_clr_init` callback runs on a background thread, not the game's init thread — managed
+  work during `coreclr_initialize` corrupts the runtime's bootstrap
+- the engine's API belongs to Godot's main thread: `lifecycle` runs callbacks there every frame,
+  and `dispatch::queue` / `dispatch::call` carry a closure there from any other thread (a `call`
+  made on the main thread runs inline, and none is left waiting by `lifecycle::shutdown`)
+- `engine` wraps GodotSharp types; more methods are bound with `hao_runtime::bindings!`, or typed
+  bindings generated for the game's own assemblies with
+  [`hao-runtime-macros`](../hao-runtime-macros)
+- CoreCLR's collector moves objects, so the wrappers copy strings and pixels out while the call
+  that produced them is still on the stack; an object kept between frames goes in a
+  `hao_runtime::ObjectHandle`
 
 ## Examples
 
