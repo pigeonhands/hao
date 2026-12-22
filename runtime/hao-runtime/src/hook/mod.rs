@@ -192,9 +192,9 @@ impl<'a> Target<'a> {
         Ok((body, keep_code))
     }
 
-    /// A hook on the method's code at `body`, written in place: the runtime
-    /// maps writable views of its code pages itself, which come and go, so the
-    /// pages are made writable for the write and never mapped a second time.
+    /// A hook on the method's code at `body`. The runtime maps writable views
+    /// of its code pages itself, which come and go; the patch is written
+    /// through a view of the hook's own.
     fn create_hook(&self, body: usize, destination: *mut u8) -> Result<hooking::Hook<'static>> {
         let invalid = |address: usize| {
             Error::Other(format!(
@@ -205,7 +205,7 @@ impl<'a> Target<'a> {
         let target = NonNull::new(body as *mut c_void).ok_or_else(|| invalid(body))?;
         let destination = NonNull::new(destination.cast::<c_void>())
             .ok_or_else(|| invalid(destination as usize))?;
-        unsafe { hooking::HookWriter::in_place().create(target, destination) }
+        unsafe { hooking::Hook::create(target, destination) }
             .map_err(|e| Error::Other(format!("creating hook for {}: {e:?}", self.name)))
     }
 
