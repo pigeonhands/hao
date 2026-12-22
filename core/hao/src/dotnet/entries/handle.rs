@@ -44,7 +44,9 @@ struct EntryInner<T> {
 /// Keep borrows short. The scoped [`with`](Entry::with)/[`with_mut`](Entry::with_mut)
 /// helpers run a closure with the borrow and drop it on return, so it can't
 /// outlive the call; [`try_get`](Entry::try_get)/[`try_with`](Entry::try_with)
-/// probe without panicking. When walking into nested entries, clone the cheap
+/// probe without panicking. Under `sync`, a panic while an entry is mutably
+/// borrowed poisons its lock: `get`/`get_mut` still borrow it (the value may
+/// be half edited), while the `try_` forms report it as unavailable. When walking into nested entries, clone the cheap
 /// handle out and drop the borrow before recursing:
 ///
 /// ```
@@ -113,9 +115,11 @@ impl<T> Entry<T> {
     /// The borrow is released the moment `f` returns, so it can't outlive the
     /// call — convenient for reading an entry while traversing the graph. It does
     /// **not** make `f` re-entrancy-safe: the shared borrow is live throughout
-    /// `f`, so a nested [`get`](Self::get)/`with` on the same entry is fine (many
-    /// readers), but a nested [`get_mut`](Self::get_mut)/[`with_mut`](Self::with_mut)
-    /// on it still panics with `BorrowMutError` (or deadlocks under `sync`).
+    /// `f`, so a nested [`get_mut`](Self::get_mut)/[`with_mut`](Self::with_mut)
+    /// on the same entry panics with `BorrowMutError` (or deadlocks under
+    /// `sync`). A nested [`get`](Self::get)/`with` on it is fine without
+    /// `sync` (many readers); under `sync` it can deadlock when another thread
+    /// is waiting to write the entry, so don't rely on it there.
     #[inline(always)]
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         f(&sync::read(&self.0.value))
@@ -191,8 +195,12 @@ impl<T: Default> Entry<T> {
         Self::with_rid(rid, T::default())
     }
 
+    /// Resets the value, dropping the handles it holds, unless it is
+    /// borrowed right now. A lock poisoned by a panic is reset too: entries
+    /// are cleared to break their reference cycles, and one left alone would
+    /// keep everything it points at alive.
     pub(crate) fn clear(&self) {
-        if let Some(mut v) = self.try_get_mut() {
+        if let Some(mut v) = sync::try_write_ignoring_poison(&self.0.value) {
             *v = T::default();
         }
     }
@@ -319,6 +327,25 @@ mod tests {
         let entry = Entry::new(7i32);
         assert_eq!(entry.try_with(|v| *v), Some(7));
         assert_eq!(entry.try_with_mut(|v| *v + 1), Some(8));
+    }
+
+    /// A panic while an entry is mutably borrowed poisons its lock; clearing
+    /// must still empty it, or the reference cycle it is part of leaks.
+    #[cfg(feature = "sync")]
+    #[test]
+    fn clear_empties_a_poisoned_entry() {
+        let entry = Entry::new(vec![1, 2, 3]);
+        let held = entry.clone();
+        let panicked = std::thread::spawn(move || {
+            let _guard = held.get_mut();
+            panic!("poison the lock");
+        })
+        .join();
+        assert!(panicked.is_err());
+        assert!(entry.try_get().is_none(), "the lock is poisoned");
+
+        entry.clear();
+        assert!(entry.get().is_empty());
     }
 
     // Under `sync` the lock blocks rather than returning, so the

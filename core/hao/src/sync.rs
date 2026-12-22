@@ -55,6 +55,13 @@ mod imp {
         lock.try_borrow_mut().ok()
     }
 
+    /// Borrows `lock` for writing, or `None` if it is borrowed at all. With
+    /// `sync` a poisoned lock is borrowed all the same.
+    #[inline(always)]
+    pub fn try_write_ignoring_poison<T>(lock: &Lock<T>) -> Option<WriteGuard<'_, T>> {
+        try_write(lock)
+    }
+
     /// A row id (RID) that can be updated through a shared reference, used to number
     /// entries when a module is written. A `Cell<u32>`, or an `AtomicU32` with `sync`.
     #[derive(Debug, Default)]
@@ -80,7 +87,7 @@ mod imp {
 mod imp {
     use std::sync::{
         atomic::{AtomicU32, Ordering},
-        PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+        PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, TryLockError,
     };
 
     /// Shared ownership of an entry: `Rc<T>`, or `Arc<T>` with `sync`.
@@ -124,6 +131,17 @@ mod imp {
     #[inline(always)]
     pub fn try_write<T>(lock: &Lock<T>) -> Option<WriteGuard<'_, T>> {
         lock.try_write().ok()
+    }
+
+    /// Borrows `lock` for writing, or `None` if it is borrowed at all. With
+    /// `sync` a poisoned lock is borrowed all the same.
+    #[inline(always)]
+    pub fn try_write_ignoring_poison<T>(lock: &Lock<T>) -> Option<WriteGuard<'_, T>> {
+        match lock.try_write() {
+            Ok(guard) => Some(guard),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
     }
 
     /// A row id (RID) that can be updated through a shared reference, used to number
