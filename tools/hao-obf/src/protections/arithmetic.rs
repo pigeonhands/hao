@@ -69,17 +69,18 @@ impl Protection for Arithmetic {
             let Some(body) = md.body.as_mut() else {
                 continue;
             };
-            // Descending, so an insertion never shifts an index still to process
-            // (and never revisits the `ldc`s this protection just emitted).
-            for i in (0..body.instructions.len()).rev() {
-                if let Some(Const::I4(value)) = body.instructions[i].const_value() {
-                    let mut seq = mutate_constant_with_depth(&mut rng, value, self.max_depth);
-                    // seq[0] replaces the original load; the rest follow it.
-                    body.instructions[i] = seq.remove(0);
-                    body.insert(i + 1, seq);
-                    mutated += 1;
+            // Collect every replacement against the original indices and rebuild
+            // the body once. Descending, so the per-site chains are drawn from
+            // the RNG in the same order a per-insert loop would.
+            body.edit(|editor| {
+                for i in (0..editor.instructions().len()).rev() {
+                    if let Some(Const::I4(value)) = editor.instructions()[i].const_value() {
+                        let seq = mutate_constant_with_depth(&mut rng, value, self.max_depth);
+                        editor.replace(i, seq);
+                        mutated += 1;
+                    }
                 }
-            }
+            });
         }
         cx.report_count(mutated, "constants mutated");
         Ok(())

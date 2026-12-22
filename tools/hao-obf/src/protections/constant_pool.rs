@@ -110,20 +110,22 @@ impl Protection for ConstantPool {
             let Some(body) = md.body.as_mut() else {
                 continue;
             };
-            for i in (0..body.instructions.len()).rev() {
-                if let Some(Const::I4(v)) = body.instructions[i].const_value() {
-                    let slot = slot_of[&v];
-                    body.instructions[i] = Instruction::ldsfld(pool.clone());
-                    body.insert(
-                        i + 1,
-                        [
-                            Instruction::ldc_i4(slot as i32),
-                            Instruction::simple(OpCode::Ldelem_I4),
-                        ],
-                    );
-                    pooled += 1;
+            body.edit(|editor| {
+                for i in 0..editor.instructions().len() {
+                    if let Some(Const::I4(v)) = editor.instructions()[i].const_value() {
+                        let slot = slot_of[&v];
+                        editor.replace(
+                            i,
+                            [
+                                Instruction::ldsfld(pool.clone()),
+                                Instruction::ldc_i4(slot as i32),
+                                Instruction::simple(OpCode::Ldelem_I4),
+                            ],
+                        );
+                        pooled += 1;
+                    }
                 }
-            }
+            });
         }
         cx.report_count(pooled, "constants pooled");
         Ok(())

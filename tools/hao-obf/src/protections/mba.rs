@@ -66,50 +66,59 @@ impl Protection for Mba {
                 continue;
             };
             let locals = body.locals.clone();
-            // Whether the operand pair at `i-2`/`i-1` are two pure loads of
-            // provably-integer values (the only case where `+`/`-` may be rewritten
-            // into the integer-only bitwise identities without risking float IL).
-            let integer_operands = |body: &hao::dotnet::il::MethodBody, i: usize| {
-                i >= 2
-                    && loads_integer(&body.instructions[i - 2], has_this, &params, &locals)
-                    && loads_integer(&body.instructions[i - 1], has_this, &params, &locals)
-            };
-            // Descending so an insertion never shifts an index still to process,
-            // and the expanded ops (inserted above `i`) are never revisited.
-            for i in (0..body.instructions.len()).rev() {
-                let op = body.instructions[i].opcode;
-                let eligible = match op {
-                    // `+`/`-` are valid on floats and int64 too; the integer gate
-                    // proves both operands are int32-stack pure loads, so the
-                    // `add`/`sub` expansions' spliced `ldc.i4` constants stay
-                    // well-typed. `not` is also illegal on floats — same gate.
-                    OpCode::Add | OpCode::Sub => integer_operands(body, i),
-                    // `|`/`&`/`^` are integer-only in valid IL already; their
-                    // expansions are constant-free, so they are correct for int32
-                    // and int64 alike — only a re-emittable pure-load pair is
-                    // required.
-                    OpCode::Or | OpCode::And | OpCode::Xor => {
-                        i >= 2
-                            && is_pure_load(&body.instructions[i - 2])
-                            && is_pure_load(&body.instructions[i - 1])
-                    }
-                    _ => false,
+            // Collect each substitution against the original indices and rebuild
+            // the body once. Descending so the per-site expansions are drawn from
+            // the RNG in the same order a per-insert loop would.
+            body.edit(|editor| {
+                let code = editor.instructions();
+                // Whether the operand pair at `i-2`/`i-1` are two pure loads of
+                // provably-integer values (the only case where `+`/`-` may be
+                // rewritten into the integer-only bitwise identities without
+                // risking float IL).
+                let integer_operands = |i: usize| {
+                    i >= 2
+                        && loads_integer(&code[i - 2], has_this, &params, &locals)
+                        && loads_integer(&code[i - 1], has_this, &params, &locals)
                 };
-                if !eligible {
-                    continue;
+                let edits: Vec<(usize, Vec<Instruction>)> = (0..code.len())
+                    .rev()
+                    .filter_map(|i| {
+                        let op = code[i].opcode;
+                        let eligible = match op {
+                            // `+`/`-` are valid on floats and int64 too; the
+                            // integer gate proves both operands are int32-stack
+                            // pure loads, so the `add`/`sub` expansions' spliced
+                            // `ldc.i4` constants stay well-typed. `not` is also
+                            // illegal on floats — same gate.
+                            OpCode::Add | OpCode::Sub => integer_operands(i),
+                            // `|`/`&`/`^` are integer-only in valid IL already;
+                            // their expansions are constant-free, so they are
+                            // correct for int32 and int64 alike — only a
+                            // re-emittable pure-load pair is required.
+                            OpCode::Or | OpCode::And | OpCode::Xor => {
+                                i >= 2 && is_pure_load(&code[i - 2]) && is_pure_load(&code[i - 1])
+                            }
+                            _ => false,
+                        };
+                        if !eligible {
+                            return None;
+                        }
+                        let a = code[i - 2].clone();
+                        let b = code[i - 1].clone();
+                        let forms = expansions(op, &a, &b);
+                        let pick = rng.below(forms.len() as u32) as usize;
+                        let (first, tail) = forms
+                            .into_iter()
+                            .nth(pick)
+                            .expect("every eligible op has at least one expansion");
+                        substituted += 1;
+                        Some((i, std::iter::once(first).chain(tail).collect()))
+                    })
+                    .collect();
+                for (i, replacement) in edits {
+                    editor.replace(i, replacement);
                 }
-                let a = body.instructions[i - 2].clone();
-                let b = body.instructions[i - 1].clone();
-                let forms = expansions(op, &a, &b);
-                let pick = rng.below(forms.len() as u32) as usize;
-                let (first, tail) = forms
-                    .into_iter()
-                    .nth(pick)
-                    .expect("every eligible op has at least one expansion");
-                body.instructions[i] = first;
-                body.insert(i + 1, tail);
-                substituted += 1;
-            }
+            });
         }
         cx.report_count(substituted, "ops MBA-substituted");
         Ok(())
