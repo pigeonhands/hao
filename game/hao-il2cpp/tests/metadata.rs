@@ -75,3 +75,67 @@ fn nested_type_names() {
         |i| metadata.type_full_name(i) == "System.Collections.Generic.Dictionary`2/Enumerator"
     ));
 }
+
+/// Find a type definition by its full name.
+fn find(metadata: &Metadata, full: &str) -> Option<i32> {
+    (0..metadata.type_definitions.len() as i32).find(|i| metadata.type_full_name(*i) == full)
+}
+
+#[test]
+fn nested_types_reverse_map_to_their_declaring_type() {
+    let Some(metadata) = metadata() else { return };
+    // Any type that actually declares nested types exercises the accessor.
+    let parent = (0..metadata.type_definitions.len() as i32)
+        .find(|i| {
+            !metadata
+                .type_nested_types(&metadata.type_definitions[*i as usize])
+                .is_empty()
+        })
+        .expect("some type declares a nested type");
+    for &nested in metadata.type_nested_types(&metadata.type_definitions[parent as usize]) {
+        assert_eq!(
+            metadata.declaring_type_definition(nested),
+            Some(parent),
+            "nested type {} should name its enclosing type back",
+            metadata.type_full_name(nested)
+        );
+    }
+}
+
+#[test]
+fn string_has_a_length_property() {
+    let Some(metadata) = metadata() else { return };
+    let string = find(&metadata, "System.String").expect("System.String");
+    let names: Vec<&str> = metadata
+        .type_properties(&metadata.type_definitions[string as usize])
+        .iter()
+        .map(|p| metadata.string(p.name_index))
+        .collect();
+    assert!(
+        names.contains(&"Length"),
+        "System.String declares a Length property, got {names:?}"
+    );
+}
+
+#[test]
+fn base_type_and_interfaces() {
+    let Some(metadata) = metadata() else { return };
+    // String derives from Object and implements interfaces.
+    let string = find(&metadata, "System.String").expect("System.String");
+    let s = &metadata.type_definitions[string as usize];
+    assert!(
+        metadata.type_parent(s).is_some(),
+        "System.String has a base type"
+    );
+    assert!(
+        !metadata.type_interfaces(s).is_empty(),
+        "System.String implements interfaces (IComparable, IEnumerable, ...)"
+    );
+    // Object has no base type (parent_index -1).
+    let object = find(&metadata, "System.Object").expect("System.Object");
+    assert_eq!(
+        metadata.type_parent(&metadata.type_definitions[object as usize]),
+        None,
+        "System.Object has no base type"
+    );
+}

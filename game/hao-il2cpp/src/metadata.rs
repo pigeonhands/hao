@@ -1036,6 +1036,41 @@ impl Metadata {
             .unwrap_or(&[])
     }
 
+    /// The properties a type declares; empty if its range is out of bounds.
+    pub fn type_properties(&self, t: &TypeDefinition) -> &[PropertyDefinition] {
+        let start = t.property_start.max(0) as usize;
+        self.properties
+            .get(start..start + t.property_count as usize)
+            .unwrap_or(&[])
+    }
+
+    /// The types nested directly in `t`, as [`TypeDefinitionIndex`]es; empty if
+    /// its range is out of bounds. The reverse of
+    /// [`declaring_type_definition`](Self::declaring_type_definition).
+    pub fn type_nested_types(&self, t: &TypeDefinition) -> &[TypeDefinitionIndex] {
+        let start = t.nested_types_start.max(0) as usize;
+        self.nested_types
+            .get(start..start + t.nested_type_count as usize)
+            .unwrap_or(&[])
+    }
+
+    /// The interfaces `t` implements directly, as [`TypeIndex`]es into the
+    /// binary's type table; empty if its range is out of bounds.
+    pub fn type_interfaces(&self, t: &TypeDefinition) -> &[TypeIndex] {
+        let start = t.interfaces_start.max(0) as usize;
+        self.interfaces
+            .get(start..start + t.interfaces_count as usize)
+            .unwrap_or(&[])
+    }
+
+    /// The base type of `t` as a [`TypeIndex`] into the binary's type table, or
+    /// `None` for `System.Object` and interfaces (which store -1). Resolving the
+    /// index to a [`TypeDefinition`] needs the loaded binary's type table, so
+    /// this is only the raw reference.
+    pub fn type_parent(&self, t: &TypeDefinition) -> Option<TypeIndex> {
+        (t.parent_index >= 0).then_some(t.parent_index)
+    }
+
     /// The constant value record of a field, by its index into
     /// [`fields`](Self::fields), or `None` if it has none. Looks the field up
     /// as [`field_default_values`](Self::field_default_values) was parsed.
