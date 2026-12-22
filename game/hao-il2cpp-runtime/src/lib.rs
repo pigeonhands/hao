@@ -754,8 +754,10 @@ impl Method {
     /// `detour` must be an `extern "C"` function with exactly the method's signature.
     pub unsafe fn hook_raw(&self, detour: *mut u8) -> Result<MethodHook> {
         let code = self.code()?;
-        let mut hook =
-            unsafe { hooking::Hook::create(code as *mut u8, detour) }.map_err(Error::Hook)?;
+        let mut hook = unsafe {
+            hooking::Hook::create(typed::code_address(code)?, typed::code_address(detour)?)
+        }
+        .map_err(Error::Hook)?;
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
         tracing::debug!(method = self.name(), ?code, "hooked (raw)");
         Ok(MethodHook(hook))
@@ -769,7 +771,7 @@ impl MethodHook {
     /// Takes the hook out, so calls run the method's original code again.
     pub fn remove(mut self) -> Result<()> {
         unsafe { self.0.remove_hook() }.map_err(Error::Hook)?;
-        tracing::debug!(code = ?self.0.data.symbol_address, "removed hook");
+        tracing::debug!(code = ?self.0.target(), "removed hook");
         Ok(())
     }
 }

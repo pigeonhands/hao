@@ -521,6 +521,12 @@ pub trait MethodArgs {
     unsafe fn invoke<R: Il2CppValue>(self, code: *const c_void, method: MethodInfo) -> R;
 }
 
+/// `address` as a hook target or destination; a null address is an error.
+pub(crate) fn code_address<T>(address: *const T) -> Result<std::ptr::NonNull<c_void>> {
+    std::ptr::NonNull::new(address.cast_mut().cast())
+        .ok_or_else(|| Error::Hook(hooking::error::HookingError::InvalidTarget(0)))
+}
+
 /// Hook closures by the address of their hook's original-function stub.
 static CALLBACKS: HookRegistry = HookRegistry::new();
 
@@ -766,12 +772,10 @@ impl Method {
         let code = self.code()?;
         let signature = F::signature();
         self.check(&signature.parameters, signature.ret)?;
-        let mut hook = unsafe { hooking::Hook::create(code as *mut u8, F::trampoline()) }
-            .map_err(Error::Hook)?;
-        register(
-            hook.data.original_fn_call_stub_data.as_ptr() as usize,
-            callback,
-        );
+        let mut hook =
+            unsafe { hooking::Hook::create(code_address(code)?, code_address(F::trampoline())?) }
+                .map_err(Error::Hook)?;
+        register(hook.original_function().as_ptr() as usize, callback);
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
         tracing::debug!(method = %self.signature(), ?code, "hooked");
         Ok(crate::MethodHook(hook))
@@ -834,10 +838,14 @@ impl Method {
         let state = Box::leak(Box::new(std::sync::atomic::AtomicBool::new(false)));
         let state_ptr = state as *const std::sync::atomic::AtomicBool;
 
-        let mut hook =
-            unsafe { hooking::Hook::create(code as *mut u8, void_block_trampoline as *mut u8) }
-                .map_err(Error::Hook)?;
-        let original = hook.data.original_fn_call_stub_data.as_ptr() as usize;
+        let mut hook = unsafe {
+            hooking::Hook::create(
+                code_address(code)?,
+                code_address(void_block_trampoline as *const ())?,
+            )
+        }
+        .map_err(Error::Hook)?;
+        let original = hook.original_function().as_ptr() as usize;
         register(original, state_ptr as usize);
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
 
@@ -985,12 +993,13 @@ impl Method {
 
         // A plain dispatch fn, never swapped: the `Hook` form of the hook is
         // all `MethodHook` needs.
-        let mut hook =
-            unsafe { hooking::Hook::create_save_registers(code as *mut u8, generic_hook_dispatch) }
-                .map_err(Error::Hook)?
-                .into_hook();
+        let mut hook = unsafe {
+            hooking::Hook::create_save_registers(code_address(code)?, generic_hook_dispatch)
+        }
+        .map_err(Error::Hook)?
+        .into_hook();
 
-        let stub_addr = hook.data.original_fn_call_stub_data.as_ptr() as usize;
+        let stub_addr = hook.original_function().as_ptr() as usize;
         register(stub_addr, entry);
 
         unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
@@ -1083,15 +1092,17 @@ impl Method {
 /// Called from hooking's `save_registers_trampoline` via the dispatch shim.
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 extern "C" fn generic_hook_dispatch(
-    original: usize,
+    original: std::ptr::NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
 ) -> hooking::DispatchResult {
+    let original = original.as_ptr() as usize;
     let Some(entry) = callback::<GenericHookEntry>(original) else {
         // No callback registered yet: let the original run.
         return hooking::DispatchResult::Passthrough;
     };
-    let regs = hooking::SavedRegs { int_regs, sse_regs };
+    // SAFETY: the hook's trampoline passes its own saved registers.
+    let regs = unsafe { hooking::SavedRegs::from_raw(int_regs, sse_regs) };
 
     let action = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         (entry.callback)(original, &entry.meta, &regs)

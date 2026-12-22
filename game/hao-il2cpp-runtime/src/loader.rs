@@ -11,6 +11,7 @@
 use std::{
     ffi::{c_char, c_void},
     path::Path,
+    ptr::NonNull,
     sync::{
         atomic::{AtomicBool, Ordering},
         Mutex,
@@ -153,9 +154,18 @@ fn hook_init(handle: ModuleHandle) -> Result<()> {
     }
     let init = resolve_init(handle)?;
     tracing::debug!("hooking il2cpp_init");
-    let mut hook =
-        unsafe { hooking::Hook::create(init, init_detour as *mut u8) }.map_err(Error::Hook)?;
-    unsafe { hook.apply_hook() }.map_err(Error::Hook)
+    let init = NonNull::new(init.cast::<c_void>())
+        .ok_or_else(|| Error::NotFound("il2cpp_init in the game binary".into()))?;
+    let mut hook = unsafe { hooking::Hook::create(init, detour_address(init_detour as *const ())) }
+        .map_err(Error::Hook)?;
+    unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
+    hook.leak();
+    Ok(())
+}
+
+/// A detour function's address, as the hooking calls take it.
+fn detour_address(detour: *const ()) -> NonNull<c_void> {
+    NonNull::new(detour.cast_mut().cast()).expect("a function's address is never null")
 }
 
 // `il2cpp_init(const char*)` is an ordinary cdecl export on both platforms, so
@@ -193,9 +203,13 @@ fn resolve_init(handle: ModuleHandle) -> Result<*mut u8> {
 #[cfg(unix)]
 fn hook_loader() -> Result<()> {
     tracing::debug!("hooking dlopen to wait for the game binary");
-    let mut hook = unsafe { hooking::Hook::by_name(None, c"dlopen", dlopen_detour as *mut u8) }
-        .map_err(Error::Hook)?;
-    unsafe { hook.apply_hook() }.map_err(Error::Hook)
+    let mut hook = unsafe {
+        hooking::Hook::create_by_name(None, c"dlopen", detour_address(dlopen_detour as *const ()))
+    }
+    .map_err(Error::Hook)?;
+    unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
+    hook.leak();
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -246,14 +260,16 @@ fn resolve_init(handle: ModuleHandle) -> Result<*mut u8> {
 fn hook_loader() -> Result<()> {
     tracing::debug!("hooking LoadLibraryExW to wait for the game binary");
     let mut hook = unsafe {
-        hooking::Hook::by_name(
+        hooking::Hook::create_by_name(
             Some(c"kernelbase.dll"),
             c"LoadLibraryExW",
-            loadlibrary_detour as *mut u8,
+            detour_address(loadlibrary_detour as *const ()),
         )
     }
     .map_err(Error::Hook)?;
-    unsafe { hook.apply_hook() }.map_err(Error::Hook)
+    unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
+    hook.leak();
+    Ok(())
 }
 
 #[cfg(windows)]

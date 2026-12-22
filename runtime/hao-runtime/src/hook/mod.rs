@@ -44,7 +44,7 @@ mod recompilation;
 mod signature;
 mod stub;
 
-use std::sync::OnceLock;
+use std::{ffi::c_void, ptr::NonNull, sync::OnceLock};
 
 pub use callback::{HookCallback, Original};
 
@@ -60,12 +60,6 @@ use describe::{Describe, Handles, Prepare};
 use recompilation::KeepCode;
 use signature::TargetSignature;
 use stub::CallOriginal;
-
-/// Writes hooks to the runtime's own code pages, by making them writable for a
-/// moment. The runtime writes new code to these pages through writable views of
-/// its own, which come and go. The default patcher would write through such a
-/// view when it finds one, and crash or lose the write when it goes.
-static IN_PLACE: hooking::patch::ProtectPatcher = hooking::patch::ProtectPatcher::new();
 
 /// An applied method hook. Dropping it leaves the hook in place; call
 /// [`remove`](Self::remove) to restore the method's original code.
@@ -200,16 +194,27 @@ impl<'a> Target<'a> {
         Ok((body, keep_code))
     }
 
+    /// A hook on the method's code at `body`, written in place: the runtime
+    /// maps writable views of its code pages itself, which come and go, so the
+    /// pages are made writable for the write and never mapped a second time.
     fn create_hook(&self, body: usize, destination: *mut u8) -> Result<hooking::Hook<'static>> {
-        unsafe { hooking::Hook::create(body as *mut u8, destination) }
-            .and_then(|hook| hooking::Hook::try_new(hook.data, &IN_PLACE))
+        let invalid = |address: usize| {
+            Error::Other(format!(
+                "creating hook for {}: {address:#x} is not a code address",
+                self.name
+            ))
+        };
+        let target = NonNull::new(body as *mut c_void).ok_or_else(|| invalid(body))?;
+        let destination = NonNull::new(destination.cast::<c_void>())
+            .ok_or_else(|| invalid(destination as usize))?;
+        unsafe { hooking::HookWriter::in_place().create(target, destination) }
             .map_err(|e| Error::Other(format!("creating hook for {}: {e:?}", self.name)))
     }
 
     fn apply(&self, mut hook: hooking::Hook<'static>, keep_code: KeepCode) -> Result<MethodHook> {
         unsafe { hook.apply_hook() }
             .map_err(|e| Error::Other(format!("applying hook for {}: {e:?}", self.name)))?;
-        tracing::debug!("hooked {} at {:p}", self.name, hook.data.symbol_address);
+        tracing::debug!("hooked {} at {:p}", self.name, hook.target());
         Ok(MethodHook {
             hook,
             keep_code: std::mem::ManuallyDrop::new(keep_code),

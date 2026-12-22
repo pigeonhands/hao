@@ -21,6 +21,7 @@
 use std::{
     collections::HashMap,
     ffi::c_void,
+    ptr::NonNull,
     sync::{
         atomic::{AtomicUsize, Ordering},
         Mutex, OnceLock,
@@ -263,12 +264,15 @@ fn install(
         .map_err(load_error)?;
     let compiler = unsafe { get_jit() };
     check_readable(compiler as usize, size_of::<usize>())?;
+    let compiler = NonNull::new(compiler.cast_mut())
+        .ok_or_else(|| Error::Other("getJit returned no compiler".into()))?;
+    let destination = NonNull::new(compile_method as *const () as *mut c_void)
+        .expect("a function's address is never null");
 
     // SAFETY: `compiler` is the JIT's `ICorJitCompiler`, whose first virtual
     // method has `compile_method`'s signature in the versions checked above.
-    let mut hook =
-        unsafe { hooking::SlotHook::vtable(compiler, 0, compile_method as *const () as *mut u8) }
-            .map_err(|e| Error::Other(format!("hooking the JIT: {e:?}")))?;
+    let mut hook = unsafe { hooking::SlotHook::vtable(compiler, 0, destination) }
+        .map_err(|e| Error::Other(format!("hooking the JIT: {e:?}")))?;
     COMPILE_METHOD.store(hook.original_function().as_ptr() as usize, Ordering::SeqCst);
     unsafe { hook.apply_hook() }.map_err(|e| Error::Other(format!("hooking the JIT: {e:?}")))?;
 

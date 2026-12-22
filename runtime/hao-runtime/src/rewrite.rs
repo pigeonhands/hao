@@ -86,16 +86,14 @@ mod intercept {
         cell::Cell,
         ffi::{c_char, c_int, c_void, CStr, CString, OsStr},
         os::unix::ffi::OsStrExt,
+        ptr::NonNull,
         sync::{
             atomic::{AtomicBool, Ordering},
             Arc, OnceLock, RwLock,
         },
     };
 
-    const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
-
     unsafe extern "C" {
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
         fn memfd_create(name: *const c_char, flags: c_int) -> c_int;
     }
 
@@ -181,30 +179,62 @@ mod intercept {
         // openat==openat64 (64-bit offsets are the default), so deduplicate by
         // resolved address to avoid double-patching the same function.
         let mut hooked_addrs = Vec::new();
-        hook_dedup(c"open", open_detour as *mut u8, &mut hooked_addrs);
-        hook_dedup(c"open64", open_detour as *mut u8, &mut hooked_addrs);
-        hook_dedup(c"openat", openat_detour as *mut u8, &mut hooked_addrs);
-        hook_dedup(c"openat64", openat_detour as *mut u8, &mut hooked_addrs);
+        hook_dedup(
+            c"open",
+            open_detour::<0> as *const (),
+            &OPEN[0],
+            &mut hooked_addrs,
+        );
+        hook_dedup(
+            c"open64",
+            open_detour::<1> as *const (),
+            &OPEN[1],
+            &mut hooked_addrs,
+        );
+        hook_dedup(
+            c"openat",
+            openat_detour::<0> as *const (),
+            &OPENAT[0],
+            &mut hooked_addrs,
+        );
+        hook_dedup(
+            c"openat64",
+            openat_detour::<1> as *const (),
+            &OPENAT[1],
+            &mut hooked_addrs,
+        );
     }
 
-    fn hook_dedup(name: &CStr, detour: *mut u8, seen: &mut Vec<usize>) {
-        let addr = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) } as usize;
-        if addr == 0 {
+    type Open = unsafe extern "C" fn(*const c_char, c_int, c_int) -> c_int;
+    type Openat = unsafe extern "C" fn(c_int, *const c_char, c_int, c_int) -> c_int;
+
+    /// The originals of `open` and `open64`, each set when it is hooked; the
+    /// detour instantiated with a slot's index reads that slot.
+    static OPEN: [hooking::Original<Open>; 2] =
+        [hooking::Original::new(), hooking::Original::new()];
+    /// As [`OPEN`], for `openat` and `openat64`.
+    static OPENAT: [hooking::Original<Openat>; 2] =
+        [hooking::Original::new(), hooking::Original::new()];
+
+    fn hook_dedup(
+        name: &CStr,
+        detour: *const (),
+        original: &'static dyn hooking::OriginalSlot,
+        seen: &mut Vec<usize>,
+    ) {
+        let Ok(target) = native::Library::find_symbol(None, name) else {
             tracing::debug!("not hooking {name:?}: symbol not found");
             return;
-        }
-        if seen.contains(&addr) {
+        };
+        if seen.contains(&(target.as_ptr() as usize)) {
             tracing::debug!("{name:?} shares address with an already-hooked function, skipping");
             return;
         }
-        seen.push(addr);
-        match unsafe { hooking::Hook::by_name(None, name, detour) } {
-            Ok(mut hook) => {
-                if let Err(e) = unsafe { hook.apply_hook() } {
-                    tracing::warn!("applying the {name:?} hook failed: {e:?}");
-                }
-                std::mem::forget(hook);
-            }
+        seen.push(target.as_ptr() as usize);
+        let detour = NonNull::new(detour.cast_mut().cast::<c_void>())
+            .expect("a function's address is never null");
+        match unsafe { hooking::detour_raw(target, detour, Some(original)) } {
+            Ok(hook) => hook.leak(),
             Err(e) => tracing::debug!("not hooking {name:?}: {e:?}"),
         }
     }
@@ -282,32 +312,32 @@ mod intercept {
         unsafe { close(fd) }
     }
 
-    extern "C" fn open_detour(path: *const c_char, flags: c_int, mode: c_int) -> c_int {
+    extern "C" fn open_detour<const SLOT: usize>(
+        path: *const c_char,
+        flags: c_int,
+        mode: c_int,
+    ) -> c_int {
         // Never panic across this `extern "C"` boundary (UB in the game's libc call
-        // path). Without the trampoline there is no real open to forward to, so fail.
-        let Some(original) = hooking::original_function_ptr() else {
+        // path). Without the original there is no real open to forward to, so fail.
+        let Some(original) = (unsafe { OPEN[SLOT].try_get() }) else {
             return -1;
         };
-        let original: unsafe extern "C" fn(*const c_char, c_int, c_int) -> c_int =
-            unsafe { std::mem::transmute(original.as_ptr()) };
         match redirect(path) {
             Some(temp) => unsafe { original(temp.as_ptr(), flags, mode) },
             None => unsafe { original(path, flags, mode) },
         }
     }
 
-    extern "C" fn openat_detour(
+    extern "C" fn openat_detour<const SLOT: usize>(
         dirfd: c_int,
         path: *const c_char,
         flags: c_int,
         mode: c_int,
     ) -> c_int {
-        // See `open_detour`: fail rather than unwind if the trampoline is missing.
-        let Some(original) = hooking::original_function_ptr() else {
+        // See `open_detour`: fail rather than unwind if the original is missing.
+        let Some(original) = (unsafe { OPENAT[SLOT].try_get() }) else {
             return -1;
         };
-        let original: unsafe extern "C" fn(c_int, *const c_char, c_int, c_int) -> c_int =
-            unsafe { std::mem::transmute(original.as_ptr()) };
         match redirect(path) {
             Some(temp) => unsafe { original(dirfd, temp.as_ptr(), flags, mode) },
             None => unsafe { original(dirfd, path, flags, mode) },

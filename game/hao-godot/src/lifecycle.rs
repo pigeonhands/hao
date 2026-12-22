@@ -367,13 +367,14 @@ pub extern "C" fn hao_godot_tick() {
 #[cfg(target_arch = "x86_64")]
 pub fn start_pump(addr: usize) -> hao_runtime::Result<()> {
     install_native_pump(addr, || {
-        let mut hook = unsafe { hooking::Hook::create(addr as *mut u8, pump_detour as *mut u8) }
+        let target = std::ptr::NonNull::new(addr as *mut std::ffi::c_void)
+            .ok_or_else(|| hao_runtime::Error::Other("lifecycle hook on a null address".into()))?;
+        let detour = std::ptr::NonNull::new(pump_detour as *const () as *mut std::ffi::c_void)
+            .expect("a function's address is never null");
+        let hook = unsafe { hooking::detour_raw(target, detour, Some(&PUMP_ORIGINAL)) }
             .map_err(|e| hao_runtime::Error::Other(format!("lifecycle hook failed: {e:?}")))?;
-        unsafe { hook.apply_hook() }.map_err(|e| {
-            hao_runtime::Error::Other(format!("applying lifecycle hook failed: {e:?}"))
-        })?;
-        // Leak the hook — it stays active for the process lifetime.
-        std::mem::forget(hook);
+        // The hook stays active for the process lifetime.
+        hook.leak();
         tracing::info!("lifecycle: pump hook installed at {addr:#x}");
         Ok(())
     })
@@ -402,6 +403,13 @@ fn install_native_pump(
     Ok(())
 }
 
+#[cfg(target_arch = "x86_64")]
+type PumpTarget = unsafe extern "C" fn(usize, usize, usize, usize, usize, usize) -> usize;
+
+/// The hooked method's original code, set when the pump hook is installed.
+#[cfg(target_arch = "x86_64")]
+static PUMP_ORIGINAL: hooking::Original<PumpTarget> = hooking::Original::new();
+
 /// Takes and passes on every integer argument register, whether or not the
 /// hooked method uses it.
 #[cfg(target_arch = "x86_64")]
@@ -413,8 +421,8 @@ unsafe extern "C" fn pump_detour(
     d: usize,
     e: usize,
 ) -> usize {
-    let original: unsafe extern "C" fn(usize, usize, usize, usize, usize, usize) -> usize =
-        std::mem::transmute(hooking::original_function_ptr().unwrap());
+    // SAFETY: the detour only runs once the hook that sets it is applied.
+    let original = unsafe { PUMP_ORIGINAL.get() };
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         hao_runtime::attach::diag("tick: pump_detour called for the first time");

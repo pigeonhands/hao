@@ -27,6 +27,7 @@
 
 use std::{
     ffi::{c_char, c_int, c_void},
+    ptr::NonNull,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex, OnceLock,
@@ -364,20 +365,32 @@ fn hook_coreclr_init() {
         tracing::error!("coreclr_initialize or coreclr_create_delegate not found in {CORECLR}");
         return;
     };
-    let init_addr = (*init) as usize as *mut u8;
+    let Some(init_addr) = NonNull::new((*init) as usize as *mut c_void) else {
+        tracing::error!("coreclr_initialize resolved to a null address");
+        return;
+    };
     CREATE_DELEGATE.store((*create) as usize, Ordering::SeqCst);
 
     tracing::info!("hooking coreclr_initialize");
-    match unsafe { hooking::Hook::create(init_addr, coreclr_init_detour as *mut u8) } {
-        Ok(mut hook) => {
-            if let Err(e) = unsafe { hook.apply_hook() } {
-                tracing::error!("applying the coreclr_initialize hook failed: {e:?}");
-            }
-            std::mem::forget(hook);
-        }
+    match unsafe {
+        hooking::detour_raw(
+            init_addr,
+            detour_address(coreclr_init_detour as *const ()),
+            Some(&CORECLR_INITIALIZE),
+        )
+    } {
+        Ok(hook) => hook.leak(),
         Err(e) => tracing::error!("hooking coreclr_initialize failed: {e:?}"),
     }
 }
+
+/// A detour function's address, as the hooking calls take it.
+fn detour_address(detour: *const ()) -> NonNull<c_void> {
+    NonNull::new(detour.cast_mut().cast()).expect("a function's address is never null")
+}
+
+/// The original `coreclr_initialize`, set when it is hooked.
+static CORECLR_INITIALIZE: hooking::Original<CoreclrInitialize> = hooking::Original::new();
 
 extern "C" fn coreclr_init_detour(
     exe: *const c_char,
@@ -388,7 +401,8 @@ extern "C" fn coreclr_init_detour(
     host_handle: *mut *mut c_void,
     domain_id: *mut u32,
 ) -> c_int {
-    let original = hooking::original!(CoreclrInitialize);
+    // SAFETY: the detour only runs once the hook that sets it is applied.
+    let original = unsafe { CORECLR_INITIALIZE.get() };
 
     // Arm assembly interception BEFORE the original coreclr_initialize runs.
     // The CLR opens assemblies (including GodotSharp.dll) during init, so
@@ -447,21 +461,30 @@ fn install_loader_hook() {
     }
 
     tracing::info!("hooking dlopen to wait for {CORECLR}");
-    match unsafe { hooking::Hook::by_name(None, c"dlopen", dlopen_detour as *mut u8) } {
-        Ok(mut hook) => {
-            if let Err(e) = unsafe { hook.apply_hook() } {
-                tracing::error!("applying the dlopen hook failed: {e:?}");
-            }
-            std::mem::forget(hook);
-        }
+    match unsafe {
+        hooking::detour_raw_by_name(
+            None,
+            c"dlopen",
+            detour_address(dlopen_detour as *const ()),
+            Some(&DLOPEN),
+        )
+    } {
+        Ok(hook) => hook.leak(),
         Err(e) => tracing::error!("hooking dlopen failed: {e:?}"),
     }
 }
 
 #[cfg(unix)]
+type Dlopen = unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void;
+
+/// The original `dlopen`, set when it is hooked.
+#[cfg(unix)]
+static DLOPEN: hooking::Original<Dlopen> = hooking::Original::new();
+
+#[cfg(unix)]
 extern "C" fn dlopen_detour(filename: *const c_char, flags: c_int) -> *mut c_void {
-    // Must be the first thing the detour does (it reads scratch registers).
-    let original = hooking::original!(unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void);
+    // SAFETY: the detour only runs once the hook that sets it is applied.
+    let original = unsafe { DLOPEN.get() };
     let handle = unsafe { original(filename, flags) };
     without_unwinding("the dlopen hook", || watch_for_coreclr(filename, handle));
     handle
@@ -482,16 +505,21 @@ fn watch_for_coreclr(filename: *const c_char, handle: *mut c_void) {
         // CoreCLR may arrive through a chain (hostfxr → hostpolicy →
         // coreclr) where intermediate loads don't mention "coreclr" in
         // the filename.  Probe the specific handle for coreclr_initialize.
-        if !INIT_HOOKED.load(Ordering::SeqCst) {
-            unsafe extern "C" {
-                fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
-            }
-            let sym = unsafe { dlsym(handle, c"coreclr_initialize".as_ptr()) };
-            if !sym.is_null() {
-                hook_coreclr_init();
-            }
+        if !INIT_HOOKED.load(Ordering::SeqCst) && exports_coreclr_initialize(handle) {
+            hook_coreclr_init();
         }
     }
+}
+
+/// Whether the library behind the loader's `handle` exports
+/// `coreclr_initialize`.
+fn exports_coreclr_initialize(handle: *mut c_void) -> bool {
+    let Some(handle) = NonNull::new(handle) else {
+        return false;
+    };
+    // SAFETY: the loader just returned the handle; it is only borrowed here.
+    let library = unsafe { native::Library::from_handle(native::ModuleHandle(handle), false) };
+    library.get_ptr(c"coreclr_initialize").is_ok()
 }
 
 #[cfg(windows)]
@@ -509,21 +537,24 @@ fn install_loader_hook() {
 
     tracing::info!("hooking LoadLibraryExW to wait for {CORECLR}");
     match unsafe {
-        hooking::Hook::by_name(
+        hooking::detour_raw_by_name(
             Some(c"kernelbase.dll"),
             c"LoadLibraryExW",
-            loadlibrary_detour as *mut u8,
+            detour_address(loadlibrary_detour as *const ()),
+            Some(&LOAD_LIBRARY_EX_W),
         )
     } {
-        Ok(mut hook) => {
-            if let Err(e) = unsafe { hook.apply_hook() } {
-                tracing::error!("applying the LoadLibraryExW hook failed: {e:?}");
-            }
-            std::mem::forget(hook);
-        }
+        Ok(hook) => hook.leak(),
         Err(e) => tracing::error!("hooking LoadLibraryExW failed: {e:?}"),
     }
 }
+
+#[cfg(windows)]
+type LoadLibraryExW = unsafe extern "C" fn(*const u16, *mut c_void, u32) -> *mut c_void;
+
+/// The original `LoadLibraryExW`, set when it is hooked.
+#[cfg(windows)]
+static LOAD_LIBRARY_EX_W: hooking::Original<LoadLibraryExW> = hooking::Original::new();
 
 #[cfg(windows)]
 extern "C" fn loadlibrary_detour(
@@ -531,8 +562,8 @@ extern "C" fn loadlibrary_detour(
     file: *mut c_void,
     flags: u32,
 ) -> *mut c_void {
-    let original =
-        hooking::original!(unsafe extern "C" fn(*const u16, *mut c_void, u32) -> *mut c_void);
+    // SAFETY: the detour only runs once the hook that sets it is applied.
+    let original = unsafe { LOAD_LIBRARY_EX_W.get() };
     let handle = unsafe { original(filename, file, flags) };
     without_unwinding("the LoadLibraryExW hook", || {
         watch_for_coreclr(filename, handle)
@@ -561,14 +592,8 @@ fn watch_for_coreclr(filename: *const u16, handle: *mut c_void) {
         // whose module name doesn't contain "coreclr", so the filename check
         // above misses it. Probe the just-loaded module for coreclr_initialize,
         // mirroring the dlopen hook's fallback on Unix.
-        if !INIT_HOOKED.load(Ordering::SeqCst) {
-            unsafe extern "system" {
-                fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-            }
-            let sym = unsafe { GetProcAddress(handle, c"coreclr_initialize".as_ptr().cast()) };
-            if !sym.is_null() {
-                hook_coreclr_init();
-            }
+        if !INIT_HOOKED.load(Ordering::SeqCst) && exports_coreclr_initialize(handle) {
+            hook_coreclr_init();
         }
     }
 }

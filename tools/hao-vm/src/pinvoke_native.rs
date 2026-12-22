@@ -140,31 +140,17 @@ fn marshal_arg(target: &NativeType, v: &Value) -> Result<NativeValue, MarshalErr
     let bad = || MarshalError::UnsupportedValue {
         expected: target.clone(),
     };
-    Ok(match target {
-        NativeType::I8 => NativeValue::I8(as_int(v).ok_or_else(bad)? as i8),
-        NativeType::U8 => NativeValue::U8(as_int(v).ok_or_else(bad)? as u8),
-        NativeType::I16 => NativeValue::I16(as_int(v).ok_or_else(bad)? as i16),
-        NativeType::U16 => NativeValue::U16(as_int(v).ok_or_else(bad)? as u16),
-        NativeType::I32 => NativeValue::I32(as_int(v).ok_or_else(bad)? as i32),
-        NativeType::U32 => NativeValue::U32(as_int(v).ok_or_else(bad)? as u32),
-        NativeType::I64 => NativeValue::I64(as_int(v).ok_or_else(bad)?),
-        NativeType::U64 => NativeValue::U64(as_int(v).ok_or_else(bad)? as u64),
-        NativeType::F32 => match v {
-            Value::F64(f, _) => NativeValue::F32(*f as f32),
-            _ => return Err(bad()),
-        },
-        NativeType::F64 => match v {
-            Value::F64(f, _) => NativeValue::F64(*f),
-            _ => return Err(bad()),
-        },
-        // A pointer-typed argument: null, or an integer handle / IntPtr. A string or
-        // array would need owned backing storage the marshaller does not allocate.
-        NativeType::Pointer => {
-            let addr = as_int(v).ok_or_else(bad)?;
-            NativeValue::Ptr(addr as usize as *mut std::ffi::c_void)
+    let marshalled = match (target, v) {
+        (NativeType::F32 | NativeType::F64, Value::F64(float, _)) => {
+            NativeValue::from_float(target, *float)
         }
-        NativeType::Void | NativeType::Struct(_) => return Err(bad()),
-    })
+        (NativeType::F32 | NativeType::F64, _) => None,
+        // An integer of any width, or a pointer-typed argument: null, or an integer
+        // handle / IntPtr. A string or array would need owned backing storage the
+        // marshaller does not allocate. `void` and structs have no value here.
+        _ => as_int(v).and_then(|integer| NativeValue::from_int(target, integer.into())),
+    };
+    marshalled.ok_or_else(bad)
 }
 
 /// Converts a native return [`Value`](NativeValue) back into a VM [`Value`]. Integers
@@ -173,24 +159,23 @@ fn marshal_arg(target: &NativeType, v: &Value) -> Result<NativeValue, MarshalErr
 /// dereferenced managed object. `void` is [`Value::Null`]; a by-value struct return
 /// has no VM representation and errors.
 pub fn value_from_native(v: &NativeValue) -> Result<Value, MarshalError> {
+    let unsupported = |what: &str| MarshalError::UnsupportedType(what.into());
     Ok(match v {
         NativeValue::Void => Value::Null,
-        NativeValue::I8(x) => Value::I32(*x as i32),
-        NativeValue::U8(x) => Value::I32(*x as i32),
-        NativeValue::I16(x) => Value::I32(*x as i32),
-        NativeValue::U16(x) => Value::I32(*x as i32),
-        NativeValue::I32(x) => Value::I32(*x),
-        NativeValue::U32(x) => Value::I32(*x as i32),
-        NativeValue::I64(x) => Value::I64(*x),
-        NativeValue::U64(x) => Value::I64(*x as i64),
+        NativeValue::I8(_)
+        | NativeValue::U8(_)
+        | NativeValue::I16(_)
+        | NativeValue::U16(_)
+        | NativeValue::I32(_)
+        | NativeValue::U32(_) => Value::I32(v.as_i64().unwrap_or_default() as i32),
+        NativeValue::I64(_) | NativeValue::U64(_) | NativeValue::Ptr(_) => {
+            Value::I64(v.as_i64().unwrap_or_default())
+        }
         NativeValue::F32(x) => Value::F64(*x as f64, FloatWidth::R4),
         NativeValue::F64(x) => Value::F64(*x, FloatWidth::R8),
-        NativeValue::Ptr(p) => Value::I64(*p as usize as i64),
-        NativeValue::Struct(_) => {
-            return Err(MarshalError::UnsupportedType(
-                "by-value struct return".into(),
-            ));
-        }
+        NativeValue::Struct(_) => return Err(unsupported("by-value struct return")),
+        // `native::Value` is non-exhaustive: a kind added there has no VM form yet.
+        _ => return Err(unsupported("a native value kind the VM does not model")),
     })
 }
 
