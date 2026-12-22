@@ -24,22 +24,20 @@ pub(super) fn builtin_step_inner(
     // Re-bind the context under the names the arms use, so each arm reads like
     // the original interpreter loop. A `?` or an explicit `return None` in any
     // arm becomes `Step::Bail` via `builtin_step`'s `unwrap_or`.
-    let opts = ctx.opts;
     let depth = ctx.depth;
     let pc = ctx.pc;
     let code = ctx.code;
-    let statics = &mut *ctx.statics;
-    let report = &mut *ctx.report;
     let pending = &mut *ctx.pending;
     let generics = ctx.generics;
-    let caches = &mut *ctx.caches;
+    let run = &mut ctx.run;
+    let opts = run.opts;
     // In a generic frame, a type the instruction names in terms of the
     // frame's type parameters (`box !T`, `newarr !!0`) is the type they stand
     // for here.
     let resolved = if generics.is_empty() {
         None
     } else {
-        caches.resolve_instruction(generics, insn)
+        run.caches.resolve_instruction(generics, insn)
     };
     let insn = resolved.as_ref().unwrap_or(insn);
     let traits = opcodes::StepTraits::of(insn.opcode);
@@ -140,21 +138,21 @@ pub(super) fn builtin_step_inner(
             };
             let zero = crate::value::type_default(&token.as_type()?);
             match pointer {
-                Value::StaticRef(field) => statics.set_field(&field, zero),
+                Value::StaticRef(field) => run.statics.set_field(&field, zero),
                 pointer => emu.store_through(&pointer, zero)?,
             }
             pc + 1
         }
         OpCode::Ldstr => {
             emu.push(match &insn.operand {
-                Operand::String(text) => Value::Str(caches.literal(text)),
+                Operand::String(text) => Value::Str(run.caches.literal(text)),
                 Operand::RawString(units) => Value::Str(VmString::from_units(units.clone())),
                 _ => Value::Unknown,
             });
             pc + 1
         }
         OpCode::Ldsfld => {
-            let Some(field) = static_field_operand(insn, generics, caches, opts.host.external)
+            let Some(field) = static_field_operand(insn, generics, run.caches, opts.host.external)
             else {
                 // A static of another assembly: the intrinsics answer for a
                 // catalog field; any other reads as unknown.
@@ -176,34 +174,26 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
                 return Some(Step::Advance);
             };
-            match init_owner(
-                &field,
-                &mut RunCtx::new(opts, statics, report, caches),
-                depth,
-            ) {
+            match init_owner(&field, run, depth) {
                 TypeInit::Ready => {}
                 TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
                 TypeInit::Stopped => return None,
             }
-            if !may_read_static(&field, opts, report) {
+            if !may_read_static(&field, opts, run.report) {
                 return None;
             }
-            let value = statics.get_field(&field).value_copy();
+            let value = run.statics.get_field(&field).value_copy();
             emu.push(value);
             pc + 1
         }
         OpCode::Ldsflda => {
-            let field = static_field_operand(insn, generics, caches, opts.host.external)?;
-            match init_owner(
-                &field,
-                &mut RunCtx::new(opts, statics, report, caches),
-                depth,
-            ) {
+            let field = static_field_operand(insn, generics, run.caches, opts.host.external)?;
+            match init_owner(&field, run, depth) {
                 TypeInit::Ready => {}
                 TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
                 TypeInit::Stopped => return None,
             }
-            if !may_read_static(&field, opts, report) {
+            if !may_read_static(&field, opts, run.report) {
                 return None;
             }
             emu.push(Value::StaticRef(Box::new(field)));
@@ -211,23 +201,19 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Stsfld => {
             let value = emu.pop().value_copy();
-            let field = static_field_operand(insn, generics, caches, opts.host.external)?;
-            match init_owner(
-                &field,
-                &mut RunCtx::new(opts, statics, report, caches),
-                depth,
-            ) {
+            let field = static_field_operand(insn, generics, run.caches, opts.host.external)?;
+            match init_owner(&field, run, depth) {
                 TypeInit::Ready => {}
                 TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
                 TypeInit::Stopped => return None,
             }
-            statics.set_field(&field, value);
+            run.statics.set_field(&field, value);
             pc + 1
         }
         // Instance-field read/write on a modeled object (or a value-type
         // array element accessed through its `ldelema` pointer).
         OpCode::Ldfld => {
-            let field = caches.field_operand(insn, opts.host.external)?;
+            let field = run.caches.field_operand(insn, opts.host.external)?;
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
             let value = obj.borrow().load(&field).value_copy();
@@ -235,7 +221,7 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Stfld => {
-            let field = caches.field_operand(insn, opts.host.external)?;
+            let field = run.caches.field_operand(insn, opts.host.external)?;
             let value = emu.pop().value_copy();
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
@@ -245,7 +231,7 @@ pub(super) fn builtin_step_inner(
         // `ldflda` — the address of a field, as a FieldRef pointer. Used to
         // access a value-type struct field in place or pass a field by ref.
         OpCode::Ldflda => {
-            let field = caches.field_operand(insn, opts.host.external)?;
+            let field = run.caches.field_operand(insn, opts.host.external)?;
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
             emu.push(Value::FieldRef(obj, field));
@@ -272,7 +258,7 @@ pub(super) fn builtin_step_inner(
             let value = emu.pop();
             if !matches!(value, Value::Null | Value::Unknown) {
                 let target = casts::cast_target(insn)?;
-                match casts::instance_of_memoized(&value, &target, caches) {
+                match casts::instance_of_memoized(&value, &target, run.caches) {
                     Some(true) => {}
                     Some(false) => {
                         return Some(Step::Throw(intrinsics::exceptions::runtime(
@@ -297,7 +283,7 @@ pub(super) fn builtin_step_inner(
             let result = match value {
                 Value::Null => Value::Null,
                 Value::Unknown => Value::Unknown,
-                _ => match casts::instance_of_memoized(&value, &target, caches) {
+                _ => match casts::instance_of_memoized(&value, &target, run.caches) {
                     Some(true) => match value {
                         Value::I32(_) | Value::I64(_) | Value::F64(..) => {
                             match boxing::boxed_type(&target) {
@@ -349,9 +335,9 @@ pub(super) fn builtin_step_inner(
             };
             // A BCL type the interpreter models (a stream, a builder, a
             // collection, …) is built directly.
-            if let Some(method) = caches.well_known_method(token) {
+            if let Some(method) = run.caches.well_known_method(token) {
                 if crate::purity::has_effect_or_reads_environment(method)
-                    && refuse_impure(opts, report, || {
+                    && refuse_impure(opts, run.report, || {
                         crate::Impurity::EffectOrEnvironment(method)
                     })
                 {
@@ -359,24 +345,18 @@ pub(super) fn builtin_step_inner(
                 }
                 let call = IntrinsicCall::new(emu, token, code, pc);
                 let reentry = reentry::Reentry {
-                    run: RunCtx::new(opts, statics, report, caches),
+                    run: run.reborrow(),
                     depth,
                     generics,
                 };
                 let ask = route::Ask::Construct;
                 let asked = route::ask_intrinsic(ask, method, insn, call, reentry, true);
-                if let Some(step) = asked.finish(emu, pending, report) {
+                if let Some(step) = asked.finish(emu, pending, run.report) {
                     return step;
                 }
             }
-            if caches.callee(token, opts.host.external).is_some() {
-                match construct(
-                    insn,
-                    emu,
-                    generics,
-                    &mut RunCtx::new(opts, statics, report, caches),
-                    depth,
-                ) {
+            if run.caches.callee(token, opts.host.external).is_some() {
+                match construct(insn, emu, generics, run, depth) {
                     CallEval::Threw(exception, left) => {
                         *pending = left;
                         return Some(Step::Throw(exception));
@@ -385,12 +365,12 @@ pub(super) fn builtin_step_inner(
                     CallEval::Value(_) | CallEval::Void => {}
                 }
             } else {
-                if refuse_impure(opts, report, || {
+                if refuse_impure(opts, run.report, || {
                     crate::Impurity::Unmodeled(unmodeled_callee(token))
                 }) {
                     return None;
                 }
-                intrinsics::unmodeled_call(insn, emu, true, report, caches)?;
+                intrinsics::unmodeled_call(insn, emu, true, run.report, run.caches)?;
             }
             pc + 1
         }
@@ -409,14 +389,14 @@ pub(super) fn builtin_step_inner(
         }
         // Raw memory: allocate, copy and fill blocks of bytes.
         OpCode::Localloc | OpCode::Cpblk | OpCode::Initblk => {
-            indirect::raw_memory(insn, emu, &opts.limits, report)?;
+            indirect::raw_memory(insn, emu, &opts.limits, run.report)?;
             pc + 1
         }
         // `constrained. T`, run with the `callvirt` it prefixes.
         OpCode::Constrained => return constrained::step(insn, emu, ctx),
         // A typed read or write through a pointer.
         OpCode::Ldobj | OpCode::Stobj | OpCode::Cpobj => {
-            indirect::typed(insn, emu, statics)?;
+            indirect::typed(insn, emu, run.statics)?;
             pc + 1
         }
         // Prefixes that change nothing in a single-threaded run. A breakpoint
@@ -447,7 +427,7 @@ pub(super) fn builtin_step_inner(
             let Operand::Token(token) = &insn.operand else {
                 return None;
             };
-            let method = caches.callee(token, opts.host.external)?;
+            let method = run.caches.callee(token, opts.host.external)?;
             for arg in emu.args().to_vec() {
                 emu.push(arg);
             }
@@ -459,13 +439,7 @@ pub(super) fn builtin_step_inner(
                 emu.push(value);
             }
             site.vararg_types = vararg_types;
-            return match invoke(
-                &method,
-                site,
-                emu,
-                &mut RunCtx::new(opts, statics, report, caches),
-                depth,
-            ) {
+            return match invoke(&method, site, emu, run, depth) {
                 CallEval::Value(value) => Some(Step::Return(value)),
                 CallEval::Void => Some(Step::Return(Value::Unknown)),
                 CallEval::Unevaluable => None,
@@ -481,7 +455,7 @@ pub(super) fn builtin_step_inner(
             // the run. An operation that faults on known operands throws
             // instead.
             if !traits.is_emulated() {
-                report.not_modeled = Some(insn.opcode);
+                run.report.not_modeled = Some(insn.opcode);
                 return None;
             }
             // Through a pointer into bytes, at the access's width.
@@ -493,7 +467,7 @@ pub(super) fn builtin_step_inner(
             }
             // Through a static field's address: the static store.
             if (traits.reads_through_pointer() || traits.writes_through_pointer())
-                && static_pointer_access(traits, insn.opcode, emu, statics)
+                && static_pointer_access(traits, insn.opcode, emu, run.statics)
             {
                 return Some(Step::Advance);
             }
@@ -524,7 +498,7 @@ pub(super) fn builtin_step_inner(
             // the emulator; surface it as a hard limit here so a huge-alloc
             // input is reported, not silently folded away.
             if emu.hit_array_cap {
-                report.limit_hit = Some(Limit::ArrayLen);
+                run.report.limit_hit = Some(Limit::ArrayLen);
                 return None;
             }
             pc + 1

@@ -445,3 +445,28 @@ fn a_constrained_call_goes_through_the_calls_handle() {
     assert_eq!(missing(&counting, &body, &args), None);
     assert_eq!(seen.get(), 1);
 }
+
+#[test]
+fn a_handler_reaches_the_run_through_its_context() {
+    use hao::dotnet::il::Emitter;
+    // nop; nop; return 7;
+    let body = Emitter::build(|e| {
+        e.op(OpCode::Nop).op(OpCode::Nop).ldc_i4(7).ret();
+    });
+    // Each `nop` records where it is and how far the run has come.
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let record = seen.clone();
+    let vm = Vm::full().override_op(OpCode::Nop, move |insn, emu, ctx| {
+        record
+            .borrow_mut()
+            .push((ctx.pc, ctx.depth, ctx.run.report.steps));
+        builtin_step(insn, emu, ctx)
+    });
+    let options = VmOptions {
+        vm: Some(&vm),
+        ..VmOptions::default()
+    };
+    let run = hao_vm::Run::body(&body).options(options);
+    assert_eq!(run.value(), Some(Value::I32(7)));
+    assert_eq!(*seen.borrow(), [(0, 0, 1), (1, 0, 2)]);
+}

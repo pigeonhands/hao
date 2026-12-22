@@ -372,33 +372,36 @@ pub(crate) enum Exit {
     Bail,
 }
 
-/// The run-scoped context a context-needing handler reaches through: the shared
-/// static store, the report, the call depth, the options, and the current
-/// instruction stream + pc (for branch targets and the call-site lookups that
-/// read neighbouring instructions). Built fresh per instruction over reborrows,
-/// so it holds no state of its own beyond `pc`.
+/// What a step works in beyond the machine state: the [run](RunCtx) the
+/// frame belongs to, and where in the frame the instruction is (its call
+/// depth, the instruction stream and index, for branch targets and the
+/// call-site lookups that read neighbouring instructions). Built per
+/// instruction over reborrows, so it holds no state of its own beyond `pc`.
 pub struct Ctx<'c, 'm> {
-    pub opts: VmOptions<'m>,
-    pub statics: &'c mut StaticStore,
+    /// What the frame shares with every other frame of the run.
+    pub run: RunCtx<'c, 'm>,
+    /// How many calls deep the frame is; the run's entry frame is at 0.
     pub depth: usize,
-    pub report: &'c mut VmReport,
+    /// The frame's instructions.
     pub code: &'c [Instruction],
+    /// The index in `code` of the instruction being run.
     pub pc: usize,
     /// The type arguments the frame runs under.
     pub generics: &'c Instantiation,
     /// The frames an exception thrown by this step's call already left, for
     /// the frame's handlers to finish once one takes it.
     pub(crate) pending: &'c mut Vec<Suspended>,
-    /// The run's memoized lookups.
-    pub(crate) caches: &'c mut RunCaches,
 }
 
 /// What every frame of one run shares: its options, static store, report
 /// and memoized lookups.
-pub(crate) struct RunCtx<'r, 'm> {
-    pub(crate) opts: VmOptions<'m>,
-    pub(crate) statics: &'r mut StaticStore,
-    pub(crate) report: &'r mut VmReport,
+pub struct RunCtx<'r, 'm> {
+    /// The limits, host and policies the run is under.
+    pub opts: VmOptions<'m>,
+    /// The static fields the run reads and writes.
+    pub statics: &'r mut StaticStore,
+    /// What the run has run into so far.
+    pub report: &'r mut VmReport,
     pub(crate) caches: &'r mut RunCaches,
 }
 
@@ -414,6 +417,17 @@ impl<'r, 'm> RunCtx<'r, 'm> {
             statics,
             report,
             caches,
+        }
+    }
+
+    /// This context borrowed again, for a callee to hold while this one
+    /// waits.
+    pub(crate) fn reborrow(&mut self) -> RunCtx<'_, 'm> {
+        RunCtx {
+            opts: self.opts,
+            statics: self.statics,
+            report: self.report,
+            caches: self.caches,
         }
     }
 }
@@ -658,18 +672,15 @@ fn by_value_args(method: &Method) -> u64 {
 /// `finally`/`fault` blocks are done.
 fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
     let opts = run.opts;
-    let statics = &mut *run.statics;
-    let report = &mut *run.report;
-    let caches = &mut *run.caches;
     let depth = frame.depth;
     let mut pending = Vec::new();
     while frame.pc < frame.body.instructions.len() {
         let pc = frame.pc;
-        // The step budget is cumulative across nested calls (`report.steps` is
+        // The step budget is cumulative across nested calls (`run.report.steps` is
         // shared), so a deep call chain can't multiply the allowance.
-        report.steps += 1;
-        if report.steps > opts.limits.steps {
-            report.limit_hit = Some(Limit::Steps);
+        run.report.steps += 1;
+        if run.report.steps > opts.limits.steps {
+            run.report.limit_hit = Some(Limit::Steps);
             return Exit::Bail;
         }
         // With a debugger the frame gets its own copy of the body when the
@@ -682,7 +693,7 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
                 pc,
                 emu: &mut frame.emu,
                 body: crate::debug::FrameBody::new(&mut frame.body),
-                statics,
+                statics: run.statics,
             };
             match hook.step(&mut debug_frame) {
                 DebugAction::Continue => {}
@@ -691,7 +702,7 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
                     continue;
                 }
                 DebugAction::Stop => {
-                    report.stopped = true;
+                    run.report.stopped = true;
                     return Exit::Bail;
                 }
             }
@@ -702,18 +713,18 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
             return Exit::Bail;
         };
         let mut ctx = Ctx {
-            opts,
-            statics,
+            run: run.reborrow(),
             depth,
-            report,
             code,
             pc,
             generics: &frame.generics,
             pending: &mut pending,
-            caches: &mut *caches,
         };
         let emu = &mut frame.emu;
-        emu.budget.heap_left = opts.limits.heap_bytes.saturating_sub(ctx.report.heap_bytes);
+        emu.budget.heap_left = opts
+            .limits
+            .heap_bytes
+            .saturating_sub(ctx.run.report.heap_bytes);
         // Dispatch through the VM's per-opcode handle when one is installed;
         // with none, every opcode uses its built-in semantics.
         let step = match opts.vm {
@@ -727,13 +738,13 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
                     // one and stop. The on-missing policy decides only how the
                     // explained entry surfaces it.
                     OpCodeHandle::Disabled => {
-                        ctx.report.missing = Some(insn.opcode);
+                        ctx.run.report.missing = Some(insn.opcode);
                         Step::Bail
                     }
                 }
             }
         };
-        let step = collect_charges(emu, report, step);
+        let step = collect_charges(emu, run.report, step);
         let handlers = &frame.body.exception_handlers;
         let eh = &mut frame.eh;
         let resume = match step {
@@ -741,8 +752,8 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
             Step::Jump(to) => eh::Resume::At(to),
             Step::Return(v) => return Exit::Return(v),
             Step::Bail => {
-                if report.stop.is_none() {
-                    report.stop = Some(Box::new(StopSite::at(frame.method.as_ref(), pc, insn)));
+                if run.report.stop.is_none() {
+                    run.report.stop = Some(Box::new(StopSite::at(frame.method.as_ref(), pc, insn)));
                 }
                 return Exit::Bail;
             }
@@ -758,7 +769,7 @@ fn drive(mut frame: FrameState<'_>, run: &mut RunCtx<'_, '_>) -> Exit {
         // first, before any of this frame's.
         if eh.has_frames_to_finish() {
             let caught = eh.take_finish();
-            if !finish_all(caught, &mut RunCtx::new(opts, statics, report, caches)) {
+            if !finish_all(caught, run) {
                 return Exit::Bail;
             }
         }

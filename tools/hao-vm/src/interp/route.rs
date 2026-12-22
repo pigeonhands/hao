@@ -10,21 +10,19 @@ use reentry::Reentry;
 /// to the method it holds, then to the receiver's override, an intrinsic, an
 /// in-module method's IL, or the unmodeled-call path, in that order.
 pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Option<Step> {
-    let opts = ctx.opts;
     let depth = ctx.depth;
     let pc = ctx.pc;
     let code = ctx.code;
-    let statics = &mut *ctx.statics;
-    let report = &mut *ctx.report;
     let pending = &mut *ctx.pending;
     let generics = ctx.generics;
-    let caches = &mut *ctx.caches;
+    let run = &mut ctx.run;
+    let opts = run.opts;
     if let Some((delegate, argc)) = delegates::multicast_invoke(insn, emu) {
         let args = emu.pop_many(argc);
         emu.pop();
         let returns = matches!(&insn.operand, Operand::Token(t) if t.with_method_sig(|s| !s.ret.is_void()) == Some(true));
         let mut reentry = Reentry {
-            run: RunCtx::new(opts, statics, report, caches),
+            run: run.reborrow(),
             depth,
             generics,
         };
@@ -51,20 +49,14 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    if let Some(method) = dispatch::override_for(insn, emu, caches) {
+    if let Some(method) = dispatch::override_for(insn, emu, run.caches) {
         let site = CallSite::of(token, &method, emu, generics);
-        let result = invoke(
-            &method,
-            site,
-            emu,
-            &mut RunCtx::new(opts, statics, report, caches),
-            depth,
-        );
+        let result = invoke(&method, site, emu, run, depth);
         return called(result, emu, pending);
     }
-    if let Some(method) = caches.well_known_method(token) {
+    if let Some(method) = run.caches.well_known_method(token) {
         if has_effect_or_reads_environment(method)
-            && refuse_impure(opts, report, || Impurity::EffectOrEnvironment(method))
+            && refuse_impure(opts, run.report, || Impurity::EffectOrEnvironment(method))
         {
             return None;
         }
@@ -73,20 +65,20 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
             let newobj = base_constructor::as_newobj(insn, emu, at);
             let call = IntrinsicCall::new(emu, token, code, pc);
             let reentry = Reentry {
-                run: RunCtx::new(opts, statics, report, caches),
+                run: run.reborrow(),
                 depth,
                 generics,
             };
             let asked = ask_intrinsic(Ask::Construct, method, &newobj, call, reentry, true);
-            let constructed = asked.finish(emu, pending, report);
+            let constructed = asked.finish(emu, pending, run.report);
             if let Some(step) = base_constructor::keep(object, at, constructed, emu) {
                 return step;
             }
         }
-        let cells = static_cells(emu, insn, statics);
+        let cells = static_cells(emu, insn, run.statics);
         let call = IntrinsicCall::new(emu, token, code, pc);
         let reentry = Reentry {
-            run: RunCtx::new(opts, statics, report, caches),
+            run: run.reborrow(),
             depth,
             generics,
         };
@@ -94,36 +86,30 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         let asked = ask_intrinsic(Ask::Call, method, insn, call, reentry, returns);
         for (field, cell) in cells {
             let value = cell.borrow().first().cloned()?;
-            statics.set_field(&field, value);
+            run.statics.set_field(&field, value);
         }
-        if let Some(step) = asked.finish(emu, pending, report) {
+        if let Some(step) = asked.finish(emu, pending, run.report) {
             return step;
         }
     }
-    match caches.callee(token, opts.host.external) {
+    match run.caches.callee(token, run.opts.host.external) {
         // A method with IL to run, of the module or one the external hook
         // found: interpret its body recursively, sharing the static store
         // (so a cctor can run a decoder).
         Some(method) => {
             let site = CallSite::of(token, &method, emu, generics);
-            let result = invoke(
-                &method,
-                site,
-                emu,
-                &mut RunCtx::new(opts, statics, report, caches),
-                depth,
-            );
+            let result = invoke(&method, site, emu, run, depth);
             return called(result, emu, pending);
         }
         // A BCL method with no IL to interpret: consume its
         // arguments per the signature and yield Unknown.
         None => {
-            if refuse_impure(opts, report, || {
+            if refuse_impure(opts, run.report, || {
                 Impurity::Unmodeled(unmodeled_callee(token))
             }) {
                 return None;
             }
-            intrinsics::unmodeled_call(insn, emu, false, report, caches)?
+            intrinsics::unmodeled_call(insn, emu, false, run.report, run.caches)?
         }
     }
     Some(Step::Advance)

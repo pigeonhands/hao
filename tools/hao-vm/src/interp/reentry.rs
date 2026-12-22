@@ -71,15 +71,12 @@ impl Reentry<'_> {
         let insn = Instruction::new(opcode, Operand::Token(method));
         let mut pending = Vec::new();
         let mut ctx = Ctx {
-            opts: self.run.opts,
-            statics: self.run.statics,
+            run: self.run.reborrow(),
             depth: self.depth,
-            report: self.run.report,
             code: &[],
             pc: 0,
             generics: self.generics,
             pending: &mut pending,
-            caches: self.run.caches,
         };
         let step = route::dispatch_call(&insn, &mut emu, &mut ctx).unwrap_or(Step::Bail);
         match collect_charges(&mut emu, self.run.report, step) {

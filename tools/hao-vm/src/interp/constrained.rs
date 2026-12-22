@@ -91,19 +91,19 @@ fn rewrite(
 pub(super) fn step(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Option<Step> {
     let pc = ctx.pc;
     let next = ctx.code.get(pc + 1)?;
-    if let Some(vm) = ctx.opts.vm {
+    if let Some(vm) = ctx.run.opts.vm {
         if matches!(vm.handle(next.opcode), OpCodeHandle::Disabled) {
-            ctx.report.missing = Some(next.opcode);
+            ctx.run.report.missing = Some(next.opcode);
             return None;
         }
     }
-    let call = rewrite(insn, next, emu, ctx.statics)?;
+    let call = rewrite(insn, next, emu, ctx.run.statics)?;
     ctx.pc = pc + 1;
-    let step = match ctx.opts.vm.map(|vm| vm.handle(call.opcode)) {
+    let step = match ctx.run.opts.vm.map(|vm| vm.handle(call.opcode)) {
         None | Some(OpCodeHandle::Default) => step::builtin_step_inner(&call, emu, ctx),
         Some(OpCodeHandle::Handler(handler)) => Some(handler(&call, emu, ctx)),
         Some(OpCodeHandle::Disabled) => {
-            ctx.report.missing = Some(call.opcode);
+            ctx.run.report.missing = Some(call.opcode);
             None
         }
     };
