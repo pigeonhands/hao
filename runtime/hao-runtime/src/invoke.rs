@@ -20,7 +20,37 @@
 /// Unlike a native code pointer it names the method itself, so the runtime can
 /// marshal its arguments and catch its exceptions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MethodHandle(pub usize);
+pub struct MethodHandle(usize);
+
+impl MethodHandle {
+    /// A handle the runtime itself returned.
+    pub(crate) fn new(address: usize) -> Self {
+        Self(address)
+    }
+
+    /// Wraps a method's address as the runtime knows it (a `MonoMethod*`).
+    ///
+    /// ```
+    /// use hao_runtime::MethodHandle;
+    ///
+    /// # let address_from_the_runtime = 0x1000;
+    /// // SAFETY: (here) an address `Runtime::method_handle` handed out earlier.
+    /// let handle = unsafe { MethodHandle::from_raw(address_from_the_runtime) };
+    /// assert_eq!(handle.as_raw(), address_from_the_runtime);
+    /// ```
+    ///
+    /// # Safety
+    /// `address` is a method of the running runtime, and stays one for as long
+    /// as the handle is used.
+    pub unsafe fn from_raw(address: usize) -> Self {
+        Self(address)
+    }
+
+    /// The method's address as the runtime knows it.
+    pub fn as_raw(self) -> usize {
+        self.0
+    }
+}
 
 /// One argument to [`Runtime::invoke_method`](crate::Runtime::invoke_method).
 #[derive(Debug, Clone, Copy)]

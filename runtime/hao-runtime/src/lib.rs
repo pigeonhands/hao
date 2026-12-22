@@ -364,7 +364,7 @@ impl Runtime {
     ) -> Result<MethodHandle> {
         self.0
             .method_handle(assembly, type_name, method, param_count, leading)
-            .map(MethodHandle)
+            .map(MethodHandle::new)
     }
 
     /// Resolves `method` (with `param_count` parameters) on `object`'s runtime
@@ -373,7 +373,10 @@ impl Runtime {
     /// can't name.
     ///
     /// Mono only: on CoreCLR it returns [`Error::UnsupportedOnBackend`].
-    pub fn object_method(
+    ///
+    /// # Safety
+    /// `object` is the address of a live managed object.
+    pub unsafe fn object_method(
         &self,
         object: usize,
         method: &str,
@@ -381,7 +384,7 @@ impl Runtime {
     ) -> Result<MethodHandle> {
         self.0
             .object_method(object, method, param_count)
-            .map(MethodHandle)
+            .map(MethodHandle::new)
     }
 
     /// Calls `method` on `this` (0 for a static method) through the runtime's
@@ -393,20 +396,28 @@ impl Runtime {
     /// Must run on a thread where the call is legal for the engine (Unity
     /// rendering and asset calls want the main thread). Mono only: on CoreCLR
     /// it returns [`Error::UnsupportedOnBackend`].
-    pub fn invoke_method(
+    ///
+    /// # Safety
+    /// `method` is a method of this runtime, `this` is 0 or the address of a
+    /// live object the method can be called on, and `args` match the method's
+    /// parameters in number and type (object arguments live objects).
+    pub unsafe fn invoke_method(
         &self,
         method: MethodHandle,
         this: usize,
         args: &[InvokeArg<'_>],
     ) -> Result<usize> {
-        self.0.invoke_method(method.0, this, args)
+        self.0.invoke_method(method.as_raw(), this, args)
     }
 
     /// The address of a boxed value's data, e.g. the `Rect` inside the boxed
     /// return of [`invoke_method`](Self::invoke_method).
     ///
     /// Mono only: on CoreCLR it returns [`Error::UnsupportedOnBackend`].
-    pub fn unbox(&self, boxed: usize) -> Result<usize> {
+    ///
+    /// # Safety
+    /// `boxed` is the address of a live boxed value.
+    pub unsafe fn unbox(&self, boxed: usize) -> Result<usize> {
         self.0.unbox(boxed)
     }
 
@@ -546,7 +557,10 @@ impl Runtime {
     /// at the next GC (each step of the walk is a safepoint), so read or pin
     /// them before continuing — the same raw-pointer contract as the rest of the
     /// Mono backend.
-    pub fn enumerate(&self, obj: usize) -> Result<Vec<usize>> {
+    ///
+    /// # Safety
+    /// `obj` is 0 or the address of a live object implementing `IEnumerable`.
+    pub unsafe fn enumerate(&self, obj: usize) -> Result<Vec<usize>> {
         self.0.enumerate(obj)
     }
 

@@ -122,7 +122,10 @@ fn find_method_matches_by_arity() {
 #[test]
 fn enumerate_null_is_empty() {
     let Some(runtime) = mono() else { return };
-    assert_eq!(runtime.enumerate(0).unwrap(), Vec::<usize>::new());
+    assert_eq!(
+        unsafe { runtime.enumerate(0) }.unwrap(),
+        Vec::<usize>::new()
+    );
 }
 
 #[test]

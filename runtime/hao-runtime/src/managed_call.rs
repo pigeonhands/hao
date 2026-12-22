@@ -51,18 +51,25 @@ impl Runtime {
         Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
     }
 
-    /// Calls `ptr` with up to six integer/pointer args, turning any managed
-    /// exception the call throws into an [`Error::Managed`](crate::Error::Managed)
-    /// rather than a process abort. The call is **direct** — the same mechanism
-    /// [`call_integers`](Self::call_integers) uses on its direct path — but routed
-    /// through a managed `try`/`catch` wrapper; unlike `call_integers`, it never
-    /// enters the `[UnmanagedCallersOnly]` helpers, so it is correct from any
-    /// thread already running managed code (an inline-hook pump callback, or an OS
-    /// thread CoreCLR attached cooperative), where that helper would fatal-error.
-    /// Warm it once off such a thread with [`warm_try_call`](Self::warm_try_call);
-    /// unwarmed, it is an uncaught direct call, exactly as before. Prefer this for
-    /// calls into untrusted game code that may throw.
-    pub fn try_call_integers(&self, ptr: usize, args: &[u64]) -> Result<u64> {
+    /// Calls `ptr` with up to six integer/pointer arguments, reporting a
+    /// managed exception the call throws as
+    /// [`Error::Managed`](crate::Error::Managed) on either kind of thread.
+    ///
+    /// On CoreCLR the route follows the calling thread's GC mode (see
+    /// [`gc_mode`](crate::gc_mode)): a thread outside managed code goes through
+    /// the same `[UnmanagedCallersOnly]` helper as [`invoke`](Self::invoke); a
+    /// thread marked cooperative calls a managed `try`/`catch` wrapper
+    /// directly, since it can't enter that helper. The wrapper has to be
+    /// compiled beforehand with [`warm_try_call`](Self::warm_try_call), off the
+    /// cooperative thread; without it the cooperative route is a plain direct
+    /// call and an exception unwinds into the caller. Mono always calls
+    /// directly.
+    ///
+    /// # Safety
+    /// As for [`invoke`](Self::invoke): `ptr` is a native-callable managed
+    /// method taking `args.len()` integer or pointer arguments, and `args` are
+    /// valid for it.
+    pub unsafe fn try_call_integers(&self, ptr: usize, args: &[u64]) -> Result<u64> {
         #[cfg(feature = "coreclr")]
         if let Some(clr) = self.coreclr_backend() {
             return clr.try_call(ptr, args);
@@ -71,7 +78,11 @@ impl Runtime {
     }
 
     /// As [`try_call_integers`](Self::try_call_integers), for a `double` return.
-    pub fn try_call_f64(&self, ptr: usize, args: &[u64]) -> Result<f64> {
+    ///
+    /// # Safety
+    /// As for [`try_call_integers`](Self::try_call_integers), for a method
+    /// returning a float.
+    pub unsafe fn try_call_f64(&self, ptr: usize, args: &[u64]) -> Result<f64> {
         #[cfg(feature = "coreclr")]
         if let Some(clr) = self.coreclr_backend() {
             return clr.try_call_float(ptr, args);

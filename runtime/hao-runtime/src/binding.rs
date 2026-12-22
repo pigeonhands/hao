@@ -238,7 +238,8 @@ impl Binding {
     /// [`resolve`](Self::resolve). Mono only.
     pub fn method(&self, rt: &Runtime) -> Result<MethodHandle> {
         if let Some(&m) = self.method_cache.get() {
-            return Ok(MethodHandle(m));
+            // SAFETY: cached from the `method_handle` call below.
+            return Ok(unsafe { MethodHandle::from_raw(m) });
         }
         let leading: &[&str] = match (self.params, &self.first_param) {
             (Some(params), _) => params,
@@ -252,7 +253,7 @@ impl Binding {
             self.param_count,
             leading,
         )?;
-        let _ = self.method_cache.set(handle.0);
+        let _ = self.method_cache.set(handle.as_raw());
         Ok(handle)
     }
 
@@ -263,7 +264,9 @@ impl Binding {
     /// not crash the process. Returns the result's address (value types boxed,
     /// see [`Runtime::unbox`]); 0 for `void`/`null`. Mono only.
     pub fn invoke(&self, rt: &Runtime, this: usize, args: &[InvokeArg<'_>]) -> Result<usize> {
-        rt.invoke_method(self.method(rt)?, this, args)
+        // SAFETY: `Binding::new`'s caller vouches for the method and the
+        // arguments its calls are made with.
+        unsafe { rt.invoke_method(self.method(rt)?, this, args) }
     }
 
     /// Call a method with no arguments (a static method) and return the raw
