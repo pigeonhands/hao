@@ -6,6 +6,22 @@
 //! same for fields and properties. They are decoded from (and encoded back to)
 //! the metadata's signature blobs when a module is loaded and written.
 //!
+//! # What encoding normalizes
+//!
+//! A signature holds what a blob means, not its bytes, so a few encodings
+//! that mean the same thing are written back in one form:
+//!
+//! - Counts and tokens are written in their shortest compressed form.
+//! - A method signature keeps every high bit of its header byte in
+//!   [`MethodSig::flags`], except that [`SignatureFlags::GENERIC`] is written
+//!   to agree with [`MethodSig::generic_param_count`].
+//! - A vararg sentinel is written only when [`MethodSig::varargs`] isn't
+//!   empty; one with no types after it is dropped.
+//! - Field, local variable and generic method instantiation signatures are
+//!   written with a bare kind byte, and a property signature with only its
+//!   `HAS_THIS` bit: other header bits, which ECMA-335 doesn't define for
+//!   these kinds, are dropped.
+//!
 //! Built-in types are constants or [`PrimitiveType`]s; named types are
 //! [`TypeDefOrRef`] handles from the module the signature is used in:
 //!
@@ -648,7 +664,9 @@ pub struct MethodSig {
     /// How it is called: [`Default`](CallingConvention::Default) for managed
     /// methods.
     pub calling_convention: CallingConvention,
-    /// Whether it is an instance method and/or generic.
+    /// Whether it is an instance method and/or generic. Every high bit of the
+    /// header byte is kept, named or not; `GENERIC` is rewritten on encoding to
+    /// agree with [`generic_param_count`](Self::generic_param_count).
     pub flags: SignatureFlags,
     /// Number of generic parameters, used with [`SignatureFlags::GENERIC`].
     pub generic_param_count: u32,
@@ -656,7 +674,8 @@ pub struct MethodSig {
     pub ret: TypeSig,
     /// Parameter types, not counting `this`.
     pub params: Vec<TypeSig>,
-    /// Parameters after the vararg sentinel (call site signatures only).
+    /// Parameters after the vararg sentinel (call site signatures only). The
+    /// sentinel is encoded only when this isn't empty.
     pub varargs: Vec<TypeSig>,
 }
 
@@ -751,7 +770,8 @@ impl MethodSig {
     }
 }
 
-/// A field's signature: just its type.
+/// A field's signature: just its type. Bits of the header byte beyond the
+/// field kind aren't kept.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct FieldSig {
@@ -983,6 +1003,32 @@ mod tests {
         let mut w = SignatureWriter::new(tokens);
         w.write_method_sig(sig).unwrap();
         w.finish()
+    }
+
+    #[test]
+    fn a_method_header_keeps_every_high_bit() {
+        // HAS_THIS plus the bit no flag names.
+        let blob = [0xA0, 0x00, 0x01];
+        let sig = method(&blob);
+        assert_eq!(sig.flags.bits(), 0xA0);
+        assert_eq!(write_method(&sig, &mut Tokens::default()), blob);
+    }
+
+    #[test]
+    fn encoding_normalizes_what_the_model_does_not_hold() {
+        let mut tokens = Tokens::default();
+        // A vararg sentinel with nothing after it is not written back.
+        let sig = method(&[0x05, 0x01, 0x01, 0x08, 0x41]);
+        assert!(sig.varargs.is_empty());
+        assert_eq!(write_method(&sig, &mut tokens), [0x05, 0x01, 0x01, 0x08]);
+
+        // The high bits of a field signature's header are not kept.
+        let field = SignatureReader::new(&[0x26, 0x08], &tokens)
+            .read_field_sig()
+            .unwrap();
+        let mut w = SignatureWriter::new(&mut tokens);
+        w.write_field_sig(&field).unwrap();
+        assert_eq!(w.finish(), [0x06, 0x08]);
     }
 
     #[test]
