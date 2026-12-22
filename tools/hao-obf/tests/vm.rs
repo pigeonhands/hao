@@ -2303,3 +2303,147 @@ fn deep_recursion_does_not_exhaust_the_operand_stack() {
     };
     assert_eq!(out.trim(), "1125750");
 }
+
+/// A method that calls an external BCL method taking a narrow type (`char`)
+/// through the VM's reflection call path. Narrow/unsigned integers, enums and
+/// structs cross the reflection boundary boxed as themselves, but the VM only
+/// ever boxes an int-family stack value as `Int32`; reflection does not coerce
+/// `Int32` to `Char`, so such a call must be left unvirtualized rather than
+/// throw `ArgumentException` at run time. A companion `Compute` is a normal
+/// virtualizable method, so the shared interpreter is still emitted.
+fn narrow_call_module() -> Module {
+    let mut module = Module::new(
+        "VmNarrowCall",
+        ModuleKind::Console,
+        TargetRuntime::NetCore(9),
+    );
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_char = module
+        .import_method_on(
+            &console,
+            "Write",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::Primitive(PrimitiveType::Char)]),
+        )
+        .unwrap();
+    let write_line_int = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "",
+        "Program",
+        Some(object),
+    ));
+
+    // static void Emit() => Console.Write('A');   (a narrow `char` argument)
+    let emit = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Emit",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4('A' as i32)
+                .emit(Instruction::call(write_char.clone()))
+                .ret();
+        })),
+    );
+    // static int Compute(int a, int b) => a + b;   (plainly virtualizable)
+    let compute = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Compute",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, TypeSig::INT32]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0).ldarg(1).op(OpCode::Add).ret();
+        })),
+    );
+    // static void Main(string[]) { Emit(); Console.WriteLine(Compute(2, 3)); }
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::sz_array(TypeSig::STRING)]),
+        )
+        .with_body(Emitter::build(move |e| {
+            e.emit(Instruction::call(emit.clone()));
+            e.ldc_i4(2)
+                .ldc_i4(3)
+                .emit(Instruction::call(compute.clone()))
+                .emit(Instruction::call(write_line_int.clone()))
+                .ret();
+        })),
+    );
+    module.entry_point = Some(main);
+    module
+}
+
+/// The opcodes of a named method's body, for a before/after comparison.
+fn method_opcodes(module: &Module, name: &str) -> Vec<OpCode> {
+    module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name == name)
+        .and_then(|m| {
+            m.get()
+                .body
+                .as_ref()
+                .map(|b| b.instructions.iter().map(|i| i.opcode).collect())
+        })
+        .unwrap_or_default()
+}
+
+/// Verifies the narrow-type reflection call path: a method calling a BCL method
+/// with a narrow (`char`) parameter is left unvirtualized while `Compute` is
+/// virtualized, and the protected program runs identically under dotnet.
+#[test]
+fn narrow_type_reflection_call_runs_the_same_under_dotnet() {
+    let reference = narrow_call_module();
+    let mut module = narrow_call_module();
+    Obfuscator::new()
+        .add_protection_for(
+            Vm::new(),
+            Scope::matching(|m| matches!(m.get().name.as_str(), "Emit" | "Compute")),
+        )
+        .obfuscate(&mut module)
+        .unwrap();
+    assert!(calls_haovm(&module), "Compute was virtualized");
+
+    // Compute is virtualized (its body changed); Emit, with the narrow `char`
+    // call, is left exactly as it was.
+    assert_ne!(
+        method_opcodes(&module, "Compute"),
+        method_opcodes(&reference, "Compute"),
+        "Compute is virtualized"
+    );
+    assert_eq!(
+        method_opcodes(&module, "Emit"),
+        method_opcodes(&reference, "Emit"),
+        "the narrow-type call keeps Emit unvirtualized"
+    );
+
+    let expected = run_named(&reference, "VmNarrowCall");
+    match (run_named(&module, "VmNarrowCall"), expected) {
+        (Some(got), Some(want)) => {
+            assert_eq!(got, want, "virtualized output matches the original");
+            assert_eq!(got, "A5\n");
+        }
+        _ => eprintln!("skipping run: dotnet not installed"),
+    }
+}
