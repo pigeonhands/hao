@@ -159,3 +159,148 @@ fn call_native_runs_a_libc_function() {
     let got = unsafe { call.call_native() }.expect("call libc abs");
     assert_eq!(got, Value::I32(5));
 }
+
+/// The native values `args` marshal to for parameters of `params`' types.
+fn marshalled(params: Vec<TypeSig>, args: &[Value]) -> Result<Vec<NativeValue>, MarshalError> {
+    let sig = MethodSig::new_static(TypeSig::VOID, params);
+    let call = ExternCall {
+        library: "x",
+        entry_point: "f",
+        signature: &sig,
+        args,
+    };
+    call.native_args()
+}
+
+#[test]
+fn an_integer_argument_takes_its_parameters_width_and_sign() {
+    // All ones is -1 in a signed parameter and the largest value in an
+    // unsigned one; the VM holds it as an `I32` up to 32 bits, an `I64` beyond.
+    let narrow = Value::I32(-1);
+    let wide = Value::I64(-1);
+    for (param, arg, expected) in [
+        (TypeSig::SBYTE, &narrow, NativeValue::I8(-1)),
+        (TypeSig::BYTE, &narrow, NativeValue::U8(u8::MAX)),
+        (TypeSig::BOOL, &Value::I32(1), NativeValue::U8(1)),
+        (TypeSig::INT16, &narrow, NativeValue::I16(-1)),
+        (TypeSig::UINT16, &narrow, NativeValue::U16(u16::MAX)),
+        (TypeSig::CHAR, &Value::I32(0xFFFE), NativeValue::U16(0xFFFE)),
+        (TypeSig::INT32, &narrow, NativeValue::I32(-1)),
+        (TypeSig::UINT32, &narrow, NativeValue::U32(u32::MAX)),
+        (TypeSig::INT64, &wide, NativeValue::I64(-1)),
+        (TypeSig::UINT64, &wide, NativeValue::U64(u64::MAX)),
+    ] {
+        let got = marshalled(vec![param.clone()], std::slice::from_ref(arg)).unwrap();
+        assert_eq!(got, [expected], "{param:?}");
+    }
+
+    // A `ulong` above `long.MaxValue` keeps its bits.
+    let above = (i64::MAX as u64) + 2;
+    let got = marshalled(vec![TypeSig::UINT64], &[Value::I64(above as i64)]).unwrap();
+    assert_eq!(got, [NativeValue::U64(above)]);
+
+    // An `int` widens to a native integer by its sign, as in IL.
+    let got = marshalled(vec![TypeSig::NATIVE_INT], &[Value::I32(-2)]).unwrap();
+    assert_eq!(got[0].as_i64(), Some(-2));
+    assert_eq!(got[0].ty(), NativeType::isize());
+    let got = marshalled(vec![TypeSig::NATIVE_UINT], &[Value::I64(7)]).unwrap();
+    assert_eq!(
+        (got[0].as_i64(), got[0].ty()),
+        (Some(7), NativeType::usize())
+    );
+
+    // A pointer parameter takes an address, or null.
+    let pointer = || vec![TypeSig::Ptr(Box::new(TypeSig::VOID))];
+    let got = marshalled(pointer(), &[Value::I64(0x1000)]).unwrap();
+    assert_eq!(got, [NativeValue::Ptr(0x1000 as *mut std::ffi::c_void)]);
+    let got = marshalled(pointer(), &[Value::Null]).unwrap();
+    assert_eq!(got, [NativeValue::Ptr(std::ptr::null_mut())]);
+}
+
+#[test]
+fn a_float_argument_takes_its_parameters_width() {
+    let third = 1.0f32 / 3.0;
+    let args = [
+        Value::F64(f64::from(third), FloatWidth::R4),
+        Value::F64(1.0 / 3.0, FloatWidth::R8),
+    ];
+    let got = marshalled(vec![TypeSig::FLOAT32, TypeSig::FLOAT64], &args).unwrap();
+    assert_eq!(got, [NativeValue::F32(third), NativeValue::F64(1.0 / 3.0)]);
+    // A `double` on the stack narrows to a `float` parameter.
+    let got = marshalled(
+        vec![TypeSig::FLOAT32],
+        &[Value::F64(1.0 / 3.0, FloatWidth::R8)],
+    );
+    assert_eq!(got.unwrap(), [NativeValue::F32(third)]);
+
+    // Neither kind of number stands in for the other.
+    for (param, arg) in [
+        (TypeSig::FLOAT32, Value::I32(1)),
+        (TypeSig::FLOAT64, Value::I64(1)),
+        (TypeSig::FLOAT64, Value::Null),
+        (TypeSig::INT32, Value::F64(1.0, FloatWidth::R8)),
+        (TypeSig::UINT64, Value::F64(1.0, FloatWidth::R4)),
+    ] {
+        let refused = marshalled(vec![param.clone()], std::slice::from_ref(&arg));
+        assert!(
+            matches!(refused, Err(MarshalError::UnsupportedValue { .. })),
+            "{param:?} from {arg:?}"
+        );
+    }
+}
+
+#[test]
+fn a_returned_integer_widens_by_its_sign() {
+    for (returned, expected) in [
+        (NativeValue::I8(-1), Value::I32(-1)),
+        (NativeValue::I8(i8::MIN), Value::I32(-128)),
+        (NativeValue::U8(u8::MAX), Value::I32(255)),
+        (NativeValue::I16(-1), Value::I32(-1)),
+        (NativeValue::U16(u16::MAX), Value::I32(65535)),
+        (NativeValue::I32(i32::MIN), Value::I32(i32::MIN)),
+        // A `uint` above `int.MaxValue` keeps its bits in the VM's 32-bit slot.
+        (NativeValue::U32(u32::MAX), Value::I32(-1)),
+        (NativeValue::U32(0x8000_0001), Value::I32(i32::MIN + 1)),
+        (NativeValue::I64(i64::MIN), Value::I64(i64::MIN)),
+        (NativeValue::I64(-1), Value::I64(-1)),
+        // And a `ulong` above `long.MaxValue` its bits in the 64-bit one.
+        (NativeValue::U64(u64::MAX), Value::I64(-1)),
+        (NativeValue::U64(i64::MAX as u64 + 1), Value::I64(i64::MIN)),
+        (NativeValue::U64(7), Value::I64(7)),
+    ] {
+        assert_eq!(
+            value_from_native(&returned).unwrap(),
+            expected,
+            "{returned:?}"
+        );
+    }
+}
+
+#[test]
+fn a_returned_float_keeps_its_width() {
+    let third = 1.0f32 / 3.0;
+    assert_eq!(
+        value_from_native(&NativeValue::F32(third)).unwrap(),
+        Value::F64(f64::from(third), FloatWidth::R4)
+    );
+    assert_eq!(
+        value_from_native(&NativeValue::F64(1.0 / 3.0)).unwrap(),
+        Value::F64(1.0 / 3.0, FloatWidth::R8)
+    );
+    assert_eq!(
+        value_from_native(&NativeValue::F32(f32::NEG_INFINITY)).unwrap(),
+        Value::F64(f64::NEG_INFINITY, FloatWidth::R4)
+    );
+}
+
+#[test]
+fn a_returned_struct_is_reported_not_read_as_a_number() {
+    let pair = native::Struct::builder()
+        .fields([NativeType::I32, NativeType::I32])
+        .build();
+    let returned = NativeValue::Struct(native::StructValue::zeroed(pair));
+    assert!(matches!(
+        value_from_native(&returned),
+        Err(MarshalError::UnsupportedType(_))
+    ));
+}

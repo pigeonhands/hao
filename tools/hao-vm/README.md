@@ -504,6 +504,12 @@ pure marshalling (no I/O, any target), `call.native_function()` marshals and bin
 and `value_from_native(&ret)` marshals a return value back. `call_native` / `native_function` need
 `x86`/`x86_64`, where `native` can generate call stubs.
 
+Numbers convert by the parameter's or return's own type. An integer argument is wrapped to the
+parameter's width (`I32(-1)` is `255` for a `byte`, `0xFFFF_FFFF` for a `uint`), and a float is
+narrowed to a `float` parameter. A returned integer is sign- or zero-extended by its type into
+`I32` (up to 32 bits) or `I64`; a `uint` or `ulong` above the signed maximum keeps its bits. An
+integer where a float is declared, or the reverse, is a `MarshalError`.
+
 ## Code of other assemblies
 
 A call into another assembly (a game engine, a library) is an unmodeled call by default: its

@@ -35,7 +35,7 @@
 //! `x86`/`x86_64`, where the `native` crate can generate call stubs.
 
 use hao::dotnet::signature::{MethodSig, PrimitiveType, TypeSig};
-use native::{CallConv, Signature, Type as NativeType, Value as NativeValue};
+use native::{CallConv, DataModel, Signature, Type as NativeType, Value as NativeValue};
 
 use crate::pinvoke::ExternCall;
 use crate::value::{FloatWidth, Value};
@@ -135,7 +135,8 @@ fn as_int(v: &Value) -> Option<i64> {
     }
 }
 
-/// Marshals one VM [`Value`] to a [`native::Value`](NativeValue) of the target type.
+/// Marshals one VM [`Value`] to a [`native::Value`](NativeValue) of the target
+/// type: an integer wrapped to the parameter's width, a float narrowed to it.
 fn marshal_arg(target: &NativeType, v: &Value) -> Result<NativeValue, MarshalError> {
     let bad = || MarshalError::UnsupportedValue {
         expected: target.clone(),
@@ -153,30 +154,45 @@ fn marshal_arg(target: &NativeType, v: &Value) -> Result<NativeValue, MarshalErr
     marshalled.ok_or_else(bad)
 }
 
-/// Converts a native return [`Value`](NativeValue) back into a VM [`Value`]. Integers
-/// come back as `I32`/`I64`, floats as `F64` tagged with their width, and a pointer
-/// as its address (`I64`) — a returned `char*`/handle is the pointer value, not a
-/// dereferenced managed object. `void` is [`Value::Null`]; a by-value struct return
-/// has no VM representation and errors.
+/// Converts a native return [`Value`](NativeValue) back into a VM [`Value`].
+///
+/// An integer up to 32 bits comes back as `I32`, sign-extended when its type
+/// is signed and zero-extended when it isn't, and a 64-bit one as `I64`. An
+/// unsigned value above the signed maximum of its slot keeps its bits (a
+/// `uint` of `0xFFFF_FFFF` is `I32(-1)`), as the VM holds every `uint` and
+/// `ulong`. A float comes back as `F64` tagged with its width, and a pointer
+/// as its address (`I64`): a returned `char*` or handle is the pointer value,
+/// not a managed object read through it. `void` is [`Value::Null`]. A
+/// by-value struct has no VM form and is an error, as is any value that is
+/// neither kind of number.
 pub fn value_from_native(v: &NativeValue) -> Result<Value, MarshalError> {
     let unsupported = |what: &str| MarshalError::UnsupportedType(what.into());
-    Ok(match v {
-        NativeValue::Void => Value::Null,
-        NativeValue::I8(_)
-        | NativeValue::U8(_)
-        | NativeValue::I16(_)
-        | NativeValue::U16(_)
-        | NativeValue::I32(_)
-        | NativeValue::U32(_) => Value::I32(v.as_i64().unwrap_or_default() as i32),
-        NativeValue::I64(_) | NativeValue::U64(_) | NativeValue::Ptr(_) => {
-            Value::I64(v.as_i64().unwrap_or_default())
-        }
-        NativeValue::F32(x) => Value::F64(*x as f64, FloatWidth::R4),
-        NativeValue::F64(x) => Value::F64(*x, FloatWidth::R8),
-        NativeValue::Struct(_) => return Err(unsupported("by-value struct return")),
-        // `native::Value` is non-exhaustive: a kind added there has no VM form yet.
-        _ => return Err(unsupported("a native value kind the VM does not model")),
-    })
+    let ty = v.ty();
+    if let Some(float) = v.as_f64() {
+        let width = if ty == NativeType::F32 {
+            FloatWidth::R4
+        } else {
+            FloatWidth::R8
+        };
+        return Ok(Value::F64(float, width));
+    }
+    if let Some(integer) = v.as_i64() {
+        // An integer up to 32 bits is the VM's `I32`, by its bits; a wider
+        // one, or an address, its `I64`.
+        let fits_i32 = ty != NativeType::Pointer && ty.layout(DataModel::host()).size <= 4;
+        return Ok(if fits_i32 {
+            Value::I32(integer as i32)
+        } else {
+            Value::I64(integer)
+        });
+    }
+    match v {
+        NativeValue::Void => Ok(Value::Null),
+        NativeValue::Struct(_) => Err(unsupported("by-value struct return")),
+        // `native::Value` is non-exhaustive: a kind that is neither number
+        // has no VM form.
+        _ => Err(unsupported("a native value kind the VM does not model")),
+    }
 }
 
 /// Marshalling a resolved P/Invoke call site into the [`native`] crate. The
@@ -188,11 +204,14 @@ impl ExternCall<'_> {
     /// [`SignatureBuilder::conv`](native::SignatureBuilder::conv).
     pub fn native_signature(&self) -> Result<Signature, MarshalError> {
         let sig: &MethodSig = self.signature;
-        let mut builder = Signature::builder().conv(CallConv::default());
-        for param in &sig.params {
-            builder = builder.arg(native_type_of(param)?);
-        }
-        builder
+        let params = sig
+            .params
+            .iter()
+            .map(native_type_of)
+            .collect::<Result<Vec<_>, _>>()?;
+        Signature::builder()
+            .conv(CallConv::default())
+            .args(params)
             .ret(native_type_of(&sig.ret)?)
             .build()
             .map_err(|e| MarshalError::Native(e.to_string()))
