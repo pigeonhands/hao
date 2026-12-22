@@ -10,10 +10,13 @@
 //! boundaries are [`BlockRange`]s.
 //!
 //! The graph can be edited — edges redirected, unreachable blocks removed,
-//! blocks appended or laid out in another order — and [`BlockGraph::to_body`]
-//! flattens it back, recomputing every branch operand and handler boundary
-//! from the edges. Built and flattened without edits, a body comes back with
-//! the same instructions and handlers.
+//! blocks appended or laid out in another order, exception regions removed or
+//! added — and [`BlockGraph::to_body`] flattens it back, recomputing every
+//! branch operand and handler boundary from the edges. Built and flattened
+//! without edits, a body comes back with the same instructions and handlers.
+//! After edits, [`BlockGraph::try_to_body`] also checks that no block is left
+//! without an edge it needs, and [`BlockGraph::into_body`] flattens a graph
+//! that is done with, without cloning its instructions.
 //!
 //! ```
 //! use hao::dotnet::il::{
@@ -74,8 +77,7 @@
 //!
 //! # Who uses it
 //!
-//! One model serves the three kinds of client that each used to carry their
-//! own block splitter:
+//! One model serves three kinds of client:
 //!
 //! - **Decompilation** reads the graph of a freshly loaded body: block
 //!   instruction ranges in the source body ([`Block::original_range`]),
@@ -87,13 +89,17 @@
 //!   [`set_fall_through`](BlockGraph::set_fall_through) and
 //!   [`redirect_edge`](BlockGraph::redirect_edge) (which reports no change for
 //!   a self-redirect, so fixpoints settle), predecessor lists kept current,
-//!   [`remove_unreachable`](BlockGraph::remove_unreachable) with region ends
-//!   moved to the next surviving block, [`handler_entries`](BlockGraph::handler_entries)
-//!   with the stack shape at each, and appended blocks
-//!   ([`push_block`](BlockGraph::push_block)).
+//!   [`remove_unreachable`](BlockGraph::remove_unreachable), which drops a
+//!   region whose `try` is dead and moves the boundaries of the others to the
+//!   next surviving block, [`handler_entries`](BlockGraph::handler_entries)
+//!   with the stack shape at each, appended blocks
+//!   ([`push_block`](BlockGraph::push_block)), and regions taken out or put in
+//!   ([`remove_region`](BlockGraph::remove_region),
+//!   [`push_region`](BlockGraph::push_region)).
 //! - **Obfuscation** shuffles and rewrites blocks: [`reorder`](BlockGraph::reorder)
 //!   permutes the layout (with `br`s added where fall-through edges are
-//!   broken, entry and regions checked), [`Block::original_range`] maps blocks
+//!   broken; the entry and each region's first block must stay first),
+//!   [`Block::original_range`] maps blocks
 //!   back to per-instruction analyses such as stack heights, and the public
 //!   [`locals`](BlockGraph::locals) let a rewrite add locals before
 //!   [`to_body`](BlockGraph::to_body).
@@ -104,6 +110,7 @@
 mod block;
 mod build;
 mod edit;
+mod edit_regions;
 mod error;
 mod linearize;
 mod region;

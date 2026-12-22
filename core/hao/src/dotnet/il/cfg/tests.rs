@@ -503,6 +503,234 @@ fn reorder_refuses_to_split_a_region() {
     );
 }
 
+/// A region is entered at its first block, so a layout that keeps its blocks
+/// together but starts with another one is refused.
+#[test]
+fn reorder_refuses_to_move_a_region_entry() {
+    let two_block_try = body(
+        vec![
+            Instruction::ldarg(0),            // 0 try: block 0
+            br(OpCode::Brfalse, 3),           // 1
+            Instruction::simple(OpCode::Nop), // 2 try: block 1
+            br(OpCode::Leave, 9),             // 3 try: block 2
+            Instruction::simple(OpCode::Pop), // 4 catch: block 3
+            Instruction::ldarg(0),            // 5
+            br(OpCode::Brfalse, 8),           // 6
+            Instruction::simple(OpCode::Nop), // 7 catch: block 4
+            br(OpCode::Leave, 9),             // 8 catch: block 5
+            Instruction::ret(),               // 9 block 6
+        ],
+        vec![ExceptionHandler {
+            kind: HandlerKind::Catch(exception_type()),
+            try_start: Label(0),
+            try_end: Label(4),
+            handler_start: Label(4),
+            handler_end: Label(9),
+        }],
+    );
+    let graph = BlockGraph::from_body(&two_block_try).unwrap();
+    assert_eq!(graph.len(), 7);
+
+    // The handler's blocks stay together, but its entry (block 3) is no
+    // longer its first block.
+    let mut moved_handler = graph.clone();
+    assert_eq!(
+        moved_handler.reorder(&ids(&[0, 1, 2, 4, 3, 5, 6])),
+        Err(CfgError::LayoutMovesRegionEntry { region: 0 })
+    );
+    // The failed reorder left the graph alone.
+    assert_eq!(moved_handler.to_body(), two_block_try);
+
+    // Blocks after the entry may be laid out in any order.
+    let mut shuffled = graph.clone();
+    shuffled.reorder(&ids(&[0, 2, 1, 3, 5, 4, 6])).unwrap();
+    let flattened = shuffled.try_to_body().unwrap();
+    let handler = &flattened.exception_handlers[0];
+    assert_eq!(handler.try_start, Label(0));
+    assert_eq!(
+        flattened.instructions[handler.handler_start.0].opcode,
+        OpCode::Pop
+    );
+}
+
+#[test]
+fn validated_flatten_reports_missing_edges() {
+    let source = Emitter::build(|e| {
+        let otherwise = e.label();
+        e.ldarg(0).branch(OpCode::Brfalse, otherwise);
+        e.ldc_i4(1).ret();
+        e.mark(otherwise);
+        e.ldc_i4(0).ret();
+    });
+    let graph = BlockGraph::from_body(&source).unwrap();
+    assert_eq!(graph.try_to_body().unwrap(), graph.to_body());
+    assert_eq!(graph.clone().into_body(), graph.to_body());
+
+    let mut no_target = graph.clone();
+    no_target.set_targets(BlockId(0), Vec::new());
+    assert_eq!(
+        no_target.try_to_body(),
+        Err(CfgError::MissingBranchTarget { block: 0 })
+    );
+    let mut two_targets = graph.clone();
+    two_targets.set_targets(BlockId(0), ids(&[1, 2]));
+    assert_eq!(
+        two_targets.try_to_body(),
+        Err(CfgError::MissingBranchTarget { block: 0 })
+    );
+
+    let mut no_fall_through = graph.clone();
+    no_fall_through.set_fall_through(BlockId(0), None);
+    assert_eq!(
+        no_fall_through.try_to_body(),
+        Err(CfgError::MissingFallThrough { block: 0 })
+    );
+
+    // A block added without a terminator runs off its end.
+    let mut open_ended = graph.clone();
+    let added = open_ended.push_block(Block::new(vec![Instruction::simple(OpCode::Nop)]));
+    assert_eq!(
+        open_ended.try_to_body(),
+        Err(CfgError::MissingFallThrough { block: added.0 })
+    );
+    open_ended.set_fall_through(added, Some(BlockId(1)));
+    let flattened = open_ended.try_to_body().unwrap();
+    assert_eq!(flattened.instructions.last(), Some(&br(OpCode::Br, 2)));
+}
+
+/// A `try` nothing reaches takes its handler with it, and the region goes.
+#[test]
+fn unreachable_try_drops_its_region_and_handler() {
+    let source = body(
+        vec![
+            br(OpCode::Br, 6),                // 0 -> ret, skipping the try
+            Instruction::simple(OpCode::Nop), // 1 try (dead)
+            br(OpCode::Leave, 6),             // 2
+            Instruction::simple(OpCode::Pop), // 3 catch (dead)
+            br(OpCode::Leave, 6),             // 4
+            Instruction::simple(OpCode::Nop), // 5 dead
+            Instruction::ret(),               // 6
+        ],
+        vec![ExceptionHandler {
+            kind: HandlerKind::Catch(exception_type()),
+            try_start: Label(1),
+            try_end: Label(3),
+            handler_start: Label(3),
+            handler_end: Label(5),
+        }],
+    );
+    let mut graph = BlockGraph::from_body(&source).unwrap();
+    assert!(graph.remove_unreachable());
+    assert!(graph.exception_regions().is_empty());
+    let flattened = graph.try_to_body().unwrap();
+    assert_eq!(
+        flattened.instructions,
+        [br(OpCode::Br, 1), Instruction::ret()]
+    );
+    assert!(flattened.exception_handlers.is_empty());
+}
+
+/// A handler reached only through its region keeps the `try` of a second
+/// region alive, and so that region's handler too.
+#[test]
+fn handlers_keep_the_regions_they_enter_alive() {
+    let source = body(
+        vec![
+            Instruction::simple(OpCode::Nop), // 0 try A
+            br(OpCode::Leave, 7),             // 1
+            Instruction::simple(OpCode::Pop), // 2 catch A, holding try B
+            br(OpCode::Leave, 7),             // 3
+            Instruction::simple(OpCode::Pop), // 4 catch B
+            br(OpCode::Leave, 7),             // 5
+            Instruction::simple(OpCode::Nop), // 6 dead
+            Instruction::ret(),               // 7
+        ],
+        vec![
+            ExceptionHandler {
+                kind: HandlerKind::Catch(exception_type()),
+                try_start: Label(2),
+                try_end: Label(4),
+                handler_start: Label(4),
+                handler_end: Label(6),
+            },
+            ExceptionHandler {
+                kind: HandlerKind::Catch(exception_type()),
+                try_start: Label(0),
+                try_end: Label(2),
+                handler_start: Label(2),
+                handler_end: Label(6),
+            },
+        ],
+    );
+    let mut graph = BlockGraph::from_body(&source).unwrap();
+    assert!(graph.remove_unreachable());
+    assert_eq!(graph.exception_regions().len(), 2);
+    let flattened = graph.try_to_body().unwrap();
+    assert_eq!(flattened.instructions.len(), 7);
+    assert_eq!(flattened.exception_handlers[0].handler_end, Label(6));
+}
+
+#[test]
+fn regions_can_be_removed_and_added() {
+    let source = Emitter::build(|e| {
+        e.try_catch(
+            exception_type(),
+            |e| {
+                e.ldarg(0).op(OpCode::Pop);
+            },
+            |e| {
+                e.op(OpCode::Pop);
+            },
+        );
+        e.ret();
+    });
+    let mut graph = BlockGraph::from_body(&source).unwrap();
+    let region = graph.remove_region(0);
+    assert!(graph.exception_regions().is_empty());
+    assert!(graph.handler_entries().is_empty());
+
+    // Without its region the handler is plain unreachable code.
+    let mut without = graph.clone();
+    assert!(without.remove_unreachable());
+    assert_eq!(without.len(), 2);
+
+    let empty = BlockRange {
+        start: BlockId(1),
+        end: BlockId(1),
+    };
+    assert_eq!(
+        graph.push_region(ExceptionRegion {
+            try_blocks: empty,
+            ..region.clone()
+        }),
+        Err(CfgError::RegionRangeInvalid { part: "try" })
+    );
+    let past_end = BlockRange {
+        start: BlockId(1),
+        end: BlockId(9),
+    };
+    assert_eq!(
+        graph.push_region(ExceptionRegion {
+            handler_blocks: past_end,
+            ..region.clone()
+        }),
+        Err(CfgError::RegionRangeInvalid { part: "handler" })
+    );
+    assert_eq!(
+        graph.push_region(ExceptionRegion {
+            handler: RegionHandler::Filter {
+                filter_start: BlockId(2),
+            },
+            ..region.clone()
+        }),
+        Err(CfgError::RegionRangeInvalid { part: "filter" })
+    );
+    assert!(graph.exception_regions().is_empty());
+
+    assert_eq!(graph.push_region(region), Ok(0));
+    assert_eq!(graph.try_to_body().unwrap(), source);
+}
+
 #[test]
 fn pushed_block_lies_outside_regions_and_can_be_wired() {
     let source = Emitter::build(|e| {

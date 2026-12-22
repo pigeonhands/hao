@@ -77,27 +77,40 @@ impl BlockGraph {
 
     /// Removes the blocks that can't be reached from the entry, renumbering
     /// the rest in order and remapping every edge and exception region.
-    /// Handlers are entered by the runtime, so each region's first `try`,
-    /// handler and filter block counts as reachable. A region whose end block
-    /// is removed now ends where the next surviving block starts. Returns
-    /// whether anything was removed.
+    ///
+    /// A handler is entered by the runtime, not by an edge: a region's handler
+    /// and filter count as reachable when any of its `try` blocks is. A region
+    /// none of whose `try` blocks can be reached is removed along with its
+    /// handler. A region boundary whose block is removed moves to the next
+    /// surviving block. Returns whether anything was removed.
     pub fn remove_unreachable(&mut self) -> bool {
         let block_count = self.blocks.len();
         let mut reachable = vec![false; block_count];
+        let mut region_live = vec![false; self.regions.len()];
         let mut pending = vec![self.entry()];
-        for region in &self.regions {
-            pending.push(region.try_blocks.start);
-            pending.push(region.handler_blocks.start);
-            if let RegionHandler::Filter { filter_start } = region.handler {
-                pending.push(filter_start);
+        loop {
+            while let Some(block) = pending.pop() {
+                if block.0 >= block_count || reachable[block.0] {
+                    continue;
+                }
+                reachable[block.0] = true;
+                pending.extend(self.successors(block).filter(|s| !reachable[s.0]));
             }
-        }
-        while let Some(block) = pending.pop() {
-            if block.0 >= block_count || reachable[block.0] {
-                continue;
+            // Reaching a `try` block makes its handler reachable, which can in
+            // turn reach the `try` blocks of other regions.
+            for (region, live) in self.regions.iter().zip(&mut region_live) {
+                if *live || !region.try_blocks.iter().any(|b| reachable[b.0]) {
+                    continue;
+                }
+                *live = true;
+                pending.push(region.handler_blocks.start);
+                if let RegionHandler::Filter { filter_start } = region.handler {
+                    pending.push(filter_start);
+                }
             }
-            reachable[block.0] = true;
-            pending.extend(self.successors(block).filter(|s| !reachable[s.0]));
+            if pending.is_empty() {
+                break;
+            }
         }
         if reachable.iter().all(|&kept| kept) {
             return false;
@@ -115,11 +128,15 @@ impl BlockGraph {
         }
         let end = BlockId(survivors);
         let remap = |block: BlockId| new_id.get(block.0).copied().flatten().unwrap_or(end);
-        // A half-open end whose block is gone moves to the next survivor.
-        let remap_end = |block: BlockId| {
+        // A range boundary whose block is gone moves to the next survivor.
+        let remap_boundary = |block: BlockId| {
             (block.0..block_count)
                 .find_map(|old| new_id[old])
                 .unwrap_or(end)
+        };
+        let remap_range = |range: BlockRange| BlockRange {
+            start: remap_boundary(range.start),
+            end: remap_boundary(range.end),
         };
 
         let old_blocks = std::mem::take(&mut self.blocks);
@@ -133,15 +150,11 @@ impl BlockGraph {
                 block
             })
             .collect();
+        let mut live = region_live.into_iter();
+        self.regions.retain(|_| live.next().unwrap_or(false));
         for region in &mut self.regions {
-            region.try_blocks = BlockRange {
-                start: remap(region.try_blocks.start),
-                end: remap_end(region.try_blocks.end),
-            };
-            region.handler_blocks = BlockRange {
-                start: remap(region.handler_blocks.start),
-                end: remap_end(region.handler_blocks.end),
-            };
+            region.try_blocks = remap_range(region.try_blocks);
+            region.handler_blocks = remap_range(region.handler_blocks);
             if let RegionHandler::Filter { filter_start } = &mut region.handler {
                 *filter_start = remap(*filter_start);
             }
@@ -152,9 +165,10 @@ impl BlockGraph {
 
     /// Lays the blocks out in `layout` order: the block at `layout[i]` gets id
     /// `i`, and every edge and exception region is remapped. The entry block
-    /// must stay first, and each region's `try`, handler and filter blocks must
-    /// stay contiguous. [`to_body`](Self::to_body) then adds a `br` wherever a
-    /// fall-through edge no longer leads to the next block.
+    /// must stay first. Each region's `try`, handler and filter blocks must
+    /// stay contiguous and keep their first block first, since that is where
+    /// control enters them. [`to_body`](Self::to_body) then adds a `br`
+    /// wherever a fall-through edge no longer leads to the next block.
     pub fn reorder(&mut self, layout: &[BlockId]) -> Result<(), CfgError> {
         let block_count = self.blocks.len();
         let mut new_id = vec![None; block_count];
@@ -171,10 +185,20 @@ impl BlockGraph {
             return Err(CfgError::LayoutMovesEntry);
         }
         let remap = |block: BlockId| new_id.get(block.0).copied().flatten().unwrap_or(block);
-        let remap_range = |range: BlockRange| -> Option<BlockRange> {
-            let start = range.iter().map(|b| remap(b).0).min()?;
-            let contiguous = range.iter().all(|b| remap(b).0 < start + range.len());
-            contiguous.then_some(BlockRange {
+        let remap_range = |range: BlockRange, region: usize| -> Result<BlockRange, CfgError> {
+            let split = CfgError::LayoutSplitsRegion { region };
+            let start = range
+                .iter()
+                .map(|b| remap(b).0)
+                .min()
+                .ok_or(split.clone())?;
+            if !range.iter().all(|b| remap(b).0 < start + range.len()) {
+                return Err(split);
+            }
+            if remap(range.start).0 != start {
+                return Err(CfgError::LayoutMovesRegionEntry { region });
+            }
+            Ok(BlockRange {
                 start: BlockId(start),
                 end: BlockId(start + range.len()),
             })
@@ -182,17 +206,15 @@ impl BlockGraph {
 
         let mut regions = self.regions.clone();
         for (index, region) in regions.iter_mut().enumerate() {
-            let split = CfgError::LayoutSplitsRegion { region: index };
             let filter = region.filter_blocks();
-            region.try_blocks = remap_range(region.try_blocks).ok_or_else(|| split.clone())?;
-            region.handler_blocks =
-                remap_range(region.handler_blocks).ok_or_else(|| split.clone())?;
+            region.try_blocks = remap_range(region.try_blocks, index)?;
+            region.handler_blocks = remap_range(region.handler_blocks, index)?;
             if let (Some(filter), RegionHandler::Filter { filter_start }) =
                 (filter, &mut region.handler)
             {
-                let moved = remap_range(filter).ok_or_else(|| split.clone())?;
+                let moved = remap_range(filter, index)?;
                 if moved.end != region.handler_blocks.start {
-                    return Err(split);
+                    return Err(CfgError::LayoutSplitsRegion { region: index });
                 }
                 *filter_start = moved.start;
             }
