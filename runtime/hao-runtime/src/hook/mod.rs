@@ -48,12 +48,10 @@ use std::{ffi::c_void, ptr::NonNull, sync::OnceLock};
 
 pub use callback::{HookCallback, Original};
 
-#[cfg(feature = "mono")]
-use crate::Backend;
 use crate::{
     call::{CallArgs, ClrAbi, ClrValue},
     coreclr::{read_cotask_utf16, wide, CoreClr},
-    Error, Inner, Result, Runtime,
+    Error, Result, Runtime,
 };
 use callback::{HookContext, OriginalCode};
 use describe::{Describe, Handles, Prepare};
@@ -331,13 +329,9 @@ impl Runtime {
     }
 
     fn hookable_runtime(&self) -> Result<&CoreClr> {
-        match &*self.0 {
-            Inner::CoreClr(clr) => Ok(clr),
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => Err(Error::UnsupportedOnBackend {
-                backend: Backend::Mono,
-                op: "hook_method",
-            }),
-        }
+        self.0.as_coreclr().ok_or(Error::UnsupportedOnBackend {
+            backend: self.backend(),
+            op: "hook_method",
+        })
     }
 }

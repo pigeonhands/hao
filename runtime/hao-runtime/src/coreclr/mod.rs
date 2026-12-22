@@ -427,3 +427,136 @@ unsafe fn free_cotask(ptr: *mut c_void) {
         unsafe { free(ptr) };
     }
 }
+
+impl crate::backend::RuntimeBackend for CoreClr {
+    fn backend(&self) -> crate::Backend {
+        crate::Backend::CoreClr
+    }
+
+    fn load_assembly(&self, path: &Path) -> Result<()> {
+        CoreClr::load_assembly(self, path)
+    }
+
+    fn load_assembly_bytes(&self, _name: &str, bytes: &[u8]) -> Result<()> {
+        CoreClr::load_assembly_bytes(self, bytes)
+    }
+
+    fn function_pointer(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+    ) -> Result<*const c_void> {
+        CoreClr::function_pointer(self, assembly, type_name, method)
+    }
+
+    fn method_pointer(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+    ) -> Result<*const c_void> {
+        CoreClr::method_pointer(self, assembly, type_name, method)
+    }
+
+    fn method_pointer_from_loaded(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+    ) -> Result<*const c_void> {
+        CoreClr::method_pointer_from_loaded(self, assembly, type_name, method)
+    }
+
+    #[cfg(feature = "hao")]
+    fn corlib_method_pointer(
+        &self,
+        namespace: &str,
+        type_name: &str,
+        method: &str,
+        param_count: i32,
+    ) -> Result<*const c_void> {
+        let full_name = if namespace.is_empty() {
+            type_name.to_string()
+        } else {
+            format!("{namespace}.{type_name}")
+        };
+        self.find_method_from_loaded(
+            "System.Private.CoreLib",
+            &full_name,
+            method,
+            param_count,
+            None,
+        )
+    }
+
+    fn find_method(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: i32,
+    ) -> Result<*const c_void> {
+        self.find_method_from_loaded(assembly, type_name, method, param_count, None)
+    }
+
+    fn find_method_by_parameter_types(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: i32,
+        leading_parameter_types: &[&str],
+    ) -> Result<*const c_void> {
+        match leading_parameter_types {
+            [] => self.find_method_from_loaded(assembly, type_name, method, param_count, None),
+            [first] => {
+                self.find_method_from_loaded(assembly, type_name, method, param_count, Some(first))
+            }
+            _ => Err(Error::UnsupportedOnBackend {
+                backend: crate::Backend::CoreClr,
+                op: "matching methods by more than the first parameter type",
+            }),
+        }
+    }
+
+    fn new_managed_string(&self, value: &str) -> Result<usize> {
+        self.alloc_string(value)
+    }
+
+    fn read_managed_string(&self, object: usize) -> Result<Option<String>> {
+        Ok(self.read_string(object))
+    }
+
+    fn suppress_gc(&self, budget: i64) -> Result<bool> {
+        CoreClr::suppress_gc(self, budget)
+    }
+
+    fn resume_gc(&self) -> Result<()> {
+        CoreClr::resume_gc(self)
+    }
+
+    fn warm_enumerate(&self) -> Result<()> {
+        CoreClr::warm_enumerate(self)
+    }
+
+    fn enumerate(&self, object: usize) -> Result<Vec<usize>> {
+        CoreClr::enumerate(self, object)
+    }
+
+    fn dotnet_major(&self) -> Option<u16> {
+        Some(self.major())
+    }
+
+    fn type_names(&self, assembly: &str) -> Result<Vec<String>> {
+        CoreClr::type_names(self, assembly)
+    }
+
+    fn method_names(&self, assembly: &str, type_name: &str) -> Result<Vec<String>> {
+        CoreClr::method_names(self, assembly, type_name)
+    }
+
+    fn as_coreclr(&self) -> Option<&CoreClr> {
+        Some(self)
+    }
+}

@@ -11,8 +11,6 @@
 //! types, so floats and small all-float structs land in vector registers.
 
 use crate::math::{Vector2, Vector3};
-#[cfg(feature = "coreclr")]
-use crate::Inner;
 use crate::{Result, Runtime};
 
 impl Runtime {
@@ -20,12 +18,9 @@ impl Runtime {
     /// `None` to call the entry point directly (a cooperative thread, or Mono).
     #[cfg(feature = "coreclr")]
     fn invoke_route(&self) -> Option<&crate::coreclr::CoreClr> {
-        match &*self.0 {
-            Inner::CoreClr(clr) if !crate::gc_mode::is_cooperative() => Some(clr),
-            Inner::CoreClr(_) => None,
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => None,
-        }
+        self.0
+            .as_coreclr()
+            .filter(|_| !crate::gc_mode::is_cooperative())
     }
 
     /// The CoreCLR backend regardless of the thread's GC mode (unlike
@@ -34,11 +29,7 @@ impl Runtime {
     /// right invoke path themselves.
     #[cfg(feature = "coreclr")]
     fn coreclr_backend(&self) -> Option<&crate::coreclr::CoreClr> {
-        match &*self.0 {
-            Inner::CoreClr(clr) => Some(clr),
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => None,
-        }
+        self.0.as_coreclr()
     }
 
     /// Calls `ptr` with up to six integer/pointer arguments, returning the raw

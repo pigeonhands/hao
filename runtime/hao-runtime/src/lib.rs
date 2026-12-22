@@ -34,6 +34,7 @@
 
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod attach;
+mod backend;
 pub mod binding;
 pub mod bindings;
 pub mod call;
@@ -63,6 +64,8 @@ pub mod reflect;
 pub mod rewrite;
 
 use std::{ffi::c_void, path::Path, sync::Arc};
+
+use backend::RuntimeBackend;
 
 pub use binding::{Binding, FromReturnRegister};
 pub use bindings::{BoundAssembly, Object};
@@ -99,23 +102,9 @@ pub enum Backend {
     Mono,
 }
 
-// hao-runtime wraps a *running* .NET runtime, so it needs a backend: without
-// one `Inner` has no variants, `Runtime` has no constructor, and every
-// `match &*self.0` is a non-exhaustive match on the (still inhabited) `&Inner`.
-// Require a backend explicitly rather than emit a wall of E0004s.
-#[cfg(not(any(feature = "coreclr", feature = "mono")))]
-compile_error!("hao-runtime requires a backend feature: enable `coreclr` (the default) or `mono`");
-
-enum Inner {
-    #[cfg(feature = "coreclr")]
-    CoreClr(Box<coreclr::CoreClr>),
-    #[cfg(feature = "mono")]
-    Mono(mono::Mono),
-}
-
 /// A handle to a running .NET runtime. Cheap to clone.
 #[derive(Clone)]
-pub struct Runtime(Arc<Inner>);
+pub struct Runtime(Arc<dyn RuntimeBackend>);
 
 impl std::fmt::Debug for Runtime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -158,7 +147,7 @@ impl Runtime {
     #[cfg(feature = "coreclr")]
     fn coreclr_from(make: impl FnOnce() -> Result<coreclr::CoreClr>) -> Result<Self> {
         static RUNTIME: std::sync::Mutex<Option<Runtime>> = std::sync::Mutex::new(None);
-        Self::get_or_init(&RUNTIME, || Ok(Inner::CoreClr(Box::new(make()?))))
+        Self::get_or_init(&RUNTIME, || Ok(Arc::new(make()?)))
     }
 
     /// Starts Mono, or returns the already running instance.
@@ -181,68 +170,46 @@ impl Runtime {
     #[cfg(feature = "mono")]
     fn mono_with(make: impl FnOnce() -> Result<mono::Mono>) -> Result<Self> {
         static RUNTIME: std::sync::Mutex<Option<Runtime>> = std::sync::Mutex::new(None);
-        Self::get_or_init(&RUNTIME, || Ok(Inner::Mono(make()?)))
+        Self::get_or_init(&RUNTIME, || Ok(Arc::new(make()?)))
     }
 
     /// Returns the [`Runtime`] cached in `cell`, or builds one with `make`,
     /// stores it and returns it. Each backend keeps its own `cell`, so the two
     /// singletons are independent; a poisoned lock is recovered rather than
     /// propagated, since the stored handle is never left half-built.
+    #[cfg(any(feature = "coreclr", feature = "mono"))]
     fn get_or_init(
         cell: &'static std::sync::Mutex<Option<Runtime>>,
-        make: impl FnOnce() -> Result<Inner>,
+        make: impl FnOnce() -> Result<Arc<dyn RuntimeBackend>>,
     ) -> Result<Self> {
         let mut runtime = cell.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(runtime) = runtime.as_ref() {
             return Ok(runtime.clone());
         }
-        let started = Runtime(Arc::new(make()?));
+        let started = Runtime(make()?);
         *runtime = Some(started.clone());
         Ok(started)
     }
 
     /// Which runtime this is.
     pub fn backend(&self) -> Backend {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(_) => Backend::CoreClr,
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => Backend::Mono,
-        }
+        self.0.backend()
     }
 
     /// Lets the calling thread run managed code. Needed for Mono on threads it
     /// didn't start, a no-op on CoreCLR. Binding calls do this automatically.
     pub fn attach_thread(&self) {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(_) => {}
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.attach_thread(),
-        }
+        self.0.attach_thread()
     }
 
     /// Loads an assembly and makes it available to later loads by name.
     pub fn load_assembly(&self, path: impl AsRef<Path>) -> Result<()> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.load_assembly(path.as_ref()),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.load_assembly(path.as_ref()),
-        }
+        self.0.load_assembly(path.as_ref())
     }
 
     /// Loads an assembly from memory. `name` is its assembly name.
     pub fn load_assembly_bytes(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => {
-                let _ = name;
-                clr.load_assembly_bytes(bytes)
-            }
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.load_assembly_bytes(name, bytes),
-        }
+        self.0.load_assembly_bytes(name, bytes)
     }
 
     /// Loads a module built or edited with hao, without writing it to disk.
@@ -270,12 +237,7 @@ impl Runtime {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.function_pointer(assembly, type_name, method),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.function_pointer(assembly, type_name, method),
-        }
+        self.0.function_pointer(assembly, type_name, method)
     }
 
     /// A native-callable pointer to a static method, whether or not it is
@@ -293,12 +255,7 @@ impl Runtime {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.method_pointer(assembly, type_name, method),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.method_pointer(assembly, type_name, method),
-        }
+        self.0.method_pointer(assembly, type_name, method)
     }
 
     /// Like [`method_pointer`](Self::method_pointer), but resolves the type
@@ -312,12 +269,8 @@ impl Runtime {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.method_pointer_from_loaded(assembly, type_name, method),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.method_pointer(assembly, type_name, method),
-        }
+        self.0
+            .method_pointer_from_loaded(assembly, type_name, method)
     }
 
     /// Resolves a well-known corlib method to a native-callable pointer,
@@ -330,30 +283,8 @@ impl Runtime {
     #[cfg(feature = "hao")]
     pub fn corlib_method_pointer(&self, method: WellKnownMethod) -> Result<*const c_void> {
         let (namespace, name) = method.declaring().full_name();
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => {
-                let full_name = if namespace.is_empty() {
-                    name.to_string()
-                } else {
-                    format!("{namespace}.{name}")
-                };
-                clr.find_method_from_loaded(
-                    "System.Private.CoreLib",
-                    &full_name,
-                    method.method_name(),
-                    method.param_count(),
-                    None,
-                )
-            }
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.corlib_method_pointer(
-                namespace,
-                name,
-                method.method_name(),
-                method.param_count(),
-            ),
-        }
+        self.0
+            .corlib_method_pointer(namespace, name, method.method_name(), method.param_count())
     }
 
     /// Like [`method_pointer_from_loaded`](Self::method_pointer_from_loaded)
@@ -365,14 +296,7 @@ impl Runtime {
         method: &str,
         param_count: i32,
     ) -> Result<*const c_void> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => {
-                clr.find_method_from_loaded(assembly, type_name, method, param_count, None)
-            }
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.find_method(assembly, type_name, method, param_count),
-        }
+        self.0.find_method(assembly, type_name, method, param_count)
     }
 
     /// Like [`find_method_from_loaded`](Self::find_method_from_loaded), but
@@ -390,20 +314,13 @@ impl Runtime {
         param_count: i32,
         first_param: &str,
     ) -> Result<*const c_void> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.find_method_from_loaded(
-                assembly,
-                type_name,
-                method,
-                param_count,
-                Some(first_param),
-            ),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => {
-                mono.find_method_typed(assembly, type_name, method, param_count, &[first_param])
-            }
-        }
+        self.0.find_method_by_parameter_types(
+            assembly,
+            type_name,
+            method,
+            param_count,
+            &[first_param],
+        )
     }
 
     /// Like [`find_method_from_loaded`](Self::find_method_from_loaded), but
@@ -422,21 +339,13 @@ impl Runtime {
         method: &str,
         params: &[&str],
     ) -> Result<*const c_void> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => match params {
-                [] => clr.find_method_from_loaded(assembly, type_name, method, 0, None),
-                [first] => clr.find_method_from_loaded(assembly, type_name, method, 1, Some(first)),
-                _ => Err(Error::UnsupportedOnBackend {
-                    backend: Backend::CoreClr,
-                    op: "matching methods by more than the first parameter type",
-                }),
-            },
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => {
-                mono.find_method_typed(assembly, type_name, method, params.len() as i32, params)
-            }
-        }
+        self.0.find_method_by_parameter_types(
+            assembly,
+            type_name,
+            method,
+            params.len() as i32,
+            params,
+        )
     }
 
     /// Resolves `type_name::method` (in a loaded `assembly`) to a
@@ -453,17 +362,9 @@ impl Runtime {
         param_count: i32,
         leading: &[&str],
     ) -> Result<MethodHandle> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(_) => {
-                let _ = (assembly, type_name, method, param_count, leading);
-                Err(unsupported_on_coreclr("method_handle"))
-            }
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono
-                .method_handle(assembly, type_name, method, param_count, leading)
-                .map(MethodHandle),
-        }
+        self.0
+            .method_handle(assembly, type_name, method, param_count, leading)
+            .map(MethodHandle)
     }
 
     /// Resolves `method` (with `param_count` parameters) on `object`'s runtime
@@ -478,17 +379,9 @@ impl Runtime {
         method: &str,
         param_count: i32,
     ) -> Result<MethodHandle> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(_) => {
-                let _ = (object, method, param_count);
-                Err(unsupported_on_coreclr("object_method"))
-            }
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono
-                .object_method(object, method, param_count)
-                .map(MethodHandle),
-        }
+        self.0
+            .object_method(object, method, param_count)
+            .map(MethodHandle)
     }
 
     /// Calls `method` on `this` (0 for a static method) through the runtime's
@@ -506,15 +399,7 @@ impl Runtime {
         this: usize,
         args: &[InvokeArg<'_>],
     ) -> Result<usize> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(_) => {
-                let _ = (method, this, args);
-                Err(unsupported_on_coreclr("invoke_method"))
-            }
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.invoke(method.0, this, args),
-        }
+        self.0.invoke_method(method.0, this, args)
     }
 
     /// The address of a boxed value's data, e.g. the `Rect` inside the boxed
@@ -522,15 +407,7 @@ impl Runtime {
     ///
     /// Mono only: on CoreCLR it returns [`Error::UnsupportedOnBackend`].
     pub fn unbox(&self, boxed: usize) -> Result<usize> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(_) => {
-                let _ = boxed;
-                Err(unsupported_on_coreclr("unbox"))
-            }
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.unbox(boxed),
-        }
+        self.0.unbox(boxed)
     }
 
     /// Allocates a zeroed `type_name` object without running a constructor;
@@ -539,15 +416,7 @@ impl Runtime {
     ///
     /// Mono only: on CoreCLR it returns [`Error::UnsupportedOnBackend`].
     pub fn new_object(&self, assembly: &str, type_name: &str) -> Result<usize> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(_) => {
-                let _ = (assembly, type_name);
-                Err(unsupported_on_coreclr("new_object"))
-            }
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.new_object(assembly, type_name),
-        }
+        self.0.new_object(assembly, type_name)
     }
 
     /// Calls a managed method pointer with up to six integer or pointer
@@ -622,18 +491,7 @@ impl Runtime {
     ///
     /// CoreCLR only: on Mono it returns [`Error::UnsupportedOnBackend`].
     pub fn new_managed_string(&self, value: &str) -> Result<ClrObject> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.alloc_string(value).map(ClrObject),
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => {
-                let _ = value;
-                Err(Error::UnsupportedOnBackend {
-                    backend: Backend::Mono,
-                    op: "new_managed_string",
-                })
-            }
-        }
+        self.0.new_managed_string(value).map(ClrObject)
     }
 
     /// Reads a managed `System.String` at `object`'s address into a Rust
@@ -643,18 +501,7 @@ impl Runtime {
     /// typed [`call`](Self::call)) and still live. CoreCLR only: on Mono it
     /// returns [`Error::UnsupportedOnBackend`].
     pub fn read_managed_string(&self, object: ClrObject) -> Result<Option<String>> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => Ok(clr.read_string(object.0)),
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => {
-                let _ = object;
-                Err(Error::UnsupportedOnBackend {
-                    backend: Backend::Mono,
-                    op: "read_managed_string",
-                })
-            }
-        }
+        self.0.read_managed_string(object.0)
     }
 
     /// Requests a no-GC region for the next `budget` bytes of managed
@@ -663,15 +510,7 @@ impl Runtime {
     /// Mono (SGen) has no `GC.TryStartNoGCRegion` equivalent, so this is an
     /// honest no-op there that always returns `false`.
     pub fn suppress_gc(&self, budget: i64) -> Result<bool> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.suppress_gc(budget),
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => {
-                let _ = budget;
-                Ok(false)
-            }
-        }
+        self.0.suppress_gc(budget)
     }
 
     /// Ends a no-GC region started by [`suppress_gc`](Self::suppress_gc).
@@ -679,12 +518,7 @@ impl Runtime {
     /// A no-op on Mono, which has no no-GC-region to end (see
     /// [`suppress_gc`](Self::suppress_gc)).
     pub fn resume_gc(&self) -> Result<()> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.resume_gc(),
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => Ok(()),
-        }
+        self.0.resume_gc()
     }
 
     /// Warms [`enumerate`](Self::enumerate) so it does no lazy setup on the
@@ -695,12 +529,7 @@ impl Runtime {
     /// On Mono it resolves and caches the corlib enumerator methods; `enumerate`
     /// resolves them lazily too, so warming is only an optimisation there.
     pub fn warm_enumerate(&self) -> Result<()> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.warm_enumerate(),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.warm_enumerate(),
-        }
+        self.0.warm_enumerate()
     }
 
     /// Materializes any managed `IEnumerable` into the addresses of its
@@ -718,67 +547,29 @@ impl Runtime {
     /// them before continuing — the same raw-pointer contract as the rest of the
     /// Mono backend.
     pub fn enumerate(&self, obj: usize) -> Result<Vec<usize>> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.enumerate(obj),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.enumerate(obj),
-        }
+        self.0.enumerate(obj)
     }
 
     /// The .NET major version (e.g. 9) the runtime was started or attached
     /// with. `None` on Mono, where no CoreCLR framework version applies.
     pub fn dotnet_major(&self) -> Option<u16> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => Some(clr.major()),
-            #[cfg(feature = "mono")]
-            Inner::Mono(_) => None,
-        }
+        self.0.dotnet_major()
     }
 
     /// Returns all type full names from a loaded assembly.
     pub fn type_names(&self, assembly: &str) -> Result<Vec<String>> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.type_names(assembly),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.type_names(assembly),
-        }
+        self.0.type_names(assembly)
     }
 
     /// Returns all method names from a type in a loaded assembly.
     pub fn method_names(&self, assembly: &str, type_name: &str) -> Result<Vec<String>> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(clr) => clr.method_names(assembly, type_name),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.method_names(assembly, type_name),
-        }
+        self.0.method_names(assembly, type_name)
     }
 
     /// The byte offset of instance `field` within `type_name` (in a loaded
     /// `assembly`), for reading/writing the field at `object_address + offset`.
     /// Mono only: CoreCLR field layout is not exposed this way.
-    #[cfg_attr(not(feature = "mono"), allow(unused_variables))]
     pub fn field_offset(&self, assembly: &str, type_name: &str, field: &str) -> Result<usize> {
-        match &*self.0 {
-            #[cfg(feature = "coreclr")]
-            Inner::CoreClr(_) => Err(Error::UnsupportedOnBackend {
-                backend: Backend::CoreClr,
-                op: "field_offset",
-            }),
-            #[cfg(feature = "mono")]
-            Inner::Mono(mono) => mono.field_offset(assembly, type_name, field),
-        }
-    }
-}
-
-/// The error for a Mono-only operation called on CoreCLR.
-#[cfg(feature = "coreclr")]
-fn unsupported_on_coreclr(op: &'static str) -> Error {
-    Error::UnsupportedOnBackend {
-        backend: Backend::CoreClr,
-        op,
+        self.0.field_offset(assembly, type_name, field)
     }
 }

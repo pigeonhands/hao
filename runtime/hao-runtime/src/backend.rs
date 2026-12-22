@@ -1,0 +1,172 @@
+//! What a .NET runtime has to provide for [`Runtime`](crate::Runtime).
+//!
+//! [`Runtime`](crate::Runtime) holds one `dyn RuntimeBackend` and forwards to
+//! it. An operation a runtime has no way to perform keeps the default body
+//! here, which reports [`Error::UnsupportedOnBackend`].
+
+use std::{ffi::c_void, path::Path};
+
+use crate::error::{Error, Result};
+use crate::invoke::InvokeArg;
+use crate::Backend;
+
+pub(crate) trait RuntimeBackend: Send + Sync {
+    /// Which runtime this is.
+    fn backend(&self) -> Backend;
+
+    /// The error for an operation this runtime can't perform.
+    fn unsupported(&self, operation: &'static str) -> Error {
+        Error::UnsupportedOnBackend {
+            backend: self.backend(),
+            op: operation,
+        }
+    }
+
+    /// Lets the calling thread run managed code.
+    fn attach_thread(&self) {}
+
+    fn load_assembly(&self, path: &Path) -> Result<()>;
+
+    /// `name` is the assembly's name.
+    fn load_assembly_bytes(&self, name: &str, bytes: &[u8]) -> Result<()>;
+
+    fn function_pointer(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+    ) -> Result<*const c_void>;
+
+    fn method_pointer(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+    ) -> Result<*const c_void>;
+
+    /// As [`method_pointer`](Self::method_pointer), looking in whichever load
+    /// context holds the assembly.
+    fn method_pointer_from_loaded(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+    ) -> Result<*const c_void> {
+        self.method_pointer(assembly, type_name, method)
+    }
+
+    /// The core library method `namespace.type_name::method` with
+    /// `param_count` parameters.
+    #[cfg(feature = "hao")]
+    fn corlib_method_pointer(
+        &self,
+        namespace: &str,
+        type_name: &str,
+        method: &str,
+        param_count: i32,
+    ) -> Result<*const c_void>;
+
+    /// The overload of `type_name::method` with `param_count` parameters.
+    fn find_method(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: i32,
+    ) -> Result<*const c_void>;
+
+    /// The overload of `type_name::method` with `param_count` parameters whose
+    /// leading parameter types have the full names in `leading_parameter_types`.
+    fn find_method_by_parameter_types(
+        &self,
+        assembly: &str,
+        type_name: &str,
+        method: &str,
+        param_count: i32,
+        leading_parameter_types: &[&str],
+    ) -> Result<*const c_void>;
+
+    /// The runtime's own handle for a method, for [`invoke_method`](Self::invoke_method).
+    fn method_handle(
+        &self,
+        _assembly: &str,
+        _type_name: &str,
+        _method: &str,
+        _param_count: i32,
+        _leading_parameter_types: &[&str],
+    ) -> Result<usize> {
+        Err(self.unsupported("method_handle"))
+    }
+
+    /// The handle of `method` on `object`'s class or the nearest base
+    /// declaring it.
+    fn object_method(&self, _object: usize, _method: &str, _param_count: i32) -> Result<usize> {
+        Err(self.unsupported("object_method"))
+    }
+
+    /// Calls `method` through the runtime's reflective invoke.
+    fn invoke_method(
+        &self,
+        _method: usize,
+        _this: usize,
+        _args: &[InvokeArg<'_>],
+    ) -> Result<usize> {
+        Err(self.unsupported("invoke_method"))
+    }
+
+    /// The address of a boxed value's data.
+    fn unbox(&self, _boxed: usize) -> Result<usize> {
+        Err(self.unsupported("unbox"))
+    }
+
+    /// Allocates a zeroed object without running a constructor.
+    fn new_object(&self, _assembly: &str, _type_name: &str) -> Result<usize> {
+        Err(self.unsupported("new_object"))
+    }
+
+    /// Allocates a `System.String`, returning its address.
+    fn new_managed_string(&self, _value: &str) -> Result<usize> {
+        Err(self.unsupported("new_managed_string"))
+    }
+
+    /// Reads the `System.String` at `object`, `None` for null.
+    fn read_managed_string(&self, _object: usize) -> Result<Option<String>> {
+        Err(self.unsupported("read_managed_string"))
+    }
+
+    /// Asks for no collection during the next `budget` bytes of allocation.
+    /// `false` when the runtime has no such region.
+    fn suppress_gc(&self, _budget: i64) -> Result<bool> {
+        Ok(false)
+    }
+
+    fn resume_gc(&self) -> Result<()> {
+        Ok(())
+    }
+
+    fn warm_enumerate(&self) -> Result<()>;
+
+    /// The addresses of the elements of the `IEnumerable` at `object`.
+    fn enumerate(&self, object: usize) -> Result<Vec<usize>>;
+
+    /// The .NET major version, where one applies.
+    fn dotnet_major(&self) -> Option<u16> {
+        None
+    }
+
+    fn type_names(&self, assembly: &str) -> Result<Vec<String>>;
+
+    fn method_names(&self, assembly: &str, type_name: &str) -> Result<Vec<String>>;
+
+    /// The byte offset of an instance field within its object.
+    fn field_offset(&self, _assembly: &str, _type_name: &str, _field: &str) -> Result<usize> {
+        Err(self.unsupported("field_offset"))
+    }
+
+    /// This backend as CoreCLR, whose invoke helpers and hooks have no
+    /// counterpart elsewhere.
+    #[cfg(feature = "coreclr")]
+    fn as_coreclr(&self) -> Option<&crate::coreclr::CoreClr> {
+        None
+    }
+}
