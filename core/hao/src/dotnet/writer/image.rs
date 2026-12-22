@@ -23,6 +23,7 @@ use super::pe_layout::*;
 #[cfg(feature = "signing")]
 use super::signing;
 use super::{err, ImageBytesPhase, ModuleWriter, WriterHook, WriterOptions};
+use crate::dotnet::md::MDToken;
 use crate::error::{HaoError, Result};
 use crate::Module;
 
@@ -109,7 +110,7 @@ pub(crate) fn write_module_and_pdb(
     let pdb = match &options.pdb_path {
         Some(_) => {
             let entry_point = match &module.entry_point {
-                Some(method) => 0x0600_0000 | writer.method_rid(method)?,
+                Some(method) => MDToken::new(MDToken::METHOD_DEF, writer.method_rid(method)?).raw(),
                 None => 0,
             };
             writer.write_portable_pdb(entry_point)?
@@ -492,8 +493,10 @@ fn patch_cor20(
     }
     // `write_module_and_pdb` refuses NATIVE_ENTRYPOINT, so this is a token.
     cor20.entrypoint_token_or_rva = match &module.entry_point {
-        Some(m) => 0x0600_0000 | writer.method_rid(m)?,
-        None if cor20.entrypoint_token_or_rva >> 24 == 0x26 => cor20.entrypoint_token_or_rva,
+        Some(m) => MDToken::new(MDToken::METHOD_DEF, writer.method_rid(m)?).raw(),
+        None if MDToken::from(cor20.entrypoint_token_or_rva).table() == MDToken::FILE => {
+            cor20.entrypoint_token_or_rva
+        }
         None => 0,
     };
     Ok(())

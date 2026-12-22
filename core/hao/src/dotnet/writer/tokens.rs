@@ -8,7 +8,10 @@ use crate::{
     dotnet::{
         entries::*,
         il::{BodyEncoder, MemberToken},
-        md::streams::tables_stream::{coded_tokens::*, *},
+        md::{
+            streams::tables_stream::{coded_tokens::*, *},
+            MDToken,
+        },
         signature::{MethodSig, SignatureWriter, TokenEncoder, TypeSig},
     },
     error::Result,
@@ -187,7 +190,7 @@ impl<'m> ModuleWriter<'m> {
                 .stand_alone_sig
                 .push(StandAloneSigTableRow { signature });
         }
-        0x1100_0000 | rid
+        MDToken::new(MDToken::STAND_ALONE_SIG, rid).raw()
     }
 }
 
@@ -204,20 +207,26 @@ impl ModuleWriter<'_> {
         if self.user_strings.len() > 0x00FF_FFFF {
             return Err(err("#US heap is too large"));
         }
-        Ok(0x7000_0000 | offset)
+        Ok(MDToken::new(MDToken::USER_STRING, offset).raw())
     }
 }
 
 impl BodyEncoder for ModuleWriter<'_> {
     fn member_token(&mut self, token: &MemberToken) -> Result<u32> {
         Ok(match token {
-            MemberToken::TypeRef(t) => 0x0100_0000 | self.type_refs.add(t),
-            MemberToken::TypeDef(t) => 0x0200_0000 | self.type_def_rid(t)?,
-            MemberToken::Field(f) => 0x0400_0000 | self.field_rid(f)?,
-            MemberToken::Method(m) => 0x0600_0000 | self.method_rid(m)?,
-            MemberToken::MemberRef(m) => 0x0A00_0000 | self.member_refs.add(m),
-            MemberToken::TypeSpec(t) => 0x1B00_0000 | self.type_specs.add(t),
-            MemberToken::MethodSpec(m) => 0x2B00_0000 | self.method_specs.add(m),
+            MemberToken::TypeRef(t) => MDToken::new(MDToken::TYPE_REF, self.type_refs.add(t)).raw(),
+            MemberToken::TypeDef(t) => MDToken::new(MDToken::TYPE_DEF, self.type_def_rid(t)?).raw(),
+            MemberToken::Field(f) => MDToken::new(MDToken::FIELD, self.field_rid(f)?).raw(),
+            MemberToken::Method(m) => MDToken::new(MDToken::METHOD_DEF, self.method_rid(m)?).raw(),
+            MemberToken::MemberRef(m) => {
+                MDToken::new(MDToken::MEMBER_REF, self.member_refs.add(m)).raw()
+            }
+            MemberToken::TypeSpec(t) => {
+                MDToken::new(MDToken::TYPE_SPEC, self.type_specs.add(t)).raw()
+            }
+            MemberToken::MethodSpec(m) => {
+                MDToken::new(MDToken::METHOD_SPEC, self.method_specs.add(m)).raw()
+            }
         })
     }
 
