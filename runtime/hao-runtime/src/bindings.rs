@@ -79,9 +79,9 @@ macro_rules! __call_thunk {
 pub struct BoundAssembly {
     /// The bound assembly's name, e.g. `MyLib`.
     pub assembly_name: &'static str,
-    /// Where the bound assembly is loaded from; empty when the runtime already
-    /// has it (a framework assembly).
-    pub assembly_path: &'static str,
+    /// The bound assembly itself, loaded from here on first use; empty when
+    /// the runtime already has it (a framework assembly).
+    pub assembly_bytes: &'static [u8],
     /// The generated thunk assembly's name.
     pub thunks_name: &'static str,
     /// The thunk assembly for CoreCLR, whose thunks are `[UnmanagedCallersOnly]`.
@@ -100,7 +100,7 @@ impl BoundAssembly {
     /// usually no need to write it.
     pub const fn new(
         assembly_name: &'static str,
-        assembly_path: &'static str,
+        assembly_bytes: &'static [u8],
         thunks_name: &'static str,
         coreclr_thunks: &'static [u8],
         mono_thunks: &'static [u8],
@@ -108,7 +108,7 @@ impl BoundAssembly {
     ) -> Self {
         Self {
             assembly_name,
-            assembly_path,
+            assembly_bytes,
             thunks_name,
             coreclr_thunks,
             mono_thunks,
@@ -136,8 +136,10 @@ impl BoundAssembly {
         if cache.get().is_some() {
             return Ok(());
         }
-        if !self.assembly_path.is_empty() {
-            runtime.load_assembly(self.assembly_path)?;
+        // Loading a second copy of an assembly the runtime has (bound twice,
+        // or loaded by the application) is an error on CoreCLR.
+        if !self.assembly_bytes.is_empty() && !is_loaded(runtime, self.assembly_name) {
+            runtime.load_assembly_bytes(self.assembly_name, self.assembly_bytes)?;
         }
         let thunks = match runtime.backend() {
             Backend::CoreClr => self.coreclr_thunks,
@@ -290,6 +292,13 @@ impl BoundAssembly {
             },
         }
     }
+}
+
+/// Whether `runtime` has an assembly named `assembly_name` with types in it.
+fn is_loaded(runtime: &Runtime, assembly_name: &str) -> bool {
+    runtime
+        .type_names(assembly_name)
+        .is_ok_and(|names| !names.is_empty())
 }
 
 /// An owned reference to a managed object.

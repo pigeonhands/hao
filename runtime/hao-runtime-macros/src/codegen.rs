@@ -38,17 +38,23 @@ pub fn generate(model: &Model, assembly: Assembly) -> TokenStream {
     } = assembly;
     let (coreclr, mono) = (Literal::byte_string(coreclr), Literal::byte_string(mono));
     let count = model.thunk_count;
-    // Rebuild when the bound assembly changes.
-    let track = (!path.is_empty()).then(|| {
-        quote!(
-            const _: &[u8] = include_bytes!(#path);
-        )
-    });
+    // The assembly itself goes into the binary (which also rebuilds it when
+    // the assembly changes), unless the runtime already has it.
+    let assembly_bytes = match path.is_empty() {
+        true => quote!(&[]),
+        false => quote!(include_bytes!(#path)),
+    };
     quote! {
         #[doc(hidden)]
         pub static __HAO_ASSEMBLY: ::hao_runtime::BoundAssembly =
-            ::hao_runtime::BoundAssembly::new(#name, #path, #thunks_name, #coreclr, #mono, #count);
-        #track
+            ::hao_runtime::BoundAssembly::new(
+                #name,
+                #assembly_bytes,
+                #thunks_name,
+                #coreclr,
+                #mono,
+                #count,
+            );
         #modules
     }
 }

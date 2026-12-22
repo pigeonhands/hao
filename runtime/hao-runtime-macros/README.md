@@ -44,7 +44,7 @@ assert_eq!(builder.object().to_managed_string()?, "Kia ora from .NET!");
 
 | option | |
 |---|---|
-| `assembly = "path"` | the assembly, relative to the crate's `Cargo.toml` |
+| `assembly = "path"` | the assembly, relative to the crate's `Cargo.toml`; embedded in the binary |
 | `assembly_env = "VAR"` | read the path from an environment variable at compile time, e.g. one set by a build script |
 | `framework = "Name"` | an assembly of the installed .NET, e.g. `System.Private.CoreLib` (CoreCLR only) |
 | `types = ["Ns.Type", ...]` | only bind these types (`+` for nested types) |
@@ -82,7 +82,9 @@ marked `[UnmanagedCallersOnly]` for CoreCLR and one for Mono's unmanaged thunks.
 library and the thunks are loaded on first use, so calls go straight through function pointers,
 with no reflection.
 
-The library's path is baked in at compile time and loaded from there.
+The library's bytes are embedded at compile time and loaded from the binary, so the file
+isn't needed at run time (and its build path isn't in the binary). Assemblies the library
+depends on aren't embedded: load them into the runtime before the first call.
 
 The source follows those steps: `options.rs` parses the input, `model.rs` picks the types and
 methods to bind and names them, `ty.rs` says how each kind of value crosses the native boundary,

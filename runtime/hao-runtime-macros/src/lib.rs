@@ -14,6 +14,9 @@
 //!
 //! Options:
 //! - `assembly = "path"`: the assembly, relative to the crate's `Cargo.toml`.
+//!   Its bytes are embedded in the binary and loaded from there, so the file
+//!   isn't needed at run time. Assemblies it depends on (other than the
+//!   framework's) aren't embedded: load them into the runtime first.
 //! - `assembly_env = "VAR"`: read the path from an environment variable at
 //!   compile time instead, e.g. one set by a build script.
 //! - `framework = "Name"`: an assembly of the installed .NET, such as
@@ -76,7 +79,9 @@ fn expand(options: Options) -> syn::Result<proc_macro2::TokenStream> {
         thunks::build(&library, &model, &thunks_name, thunks::Target::CoreClr).map_err(error)?;
     let mono =
         thunks::build(&library, &model, &thunks_name, thunks::Target::Mono).map_err(error)?;
-    // Framework assemblies are already available to the runtime, so they aren't loaded by path.
+    // Framework assemblies are already available to the runtime, so they aren't
+    // embedded. The path names the file to `include_bytes!` and goes no further
+    // than the compiler.
     let path = match framework {
         true => String::new(),
         false => path
