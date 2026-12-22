@@ -12,11 +12,9 @@ use std::collections::HashSet;
 use crate::deobfuscators::generic::VmDevirt;
 use crate::deobfuscators::group::generic_engine_trusting;
 use crate::detect;
-use crate::engine::compressor;
+use crate::engine::{compressor, guards, scaffolding};
 use crate::prelude::*;
 use hao::dotnet::entries::{CustomAttribute, Entry, TypeDef};
-use hao::dotnet::il::{Instruction, OpCode};
-use hao::prelude::well_known::{DebuggerMethod, WellKnownMethod};
 
 /// hao-obf's injected runtime types with a fixed top-level (empty-namespace)
 /// name. Once their effect is reversed, they are dead and removed if nothing
@@ -92,13 +90,14 @@ impl Deobfuscator for HaoObf {
         let mut changed = VmDevirt.deobfuscate(module, progress)?;
         // The shared generic engine handles hao-obf's masked switch dispatcher and
         // its `HaoStrings`/constant decoders.
-        changed |= generic_engine_trusting(is_injected_type).deobfuscate(module, progress)?;
-        // Strip the runtime guards hao-obf injects into `<Module>::.cctor`
-        // (anti-debug / integrity / anti-tamper): a fresh image has no tamper
-        // trailer, so a surviving check would fail at runtime.
-        strip_module_cctor_checks(module);
-        // Then drop the now-dead injected scaffolding types and the marker.
-        remove_dead_scaffolding(module);
+        changed |=
+            generic_engine_trusting(scaffolding::is_static_holder).deobfuscate(module, progress)?;
+        // Strip the checks guarding the module initializer (debugger, integrity,
+        // dump): the cleaned image is not the one they were computed over, so
+        // a surviving check would fail at run time.
+        let guards = guards::strip_module_initializer_guards(module);
+        // Then drop the now-dead guard and scaffolding types and the marker.
+        remove_dead_scaffolding(module, &guards.guard_types);
         // The strip/remove steps are terminal one-shots (idempotent on a second
         // pass), so the re-run signal is just whether the static passes changed
         // anything.
@@ -106,97 +105,9 @@ impl Deobfuscator for HaoObf {
     }
 }
 
-/// Removes hao-obf's injected `<Module>::.cctor` guards: the standalone
-/// `call HaoIntegrity::Verify` (integrity + anti-tamper) and `call
-/// Hao.AntiDump::Scrub` (anti-dump header scrub) calls, and the anti-debug
-/// `call Debugger::get_IsAttached; brfalse L; ldc.i4.0; call Environment::Exit`
-/// fragment, rewiring control to the real code. Any original module-initializer
-/// tail is kept; a cctor left trivially empty is dropped.
-fn strip_module_cctor_checks(module: &mut Module) {
-    let Some(global) = module.global_type() else {
-        return;
-    };
-    let Some(cctor) = global
-        .get()
-        .methods
-        .iter()
-        .find(|m| m.get().is_cctor())
-        .cloned()
-    else {
-        return;
-    };
-
-    cctor.edit_body(|body| {
-        let Ok(mut blocks) = Blocks::from_body(body) else {
-            return;
-        };
-        let mut changed = false;
-
-        // 1) Drop standalone guard calls (void, no args): the integrity/anti-tamper
-        //    `HaoIntegrity::Verify` and the anti-dump `Hao.AntiDump::Scrub`.
-        for id in blocks.block_ids() {
-            let block = blocks.block_mut(id);
-            let before = block.instructions.len();
-            block.instructions.retain(|insn| {
-                !is_call_named(insn, "HaoIntegrity", "Verify")
-                    && !is_call_named(insn, "HaoAntiTamper", "Verify")
-                    && !is_call_named(insn, "Hao.AntiDump", "Scrub")
-            });
-            changed |= block.instructions.len() != before;
-        }
-
-        // 2) Drop the anti-debug fragment. Its block ends in
-        //    `call Debugger::get_IsAttached; brfalse L`; the taken (not-attached)
-        //    edge goes to `L` (the real code), the fall-through to `ldc.i4.0;
-        //    call Environment::Exit`. Rewire the block straight to `L` and let
-        //    `remove_unreachable` drop the dead exit block.
-        for i in blocks.block_ids() {
-            let b = &blocks[i];
-            let n = b.instructions.len();
-            let is_fragment = n >= 2
-                && matches!(
-                    b.instructions[n - 1].opcode,
-                    OpCode::Brfalse | OpCode::Brfalse_S
-                )
-                && b.instructions[n - 2]
-                    .callee()
-                    .and_then(|c| c.well_known_method())
-                    == Some(WellKnownMethod::Debugger(DebuggerMethod::GetIsAttached))
-                && b.targets().len() == 1;
-            if is_fragment {
-                let real = b.targets()[0];
-                blocks.block_mut(i).instructions.truncate(n - 2);
-                blocks.set_targets(i, Vec::new());
-                blocks.set_fall_through(i, Some(real));
-                changed = true;
-            }
-        }
-
-        if changed {
-            blocks.remove_unreachable();
-            *body = blocks.to_body();
-        }
-    });
-
-    // If the cctor is now a no-op (only unconditional jumps to `ret`, the
-    // remnant of a folded opaque-field guard), remove it entirely.
-    let trivial = cctor
-        .edit_body(|body| {
-            body.instructions.iter().all(|i| {
-                matches!(
-                    i.opcode,
-                    OpCode::Ret | OpCode::Nop | OpCode::Br | OpCode::Br_S
-                )
-            })
-        })
-        .unwrap_or(false);
-    if trivial {
-        global.get_mut().methods.retain(|m| !m.get().is_cctor());
-    }
-}
-
-/// Drops hao-obf's injected scaffolding types ([`is_injected_type`]) and the
-/// `ObfuscatedByHao` marker once nothing live references them — so a
+/// Drops hao-obf's injected scaffolding types ([`is_injected_type`]), the
+/// types of the stripped guards (`guard_types`) and the `ObfuscatedByHao`
+/// marker once nothing live references them — so a
 /// partially-reversed module never loses a type something still uses.
 ///
 /// Liveness is seeded with every type we are *not* removing and propagated with
@@ -208,7 +119,7 @@ fn strip_module_cctor_checks(module: &mut Module) {
 /// that field (on a still-live `HaoProxies`) still refers to it, dangling the
 /// signature.
 #[allow(clippy::mutable_key_type)] // `Entry` keys hash/compare by pointer identity.
-fn remove_dead_scaffolding(module: &mut Module) {
+fn remove_dead_scaffolding(module: &mut Module, guard_types: &[Entry<TypeDef>]) {
     // Strip the marker custom attribute first, so its attribute type becomes dead.
     let is_marker = |a: &CustomAttribute| a.type_name().contains("ObfuscatedByHao");
     module
@@ -223,7 +134,7 @@ fn remove_dead_scaffolding(module: &mut Module) {
     let removable: HashSet<Entry<TypeDef>> = module
         .all_types()
         .into_iter()
-        .filter(|t| is_injected_type(&t.get()))
+        .filter(|t| is_injected_type(&t.get()) || guard_types.contains(t))
         .collect();
     if removable.is_empty() {
         return;
@@ -247,15 +158,6 @@ fn remove_dead_scaffolding(module: &mut Module) {
     }
 
     module.retain_types(|t| !removable.contains(t) || live.contains(t));
-}
-
-/// Whether `insn` is a call whose callee is `<type_full>::<name>`.
-fn is_call_named(insn: &Instruction, type_full: &str, name: &str) -> bool {
-    insn.callee().is_some_and(|t| {
-        t.name() == name
-            && t.declaring_type()
-                .is_some_and(|d| d.full_name() == type_full)
-    })
 }
 
 #[cfg(test)]
