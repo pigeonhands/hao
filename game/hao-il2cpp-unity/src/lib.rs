@@ -51,9 +51,12 @@ pub mod egui {
 }
 #[cfg(feature = "egui")]
 mod egui_backend;
+#[cfg(feature = "egui")]
+mod egui_mesh;
 pub mod gl;
 mod lifecycle;
 mod lookup_cache;
+pub mod mesh;
 mod objects;
 mod overlay;
 #[cfg(feature = "reflect")]
@@ -76,14 +79,14 @@ pub fn on_init(callback: impl FnOnce(&'static Il2Cpp) -> Result<()> + Send + 'st
 }
 pub use objects::{
     find_object_of_type, find_objects_of_type, Camera, Canvas, Component, ComponentType,
-    GameObject, Material, RawImage, RectTransform, RenderTexture, Shader, TextMeshPro, Texture2D,
-    Transform, UnityObject,
+    GameObject, Material, Mesh, RawImage, RectTransform, RenderTexture, Shader, TextMeshPro,
+    Texture2D, Transform, UnityObject,
 };
 pub use overlay::{OverlayCanvas, OverlaySurface, TextOverlay};
 pub use scene::{on_scene_loaded, Scene};
 pub use values::{
-    Color, FilterMode, HideFlags, KeyCode, LoadSceneMode, Quaternion, RenderMode, TextureFormat,
-    Vector2, Vector3,
+    Color, FilterMode, HideFlags, KeyCode, LoadSceneMode, Matrix4x4, Quaternion, RenderMode,
+    TextureFormat, Vector2, Vector3,
 };
 
 use binding::unity_class;
@@ -222,6 +225,7 @@ pub fn check_bindings() -> Vec<(String, Error)> {
     let mut out = Vec::new();
     objects::check(&mut out);
     gl::check(&mut out);
+    mesh::check(&mut out);
     scene::check(&mut out);
     quaternion_bindings_check(&mut out);
     debug_bindings_check(&mut out);

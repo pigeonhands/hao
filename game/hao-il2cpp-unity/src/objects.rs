@@ -317,6 +317,7 @@ unity_class! {
     pub(crate) fn ctor(&self, width: i32, height: i32, format: crate::TextureFormat, mip_chain: bool) -> () = ".ctor";
     pub(crate) fn load_raw_data(&self, data: Object) -> () = "LoadRawTextureData";
     pub(crate) fn apply(&self) -> () = "Apply";
+    pub(crate) fn set_pixels_raw(&self, x: i32, y: i32, width: i32, height: i32, colors: Object, mip_level: i32) -> () = "SetPixels";
 }
 // set_filterMode is declared on the Texture base class.
 unity_class! {
@@ -342,6 +343,48 @@ impl Texture2D {
         self.load_raw_data(il2cpp()?.byte_array(bytes)?)?;
         self.apply()
     }
+
+    /// `SetPixels` on a block, then `Apply`: writes `colors` (`width * height`
+    /// of them, a row at a time) to the block whose first pixel is `(x, y)`,
+    /// leaving the rest of the texture as it is. Rows are in the order
+    /// [`load_raw`](Self::load_raw) takes them.
+    pub fn set_pixels(
+        &self,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        colors: &[Color],
+    ) -> Result<()> {
+        if colors.len() != (width.max(0) as usize) * (height.max(0) as usize) {
+            return Err(hao_il2cpp_runtime::Error::Signature(format!(
+                "Texture2D.SetPixels: {} colours for a {width}x{height} block",
+                colors.len()
+            )));
+        }
+        self.set_pixels_raw(x, y, width, height, crate::mesh::color_array(colors)?, 0)?;
+        self.apply()
+    }
+}
+
+object_type!(
+    /// `UnityEngine.Mesh`: vertices and triangles, built from slices and drawn
+    /// with [`Mesh::draw_now`]. See the [`mesh`](crate::mesh) module.
+    Mesh = "UnityEngine.CoreModule" "UnityEngine" "Mesh"
+);
+
+unity_class! {
+    Mesh => "UnityEngine.CoreModule" "UnityEngine" "Mesh"; check mesh_bindings_check;
+    pub(crate) fn ctor(&self) -> () = ".ctor";
+    /// `Mesh.Clear`: removes every vertex and triangle, to build the mesh anew.
+    pub fn clear(&self) -> () = "Clear";
+    /// `Mesh.MarkDynamic`: says the mesh is rebuilt often, so the engine
+    /// keeps its buffers ready for that.
+    pub fn mark_dynamic(&self) -> () = "MarkDynamic";
+    pub(crate) fn set_vertices_raw(&self, vertices: Object) -> () = "set_vertices";
+    pub(crate) fn set_uv_raw(&self, uv: Object) -> () = "set_uv";
+    pub(crate) fn set_colors_raw(&self, colors: Object) -> () = "set_colors";
+    pub(crate) fn set_triangles_raw(&self, triangles: Object) -> () = "set_triangles";
 }
 
 object_type!(
@@ -606,6 +649,7 @@ pub(crate) fn check(out: &mut Vec<(String, hao_il2cpp_runtime::Error)>) {
     material_bindings_check(out);
     texture2d_bindings_check(out);
     texture_bindings_check(out);
+    mesh_bindings_check(out);
     render_texture_bindings_check(out);
     raw_image_bindings_check(out);
     rect_transform_bindings_check(out);

@@ -37,7 +37,10 @@ text built on it.)
 
 For a full UI, enable the `egui` feature and call `egui::on_egui(|ctx| { … })`: it renders an
 [egui](https://github.com/emilk/egui) interface onto an `OverlaySurface`, above the game's own UI
-and taking mouse input. See `examples/egui_demo.rs`.
+and taking mouse input. Its triangles are drawn as meshes (`Mesh` + `Graphics.DrawMeshNow`), one
+per run that shares a texture, and font atlas changes are written a block at a time; a game built
+without those methods gets the triangles a vertex at a time through `gl`. See
+`examples/egui_demo.rs`.
 
 Each Unity method is looked up the first time it's used and checked against the game's real
 signature, so a game built with a different Unity version gives an error instead of a crash.
@@ -115,6 +118,7 @@ types; the modules are:
 | --- | --- |
 | [`time`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/time/index.html), [`screen`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/screen/index.html), [`input`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/input/index.html), [`application`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/application/index.html) | Unity's static classes |
 | [`gl`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/gl/index.html) | immediate-mode drawing with `UnityEngine.GL` |
+| [`mesh`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/mesh/index.html) | a `Mesh` built from slices and drawn with one call |
 | [`egui`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/egui/index.html) | an egui overlay (the `egui` feature) |
 | [`dispatch`](https://docs.rs/hao-il2cpp-unity/latest/hao_il2cpp_unity/dispatch/index.html) | run code on the main thread: `queue` it, or `call` and wait (inline when already there); `shutdown` ends every wait |
 

@@ -1,11 +1,16 @@
 //! Draw an [`egui`] UI over the game from the render hook. Enable with the
 //! `egui` feature.
 //!
-//! egui is rendered with Unity's immediate-mode [`gl`](crate::gl): its font atlas
-//! is uploaded to a [`Texture2D`] (point-sampled, so solid fills stay opaque),
-//! bound through a `Material`, and each tessellated triangle is emitted (with its
-//! colours converted from gamma to linear) into an [`OverlaySurface`], which draws
-//! it on top of the game's own UI. See [`on_egui`].
+//! egui's font atlas is uploaded to a [`Texture2D`] (point-sampled, so solid
+//! fills stay opaque) and bound through a `Material`; a change to part of the
+//! atlas is written as that block of pixels. Its tessellated triangles (with
+//! their colours converted from gamma to linear) are gathered into a
+//! [`Mesh`] per run of primitives sharing a texture, and each is
+//! drawn with one call into an [`OverlaySurface`], which draws it on top of the
+//! game's own UI. In a game whose build left `Mesh`'s setters or
+//! `Texture2D.SetPixels` out, the triangles are emitted a vertex at a time
+//! with [`gl`](crate::gl) and the whole atlas is uploaded instead. See
+//! [`on_egui`].
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -13,7 +18,11 @@ use std::sync::{Arc, Mutex};
 
 use hao_il2cpp_runtime::{GcHandle, Object, Result};
 
-use crate::{gl, input, screen, Color, Material, OverlaySurface, Shader, Texture2D, TextureFormat};
+use crate::egui_mesh::{batch_meshes, delta_rgba, patch_atlas, rgba_to_colors};
+use crate::{
+    gl, input, screen, Color, Material, Matrix4x4, Mesh, OverlaySurface, Shader, Texture2D,
+    TextureFormat,
+};
 
 static UI_SCALE: AtomicU32 = AtomicU32::new(0);
 static NEXT_USER_TEX: AtomicU64 = AtomicU64::new(1);
@@ -105,6 +114,12 @@ struct EguiState {
     texture: Option<(GcHandle, [usize; 2])>,
     /// A CPU copy of the font atlas (RGBA), patched from egui's texture deltas.
     atlas: Vec<u8>,
+    /// Whether a changed block of the atlas is written on its own; cleared
+    /// when the game turns out not to have `Texture2D.SetPixels`.
+    atlas_blocks: bool,
+    /// The mesh the triangles are drawn through, if the game has what that
+    /// takes.
+    mesh: MeshPath,
     /// Previous state of the left/right mouse buttons, so a press or release is
     /// sent to egui only on the edge (egui is event-based, not level-based).
     pointer_down: [bool; 2],
@@ -118,6 +133,17 @@ struct EguiState {
     input_string_works: bool,
     /// The top-most render target egui draws into and is composited from.
     surface: OverlaySurface,
+}
+
+/// How the tessellated triangles reach Unity.
+enum MeshPath {
+    /// Not looked at yet (or the mesh was destroyed and is to be remade).
+    Untried,
+    /// Through this mesh, rebuilt for every batch.
+    Mesh(GcHandle),
+    /// A vertex at a time with [`gl`]: the game lacks a method the mesh
+    /// needs, or a mesh draw failed.
+    Immediate,
 }
 
 /// Non-text keys forwarded to egui for editing and navigation. Typed characters
@@ -195,6 +221,21 @@ const TEXT_KEYS: &[(crate::KeyCode, char, char)] = {
     ]
 };
 
+/// A mesh for the overlay's triangles, kept across scene loads as the
+/// material is, after checking the game has every method it is filled and
+/// drawn with.
+fn make_mesh() -> Result<GcHandle> {
+    let mut missing = Vec::new();
+    crate::mesh::check_drawing(&mut missing);
+    if let Some((_, error)) = missing.into_iter().next() {
+        return Err(error);
+    }
+    let mesh = Mesh::new()?;
+    mesh.set_hide_flags(crate::HideFlags::HIDE_AND_DONT_SAVE)?;
+    mesh.mark_dynamic()?;
+    Ok(GcHandle::new(crate::il2cpp()?, mesh.object()))
+}
+
 /// Builds the egui material: a textured, vertex-coloured, alpha-blended shader.
 /// `HideAndDontSave` keeps Unity from destroying it (and throwing NRE on later
 /// use) when a scene loads, which `DontDestroyOnLoad` does not do for assets.
@@ -226,6 +267,8 @@ impl EguiState {
             material: GcHandle::new(crate::il2cpp()?, material.object()),
             texture: None,
             atlas: Vec::new(),
+            atlas_blocks: true,
+            mesh: MeshPath::Untried,
             pointer_down: [false; 2],
             keys_down: [false; KEYS.len()],
             text_keys_down: [false; TEXT_KEYS.len()],
@@ -242,6 +285,11 @@ impl EguiState {
     /// despite `HideAndDontSave`. The GC handles keep the C# wrappers alive, so
     /// their sizes survive; only the underlying Unity objects are remade.
     fn ensure_alive(&mut self) -> Result<()> {
+        if let MeshPath::Mesh(mesh) = &self.mesh {
+            if !Mesh(mesh.target()).is_alive()? {
+                self.mesh = MeshPath::Untried;
+            }
+        }
         if self.material().is_alive()? {
             return Ok(());
         }
@@ -388,32 +436,44 @@ impl EguiState {
         })
     }
 
-    /// Patches the CPU atlas with a texture delta and re-uploads it.
+    /// Patches the CPU atlas with a texture delta and uploads the change: the
+    /// changed block alone when it is one, the whole atlas otherwise.
     fn update_texture(&mut self, delta: &egui::epaint::ImageDelta) -> Result<()> {
         let [dw, dh] = delta.image.resolution();
-        let pixels: Vec<u8> = match &delta.image {
-            egui::epaint::ImageData::Color(image) => {
-                image.pixels().iter().flat_map(|p| p.to_array()).collect()
-            }
+        let pixels = delta_rgba(delta);
+        let Some([x, y]) = delta.pos else {
+            self.atlas = pixels;
+            self.ensure_texture([dw, dh])?;
+            return self.atlas_texture().load_raw(&self.atlas);
         };
-
-        match delta.pos {
-            None => {
-                self.atlas = pixels;
-                self.ensure_texture([dw, dh])?;
-            }
-            Some([x, y]) => {
-                let full = self.texture.as_ref().map(|(_, s)| *s).unwrap_or([dw, dh]);
-                for row in 0..dh {
-                    let dst = ((y + row) * full[0] + x) * 4;
-                    let src = row * dw * 4;
-                    if dst + dw * 4 <= self.atlas.len() {
-                        self.atlas[dst..dst + dw * 4].copy_from_slice(&pixels[src..src + dw * 4]);
-                    }
+        let full = self.texture.as_ref().map(|(_, s)| *s).unwrap_or([dw, dh]);
+        if !patch_atlas(&mut self.atlas, full[0], [x, y], [dw, dh], &pixels) {
+            return Ok(());
+        }
+        if self.atlas_blocks {
+            let block = self.atlas_texture().set_pixels(
+                x as i32,
+                y as i32,
+                dw as i32,
+                dh as i32,
+                &rgba_to_colors(&pixels),
+            );
+            match block {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    tracing::info!("egui: uploading the whole atlas on each change: {e}");
+                    self.atlas_blocks = false;
                 }
             }
         }
-        Texture2D(self.texture.as_ref().unwrap().0.target()).load_raw(&self.atlas)
+        self.atlas_texture().load_raw(&self.atlas)
+    }
+
+    /// The font atlas texture; only called once [`ensure_texture`] has made it.
+    ///
+    /// [`ensure_texture`]: Self::ensure_texture
+    fn atlas_texture(&self) -> Texture2D {
+        Texture2D(self.texture.as_ref().unwrap().0.target())
     }
 
     fn ensure_texture(&mut self, size: [usize; 2]) -> Result<()> {
@@ -431,7 +491,92 @@ impl EguiState {
         Ok(())
     }
 
+    /// The mesh to draw through, made on first use; `None` when triangles
+    /// are emitted with [`gl`] instead.
+    fn mesh(&mut self) -> Option<Mesh> {
+        if matches!(self.mesh, MeshPath::Untried) {
+            self.mesh = match make_mesh() {
+                Ok(mesh) => MeshPath::Mesh(mesh),
+                Err(e) => {
+                    tracing::info!("egui: drawing a vertex at a time: {e}");
+                    MeshPath::Immediate
+                }
+            };
+        }
+        match &self.mesh {
+            MeshPath::Mesh(mesh) => Some(Mesh(mesh.target())),
+            MeshPath::Untried | MeshPath::Immediate => None,
+        }
+    }
+
     fn render(
+        &mut self,
+        w: f32,
+        h: f32,
+        size: (i32, i32),
+        primitives: &[egui::ClippedPrimitive],
+    ) -> Result<()> {
+        if self.texture.is_none() {
+            return Ok(());
+        }
+        if let Some(mesh) = self.mesh() {
+            match self.render_meshes(mesh, w, h, size, primitives) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    tracing::warn!("egui: mesh drawing failed, drawing a vertex at a time: {e}");
+                    self.mesh = MeshPath::Immediate;
+                }
+            }
+        }
+        self.render_immediate(w, h, size, primitives)
+    }
+
+    /// Draws the primitives as meshes: one per run that shares a texture.
+    fn render_meshes(
+        &mut self,
+        mesh: Mesh,
+        w: f32,
+        h: f32,
+        size: (i32, i32),
+        primitives: &[egui::ClippedPrimitive],
+    ) -> Result<()> {
+        let atlas = self.atlas_texture().object();
+        let material = self.material();
+        let batches = {
+            let user_textures = USER_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+            batch_meshes(primitives.iter().filter_map(|primitive| {
+                let egui::epaint::Primitive::Mesh(mesh) = &primitive.primitive else {
+                    return None;
+                };
+                let texture = match mesh.texture_id {
+                    egui::TextureId::Managed(_) => atlas,
+                    egui::TextureId::User(id) => {
+                        user_textures.get(&id).map_or(atlas, GcHandle::target)
+                    }
+                };
+                Some((mesh, texture))
+            }))
+        };
+        self.surface.draw(size, Color::CLEAR, || {
+            gl::push_matrix()?;
+            // Flip Y so egui's top-left origin maps to Unity's bottom-left.
+            gl::load_pixel_matrix(0.0, w, h, 0.0)?;
+            for batch in &batches {
+                material.set_main_texture(Texture2D(batch.texture))?;
+                mesh.clear()?;
+                mesh.set_vertices(&batch.vertices)?;
+                mesh.set_uv(&batch.uv)?;
+                mesh.set_colors(&batch.colors)?;
+                mesh.set_triangles(&batch.triangles)?;
+                material.set_pass(0)?;
+                mesh.draw_now(Matrix4x4::IDENTITY)?;
+            }
+            gl::pop_matrix()
+        })
+    }
+
+    /// Draws the primitives a vertex at a time with [`gl`].
+    fn render_immediate(
         &mut self,
         w: f32,
         h: f32,

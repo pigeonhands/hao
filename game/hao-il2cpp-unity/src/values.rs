@@ -67,6 +67,66 @@ value_type!(
     }
 );
 
+value_type!(
+    /// `UnityEngine.Matrix4x4`: a transform, a column at a time (`m<row><column>`).
+    Matrix4x4 = "UnityEngine" "Matrix4x4" {
+        /// Row 0, column 0.
+        m00: f32,
+        /// Row 1, column 0.
+        m10: f32,
+        /// Row 2, column 0.
+        m20: f32,
+        /// Row 3, column 0.
+        m30: f32,
+        /// Row 0, column 1.
+        m01: f32,
+        /// Row 1, column 1.
+        m11: f32,
+        /// Row 2, column 1.
+        m21: f32,
+        /// Row 3, column 1.
+        m31: f32,
+        /// Row 0, column 2.
+        m02: f32,
+        /// Row 1, column 2.
+        m12: f32,
+        /// Row 2, column 2.
+        m22: f32,
+        /// Row 3, column 2.
+        m32: f32,
+        /// Row 0, column 3: the translation's x.
+        m03: f32,
+        /// Row 1, column 3: the translation's y.
+        m13: f32,
+        /// Row 2, column 3: the translation's z.
+        m23: f32,
+        /// Row 3, column 3.
+        m33: f32
+    }
+);
+
+impl Matrix4x4 {
+    /// The transform that changes nothing.
+    pub const IDENTITY: Self = Self {
+        m00: 1.0,
+        m10: 0.0,
+        m20: 0.0,
+        m30: 0.0,
+        m01: 0.0,
+        m11: 1.0,
+        m21: 0.0,
+        m31: 0.0,
+        m02: 0.0,
+        m12: 0.0,
+        m22: 1.0,
+        m32: 0.0,
+        m03: 0.0,
+        m13: 0.0,
+        m23: 0.0,
+        m33: 1.0,
+    };
+}
+
 impl Vector2 {
     /// `(0, 0)`.
     pub const ZERO: Self = Self::new(0.0, 0.0);
