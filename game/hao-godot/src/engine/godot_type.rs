@@ -4,7 +4,7 @@
 //! Every binding names its declaring type as a variant of this enum instead of a raw
 //! `"Godot.Node"` string — whether declared with
 //! [`binding_class!`](crate::binding::binding_class) (the `on` type) or
-//! [`bindings!`](crate::bindings). The derive gives each variant a
+//! [`hao_runtime::bindings!`]. The derive gives each variant a
 //! `const fn full_name()` (`"Godot.Node"`) and `const fn module()` (`"GodotSharp"`),
 //! which is exactly what a [`Binding`](crate::binding::Binding) — a `static` resolved
 //! at first call — needs: the full type name and the assembly to look it up in, both

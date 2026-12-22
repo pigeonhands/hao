@@ -10,10 +10,11 @@
 //!
 //! - **[`lifecycle`]** — per-frame callbacks on the game's main thread.
 //!   [`hook_scene_tree`](lifecycle::hook_scene_tree) is the simplest path
-//!   (rewrites `SceneTree._Process` in GodotSharp via IL patching — works
+//!   (rewrites `SceneTree.InvokeGodotClassMethod`, which the engine calls for
+//!   the tree's per-frame notifications, in GodotSharp via IL patching — works
 //!   for any game, with auto-fallback to native patching for DLL injection).
-//! - **[`dispatch`]** — main-thread dispatch queue, drained each frame by the
-//!   lifecycle pump.
+//! - **[`dispatch`]** — work handed to the main thread from other threads, run
+//!   each frame by the lifecycle pump.
 //! - **[`engine`]** — lazy-resolved bindings to `GodotSharp` engine types
 //!   (`Engine`, `Time`, `OS`, `SceneTree`, `Node`, `Node2D`, `Node3D`,
 //!   `Control`, `CanvasItem`, `Camera2D`, `Camera3D`, `Viewport`, `Input`,
@@ -32,11 +33,14 @@
 //!     // Set up IL rewrite before the CLR loads GodotSharp.
 //!     hao_godot::lifecycle::hook_scene_tree("libmymod.so");
 //!     hao_godot::on_clr_init(|host| {
-//!         let runtime = host.attach(9).unwrap();
-//!         hao_godot::set_runtime(runtime.clone());
+//!         let runtime = host.attach_detected().unwrap();
+//!         // For `hao_godot::runtime()`, which `scene` and queued closures use.
+//!         let _ = hao_godot::set_runtime(runtime.clone());
 //!         // Falls back to native patching if GodotSharp was already loaded.
 //!         hao_godot::lifecycle::ensure_scene_tree_pump(&runtime).unwrap();
-//!         // Now dispatch::queue/call will run on the game thread.
+//!         hao_godot::on_process(|| {
+//!             // Every frame, on Godot's main thread.
+//!         });
 //!     });
 //! }
 //! ```
@@ -58,26 +62,8 @@ pub mod reflect;
 
 pub use hao_runtime::attach::{on_clr_init, ClrHost};
 pub use hao_runtime::math::{Vector2, Vector2I, Vector3};
-pub use hao_runtime::{math, Runtime};
+pub use hao_runtime::{math, runtime, set_runtime, Runtime};
 pub use lifecycle::{is_shutting_down, on_process, shutdown};
-
-use std::sync::OnceLock;
-
-static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-
-/// Stores the runtime for use by [`scene`] and [`engine`] modules.
-/// Call once after `host.attach()` succeeds.
-pub fn set_runtime(rt: Runtime) {
-    let _ = RUNTIME.set(rt);
-}
-
-/// Returns the stored runtime, or an error if [`set_runtime`] hasn't
-/// been called yet.
-pub fn runtime() -> hao_runtime::Result<&'static Runtime> {
-    RUNTIME.get().ok_or_else(|| {
-        hao_runtime::Error::NotFound("runtime not set — call set_runtime first".into())
-    })
-}
 
 /// Allocates a console (on platforms that need one) and installs a `tracing`
 /// subscriber writing to stderr, so a mod's logs are visible. The level comes

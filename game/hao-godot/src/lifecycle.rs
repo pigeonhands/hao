@@ -72,7 +72,7 @@ const SCENE_TREE_PUMP: usize = 1;
 
 use crate::engine::GodotType;
 
-crate::bindings! {
+hao_runtime::bindings! {
     SCENE_TREE_INVOKE: GodotType::SceneTree, "InvokeGodotClassMethod" 3;
 }
 
