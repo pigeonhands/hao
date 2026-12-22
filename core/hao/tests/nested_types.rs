@@ -94,3 +94,32 @@ fn removing_and_adding_reset_back_references() {
     assert!(field.get().declaring_type.upgrade().is_none());
     assert!(method.get().declaring_type.upgrade().is_none());
 }
+
+#[test]
+fn full_name_lookup_tries_every_namespace_boundary() {
+    let mut module = Module::new("Dots", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let dotted_name = module.add_type(TypeDef::new(TypeAttributes::Public, "NS", "A.B", None));
+    let no_namespace = module.add_type(TypeDef::new(TypeAttributes::Public, "", "X.Y", None));
+    let plain = module.add_type(TypeDef::new(TypeAttributes::Public, "NS.Sub", "C", None));
+    let inner = plain.add_nested_type(TypeDef::new(
+        TypeAttributes::NestedPublic,
+        "",
+        "In.ner",
+        None,
+    ));
+
+    let find = |name: &str| module.find_type_by_full_name(name);
+    assert_eq!(find("NS.A.B"), Some(dotted_name));
+    assert_eq!(find("X.Y"), Some(no_namespace));
+    assert_eq!(find("NS.Sub.C"), Some(plain.clone()));
+    assert_eq!(find("NS.Sub.C/In.ner"), Some(inner.clone()));
+    assert_eq!(find("NS.Sub.C/Missing"), None);
+    assert_eq!(find("NS.Missing"), None);
+
+    assert_eq!(plain.get().find_nested_type("In.ner"), Some(inner.clone()));
+    assert_eq!(plain.find_nested_type_path(["In.ner"]), Some(inner));
+    assert_eq!(
+        plain.find_nested_type_path([] as [&str; 0]),
+        Some(plain.clone())
+    );
+}

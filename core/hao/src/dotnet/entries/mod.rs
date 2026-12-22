@@ -35,6 +35,7 @@ mod attributes;
 mod constant;
 mod handle;
 mod members;
+mod nested_types;
 mod refs;
 pub(crate) mod serialized_type_name;
 mod stand_alone_sig;

@@ -184,12 +184,8 @@ impl Module {
                     return None;
                 }
                 let parent = self.resolve_type_ref_depth(&parent.get(), depth + 1)?;
-                let parent = parent.get();
-                parent
-                    .nested_types
-                    .iter()
-                    .find(|t| t.get().name == type_ref.name)
-                    .cloned()
+                let nested = parent.get().find_nested_type(&type_ref.name);
+                nested
             }
             Some(ResolutionScope::AssemblyRef(_)) => type_ref.resolve(),
             Some(ResolutionScope::ModuleRef(_)) => None,
@@ -197,21 +193,38 @@ impl Module {
     }
 
     /// Finds a type by its full name, using `/` for nested types (`Ns.Outer/Inner`).
+    ///
+    /// A full name doesn't say where the namespace ends, and type names may
+    /// contain dots, so every boundary is tried: the last dot first (the usual
+    /// `Namespace.Name`), then earlier ones, then no namespace at all.
+    ///
+    /// ```
+    /// use hao::prelude::*;
+    ///
+    /// let mut module = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    /// let outer = module.add_type(TypeDef::new(TypeAttributes::Public, "Demo", "Outer", None));
+    /// let inner =
+    ///     outer.add_nested_type(TypeDef::new(TypeAttributes::NestedPublic, "", "Inner", None));
+    /// let dotted = module.add_type(TypeDef::new(TypeAttributes::Public, "", "a.b", None));
+    ///
+    /// assert_eq!(module.find_type_by_full_name("Demo.Outer"), Some(outer));
+    /// assert_eq!(module.find_type_by_full_name("Demo.Outer/Inner"), Some(inner));
+    /// assert_eq!(module.find_type_by_full_name("a.b"), Some(dotted));
+    /// ```
     pub fn find_type_by_full_name(&self, full_name: &str) -> Option<Entry<TypeDef>> {
-        let mut parts = full_name.split('/');
-        let top = parts.next()?;
-        let (namespace, name) = top.rsplit_once('.').unwrap_or(("", top));
-        let mut ty = self.find_type((namespace, name))?;
-        for nested in parts {
-            let next = ty
-                .get()
-                .nested_types
-                .iter()
-                .find(|t| t.get().name == nested)
-                .cloned()?;
-            ty = next;
+        let (top_level, nested_names) = match full_name.split_once('/') {
+            Some((top_level, nested_names)) => (top_level, Some(nested_names)),
+            None => (full_name, None),
+        };
+        let top_level = top_level
+            .rmatch_indices('.')
+            .map(|(dot, _)| (&top_level[..dot], &top_level[dot + 1..]))
+            .chain([("", top_level)])
+            .find_map(|namespace_and_name| self.find_type(namespace_and_name))?;
+        match nested_names {
+            Some(nested_names) => top_level.find_nested_type_path(nested_names.split('/')),
+            None => Some(top_level),
         }
-        Some(ty)
     }
 
     /// The `<Module>` type holding global fields and methods.

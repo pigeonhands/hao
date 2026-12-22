@@ -142,21 +142,9 @@ impl Qualifier<'_> {
     }
 
     fn defined_in_source(&self, name: &SerializedTypeName) -> bool {
-        let Some(mut ty) = self.source.find_type(name.namespace_and_name()) else {
-            return false;
-        };
-        for nested in name.nested_names() {
-            let next = ty
-                .get()
-                .nested_types
-                .iter()
-                .find(|t| t.get().name == *nested)
-                .cloned();
-            match next {
-                Some(next) => ty = next,
-                None => return false,
-            }
-        }
-        true
+        self.source
+            .find_type(name.namespace_and_name())
+            .and_then(|ty| ty.find_nested_type_path(name.nested_names()))
+            .is_some()
     }
 }

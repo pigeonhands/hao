@@ -157,20 +157,10 @@ impl Module {
         };
         let mut names = names.iter();
         let top = names.next().ok_or_else(not_defined)?;
-        let mut own = self
-            .find_type((namespace.as_str(), top.as_str()))
-            .ok_or_else(not_defined)?;
-        for nested in names {
-            let next = own
-                .get()
-                .nested_types
-                .iter()
-                .find(|t| t.get().name == *nested)
-                .cloned()
-                .ok_or_else(not_defined)?;
-            own = next;
-        }
-        Ok(Some(own))
+        self.find_type((namespace.as_str(), top.as_str()))
+            .and_then(|own| own.find_nested_type_path(names))
+            .ok_or_else(not_defined)
+            .map(Some)
     }
 
     /// Imports every type in a signature from `source`.

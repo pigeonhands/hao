@@ -295,17 +295,9 @@ impl Module {
         let (namespace, name) = parsed.namespace_and_name();
         let nested = parsed.nested_names();
         let find = |module: &Module| {
-            let mut ty = module.resolve_type(namespace, name)?;
-            for part in nested {
-                let next = ty
-                    .get()
-                    .nested_types
-                    .iter()
-                    .find(|t| t.get().name == *part)
-                    .cloned()?;
-                ty = next;
-            }
-            Some(ty)
+            module
+                .resolve_type(namespace, name)?
+                .find_nested_type_path(nested)
         };
         match parsed.assembly_simple_name() {
             Some(assembly) if assembly.eq_ignore_ascii_case(&self.assembly_name()) => find(self),

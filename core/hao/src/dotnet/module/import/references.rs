@@ -102,20 +102,8 @@ impl Module {
         if let Some(def) = find_top_level(self, namespace, name) {
             return Some(def);
         }
-        let mut parts = name.split('/');
-        let mut ty = find_top_level(self, namespace, parts.next()?)?;
-        let mut nested = false;
-        for part in parts {
-            nested = true;
-            let next = ty
-                .get()
-                .nested_types
-                .iter()
-                .find(|t| t.get().name == part)
-                .cloned()?;
-            ty = next;
-        }
-        nested.then_some(ty)
+        let (top_level, nested_names) = name.split_once('/')?;
+        find_top_level(self, namespace, top_level)?.find_nested_type_path(nested_names.split('/'))
     }
 
     /// Non-generic core of [`Module::import_type`]: compiled once, regardless of

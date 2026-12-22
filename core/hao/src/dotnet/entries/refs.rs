@@ -293,12 +293,8 @@ impl TypeRef {
             Some(ResolutionScope::TypeRef(_)) if depth >= MAX_SCOPE_DEPTH => return None,
             Some(ResolutionScope::TypeRef(parent)) => {
                 let parent = parent.get().resolve_at_depth(depth + 1)?;
-                let parent = parent.get();
-                return parent
-                    .nested_types
-                    .iter()
-                    .find(|t| t.get().name == self.name)
-                    .cloned();
+                let nested = parent.get().find_nested_type(&self.name);
+                return nested;
             }
             Some(ResolutionScope::Module(_) | ResolutionScope::ModuleRef(_)) | None => return None,
         };
