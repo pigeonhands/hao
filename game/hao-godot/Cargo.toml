@@ -1,12 +1,12 @@
 [package]
 name = "hao-godot"
-authors = ["Sam M."]
+authors.workspace = true
 version = "0.0.21"
-edition = "2021"
+edition.workspace = true
 description = "Attach to a Godot (CoreCLR / .NET) game's runtime for native mods"
 documentation = "https://docs.rs/hao-godot"
-license = "MIT"
-repository = "https://github.com/pigeonhands/hao"
+license.workspace = true
+repository.workspace = true
 readme = "README.md"
 keywords = ["godot", "dotnet", "coreclr", "modding", "hooking"]
 
@@ -14,11 +14,11 @@ keywords = ["godot", "dotnet", "coreclr", "modding", "hooking"]
 hao = { version = "0.0.25", path = "../../core/hao" }
 hao-macros = { version = "0.0.3", path = "../../core/hao-macros" }
 hao-runtime = { version = "0.0.22", path = "../../runtime/hao-runtime" }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"], optional = true }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"], optional = true }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
-hooking = "0.9"
+hooking.workspace = true
 
 [dev-dependencies]
 hao-runtime-macros = { version = "0.0.20", path = "../../runtime/hao-runtime-macros" }

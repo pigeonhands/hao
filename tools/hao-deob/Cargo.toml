@@ -1,11 +1,11 @@
 [package]
 name = "hao-deob"
-authors = ["Sam M."]
+authors.workspace = true
 version = "0.0.5"
-edition = "2021"
+edition.workspace = true
 description = "A static .NET deobfuscator built on hao: reads a Module, applies deobfuscation, returns a cleaned Module"
-license = "MIT"
-repository = "https://github.com/pigeonhands/hao"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/hao-deob"
 readme = "README.md"
 keywords = ["dotnet", "deobfuscator", "confuserex", "reverse-engineering"]
@@ -13,9 +13,9 @@ keywords = ["dotnet", "deobfuscator", "confuserex", "reverse-engineering"]
 [dependencies]
 hao = { version = "0.0.25", path = "../../core/hao" }
 hao-vm = { version = "0.0.5", path = "../hao-vm" }
-flate2 = "1"
-thiserror = "2"
-facet = { version = "0.50.0-rc.7", optional = true }
+flate2.workspace = true
+thiserror.workspace = true
+facet = { workspace = true, optional = true }
 
 [features]
 # Expose reflection roots (facet shapes) for consumers like xur.

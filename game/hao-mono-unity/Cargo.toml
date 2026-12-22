@@ -1,12 +1,12 @@
 [package]
 name = "hao-mono-unity"
-authors = ["Sam M."]
+authors.workspace = true
 version = "0.0.2"
-edition = "2021"
+edition.workspace = true
 description = "Typed bindings to a Mono (Unity) game's runtime for native mods"
 documentation = "https://docs.rs/hao-mono-unity"
-license = "MIT"
-repository = "https://github.com/pigeonhands/hao"
+license.workspace = true
+repository.workspace = true
 readme = "README.md"
 keywords = ["unity", "mono", "dotnet", "modding", "hooking"]
 

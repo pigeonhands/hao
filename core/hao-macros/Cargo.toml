@@ -1,11 +1,11 @@
 [package]
 name = "hao-macros"
-authors = ["Sam M."]
+authors.workspace = true
 version = "0.0.3"
-edition = "2021"
+edition.workspace = true
 description = "Procedural macros for authoring .NET IL with hao (managed_body!, dotnet_class!, callchain!)"
-license = "MIT"
-repository = "https://github.com/pigeonhands/hao"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/hao-macros"
 readme = "README.md"
 
@@ -14,9 +14,9 @@ proc-macro = true
 
 # Emits `::hao::…` token paths; must NOT depend on `hao` (hao depends on this).
 [dependencies]
-proc-macro2 = "1"
-quote = "1"
-syn = { version = "3", features = ["full"] }
+proc-macro2.workspace = true
+quote.workspace = true
+syn = { workspace = true, features = ["full"] }
 darling = "0.24"
 
 [package.metadata.docs.rs]

@@ -1,20 +1,20 @@
 [package]
 name = "hao-il2cpp-unity"
-authors = ["Sam M."]
+authors.workspace = true
 version = "0.0.11"
-edition = "2021"
+edition.workspace = true
 description = "Typed Unity wrappers for mods of Unity Il2Cpp games"
-license = "MIT"
-repository = "https://github.com/pigeonhands/hao"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/hao-il2cpp-unity"
 readme = "README.md"
 keywords = ["unity", "il2cpp", "modding", "hooking"]
 
 [dependencies]
 hao-il2cpp-runtime = { version = "0.0.10", path = "../hao-il2cpp-runtime" }
-tracing = "0.1"
+tracing.workspace = true
 egui = { version = "0.38", optional = true }
-facet = { version = "0.50.0-rc.7", optional = true }
+facet = { workspace = true, optional = true }
 hao-runtime = { version = "0.0.22", path = "../../runtime/hao-runtime", default-features = false }
 
 [features]
@@ -22,8 +22,8 @@ egui = ["dep:egui"]
 reflect = ["dep:facet", "hao-il2cpp-runtime/reflect"]
 
 [dev-dependencies]
-libc = "0.2"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 
 [[example]]
 name = "heal_mod"

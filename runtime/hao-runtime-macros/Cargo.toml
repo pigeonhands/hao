@@ -1,11 +1,11 @@
 [package]
 name = "hao-runtime-macros"
-authors = ["Sam M."]
+authors.workspace = true
 version = "0.0.20"
-edition = "2021"
+edition.workspace = true
 description = "Generate rust bindings to .net assemblies for hao-runtime"
-license = "MIT"
-repository = "https://github.com/pigeonhands/hao"
+license.workspace = true
+repository.workspace = true
 documentation = "https://docs.rs/hao-runtime-macros"
 readme = "README.md"
 
@@ -14,9 +14,9 @@ proc-macro = true
 
 [dependencies]
 hao = { version = "0.0.25", path = "../../core/hao" }
-proc-macro2 = "1"
-quote = "1"
-syn = { version = "3", features = ["full"] }
+proc-macro2.workspace = true
+quote.workspace = true
+syn = { workspace = true, features = ["full"] }
 
 [dev-dependencies]
 hao-runtime = { path = "../hao-runtime" }
