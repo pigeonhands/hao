@@ -177,7 +177,7 @@ fn mark_scene_tree_patched() {
 #[cfg(all(unix, target_arch = "x86_64"))]
 fn deferred_native_hook() {
     fn diag(msg: &str) {
-        hao_runtime::attach::diag(&format!("lifecycle: {msg}"));
+        tracing::debug!("lifecycle: {msg}");
     }
 
     std::thread::spawn(|| {
@@ -340,7 +340,7 @@ pub fn intercept_process(
 pub extern "C" fn hao_godot_tick() {
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        hao_runtime::attach::diag("tick: hao_godot_tick called for the first time");
+        tracing::debug!("tick: hao_godot_tick called for the first time");
     }
     let _cooperative = unsafe { hao_runtime::gc_mode::CooperativeScope::enter() };
     tick();
@@ -425,7 +425,7 @@ unsafe extern "C" fn pump_detour(
     let original = unsafe { PUMP_ORIGINAL.get() };
     static LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if !LOGGED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        hao_runtime::attach::diag("tick: pump_detour called for the first time");
+        tracing::debug!("tick: pump_detour called for the first time");
     }
     {
         // An inline hook on JIT-compiled code: still in cooperative mode.

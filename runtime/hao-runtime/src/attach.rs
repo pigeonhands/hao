@@ -17,9 +17,9 @@
 //! ```no_run
 //! // In the mod's entry point, which runs before the game starts .NET.
 //! hao_runtime::attach::on_clr_init(|host| {
-//!     // A .NET 8 game. This runs on a background thread, so call only
-//!     // thread-agnostic methods here.
-//!     let runtime = host.attach(8).expect("attach to the game's CoreCLR");
+//!     // This runs on a background thread, so call only thread-agnostic
+//!     // methods here.
+//!     let runtime = host.attach_detected().expect("attach to the game's CoreCLR");
 //!     let main = runtime.method_pointer("MyMod", "MyMod.Entry", "Run");
 //!     # let _ = main;
 //! });
@@ -34,7 +34,10 @@ use std::{
     },
 };
 
-use crate::{Result, Runtime};
+use crate::{
+    error::{cstring, Error},
+    Result, Runtime,
+};
 
 /// `coreclr_initialize(exePath, friendlyName, propCount, keys, values, &hostHandle, &domainId)`.
 type CoreclrInitialize = unsafe extern "C" fn(
@@ -83,16 +86,14 @@ impl ClrHost {
     /// A native-callable pointer to a static `[UnmanagedCallersOnly]` method
     /// `type_name::method` in `assembly` (CoreCLR only exposes such methods
     /// directly; arbitrary methods need a managed loader on top of this).
-    pub fn create_delegate(
-        &self,
-        assembly: &str,
-        type_name: &str,
-        method: &str,
-    ) -> std::result::Result<*mut c_void, String> {
-        let to_c = |s: &str| crate::error::cstring(s).map_err(|e| e.to_string());
-        let assembly = to_c(assembly)?;
-        let type_name = to_c(type_name)?;
-        let method = to_c(method)?;
+    ///
+    /// # Errors
+    /// [`Error::Host`] with the `HRESULT` when the runtime refuses, e.g. for a
+    /// method that isn't found or isn't `[UnmanagedCallersOnly]`.
+    pub fn create_delegate(&self, assembly: &str, type_name: &str, method: &str) -> Result<usize> {
+        let assembly = cstring(assembly)?;
+        let type_name = cstring(type_name)?;
+        let method = cstring(method)?;
         let mut delegate = std::ptr::null_mut();
         let code = unsafe {
             (self.create_delegate)(
@@ -105,14 +106,39 @@ impl ClrHost {
             )
         };
         if code != 0 {
-            return Err(format!("coreclr_create_delegate failed: 0x{code:x}"));
+            return Err(Error::Host {
+                function: "coreclr_create_delegate",
+                code: code as u32,
+            });
         }
-        Ok(delegate)
+        Ok(delegate as usize)
+    }
+
+    /// Attaches hao's runtime to the game's CoreCLR, so any managed method can be
+    /// called (via [`Runtime::method_pointer`]), reading the .NET version off
+    /// the runtime that is loaded: the version of the `System.Private.CoreLib`
+    /// next to it.
+    ///
+    /// # Errors
+    /// When that assembly isn't a file beside the runtime library (a
+    /// single-file app, which carries it inside the executable) or can't be
+    /// read; say the version with [`attach`](Self::attach) then. Otherwise as
+    /// [`attach`](Self::attach).
+    ///
+    /// ```no_run
+    /// hao_runtime::attach::on_clr_init(|host| {
+    ///     let runtime = host.attach_detected().expect("attach to the game's CoreCLR");
+    ///     # let _ = runtime;
+    /// });
+    /// ```
+    pub fn attach_detected(&self) -> Result<Runtime> {
+        self.attach(loaded_dotnet_major()?)
     }
 
     /// Attaches hao's runtime to the game's CoreCLR, so any managed method can be
     /// called (via [`Runtime::method_pointer`]). `major` is the game's .NET major
-    /// version (e.g. 9 for a .NET 9 game).
+    /// version (e.g. 9 for a .NET 9 game); [`attach_detected`](Self::attach_detected)
+    /// finds it out instead.
     pub fn attach(&self, major: u16) -> Result<Runtime> {
         Runtime::coreclr_attach(
             self.handle,
@@ -123,10 +149,33 @@ impl ClrHost {
     }
 }
 
-/// Logs an early-attach diagnostic at `debug` level (target
-/// `hao_runtime::attach`), for tracing a mod's startup.
-pub fn diag(msg: &str) {
-    tracing::debug!("{msg}");
+/// The .NET major version of the CoreCLR loaded in this process: the assembly
+/// version of the `System.Private.CoreLib.dll` beside the runtime library.
+fn loaded_dotnet_major() -> Result<u16> {
+    let coreclr = loaded_coreclr().ok_or_else(|| Error::NotFound(format!("a loaded {CORECLR}")))?;
+    let path = coreclr
+        .info()
+        .map_err(|e| Error::Library(CORECLR.into(), e))?
+        .path;
+    core_library_major(&path.with_file_name("System.Private.CoreLib.dll"))
+}
+
+/// The major version of the assembly at `core_library`.
+fn core_library_major(core_library: &std::path::Path) -> Result<u16> {
+    let unreadable = |reason: String| {
+        Error::Other(format!(
+            "can't tell the .NET version from {}: {reason}",
+            core_library.display()
+        ))
+    };
+    let module =
+        hao::Module::from_path_no_resolve(core_library).map_err(|e| unreadable(e.to_string()))?;
+    let assembly = module
+        .assembly
+        .as_ref()
+        .ok_or_else(|| unreadable("it has no assembly manifest".into()))?;
+    let major = assembly.get().version.major;
+    Ok(major)
 }
 
 /// The captured host and the callbacks waiting for it, under one lock so a
