@@ -4,7 +4,7 @@ use std::ops::{Deref, DerefMut};
 
 use pewter::pe::definition::PEImageDef;
 
-use super::Module;
+use super::{Module, ModuleLoadOptions};
 use crate::dotnet::writer::{
     write_module_and_pdb, write_module_with_image, WriteOutput, WriterHook, WriterOptions,
 };
@@ -17,6 +17,11 @@ use crate::error::{HaoError, Result};
 /// them on every [`write`](Module::write) — `ModulePe` carries a parsed
 /// [`PEImageDef`]. Mutate it through [`pe_mut`](Self::pe_mut) (e.g. to add a
 /// section or tweak a header) and those changes flow into [`write`](Self::write).
+///
+/// The image is held in both forms: the module keeps the raw bytes to re-read
+/// method bodies from, beside the parsed, editable copy. Each
+/// [`write`](Self::write) works on a copy of the parsed image;
+/// [`into_bytes`](Self::into_bytes) is the write that doesn't copy it.
 #[derive(Debug)]
 pub struct ModulePe {
     module: Module,
@@ -30,9 +35,14 @@ impl ModulePe {
     /// converted into the owned [`PEImageDef`] and also used to build the
     /// module, so there is no second parse.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
+        Self::from_bytes_with_options(data, ModuleLoadOptions::default())
+    }
+
+    /// Like [`ModulePe::from_bytes`] with explicit [`ModuleLoadOptions`].
+    pub fn from_bytes_with_options(data: &[u8], options: ModuleLoadOptions) -> Result<Self> {
         let pe = crate::io::PEFile::parse(data).map_err(HaoError::PeError)?;
         let image = PEImageDef::from_pe_file(pe.clone());
-        let module = Module::from_pe(pe)?;
+        let module = Module::from_pe_with_options(pe, options)?;
         Ok(Self { module, pe: image })
     }
 
@@ -91,6 +101,26 @@ impl ModulePe {
             Some(self.pe.clone()),
             WriterOptions::default().with_hook(hook),
         )
+    }
+
+    /// Writes onto the carried PE image and returns the bytes, consuming the
+    /// module and the image. [`write`](Self::write) and its variants work on a
+    /// copy of the image so they can be called again; this final write edits
+    /// the carried image itself.
+    ///
+    /// ```
+    /// use hao::dotnet::{module::ModulePe, WriterOptions};
+    /// use hao::prelude::*;
+    ///
+    /// let bytes = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9)).write()?;
+    /// let module = ModulePe::from_bytes(&bytes)?;
+    /// let expected = module.write()?;
+    /// assert_eq!(module.into_bytes(WriterOptions::default())?, expected);
+    /// # Ok::<(), hao::error::HaoError>(())
+    /// ```
+    pub fn into_bytes(self, options: WriterOptions) -> Result<Vec<u8>> {
+        let Self { module, pe } = self;
+        write_module_with_image(&module, Some(pe), options)
     }
 
     /// Writes the module and saves it to `path`, replacing any existing file.

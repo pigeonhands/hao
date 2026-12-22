@@ -193,13 +193,41 @@ impl Module {
     /// Loads a module from a PE parsed with pewter, instead of re-parsing bytes.
     /// Dependencies are not resolved.
     pub fn from_pe(pe: crate::io::PEFile) -> Result<Self> {
-        Self::from_pe_image(crate::io::PEImage::from_pe(pe))
+        Self::from_pe_with_options(pe, ModuleLoadOptions::default())
+    }
+
+    /// Like [`Module::from_pe`] with explicit [`ModuleLoadOptions`].
+    ///
+    /// ```
+    /// use hao::io::PEFile;
+    /// use hao::prelude::*;
+    ///
+    /// let bytes = Module::new("Demo", ModuleKind::Dll, TargetRuntime::NetCore(9)).write()?;
+    /// let pe = PEFile::parse(&bytes).map_err(hao::error::HaoError::PeError)?;
+    /// let options = ModuleLoadOptions::default().with_skip_method_bodies(true);
+    /// let module = Module::from_pe_with_options(pe, options)?;
+    /// assert_eq!(module.name(), "Demo.dll");
+    /// # Ok::<(), hao::error::HaoError>(())
+    /// ```
+    pub fn from_pe_with_options(pe: crate::io::PEFile, options: ModuleLoadOptions) -> Result<Self> {
+        Self::from_pe_image_with_options(crate::io::PEImage::from_pe(pe), options)
     }
 
     /// Loads a module from an already-parsed [`PEImage`](crate::io::PEImage).
     /// Dependencies are not resolved.
     pub fn from_pe_image(image: crate::io::PEImage) -> Result<Self> {
-        Self::from_metadata(&Metadata::from_image(image)?)
+        Self::from_pe_image_with_options(image, ModuleLoadOptions::default())
+    }
+
+    /// Like [`Module::from_pe_image`] with explicit [`ModuleLoadOptions`].
+    pub fn from_pe_image_with_options(
+        image: crate::io::PEImage,
+        options: ModuleLoadOptions,
+    ) -> Result<Self> {
+        Self::from_metadata_with_options(
+            &Metadata::from_image_with_options(image, options.metadata)?,
+            options,
+        )
     }
 
     /// Loads a module from parsed metadata. Dependencies are not resolved.
