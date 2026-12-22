@@ -14,6 +14,7 @@ pub trait CalculateTableSize<T> {
     fn calculate_table_size_bytes(&self) -> usize;
 }
 
+#[derive(Debug, Clone)]
 pub struct SizeCalculator<'a> {
     pub rows: &'a TableRows,
     pub flags: MDStreamFlags,
@@ -34,6 +35,7 @@ impl<'a> SizeCalculator<'a> {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct TablePositionCalculator<'a> {
     pub size_calculator: &'a SizeCalculator<'a>,
     index: usize,

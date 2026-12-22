@@ -17,6 +17,7 @@ pub type Result<T> = std::result::Result<T, HaoError>;
 /// Loading is strict, so most variants describe a malformed image: which part
 /// of the file was bad and, where known, where.
 #[derive(Error, Debug)]
+#[non_exhaustive]
 pub enum HaoError {
     /// Reading or writing the file on disk failed, in [`Module::from_path`](crate::Module::from_path)
     /// or [`Module::write_to_path`](crate::Module::write_to_path).

@@ -9,7 +9,8 @@ use crate::{
 };
 
 /// How the tables are stored, going by the tables stream's name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum MetadataType {
     /// `#-`: the unoptimized layout, as written for Edit and Continue. It can
     /// have pointer tables and unsorted tables.
@@ -19,6 +20,7 @@ pub enum MetadataType {
 }
 /// The metadata root (ECMA-335 §II.24.2.1): the runtime version, and headers
 /// locating each stream.
+#[derive(Debug, Clone)]
 pub struct MetadataHeader<'a> {
     /// Magic number `0x424A5342` (`BSJB`).
     pub signature: u32,

@@ -19,8 +19,9 @@ use crate::io::PEImage;
 ///
 /// All default to the strict, spec-faithful behaviour; each flag opts into a
 /// lenient recovery that a real obfuscator or a malformed image may require.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[non_exhaustive]
 pub struct MetadataLoadOptions {
     /// Error when a `#Strings`, `#Blob`, or `#GUID` heap stream is absent,
     /// instead of substituting an empty heap.
@@ -90,6 +91,16 @@ pub struct Metadata<'a> {
     pub metadata_type: MetadataType,
     /// The tables stream and the `#Strings`, `#US`, `#Blob` and `#GUID` heaps.
     pub metadata_streams: MetadataStreams<'a>,
+}
+
+impl std::fmt::Debug for Metadata<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Metadata")
+            .field("version", &self.version)
+            .field("metadata_type", &self.metadata_type)
+            .field("image_len", &self.data.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Metadata<'a> {

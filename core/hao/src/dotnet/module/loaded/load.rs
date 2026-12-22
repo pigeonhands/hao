@@ -25,8 +25,9 @@ use crate::{
 pub const DEFAULT_MAX_TABLE_ROWS: u32 = 0x0100_0000;
 
 /// Options controlling how a module is loaded.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[non_exhaustive]
 pub struct ModuleLoadOptions {
     /// Fail to load when a field initializer can't be read instead of
     /// skipping it: its size can't be determined (an external value type in

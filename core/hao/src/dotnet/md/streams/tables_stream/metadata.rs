@@ -94,7 +94,7 @@ for_each_metadata_table!(table_set_types);
 
 /// Number of rows in a table. It decides whether indexes into that table are
 /// 2 or 4 bytes wide.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Default)]
 pub struct TableRowCount(pub u32);
 
 impl TableRowCount {

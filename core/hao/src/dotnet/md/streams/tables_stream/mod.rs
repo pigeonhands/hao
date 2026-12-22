@@ -41,7 +41,7 @@ pub use table_index::*;
 pub use tables::*;
 
 /// Where one table's rows are in the tables stream.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TableLocation {
     /// Byte offset of the first row, from the end of the stream header.
     pub start_offset: usize,
@@ -52,7 +52,7 @@ pub struct TableLocation {
 }
 
 /// Width of an index column: 2 or 4 bytes, depending on heap or table sizes.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum ValueSize {
     /// 2 bytes.
     Small,

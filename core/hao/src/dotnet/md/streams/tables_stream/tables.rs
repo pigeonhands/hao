@@ -16,7 +16,7 @@ pub use crate::dotnet::flags::{
 
 /// A row of the Module table (ECMA-335 §II.22.30): this module's name and
 /// identity. A valid file has exactly one.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModulesTableRow {
     /// Edit and Continue generation; 0 in a normal file.
     pub generation: u16,
@@ -59,7 +59,7 @@ impl<'a> ReadData<ModulesTableRow> for TablesStreamReader<'a> {
 
 /// A row of the TypeRef table (ECMA-335 §II.22.38): a type defined in another
 /// module or assembly.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypeRefTableRow {
     /// Where the type is defined: an assembly, a module, or for a nested
     /// type the enclosing TypeRef.
@@ -72,7 +72,7 @@ pub struct TypeRefTableRow {
 
 /// A row of the TypeDef table (ECMA-335 §II.22.37): a type defined in this
 /// module. Row 1 is the global `<Module>` type.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypeDefTableRow {
     /// Visibility, layout, class or interface, and more.
     pub flags: TypeAttributes,
@@ -92,14 +92,14 @@ pub struct TypeDefTableRow {
 
 /// A row of the FieldPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list Fields out of order. Not in ECMA-335.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldPtrTableRow {
     /// The Field row this slot stands for.
     pub field: FieldTableOffset,
 }
 
 /// A row of the Field table (ECMA-335 §II.22.15): a field defined in this module.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldTableRow {
     /// Accessibility, `static`, `readonly`, `const`, and more.
     pub flags: FieldFlags,
@@ -111,7 +111,7 @@ pub struct FieldTableRow {
 
 /// A row of the MethodPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list MethodDefs out of order. Not in ECMA-335.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MethodPtrTableRow {
     /// The MethodDef row this slot stands for.
     pub method: MethodTableOffset,
@@ -119,7 +119,7 @@ pub struct MethodPtrTableRow {
 
 /// A row of the MethodDef table (ECMA-335 §II.22.26): a method defined in this
 /// module.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MethodTableRow {
     /// RVA of the method body; 0 for abstract, runtime-provided and P/Invoke
     /// methods.
@@ -140,7 +140,7 @@ pub struct MethodTableRow {
 
 /// A row of the ParamPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list Params out of order. Not in ECMA-335.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ParamPtrTableRow {
     /// The Param row this slot stands for.
     pub param: ParamTableOffset,
@@ -148,7 +148,7 @@ pub struct ParamPtrTableRow {
 
 /// A row of the Param table (ECMA-335 §II.22.33): a parameter's name and flags.
 /// Parameter types are in the method's signature, not here.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ParamTableRow {
     /// `[In]`/`[Out]`, optional, and whether it has a default or marshalling.
     pub flags: ParamFlags,
@@ -160,7 +160,7 @@ pub struct ParamTableRow {
 
 /// A row of the InterfaceImpl table (ECMA-335 §II.22.23): an interface a type
 /// implements.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct InterfaceImplTableRow {
     /// The implementing type.
     pub class: TypeDefTableOffset,
@@ -170,7 +170,7 @@ pub struct InterfaceImplTableRow {
 
 /// A row of the MemberRef table (ECMA-335 §II.22.25): a reference to a method
 /// or field, usually of a type in another module.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MemberRefTableRow {
     /// Where the member is, usually its declaring type.
     pub class: CodedToken<MemberRefParentToken>,
@@ -182,7 +182,7 @@ pub struct MemberRefTableRow {
 
 /// A row of the Constant table (ECMA-335 §II.22.9): the default value of a field,
 /// parameter or property.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ConstantTableRow {
     /// Element type of the value (§II.23.1.16), e.g. `ELEMENT_TYPE_I4`.
     pub ty: u8,
@@ -196,7 +196,7 @@ pub struct ConstantTableRow {
 
 /// A row of the CustomAttribute table (ECMA-335 §II.22.10): a custom attribute
 /// applied to something.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CustomAttributeTableRow {
     /// What the attribute is applied to.
     pub parent: CodedToken<HasCustomAttributeToken>,
@@ -208,7 +208,7 @@ pub struct CustomAttributeTableRow {
 
 /// A row of the FieldMarshal table (ECMA-335 §II.22.17): how a field or
 /// parameter marshals to native code.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldMarshalTableRow {
     /// The field or parameter.
     pub parent: CodedToken<HasFieldMarshalToken>,
@@ -218,7 +218,7 @@ pub struct FieldMarshalTableRow {
 
 /// A row of the DeclSecurity table (ECMA-335 §II.22.11): a declarative security
 /// permission set.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DeclSecurityTableRow {
     /// Security action, e.g. `Demand` or `Assert`.
     pub action: u16,
@@ -230,7 +230,7 @@ pub struct DeclSecurityTableRow {
 
 /// A row of the ClassLayout table (ECMA-335 §II.22.8): explicit packing and size
 /// of a type.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ClassLayoutTableRow {
     /// Field alignment in bytes (`Pack`); 0 for the default.
     pub packing_size: u16,
@@ -242,7 +242,7 @@ pub struct ClassLayoutTableRow {
 
 /// A row of the FieldLayout table (ECMA-335 §II.22.16): a field's offset in an
 /// explicit layout type.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldLayoutTableRow {
     /// Byte offset of the field within its type.
     pub offset: u32,
@@ -252,7 +252,7 @@ pub struct FieldLayoutTableRow {
 
 /// A row of the StandAloneSig table (ECMA-335 §II.22.36): a signature that isn't
 /// a member's, such as a method body's locals or a `calli` call site.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StandAloneSigTableRow {
     /// The signature in #Blob.
     pub signature: BlobStreamOffset,
@@ -260,7 +260,7 @@ pub struct StandAloneSigTableRow {
 
 /// A row of the EventMap table (ECMA-335 §II.22.12): the run of events a type
 /// owns.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EventMapTableRow {
     /// The owning type.
     pub parent: TypeDefTableOffset,
@@ -271,7 +271,7 @@ pub struct EventMapTableRow {
 
 /// A row of the EventPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list Events out of order. Not in ECMA-335.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EventPtrTableRow {
     /// The Event row this slot stands for.
     pub event: EventTableOffset,
@@ -279,7 +279,7 @@ pub struct EventPtrTableRow {
 
 /// A row of the Event table (ECMA-335 §II.22.13): an event. Its accessors are
 /// found through the MethodSemantics table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EventTableRow {
     /// Special name flags.
     pub event_flags: EventFlags,
@@ -291,7 +291,7 @@ pub struct EventTableRow {
 
 /// A row of the PropertyMap table (ECMA-335 §II.22.35): the run of properties a
 /// type owns.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PropertyMapTableRow {
     /// The owning type.
     pub parent: TypeDefTableOffset,
@@ -302,7 +302,7 @@ pub struct PropertyMapTableRow {
 
 /// A row of the PropertyPtr table: an indirection that unoptimized (`#-`)
 /// metadata uses to list Propertys out of order. Not in ECMA-335.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PropertyPtrTableRow {
     /// The Property row this slot stands for.
     pub property: PropertyTableOffset,
@@ -310,7 +310,7 @@ pub struct PropertyPtrTableRow {
 
 /// A row of the Property table (ECMA-335 §II.22.34): a property. Its accessors
 /// are found through the MethodSemantics table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PropertyTableRow {
     /// Special name flags, and whether it has a default value.
     pub prop_flags: PropertyFlags,
@@ -323,7 +323,7 @@ pub struct PropertyTableRow {
 
 /// A row of the MethodSemantics table (ECMA-335 §II.22.28): ties a method to a
 /// property or event as its getter, setter, `add`, `remove`, ...
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MethodSemanticsTableRow {
     /// The method's role.
     pub semantic: MethodSemanticsFlags,
@@ -335,7 +335,7 @@ pub struct MethodSemanticsTableRow {
 
 /// A row of the MethodImpl table (ECMA-335 §II.22.27): an explicit override,
 /// such as an explicit interface implementation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MethodImplTableRow {
     /// The type the override is in.
     pub class: TypeDefTableOffset,
@@ -347,7 +347,7 @@ pub struct MethodImplTableRow {
 
 /// A row of the ModuleRef table (ECMA-335 §II.22.31): another module, either a
 /// native library for P/Invoke or a module of this assembly.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ModuleRefTableRow {
     /// Module or library name in #Strings.
     pub name: StringsStreamOffset,
@@ -355,7 +355,7 @@ pub struct ModuleRefTableRow {
 
 /// A row of the TypeSpec table (ECMA-335 §II.22.39): a constructed type, such as
 /// a generic instance, array or pointer, where a token is needed.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypeSpecTableRow {
     /// Type signature (§II.23.2.14) in #Blob.
     pub signature: BlobStreamOffsetTypeSpec,
@@ -363,7 +363,7 @@ pub struct TypeSpecTableRow {
 
 /// A row of the ImplMap table (ECMA-335 §II.22.22): the native function a
 /// P/Invoke method calls.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ImplMapTableRow {
     /// Character set, calling convention and error handling.
     pub mapping_flags: PInvokeMapFlags,
@@ -377,7 +377,7 @@ pub struct ImplMapTableRow {
 
 /// A row of the FieldRVA table (ECMA-335 §II.22.18): a field's initial data in
 /// the image, e.g. the bytes behind an array initializer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldRVATableRow {
     /// RVA of the data.
     pub rva: u32,
@@ -386,7 +386,7 @@ pub struct FieldRVATableRow {
 }
 
 /// A row of the ENCLog table: an Edit and Continue log entry. Not in ECMA-335.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ENCLogTableRow {
     /// Token of the changed row.
     pub token: u32,
@@ -411,7 +411,7 @@ impl<'a> ReadData<ENCLogTableRow> for TablesStreamReader<'a> {
 
 /// A row of the ENCMap table: an Edit and Continue token map entry. Not in
 /// ECMA-335.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ENCMapTableRow {
     /// Token of a row in this delta.
     pub token: u32,
@@ -433,7 +433,7 @@ impl<'a> ReadData<ENCMapTableRow> for TablesStreamReader<'a> {
 
 /// A row of the Assembly table (ECMA-335 §II.22.2): this assembly's name,
 /// version and key. A netmodule has none.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssemblyTableRow {
     /// Hash algorithm of the File table hashes, e.g. `0x8004` for SHA-1.
     pub hash_alg_id: u32,
@@ -493,7 +493,7 @@ impl<'a> ReadData<AssemblyTableRow> for TablesStreamReader<'a> {
 
 /// A row of the AssemblyProcessor table (ECMA-335 §II.22.4). Unused: the
 /// runtime ignores it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssemblyProcessorTableRow {
     /// Processor id.
     pub processor: u32,
@@ -515,7 +515,7 @@ impl<'a> ReadData<AssemblyProcessorTableRow> for TablesStreamReader<'a> {
 
 /// A row of the AssemblyOS table (ECMA-335 §II.22.3). Unused: the runtime
 /// ignores it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssemblyOSTableRow {
     /// Target OS platform id.
     pub os_platform_id: u32,
@@ -543,7 +543,7 @@ impl<'a> ReadData<AssemblyOSTableRow> for TablesStreamReader<'a> {
 
 /// A row of the AssemblyRef table (ECMA-335 §II.22.5): an assembly this module
 /// references.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssemblyRefTableRow {
     /// First part of the version.
     pub major_version: u16,
@@ -567,7 +567,7 @@ pub struct AssemblyRefTableRow {
 
 /// A row of the AssemblyRefProcessor table (ECMA-335 §II.22.7). Unused: the
 /// runtime ignores it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssemblyRefProcessorTableRow {
     /// Processor id.
     pub processor: u32,
@@ -593,7 +593,7 @@ impl<'a> ReadData<AssemblyRefProcessorTableRow> for TablesStreamReader<'a> {
 
 /// A row of the AssemblyRefOS table (ECMA-335 §II.22.6). Unused: the runtime
 /// ignores it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AssemblyRefOSTableRow {
     /// Target OS platform id.
     pub os_platform_id: u32,
@@ -627,7 +627,7 @@ impl<'a> ReadData<AssemblyRefOSTableRow> for TablesStreamReader<'a> {
 
 /// A row of the File table (ECMA-335 §II.22.19): another file of a multi-file
 /// assembly.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FileTableRow {
     /// Whether the file has metadata.
     pub flags: FileFlags,
@@ -639,7 +639,7 @@ pub struct FileTableRow {
 
 /// A row of the ExportedType table (ECMA-335 §II.22.14): a type this assembly
 /// exposes from elsewhere, such as a type forwarder or a type in another module.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ExportedTypeTableRow {
     /// Visibility; `Forwarder` for a type forwarder.
     pub flags: TypeAttributes,
@@ -656,7 +656,7 @@ pub struct ExportedTypeTableRow {
 
 /// A row of the ManifestResource table (ECMA-335 §II.22.24): a resource,
 /// embedded in this image or in another file or assembly.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ManifestResourceTableRow {
     /// Byte offset of the data: in the image's resources directory when
     /// embedded, otherwise in the file.
@@ -672,7 +672,7 @@ pub struct ManifestResourceTableRow {
 
 /// A row of the NestedClass table (ECMA-335 §II.22.32): which type a nested type
 /// is declared in.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NestedClassTableRow {
     /// The nested type.
     pub nested_class: TypeDefTableOffset,
@@ -682,7 +682,7 @@ pub struct NestedClassTableRow {
 
 /// A row of the GenericParam table (ECMA-335 §II.22.20): a generic parameter of
 /// a type or method.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GenericParamTableRow {
     /// Position in the owner's parameter list, from 0.
     pub number: u16,
@@ -726,7 +726,7 @@ impl<'a> ReadData<GenericParamTableRow> for TablesStreamReader<'a> {
 
 /// A row of the MethodSpec table (ECMA-335 §II.22.29): a generic method
 /// instance, e.g. `M<int>`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MethodSpecTableRow {
     /// The generic method.
     pub method: CodedToken<MethodDefOrRefToken>,
@@ -736,7 +736,7 @@ pub struct MethodSpecTableRow {
 
 /// A row of the GenericParamConstraint table (ECMA-335 §II.22.21): a type a
 /// generic parameter must derive from or implement.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GenericParamConstraintTableRow {
     /// The constrained generic parameter.
     pub owner: GenericParamTableOffset,
@@ -745,7 +745,7 @@ pub struct GenericParamConstraintTableRow {
 }
 
 /// A row of the Portable PDB Document table: a source file.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DocumentTableRow {
     /// Path of the file, as a document name blob, in #Blob.
     pub name: BlobStreamOffset,
@@ -779,7 +779,7 @@ impl<'a> ReadData<DocumentTableRow> for TablesStreamReader<'a> {
 
 /// A row of the Portable PDB MethodDebugInformation table: the sequence points
 /// of the MethodDef with the same row number.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MethodDebugInformationTableRow {
     /// The source file; 0 when the points span several files.
     pub document: DocumentTableRowOffset,
@@ -805,7 +805,7 @@ impl<'a> ReadData<MethodDebugInformationTableRow> for TablesStreamReader<'a> {
 
 /// A row of the Portable PDB LocalScope table: a range of a method body where
 /// some locals and constants are in scope.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LocalScopeTableRow {
     /// The method.
     pub method: MethodTableOffset,
@@ -846,7 +846,7 @@ impl<'a> ReadData<LocalScopeTableRow> for TablesStreamReader<'a> {
 }
 
 /// A row of the Portable PDB LocalVariable table: a local variable's name.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LocalVariableTableRow {
     /// Attribute flags (e.g. `DebuggerHidden`).
     pub attributes: u16,
@@ -875,7 +875,7 @@ impl<'a> ReadData<LocalVariableTableRow> for TablesStreamReader<'a> {
 }
 
 /// A row of the Portable PDB LocalConstant table: a local constant's name and value.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LocalConstantTableRow {
     /// Constant name, in #Strings.
     pub name: StringsStreamOffset,
@@ -900,7 +900,7 @@ impl<'a> ReadData<LocalConstantTableRow> for TablesStreamReader<'a> {
 }
 
 /// A row of the Portable PDB ImportScope table: a set of namespace imports.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ImportScopeTableRow {
     /// Enclosing scope; 0 for the root scope.
     pub parent: ImportScopeTableOffset,
@@ -926,7 +926,7 @@ impl<'a> ReadData<ImportScopeTableRow> for TablesStreamReader<'a> {
 
 /// A row of the Portable PDB StateMachineMethod table: ties an async or iterator `MoveNext` to the
 /// method that starts it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StateMachineMethodTableRow {
     /// The compiler-generated `MoveNext` method that runs the state machine (a MethodDef).
     pub move_next_method: MethodTableOffset,
@@ -952,7 +952,7 @@ impl<'a> ReadData<StateMachineMethodTableRow> for TablesStreamReader<'a> {
 
 /// A row of the Portable PDB CustomDebugInformation table: extra debug data attached to
 /// anything.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CustomDebugInformationTableRow {
     /// What the debug data is attached to.
     pub parent: CodedToken<HasCustomDebugInformationToken>,

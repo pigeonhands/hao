@@ -44,7 +44,7 @@ macro_rules! heap_offset_column {
 
 /// Byte offset of a name in the `#Strings` heap. Read it with
 /// [`StringsStream::read_string`](crate::dotnet::md::streams::StringsStream::read_string).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct StringsStreamOffset(pub u32);
 
@@ -52,14 +52,14 @@ heap_offset_column!(StringsStreamOffset, BigStrings);
 
 /// Byte offset of a value in the `#Blob` heap; 0 is the empty blob. Read it
 /// with [`BlobStream::read_blob`](crate::dotnet::md::streams::BlobStream::read_blob).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct BlobStreamOffset(pub u32);
 
 heap_offset_column!(BlobStreamOffset, BigBlob);
 
 /// A [`BlobStreamOffset`] typed separately for TypeSpec signatures.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct BlobStreamOffsetTypeSpec(pub u32);
 
@@ -67,7 +67,7 @@ heap_offset_column!(BlobStreamOffsetTypeSpec, BigBlob);
 
 /// 1-based index of a GUID in the `#GUID` heap; 0 means none. Read it with
 /// [`GuidStream::read_guid`](crate::dotnet::md::streams::GuidStream::read_guid).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct GuidStreamOffset(pub u32);
 

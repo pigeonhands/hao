@@ -18,7 +18,7 @@ use crate::{
 use super::{TableRows, TablesStreamReader, ValueSize};
 
 /// A decoded coded index: which table (`target`) and which row (`rid`).
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub struct CodedToken<T: CodedTokenTarget> {
     /// 1-based row in the target table; 0 means null.
     pub rid: u32,
@@ -72,7 +72,7 @@ impl<'a, T: CodedTokenTarget> ReadData<CodedToken<T>> for TablesStreamReader<'a>
 /// Whether each kind of coded index is 2 or 4 bytes in this tables stream. A
 /// kind is 4 bytes once a table it can point into has too many rows to fit in
 /// the 16 bits left after the tag.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CodedTokenSizes {
     /// Width of [`TypeDefOrRefToken`] columns.
     pub type_def_or_ref: ValueSize,
@@ -276,7 +276,7 @@ pub trait CodedTokenTarget: Sized + Copy {
 
 /// A coded index to a type: defined here, referenced, or constructed. Used for
 /// base types, interfaces, constraints and event types.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum TypeDefOrRefToken {
     /// A type defined in this module.
@@ -300,7 +300,7 @@ impl CodedTokenTarget for TypeDefOrRefToken {
 }
 
 /// A coded index to what a Constant row is the default value of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum HasConstantToken {
     /// A field: a `const` or a field with a default.
@@ -324,7 +324,7 @@ impl CodedTokenTarget for HasConstantToken {
 }
 
 /// A coded index to what a custom attribute is applied to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr, IntoStaticStr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr, IntoStaticStr)]
 #[repr(u32)]
 pub enum HasCustomAttributeToken {
     /// A method.
@@ -386,7 +386,7 @@ impl CodedTokenTarget for HasCustomAttributeToken {
 }
 
 /// A coded index to what a FieldMarshal row describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum HasFieldMarshalToken {
     /// A field.
@@ -408,7 +408,7 @@ impl CodedTokenTarget for HasFieldMarshalToken {
 }
 
 /// A coded index to what a DeclSecurity row applies to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum HasDeclSecurityToken {
     /// A type defined in this module.
@@ -432,7 +432,7 @@ impl CodedTokenTarget for HasDeclSecurityToken {
 }
 
 /// A coded index to where a MemberRef's member is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum MemberRefParentToken {
     /// A type defined in this module.
@@ -461,7 +461,7 @@ impl CodedTokenTarget for MemberRefParentToken {
 }
 
 /// A coded index to the event or property of a MethodSemantics row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum HasSemanticToken {
     /// An event.
@@ -483,7 +483,7 @@ impl CodedTokenTarget for HasSemanticToken {
 }
 
 /// A coded index to a method: defined here or referenced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum MethodDefOrRefToken {
     /// A method defined in this module.
@@ -505,7 +505,7 @@ impl CodedTokenTarget for MethodDefOrRefToken {
 }
 
 /// A coded index to the member an ImplMap (P/Invoke) row describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum MemberForwardedToken {
     /// A field. The encoding allows it, but only methods are P/Invoke.
@@ -527,7 +527,7 @@ impl CodedTokenTarget for MemberForwardedToken {
 }
 
 /// A coded index to where an exported type or resource actually is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum ImplementationToken {
     /// Another file of this assembly.
@@ -551,7 +551,7 @@ impl CodedTokenTarget for ImplementationToken {
 }
 
 /// A coded index to the constructor a custom attribute calls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum CustomAttributeTypeToken {
     /// A constructor defined in this module. Tags 0 and 1 are unused.
@@ -573,7 +573,7 @@ impl CodedTokenTarget for CustomAttributeTypeToken {
 }
 
 /// A coded index to where a TypeRef's type is defined.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum ResolutionScopeToken {
     /// This module.
@@ -600,7 +600,7 @@ impl CodedTokenTarget for ResolutionScopeToken {
 }
 
 /// A coded index to the owner of a generic parameter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum TypeOrMethodDefToken {
     /// A generic type.
@@ -623,7 +623,7 @@ impl CodedTokenTarget for TypeOrMethodDefToken {
 
 /// A coded index to what a Portable PDB CustomDebugInformation row is attached
 /// to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromRepr)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromRepr)]
 #[repr(u32)]
 pub enum HasCustomDebugInformationToken {
     /// A method.
