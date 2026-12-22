@@ -9,10 +9,12 @@
 //! a thread-safe [`OnceLock`] for the process lifetime. There is **no**
 //! build-time dependency on any game assembly.
 //!
-//! This is engine-neutral: higher-level crates (`hao-godot`, `hao-mono-unity`)
-//! declare their own `bindings!` macro that fills `assembly`/`type_name` from a
-//! `hao::TypeRegistry` / `hao::MethodRegistry` variant, and wrap each
-//! [`Binding`] in a typed helper.
+//! This is engine-neutral. [`bindings!`](crate::bindings!) declares `Binding`
+//! statics, filling `assembly`/`type_name` from a `hao::TypeRegistry` or
+//! `hao::MethodRegistry` variant; an engine crate wraps each one in a typed
+//! helper. A method that isn't found is looked up again once the runtime has
+//! loaded another assembly, so a binding for something a game lacks costs one
+//! lookup rather than one per call.
 //!
 //! # Calling
 //!
@@ -146,8 +148,8 @@ impl Binding {
     /// A binding that requires the full parameter list, by type full name
     /// (e.g. `&["UnityEngine.Texture", "UnityEngine.RenderTexture"]`), to pick
     /// between overloads that differ in any parameter. `param_count` must equal
-    /// `params.len()`. Mono only past the first parameter (see
-    /// [`Runtime::find_method_from_loaded_sig`]).
+    /// `params.len()`. C# keywords such as `int` are accepted for the types
+    /// they stand for (see [`Runtime::find_method_from_loaded_sig`]).
     ///
     /// # Safety
     /// As for [`new`](Self::new), for the overload this selects.
