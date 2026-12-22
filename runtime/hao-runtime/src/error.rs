@@ -59,6 +59,9 @@ pub enum Error {
         /// A short, stable name for the operation that is unavailable.
         op: &'static str,
     },
+    /// A [`MainThreadQueue`](crate::MainThreadQueue) didn't run a closure.
+    #[error("main-thread dispatch: {0}")]
+    Dispatch(#[from] crate::dispatch::DispatchError),
     /// A raw native call was given more arguments than it can pass.
     #[error("{given} arguments given, but at most {max} can be passed")]
     TooManyArguments {

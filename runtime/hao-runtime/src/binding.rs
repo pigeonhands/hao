@@ -46,7 +46,7 @@
 //! Rust thread, a hook callback, or one reached through a P/Invoke — it goes through the
 //! loader's `[UnmanagedCallersOnly]` invoke helpers, which switch the thread to
 //! cooperative mode for the call and turn a managed exception into
-//! [`Error::Managed`](crate::Error::Managed); from a raw detour marked with
+//! [`Error::Managed`]; from a raw detour marked with
 //! [`CooperativeScope`](crate::gc_mode::CooperativeScope), it calls the entry
 //! point directly.
 //!

@@ -9,6 +9,63 @@
 //! static methods on CoreCLR, or any static method on Mono. Bindings generated
 //! by `hao-runtime-macros` produce such methods for you.
 //!
+//! # Finding and calling methods
+//!
+//! | | |
+//! |---|---|
+//! | [`Runtime::function_pointer`] | a method made to be called from native code |
+//! | [`Runtime::method_pointer`], [`Runtime::find_method_from_loaded`] | any static method's compiled code, by name, parameter count or parameter types |
+//! | [`Runtime::call`] | a typed call over such a pointer, floats included |
+//! | [`Runtime::invoke`], [`Runtime::invoke_float`] | an untyped call with integer-sized arguments, reporting exceptions |
+//! | [`Runtime::call_returning_handle`], [`Runtime::call_returning_string`], [`Runtime::call_on_handle`] | calls whose object or string result comes back rooted ([`ObjectHandle`]) |
+//! | [`Binding`], [`bindings!`] | a method named once in a `static`, resolved on first use, with typed `call*` methods |
+//!
+//! Nothing can check that a raw pointer is a method with the signature a call
+//! assumes, so the functions taking one are `unsafe`. An exception thrown by
+//! the method comes back as [`Error::Managed`] with the exception type's name
+//! and its message, on both backends. An operation only one backend offers
+//! returns [`Error::UnsupportedOnBackend`] on the other; the README lists
+//! which is which.
+//!
+//! ```no_run
+//! use hao_runtime::{Error, Runtime};
+//!
+//! # fn main() -> hao_runtime::Result<()> {
+//! let runtime = Runtime::coreclr()?;
+//! runtime.load_assembly("MyLib.dll")?;
+//! // `static int Parse(string)` in `MyLib.Numbers`, by its parameter types.
+//! let parse =
+//!     runtime.find_method_from_loaded_sig("MyLib", "MyLib.Numbers", "Parse", &["string"])?;
+//! let text = runtime.new_managed_string("forty-two")?;
+//! // SAFETY: `parse` takes one object and `text` is a live string.
+//! match unsafe { runtime.invoke(parse as usize, &[text.addr() as u64]) } {
+//!     Ok(number) => println!("{number}"),
+//!     Err(Error::Managed { type_name, message }) => println!("{type_name}: {message}"),
+//!     Err(other) => return Err(other),
+//! }
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Threads and the garbage collector
+//!
+//! On Mono a thread has to be attached before it runs managed code;
+//! [`Runtime::attach_thread`] does that and the calls here do it for you. On
+//! CoreCLR what matters is the thread's GC mode, which [`gc_mode`] describes:
+//! ordinary native code (a Rust thread, a [`hook`] callback, a function reached
+//! through a P/Invoke such as a [`rewrite::patch_call`] import) is in preemptive
+//! mode and calls go through helpers that switch modes; a raw detour on
+//! compiled managed code is in cooperative mode and has to say so.
+//!
+//! # Inside a game
+//!
+//! A mod loaded into a game attaches to the runtime that is already there:
+//! [`attach::on_clr_init`] for CoreCLR, [`Runtime::mono_attach`] for Mono.
+//! [`set_runtime`] keeps the attached runtime for the rest of the mod,
+//! [`hook`] and [`rewrite`] change what the game's methods do, [`memory`] reads
+//! object fields by address, and [`dispatch`] carries work to the engine's main
+//! thread. `dispatch`, `memory` and [`math`] need no backend feature.
+//!
 //! ```no_run
 //! use hao_runtime::Runtime;
 //!
@@ -41,6 +98,8 @@ pub mod call;
 pub mod console;
 #[cfg(feature = "coreclr")]
 mod coreclr;
+mod declare_bindings;
+pub mod dispatch;
 mod error;
 pub mod gc_mode;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
@@ -63,6 +122,7 @@ pub mod profiler;
 pub mod reflect;
 #[cfg(feature = "hao")]
 pub mod rewrite;
+mod shared_runtime;
 #[cfg(any(feature = "coreclr", feature = "mono"))]
 mod type_names;
 
@@ -73,6 +133,7 @@ use backend::RuntimeBackend;
 pub use binding::{Binding, FromReturnRegister};
 pub use bindings::{BoundAssembly, Object};
 pub use call::{CallArgs, ClrAbi, ClrKind, ClrObject};
+pub use dispatch::{DispatchError, MainThreadQueue};
 pub use error::{Error, Result};
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub use hook::{HookCallback, MethodHook, Original};
@@ -80,6 +141,7 @@ pub use invoke::{InvokeArg, MethodHandle};
 pub use math::{Vector2, Vector2I, Vector3};
 pub use memory::Field;
 pub use object_handle::ObjectHandle;
+pub use shared_runtime::{runtime, set_runtime};
 
 // hao's types appear in this crate's own public API (`load_module`,
 // `corlib_method_pointer`); a consumer that calls those depends on `hao`

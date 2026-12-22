@@ -1,5 +1,5 @@
-//! Hooks managed methods with Rust functions, like Harmony prefixes and
-//! postfixes: hao rewrites the methods' IL to call into Rust through a native
+//! Hooks managed methods with Rust functions that run before or after the
+//! original: hao rewrites the methods' IL to call into Rust through a native
 //! function pointer, then the hooked assembly is loaded into CoreCLR.
 //!
 //! ```sh

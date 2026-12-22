@@ -41,11 +41,36 @@ let runtime = Runtime::mono(&MonoOptions {
   arguments land in floating-point registers — unlike the raw `invoke`, which packs every argument
   into integer slots and so can't pass floats. It marshals every integer width, `f32`/`f64`,
   `bool`, raw pointers and `ClrObject` (a managed object by address); `new_managed_string` /
-  `read_managed_string` convert strings. Arbitrary value-type structs are out of scope.
+  `read_managed_string` convert strings, on both backends. Arbitrary value-type structs are out of
+  scope. Every function that takes a raw method pointer or object address is `unsafe`: nothing
+  checks that the pointer is a method with the signature the call assumes.
 
   ```rust
   let add = runtime.method_pointer("MyLib", "MyLib.Exports", "Mix")? as usize;
-  let sum: f64 = runtime.call(add, (2i32, 3.5f64, 1.25f32))?;
+  // SAFETY: `Mix` is `static double Mix(int, double, float)`.
+  let sum: f64 = unsafe { runtime.call(add, (2i32, 3.5f64, 1.25f32)) }?;
+  ```
+- A managed exception comes back as `Error::Managed { type_name, message }`, the exception type's
+  full name and its `Message`, from every call route on both backends:
+
+  ```rust
+  match unsafe { runtime.invoke(parse, &[text]) } {
+      Err(Error::Managed { type_name, message }) if type_name == "System.FormatException" => {
+          eprintln!("not a number: {message}");
+      }
+      other => { other?; }
+  }
+  ```
+- An object or string a method returns is only safe to hold once the collector knows about it.
+  `call_returning_handle` hands the result back as an `ObjectHandle`, rooted before the call
+  returns and released when dropped; `call_returning_string` copies a returned `string` out;
+  `call_on_handle` calls an instance method on a rooted receiver. A raw address from `invoke` is
+  valid only until the collector next runs.
+
+  ```rust
+  // SAFETY: `Create` is `static Player Create(int)`, `get_Name` is `string Player.get_Name()`.
+  let player: ObjectHandle = unsafe { runtime.call_returning_handle(create, &[7]) }?;
+  let name_handle = unsafe { runtime.call_on_handle(get_name, &player, &[]) }?;
   ```
 - `hook_method` (CoreCLR, x86-64) hooks a method that is *already compiled*, by name: it resolves
   `Ns.Type::Method`, compiles it, finds its native body and patches it to run a typed closure that
@@ -75,15 +100,50 @@ let runtime = Runtime::mono(&MonoOptions {
   })?;
   ```
 - On CoreCLR, `Binding::call*` and `invoke` pick how to enter managed code from the calling
-  thread's GC mode (the `gc_mode` module): from a Rust thread, a hook or a P/Invoke callback they go
-  through `[UnmanagedCallersOnly]` helpers that make the GC transition and report a managed
-  exception as `Error::Managed`; inside a raw detour, already in cooperative mode, they call the
-  method directly. Lookups can't run inside a raw detour, so resolve the bindings it uses
-  beforehand:
+  thread's GC mode (the `gc_mode` module). A Rust thread, a `hook_method` callback and a native
+  function the runtime reaches through a P/Invoke (which is what a `rewrite::patch_call` import is)
+  are all in preemptive mode: calls go through `[UnmanagedCallersOnly]` helpers that make the GC
+  transition. Only a raw detour (`hook_method_raw`, or any inline hook on compiled managed code)
+  runs in cooperative mode; it says so with `gc_mode::CooperativeScope`, and calls made inside the
+  scope enter the method directly. Lookups can't run inside a raw detour, so resolve the bindings
+  it uses beforehand, and warm the call helpers:
 
   ```rust
   runtime.resolve_all(&[&GET_NAME, &GET_PARENT])?;
+  runtime.warm_try_call()?;
   ```
+  Code inside a `CooperativeScope` that calls back out to something that expects the usual mode
+  wraps that part in `gc_mode::PreemptiveScope`.
+- `bindings!` declares `Binding` statics by registry type instead of by strings, and
+  `set_runtime` / `runtime()` keep the one runtime those bindings call into:
+
+  ```rust
+  hao_runtime::bindings! {
+      NODE_GET_NAME:  GameType::Node, "get_Name" 0;
+      // Print(string), not Print(params object[]).
+      PRINT:          GameType::Log,  "Print" 1 ("System.String");
+      // Blit(Texture, RenderTexture), by its whole parameter list.
+      BLIT:           GameType::Graphics, "Blit" ("Game.Texture", "Game.RenderTexture");
+  }
+
+  let name = NODE_GET_NAME.call1(hao_runtime::runtime()?, node as u64)?;
+  ```
+- `dispatch::MainThreadQueue` carries closures from any thread to an engine's main thread, which
+  runs them once per frame. It depends on neither backend (it builds with
+  `default-features = false`):
+
+  ```rust
+  static QUEUE: MainThreadQueue = MainThreadQueue::new();
+
+  // On the main thread at start-up, then from the engine's per-frame callback:
+  QUEUE.set_main_thread();
+  QUEUE.pump();
+  // From any other thread:
+  let size = QUEUE.call(|| screen_size())?;
+  ```
+  A `call` on the main thread runs inline; one made before the main thread is known, before
+  anything pumps the queue, or after `shut_down` returns a `DispatchError` instead of waiting
+  forever.
 - `load_assembly_bytes` loads an assembly from memory, and `load_module` (the `hao` feature, on
   with `coreclr`) loads a [`hao`](../hao) `Module` you built or edited without writing a file.
 - CoreCLR is configured in memory: nothing is written to disk, and no `.runtimeconfig.json` is
@@ -93,13 +153,20 @@ let runtime = Runtime::mono(&MonoOptions {
   unset to find a loaded Mono by its usual names). It never loads a Mono itself, so it fails when
   none is running. Loading assemblies and calling methods then work as usual. For a CoreCLR game,
   `attach::on_clr_init` captures the game's host as it starts (or once it has started) and
-  `ClrHost::attach` builds a `Runtime` on it.
+  `ClrHost::attach_detected` builds a `Runtime` on it, reading the game's .NET version off the
+  loaded runtime (`ClrHost::attach(major)` when you'd rather say it).
 - Only one runtime of each kind can run per process, so `Runtime::coreclr()` and
   `Runtime::mono()` return the existing instance when called again.
 - On Mono, threads have to be attached before running managed code. `attach_thread` does this,
   and generated bindings call it for you.
-- On Mono, overloads can be picked by parameter types, not only by count:
-  `find_method_from_loaded_sig` (or `Binding::with_params`) matches the full parameter list.
+- Overloads can be picked by parameter types, not only by count, on both backends:
+  `find_method_from_loaded_sig` (or `Binding::with_params`) matches the full parameter list, by
+  full name (`System.Int32`) or C# keyword (`int`).
+- A lookup that finds nothing is remembered until the runtime loads another assembly, so a
+  `Binding` for a method a game doesn't have costs one lookup, not one per call.
+- `rewrite::intercept_assembly` serves a rewritten copy of an assembly as the runtime opens it
+  (Linux, x86-64). A bare file name matches every file of that name, each rewritten from its own
+  bytes; a path matches that one file.
 - On Mono, `invoke_method` calls a method through `mono_runtime_invoke` rather than a native
   pointer. Each argument is passed by address and value-type returns come back boxed, so structs
   like `Rect` need no per-platform ABI handling, and a thrown exception becomes `Error::Managed`.
@@ -117,6 +184,10 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | | |
 | --- | --- |
 | [`call`](https://docs.rs/hao-runtime/latest/hao_runtime/call/index.html) | typed, marshalling calls into managed methods |
+| [`binding`](https://docs.rs/hao-runtime/latest/hao_runtime/binding/index.html) | `Binding`: a method found by name once and called through typed `call*` methods; declared with [`bindings!`](https://docs.rs/hao-runtime/latest/hao_runtime/macro.bindings.html) |
+| [`object_handle`](https://docs.rs/hao-runtime/latest/hao_runtime/object_handle/index.html) | `ObjectHandle`: object and string results that come back rooted |
+| [`dispatch`](https://docs.rs/hao-runtime/latest/hao_runtime/dispatch/index.html) | a main-thread work queue for game mods (no backend needed) |
+| [`memory`](https://docs.rs/hao-runtime/latest/hao_runtime/memory/index.html) | guarded reads and writes of object fields by address |
 | [`gc_mode`](https://docs.rs/hao-runtime/latest/hao_runtime/gc_mode/index.html) | which GC mode the calling thread is in, and how calls pick their route from it |
 | [`hook`](https://docs.rs/hao-runtime/latest/hao_runtime/hook/index.html) | by-name typed hooking of already-compiled methods (CoreCLR, x86-64) |
 | [`attach`](https://docs.rs/hao-runtime/latest/hao_runtime/attach/index.html) | attach to a game's already-running CoreCLR from a native mod |
@@ -133,6 +204,35 @@ The API docs are on [docs.rs](https://docs.rs/hao-runtime/latest/hao_runtime/). 
 | `hao` | (with `coreclr`) | `Runtime::load_module` for modules built or edited with hao |
 | `reflect` | | facet reflection roots, as in [hao](../hao#reflection) |
 
+With no backend feature the crate still builds: `dispatch`, `memory`, `math` and the error types
+are there, and a `Runtime` can't be made.
+
+## Backend support
+
+An operation a backend lacks returns `Error::UnsupportedOnBackend`, naming the backend and the
+operation.
+
+| | CoreCLR | Mono |
+| --- | --- | --- |
+| `load_assembly`, `load_assembly_bytes`, `load_module` | yes | yes |
+| `function_pointer` | `[UnmanagedCallersOnly]` static methods | any static method, through a thunk with a trailing exception argument |
+| `method_pointer`, `method_pointer_from_loaded`, `corlib_method_pointer` | yes | yes |
+| `find_method_from_loaded`, `_typed`, `_sig`; `Binding`, `bindings!` | yes | yes |
+| `call`, `invoke`, `invoke_float`, `Binding::call*` | yes, routed by GC mode | yes |
+| `call_returning_handle`, `call_returning_string`, `call_on_handle`, `ObjectHandle` | yes | yes |
+| `new_managed_string`, `read_managed_string` | yes | yes |
+| `enumerate`, `warm_enumerate`, `type_names`, `method_names` | yes | yes |
+| `Error::Managed` with type name and message | yes | yes |
+| `hook_method`, `hook_method_raw` | x86-64 | no |
+| `gc_mode`, `warm_try_call`, `suppress_gc`, `resume_gc`, `dotnet_major` | yes | no (`dotnet_major` is `None`) |
+| `attach::on_clr_init`, `ClrHost` | x86-64 | no (`Runtime::mono_attach`) |
+| `profiler` | yes | no |
+| `method_handle`, `object_method`, `invoke_method`, `unbox`, `new_object` | no | yes |
+| `field_offset` | no | yes |
+| `attach_thread` | not needed (does nothing) | yes |
+| `rewrite::patch_call` | yes | yes |
+| `rewrite::intercept_assembly` | Linux x86-64, armed as the game's CoreCLR starts | not tested (`rewrite::arm` installs the same hooks) |
+
 ## Examples
 
 ```sh
@@ -146,8 +246,8 @@ cargo run -p hao-runtime --features mono --example mono
   call into `System.Math`, and a loop built with the IL emitter), loads it and calls it.
 - [`patch_in_memory`](examples/patch_in_memory.rs): reads an assembly, patches two methods' IL,
   and loads the patched copy next to the original to compare them.
-- [`hook_managed`](examples/hook_managed.rs): hooks managed methods with Rust functions, like
-  Harmony prefixes and postfixes, by rewriting their IL to call a native function pointer.
+- [`hook_managed`](examples/hook_managed.rs): hooks managed methods with Rust functions that run
+  before or after the original, by rewriting their IL to call a native function pointer.
 - [`mono`](examples/mono.rs): the Mono backend, including a call that throws.
 - [`call_any_method`](examples/call_any_method.rs): calls plain static methods (no `[UnmanagedCallersOnly]`) with `method_pointer`, including one whose IL was patched before loading.
 - [`mono_attach`](examples/mono_attach.rs): attaches to a Mono runtime already running in the process and calls into it.
