@@ -19,6 +19,8 @@ impl BlockId {
 
 /// How control leaves a block, read from its last instruction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[cfg_attr(feature = "reflect", repr(C))]
 pub enum Terminator {
     /// The last instruction isn't a control transfer: control falls into the
     /// [`fall_through`](Block::fall_through) block.
