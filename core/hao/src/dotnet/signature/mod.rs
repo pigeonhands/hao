@@ -31,7 +31,8 @@ mod writer;
 
 pub use compare::SigComparer;
 
-pub(crate) use reader::{decode_compressed_u32, SignatureReader, StandAloneSig, TokenResolver};
+pub use reader::StandAloneSig;
+pub(crate) use reader::{decode_compressed_u32, SignatureReader, TokenResolver};
 pub(crate) use writer::{encode_compressed_u32, SignatureWriter, TokenEncoder};
 
 use bitflags::bitflags;

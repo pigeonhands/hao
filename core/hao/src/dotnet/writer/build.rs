@@ -8,7 +8,11 @@ use crate::{
     dotnet::{
         entries::*,
         il::encode_body,
-        md::streams::tables_stream::{coded_tokens::*, *},
+        md::{
+            streams::tables_stream::{coded_tokens::*, *},
+            MDToken,
+        },
+        signature::StandAloneSig,
     },
     error::Result,
 };
@@ -436,6 +440,19 @@ impl<'m> ModuleWriter<'m> {
                 HasCustomAttributeToken::ManifestResource,
                 i as u32 + 1,
                 &r.custom_attributes,
+            )?;
+        }
+
+        for attributes in &module.stand_alone_sig_attributes {
+            let signature = match &attributes.signature {
+                StandAloneSig::Locals(locals) => self.sig_blob(|w| w.write_local_sig(locals))?,
+                StandAloneSig::Method(method) => self.sig_blob(|w| w.write_method_sig(method))?,
+            };
+            let rid = MDToken::from(self.stand_alone_sig(signature)).rid();
+            self.custom_attributes(
+                HasCustomAttributeToken::StandAloneSig,
+                rid,
+                &attributes.custom_attributes,
             )?;
         }
 

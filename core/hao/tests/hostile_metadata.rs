@@ -4,8 +4,9 @@
 //! `WriterHook` that corrupts the tables after the module is laid out.
 
 use hao::dotnet::{
-    CodedToken, ManifestResourceFlags, MetadataEdit, MetadataTable, NestedClassTableRow,
-    ResolutionScopeToken, TypeDefTableOffset, WriterHook, WriterOptions,
+    signature::StandAloneSig, CodedToken, HasCustomAttributeToken, ManifestResourceFlags,
+    MetadataEdit, MetadataTable, NestedClassTableRow, ResolutionScopeToken, TypeDefTableOffset,
+    WriterHook, WriterOptions,
 };
 use hao::prelude::{well_known::SystemType, *};
 
@@ -345,6 +346,49 @@ fn an_unreadable_embedded_resource_is_left_empty_unless_strict() {
 
     let strict = ModuleLoadOptions::default().with_strict_resources(true);
     assert!(Module::from_bytes_with_options(&bytes, strict).is_err());
+}
+
+#[test]
+fn attributes_on_a_stand_alone_signature_survive_a_round_trip() {
+    let mut module = Module::new("Sigs", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let obsolete = module
+        .corlib_attribute(("System", "ObsoleteAttribute"))
+        .unwrap();
+    let ty = module.add_type(
+        TypeDef::new(TypeAttributes::Public, "NS", "Locals", Some(object)).with_attribute(obsolete),
+    );
+    ty.add_method(
+        Method::public_static("M", MethodSig::new_static(TypeSig::INT32, vec![])).with_body(
+            Emitter::build(|e| {
+                let local = e.declare_local(TypeSig::INT32);
+                e.ldc_i4(7).stloc(local).ldloc(local).ret();
+            }),
+        ),
+    );
+    // Point a copy of the type's attribute row at the locals signature.
+    let bytes = write_with(&module, |md| {
+        assert_eq!(md.stand_alone_sig_rows().len(), 1);
+        let mut row = md.custom_attribute_rows()[0].clone();
+        row.parent = CodedToken::new(HasCustomAttributeToken::StandAloneSig, 1);
+        md.custom_attribute_rows_mut().push(row);
+        md.sort_table(MetadataTable::CustomAttribute);
+        Ok(())
+    });
+
+    let attributes_of = |module: &Module| {
+        assert_eq!(module.stand_alone_sig_attributes.len(), 1);
+        let attributes = &module.stand_alone_sig_attributes[0];
+        assert_eq!(
+            attributes.signature,
+            StandAloneSig::Locals(vec![TypeSig::INT32])
+        );
+        attributes.custom_attributes.len()
+    };
+    let loaded = Module::from_bytes(&bytes).unwrap();
+    assert_eq!(attributes_of(&loaded), 1);
+    let rewritten = Module::from_bytes(&loaded.write().unwrap()).unwrap();
+    assert_eq!(attributes_of(&rewritten), 1);
 }
 
 #[test]

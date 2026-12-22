@@ -446,10 +446,43 @@ impl Loader<'_> {
                 HasCustomAttributeToken::DeclSecurity => {
                     decl_security[index(decl_security.len())?].push_attribute(attribute)
                 }
-                HasCustomAttributeToken::StandAloneSig => {}
+                HasCustomAttributeToken::StandAloneSig => {
+                    self.push_stand_alone_sig_attribute(rid, attribute)
+                }
             }
         }
         Ok(())
+    }
+}
+
+impl Loader<'_> {
+    /// Keeps `attribute` with the signature of StandAloneSig row `rid`. Rows
+    /// arrive sorted by parent, so the attributes of one row are adjacent. An
+    /// attribute on a missing row, or on one holding no method or locals
+    /// signature, is dropped.
+    fn push_stand_alone_sig_attribute(&mut self, rid: u32, attribute: CustomAttribute) {
+        let Some(offset) = rid
+            .checked_sub(1)
+            .and_then(|index| self.t.stand_alone_sigs.get(index as usize))
+        else {
+            return;
+        };
+        let signature = self
+            .signature(*offset)
+            .and_then(|mut reader| reader.read_stand_alone_sig());
+        let Ok(signature) = signature else {
+            return;
+        };
+        match self.t.stand_alone_sig_attributes.last_mut() {
+            Some(last) if last.signature == signature => last.custom_attributes.push(attribute),
+            _ => self
+                .t
+                .stand_alone_sig_attributes
+                .push(StandAloneSigAttributes {
+                    signature,
+                    custom_attributes: vec![attribute],
+                }),
+        }
     }
 }
 

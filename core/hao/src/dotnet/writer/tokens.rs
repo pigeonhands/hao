@@ -182,7 +182,7 @@ impl<'m> ModuleWriter<'m> {
         Ok(())
     }
 
-    fn stand_alone_sig(&mut self, signature: BlobStreamOffset) -> u32 {
+    pub(super) fn stand_alone_sig(&mut self, signature: BlobStreamOffset) -> u32 {
         let next = self.rows.stand_alone_sig.len() as u32 + 1;
         let rid = *self.stand_alone_sigs.entry(signature.0).or_insert(next);
         if rid == next {

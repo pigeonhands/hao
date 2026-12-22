@@ -63,6 +63,7 @@ pub(crate) struct Tables {
     pub generic_params: Vec<Entry<GenericParam>>,
     pub method_specs: Vec<Entry<MethodSpec>>,
     pub stand_alone_sigs: Vec<BlobStreamOffset>,
+    pub stand_alone_sig_attributes: Vec<StandAloneSigAttributes>,
     pub top_level_types: Vec<Entry<TypeDef>>,
     pub entry_point: Option<Entry<Method>>,
 }

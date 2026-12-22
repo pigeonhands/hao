@@ -303,9 +303,15 @@ impl<'a, R: TokenResolver> SignatureReader<'a, R> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum StandAloneSig {
+/// A signature stored on its own in the StandAloneSig table (ECMA-335
+/// II.22.36) instead of on a member.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[cfg_attr(feature = "reflect", repr(C))]
+pub enum StandAloneSig {
+    /// The local variable types of a method body.
     Locals(Vec<TypeSig>),
+    /// The call-site signature of a `calli`.
     Method(MethodSig),
 }
 

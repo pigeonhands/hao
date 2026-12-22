@@ -237,6 +237,7 @@ impl Module {
             files,
             exported_types,
             resources,
+            stand_alone_sig_attributes,
             entry_point,
             ..
         } = tables;
@@ -257,6 +258,7 @@ impl Module {
             files,
             exported_types,
             resources,
+            stand_alone_sig_attributes,
             entry_point,
             runtime_version: metadata.version.clone(),
             image: Vec::new(),

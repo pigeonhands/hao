@@ -51,6 +51,9 @@ pub struct Module {
     pub exported_types: Vec<Entry<ExportedType>>,
     /// Embedded and linked resources.
     pub resources: Vec<Entry<ManifestResource>>,
+    /// Custom attributes on stand-alone signatures (locals and `calli`
+    /// signatures), by signature.
+    pub stand_alone_sig_attributes: Vec<StandAloneSigAttributes>,
     /// The method run when the assembly is executed (`Main`), if any.
     pub entry_point: Option<Entry<Method>>,
     /// Metadata version string, e.g. `v4.0.30319`.
