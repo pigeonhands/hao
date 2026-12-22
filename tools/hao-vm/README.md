@@ -450,6 +450,11 @@ stops rather than guess. A missing key throws `KeyNotFoundException`, as in .NET
 that would throw (a duplicate `Add`, an empty `Pop`, or modifying a collection while enumerating
 it) stops the run.
 
+An in-module class that derives from a modeled BCL type (`class Bag : Dictionary<string, int>`)
+builds that base when its constructor calls the base constructor. The base type's members
+(`Add`, the indexer, `Count`) work on it, the class's own fields and overrides stay its own, and
+the instance can be passed where a collection is read (`foreach`, a Linq operator).
+
 `List<T>`'s delegate members (`Find`, `FindIndex`, `FindAll`, `Exists`, `TrueForAll`,
 `RemoveAll`, `ForEach`, `ConvertAll`) call their delegate on the elements in .NET's order.
 `List<T>.Sort` and `Array.Sort` with a `Comparison<T>` run .NET's introspective sort: the same

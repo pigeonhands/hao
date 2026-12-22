@@ -175,7 +175,7 @@ pub(super) fn with_receiver<T: NativeObject, R>(
 pub(super) fn items_of(value: &Value) -> Option<Vec<Value>> {
     match value {
         Value::Array(a) => Some(a.borrow().items.clone()),
-        Value::Native(n) => n.collection(|c| c.items()),
+        Value::Native(_) | Value::Object(_) => value.bcl_part()?.collection(|c| c.items()),
         _ => None,
     }
 }

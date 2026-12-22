@@ -172,10 +172,6 @@ impl Intrinsics for DefaultIntrinsics<'_> {
             ..
         } = call;
         let (emu, callee, code, pc) = (&mut **emu, *callee, *code, *pc);
-        // An in-module exception's call to its BCL base constructor.
-        if let Ok(ctor) = ExceptionConstructor::try_from(method) {
-            return answer(exceptions::base_ctor(ctor, callee, emu).map(|()| Intrinsic::Applied));
-        }
         answer(match method.namespace() {
             N::System | N::SystemNumerics => system::call(method, emu, callee, self),
             N::SystemText => text::call(method, emu, callee, self),

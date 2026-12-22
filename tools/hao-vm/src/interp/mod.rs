@@ -31,6 +31,7 @@ use crate::vm::{OnMissing, OpCodeHandle, Vm};
 use crate::{intrinsics, opcodes};
 use hao::prelude::well_known::{SystemType, WellKnownMethod};
 
+mod base_constructor;
 mod boxing;
 mod caches;
 mod call;

@@ -83,7 +83,12 @@ fn source_query(source: &Value) -> Result<Query, Stop> {
             hao::prelude::well_known::SystemType::ArgumentNullException,
         ))),
         Value::Array(_) => Ok(Query::over(source.clone())),
-        Value::Native(n) if n.collection(|_| ()).is_some() => Ok(Query::over(source.clone())),
+        Value::Native(_) | Value::Object(_) => match source.bcl_part() {
+            // An in-module subclass of a collection is read through its
+            // collection part.
+            Some(n) if n.collection(|_| ()).is_some() => Ok(Query::over(Value::Native(n))),
+            _ => Err(Stop::Unevaluable),
+        },
         _ => Err(Stop::Unevaluable),
     }
 }

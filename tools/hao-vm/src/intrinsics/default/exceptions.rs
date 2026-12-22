@@ -186,21 +186,6 @@ pub(crate) fn construct(
     Some(())
 }
 
-/// The base constructor call (`call Exception::.ctor`) of an in-module type
-/// deriving from a BCL exception: the instance keeps the BCL part.
-pub(crate) fn base_ctor(
-    ctor: ExceptionConstructor,
-    callee: &MemberToken,
-    emu: &mut Emulator,
-) -> Option<()> {
-    let exception = pop_exception(ctor, emu, callee)?;
-    let Value::Object(object) = emu.pop() else {
-        return None;
-    };
-    object.borrow_mut().native_base = Some(Native::new(exception));
-    Some(())
-}
-
 /// Whether `value` is an `OperationCanceledException` (a
 /// `TaskCanceledException` included): `None` when its type isn't known.
 pub(crate) fn is_cancellation(value: &Value) -> Option<bool> {

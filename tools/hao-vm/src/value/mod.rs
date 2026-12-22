@@ -202,6 +202,17 @@ impl Value {
         }
     }
 
+    /// The modeled BCL object this value is or carries: a native value itself,
+    /// or the BCL part of an in-module object whose type derives from a
+    /// modeled BCL type (a `class Bag : Dictionary<K, V>`'s dictionary).
+    pub(crate) fn bcl_part(&self) -> Option<Native> {
+        match self {
+            Value::Native(native) => Some(native.clone()),
+            Value::Object(object) => object.borrow().native_base.clone(),
+            _ => None,
+        }
+    }
+
     /// Runs `f` on the native object as a `T`: `None` when this isn't a native
     /// value, or holds another type.
     pub fn with_native<T: NativeObject, R>(&self, f: impl FnOnce(&T) -> R) -> Option<R> {

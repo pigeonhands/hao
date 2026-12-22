@@ -68,6 +68,21 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
         {
             return None;
         }
+        // A constructor building its modeled BCL base (`: Dictionary<K, V>`).
+        if let Some((object, at)) = base_constructor::receiver(insn, emu, method) {
+            let newobj = base_constructor::as_newobj(insn, emu, at);
+            let call = IntrinsicCall::new(emu, token, code, pc);
+            let reentry = Reentry {
+                run: RunCtx::new(opts, statics, report, caches),
+                depth,
+                generics,
+            };
+            let asked = ask_intrinsic(Ask::Construct, method, &newobj, call, reentry, true);
+            let constructed = asked.finish(emu, pending, report);
+            if let Some(step) = base_constructor::keep(object, at, constructed, emu) {
+                return step;
+            }
+        }
         let cells = static_cells(emu, insn, statics);
         let call = IntrinsicCall::new(emu, token, code, pc);
         let reentry = Reentry {
@@ -150,6 +165,19 @@ pub(super) fn ask_intrinsic<'c>(
     let receiver =
         matches!(ask, Ask::Call) && call.token.with_method_sig(|s| s.has_this()) == Some(true);
     let first_copied = base + usize::from(receiver);
+    // A member of a modeled BCL base works on the instance's BCL part.
+    // `System.Object`'s members are about the instance itself.
+    if receiver
+        && method.declaring() != hao::prelude::well_known::WellKnown::System(SystemType::Object)
+    {
+        let bcl_part = match call.emu.stack.get(base) {
+            Some(Value::Object(object)) => object.borrow().native_base.clone(),
+            _ => None,
+        };
+        if let Some(bcl_part) = bcl_part {
+            call.emu.stack[base] = Value::Native(bcl_part);
+        }
+    }
     for arg in call.emu.stack.iter_mut().skip(first_copied) {
         if matches!(arg, Value::Object(_)) {
             *arg = std::mem::replace(arg, Value::Unknown).value_copy();
