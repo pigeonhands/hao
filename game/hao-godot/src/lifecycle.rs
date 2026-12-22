@@ -333,7 +333,7 @@ pub fn intercept_process(
 /// [`CooperativeScope`](hao_runtime::gc_mode::CooperativeScope) so `tick`'s
 /// `Binding::call*`/`Runtime::invoke` take the direct path; entering an
 /// `[UnmanagedCallersOnly]` invoke helper from this cooperative thread would
-/// fatally abort the process. This mirrors the native [`pump_detour`] below.
+/// fatally abort the process. This mirrors the native `pump_detour` below.
 ///
 /// [`hook_method`]: hao_runtime::Runtime::hook_method
 #[no_mangle]

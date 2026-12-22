@@ -25,6 +25,15 @@ use crate::{Error, Result};
 ///
 /// The native function is bound as `static extern void symbol()`, so it takes no
 /// arguments; it runs wherever the engine calls the patched method.
+///
+/// The call is an ordinary P/Invoke: the runtime switches the thread to
+/// preemptive GC mode for its duration, so collections don't wait for the
+/// native function and it may call back into managed code the usual way
+/// ([`Binding`](crate::Binding) calls, [`Runtime::invoke`](crate::Runtime::invoke)).
+/// It must not mark itself with
+/// [`CooperativeScope`](crate::gc_mode::CooperativeScope); if it can also run
+/// underneath a raw detour, it enters a
+/// [`PreemptiveScope`](crate::gc_mode::PreemptiveScope) instead.
 pub fn patch_call(
     assembly: &[u8],
     type_name: &str,
