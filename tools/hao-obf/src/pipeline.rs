@@ -83,6 +83,21 @@ pub struct Symbol {
     pub new: String,
 }
 
+/// A count one protection reported, keyed by the protection's name — the
+/// recorded form of a [`ProgressEvent::Report`] (e.g. `"constants"`, `42`,
+/// `"strings encrypted"`). A protection may record more than one (strings and
+/// arrays, say), so a pass can contribute several entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+pub struct PassStat {
+    /// The reporting protection's [`name`](Protection::name).
+    pub pass: String,
+    /// How many items it transformed.
+    pub count: usize,
+    /// What they were, e.g. `"strings encrypted"` / `"methods flattened"`.
+    pub detail: String,
+}
+
 /// A predicate selecting methods for a [`Scope::Matching`].
 type MethodPredicate = Arc<dyn Fn(&Entry<Method>) -> bool>;
 
@@ -160,6 +175,12 @@ pub struct Context<'a> {
     pub rng: Random,
     /// Name changes recorded during the run (see [`Symbol`]).
     pub symbols: Vec<Symbol>,
+    /// Per-pass counts recorded during the run (see [`PassStat`]), captured from
+    /// every [`report_count`](Self::report_count) alongside the progress events.
+    pub stats: Vec<PassStat>,
+    /// The name of the protection currently running, tagged onto the
+    /// [`PassStat`]s it records. Empty outside a protection's `run`.
+    current_pass: String,
     /// The progress sink a protection reports to (see [`report`](Self::report)).
     progress: &'a mut dyn Progress,
     /// The methods the currently-running protection may touch (`None` = all),
@@ -174,6 +195,8 @@ impl<'a> Context<'a> {
             module,
             rng: Random::new(seed),
             symbols: Vec::new(),
+            stats: Vec::new(),
+            current_pass: String::new(),
             progress,
             scope: None,
         }
@@ -202,6 +225,11 @@ impl<'a> Context<'a> {
     /// `count` is 0), e.g. `cx.report_count(n, "strings encrypted")`.
     pub fn report_count(&mut self, count: usize, detail: &str) {
         if count > 0 {
+            self.stats.push(PassStat {
+                pass: self.current_pass.clone(),
+                count,
+                detail: detail.to_owned(),
+            });
             self.progress.event(&ProgressEvent::Report {
                 count,
                 detail: detail.to_owned(),
@@ -246,15 +274,13 @@ pub fn run_all(cx: &mut Context<'_>, protections: &[(&dyn Protection, &Scope)]) 
         .collect();
     for (&(protection, _), scope) in protections.iter().zip(scopes) {
         cx.scope = scope;
-        let name = protection.name();
-        cx.report(&ProgressEvent::ProtectionBegin {
-            name: name.to_owned(),
-        });
+        let name = protection.name().to_owned();
+        cx.current_pass = name.clone();
+        cx.report(&ProgressEvent::ProtectionBegin { name: name.clone() });
         protection.run(cx)?;
-        cx.report(&ProgressEvent::ProtectionEnd {
-            name: name.to_owned(),
-        });
+        cx.report(&ProgressEvent::ProtectionEnd { name });
     }
+    cx.current_pass = String::new();
     cx.scope = None;
     cx.report(&ProgressEvent::End);
     Ok(())

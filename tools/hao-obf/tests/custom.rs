@@ -4,7 +4,7 @@
 
 use hao::prelude::well_known::SystemType;
 use hao::prelude::*;
-use hao_obf::pipeline::{Context, Protection};
+use hao_obf::pipeline::{Context, NoProgress, Protection};
 use hao_obf::{Obfuscator, Result};
 
 /// A trivial custom protection: prepend a `nop` to every non-empty method body.
@@ -17,14 +17,17 @@ impl Protection for Nopper {
     }
 
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
+        let mut prepended = 0usize;
         for method in cx.module.all_methods() {
             let mut md = method.get_mut();
             if let Some(body) = md.body.as_mut() {
                 if !body.instructions.is_empty() {
                     body.insert(0, [Instruction::simple(OpCode::Nop)]);
+                    prepended += 1;
                 }
             }
         }
+        cx.report_count(prepended, "nops prepended");
         Ok(())
     }
 }
@@ -74,4 +77,21 @@ fn custom_protection_is_applied() {
             }
         }
     }
+}
+
+#[test]
+fn report_records_per_pass_stats() {
+    let mut module = tiny_module();
+    let report = Obfuscator::new()
+        .add_protection(Nopper)
+        .obfuscate_with(&mut module, &mut NoProgress)
+        .unwrap();
+
+    let stat = report
+        .stats
+        .iter()
+        .find(|s| s.detail == "nops prepended")
+        .expect("the custom pass's count is recorded");
+    assert_eq!(stat.pass, "nopper", "the stat carries the pass name");
+    assert_eq!(stat.count, 1, "one non-empty body got a nop");
 }

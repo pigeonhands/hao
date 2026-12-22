@@ -52,7 +52,7 @@ pub mod rng;
 mod unique_names;
 
 pub use error::{Error, Result};
-pub use pipeline::Scope;
+pub use pipeline::{PassStat, Scope};
 pub use protections::builtin::BuiltinProtection;
 
 use hao::Module;
@@ -284,7 +284,7 @@ impl Obfuscator {
         if self.mark {
             marker::mark(module)?;
         }
-        let symbols = {
+        let (symbols, stats) = {
             let mut cx = Context::new(module, self.seed, progress);
             let protections: Vec<(&dyn Protection, &Scope)> = self
                 .protections
@@ -292,13 +292,13 @@ impl Obfuscator {
                 .map(|r| (r.protection.as_ref(), &r.scope))
                 .collect();
             pipeline::run_all(&mut cx, &protections)?;
-            cx.symbols
+            (cx.symbols, cx.stats)
         };
         // Every protection injects runtime types with fixed names; a run over
         // already-obfuscated input would inject colliding ones. Make them
         // unique again — a no-op when there was nothing to collide with.
         unique_names::make_top_level_names_unique(module);
-        Ok(Report { symbols })
+        Ok(Report { symbols, stats })
     }
 
     /// Writes `module`, applying any write-side hooks the protections provide
@@ -334,6 +334,9 @@ impl Obfuscator {
 pub struct Report {
     /// Name changes recorded by the rename protection, old to new.
     pub symbols: Vec<Symbol>,
+    /// Per-pass counts each protection reported, in run order (see
+    /// [`PassStat`]). One protection may contribute several entries.
+    pub stats: Vec<PassStat>,
 }
 
 impl Report {
