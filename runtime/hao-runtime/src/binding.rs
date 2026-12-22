@@ -66,10 +66,11 @@
 //! ```
 
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 use crate::math::{Vector2, Vector3};
-use crate::{InvokeArg, MethodHandle, Result, Runtime};
+use crate::{Error, InvokeArg, MethodHandle, Result, Runtime};
 
 /// One managed method, found by type, name and parameter count the first time
 /// it is called and cached after that. Declare these with a `bindings!` macro.
@@ -90,6 +91,10 @@ pub struct Binding {
     // The resolved method itself, for the reflective `invoke` path; separate
     // from `cache` (the native code pointer) since each is resolved on demand.
     method_cache: OnceLock<usize>,
+    // One more than the number of assemblies the runtime had loaded when the
+    // method wasn't found, or 0 when it hasn't been missed. While that many
+    // are loaded it still isn't there.
+    missing_since: AtomicU64,
 }
 
 impl Binding {
@@ -123,6 +128,7 @@ impl Binding {
             params: None,
             cache: OnceLock::new(),
             method_cache: OnceLock::new(),
+            missing_since: AtomicU64::new(0),
         }
     }
 
@@ -182,12 +188,25 @@ impl Binding {
     }
 
     /// The method's native entry point, looked up in the loaded assembly on the
-    /// first call and cached after that. Fails if the method isn't found, or
+    /// first call and cached after that. A method that isn't found is looked
+    /// up again once the runtime has loaded another assembly, not before
+    /// (where the runtime can't say what it has loaded, on every call).
+    /// Fails if the method isn't found, or
     /// (on CoreCLR) if the first lookup happens inside a raw detour; see
     /// [`Runtime::resolve_all`].
     pub fn resolve(&self, rt: &Runtime) -> Result<usize> {
         if let Some(&ptr) = self.cache.get() {
             return Ok(ptr);
+        }
+        // Before the lookup: an assembly that loads during it makes a miss
+        // stale rather than current.
+        let assemblies_loaded = rt.0.assemblies_loaded();
+        let missing_since = self.missing_since.load(Ordering::Relaxed);
+        if missing_since != 0 && assemblies_loaded == Some(missing_since - 1) {
+            return Err(Error::NotFound(format!(
+                "method {}::{} ({} params) in loaded assembly \"{}\"",
+                self.type_name, self.method, self.param_count, self.assembly
+            )));
         }
         tracing::info!(
             "Binding::resolve: {}::{} ({})",
@@ -213,7 +232,12 @@ impl Binding {
                 self.param_count,
             ),
         }
-        .map(|p| p as usize)?;
+        .map(|p| p as usize)
+        .inspect_err(|error| {
+            if let (Error::NotFound(_), Some(loaded)) = (error, assemblies_loaded) {
+                self.missing_since.store(loaded + 1, Ordering::Relaxed);
+            }
+        })?;
         tracing::info!(
             "Binding::resolve: {}::{} -> 0x{:x}",
             self.type_name,

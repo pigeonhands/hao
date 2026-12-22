@@ -4,7 +4,10 @@ use std::{
     collections::HashMap,
     ffi::{c_char, c_int, c_void},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, OnceLock,
+    },
 };
 
 use native::Library;
@@ -91,9 +94,10 @@ struct EnumMethods {
 
 pub(crate) struct Mono {
     _library: Library,
-    // Boxed: the symbol table is large, and `Runtime`'s backend enum would
-    // otherwise carry it inline next to the small CoreCLR variant.
     api: Box<Api>,
+    /// How many assemblies Mono has loaded since this value was made, when the
+    /// library has the hook that counts them.
+    assemblies_loaded: Option<&'static AtomicU64>,
     domain: Ptr,
     images: Mutex<HashMap<String, usize>>,
     enum_methods: OnceLock<EnumMethods>,
@@ -102,6 +106,23 @@ pub(crate) struct Mono {
 // Mono is thread safe once threads are attached, which every call does.
 unsafe impl Send for Mono {}
 unsafe impl Sync for Mono {}
+
+/// Has Mono count the assemblies it loads from here on, if `library` exports
+/// the hook for that. The counter is never freed: the hook can't be removed.
+fn count_assembly_loads(library: &Library) -> Option<&'static AtomicU64> {
+    type InstallAssemblyLoadHook =
+        unsafe extern "C" fn(unsafe extern "C" fn(Ptr, *const AtomicU64), *const AtomicU64);
+    unsafe extern "C" fn assembly_loaded(_assembly: Ptr, counter: *const AtomicU64) {
+        // SAFETY: the counter this hook was installed with, which is leaked.
+        unsafe { &*counter }.fetch_add(1, Ordering::SeqCst);
+    }
+    let install =
+        *unsafe { library.get::<InstallAssemblyLoadHook>("mono_install_assembly_load_hook") }
+            .ok()?;
+    let counter: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
+    unsafe { install(assembly_loaded, counter) };
+    Some(counter)
+}
 
 fn default_library() -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) {
@@ -262,6 +283,7 @@ impl Mono {
         }
         unsafe { attach_to_domain(&api, domain) };
         Ok(Self {
+            assemblies_loaded: count_assembly_loads(&library),
             _library: library,
             api: Box::new(api),
             domain,
@@ -301,6 +323,7 @@ impl Mono {
         }
 
         Ok(Self {
+            assemblies_loaded: count_assembly_loads(&library),
             _library: library,
             api: Box::new(api),
             domain,
@@ -955,6 +978,11 @@ fn params_match(actual: &[String], leading: &[&str]) -> bool {
 }
 
 impl crate::backend::RuntimeBackend for Mono {
+    fn assemblies_loaded(&self) -> Option<u64> {
+        self.assemblies_loaded
+            .map(|counter| counter.load(Ordering::SeqCst))
+    }
+
     fn backend(&self) -> crate::Backend {
         crate::Backend::Mono
     }

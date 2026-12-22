@@ -7,14 +7,17 @@
 mod host;
 mod invoke;
 mod lookup;
+mod method_cache;
 mod objects;
 
 use std::{
-    collections::HashMap,
     ffi::{c_char, c_void},
     path::Path,
     ptr,
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    },
 };
 
 pub use hao::dotnet::module::resolver::find_dotnet_root;
@@ -22,7 +25,7 @@ use native::Library;
 
 pub use host::CoreClrOptions;
 use host::{coreclr_name, CreateDelegate, Framework, Host};
-use lookup::MethodKey;
+use method_cache::MethodCache;
 
 use crate::error::{Error, Result};
 use crate::math::{Vector2, Vector3};
@@ -81,6 +84,7 @@ type GetTypeNames = unsafe extern "system" fn(*const CharT) -> *mut CharT;
 type GetMethodNames = unsafe extern "system" fn(*const CharT, *const CharT) -> *mut CharT;
 type SuppressGC = unsafe extern "system" fn(i64) -> i64;
 type ResumeGC = unsafe extern "system" fn();
+type WatchAssemblyLoads = unsafe extern "system" fn(*const AtomicU64);
 
 /// `GetFunctionPointer`'s sentinel for a `[UnmanagedCallersOnly]` method.
 const UNMANAGED_CALLERS_ONLY: *const CharT = usize::MAX as *const CharT;
@@ -112,6 +116,10 @@ struct CooperativeHelpers {
 
 /// The `Hao.Loader` helpers, built and loaded on first use.
 struct Loader {
+    /// How many assemblies the runtime has loaded since the loader came up,
+    /// counted by the loader's `AssemblyLoad` handler. It outlives this value:
+    /// the handler stays subscribed.
+    assemblies_loaded: &'static AtomicU64,
     load_from: LoadFrom,
     get_method: GetMethod,
     get_method_from_loaded: GetMethodFromLoaded,
@@ -161,9 +169,8 @@ pub(crate) struct CoreClr {
     // `Hao.Loader::FreeHandle`, JIT-compiled and cached on first use.
     free_handle: OnceLock<usize>,
     // Native entry points found by the loader's reflection lookups. A prepared
-    // method's entry point doesn't change, so each lookup runs once; failures
-    // aren't cached (the assembly may load later).
-    methods: Mutex<HashMap<MethodKey, usize>>,
+    // method's entry point doesn't change, so each lookup runs once.
+    methods: MethodCache,
     #[cfg(target_arch = "x86_64")]
     hook_targets: OnceLock<crate::hook::TargetLookup>,
 }
@@ -189,7 +196,7 @@ impl CoreClr {
             alloc_string: OnceLock::new(),
             cooperative: OnceLock::new(),
             free_handle: OnceLock::new(),
-            methods: Mutex::new(HashMap::new()),
+            methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
             _coreclr: Some(coreclr),
@@ -223,7 +230,7 @@ impl CoreClr {
             alloc_string: OnceLock::new(),
             cooperative: OnceLock::new(),
             free_handle: OnceLock::new(),
-            methods: Mutex::new(HashMap::new()),
+            methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
             hook_targets: OnceLock::new(),
             _coreclr: None,
@@ -263,8 +270,16 @@ impl CoreClr {
             self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "GetMethodNames")?;
         let suppress_gc = self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "SuppressGC")?;
         let resume_gc = self.function_pointer(LOADER_ASSEMBLY, "Hao.Loader", "ResumeGC")?;
+        let assemblies_loaded: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
+        let watch_assembly_loads = helper("WatchAssemblyLoads")?;
+        unsafe {
+            std::mem::transmute::<*const c_void, WatchAssemblyLoads>(watch_assembly_loads)(
+                assemblies_loaded,
+            )
+        };
         let loader = unsafe {
             Loader {
+                assemblies_loaded,
                 load_from: std::mem::transmute::<*const c_void, LoadFrom>(load_from),
                 get_method: std::mem::transmute::<*const c_void, GetMethod>(get_method),
                 get_method_from_loaded: std::mem::transmute::<*const c_void, GetMethodFromLoaded>(
@@ -451,6 +466,13 @@ unsafe fn free_cotask(ptr: *mut c_void) {
 }
 
 impl crate::backend::RuntimeBackend for CoreClr {
+    fn assemblies_loaded(&self) -> Option<u64> {
+        // Counted from when the loader comes up; nothing is looked up without it.
+        self.loader
+            .get()
+            .map(|loader| loader.assemblies_loaded.load(Ordering::SeqCst))
+    }
+
     fn backend(&self) -> crate::Backend {
         crate::Backend::CoreClr
     }

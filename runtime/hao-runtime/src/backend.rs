@@ -203,6 +203,13 @@ pub(crate) trait RuntimeBackend: Send + Sync {
         Err(self.unsupported("free_object_handle"))
     }
 
+    /// How many assemblies the runtime has loaded since this backend began
+    /// counting, when it can count them. While the number stands, a lookup
+    /// that found nothing would find nothing again.
+    fn assemblies_loaded(&self) -> Option<u64> {
+        None
+    }
+
     /// This backend as CoreCLR, whose invoke helpers and hooks have no
     /// counterpart elsewhere.
     #[cfg(feature = "coreclr")]

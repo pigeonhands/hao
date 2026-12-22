@@ -234,3 +234,37 @@ fn loader_enumerate_with_generic_list_jits() {
     let runtime = Runtime::coreclr().unwrap();
     runtime.warm_enumerate().unwrap();
 }
+
+/// A lookup that found nothing is answered from memory until the runtime
+/// loads another assembly; it has to be looked up again after that.
+#[test]
+fn a_method_missing_before_its_assembly_loads_is_found_after() {
+    if hao_runtime::find_dotnet_root().is_none() {
+        eprintln!("skipping: .NET is not installed");
+        return;
+    }
+    let runtime = Runtime::coreclr().unwrap();
+    let name = "LoadedLater";
+    let find = || runtime.find_method_from_loaded(name, "Native.Exports", "Add", 2);
+    for _ in 0..3 {
+        assert!(matches!(find(), Err(hao_runtime::Error::NotFound(_))));
+    }
+    runtime
+        .load_assembly_bytes(
+            name,
+            &exports_assembly(name, TargetRuntime::NetCoreImplementation(8)),
+        )
+        .unwrap();
+    find().expect("the method is there once its assembly is loaded");
+    // The method that still isn't there stays missing across further loads.
+    let missing = || runtime.find_method_from_loaded(name, "Native.Exports", "Subtract", 2);
+    assert!(missing().is_err());
+    let other = "LoadedLaterStill";
+    runtime
+        .load_assembly_bytes(
+            other,
+            &exports_assembly(other, TargetRuntime::NetCoreImplementation(8)),
+        )
+        .unwrap();
+    assert!(missing().is_err());
+}

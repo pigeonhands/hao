@@ -1,46 +1,17 @@
 //! Method lookups through the loader's reflection helpers, cached by name.
+//!
+//! A lookup that finds nothing is remembered until the runtime loads another
+//! assembly. A type added later to an assembly that is already loaded (a
+//! dynamic assembly still being built) isn't noticed until then.
 
 use std::ffi::c_void;
 
-use super::{wide, CoreClr};
+use super::{
+    method_cache::{MethodLookup, MethodQuery},
+    wide, CoreClr,
+};
+use crate::backend::RuntimeBackend;
 use crate::error::{Error, Result};
-
-/// Which loader helper resolved a method, part of a [`MethodKey`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum MethodLookup {
-    /// `GetMethod`: `Type.GetType` by assembly-qualified name.
-    ByTypeName,
-    /// `GetMethodFromLoaded`: the type from the loaded assembly, method by name.
-    FromLoaded,
-    /// `FindMethodFromLoaded`: by name, parameter count and leading parameter
-    /// types.
-    ByArity { param_count: i32 },
-}
-
-/// A method lookup whose native entry point is cached in
-/// [`CoreClr::methods`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct MethodKey {
-    lookup: MethodLookup,
-    assembly: String,
-    type_name: String,
-    method: String,
-    /// The leading parameter types a `ByArity` lookup asks for, as
-    /// [`joined_type_names`] spells them; empty for none.
-    leading_parameter_types: String,
-}
-
-impl MethodKey {
-    fn new(lookup: MethodLookup, assembly: &str, type_name: &str, method: &str) -> Self {
-        Self {
-            lookup,
-            assembly: assembly.to_string(),
-            type_name: type_name.to_string(),
-            method: method.to_string(),
-            leading_parameter_types: String::new(),
-        }
-    }
-}
 
 /// The list of parameter types `FindMethodFromLoaded` compares against: each
 /// type's full name followed by a newline, with C# aliases spelled out.
@@ -63,19 +34,27 @@ impl CoreClr {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        let key = MethodKey::new(MethodLookup::ByTypeName, assembly, type_name, method);
-        self.cached_method(key, || {
-            let full_name = wide(&format!("{}, {}", type_name, assembly));
-            let name = wide(method);
-            let pointer = unsafe { (self.loader()?.get_method)(full_name.as_ptr(), name.as_ptr()) };
-            if pointer.is_null() {
-                return Err(Error::NotFound(format!(
+        let query = MethodQuery {
+            lookup: MethodLookup::ByTypeName,
+            assembly,
+            type_name,
+            method,
+            leading_parameter_types: "",
+        };
+        self.cached_method(
+            query,
+            || {
+                let full_name = wide(&format!("{}, {}", type_name, assembly));
+                let name = wide(method);
+                Ok(unsafe { (self.loader()?.get_method)(full_name.as_ptr(), name.as_ptr()) })
+            },
+            || {
+                Error::NotFound(format!(
                     "method {}::{} (is it a unique static method?)",
                     type_name, method
-                )));
-            }
-            Ok(pointer)
-        })
+                ))
+            },
+        )
     }
 
     /// Like [`method_pointer`](Self::method_pointer), but finds the type by
@@ -89,26 +68,34 @@ impl CoreClr {
         type_name: &str,
         method: &str,
     ) -> Result<*const c_void> {
-        let key = MethodKey::new(MethodLookup::FromLoaded, assembly, type_name, method);
-        self.cached_method(key, || {
-            let type_name_w = wide(type_name);
-            let method_w = wide(method);
-            let asm_w = wide(assembly);
-            let pointer = unsafe {
-                (self.loader()?.get_method_from_loaded)(
-                    type_name_w.as_ptr(),
-                    method_w.as_ptr(),
-                    asm_w.as_ptr(),
-                )
-            };
-            if pointer.is_null() {
-                return Err(Error::NotFound(format!(
+        let query = MethodQuery {
+            lookup: MethodLookup::FromLoaded,
+            assembly,
+            type_name,
+            method,
+            leading_parameter_types: "",
+        };
+        self.cached_method(
+            query,
+            || {
+                let type_name_w = wide(type_name);
+                let method_w = wide(method);
+                let asm_w = wide(assembly);
+                Ok(unsafe {
+                    (self.loader()?.get_method_from_loaded)(
+                        type_name_w.as_ptr(),
+                        method_w.as_ptr(),
+                        asm_w.as_ptr(),
+                    )
+                })
+            },
+            || {
+                Error::NotFound(format!(
                     "method {}::{} in loaded assembly \"{}\"",
                     type_name, method, assembly
-                )));
-            }
-            Ok(pointer)
-        })
+                ))
+            },
+        )
     }
 
     /// Like [`method_pointer_from_loaded`](Self::method_pointer_from_loaded)
@@ -125,57 +112,53 @@ impl CoreClr {
         leading_parameter_types: &[&str],
     ) -> Result<*const c_void> {
         let leading = joined_type_names(leading_parameter_types);
-        let key = MethodKey {
-            leading_parameter_types: leading.clone(),
-            ..MethodKey::new(
-                MethodLookup::ByArity { param_count },
-                assembly,
-                type_name,
-                method,
-            )
+        let query = MethodQuery {
+            lookup: MethodLookup::ByArity { param_count },
+            assembly,
+            type_name,
+            method,
+            leading_parameter_types: &leading,
         };
-        self.cached_method(key, || {
-            let type_name_w = wide(type_name);
-            let method_w = wide(method);
-            let asm_w = wide(assembly);
-            let leading_w = (!leading.is_empty()).then(|| wide(&leading));
-            let pointer = unsafe {
-                (self.loader()?.find_method_from_loaded)(
-                    type_name_w.as_ptr(),
-                    method_w.as_ptr(),
-                    asm_w.as_ptr(),
-                    param_count,
-                    leading_w.as_ref().map_or(std::ptr::null(), |w| w.as_ptr()),
-                )
-            };
-            if pointer.is_null() {
-                return Err(Error::NotFound(format!(
+        self.cached_method(
+            query,
+            || {
+                let type_name_w = wide(type_name);
+                let method_w = wide(method);
+                let asm_w = wide(assembly);
+                let leading_w = (!leading.is_empty()).then(|| wide(&leading));
+                Ok(unsafe {
+                    (self.loader()?.find_method_from_loaded)(
+                        type_name_w.as_ptr(),
+                        method_w.as_ptr(),
+                        asm_w.as_ptr(),
+                        param_count,
+                        leading_w.as_ref().map_or(std::ptr::null(), |w| w.as_ptr()),
+                    )
+                })
+            },
+            || {
+                Error::NotFound(format!(
                     "method {}::{}({} params; {}) in loaded assembly \"{}\"",
                     type_name,
                     method,
                     param_count,
                     leading_parameter_types.join(", "),
                     assembly
-                )));
-            }
-            Ok(pointer)
-        })
+                ))
+            },
+        )
     }
 
-    /// The entry point cached under `key`, or `lookup`'s result, cached when
-    /// it succeeds. The lock isn't held during `lookup`, which runs managed
-    /// code; two threads may both look up a new key, with the same result.
+    /// The entry point `query` names, from the cache or from `lookup` (null
+    /// for a method that isn't there, which `missing` describes).
     fn cached_method(
         &self,
-        key: MethodKey,
+        query: MethodQuery<'_>,
         lookup: impl FnOnce() -> Result<*const c_void>,
+        missing: impl FnOnce() -> Error,
     ) -> Result<*const c_void> {
-        let methods = || self.methods.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(&pointer) = methods().get(&key) {
-            return Ok(pointer as *const c_void);
-        }
-        let pointer = lookup()?;
-        methods().insert(key, pointer as usize);
-        Ok(pointer)
+        let assemblies_loaded = || RuntimeBackend::assemblies_loaded(self);
+        self.methods
+            .get_or_lookup(query, assemblies_loaded, lookup, missing)
     }
 }

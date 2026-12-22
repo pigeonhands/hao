@@ -12,8 +12,8 @@
 
 use hao::prelude::well_known::{
     AppDomainMethod, AssemblyMethod, AssemblyNameMethod, BindingFlags, ExceptionMethod, GcMethod,
-    IEnumerableMethod, IEnumeratorMethod, ListTMethod, MarshalMethod, MemberInfoMethod,
-    MethodBaseMethod, ObjectMethod, ParameterInfoMethod, RuntimeHelpersMethod,
+    IEnumerableMethod, IEnumeratorMethod, InterlockedMethod, ListTMethod, MarshalMethod,
+    MemberInfoMethod, MethodBaseMethod, ObjectMethod, ParameterInfoMethod, RuntimeHelpersMethod,
     RuntimeMethodHandleMethod, StringMethod, SystemCollectionsGenericType, SystemCollectionsType,
     SystemReflectionType, SystemRuntimeInteropServicesType, SystemType, TypeMethod,
 };
@@ -299,6 +299,79 @@ impl HelperImports {
             to_cotask: module.import_well_known_method(MarshalMethod::StringToCoTaskMemUni)?,
         })
     }
+}
+
+/// Adds what counts assembly loads into a native counter:
+///
+/// ```csharp
+/// public static nint LoadCounter;
+///
+/// static void OnAssemblyLoad(object sender, AssemblyLoadEventArgs args)
+///     => Interlocked.Increment(ref *(long*)LoadCounter);
+///
+/// [UnmanagedCallersOnly]
+/// public static void WatchAssemblyLoads(nint counter) {
+///     LoadCounter = counter;
+///     AppDomain.CurrentDomain.AssemblyLoad += OnAssemblyLoad;
+/// }
+/// ```
+///
+/// The event is raised for every assembly, whichever load context takes it.
+fn add_assembly_load_watch(
+    module: &mut Module,
+    loader: &hao::dotnet::entries::Entry<TypeDef>,
+    unmanaged_callers_only: CustomAttributeCtor,
+) -> hao::error::Result<()> {
+    let handler_type = module.corlib_type("System.AssemblyLoadEventHandler")?;
+    let event_args = module.corlib_type("System.AssemblyLoadEventArgs")?;
+    let handler_constructor = module.import_corlib_method(
+        "System.AssemblyLoadEventHandler",
+        ".ctor",
+        MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::OBJECT, TypeSig::NATIVE_INT]),
+    )?;
+    let subscribe = module.import_corlib_method(
+        SystemType::AppDomain,
+        "add_AssemblyLoad",
+        MethodSig::new_instance(TypeSig::VOID, vec![TypeSig::Class(handler_type)]),
+    )?;
+    let current_domain = module.import_well_known_method(AppDomainMethod::GetCurrentDomain)?;
+    let increment = module.import_well_known_method(InterlockedMethod::IncrementI64)?;
+
+    let counter = loader.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "LoadCounter",
+        FieldSig::new(TypeSig::NATIVE_INT),
+    ));
+    let on_load = loader.add_method(
+        Method::public_static(
+            "OnAssemblyLoad",
+            MethodSig::new_static(
+                TypeSig::VOID,
+                vec![TypeSig::OBJECT, TypeSig::Class(event_args)],
+            ),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldsfld(counter.clone()).call(increment).pop().ret();
+        })),
+    );
+    loader.add_method(
+        Method::public_static(
+            "WatchAssemblyLoads",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::NATIVE_INT]),
+        )
+        .with_attribute(unmanaged_callers_only)
+        .with_body(Emitter::build(|e| {
+            e.ldarg(0)
+                .stsfld(counter.clone())
+                .call(current_domain)
+                .ldnull()
+                .ldftn(on_load.clone())
+                .newobj(handler_constructor)
+                .callvirt(subscribe)
+                .ret();
+        })),
+    );
+    Ok(())
 }
 
 /// `public struct Hao.<name> { public float F0, F1, …; }`: a value type with
@@ -791,6 +864,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     .ret();
             })),
         );
+        add_assembly_load_watch(&mut module, &loader, unmanaged_callers_only.clone())?;
         module.write()
     };
     build().map_err(|e| Error::Other(format!("could not build the loader assembly: {}", e)))

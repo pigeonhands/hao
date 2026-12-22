@@ -254,6 +254,20 @@ fn strings_cross_in_both_directions() {
 
 /// Whether the calling thread is attached to Mono: `mono_domain_get` is null
 /// on a thread Mono doesn't know.
+#[test]
+fn a_binding_missing_before_its_assembly_loads_resolves_after() {
+    let Some(runtime) = mono() else { return };
+    static ADD: hao_runtime::Binding =
+        unsafe { hao_runtime::Binding::new("MonoLoadedLater", "Native.Exports", "Add", 2) };
+    for _ in 0..3 {
+        assert!(ADD.resolve(&runtime).is_err());
+    }
+    runtime
+        .load_assembly_bytes("MonoLoadedLater", &exports_assembly("MonoLoadedLater"))
+        .unwrap();
+    assert_eq!(ADD.call2(&runtime, 40, 2).unwrap(), 42);
+}
+
 fn thread_is_attached() -> bool {
     let mono = native::Library::loaded("libmonosgen-2.0.so.1")
         .or_else(|_| native::Library::loaded("libmonosgen-2.0.so"))
