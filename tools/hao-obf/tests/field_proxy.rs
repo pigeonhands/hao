@@ -309,3 +309,95 @@ fn prefixed_field_access_is_not_proxied() {
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), "5\n");
 }
+
+/// Several sites performing the same (field, access) share one generated proxy
+/// rather than each getting its own, and the program still prints the right sum.
+#[test]
+fn repeated_access_shares_one_proxy() {
+    let mut module = Module::new("Dedup", ModuleKind::Console, TargetRuntime::NetCore(9));
+    module.add_assembly_ref((
+        WellKnownModule::SystemConsole,
+        Version {
+            major: 9,
+            ..Default::default()
+        },
+    ));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let console = module
+        .import_type_from("System.Console", SystemType::Console)
+        .unwrap();
+    let write_line = module
+        .import_method_on(
+            &console,
+            "WriteLine",
+            MethodSig::new_static(TypeSig::VOID, vec![TypeSig::INT32]),
+        )
+        .unwrap();
+    let program = module.add_type(TypeDef::new(
+        TypeAttributes::Public | TypeAttributes::Abstract | TypeAttributes::Sealed,
+        "App",
+        "Program",
+        Some(object),
+    ));
+    let n = program.add_field(Field::new(
+        FieldFlags::Public | FieldFlags::Static,
+        "N",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    // Main: N = 7; Console.WriteLine(N + N + N);  (three ldsfld of the same field)
+    let main = program.add_method(
+        Method::new(
+            MethodFlags::Public | MethodFlags::Static | MethodFlags::HideBySig,
+            "Main",
+            MethodSig::new_static(TypeSig::VOID, vec![]),
+        )
+        .with_body(Emitter::build(|e| {
+            e.ldc_i4(7).stsfld(n.clone());
+            e.ldsfld(n.clone()).ldsfld(n.clone()).op(OpCode::Add);
+            e.ldsfld(n.clone()).op(OpCode::Add);
+            e.emit(Instruction::call(write_line));
+            e.ret();
+        })),
+    );
+    module.entry_point = Some(main);
+
+    Obfuscator::new()
+        .add_protection(FieldProxy::new())
+        .obfuscate(&mut module)
+        .unwrap();
+
+    // One store proxy and one load proxy — the three loads share the load proxy.
+    assert_eq!(
+        proxy_method_count(&module),
+        2,
+        "the repeated load reuses a single proxy"
+    );
+    let load_proxy = module
+        .all_methods()
+        .into_iter()
+        .find(|m| m.get().name.starts_with("get_"))
+        .expect("a load proxy");
+    let main = module.find_method("App.Program", "Main").unwrap();
+    let calls = main
+        .get()
+        .body
+        .as_ref()
+        .unwrap()
+        .instructions
+        .iter()
+        .filter(|i| matches!(&i.operand, Operand::Token(t) if t == &MemberToken::from(load_proxy.clone())))
+        .count();
+    assert_eq!(calls, 3, "all three loads call the one shared proxy");
+
+    let data = module.write().expect("write");
+    let Ok(output) = hao::testing::run_under_dotnet(&data, "Dedup") else {
+        eprintln!("skipping run: dotnet not installed");
+        return;
+    };
+    assert!(
+        output.status.success(),
+        "dedup exe failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "21\n");
+}

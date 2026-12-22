@@ -13,12 +13,17 @@
 //! address cases). External fields (`MemberRef`) and fields on generic types
 //! are left unchanged — follow-ups, not correctness gaps.
 //!
-//! Each proxy is a `static` method emitted **into the field's own declaring
-//! type**, not a shared holder, so it keeps the field's accessibility: a proxy
-//! for a private field is a member of the same type and may read/write it. The
+//! One proxy is generated per (field, access kind) and reused across every site
+//! that performs it — the forwarders would otherwise be byte-identical, and a
+//! run of identical generated accessors is itself a tell. Each proxy is a
+//! `static` method emitted **into the field's own declaring type**, not a shared
+//! holder, so it keeps the field's accessibility: a proxy for a private field is
+//! a member of the same type and may read/write it. The
 //! call site becomes a plain `call` to that static method, and the stack shapes
 //! line up: `ldsfld` → `get_N()`; `stsfld v` → `set_N(v)`; `ldfld` (stack
 //! `obj`) → `get_N(obj)`; `stfld` (stack `obj, v`) → `set_N(obj, v)`.
+
+use std::collections::HashMap;
 
 use hao::prelude::*;
 
@@ -38,7 +43,7 @@ impl FieldProxy {
 }
 
 /// Which field access a site performs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Access {
     /// `ldsfld`: push the static field's value.
     LoadStatic,
@@ -88,6 +93,9 @@ impl Protection for FieldProxy {
         "field-proxy"
     }
 
+    // `Entry<Field>` keys hash/compare by pointer identity, so their interior
+    // mutability (the atomic rid) is irrelevant to the cache map.
+    #[allow(clippy::mutable_key_type)]
     fn run(&self, cx: &mut Context<'_>) -> Result<()> {
         // Collect from a snapshot, so injected proxies are never themselves
         // proxied.
@@ -116,8 +124,22 @@ impl Protection for FieldProxy {
             return Ok(());
         }
 
-        for (n, site) in sites.into_iter().enumerate() {
-            let proxy = make_proxy(n, &site);
+        // One proxy per (field, access kind), reused across every site that
+        // performs that access: all such sites would get a byte-identical
+        // forwarder, and a run of identical generated getters is itself an
+        // obfuscation tell, so a single shared accessor reads more like ordinary
+        // code without making the forwarder any easier to see through.
+        let mut proxies: HashMap<(Entry<Field>, Access), Entry<Method>> = HashMap::new();
+        let mut next = 0usize;
+        for site in sites {
+            let proxy = proxies
+                .entry((site.field.clone(), site.access))
+                .or_insert_with(|| {
+                    let proxy = make_proxy(next, &site);
+                    next += 1;
+                    proxy
+                })
+                .clone();
             let mut md = site.method.get_mut();
             if let Some(body) = md.body.as_mut() {
                 let instr = &mut body.instructions[site.index];
