@@ -30,14 +30,39 @@ impl Entry<Method> {
     /// panic (or, with the `sync` feature, deadlock on the same thread). A
     /// re-entrant `edit_body` on the same method therefore observes no body
     /// (returns `None`) rather than deadlocking.
+    ///
+    /// If `f` panics, the body goes back as `f` left it.
     pub fn edit_body<R>(
         &self,
         f: impl FnOnce(&mut crate::dotnet::il::MethodBody) -> R,
     ) -> Option<R> {
-        let mut body = self.get_mut().body.take()?;
-        let r = f(&mut body);
-        self.get_mut().body = Some(body);
+        let mut taken = TakenBody {
+            method: self,
+            body: Some(self.get_mut().body.take()?),
+        };
+        let r = f(taken.body.as_mut()?);
+        self.get_mut().body = taken.body.take();
         Some(r)
+    }
+}
+
+/// A body taken out of its method by [`Entry::edit_body`], put back on drop
+/// if the edit unwound before returning it.
+struct TakenBody<'a> {
+    method: &'a Entry<Method>,
+    body: Option<crate::dotnet::il::MethodBody>,
+}
+
+impl Drop for TakenBody<'_> {
+    fn drop(&mut self) {
+        let Some(body) = self.body.take() else {
+            return;
+        };
+        // Unwinding: a method still borrowed further up the stack keeps its
+        // empty body rather than turning the panic into an abort.
+        if let Some(mut method) = self.method.try_get_mut() {
+            method.body = Some(body);
+        }
     }
 }
 #[cfg(test)]
@@ -52,6 +77,25 @@ mod tests {
     /// `get()`s the method. Holding the borrow across the callback made that
     /// re-entrant `get()` panic (`already mutably borrowed`) or, under `sync`,
     /// deadlock; this is the regression guard for that fix.
+    #[test]
+    fn edit_body_puts_the_body_back_when_the_callback_panics() {
+        let method = Entry::new(
+            Method::public_static("Panics", MethodSig::new_static(TypeSig::VOID, vec![]))
+                .with_body(Emitter::build(|e| {
+                    e.ret();
+                })),
+        );
+        let editing = method.clone();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            editing.edit_body(|body| {
+                body.instructions.clear();
+                panic!("the edit failed part way");
+            })
+        }));
+        assert!(outcome.is_err());
+        assert!(method.get().body.is_some());
+    }
+
     #[test]
     fn edit_body_allows_a_reentrant_get_of_the_same_method() {
         let method = Entry::new(
