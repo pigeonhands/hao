@@ -135,7 +135,8 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Ldsfld => {
-            let Some(field) = static_field_operand(insn, generics, caches) else {
+            let Some(field) = static_field_operand(insn, generics, caches, opts.host.external)
+            else {
                 // A static of another assembly: the intrinsics answer for a
                 // catalog field; any other reads as unknown.
                 let Operand::Token(token) = &insn.operand else {
@@ -168,7 +169,7 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Ldsflda => {
-            let field = static_field_operand(insn, generics, caches)?;
+            let field = static_field_operand(insn, generics, caches, opts.host.external)?;
             if let TypeInit::Threw(exception) = init_owner(
                 &field,
                 &mut RunCtx::new(opts, statics, report, caches),
@@ -181,7 +182,7 @@ pub(super) fn builtin_step_inner(
         }
         OpCode::Stsfld => {
             let value = emu.pop().value_copy();
-            let field = static_field_operand(insn, generics, caches)?;
+            let field = static_field_operand(insn, generics, caches, opts.host.external)?;
             if let TypeInit::Threw(exception) = init_owner(
                 &field,
                 &mut RunCtx::new(opts, statics, report, caches),
@@ -195,7 +196,7 @@ pub(super) fn builtin_step_inner(
         // Instance-field read/write on a modeled object (or a value-type
         // array element accessed through its `ldelema` pointer).
         OpCode::Ldfld => {
-            let field = caches.field_operand(insn)?;
+            let field = caches.field_operand(insn, opts.host.external)?;
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
             let value = obj.borrow().load(&field);
@@ -203,7 +204,7 @@ pub(super) fn builtin_step_inner(
             pc + 1
         }
         OpCode::Stfld => {
-            let field = caches.field_operand(insn)?;
+            let field = caches.field_operand(insn, opts.host.external)?;
             let value = emu.pop().value_copy();
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
@@ -213,7 +214,7 @@ pub(super) fn builtin_step_inner(
         // `ldflda` — the address of a field, as a FieldRef pointer. Used to
         // access a value-type struct field in place or pass a field by ref.
         OpCode::Ldflda => {
-            let field = caches.field_operand(insn)?;
+            let field = caches.field_operand(insn, opts.host.external)?;
             let receiver = emu.pop();
             let obj = field_receiver(receiver, &field, emu)?;
             emu.push(Value::FieldRef(obj, field));
@@ -337,7 +338,7 @@ pub(super) fn builtin_step_inner(
                     return step;
                 }
             }
-            if caches.callee(token).is_some() {
+            if caches.callee(token, opts.host.external).is_some() {
                 match construct(
                     insn,
                     emu,
@@ -415,7 +416,7 @@ pub(super) fn builtin_step_inner(
             let Operand::Token(token) = &insn.operand else {
                 return None;
             };
-            let method = caches.callee(token)?;
+            let method = caches.callee(token, opts.host.external)?;
             for arg in emu.args().to_vec() {
                 emu.push(arg);
             }

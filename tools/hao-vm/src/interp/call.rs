@@ -20,8 +20,9 @@ pub(super) fn static_field_operand(
     insn: &Instruction,
     generics: &Instantiation,
     caches: &mut RunCaches,
+    external: Option<&dyn ExternalModules>,
 ) -> Option<StaticField> {
-    let field = caches.field_operand(insn)?;
+    let field = caches.field_operand(insn, external)?;
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
@@ -361,7 +362,7 @@ fn construct_object(
     let Operand::Token(token) = &insn.operand else {
         return None;
     };
-    let ctor = run.caches.callee(token)?;
+    let ctor = run.caches.callee(token, run.opts.host.external)?;
     // Borrow the ctor's body for the nested `run` instead of deep-cloning it.
     let m = ctor.get();
     if m.is_static() {

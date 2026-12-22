@@ -100,9 +100,10 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
             return step;
         }
     }
-    match caches.callee(token) {
-        // An in-module method: interpret its body recursively,
-        // sharing the static store (so a cctor can run a decoder).
+    match caches.callee(token, opts.host.external) {
+        // A method with IL to run, of the module or one the external hook
+        // found: interpret its body recursively, sharing the static store
+        // (so a cctor can run a decoder).
         Some(method) => {
             let site = CallSite::of(token, &method, emu, generics);
             let result = invoke(

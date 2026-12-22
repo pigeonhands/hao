@@ -382,6 +382,52 @@ pure marshalling (no I/O, any target), `call.native_function()` marshals and bin
 and `value_from_native(&ret)` marshals a return value back. `call_native` / `native_function` need
 `x86`/`x86_64`, where `native` can generate call stubs.
 
+## Code of other assemblies
+
+A call into another assembly (a game engine, a library) is an unmodeled call by default: its
+arguments are consumed and its result is `Unknown`, and it stops the run when an argument is an
+object it could change. Set `ExternalModules` on the `Host` and the run finds that method's
+definition and interprets its IL, as it does the module's own. The same goes for the fields of
+another assembly's types, and for a class deriving from one: its base constructor runs.
+
+`LoadedDependencies` resolves through the dependencies hao loaded for the module. Load them with
+their method bodies:
+
+```rust,no_run
+use std::path::Path;
+
+use hao::dotnet::module::resolver::PathAssemblyResolver;
+use hao::dotnet::module::ModuleLoadOptions;
+use hao::Module;
+use hao_vm::{Host, LoadedDependencies, VmOptions};
+
+fn load(assembly: &Path, game_dir: &Path) -> hao::error::Result<Module> {
+    let module = Module::from_path_no_resolve(assembly)?;
+    let mut resolver =
+        PathAssemblyResolver::for_game(game_dir).with_load_options(ModuleLoadOptions::default());
+    module.load_dependencies(&mut resolver)?;
+    Ok(module)
+}
+
+let options = VmOptions {
+    host: Host { external: Some(&LoadedDependencies::LIBRARIES), ..Host::default() },
+    ..VmOptions::default()
+};
+```
+
+- The catalog's models come first: a BCL member the interpreter models keeps its model.
+- `LoadedDependencies::LIBRARIES` leaves the base class library to the models. The BCL's own IL
+  reads fields the modeled values don't have (a string's `_firstChar`) and leans on runtime
+  internals, so running it mostly stops where an unmodeled call would have carried on.
+  `LoadedDependencies::ALL` runs it anyway.
+- A method with no IL (an internal call, an abstract method) stays an unmodeled call. A P/Invoke
+  goes to the `ExternHandler`, as one in the module does.
+- Engine code that reaches native code stops there. A run that used to pass over an engine call
+  with an `Unknown` result may now stop inside the engine instead.
+
+Implement `ExternalModules` yourself to choose which assemblies run, or to answer from modules
+loaded some other way.
+
 ## Objects
 
 The interpreter models in-module reference types: `newobj` allocates an instance and runs
@@ -851,7 +897,8 @@ Runnable, each building its module in memory with `hao`:
   assembly on default arguments, sandboxed, and rank why runs stop: a measured list of what to
   model next. An abstract type's methods run on a concrete subclass, and a throw that goes away
   when the inputs are `Unknown` is listed apart, as caused by the made-up inputs.
-  `--method Type::Name` prints one method's report.
+  `--method Type::Name` prints one method's report. `--game-dir <dir>` loads the assembly's
+  dependencies from a game's install directory and runs their code too.
 - `cargo run -p hao-vm --example objects` — construct, mutate and read an in-module object.
 - `cargo run -p hao-vm --example capabilities` — sandbox by disabling opcodes, override/trace an
   opcode, and resolve a P/Invoke through an `ExternHandler` (add `--features native` to see
@@ -868,6 +915,7 @@ Runnable, each building its module in memory with `hao`:
 | `interp`     | the concrete, control-flow-following interpreter                      |
 | `vm`         | the `Vm` of per-opcode handles — sandbox, override, trace             |
 | `pinvoke`    | the `ExternHandler` hook for native (`[DllImport]`) calls             |
+| `external`   | the `ExternalModules` hook that runs the code of other assemblies     |
 | `purity`     | strict pure runs: stop on unmodeled calls, effects, environment reads |
 | `intrinsics` | the BCL methods modeled directly — the extension point for new support |
 | `opcodes`    | opcode classification driving interpretability                        |

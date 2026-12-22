@@ -5,9 +5,7 @@ use std::collections::{HashMap, HashSet};
 use hao::dotnet::entries::{Entry, Field, TypeDef};
 use hao::dotnet::signature::TypeSig;
 
-use crate::interp::{
-    is_interpretable_with_statics, run_initializer, InitOutcome, Instantiation, RunCtx,
-};
+use crate::interp::{interpretable, run_initializer, InitOutcome, Instantiation, RunCtx};
 use hao::prelude::well_known::SystemType;
 
 use crate::intrinsics::exceptions;
@@ -296,7 +294,11 @@ pub(crate) fn ensure_init(
     // run clones lazily only under a debugger, and its own re-borrow of this
     // cctor is a shared borrow that coexists with this one.
     let m = cctor.get();
-    let Some(body) = m.body.as_ref().filter(|b| is_interpretable_with_statics(b)) else {
+    let Some(body) = m
+        .body
+        .as_ref()
+        .filter(|b| interpretable(b, true, run.opts.host.external))
+    else {
         statics.mark_failed_in(ty, type_args, InitFailure::Stopped);
         return TypeInit::Ready;
     };

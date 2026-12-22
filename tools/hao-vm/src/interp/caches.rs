@@ -14,6 +14,7 @@ use hao::prelude::well_known::WellKnownMethod;
 
 use super::call::field_of;
 use super::{callee_method, unmodeled_callee_of, Instantiation, VmReport};
+use crate::external::ExternalModules;
 
 /// The receiver type a `callvirt` was dispatched on (with its type
 /// arguments) and the method token it named.
@@ -33,6 +34,18 @@ pub(crate) struct RunCaches {
     unmodeled: HashSet<MemberToken>,
 }
 
+/// The method `external` finds for `token`, when a call of it can be made:
+/// it has IL, or is a P/Invoke the extern hook answers for. Any other (an
+/// internal call, an abstract method) stays an unmodeled call.
+fn external_callee(token: &MemberToken, external: &dyn ExternalModules) -> Option<Entry<Method>> {
+    let method = external.method(token)?;
+    let callable = {
+        let method = method.get();
+        method.body.is_some() || method.impl_map.is_some()
+    };
+    callable.then_some(method)
+}
+
 impl RunCaches {
     /// [`MemberToken::well_known_method`] of `token`.
     pub(crate) fn well_known_method(&mut self, token: &MemberToken) -> Option<WellKnownMethod> {
@@ -46,7 +59,11 @@ impl RunCaches {
 
     /// The field definition `insn`'s token names, directly or through a
     /// member reference.
-    pub(crate) fn field_operand(&mut self, insn: &Instruction) -> Option<Entry<Field>> {
+    pub(crate) fn field_operand(
+        &mut self,
+        insn: &Instruction,
+        external: Option<&dyn ExternalModules>,
+    ) -> Option<Entry<Field>> {
         let Operand::Token(token) = &insn.operand else {
             return None;
         };
@@ -56,20 +73,26 @@ impl RunCaches {
         if let Some(found) = self.fields.get(token) {
             return found.clone();
         }
-        let found = field_of(token);
+        let found = field_of(token).or_else(|| external?.field(token));
         self.fields.insert(token.clone(), found.clone());
         found
     }
 
-    /// The method definition `token` calls (see [`callee_method`]).
-    pub(crate) fn callee(&mut self, token: &MemberToken) -> Option<Entry<Method>> {
+    /// The method definition `token` calls: one of the module (see
+    /// [`callee_method`]), or one `external` finds in another assembly that
+    /// the interpreter can run.
+    pub(crate) fn callee(
+        &mut self,
+        token: &MemberToken,
+        external: Option<&dyn ExternalModules>,
+    ) -> Option<Entry<Method>> {
         if let MemberToken::Method(method) = token {
             return Some(method.clone());
         }
         if let Some(found) = self.methods.get(token) {
             return found.clone();
         }
-        let found = callee_method(token);
+        let found = callee_method(token).or_else(|| external_callee(token, external?));
         self.methods.insert(token.clone(), found.clone());
         found
     }

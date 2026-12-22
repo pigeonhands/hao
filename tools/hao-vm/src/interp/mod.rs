@@ -21,6 +21,7 @@ use hao::dotnet::il::{Instruction, MemberToken, MethodBody, OpCode, Operand};
 
 use crate::debug::{DebugAction, DebugHook, Frame};
 use crate::emul::Emulator;
+use crate::external::ExternalModules;
 use crate::intrinsics::{DefaultIntrinsics, Intrinsic, IntrinsicCall, Intrinsics};
 use crate::pinvoke::{ExternCall, ExternHandler, ExternOutcome};
 use crate::purity::{Impurity, Purity};
@@ -58,6 +59,7 @@ use call::*;
 pub(crate) use casts::instance_of;
 pub(crate) use delegates::{delegate_of, invocation_list};
 pub use delegates::{Delegate, FunctionPointer};
+pub(crate) use gate::interpretable;
 pub use gate::{is_interpretable, is_interpretable_with_statics};
 pub(crate) use generics::type_token;
 pub use generics::Instantiation;

@@ -121,6 +121,8 @@
 //!   change the frame, jump or stop: what a debugger is built on.
 //! - [`pinvoke`] — the [`ExternHandler`] hook for resolving `call`s to native
 //!   (`[DllImport]`) methods with canned values or a real native library.
+//! - [`external`] — the [`ExternalModules`] hook that finds members of other
+//!   assemblies, so a call into a loaded dependency runs that method's IL.
 //! - [`purity`] — [`Purity::Strict`] runs, which stop on unmodeled calls,
 //!   effects and environment reads, so their result can replace the call.
 //! - `pinvoke_native` — marshals an `ExternCall` into the `native` crate so a
@@ -133,6 +135,7 @@
 pub mod convert;
 pub mod debug;
 pub mod emul;
+pub mod external;
 pub mod interp;
 pub mod pinvoke;
 #[cfg(feature = "native")]
@@ -160,6 +163,7 @@ pub use bcl_value::BclValue;
 pub use convert::{into_vm, IntoVmObject, IntoVmValue};
 pub use debug::{DebugAction, DebugHook, Frame, FrameBody};
 pub use emul::{Emulator, Fault};
+pub use external::{ExternalModules, LoadedDependencies};
 #[cfg(feature = "std-fs")]
 pub use interp::StdFileIo;
 pub use interp::{

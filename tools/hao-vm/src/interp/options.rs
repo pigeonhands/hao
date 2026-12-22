@@ -177,6 +177,13 @@ pub struct Host<'a> {
     /// resolve such calls with canned values or a real native library — see
     /// [`ExternHandler`].
     pub pinvoke: Option<&'a dyn ExternHandler>,
+    /// Finds the definitions of members of other assemblies, so a call into
+    /// one runs that method's IL and its types' fields can be read and
+    /// written. Asked after the catalog's models, for what would otherwise be
+    /// an unmodeled call. `None` (the default) keeps every member of another
+    /// assembly unmodeled; [`LoadedDependencies`](crate::LoadedDependencies)
+    /// resolves through the dependencies loaded for the module.
+    pub external: Option<&'a dyn ExternalModules>,
 }
 
 impl Default for Host<'_> {
@@ -185,6 +192,7 @@ impl Default for Host<'_> {
             intrinsics: &DefaultIntrinsics::SANDBOXED,
             debug: None,
             pinvoke: None,
+            external: None,
         }
     }
 }
@@ -194,6 +202,7 @@ impl std::fmt::Debug for Host<'_> {
         f.debug_struct("Host")
             .field("debug", &self.debug.is_some())
             .field("pinvoke", &self.pinvoke.is_some())
+            .field("external", &self.external.is_some())
             .finish_non_exhaustive()
     }
 }

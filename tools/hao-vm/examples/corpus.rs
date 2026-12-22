@@ -13,7 +13,12 @@
 //!
 //! Run with:
 //! `cargo run -p hao-vm --release --example corpus -- <assembly.dll> [--steps N] [--top N]
-//! [--type Namespace.Type] [--method Type::Name]`
+//! [--type Namespace.Type] [--method Type::Name] [--game-dir <dir>]`
+//!
+//! `--game-dir` loads the assembly's dependencies from a game's install
+//! directory, with their method bodies, and runs their code: a call into the
+//! engine or an unmodeled BCL method interprets that method's IL instead of
+//! being an unmodeled call.
 //!
 //! `--type` runs only the methods of types whose full name contains the text;
 //! `--method` runs only methods whose `Namespace.Type::Name` contains it, and
@@ -27,10 +32,12 @@ use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use hao::dotnet::il::MemberToken;
+use hao::dotnet::module::resolver::PathAssemblyResolver;
+use hao::dotnet::module::ModuleLoadOptions;
 use hao::prelude::*;
 use hao_vm::{
-    run_method_reported_with, ObjectState, StaticStore, Value, VmError, VmLimits, VmOptions,
-    VmReport,
+    run_method_reported_with, Host, LoadedDependencies, ObjectState, StaticStore, Value, VmError,
+    VmLimits, VmOptions, VmReport,
 };
 
 struct Arguments {
@@ -39,6 +46,15 @@ struct Arguments {
     top: usize,
     type_filter: Option<String>,
     method_filter: Option<String>,
+    game_dir: Option<String>,
+}
+
+/// How each method is run.
+#[derive(Clone, Copy)]
+struct RunSettings {
+    steps: usize,
+    /// Run the code of the loaded dependencies (`--game-dir`).
+    run_dependencies: bool,
 }
 
 fn arguments() -> Result<Arguments, String> {
@@ -49,6 +65,7 @@ fn arguments() -> Result<Arguments, String> {
         top: 25,
         type_filter: None,
         method_filter: None,
+        game_dir: None,
     };
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value"));
@@ -57,13 +74,16 @@ fn arguments() -> Result<Arguments, String> {
             "--top" => parsed.top = value("--top")?.parse().map_err(|e| format!("{e}"))?,
             "--type" => parsed.type_filter = Some(value("--type")?),
             "--method" => parsed.method_filter = Some(value("--method")?),
+            "--game-dir" => parsed.game_dir = Some(value("--game-dir")?),
             path if parsed.assembly.is_empty() => parsed.assembly = path.to_owned(),
             other => return Err(format!("unexpected argument {other}")),
         }
     }
     if parsed.assembly.is_empty() {
         return Err(
-            "usage: corpus <assembly.dll> [--steps N] [--top N] [--type T] [--method M]".into(),
+            "usage: corpus <assembly.dll> [--steps N] [--top N] [--type T] \
+                    [--method M] [--game-dir DIR]"
+                .into(),
         );
     }
     Ok(parsed)
@@ -215,10 +235,20 @@ fn is_closed_type(mut ty: Option<Entry<TypeDef>>) -> bool {
     true
 }
 
-fn run(method: &Entry<Method>, args: &[Value], steps: usize) -> (Outcome, Option<VmReport>) {
+fn run(
+    method: &Entry<Method>,
+    args: &[Value],
+    settings: RunSettings,
+) -> (Outcome, Option<VmReport>) {
     let opts = VmOptions {
+        host: Host {
+            external: settings
+                .run_dependencies
+                .then_some(&LoadedDependencies::LIBRARIES as &dyn hao_vm::ExternalModules),
+            ..Host::default()
+        },
         limits: VmLimits {
-            steps,
+            steps: settings.steps,
             call_depth: 64,
             ..VmLimits::default()
         },
@@ -272,12 +302,12 @@ fn throws_without_inputs(
     method: &Entry<Method>,
     subclasses: &HashMap<Entry<TypeDef>, Entry<TypeDef>>,
     exception: &str,
-    steps: usize,
+    settings: RunSettings,
 ) -> bool {
     let Some(inputs) = arguments_of(method, subclasses, Inputs::Unknown) else {
         return true;
     };
-    matches!(run(method, &inputs, steps).0, Outcome::Threw(ty) if ty == exception)
+    matches!(run(method, &inputs, settings).0, Outcome::Threw(ty) if ty == exception)
 }
 
 fn main() {
@@ -294,6 +324,18 @@ fn main() {
             eprintln!("can't load {}: {error}", args.assembly);
             std::process::exit(1);
         }
+    };
+    if let Some(game_dir) = &args.game_dir {
+        let mut resolver = PathAssemblyResolver::for_game(std::path::Path::new(game_dir))
+            .with_load_options(ModuleLoadOptions::default());
+        if let Err(error) = module.load_dependencies(&mut resolver) {
+            eprintln!("can't load the dependencies in {game_dir}: {error}");
+            std::process::exit(1);
+        }
+    }
+    let settings = RunSettings {
+        steps: args.steps,
+        run_dependencies: args.game_dir.is_some(),
     };
     // Panics are counted; their default message would bury the report.
     std::panic::set_hook(Box::new(|_| {}));
@@ -332,7 +374,7 @@ fn main() {
                 no_instance += 1;
                 continue;
             };
-            let (outcome, report) = run(&method, &inputs, args.steps);
+            let (outcome, report) = run(&method, &inputs, settings);
             if let Some(report) = &report {
                 for call in &report.unmodeled_calls {
                     unmodeled.add(call.to_string(), &name);
@@ -345,7 +387,7 @@ fn main() {
                 Outcome::Returned { known: true } => returned += 1,
                 Outcome::Returned { known: false } => returned_unknown += 1,
                 Outcome::Threw(ty) => {
-                    if throws_without_inputs(&method, &subclasses, &ty, args.steps) {
+                    if throws_without_inputs(&method, &subclasses, &ty, settings) {
                         thrown.add(ty, &name)
                     } else {
                         thrown_by_inputs.add(ty, &name)

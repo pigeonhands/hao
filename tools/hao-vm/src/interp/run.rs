@@ -5,8 +5,8 @@ use hao::dotnet::entries::{Entry, Method};
 use hao::dotnet::il::MethodBody;
 
 use super::{
-    is_interpretable, is_interpretable_with_statics, run_top, Instantiation, RunCaches, RunCtx,
-    StaticStore, VmError, VmLimits, VmOptions, VmReport,
+    interpretable, run_top, Instantiation, RunCaches, RunCtx, StaticStore, VmError, VmLimits,
+    VmOptions, VmReport,
 };
 use crate::purity::Purity;
 use crate::value::Value;
@@ -142,11 +142,8 @@ impl<'a> Run<'a> {
             }
             Target::Body(body) => (None, body),
         };
-        let runnable = if method.is_some() || statics.is_some() {
-            is_interpretable_with_statics(body)
-        } else {
-            is_interpretable(body)
-        };
+        let allow_statics = method.is_some() || statics.is_some();
+        let runnable = interpretable(body, allow_statics, options.host.external);
         if !runnable {
             return Err(VmError::NotInterpretable);
         }

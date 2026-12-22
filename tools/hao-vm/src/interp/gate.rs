@@ -8,7 +8,7 @@ use super::*;
 /// [`eval`] and [`eval_with_budget`] run; a body reading or writing statics
 /// needs [`is_interpretable_with_statics`].
 pub fn is_interpretable(body: &MethodBody) -> bool {
-    interpretable(body, false)
+    interpretable(body, false, None)
 }
 
 /// Like [`is_interpretable`] but also admitting static-field reads/writes
@@ -16,10 +16,24 @@ pub fn is_interpretable(body: &MethodBody) -> bool {
 /// ([`run_method`] and its variants, [`eval_with_statics`]), so whether a
 /// method can be run at all.
 pub fn is_interpretable_with_statics(body: &MethodBody) -> bool {
-    interpretable(body, true)
+    interpretable(body, true, None)
 }
 
-pub(super) fn interpretable(body: &MethodBody, allow_statics: bool) -> bool {
+/// The check behind [`is_interpretable`] and
+/// [`is_interpretable_with_statics`], for a run whose host resolves members
+/// of other assemblies with `external`: a field it finds is one the run can
+/// name, as a field of the module is.
+pub(crate) fn interpretable(
+    body: &MethodBody,
+    allow_statics: bool,
+    external: Option<&dyn ExternalModules>,
+) -> bool {
+    let field_operand = |insn: &Instruction| {
+        field_operand(insn).or_else(|| match &insn.operand {
+            Operand::Token(token) => external?.field(token),
+            _ => None,
+        })
+    };
     body.instructions.iter().all(|i| {
         opcodes::is_value(i.opcode)
                 || opcodes::is_checked_conversion(i.opcode)
