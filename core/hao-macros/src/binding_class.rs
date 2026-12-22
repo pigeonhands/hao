@@ -4,9 +4,9 @@
 //! path (a `hao_runtime::binding::Binding` static per method, resolved lazily by
 //! name + arity when the game is running).
 //!
-//! It replaces the two hand-written halves a runtime-binding crate used to keep
-//! in step — a `#[derive(MethodRegistry)]` enum *and* a parallel block of
-//! `Binding` statics — with one declaration per method. The well-named wrapper
+//! One declaration per method yields both halves a runtime-binding crate needs
+//! — a `#[derive(MethodRegistry)]` enum *and* a matching block of `Binding`
+//! statics — so the two cannot drift apart. The well-named wrapper
 //! functions that pick the right `call_*` variant (and add null/`Option`/string
 //! logic) stay hand-written and call the generated statics.
 //!

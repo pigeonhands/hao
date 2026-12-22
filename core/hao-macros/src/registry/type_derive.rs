@@ -594,9 +594,7 @@ pub fn expand(input: &DeriveInput) -> TokenStream {
             }
         }
 
-        // The metadata name as `&'static str` (the conversion `strum`'s
-        // `IntoStaticStr` used to provide), so downstreams keeping that contract
-        // keep working now that the catalog is strum-free.
+        // The metadata name as `&'static str`.
         impl ::core::convert::From<&#name> for &'static str {
             fn from(v: &#name) -> &'static str {
                 v.metadata_name()

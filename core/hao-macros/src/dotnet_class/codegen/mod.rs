@@ -2,8 +2,8 @@
 //!
 //! The expansion is two-phase (see the module doc): `chain`/`expr` bodies bind
 //! in the caller's context, then every member is registered inside a
-//! `Result<Entry<TypeDef>>` closure. A `static class` keeps the original
-//! `add_static_class` + `public_static` path; a plain `class` builds an instance
+//! `Result<Entry<TypeDef>>` closure. A `static class` goes through
+//! `add_static_class` + `public_static`; a plain `class` builds an instance
 //! `TypeDef` extending `System.Object`, with instance fields/methods, auto-
 //! property accessors (emitted directly as `ldfld`/`stfld` IL, since
 //! `managed_body!` has no field forms), and constructors (auto default ctor when
@@ -215,7 +215,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
         .iter()
         .filter_map(|it| match it {
             Item::Method(m) => Some(&m.name),
-            _ => None,
+            Item::Field(_) | Item::Prop(_) | Item::Ctor(_) => None,
         })
         .collect();
     let entry_ty = quote!(::hao::dotnet::entries::Entry<::hao::dotnet::entries::TypeDef>);
@@ -259,7 +259,7 @@ pub fn expand(class: &DotnetClass) -> syn::Result<TokenStream> {
             .filter_map(|it| match it {
                 Item::Field(f) => Some(f.name.to_string()),
                 Item::Prop(p) => Some(p.name.to_string()),
-                _ => None,
+                Item::Ctor(_) | Item::Method(_) => None,
             })
             .collect();
         let vis = &class.vis;

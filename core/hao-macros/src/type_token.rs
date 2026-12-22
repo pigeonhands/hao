@@ -319,7 +319,15 @@ impl TypeToken {
     pub(crate) fn primitive(&self) -> Option<Primitive> {
         match self {
             TypeToken::Primitive(p) => Some(*p),
-            _ => None,
+            TypeToken::Array(_)
+            | TypeToken::Ptr(_)
+            | TypeToken::ByRef(_)
+            | TypeToken::Expr(_)
+            | TypeToken::Named(_)
+            | TypeToken::Generic { .. }
+            | TypeToken::Bind(_)
+            | TypeToken::Register(_)
+            | TypeToken::Void => None,
         }
     }
 
@@ -327,7 +335,14 @@ impl TypeToken {
     pub(crate) fn bind_type(&self) -> Option<&Type> {
         match self {
             TypeToken::Bind(t) | TypeToken::Register(t) => Some(t),
-            _ => None,
+            TypeToken::Primitive(_)
+            | TypeToken::Array(_)
+            | TypeToken::Ptr(_)
+            | TypeToken::ByRef(_)
+            | TypeToken::Expr(_)
+            | TypeToken::Named(_)
+            | TypeToken::Generic { .. }
+            | TypeToken::Void => None,
         }
     }
 

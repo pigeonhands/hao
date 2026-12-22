@@ -402,8 +402,8 @@ pub(crate) struct ThisParam {
 
 pub(crate) struct ManagedBody {
     /// A `&mut Module` the body resolves bound types/fields against. `Some` makes
-    /// the expansion fallible (`Result<MethodBody>`); `None` keeps today's
-    /// infallible `MethodBody` and forbids `bind(T)` / field access.
+    /// the expansion fallible (`Result<MethodBody>`); `None` keeps the
+    /// expansion an infallible `MethodBody` and forbids `bind(T)` / field access.
     pub(crate) module: Option<Expr>,
     /// Well-known types/methods the macro imports once (requires `module`).
     pub(crate) imports: Vec<Import>,

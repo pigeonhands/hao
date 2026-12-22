@@ -1,6 +1,6 @@
-//! `managed_body!` — a `MethodBody` of straight-line managed calls with typed
-//! locals and imperative control flow. Reproduces the former `macro_rules!`
-//! expansion (an `Emitter::build(..)`), now as a `syn` parser + `quote` codegen.
+//! `managed_body!` — a `MethodBody` of managed calls with typed locals and
+//! imperative control flow, expanding to an `Emitter::build(..)`: a `syn`
+//! parser plus `quote` codegen.
 //!
 //! Re-exported from `hao` as `hao::managed_body!`; the generated code refers to
 //! hao via absolute `::hao::…` paths (this crate can't depend on `hao`). A
@@ -38,9 +38,11 @@
 //! };
 //! ```
 //!
-//! Layout: [`ty`] (the type-token → `TypeSig` mapping), [`model`] (the parsed
-//! AST), [`parse`] (the `syn` grammar), [`codegen`] (the `emit_*` builders that
-//! [`codegen::expand`] composes).
+//! Layout: [`model`] (the parsed AST), [`parse`] (the `syn` grammar), [`walk`]
+//! (traversal of the statement tree), [`typing`] (the lexical scope and the
+//! type-directed opcode choices) and [`codegen`] (the `emit_*` builders that
+//! [`codegen::expand`] composes). The type-token → `TypeSig` mapping is
+//! [`crate::type_token`].
 
 mod codegen;
 mod imports;

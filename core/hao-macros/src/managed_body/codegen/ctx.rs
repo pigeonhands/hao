@@ -222,7 +222,18 @@ impl LowerCtx {
     pub(super) fn element_type(&self, arr: &Ident) -> Option<TypeToken> {
         match self.scope.lookup(arr) {
             Some(TypeToken::Array(inner)) => Some(*inner),
-            _ => None,
+            Some(
+                TypeToken::Primitive(_)
+                | TypeToken::Ptr(_)
+                | TypeToken::ByRef(_)
+                | TypeToken::Expr(_)
+                | TypeToken::Named(_)
+                | TypeToken::Generic { .. }
+                | TypeToken::Bind(_)
+                | TypeToken::Register(_)
+                | TypeToken::Void,
+            )
+            | None => None,
         }
     }
 

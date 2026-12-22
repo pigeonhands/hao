@@ -128,15 +128,50 @@ module.write_to_path("Generated.dll")?;
 
 `il::Emitter` has a method per common instruction, including the token-bearing opcodes
 (`call`, `newobj`, `ldfld`, `box_`, `unbox_any`, `isinst`, `castclass`, `ldelem`/`stelem`,
-`initobj`, `ldobj`/`stobj`, `ldtoken`, `ldftn`/`ldvirtftn`, ...), array-literal helpers
-(`new_array`, `int_array`), structured control flow (`if_else`, `if_then`, `while_loop`,
-`try_catch`) and `call_native` for calling a native function pointer. To patch an existing
-method, `MethodBody::prefix` runs code at its start and `postfix` before every return;
-`MethodBody::edit` batches many `insert_before`/`insert_after`/`replace`/`remove` edits
-against the original instruction indices and rebuilds the body once, remapping every label.
+`initobj`, `ldobj`/`stobj`, `ldtoken`, `ldftn`/`ldvirtftn`, ...), constants (`ldc_i4`,
+`ldc_i8`, `ldc_r4`, `ldc_r8`, `ldstr`, `ldnull`), array-literal helpers (`new_array`,
+`int_array`), structured control flow (`if_else`, `if_then`, `while_loop`) and `call_native`
+for calling a native function pointer. Arguments and locals take their shortest encoding.
+`finish` panics on a label that was never marked; `try_finish` returns the error instead.
+
+Exception handling is structured too. `try_catch`, `try_finally`, `try_fault` and `try_filter`
+each take the protected block and its handler as closures and record the region; `throw` and
+`leave` emit the instructions on their own, and `exception_handler`, `exception_finally`,
+`exception_fault` and `exception_filter` record a region between labels you marked yourself:
+
+```rust
+// try { risky(); } finally { cleanup(); }
+let body = Emitter::build(|e| {
+    e.try_finally(
+        |e| {
+            e.call(&risky);
+        },
+        |e| {
+            e.call(&cleanup);
+        },
+    );
+    e.ret();
+});
+```
+
+To patch an existing method, `MethodBody::prefix` runs code at its start and `postfix` before
+every return; `MethodBody::edit` batches many `insert_before`/`insert_at`/`insert_after`/
+`replace`/`remove` edits against the original instruction indices and rebuilds the body once,
+remapping every label. Code from `insert_before` is skipped by branches to that instruction;
+code from `insert_at` is where they land.
+
 For control-flow rewrites, `il::cfg::BlockGraph::from_body` splits a body into basic blocks
-with explicit edges and exception regions; redirect edges, drop unreachable blocks or reorder
-them, and `to_body` lays it back out with every branch and handler boundary recomputed.
+with explicit edges and exception regions; redirect edges, drop unreachable blocks, reorder
+them, or remove and add exception regions (`remove_region`, `push_region`), and `to_body` lays
+it back out with every branch and handler boundary recomputed. `try_to_body` also checks the
+edited graph and `into_body` flattens without cloning the instructions. See
+[`examples/rewrite_control_flow.rs`](examples/rewrite_control_flow.rs).
+
+`MethodBody::disassemble` renders a body as ILAsm-style text with offsets, locals and exception
+regions, and an `Instruction` displays as one line of it. `MethodBody::il_offsets` gives the
+byte offset each instruction is written at, `OpCode::from_name` looks an opcode up by its
+mnemonic (`"ldarg.0"`), and `MethodBody::calls_with_arguments` recovers the constant arguments
+of every call site.
 
 A type is filled out with `add_field`/`add_method`/`add_property`/`add_event`/`add_nested_type`
 and emptied again with `remove_field`/`remove_method`/`remove_type`. `GenericParam::new` and

@@ -210,11 +210,15 @@ pub use hao_macros::MethodRegistry;
 /// `emit_load`/`emit_store` (import + emit `ldfld`/`stfld` against an `Emitter`).
 pub use hao_macros::FieldRegistry;
 
-/// A [`MethodBody`](dotnet::il::MethodBody) of straight-line managed calls with
-/// typed locals plus imperative control flow (`let`, arithmetic, `if`/`for`/
-/// `while`/`loop`/`switch`, `return`, and the `raw |e| { .. }` escape hatch).
-/// See [`dotnet::il::managed_body`](mod@dotnet::il::managed_body) for the full
+/// A [`MethodBody`](dotnet::il::MethodBody) of managed calls with typed locals
+/// plus imperative control flow (`let`, arithmetic, `if`/`for`/`while`/`loop`/
+/// `switch` with `break`/`continue`, `try`/`catch`/`finally`, `throw`,
+/// `return`, and the `raw |e| { .. }` escape hatch). See
+/// [`dotnet::il::managed_body`](mod@dotnet::il::managed_body) for the full
 /// grammar and a worked example.
+///
+/// A crate that reaches `hao` through another path than `::hao` starts the
+/// invocation with `crate = <path>,`.
 ///
 /// ```
 /// // int Double(int n) => n + n;

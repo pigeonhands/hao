@@ -172,7 +172,7 @@ pub struct CallChain {
     /// A `&mut Module` to resolve `ChainImports` against (makes the expansion
     /// fallible). Mutually exclusive with a pre-built `imports:`.
     pub(super) module: Option<Expr>,
-    /// A pre-built `ChainImports` expression (the original form).
+    /// A pre-built `ChainImports` expression.
     pub(super) imports: Option<Expr>,
     /// `import { type exception/callconv_cdecl/callconv_suppress_gc = <TypeName> }`
     /// overriding the default `ChainImports` types (requires `module:`).
@@ -255,8 +255,7 @@ impl Parse for CallChain {
             }
         }
 
-        // `imports: <ChainImports>` — the original form; optional when a module
-        // is given.
+        // `imports: <ChainImports>`; optional when a module is given.
         let imports = if input.peek(kw::imports) {
             input.parse::<kw::imports>()?;
             input.parse::<Token![:]>()?;

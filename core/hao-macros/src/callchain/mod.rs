@@ -1,6 +1,6 @@
-//! `callchain!` — parse and codegen. Reproduces the former `macro_rules!`
-//! expansion (an `Emitter::build(..)` yielding a `MethodBody`) exactly, so the
-//! public behaviour is unchanged.
+//! `callchain!` — a `MethodBody` running a chain of native calls, expanding to
+//! an `Emitter::build(..)`: [`parse`] holds the grammar, [`codegen`] the
+//! expansion.
 
 mod codegen;
 mod parse;

@@ -62,7 +62,7 @@ pub(super) fn expand_bind(class: &DotnetClass) -> syn::Result<TokenStream> {
         .filter_map(|it| match it {
             Item::Field(f) => Some(f.name.to_string()),
             Item::Prop(p) => Some(p.name.to_string()),
-            _ => None,
+            Item::Ctor(_) | Item::Method(_) => None,
         })
         .collect();
     let methods: Vec<&MethodDecl> = class
@@ -70,7 +70,7 @@ pub(super) fn expand_bind(class: &DotnetClass) -> syn::Result<TokenStream> {
         .iter()
         .filter_map(|it| match it {
             Item::Method(m) => Some(m),
-            _ => None,
+            Item::Field(_) | Item::Prop(_) | Item::Ctor(_) => None,
         })
         .collect();
 

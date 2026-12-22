@@ -7,8 +7,7 @@
 //! one or more class blocks:
 //!
 //! - **`static class "Ns".Name { fn … }`** — an abstract+sealed class of static
-//!   methods (the original, unchanged form), via `add_static_class` /
-//!   `Method::public_static`.
+//!   methods, via `add_static_class` / `Method::public_static`.
 //! - **`class "Ns".Name { … }`** — an instance type extending `System.Object`,
 //!   whose members may be: `field N: ty [= const];` (instance field), `prop N:
 //!   ty [{ get; [set;] }]` (a private backing field + `get_N`/`set_N` accessors +

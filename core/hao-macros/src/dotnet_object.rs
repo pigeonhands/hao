@@ -1,6 +1,5 @@
 //! `#[derive(DotnetObject)]` — generate a `hao::dotnet::bind::DotnetObject`
-//! impl from a struct's fields, replacing the former `vm_object!` function
-//! macro. `#[dotnet(name = "Ns.Type")]` sets the .NET type's full name (default:
+//! impl from a struct's fields. `#[dotnet(name = "Ns.Type")]` sets the .NET type's full name (default:
 //! the struct name); `#[dotnet(rename = "F")]` on a field sets its .NET field
 //! name. Each field is converted with `hao::dotnet::bind::IntoDotnetValue`.
 //!

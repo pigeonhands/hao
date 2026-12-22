@@ -8,15 +8,15 @@ They are re-exported by `hao`, so use them as `hao::managed_body!`,
 `hao::dotnet::bind::DotnetObject` etc. — you rarely depend on this crate
 directly.
 
-They replace what used to be `macro_rules!` tt-munchers in `hao`; moving to
-`syn`-parsed procedural macros keeps a growing IL DSL readable and gives real,
-spanned error messages.
+Each is a `syn`-parsed procedural macro, so a mistake in a body is reported at
+the statement that has it.
 
 ## `managed_body!`
 
 A `MethodBody` of managed calls with typed locals and imperative control flow —
-`let`, integer and floating-point arithmetic, `if`/`while`/`loop`/`for`/`switch`,
-arrays, and a `raw` escape hatch:
+`let`, integer and floating-point arithmetic, `if`/`while`/`loop`/`for`/`switch`
+with `break`/`continue`, `try`/`catch`/`finally`, arrays, and a `raw` escape
+hatch:
 
 ```rust
 // int Sum(int n) { int sum = 0; for (int i = 0; i < n; i++) sum += i; return sum; }
@@ -96,11 +96,15 @@ let body = hao::managed_body! {
 
 Also available (all needing a `module:`): `&obj.Field` (ldflda), `*T`/`&T` local
 types, `let a: [T] = array(n);` (newarr), `box x` arguments, `typeof(T)`, and
-`init_array(arr, Type::Field)` for array-initializer decrypt stubs.
+`init_array(arr, Type::Field)` for array-initializer decrypt stubs. The type in
+a cast, an `is`, a `typeof` or an `array(n)` may be a constructed one
+(`[[i32]]`, `List<i32>`), and `Type::Field` on an imported BCL type reads one
+of hao's well-known static fields (`String::Empty`).
 
-`if` and `while` conditions compose with `&&`, `||`, `!` and parentheses, and
-lower to a short-circuit branch chain (a bare comparison keeps its original
-single-branch lowering):
+Every arithmetic operator has a compound form (`+=`, `-=`, `*=`, `/=`, `%=`,
+`&=`, `|=`, `^=`, `<<=`, `>>=`). A comparison takes a local, a literal or `null`
+on either side (`i < 5`, `o != null`). `if` and `while` conditions compose with
+`&&`, `||`, `!` and parentheses, and lower to a short-circuit branch chain:
 
 ```rust
 // if (a < b && !(c == d)) result = a;  else  result = b;
@@ -116,6 +120,58 @@ let body = hao::managed_body! {
     },
 };
 ```
+
+Loops are left with `break;` and resumed with `continue;`. Exceptions are
+handled with `try`: any number of `catch (Type)` clauses, tried in order, each
+optionally binding the exception to a local, then an optional `finally`; or a
+`try { .. } fault { .. }`, whose block runs only when an exception leaves the
+`try`. `throw x;` throws the exception in a local, and a bare `throw;` inside a
+`catch` rethrows the one being handled:
+
+```rust
+// int Attempts(int limit) {
+//     int attempts = 0;
+//     while (true) {
+//         try {
+//             if (attempts >= limit) break;
+//             throw new Exception("try again");
+//         } catch (Exception caught) {
+//         } finally { attempts += 1; }
+//     }
+//     return attempts;
+// }
+let body = hao::managed_body! {
+    module: &mut module,
+    import {
+        class SystemType::Exception { ExceptionMethod::NewMessage }
+    }
+    params(limit: i32),
+    result: i32,
+    body {
+        let attempts: i32 = 0;
+        loop {
+            try {
+                if attempts >= limit {
+                    break;                 // leaves the try: the finally runs
+                }
+                let failure: Exception = new Exception("try again");
+                throw failure;
+            } catch (Exception) |caught| {
+                _ = caught;
+            } finally {
+                attempts += 1;
+            }
+        }
+        return attempts;
+    },
+}?;
+```
+
+`return`, `break` and `continue` may leave a `try` or `catch` block (its
+`finally` still runs); leaving a `finally` or `fault` block is a compile error.
+
+Parameters are used in place (`ldarg`/`starg`), locals are scoped to their
+block, and a local may reuse the name of an imported type or method.
 
 ## `dotnet_class!`
 
@@ -269,14 +325,26 @@ let bump = PlayerRust::Bump(&mut module)?;   // handle to the existing method
 ## Using the macros
 
 Because a procedural macro emits absolute paths, the generated code refers to
-hao as `::hao::…`. A crate that invokes these macros therefore needs a **direct**
-`hao` dependency (reaching it only through another crate's re-export is not
-enough), the same way a `serde_derive` user depends on `serde`.
+hao as `::hao::…`, so a crate that invokes these macros normally has a direct
+`hao` dependency. A crate that reaches hao another way (through a re-export, or
+under another name) says where with a leading `crate = <path>,` argument, which
+`managed_body!`, `dotnet_class!` and `callchain!` accept:
+
+```rust
+let body = my_sdk::hao::managed_body! {
+    crate = ::my_sdk::hao,
+    params(n: i32),
+    result: i32,
+    body { return n; },
+};
+```
+
+The derives always use `::hao`.
 
 ## How it works
 
 Each function-like macro is a `syn` parser plus a `quote!` code generator that
-emits `Emitter`-based `MethodBody`-building code. `callchain.rs`, `managed_body/`
+emits `Emitter`-based `MethodBody`-building code. `callchain/`, `managed_body/`
 and `dotnet_class/` hold one macro each (the parser builds a small AST; the
 codegen is split into focused `emit_*` functions), and `dotnet_object.rs` is the
 `#[derive(DotnetObject)]` derive. A `dotnet_class!` `managed { .. }` / `chain

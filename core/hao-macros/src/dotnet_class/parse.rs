@@ -291,7 +291,7 @@ pub struct DotnetClass {
     /// `Some` in the expression form; `None` in the `as` item form (the module
     /// is then `register`'s parameter).
     pub(super) module: Option<Expr>,
-    /// `static class` → abstract+sealed, all members static (the original form).
+    /// `static class` → abstract+sealed, all members static.
     pub(super) is_static: bool,
     /// `bind class` → resolve an existing type (sig-only members), rather than
     /// register a new one.
