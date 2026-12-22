@@ -164,6 +164,10 @@ impl Method {
     /// })?;
     /// # Ok(()) }
     /// ```
+    ///
+    /// A managed exception thrown by the original method passes through the
+    /// callback to the game's handler. A Rust panic in the callback ends the
+    /// process, as it can't unwind into the game's frames.
     pub fn hook<Args, R, F: HookCallback<Args, R>>(
         &self,
         callback: F,

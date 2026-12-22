@@ -35,7 +35,8 @@ Rust primitives for the matching .NET ones, `Object` for references other than s
 overloads are told apart) and `*mut c_void` for pointers and `ref` parameters. `Method::call`
 calls a method the same way, and `Class::methods` lists every overload with its
 `Method::signature`. Calling or hooking a method without compiled code (abstract, a generic
-definition, stripped) is an error, not a jump to null. Managed exceptions pass through hooks.
+definition, stripped) is an error, not a jump to null. Managed exceptions pass through hooks;
+a Rust panic in a hook callback ends the process rather than unwind into the game.
 
 `Method::hook_void_block` switches a `void` method off and on, and `Method::hook_generic` hooks
 a method of any signature: its callback gets the saved argument registers and, for each

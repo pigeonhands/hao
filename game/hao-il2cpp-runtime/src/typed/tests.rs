@@ -125,6 +125,7 @@ macro_rules! add_target {
 add_target!(add_first, 0);
 add_target!(add_second, 1000);
 add_target!(add_generic, 0);
+add_target!(add_panicking, 0);
 add_target!(add_unhookable, 0);
 
 /// One closure type hooks two methods; each call reaches its own closure.
@@ -349,4 +350,39 @@ fn a_struct_larger_than_its_fields_is_classified_by_its_padding() {
     let exact = Type::Struct(struct_of(&[(0, Type::F32)], 4, SysV64));
     let (slots, _) = place_parameters(SysV64, &[Some(exact)], Some(Type::Void));
     assert_eq!(slots, [ParamSlot::FloatReg(0)]);
+}
+
+/// Run as a child process by [`a_panic_in_a_hook_callback_ends_the_process`].
+#[test]
+fn panicking_hook_callback_child() {
+    if std::env::var_os("HAO_IL2CPP_PANICKING_HOOK_CHILD").is_none() {
+        return;
+    }
+    let method = fake_method(
+        add_panicking as *const c_void,
+        false,
+        &[element::I8, element::R8],
+        element::I8,
+    );
+    method
+        .hook(|_a: i64, _b: f64, _original: Original<_, i64>| -> i64 { panic!("in the callback") })
+        .unwrap();
+    // A caller that would swallow the panic, were it to unwind this far.
+    let caught = std::panic::catch_unwind(|| call_add(add_panicking, 1, 1.0));
+    println!("unwound past the hook: {}", caught.is_err());
+}
+
+#[test]
+#[cfg(unix)]
+fn a_panic_in_a_hook_callback_ends_the_process() {
+    use std::os::unix::process::ExitStatusExt;
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "typed::tests::panicking_hook_callback_child"])
+        .args(["--nocapture", "--test-threads=1"])
+        .env("HAO_IL2CPP_PANICKING_HOOK_CHILD", "1")
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&child.stdout);
+    assert!(!output.contains("unwound past the hook"), "{output}");
+    assert_eq!(child.status.signal(), Some(libc::SIGABRT), "{child:?}");
 }

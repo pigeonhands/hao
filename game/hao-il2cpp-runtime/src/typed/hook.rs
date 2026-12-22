@@ -111,6 +111,33 @@ pub(super) unsafe fn hook_state<State>(original: NonNull<c_void>) -> &'static St
     unsafe { &*(hooking::hook_context(original) as *const State) }
 }
 
+/// Ends the process when a Rust panic unwinds out of a hook callback: the
+/// frames above it are the game's, which a panic must not unwind into.
+///
+/// A managed exception thrown by the original method is not a Rust panic, and
+/// unwinds through the hook to the game's own handler untouched.
+pub(super) struct AbortOnPanic {
+    already_panicking: bool,
+}
+
+impl AbortOnPanic {
+    pub(super) fn new() -> Self {
+        Self {
+            already_panicking: std::thread::panicking(),
+        }
+    }
+}
+
+impl Drop for AbortOnPanic {
+    fn drop(&mut self) {
+        if !self.already_panicking && std::thread::panicking() {
+            tracing::error!("a hook callback panicked; ending the process");
+            eprintln!("hao-il2cpp-runtime: a hook callback panicked; ending the process");
+            std::process::abort();
+        }
+    }
+}
+
 macro_rules! arity {
     ($trampoline:ident; $($t:ident $v:ident),*) => {
         impl<F, $($t: Il2CppValue,)* R: Il2CppValue> HookCallback<($($t,)*), R> for F
@@ -139,6 +166,7 @@ macro_rules! arity {
                 tracing::error!("hao-il2cpp-runtime: a hook trampoline was called directly");
                 std::process::abort()
             };
+            let _guard = AbortOnPanic::new();
             // SAFETY: `Method::hook` made the hook, with an `F` as its state.
             let callback = unsafe { hook_state::<F>(original) };
             callback($($v,)* Original { code: original.as_ptr(), method, _marker: PhantomData })
