@@ -5,7 +5,9 @@
 //! only hints: they are built on first use, extended when entries are
 //! appended, rebuilt when a list shrinks or its indexed end changes, and every
 //! hit is checked against the entry as it is now, so an edited or removed
-//! entry is never returned. A miss can be wrong after an indexed entry was
+//! entry is never returned. An entry that is mutably borrowed while a lookup
+//! runs can't be read, so it is passed over: it is not found until the borrow
+//! ends. A miss can be wrong after an indexed entry was
 //! renamed in place: the `find_*` lookups confirm it with a scan, so they
 //! never miss an entry that is there; the `known_*` ones, used to reuse an equal
 //! reference before adding one, don't, and an equal reference may then be
@@ -95,28 +97,27 @@ impl SharedIndex {
         key: u64,
         matches: impl Fn(&T) -> bool,
     ) -> Indexed<T> {
-        // Candidates are collected first, so no entry is borrowed while the
-        // index is locked.
-        let candidates = |index: &ListIndex| index.positions.get(&key).cloned();
-        let current = sync::try_read(&self.0)
-            .filter(|index| index.covers(list))
-            .map(|index| candidates(&index));
-        let positions = match current {
-            Some(positions) => positions,
-            None => {
-                let mut index = sync::write(&self.0);
-                if !index.extend(list, hash) {
-                    return Indexed::Unavailable;
-                }
-                candidates(&index)
-            }
+        // Candidates are only ever tried, never waited for, so reading them
+        // with the index locked can't block; one that is being edited is
+        // passed over.
+        let first_match = |index: &ListIndex| {
+            index
+                .positions
+                .get(&key)
+                .into_iter()
+                .flatten()
+                .filter_map(|position| list.get(*position))
+                .find(|entry| readable_and(entry, &matches))
+                .map_or(Indexed::Missing, |entry| Indexed::Found(entry.clone()))
         };
-        positions
-            .into_iter()
-            .flatten()
-            .filter_map(|position| list.get(position))
-            .find(|entry| matches(&entry.get()))
-            .map_or(Indexed::Missing, |entry| Indexed::Found(entry.clone()))
+        if let Some(index) = sync::try_read(&self.0).filter(|index| index.covers(list)) {
+            return first_match(&index);
+        }
+        let mut index = sync::write(&self.0);
+        if !index.extend(list, hash) {
+            return Indexed::Unavailable;
+        }
+        first_match(&index)
     }
 
     /// Forgets the index, so the next lookup rebuilds it.
@@ -139,9 +140,17 @@ pub(crate) struct LookupIndexes {
     method_specs: SharedIndex,
 }
 
-/// The first entry of `list` that `matches`.
+/// Whether `entry` can be read right now and `matches`. An entry that is
+/// mutably borrowed (being edited by the caller) matches nothing.
+fn readable_and<T>(entry: &Entry<T>, matches: impl Fn(&T) -> bool) -> bool {
+    entry.try_get().is_some_and(|value| matches(&value))
+}
+
+/// The first readable entry of `list` that `matches`.
 fn scan<T>(list: &[Entry<T>], matches: impl Fn(&T) -> bool) -> Option<Entry<T>> {
-    list.iter().find(|entry| matches(&entry.get())).cloned()
+    list.iter()
+        .find(|entry| readable_and(entry, &matches))
+        .cloned()
 }
 
 /// The entry an index lookup in `list` finds, taking a miss as is; an
@@ -379,6 +388,26 @@ mod tests {
         drop(editing);
         let editing = b.get_mut();
         assert!(found(&module, "A").is_some());
+        drop(editing);
+    }
+
+    #[test]
+    fn a_type_being_edited_is_passed_over_instead_of_borrowed() {
+        let module = module_with_types(&["A", "B"]);
+        let a = module.types[1].clone();
+        assert!(a.get().full_name_is(("NS", "A")));
+
+        // Not indexed yet: the scan passes over the borrowed `A`.
+        let editing = a.get_mut();
+        assert!(found(&module, "B").is_some());
+        assert!(found(&module, "A").is_none());
+        drop(editing);
+
+        // Indexed: `A` is a candidate that can't be read.
+        assert!(found(&module, "A").is_some());
+        let editing = a.get_mut();
+        assert!(found(&module, "A").is_none());
+        assert!(found(&module, "B").is_some());
         drop(editing);
     }
 
