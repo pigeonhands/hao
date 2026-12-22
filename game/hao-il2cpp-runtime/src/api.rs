@@ -54,6 +54,7 @@ api! {
     il2cpp_init: fn(*const c_char) -> i32;
     il2cpp_set_data_dir: fn(*const c_char);
     il2cpp_domain_get: fn() -> Ptr;
+    il2cpp_get_corlib: fn() -> Ptr;
     il2cpp_thread_attach: fn(Ptr) -> Ptr;
     il2cpp_domain_assembly_open: fn(Ptr, *const c_char) -> Ptr;
     il2cpp_assembly_get_image: fn(Ptr) -> Ptr;

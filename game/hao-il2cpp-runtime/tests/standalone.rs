@@ -71,6 +71,10 @@ fn hooks_il2cpp_code() {
         INIT_CALLBACK_RAN.load(Ordering::SeqCst),
         "the il2cpp_init hook did not run the callback"
     );
+    assert_eq!(
+        hao_il2cpp_runtime::init_thread(),
+        Some(std::thread::current().id())
+    );
 
     let string = il2cpp.class("mscorlib", "System", "String").unwrap();
     assert_eq!((string.namespace(), string.name()), ("System", "String"));

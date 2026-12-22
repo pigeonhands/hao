@@ -64,7 +64,7 @@ use native::Library;
 
 pub use api::{Api, Ptr};
 pub use error::{Error, Result};
-pub use loader::on_init;
+pub use loader::{init_thread, on_init};
 pub use lookup_generation::{invalidate_failed_lookups, lookup_generation};
 pub use typed::{
     element, HookCallback, Il2CppString, Il2CppValue, MethodArgs, Object, Original, Parameter,
@@ -202,6 +202,7 @@ impl Il2Cpp {
                 return Err(Error::Init);
             }
         }
+        loader::record_init_thread();
         invalidate_failed_lookups();
         Ok(())
     }

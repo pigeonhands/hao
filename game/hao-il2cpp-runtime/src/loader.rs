@@ -6,35 +6,43 @@
 //! `LoadLibraryExW`) for the binary to arrive, then hooks its `il2cpp_init`.
 //! The two platforms share everything but four primitives: getting a handle to
 //! an already-loaded module, resolving a symbol in it, and which loader
-//! function to intercept.
+//! function to intercept, both through `native::Library`.
 
+#[cfg(unix)]
+use std::ffi::{c_int, CStr};
 use std::{
     ffi::{c_char, c_void},
-    path::Path,
     ptr::NonNull,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Mutex, OnceLock,
     },
+    thread::ThreadId,
 };
 
-#[cfg(unix)]
-use std::ffi::{c_int, CStr, CString};
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
+use native::{Library, ModuleHandle};
 
 use crate::{is_game_assembly, loaded_game_assembly, original, Error, Il2Cpp, Result};
 
 type Callback = Box<dyn FnOnce(&'static Il2Cpp) -> Result<()> + Send>;
 
-/// A loaded-module handle: a `dlopen` handle on Unix, an `HMODULE` on Windows —
-/// both just `*mut c_void`.
-type ModuleHandle = *mut c_void;
-
 static CALLBACKS: Mutex<Vec<Callback>> = Mutex::new(Vec::new());
 static LOADER_HOOKED: AtomicBool = AtomicBool::new(false);
 static INIT_HOOKED: AtomicBool = AtomicBool::new(false);
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
+static INIT_THREAD: OnceLock<ThreadId> = OnceLock::new();
+
+/// The thread that ran `il2cpp_init`, which in a game is Unity's main thread.
+/// `None` until the runtime starts, and for good when this crate was loaded
+/// into a game whose runtime had already started.
+pub fn init_thread() -> Option<ThreadId> {
+    INIT_THREAD.get().copied()
+}
+
+/// Records the calling thread as the one that ran `il2cpp_init`.
+pub(crate) fn record_init_thread() {
+    let _ = INIT_THREAD.set(std::thread::current().id());
+}
 
 /// Runs `callback` once `il2cpp_init` has finished, or straight away if it already has.
 ///
@@ -119,27 +127,31 @@ fn run_callbacks() {
     }
 }
 
-/// Whether the game's Il2Cpp runtime has already started, for a mod injected late.
-fn already_running() -> bool {
-    matches!(Il2Cpp::loaded(), Ok(il2cpp) if !unsafe { (il2cpp.api().il2cpp_domain_get)() }.is_null())
+/// Whether `il2cpp`'s runtime has started, for a mod injected late.
+///
+/// The core library image is set by `il2cpp_init` and only read by
+/// `il2cpp_get_corlib`. (`il2cpp_domain_get` is no test: before the runtime
+/// starts it allocates the domain from a collector that isn't there yet.)
+fn runtime_started(il2cpp: &Il2Cpp) -> bool {
+    !unsafe { (il2cpp.api().il2cpp_get_corlib)() }.is_null()
 }
 
 fn install() -> Result<()> {
     // The binary may already be loaded, and may already be initialised.
     if let Some(path) = loaded_game_assembly() {
         crate::check_format(&path)?;
-        if let Some(handle) = module_handle(&path)? {
+        if let Ok(library) = Library::loaded(&path) {
             tracing::debug!(path = %path.display(), "game binary already loaded");
-            if already_running() {
-                // Injected after il2cpp_init: attach this thread and run now.
-                tracing::debug!("il2cpp already initialised; running callbacks immediately");
-                if let Ok(il2cpp) = Il2Cpp::loaded() {
+            if let Ok(il2cpp) = Il2Cpp::loaded() {
+                if runtime_started(il2cpp) {
+                    // Injected after il2cpp_init: attach this thread and run now.
+                    tracing::debug!("il2cpp already initialised; running callbacks immediately");
                     il2cpp.attach_thread();
+                    run_callbacks();
+                    return Ok(());
                 }
-                run_callbacks();
-                return Ok(());
             }
-            return hook_init(handle);
+            return hook_init(&library);
         }
     }
     if LOADER_HOOKED.swap(true, Ordering::SeqCst) {
@@ -148,19 +160,47 @@ fn install() -> Result<()> {
     hook_loader()
 }
 
-fn hook_init(handle: ModuleHandle) -> Result<()> {
+/// Hooks `il2cpp_init` in `library`, once. A failed attempt leaves it to be
+/// tried again, e.g. when the loader reports the binary a second time.
+fn hook_init(library: &Library) -> Result<()> {
     if INIT_HOOKED.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
-    let init = resolve_init(handle)?;
+    let hooked = apply_init_hook(library);
+    if hooked.is_err() {
+        INIT_HOOKED.store(false, Ordering::SeqCst);
+    }
+    hooked
+}
+
+fn apply_init_hook(library: &Library) -> Result<()> {
+    let init = library
+        .get_ptr("il2cpp_init")
+        .map_err(|_| Error::NotFound("il2cpp_init in the game binary".into()))?;
     tracing::debug!("hooking il2cpp_init");
-    let init = NonNull::new(init.cast::<c_void>())
-        .ok_or_else(|| Error::NotFound("il2cpp_init in the game binary".into()))?;
     let mut hook = unsafe { hooking::Hook::create(init, detour_address(init_detour as *const ())) }
         .map_err(Error::Hook)?;
     unsafe { hook.apply_hook() }.map_err(Error::Hook)?;
     hook.leak();
     Ok(())
+}
+
+/// Hooks `il2cpp_init` in the module the OS loader just returned `handle`
+/// for, if it is the game binary.
+fn game_binary_loaded(name: &str, handle: *mut c_void) {
+    let Some(handle) = NonNull::new(handle) else {
+        return;
+    };
+    if INIT_HOOKED.load(Ordering::SeqCst) || !is_game_assembly(name) {
+        return;
+    }
+    tracing::debug!(%name, "the game binary was loaded");
+    // SAFETY: the loader just returned the handle, and the game keeps its
+    // binary loaded. Not owned, so the game's reference is left alone.
+    let library = unsafe { Library::from_handle(ModuleHandle(handle), false) };
+    if let Err(e) = hook_init(&library) {
+        tracing::error!("could not hook il2cpp_init: {}", e);
+    }
 }
 
 /// A detour function's address, as the hooking calls take it.
@@ -176,29 +216,13 @@ extern "C" fn init_detour(domain_name: *const c_char) -> i32 {
     let result = init(domain_name);
     tracing::debug!(result, "il2cpp_init returned");
     if result != 0 {
+        record_init_thread();
         run_callbacks();
     }
     result
 }
 
-// --- Unix: dlopen / dlsym ---
-
-#[cfg(unix)]
-fn module_handle(path: &Path) -> Result<Option<ModuleHandle>> {
-    let name = CString::new(path.to_string_lossy().into_owned())
-        .map_err(|_| Error::Nul(path.display().to_string()))?;
-    let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
-    Ok((!handle.is_null()).then_some(handle))
-}
-
-#[cfg(unix)]
-fn resolve_init(handle: ModuleHandle) -> Result<*mut u8> {
-    let init = unsafe { libc::dlsym(handle, c"il2cpp_init".as_ptr()) };
-    if init.is_null() {
-        return Err(Error::NotFound("il2cpp_init in the game binary".into()));
-    }
-    Ok(init as *mut u8)
-}
+// --- Unix: dlopen ---
 
 #[cfg(unix)]
 fn hook_loader() -> Result<()> {
@@ -216,45 +240,14 @@ fn hook_loader() -> Result<()> {
 extern "C" fn dlopen_detour(filename: *const c_char, flags: c_int) -> *mut c_void {
     let dlopen = original!(extern "C" fn(*const c_char, c_int) -> *mut c_void);
     let handle = dlopen(filename, flags);
-    if !handle.is_null() && !filename.is_null() && !INIT_HOOKED.load(Ordering::SeqCst) {
+    if !filename.is_null() {
         let name = unsafe { CStr::from_ptr(filename) }.to_string_lossy();
-        if is_game_assembly(name.as_ref()) {
-            tracing::debug!(%name, "the game binary was loaded");
-            if let Err(e) = hook_init(handle) {
-                tracing::error!("could not hook il2cpp_init: {}", e);
-            }
-        }
+        game_binary_loaded(&name, handle);
     }
     handle
 }
 
-// --- Windows: GetModuleHandleW / GetProcAddress / LoadLibraryExW ---
-
-#[cfg(windows)]
-fn module_handle(path: &Path) -> Result<Option<ModuleHandle>> {
-    unsafe extern "system" {
-        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
-    }
-    let name: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    let handle = unsafe { GetModuleHandleW(name.as_ptr()) };
-    Ok((!handle.is_null()).then_some(handle))
-}
-
-#[cfg(windows)]
-fn resolve_init(handle: ModuleHandle) -> Result<*mut u8> {
-    unsafe extern "system" {
-        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
-    }
-    let init = unsafe { GetProcAddress(handle, c"il2cpp_init".as_ptr().cast()) };
-    if init.is_null() {
-        return Err(Error::NotFound("il2cpp_init in the game binary".into()));
-    }
-    Ok(init as *mut u8)
-}
+// --- Windows: LoadLibraryExW ---
 
 #[cfg(windows)]
 fn hook_loader() -> Result<()> {
@@ -280,18 +273,13 @@ extern "system" fn loadlibrary_detour(
 ) -> *mut c_void {
     let load = original!(extern "system" fn(*const u16, *mut c_void, u32) -> *mut c_void);
     let handle = load(filename, file, flags);
-    if !handle.is_null() && !filename.is_null() && !INIT_HOOKED.load(Ordering::SeqCst) {
+    if !filename.is_null() {
         let mut len = 0;
         while unsafe { *filename.add(len) } != 0 {
             len += 1;
         }
         let name = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(filename, len) });
-        if is_game_assembly(&name) {
-            tracing::debug!(%name, "the game binary was loaded");
-            if let Err(e) = hook_init(handle) {
-                tracing::error!("could not hook il2cpp_init: {}", e);
-            }
-        }
+        game_binary_loaded(&name, handle);
     }
     handle
 }
@@ -334,6 +322,34 @@ mod tests {
             THREADS * PER_THREAD
         );
         assert!(take_callbacks_once().is_empty());
+    }
+
+    #[test]
+    fn a_failed_init_hook_can_be_tried_again() {
+        // This process has no `il2cpp_init` to hook.
+        let library = Library::current().unwrap();
+        assert!(matches!(hook_init(&library), Err(Error::NotFound(_))));
+        assert!(!INIT_HOOKED.load(Ordering::SeqCst));
+        assert!(matches!(hook_init(&library), Err(Error::NotFound(_))));
+    }
+
+    unsafe extern "C" fn no_corlib() -> crate::Ptr {
+        std::ptr::null_mut()
+    }
+    unsafe extern "C" fn a_corlib() -> crate::Ptr {
+        NonNull::dangling().as_ptr()
+    }
+
+    /// `il2cpp_domain_get` aborts here, as every function not replaced does.
+    #[test]
+    fn the_runtime_has_started_once_the_core_library_is_set() {
+        let with_corlib = |corlib: unsafe extern "C" fn() -> crate::Ptr| {
+            let mut api = crate::Api::aborting_for_tests();
+            api.il2cpp_get_corlib = corlib;
+            Il2Cpp::new(api, Library::current().unwrap())
+        };
+        assert!(!runtime_started(&with_corlib(no_corlib)));
+        assert!(runtime_started(&with_corlib(a_corlib)));
     }
 
     #[test]

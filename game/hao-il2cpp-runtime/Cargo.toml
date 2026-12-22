@@ -17,14 +17,14 @@ facet = { version = "0.50.0-rc.7", optional = true }
 tracing = "0.1"
 native = { version = "0.1.1", default-features = false }
 
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
 [dev-dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [features]
 reflect = ["dep:facet"]
+
+[target."cfg(unix)".dev-dependencies]
+libc = "0.2"
 
 [package.metadata.docs.rs]
 all-features = true
