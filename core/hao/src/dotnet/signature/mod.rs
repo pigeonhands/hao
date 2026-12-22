@@ -357,6 +357,18 @@ impl TypeSig {
     pub const OBJECT: Self = Self::Primitive(PrimitiveType::Object);
     /// `nint` / `System.IntPtr`.
     pub const NATIVE_INT: Self = Self::Primitive(PrimitiveType::I);
+    /// `sbyte` (`System.SByte`), the signed 8-bit integer.
+    pub const SBYTE: Self = Self::Primitive(PrimitiveType::I1);
+    /// `short` (`System.Int16`).
+    pub const INT16: Self = Self::Primitive(PrimitiveType::I2);
+    /// `ushort` (`System.UInt16`).
+    pub const UINT16: Self = Self::Primitive(PrimitiveType::U2);
+    /// `ulong` (`System.UInt64`).
+    pub const UINT64: Self = Self::Primitive(PrimitiveType::U8);
+    /// `nuint` / `System.UIntPtr`.
+    pub const NATIVE_UINT: Self = Self::Primitive(PrimitiveType::U);
+    /// `System.TypedReference`.
+    pub const TYPED_REFERENCE: Self = Self::Primitive(PrimitiveType::TypedByRef);
 
     /// A reference type: a class, interface or delegate.
     pub fn class(ty: TypeDefOrRef) -> Self {
