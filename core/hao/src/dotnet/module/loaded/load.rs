@@ -313,8 +313,9 @@ impl Module {
                 loaded.push(module);
                 continue;
             }
-            let name = asm.get().name.clone();
-            asm.get_mut().resolved = match resolver.load(&name)? {
+            // A copy, so the reference isn't borrowed while the resolver runs.
+            let reference = asm.get().clone();
+            asm.get_mut().resolved = match resolver.load(&reference)? {
                 AssemblyLoadResult::Ignore => None,
                 AssemblyLoadResult::Loaded(module) => {
                     let weak = Shared::downgrade(&module);
