@@ -12,7 +12,8 @@ use hao::dotnet::il::{Instruction, Operand};
 use hao::prelude::well_known::{SystemType, TypeName, WellKnown};
 use hao::prelude::TypeAttributes;
 
-use super::boxing;
+use super::{boxing, Step};
+use crate::emul::Emulator;
 use crate::intrinsics::exceptions;
 use crate::value::{BoxedType, FloatWidth, Value};
 
@@ -151,6 +152,82 @@ pub(super) fn instance_of_memoized(
         }
         value => instance_of(value, target),
     }
+}
+
+/// `castclass T`: the value itself when it is a `T` (or null). An
+/// unknown value stays unknown, as an unmodeled call's result is taken
+/// not to throw; a value known not to be a `T` (InvalidCastException)
+/// or one whose type can't be told bails.
+pub(super) fn cast_class(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    caches: &mut super::RunCaches,
+) -> Option<Step> {
+    let value = emu.pop();
+    if !matches!(value, Value::Null | Value::Unknown) {
+        let target = cast_target(insn)?;
+        match instance_of_memoized(&value, &target, caches) {
+            Some(true) => {}
+            Some(false) => {
+                return Some(Step::Throw(exceptions::runtime(
+                    SystemType::InvalidCastException,
+                )))
+            }
+            None => return None,
+        }
+    }
+    emu.push(value);
+    Some(Step::Advance)
+}
+
+/// `isinst T`: the value when it is a `T`, else null. A bare scalar
+/// standing for a boxed one (an unmodeled call's `object` result)
+/// that is a `T` is boxed as the `T` it was found to be, so it is a
+/// non-null reference (its own value may be 0, and the result usually
+/// feeds a `brtrue`) that still unboxes to its value. Matched by
+/// `object` or `ValueType` alone, its exact type isn't known.
+pub(super) fn is_instance(
+    insn: &Instruction,
+    emu: &mut Emulator,
+    caches: &mut super::RunCaches,
+) -> Option<Step> {
+    let value = emu.pop();
+    let target = cast_target(insn)?;
+    let result = match value {
+        Value::Null => Value::Null,
+        Value::Unknown => Value::Unknown,
+        _ => match instance_of_memoized(&value, &target, caches) {
+            Some(true) => match value {
+                Value::I32(_) | Value::I64(_) | Value::F64(..) => {
+                    match boxing::boxed_type(&target) {
+                        Some(ty @ crate::value::BoxedType::Primitive(_)) => Value::boxed(ty, value),
+                        _ => Value::Unknown,
+                    }
+                }
+                _ => value,
+            },
+            Some(false) => Value::Null,
+            None => Value::Unknown,
+        },
+    };
+    emu.push(result);
+    Some(Step::Advance)
+}
+
+/// `sizeof T`: a primitive's size (`T` resolved through the frame's
+/// instantiation). A struct's layout isn't modeled: unknown.
+pub(super) fn size_of(insn: &Instruction, emu: &mut Emulator) -> Option<Step> {
+    use hao::dotnet::signature::{PrimitiveType, TypeSig};
+    let size = cast_target(insn)
+        .and_then(|ty| match TypeSig::of_type(&ty) {
+            // Native integers and pointers are 64-bit.
+            TypeSig::Primitive(PrimitiveType::I | PrimitiveType::U) | TypeSig::Ptr(_) => Some(8),
+            TypeSig::Primitive(p) => p.size(),
+            _ => None,
+        })
+        .map_or(Value::Unknown, |n| Value::I32(n as i32));
+    emu.push(size);
+    Some(Step::Advance)
 }
 
 /// Whether `ty` is `target` or derives from or implements it.

@@ -21,13 +21,9 @@ pub(super) fn builtin_step_inner(
     emu: &mut Emulator,
     ctx: &mut Ctx,
 ) -> Option<Step> {
-    // Re-bind the context under the names the arms use, so each arm reads like
-    // the original interpreter loop. A `?` or an explicit `return None` in any
-    // arm becomes `Step::Bail` via `builtin_step`'s `unwrap_or`.
-    let depth = ctx.depth;
+    // A `?` or an explicit `return None` in any arm becomes `Step::Bail`
+    // in `builtin_step`.
     let pc = ctx.pc;
-    let code = ctx.code;
-    let pending = &mut *ctx.pending;
     let generics = ctx.generics;
     let run = &mut ctx.run;
     let opts = run.opts;
@@ -151,65 +147,9 @@ pub(super) fn builtin_step_inner(
             });
             pc + 1
         }
-        OpCode::Ldsfld => {
-            let Some(field) = static_field_operand(insn, generics, run.caches, opts.host.external)
-            else {
-                // A static of another assembly: the intrinsics answer for a
-                // catalog field; any other reads as unknown.
-                let Operand::Token(token) = &insn.operand else {
-                    return None;
-                };
-                if !intrinsics::is_external_field(token) {
-                    return None;
-                }
-                let value = match token.well_known_field() {
-                    Some(field) => match opts.host.intrinsics.static_field(field) {
-                        Intrinsic::Value(value) => value,
-                        // A field read makes no callback to throw from.
-                        Intrinsic::Unevaluable | Intrinsic::Threw(_) => return None,
-                        Intrinsic::Applied | Intrinsic::Unhandled => Value::Unknown,
-                    },
-                    None => Value::Unknown,
-                };
-                emu.push(value);
-                return Some(Step::Advance);
-            };
-            match init_owner(&field, run, depth) {
-                TypeInit::Ready => {}
-                TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
-                TypeInit::Stopped => return None,
-            }
-            if !may_read_static(&field, opts, run.report) {
-                return None;
-            }
-            let value = run.statics.get_field(&field).value_copy();
-            emu.push(value);
-            pc + 1
-        }
-        OpCode::Ldsflda => {
-            let field = static_field_operand(insn, generics, run.caches, opts.host.external)?;
-            match init_owner(&field, run, depth) {
-                TypeInit::Ready => {}
-                TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
-                TypeInit::Stopped => return None,
-            }
-            if !may_read_static(&field, opts, run.report) {
-                return None;
-            }
-            emu.push(Value::StaticRef(Box::new(field)));
-            pc + 1
-        }
-        OpCode::Stsfld => {
-            let value = emu.pop().value_copy();
-            let field = static_field_operand(insn, generics, run.caches, opts.host.external)?;
-            match init_owner(&field, run, depth) {
-                TypeInit::Ready => {}
-                TypeInit::Threw(exception) => return Some(Step::Throw(exception)),
-                TypeInit::Stopped => return None,
-            }
-            run.statics.set_field(&field, value);
-            pc + 1
-        }
+        OpCode::Ldsfld => return static_fields::load(insn, emu, ctx),
+        OpCode::Ldsflda => return static_fields::address(insn, emu, ctx),
+        OpCode::Stsfld => return static_fields::store(insn, emu, ctx),
         // Instance-field read/write on a modeled object (or a value-type
         // array element accessed through its `ldelema` pointer).
         OpCode::Ldfld => {
@@ -250,130 +190,14 @@ pub(super) fn builtin_step_inner(
             boxing::Unboxed::Value => pc + 1,
             boxing::Unboxed::Throw(exception) => return Some(Step::Throw(exception)),
         },
-        // `castclass T`: the value itself when it is a `T` (or null). An
-        // unknown value stays unknown, as an unmodeled call's result is taken
-        // not to throw; a value known not to be a `T` (InvalidCastException)
-        // or one whose type can't be told bails.
-        OpCode::Castclass => {
-            let value = emu.pop();
-            if !matches!(value, Value::Null | Value::Unknown) {
-                let target = casts::cast_target(insn)?;
-                match casts::instance_of_memoized(&value, &target, run.caches) {
-                    Some(true) => {}
-                    Some(false) => {
-                        return Some(Step::Throw(intrinsics::exceptions::runtime(
-                            SystemType::InvalidCastException,
-                        )))
-                    }
-                    None => return None,
-                }
-            }
-            emu.push(value);
-            pc + 1
-        }
-        // `isinst T`: the value when it is a `T`, else null. A bare scalar
-        // standing for a boxed one (an unmodeled call's `object` result)
-        // that is a `T` is boxed as the `T` it was found to be, so it is a
-        // non-null reference (its own value may be 0, and the result usually
-        // feeds a `brtrue`) that still unboxes to its value. Matched by
-        // `object` or `ValueType` alone, its exact type isn't known.
-        OpCode::Isinst => {
-            let value = emu.pop();
-            let target = casts::cast_target(insn)?;
-            let result = match value {
-                Value::Null => Value::Null,
-                Value::Unknown => Value::Unknown,
-                _ => match casts::instance_of_memoized(&value, &target, run.caches) {
-                    Some(true) => match value {
-                        Value::I32(_) | Value::I64(_) | Value::F64(..) => {
-                            match boxing::boxed_type(&target) {
-                                Some(ty @ crate::value::BoxedType::Primitive(_)) => {
-                                    Value::boxed(ty, value)
-                                }
-                                _ => Value::Unknown,
-                            }
-                        }
-                        _ => value,
-                    },
-                    Some(false) => Value::Null,
-                    None => Value::Unknown,
-                },
-            };
-            emu.push(result);
-            pc + 1
-        }
-        // `sizeof T`: a primitive's size (`T` resolved through the frame's
-        // instantiation). A struct's layout isn't modeled: unknown.
-        OpCode::Sizeof => {
-            use hao::dotnet::signature::{PrimitiveType, TypeSig};
-            let size = casts::cast_target(insn)
-                .and_then(|ty| match TypeSig::of_type(&ty) {
-                    // Native integers and pointers are 64-bit.
-                    TypeSig::Primitive(PrimitiveType::I | PrimitiveType::U) | TypeSig::Ptr(_) => {
-                        Some(8)
-                    }
-                    TypeSig::Primitive(p) => p.size(),
-                    _ => None,
-                })
-                .map_or(Value::Unknown, |n| Value::I32(n as i32));
-            emu.push(size);
-            pc + 1
-        }
-        // `newobj` of an in-module type: allocate the instance and run its
-        // constructor over it. A BCL type we can't model yields an `Unknown`
-        // instance (its ctor args consumed per the signature).
+        OpCode::Castclass => return casts::cast_class(insn, emu, run.caches),
+        OpCode::Isinst => return casts::is_instance(insn, emu, run.caches),
+        OpCode::Sizeof => return casts::size_of(insn, emu),
         OpCode::Ldftn | OpCode::Ldvirtftn => {
             delegates::load_function(insn, emu)?;
             pc + 1
         }
-        OpCode::Newobj => {
-            if delegates::construct(insn, emu).is_some() {
-                return Some(Step::Advance);
-            }
-            let Operand::Token(token) = &insn.operand else {
-                return None;
-            };
-            // A BCL type the interpreter models (a stream, a builder, a
-            // collection, …) is built directly.
-            if let Some(method) = run.caches.well_known_method(token) {
-                if crate::purity::has_effect_or_reads_environment(method)
-                    && refuse_impure(opts, run.report, || {
-                        crate::Impurity::EffectOrEnvironment(method)
-                    })
-                {
-                    return None;
-                }
-                let call = IntrinsicCall::new(emu, token, code, pc);
-                let reentry = reentry::Reentry {
-                    run: run.reborrow(),
-                    depth,
-                    generics,
-                };
-                let ask = route::Ask::Construct;
-                let asked = route::ask_intrinsic(ask, method, insn, call, reentry, true);
-                if let Some(step) = asked.finish(emu, pending, run.report) {
-                    return step;
-                }
-            }
-            if run.caches.callee(token, opts.host.external).is_some() {
-                match construct(insn, emu, generics, run, depth) {
-                    CallEval::Threw(exception, left) => {
-                        *pending = left;
-                        return Some(Step::Throw(exception));
-                    }
-                    CallEval::Unevaluable => return None,
-                    CallEval::Value(_) | CallEval::Void => {}
-                }
-            } else {
-                if refuse_impure(opts, run.report, || {
-                    crate::Impurity::Unmodeled(unmodeled_callee(token))
-                }) {
-                    return None;
-                }
-                intrinsics::unmodeled_call(insn, emu, true, run.report, run.caches)?;
-            }
-            pc + 1
-        }
+        OpCode::Newobj => return route::dispatch_new(insn, emu, ctx),
         OpCode::Call | OpCode::Callvirt | OpCode::Calli => {
             return route::dispatch_call(insn, emu, ctx);
         }
@@ -418,91 +242,9 @@ pub(super) fn builtin_step_inner(
             }
             pc + 1
         }
-        // `jmp method`: leave this method for `method`, which gets this
-        // frame's arguments, and return what it returns.
-        OpCode::Jmp => {
-            if !emu.stack.is_empty() {
-                return None;
-            }
-            let Operand::Token(token) = &insn.operand else {
-                return None;
-            };
-            let method = run.caches.callee(token, opts.host.external)?;
-            for arg in emu.args().to_vec() {
-                emu.push(arg);
-            }
-            let mut site = CallSite::of(token, &method, emu, generics);
-            // A vararg method passes its extra arguments on as well.
-            let (vararg_types, vararg_values): (Vec<_>, Vec<_>) =
-                emu.varargs().iter().cloned().unzip();
-            for value in vararg_values {
-                emu.push(value);
-            }
-            site.vararg_types = vararg_types;
-            return match invoke(&method, site, emu, run, depth) {
-                CallEval::Value(value) => Some(Step::Return(value)),
-                CallEval::Void => Some(Step::Return(Value::Unknown)),
-                CallEval::Unevaluable => None,
-                CallEval::Threw(exception, left) => {
-                    *pending = left;
-                    Some(Step::Throw(exception))
-                }
-            };
-        }
-        _ => {
-            // Everything left goes to the emulator, which models the value,
-            // array and pointer ops. An opcode left over isn't modeled and stops
-            // the run. An operation that faults on known operands throws
-            // instead.
-            if !traits.is_emulated() {
-                run.report.not_modeled = Some(insn.opcode);
-                return None;
-            }
-            // Through a pointer into bytes, at the access's width.
-            if traits.accesses_bytes() {
-                if let Some(done) = indirect::byte_access(insn, emu) {
-                    done?;
-                    return Some(Step::Advance);
-                }
-            }
-            // Through a static field's address: the static store.
-            if (traits.reads_through_pointer() || traits.writes_through_pointer())
-                && static_pointer_access(traits, insn.opcode, emu, run.statics)
-            {
-                return Some(Step::Advance);
-            }
-            // A write through a pointer we can't resolve would be dropped.
-            if traits.writes_through_pointer()
-                && !matches!(
-                    emu.stack.iter().rev().nth(1),
-                    Some(
-                        Value::ElemRef(..)
-                            | Value::LocalRef(_)
-                            | Value::ArgRef(_)
-                            | Value::FieldRef(..)
-                    )
-                )
-            {
-                return None;
-            }
-            if let Err(fault) = emu.try_emulate(insn) {
-                let exception = match fault {
-                    Fault::DivideByZero => SystemType::DivideByZeroException,
-                    Fault::Overflow => SystemType::OverflowException,
-                    // No exception and no value: the run can't go on.
-                    Fault::Unspecified => return None,
-                };
-                return Some(Step::Throw(intrinsics::exceptions::runtime(exception)));
-            }
-            // A `newarr` past the array-length limit degrades to `Unknown` in
-            // the emulator; surface it as a hard limit here so a huge-alloc
-            // input is reported, not silently folded away.
-            if emu.hit_array_cap {
-                run.report.limit_hit = Some(Limit::ArrayLen);
-                return None;
-            }
-            pc + 1
-        }
+        OpCode::Jmp => return route::dispatch_jump(insn, emu, ctx),
+        // Everything left goes to the emulator.
+        _ => return emulated(insn, traits, emu, run.statics, run.report),
     };
     // Fall-through to the next instruction is the common case; distinguish it
     // from a real jump so the driver (and overrides) can treat it cheaply.
@@ -530,33 +272,6 @@ pub(super) fn branch_if(
     })
 }
 
-/// Whether the run may read static `field`: any run but a
-/// [`Purity::ArgumentsOnly`] one, which reads a field nothing writes once
-/// its type is initialized (`initonly`, `const`, or one the caller vouches
-/// for) and the statics of a type it is initializing. A refusal is recorded.
-fn may_read_static(field: &StaticField, opts: VmOptions<'_>, report: &mut VmReport) -> bool {
-    match opts.purity {
-        Purity::Permissive | Purity::Strict => return true,
-        Purity::ArgumentsOnly => {}
-    }
-    let fixed = {
-        use hao::prelude::FieldFlags;
-        let flags = field.field.get().flags;
-        flags.intersects(FieldFlags::InitOnly | FieldFlags::Literal)
-    };
-    if fixed
-        || opts.invariant_statics.is_some_and(|vouch| vouch(field))
-        || crate::provenance::initializing_owner_of(&field.field)
-    {
-        return true;
-    }
-    report.impurity.get_or_insert_with(|| {
-        let name = MemberToken::Field(field.field.clone()).display_name();
-        Box::new(Impurity::StaticRead(name))
-    });
-    false
-}
-
 /// The absolute instruction index a single-target branch jumps to.
 pub(super) fn target(insn: &Instruction) -> Option<usize> {
     match &insn.operand {
@@ -565,29 +280,61 @@ pub(super) fn target(insn: &Instruction) -> Option<usize> {
     }
 }
 
-/// `ldind`/`stind` through a static field's address ([`Value::StaticRef`]),
-/// done against the static store. `false` when the instruction isn't one.
-fn static_pointer_access(
+/// A value, array or pointer operation: the emulator's to run. An opcode
+/// it doesn't model stops the run, and an operation that faults on known
+/// operands throws.
+fn emulated(
+    insn: &Instruction,
     traits: opcodes::StepTraits,
-    op: OpCode,
     emu: &mut Emulator,
     statics: &mut StaticStore,
-) -> bool {
-    let reads = traits.reads_through_pointer();
-    let writes = traits.writes_through_pointer();
-    if reads {
-        if let Some(Value::StaticRef(field)) = emu.stack.last().cloned() {
-            emu.pop();
-            emu.push(crate::storage::loaded_by(op, statics.get_field(&field)));
-            return true;
-        }
-    } else if writes {
-        if let Some(Value::StaticRef(field)) = emu.stack.iter().rev().nth(1).cloned() {
-            let value = emu.pop();
-            emu.pop();
-            statics.set_field(&field, value);
-            return true;
+    report: &mut VmReport,
+) -> Option<Step> {
+    // Everything left goes to the emulator, which models the value,
+    // array and pointer ops. An opcode left over isn't modeled and stops
+    // the run. An operation that faults on known operands throws
+    // instead.
+    if !traits.is_emulated() {
+        report.not_modeled = Some(insn.opcode);
+        return None;
+    }
+    // Through a pointer into bytes, at the access's width.
+    if traits.accesses_bytes() {
+        if let Some(done) = indirect::byte_access(insn, emu) {
+            done?;
+            return Some(Step::Advance);
         }
     }
-    false
+    // Through a static field's address: the static store.
+    if (traits.reads_through_pointer() || traits.writes_through_pointer())
+        && static_fields::pointer_access(traits, insn.opcode, emu, statics)
+    {
+        return Some(Step::Advance);
+    }
+    // A write through a pointer we can't resolve would be dropped.
+    if traits.writes_through_pointer()
+        && !matches!(
+            emu.stack.iter().rev().nth(1),
+            Some(Value::ElemRef(..) | Value::LocalRef(_) | Value::ArgRef(_) | Value::FieldRef(..))
+        )
+    {
+        return None;
+    }
+    if let Err(fault) = emu.try_emulate(insn) {
+        let exception = match fault {
+            Fault::DivideByZero => SystemType::DivideByZeroException,
+            Fault::Overflow => SystemType::OverflowException,
+            // No exception and no value: the run can't go on.
+            Fault::Unspecified => return None,
+        };
+        return Some(Step::Throw(intrinsics::exceptions::runtime(exception)));
+    }
+    // A `newarr` past the array-length limit degrades to `Unknown` in
+    // the emulator; surface it as a hard limit here so a huge-alloc
+    // input is reported, not silently folded away.
+    if emu.hit_array_cap {
+        report.limit_hit = Some(Limit::ArrayLen);
+        return None;
+    }
+    Some(Step::Advance)
 }

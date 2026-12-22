@@ -115,6 +115,101 @@ pub(super) fn dispatch_call(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ct
     Some(Step::Advance)
 }
 
+/// `newobj`: a delegate, a BCL type the intrinsics build, or an in-module
+/// type, whose instance is allocated and its constructor run over it. A BCL
+/// type nothing models yields an `Unknown` instance (its constructor's
+/// arguments consumed per the signature).
+pub(super) fn dispatch_new(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Option<Step> {
+    let depth = ctx.depth;
+    let pc = ctx.pc;
+    let code = ctx.code;
+    let pending = &mut *ctx.pending;
+    let generics = ctx.generics;
+    let run = &mut ctx.run;
+    let opts = run.opts;
+    if delegates::construct(insn, emu).is_some() {
+        return Some(Step::Advance);
+    }
+    let Operand::Token(token) = &insn.operand else {
+        return None;
+    };
+    // A BCL type the interpreter models (a stream, a builder, a
+    // collection, …) is built directly.
+    if let Some(method) = run.caches.well_known_method(token) {
+        if crate::purity::has_effect_or_reads_environment(method)
+            && refuse_impure(opts, run.report, || {
+                crate::Impurity::EffectOrEnvironment(method)
+            })
+        {
+            return None;
+        }
+        let call = IntrinsicCall::new(emu, token, code, pc);
+        let reentry = reentry::Reentry {
+            run: run.reborrow(),
+            depth,
+            generics,
+        };
+        let ask = route::Ask::Construct;
+        let asked = route::ask_intrinsic(ask, method, insn, call, reentry, true);
+        if let Some(step) = asked.finish(emu, pending, run.report) {
+            return step;
+        }
+    }
+    if run.caches.callee(token, run.opts.host.external).is_some() {
+        match construct(insn, emu, generics, run, depth) {
+            CallEval::Threw(exception, left) => {
+                *pending = left;
+                return Some(Step::Throw(exception));
+            }
+            CallEval::Unevaluable => return None,
+            CallEval::Value(_) | CallEval::Void => {}
+        }
+    } else {
+        if refuse_impure(opts, run.report, || {
+            crate::Impurity::Unmodeled(unmodeled_callee(token))
+        }) {
+            return None;
+        }
+        intrinsics::unmodeled_call(insn, emu, true, run.report, run.caches)?;
+    }
+    Some(Step::Advance)
+}
+
+/// `jmp method`: leave this method for `method`, which gets this
+/// frame's arguments, and return what it returns.
+pub(super) fn dispatch_jump(insn: &Instruction, emu: &mut Emulator, ctx: &mut Ctx) -> Option<Step> {
+    let depth = ctx.depth;
+    let pending = &mut *ctx.pending;
+    let generics = ctx.generics;
+    let run = &mut ctx.run;
+    if !emu.stack.is_empty() {
+        return None;
+    }
+    let Operand::Token(token) = &insn.operand else {
+        return None;
+    };
+    let method = run.caches.callee(token, run.opts.host.external)?;
+    for arg in emu.args().to_vec() {
+        emu.push(arg);
+    }
+    let mut site = CallSite::of(token, &method, emu, generics);
+    // A vararg method passes its extra arguments on as well.
+    let (vararg_types, vararg_values): (Vec<_>, Vec<_>) = emu.varargs().iter().cloned().unzip();
+    for value in vararg_values {
+        emu.push(value);
+    }
+    site.vararg_types = vararg_types;
+    match invoke(&method, site, emu, run, depth) {
+        CallEval::Value(value) => Some(Step::Return(value)),
+        CallEval::Void => Some(Step::Return(Value::Unknown)),
+        CallEval::Unevaluable => None,
+        CallEval::Threw(exception, left) => {
+            *pending = left;
+            Some(Step::Throw(exception))
+        }
+    }
+}
+
 /// Which [`Intrinsics`] method a call asks.
 pub(super) enum Ask {
     /// [`Intrinsics::call`].

@@ -51,6 +51,7 @@ pub(crate) mod reentry;
 mod report;
 mod route;
 mod run;
+mod static_fields;
 mod step;
 #[cfg(test)]
 mod tests;
