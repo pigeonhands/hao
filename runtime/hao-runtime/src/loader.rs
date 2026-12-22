@@ -23,6 +23,9 @@ use crate::error::{Error, Result};
 
 const LOADER: &str = "Hao.Loader";
 
+/// `StringComparison.Ordinal`.
+const ORDINAL: i32 = 4;
+
 const BINDING_FLAGS: i32 = BindingFlags::INSTANCE
     .union(BindingFlags::STATIC)
     .union(BindingFlags::PUBLIC)
@@ -488,6 +491,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     }
                     class SystemType::String {
                         StringMethod::JoinObjects,
+                        StringMethod::Concat3,
                     }
                     class SystemType::GC {
                         GcMethod::TryStartNoGCRegion,
@@ -509,6 +513,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                     // value-type handle), aliased where a clearer local name helps.
                     MemberInfoMethod::GetName;
                     StringMethod::GetLength;
+                    StringMethod::StartsWithComparison;
                     RuntimeMethodHandleMethod::GetFunctionPointer;
                     get_enumerator = IEnumerableMethod::GetEnumerator;
                     string_equals = StringMethod::OpEquality;
@@ -577,18 +582,20 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                 };
 
                 // Like `GetMethodFromLoaded` but `GetMethods()` + name/param-count
-                // (and optional first-parameter-type) filter, so overloads resolve
-                // correctly. Generic method definitions are skipped.
+                // (and optional leading-parameter-types) filter, so overloads
+                // resolve correctly. Generic method definitions are skipped.
+                // `leading_types_ptr` lists type full names, each followed by a
+                // newline.
                 #[unmanaged_callers_only]
-                fn FindMethodFromLoaded(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint, param_count: i32, first_param_ptr: nint) -> nint = managed {
+                fn FindMethodFromLoaded(type_name_ptr: nint, method_name_ptr: nint, asm_name_ptr: nint, param_count: i32, leading_types_ptr: nint) -> nint = managed {
                     exception: exception.clone(),
                     result: nint = 0,
                     body {
                         let type_name: string = Marshal.PtrToStringAuto(type_name_ptr);
                         let method_name: string = Marshal.PtrToStringAuto(method_name_ptr);
                         let asm_name: string = Marshal.PtrToStringAuto(asm_name_ptr);
-                        // Null when `firstParam` is 0: any first parameter matches.
-                        let first_param: string = Marshal.PtrToStringAuto(first_param_ptr);
+                        // Null when the pointer is 0: any parameter types match.
+                        let leading_types: string = Marshal.PtrToStringAuto(leading_types_ptr);
                         let domain: AppDomain = AppDomain.GetCurrentDomain();
                         let assemblies: [Assembly] = domain.GetAssemblies();
                         for current: Assembly in assemblies {
@@ -606,19 +613,17 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
                                 let parameters: [ParameterInfo] = candidate.GetParameters();
                                 let arity: i32 = parameters.Length;
                                 if arity != param_count { continue; }
-                                // first_ok = first_param == null
-                                //   || (arity > 0 && parameters[0].ParameterType.FullName == first_param)
-                                let first_ok: i32 = 1;
-                                if first_param {
-                                    first_ok = 0;
-                                    if arity {
-                                        let p0: ParameterInfo = parameters[0];
-                                        let pt: Type = p0.GetParameterType();
-                                        let fqn: string = pt.GetFullName();
-                                        first_ok = string_equals(fqn, first_param);
+                                // The candidate's own list, spelled the same
+                                // way, has to start with the one asked for.
+                                if leading_types {
+                                    let parameter_types: string = "";
+                                    for parameter: ParameterInfo in parameters {
+                                        let parameter_type: Type = parameter.GetParameterType();
+                                        let full_name: string = parameter_type.GetFullName();
+                                        parameter_types = String.Concat3(parameter_types, full_name, "\n");
                                     }
+                                    if !parameter_types.StartsWithComparison(leading_types, const ORDINAL) { continue; }
                                 }
-                                if !first_ok { continue; }
                                 let handle: RuntimeMethodHandle = candidate.GetMethodHandle();
                                 prepare(handle);
                                 return handle.GetFunctionPointer();

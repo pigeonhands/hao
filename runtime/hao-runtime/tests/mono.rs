@@ -235,6 +235,23 @@ fn object_and_string_results_are_handed_over_rooted() {
     }
 }
 
+#[test]
+fn strings_cross_in_both_directions() {
+    let Some(runtime) = mono() else { return };
+    let made = runtime.new_managed_string("héllo, 世界").unwrap();
+    assert!(!made.is_null());
+    assert_eq!(
+        runtime.read_managed_string(made).unwrap().as_deref(),
+        Some("héllo, 世界")
+    );
+    assert_eq!(
+        runtime
+            .read_managed_string(hao_runtime::ClrObject::NULL)
+            .unwrap(),
+        None
+    );
+}
+
 /// Whether the calling thread is attached to Mono: `mono_domain_get` is null
 /// on a thread Mono doesn't know.
 fn thread_is_attached() -> bool {

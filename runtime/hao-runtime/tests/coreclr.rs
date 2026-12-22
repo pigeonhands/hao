@@ -160,6 +160,15 @@ fn overloads_assembly() -> Vec<u8> {
         MethodSig::new_static(TypeSig::INT32, vec![TypeSig::STRING]),
     ));
     string.get_mut().body = Some(returns(3));
+    // `Pair(int, int)` and `Pair(int, string)` differ in the second parameter only.
+    for (second, value) in [(TypeSig::INT32, 4), (TypeSig::STRING, 5)] {
+        let pair = picks.add_method(Method::new(
+            flags,
+            "Pair",
+            MethodSig::new_static(TypeSig::INT32, vec![TypeSig::INT32, second]),
+        ));
+        pair.get_mut().body = Some(returns(value));
+    }
     drop((generic, int, string));
     module.write().unwrap()
 }
@@ -195,6 +204,26 @@ fn find_method_skips_generic_definitions_and_matches_the_first_param() {
     assert!(runtime
         .find_method_from_loaded_typed("Overloads", "Over.Picks", "Pick", 1, "System.Double")
         .is_err());
+
+    // The whole parameter list picks between overloads that share a first
+    // parameter; C# aliases name the same types.
+    let pair = |params: &[&str]| {
+        runtime
+            .find_method_from_loaded_sig("Overloads", "Over.Picks", "Pair", params)
+            .map(|pointer| {
+                let pair: extern "C" fn(i32, usize) -> i32 =
+                    unsafe { std::mem::transmute(pointer) };
+                pair(0, 0)
+            })
+    };
+    assert_eq!(pair(&["System.Int32", "System.Int32"]).unwrap(), 4);
+    assert_eq!(pair(&["System.Int32", "System.String"]).unwrap(), 5);
+    assert_eq!(pair(&["int", "string"]).unwrap(), 5);
+    assert!(pair(&["System.Int32", "System.Double"]).is_err());
+    assert!(
+        pair(&["System.Int32"]).is_err(),
+        "one type is not the whole list"
+    );
 }
 
 /// The loader's `Enumerate` helper is now built with `List<object>` (newobj +

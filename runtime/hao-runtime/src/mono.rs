@@ -7,11 +7,11 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use hao::dotnet::signature::PrimitiveType;
 use native::Library;
 
 use crate::error::{cstring, Error, Result};
 use crate::invoke::{pack_args, InvokeArg};
+use crate::type_names::same_type_name;
 
 type Ptr = *mut c_void;
 
@@ -37,6 +37,7 @@ struct Api {
     gchandle_new: unsafe extern "C" fn(Ptr, c_int) -> u32,
     gchandle_get_target: unsafe extern "C" fn(u32) -> Ptr,
     gchandle_free: unsafe extern "C" fn(u32),
+    string_new_utf16: unsafe extern "C" fn(Ptr, *const u16, i32) -> Ptr,
     domain_assembly_open: unsafe extern "C" fn(Ptr, *const c_char) -> Ptr,
     image_open_from_data_with_name:
         unsafe extern "C" fn(*const c_char, u32, c_int, *mut c_int, c_int, *const c_char) -> Ptr,
@@ -210,6 +211,7 @@ impl Mono {
             gchandle_new: symbol!("mono_gchandle_new"),
             gchandle_get_target: symbol!("mono_gchandle_get_target"),
             gchandle_free: symbol!("mono_gchandle_free"),
+            string_new_utf16: symbol!("mono_string_new_utf16"),
             domain_assembly_open: symbol!("mono_domain_assembly_open"),
             image_open_from_data_with_name: symbol!("mono_image_open_from_data_with_name"),
             image_close: symbol!("mono_image_close"),
@@ -410,17 +412,9 @@ impl Mono {
     /// + `mono_field_get_offset`. Read/write the field at `object_address + offset`.
     pub fn field_offset(&self, assembly: &str, type_name: &str, field: &str) -> Result<usize> {
         self.attach_thread();
-        let image = self.image(assembly)?;
-        let (namespace, name) = type_name.rsplit_once('.').unwrap_or(("", type_name));
-        let (namespace, name, field_c) = (cstring(namespace)?, cstring(name)?, cstring(field)?);
+        let class = self.class(assembly, type_name)?;
+        let field_c = cstring(field)?;
         unsafe {
-            let class = (self.api.class_from_name)(image, namespace.as_ptr(), name.as_ptr());
-            if class.is_null() {
-                return Err(Error::NotFound(format!(
-                    "type {} in {}",
-                    type_name, assembly
-                )));
-            }
             let field_ptr = (self.api.class_get_field_from_name)(class, field_c.as_ptr());
             if field_ptr.is_null() {
                 return Err(Error::NotFound(format!("field {}::{}", type_name, field)));
@@ -825,17 +819,7 @@ impl Mono {
     /// assembly, by iterating the class with `mono_class_get_methods`.
     pub fn method_names(&self, assembly: &str, type_name: &str) -> Result<Vec<String>> {
         self.attach_thread();
-        let image = self.image(assembly)?;
-        let (namespace, name) = type_name.rsplit_once('.').unwrap_or(("", type_name));
-        let (namespace_c, name_c) = (cstring(namespace)?, cstring(name)?);
-        let class =
-            unsafe { (self.api.class_from_name)(image, namespace_c.as_ptr(), name_c.as_ptr()) };
-        if class.is_null() {
-            return Err(Error::NotFound(format!(
-                "type {} in {}",
-                type_name, assembly
-            )));
-        }
+        let class = self.class(assembly, type_name)?;
         let mut out = Vec::new();
         // `iter` must start null; Mono advances it and returns null when done.
         let mut iter: Ptr = std::ptr::null_mut();
@@ -957,32 +941,6 @@ impl Mono {
             }
         }
         Ok(out)
-    }
-}
-
-/// The primitive a parameter type name spells: by its `System` name
-/// (`System.Int32`) or its C# keyword (`int`, `nint`), and `intptr`/`uintptr`
-/// for the native integers. `None` for any other name.
-fn primitive_named(name: &str) -> Option<PrimitiveType> {
-    match name {
-        "intptr" => return Some(PrimitiveType::I),
-        "uintptr" => return Some(PrimitiveType::U),
-        _ => {}
-    }
-    match name.strip_prefix("System.") {
-        Some(clr_name) => PrimitiveType::from_clr_name(clr_name)
-            .filter(|primitive| primitive.clr_name() == Some(clr_name)),
-        None => PrimitiveType::from_clr_name(name).filter(|primitive| primitive.keyword() == name),
-    }
-}
-
-/// Whether two parameter type names name the same type: the same primitive
-/// however each spells it (`int`, `System.Int32`), or else the same name.
-fn same_type_name(a: &str, b: &str) -> bool {
-    match (primitive_named(a), primitive_named(b)) {
-        (Some(a), Some(b)) => a == b,
-        (None, None) => a == b,
-        (Some(_), None) | (None, Some(_)) => false,
     }
 }
 
@@ -1121,6 +1079,18 @@ impl crate::backend::RuntimeBackend for Mono {
 
     fn field_offset(&self, assembly: &str, type_name: &str, field: &str) -> Result<usize> {
         Mono::field_offset(self, assembly, type_name, field)
+    }
+
+    fn new_managed_string(&self, value: &str) -> Result<usize> {
+        self.attach_thread();
+        let utf16: Vec<u16> = value.encode_utf16().collect();
+        let length = i32::try_from(utf16.len())
+            .map_err(|_| Error::Other("the string is too long for a System.String".into()))?;
+        let string = unsafe { (self.api.string_new_utf16)(self.domain, utf16.as_ptr(), length) };
+        if string.is_null() {
+            return Err(Error::Other("mono_string_new_utf16 failed".into()));
+        }
+        Ok(string as usize)
     }
 
     // The collector scans an attached thread's stack and registers

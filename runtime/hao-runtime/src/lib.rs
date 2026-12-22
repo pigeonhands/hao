@@ -63,6 +63,8 @@ pub mod profiler;
 pub mod reflect;
 #[cfg(feature = "hao")]
 pub mod rewrite;
+#[cfg(any(feature = "coreclr", feature = "mono"))]
+mod type_names;
 
 use std::{ffi::c_void, path::Path, sync::Arc};
 
@@ -306,8 +308,7 @@ impl Runtime {
     /// `"System.String"`), to tell apart overloads with the same parameter
     /// count, like `GD.Print(string)` and `GD.Print(params object[])`.
     ///
-    /// On Mono the match goes through each overload's signature
-    /// (`mono_method_signature`); C# aliases such as `int` are accepted.
+    /// C# aliases such as `int` are accepted.
     pub fn find_method_from_loaded_typed(
         &self,
         assembly: &str,
@@ -332,8 +333,7 @@ impl Runtime {
     /// apart, like `Graphics.Blit(Texture, RenderTexture)` and
     /// `Blit(Texture, Material)`.
     ///
-    /// On CoreCLR only the first parameter's type can be checked, so a list
-    /// longer than one returns [`Error::UnsupportedOnBackend`] there.
+    /// C# aliases such as `int` are accepted on both backends.
     pub fn find_method_from_loaded_sig(
         &self,
         assembly: &str,
@@ -501,8 +501,6 @@ impl Runtime {
     /// The address is a bare GC pointer with the same "use before the next
     /// allocation or collection" contract as [`enumerate`](Self::enumerate);
     /// pass it into the call that needs it right away.
-    ///
-    /// CoreCLR only: on Mono it returns [`Error::UnsupportedOnBackend`].
     pub fn new_managed_string(&self, value: &str) -> Result<ClrObject> {
         self.0.new_managed_string(value).map(ClrObject)
     }
@@ -511,10 +509,14 @@ impl Runtime {
     /// [`String`], or `None` for the null reference.
     ///
     /// `object` must be a `System.String` returned from managed code (e.g. by a
-    /// typed [`call`](Self::call)) and still live. CoreCLR only: on Mono it
-    /// returns [`Error::UnsupportedOnBackend`].
+    /// typed [`call`](Self::call)) and still live.
     pub fn read_managed_string(&self, object: ClrObject) -> Result<Option<String>> {
-        self.0.read_managed_string(object.0)
+        if object.is_null() {
+            return Ok(None);
+        }
+        // SAFETY: a `ClrObject` is made from a live object's address, and the
+        // caller passes one that is a string.
+        unsafe { memory::read_managed_string(object.0, self.backend()) }.map(Some)
     }
 
     /// Requests a no-GC region for the next `budget` bytes of managed

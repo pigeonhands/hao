@@ -12,7 +12,8 @@ enum MethodLookup {
     ByTypeName,
     /// `GetMethodFromLoaded`: the type from the loaded assembly, method by name.
     FromLoaded,
-    /// `FindMethodFromLoaded`: by name, parameter count and first parameter.
+    /// `FindMethodFromLoaded`: by name, parameter count and leading parameter
+    /// types.
     ByArity { param_count: i32 },
 }
 
@@ -24,7 +25,9 @@ pub(super) struct MethodKey {
     assembly: String,
     type_name: String,
     method: String,
-    first_param: Option<String>,
+    /// The leading parameter types a `ByArity` lookup asks for, as
+    /// [`joined_type_names`] spells them; empty for none.
+    leading_parameter_types: String,
 }
 
 impl MethodKey {
@@ -34,9 +37,18 @@ impl MethodKey {
             assembly: assembly.to_string(),
             type_name: type_name.to_string(),
             method: method.to_string(),
-            first_param: None,
+            leading_parameter_types: String::new(),
         }
     }
+}
+
+/// The list of parameter types `FindMethodFromLoaded` compares against: each
+/// type's full name followed by a newline, with C# aliases spelled out.
+fn joined_type_names(parameter_types: &[&str]) -> String {
+    parameter_types
+        .iter()
+        .flat_map(|name| [crate::type_names::full_name(name), "\n".into()])
+        .collect()
 }
 
 impl CoreClr {
@@ -101,18 +113,20 @@ impl CoreClr {
 
     /// Like [`method_pointer_from_loaded`](Self::method_pointer_from_loaded)
     /// but matches by parameter count, so it works with overloaded methods.
-    /// Generic method definitions are skipped. `first_param`, a type full name
-    /// such as `"System.String"`, also requires the first parameter's type.
+    /// Generic method definitions are skipped. `leading_parameter_types`, type
+    /// full names such as `"System.String"` or C# aliases such as `string`,
+    /// also requires the first parameters to have those types.
     pub fn find_method_from_loaded(
         &self,
         assembly: &str,
         type_name: &str,
         method: &str,
         param_count: i32,
-        first_param: Option<&str>,
+        leading_parameter_types: &[&str],
     ) -> Result<*const c_void> {
+        let leading = joined_type_names(leading_parameter_types);
         let key = MethodKey {
-            first_param: first_param.map(str::to_string),
+            leading_parameter_types: leading.clone(),
             ..MethodKey::new(
                 MethodLookup::ByArity { param_count },
                 assembly,
@@ -124,23 +138,24 @@ impl CoreClr {
             let type_name_w = wide(type_name);
             let method_w = wide(method);
             let asm_w = wide(assembly);
-            let first_param_w = first_param.map(wide);
+            let leading_w = (!leading.is_empty()).then(|| wide(&leading));
             let pointer = unsafe {
                 (self.loader()?.find_method_from_loaded)(
                     type_name_w.as_ptr(),
                     method_w.as_ptr(),
                     asm_w.as_ptr(),
                     param_count,
-                    first_param_w
-                        .as_ref()
-                        .map_or(std::ptr::null(), |w| w.as_ptr()),
+                    leading_w.as_ref().map_or(std::ptr::null(), |w| w.as_ptr()),
                 )
             };
             if pointer.is_null() {
-                let first = first_param.map_or(String::new(), |p| format!(", first {p}"));
                 return Err(Error::NotFound(format!(
-                    "method {}::{}({} params{}) in loaded assembly \"{}\"",
-                    type_name, method, param_count, first, assembly
+                    "method {}::{}({} params; {}) in loaded assembly \"{}\"",
+                    type_name,
+                    method,
+                    param_count,
+                    leading_parameter_types.join(", "),
+                    assembly
                 )));
             }
             Ok(pointer)

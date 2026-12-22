@@ -508,7 +508,7 @@ impl crate::backend::RuntimeBackend for CoreClr {
             &full_name,
             method,
             param_count,
-            None,
+            &[],
         )
     }
 
@@ -519,7 +519,7 @@ impl crate::backend::RuntimeBackend for CoreClr {
         method: &str,
         param_count: i32,
     ) -> Result<*const c_void> {
-        self.find_method_from_loaded(assembly, type_name, method, param_count, None)
+        self.find_method_from_loaded(assembly, type_name, method, param_count, &[])
     }
 
     fn find_method_by_parameter_types(
@@ -530,24 +530,17 @@ impl crate::backend::RuntimeBackend for CoreClr {
         param_count: i32,
         leading_parameter_types: &[&str],
     ) -> Result<*const c_void> {
-        match leading_parameter_types {
-            [] => self.find_method_from_loaded(assembly, type_name, method, param_count, None),
-            [first] => {
-                self.find_method_from_loaded(assembly, type_name, method, param_count, Some(first))
-            }
-            _ => Err(Error::UnsupportedOnBackend {
-                backend: crate::Backend::CoreClr,
-                op: "matching methods by more than the first parameter type",
-            }),
-        }
+        self.find_method_from_loaded(
+            assembly,
+            type_name,
+            method,
+            param_count,
+            leading_parameter_types,
+        )
     }
 
     fn new_managed_string(&self, value: &str) -> Result<usize> {
         self.alloc_string(value)
-    }
-
-    fn read_managed_string(&self, object: usize) -> Result<Option<String>> {
-        Ok(self.read_string(object))
     }
 
     fn suppress_gc(&self, budget: i64) -> Result<bool> {

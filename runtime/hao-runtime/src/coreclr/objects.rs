@@ -116,23 +116,4 @@ impl CoreClr {
         }
         Ok(object)
     }
-
-    /// Reads a managed `System.String` at `addr` into a Rust [`String`], or
-    /// `None` for the null reference. `addr` must be a live `System.String`.
-    ///
-    /// The CoreCLR string layout on 64-bit is `[MethodTable:8][length:i32 @ +8]
-    /// [chars:u16... @ +12]`.
-    pub fn read_string(&self, addr: usize) -> Option<String> {
-        if addr == 0 {
-            return None;
-        }
-        let len = unsafe { std::ptr::read((addr + 8) as *const i32) };
-        if len < 0 {
-            return None;
-        }
-        let len = len as usize;
-        let chars = (addr + 12) as *const u16;
-        let slice = unsafe { std::slice::from_raw_parts(chars, len) };
-        Some(String::from_utf16_lossy(slice))
-    }
 }

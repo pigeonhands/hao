@@ -125,14 +125,7 @@ pub(crate) trait RuntimeBackend: Send + Sync {
     }
 
     /// Allocates a `System.String`, returning its address.
-    fn new_managed_string(&self, _value: &str) -> Result<usize> {
-        Err(self.unsupported("new_managed_string"))
-    }
-
-    /// Reads the `System.String` at `object`, `None` for null.
-    fn read_managed_string(&self, _object: usize) -> Result<Option<String>> {
-        Err(self.unsupported("read_managed_string"))
-    }
+    fn new_managed_string(&self, value: &str) -> Result<usize>;
 
     /// Asks for no collection during the next `budget` bytes of allocation.
     /// `false` when the runtime has no such region.
