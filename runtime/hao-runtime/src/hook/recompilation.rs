@@ -19,11 +19,12 @@
 //! warning is logged, and hooks work until their method is recompiled.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     ffi::c_void,
     ptr::NonNull,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Mutex, OnceLock,
     },
     time::{Duration, Instant},
@@ -59,6 +60,10 @@ struct Watch {
 }
 
 static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
+
+/// Whether a test compilation is awaited ([`Watch::expected`] is set), for
+/// [`decide`] to read without the lock.
+static EXPECTING: AtomicBool = AtomicBool::new(false);
 
 fn with_watch<T>(use_watch: impl FnOnce(&mut Watch) -> T) -> T {
     let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
@@ -105,15 +110,21 @@ impl Drop for KeepCode {
 ///
 /// Runs on every thread that compiles a method, before the JIT.
 extern "C" fn decide(method_info: *const usize) -> u32 {
+    // Nearly every compilation is a method's first, on the thread that calls
+    // it: nothing to refuse and nothing to note, so nothing is read or locked.
+    let on_worker = on_recompilation_thread();
+    if !on_worker && !EXPECTING.load(Ordering::SeqCst) {
+        return COMPILE;
+    }
     // The first compilation through an unknown layout ends up here too.
     if check_readable(method_info as usize, size_of::<usize>()).is_err() {
         return COMPILE;
     }
     let method = unsafe { method_info.read_unaligned() };
-    let on_worker = is_recompilation_thread();
     with_watch(|watch| {
         if watch.expected == Some((std::thread::current().id(), method)) {
             watch.expected = None;
+            EXPECTING.store(false, Ordering::SeqCst);
         }
         if !on_worker {
             return COMPILE;
@@ -187,7 +198,22 @@ unsafe extern "C" fn compile_method() {
     )
 }
 
-/// Whether the calling thread is the runtime's recompilation thread.
+/// Whether the calling thread is the runtime's recompilation thread, asked of
+/// the system once per thread: the runtime names that thread as it starts it.
+fn on_recompilation_thread() -> bool {
+    thread_local! {
+        static ON_RECOMPILATION_THREAD: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+    ON_RECOMPILATION_THREAD.with(|known| {
+        known.get().unwrap_or_else(|| {
+            let is_worker = is_recompilation_thread();
+            known.set(Some(is_worker));
+            is_worker
+        })
+    })
+}
+
+/// Whether the calling thread has the recompilation thread's name.
 #[cfg(unix)]
 fn is_recompilation_thread() -> bool {
     let mut name = [0u8; 64];
@@ -277,10 +303,16 @@ fn install(
     unsafe { hook.apply_hook() }.map_err(|e| Error::Other(format!("hooking the JIT: {e:?}")))?;
 
     let expect = |method| {
-        with_watch(|watch| watch.expected = Some((std::thread::current().id(), method)));
+        with_watch(|watch| {
+            watch.expected = Some((std::thread::current().id(), method));
+            EXPECTING.store(true, Ordering::SeqCst);
+        });
     };
     let compiled = compile_test_method(&expect);
-    let seen = with_watch(|watch| watch.expected.take().is_none());
+    let seen = with_watch(|watch| {
+        EXPECTING.store(false, Ordering::SeqCst);
+        watch.expected.take().is_none()
+    });
     if compiled.is_err() || !seen {
         // Another thread can be inside the replaced function; its code and
         // `COMPILE_METHOD` stay.
@@ -325,6 +357,16 @@ mod tests {
         assert_eq!(on_worker(hooked), REFUSED, "still hooked once");
         drop(second);
         assert_eq!(on_worker(hooked), COMPILE);
+    }
+
+    #[test]
+    fn a_compilation_off_the_recompilation_thread_waits_for_nothing() {
+        let held = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(decide_for(0x30)));
+        let decided = receiver.recv_timeout(Duration::from_secs(5));
+        drop(held);
+        assert_eq!(decided, Ok(COMPILE), "the compilation waited for the lock");
     }
 
     #[test]
