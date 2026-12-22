@@ -40,15 +40,15 @@ macro_rules! for_each_metadata_table {
             0x02 TypeDef                TypeDef                type_def                 TypeDefTableRow                TypeDefTableOffset
                 [write type_def_rows type_def_rows_mut] "TypeDef: types defined in this module.",
             0x03 FieldPtr               FieldPtr               field_ptr                FieldPtrTableRow               FieldPtrTableOffset
-                [read_only] "FieldPtr: field indirection, in unoptimized `#-` metadata only.",
+                [write field_ptr_rows field_ptr_rows_mut] "FieldPtr: field indirection, in unoptimized `#-` metadata only.",
             0x04 Field                  Field                  field                    FieldTableRow                  FieldTableOffset
                 [write field_rows field_rows_mut] "Field: fields defined in this module.",
             0x05 MethodPtr              MethodPtr              method_ptr               MethodPtrTableRow              MethodPtrTableOffset
-                [read_only] "MethodPtr: method indirection, in unoptimized `#-` metadata only.",
+                [write method_ptr_rows method_ptr_rows_mut] "MethodPtr: method indirection, in unoptimized `#-` metadata only.",
             0x06 Method                 Method                 method                   MethodTableRow                 MethodTableOffset
                 [write method_rows method_rows_mut] "MethodDef: methods defined in this module.",
             0x07 ParamPtr               ParamPtr               param_ptr                ParamPtrTableRow               ParamPtrTableOffset
-                [read_only] "ParamPtr: parameter indirection, in unoptimized `#-` metadata only.",
+                [write param_ptr_rows param_ptr_rows_mut] "ParamPtr: parameter indirection, in unoptimized `#-` metadata only.",
             0x08 Param                  Param                  param                    ParamTableRow                  ParamTableOffset
                 [write param_rows param_rows_mut] "Param: parameter names and flags.",
             0x09 InterfaceImpl          InterfaceImpl          interface_impl           InterfaceImplTableRow          InterfaceImplTableOffset
@@ -72,13 +72,13 @@ macro_rules! for_each_metadata_table {
             0x12 EventMap               EventMap               event_map                EventMapTableRow               EventMapTableOffset
                 [write event_map_rows event_map_rows_mut] "EventMap: which events each type owns.",
             0x13 EventPtr               EventPtr               event_ptr                EventPtrTableRow               EventPtrTableOffset
-                [read_only] "EventPtr: event indirection, in unoptimized `#-` metadata only.",
+                [write event_ptr_rows event_ptr_rows_mut] "EventPtr: event indirection, in unoptimized `#-` metadata only.",
             0x14 Event                  Event                  event                    EventTableRow                  EventTableOffset
                 [write event_rows event_rows_mut] "Event: events.",
             0x15 PropertyMap            PropertyMap            property_map             PropertyMapTableRow            PropertyMapTableOffset
                 [write property_map_rows property_map_rows_mut] "PropertyMap: which properties each type owns.",
             0x16 PropertyPtr            PropertyPtr            property_ptr             PropertyPtrTableRow            PropertyPtrTableOffset
-                [read_only] "PropertyPtr: property indirection, in unoptimized `#-` metadata only.",
+                [write property_ptr_rows property_ptr_rows_mut] "PropertyPtr: property indirection, in unoptimized `#-` metadata only.",
             0x17 Property               Property               property                 PropertyTableRow               PropertyTableOffset
                 [write property_rows property_rows_mut] "Property: properties.",
             0x18 MethodSemantics        MethodSemantics        method_semantics         MethodSemanticsTableRow        MethodSemanticsTableOffset
@@ -203,10 +203,11 @@ macro_rules! table_kinds {
         /// [`MetadataEdit`](crate::dotnet::MetadataEdit) seam (to duplicate its
         /// last row or override its advertised row count).
         ///
-        /// hao writes the ECMA-335 tables a module needs. The others (the `Ptr`
-        /// indirection tables, Edit and Continue, the unused processor and OS
-        /// tables, and the Portable PDB tables) it only reads, so a
-        /// `MetadataEdit` sees no rows in them.
+        /// hao writes the ECMA-335 tables a module needs. The `Ptr`
+        /// indirection tables are written too, but stay empty unless a
+        /// `MetadataEdit` adds rows to them. The others (Edit and Continue,
+        /// the unused processor and OS tables, and the Portable PDB tables)
+        /// it only reads, so a `MetadataEdit` sees no rows in them.
         ///
         /// This enum is `#[non_exhaustive]`: new tables may be added.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

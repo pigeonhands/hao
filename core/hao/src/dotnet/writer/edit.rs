@@ -121,13 +121,9 @@ impl Rows {
             GenericParamConstraint => sorted_order(&self.generic_param_constraint, |r| r.owner.0),
             Module | TypeRef | TypeDef | Field | Method | Param | MemberRef | StandAloneSig
             | EventMap | Event | PropertyMap | Property | ModuleRef | TypeSpec | Assembly
-            | AssemblyRef | File | ExportedType | ManifestResource | MethodSpec => return false,
-            FieldPtr
-            | MethodPtr
-            | ParamPtr
-            | EventPtr
-            | PropertyPtr
-            | EncLog
+            | AssemblyRef | File | ExportedType | ManifestResource | MethodSpec | FieldPtr
+            | MethodPtr | ParamPtr | EventPtr | PropertyPtr => return false,
+            EncLog
             | EncMap
             | AssemblyProcessor
             | AssemblyOs

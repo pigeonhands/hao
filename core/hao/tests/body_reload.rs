@@ -3,7 +3,7 @@
 
 use hao::dotnet::{
     il::{Document, SourceSpan},
-    WriterOptions,
+    MetadataEdit, MethodPtrTableRow, MethodTableOffset, WriterHook, WriterOptions,
 };
 use hao::prelude::{well_known::SystemType, *};
 
@@ -146,4 +146,46 @@ fn attach_pdb_ignores_rids_changed_after_loading() {
     };
     assert_eq!(document(&target), "Target.cs");
     assert_eq!(document(&caller), "Caller.cs");
+}
+
+/// Lists the MethodDef rows in reverse through a MethodPtr table, as
+/// unoptimized metadata may.
+struct ReversedMethodPtr;
+
+impl WriterHook for ReversedMethodPtr {
+    fn on_metadata(&mut self, md: &mut MetadataEdit) -> hao::error::Result<()> {
+        let methods = md.method_rows().len() as u32;
+        *md.method_ptr_rows_mut() = (1..=methods)
+            .rev()
+            .map(|rid| MethodPtrTableRow {
+                method: MethodTableOffset::new(rid),
+            })
+            .collect();
+        Ok(())
+    }
+}
+
+#[test]
+fn reload_reads_each_method_from_its_own_row_behind_a_method_ptr_table() {
+    let bytes = calls_module()
+        .write_with_hook(&mut ReversedMethodPtr)
+        .unwrap();
+    let first_opcode = |m: &Entry<Method>| m.get().body.as_ref().unwrap().instructions[0].opcode;
+
+    let eager = Module::from_bytes(&bytes).unwrap();
+    assert_eq!(first_opcode(&method(&eager, "Target")), OpCode::Ldc_I4_1);
+    assert_eq!(first_opcode(&method(&eager, "Caller")), OpCode::Call);
+
+    let lazy = Module::from_bytes_with_options(
+        &bytes,
+        ModuleLoadOptions::default().with_skip_method_bodies(true),
+    )
+    .unwrap();
+    let (target, caller) = (method(&lazy, "Target"), method(&lazy, "Caller"));
+    assert!(lazy.load_body(&target).unwrap());
+    assert_eq!(first_opcode(&target), OpCode::Ldc_I4_1);
+    assert!(caller.get().body.is_none());
+    assert_eq!(lazy.load_all_bodies().unwrap(), 1);
+    assert_eq!(first_opcode(&caller), OpCode::Call);
+    assert!(call_target(&caller).ptr_eq(&target));
 }

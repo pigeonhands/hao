@@ -11,9 +11,12 @@ use crate::{
     dotnet::{
         entries::*,
         il::{BodyReader, BodyResolver, MemberToken, MethodBody},
-        md::streams::{
-            tables_stream::{coded_tokens::*, metadata::TableLocations, *},
-            MetadataStreams,
+        md::{
+            streams::{
+                tables_stream::{coded_tokens::*, metadata::TableLocations, *},
+                MetadataStreams,
+            },
+            MDToken,
         },
         metadata::Metadata,
         signature::{SignatureReader, StandAloneSig, TokenResolver, TypeSig},
@@ -253,35 +256,15 @@ impl<'a> Loader<'a> {
         })
     }
 
-    /// Method-body RVAs indexed by logical MethodDef rid (`vec[rid - 1]`),
-    /// following the MethodPtr indirection of uncompressed metadata.
-    fn method_rvas_by_rid(&self) -> Result<Vec<u32>> {
-        let l = self.locations;
-        let rows: Vec<MethodTableRow> = self.rows(l.method)?;
-        let ptr: Vec<MethodPtrTableRow> = self.rows(l.method_ptr)?;
-        let count = if ptr.is_empty() {
-            rows.len()
-        } else {
-            ptr.len()
-        };
-        let mut rvas = vec![0u32; count];
-        if ptr.is_empty() {
-            for (i, row) in rows.iter().enumerate() {
-                rvas[i] = row.rva;
-            }
-        } else {
-            for (logical, slot) in ptr.iter().zip(rvas.iter_mut()) {
-                if let Some(row) = (logical.method.0 as usize)
-                    .checked_sub(1)
-                    .and_then(|i| rows.get(i))
-                {
-                    *slot = row.rva;
-                }
-            }
-        }
-        Ok(rvas)
+    /// Method-body RVAs aligned with `self.t.methods`: one per MethodDef row,
+    /// in row order. Entries and IL tokens name MethodDef rows directly; a
+    /// MethodPtr table only reorders the method lists of types.
+    fn method_rvas(&self) -> Result<Vec<u32>> {
+        let rows: Vec<MethodTableRow> = self.rows(self.locations.method)?;
+        Ok(rows.iter().map(|row| row.rva).collect())
     }
 
+    /// Whether `method` has an IL body to read: IL code that isn't abstract.
     fn is_il_body(method: &Entry<Method>) -> bool {
         let m = method.get();
         m.impl_flags & MethodImplFlags::CodeTypeMask == MethodImplFlags::IL
@@ -310,7 +293,7 @@ impl<'a> Loader<'a> {
         let Some(index) = self.t.methods.iter().position(|m| m.ptr_eq(method)) else {
             return Ok(false);
         };
-        let rvas = self.method_rvas_by_rid()?;
+        let rvas = self.method_rvas()?;
         let rva = Self::rva_for(&rvas, index as u32 + 1);
         if rva == 0 || !Self::is_il_body(method) {
             return Ok(false);
@@ -327,7 +310,7 @@ impl<'a> Loader<'a> {
         &self,
         current_methods: &std::collections::HashSet<usize>,
     ) -> Result<usize> {
-        let rvas = self.method_rvas_by_rid()?;
+        let rvas = self.method_rvas()?;
         let mut count = 0;
         for (index, method) in self.t.methods.iter().enumerate() {
             if !current_methods.contains(&method.key())
@@ -442,20 +425,10 @@ impl<'a> Loader<'a> {
             return Ok(());
         }
         for (method, rva) in self.t.methods.iter().zip(rvas) {
-            let is_il = {
-                let m = method.get();
-                m.impl_flags & MethodImplFlags::CodeTypeMask == MethodImplFlags::IL
-                    && !m.flags.contains(MethodFlags::Abstract)
-            };
-            if *rva == 0 || !is_il {
+            if *rva == 0 || !Self::is_il_body(method) {
                 continue;
             }
-            let data = self
-                .md
-                .pe_image
-                .create_reader(*rva, None)?
-                .remaining_slice();
-            let body = BodyReader::new(data, self).read()?;
+            let body = self.read_body_at(*rva)?;
             method.get_mut().body = Some(body);
         }
         Ok(())
@@ -463,11 +436,13 @@ impl<'a> Loader<'a> {
 
     fn entry_point(&self) -> Result<Option<Entry<Method>>> {
         let cor20 = &self.md.cor20_header;
-        let token = cor20.entrypoint_token_or_rva;
-        if cor20.flags.contains(Cor20Flags::NATIVE_ENTRYPOINT) || token >> 24 != 0x06 {
+        let token = MDToken::from(cor20.entrypoint_token_or_rva);
+        if cor20.flags.contains(Cor20Flags::NATIVE_ENTRYPOINT)
+            || token.table() != MDToken::METHOD_DEF
+        {
             return Ok(None);
         }
-        get_opt(&self.t.methods, token & 0x00FF_FFFF, "Method")
+        get_opt(&self.t.methods, token.rid(), "Method")
     }
 }
 
@@ -532,36 +507,40 @@ impl TokenResolver for Loader<'_> {
 
 impl BodyResolver for Loader<'_> {
     fn member_token(&self, token: u32) -> Result<MemberToken> {
-        let rid = token & 0x00FF_FFFF;
+        let rid = MDToken::from(token).rid();
         let t = &self.t;
-        Ok(match token >> 24 {
-            0x01 => MemberToken::TypeRef(get(&t.type_refs, rid, "TypeRef")?),
-            0x02 => MemberToken::TypeDef(get(&t.type_defs, rid, "TypeDef")?),
-            0x04 => MemberToken::Field(get(&t.fields, rid, "Field")?),
-            0x06 => MemberToken::Method(get(&t.methods, rid, "Method")?),
-            0x0A => MemberToken::MemberRef(get(&t.member_refs, rid, "MemberRef")?),
-            0x1B => MemberToken::TypeSpec(get(&t.type_specs, rid, "TypeSpec")?),
-            0x2B => MemberToken::MethodSpec(get(&t.method_specs, rid, "MethodSpec")?),
+        Ok(match MDToken::from(token).table() {
+            MDToken::TYPE_REF => MemberToken::TypeRef(get(&t.type_refs, rid, "TypeRef")?),
+            MDToken::TYPE_DEF => MemberToken::TypeDef(get(&t.type_defs, rid, "TypeDef")?),
+            MDToken::FIELD => MemberToken::Field(get(&t.fields, rid, "Field")?),
+            MDToken::METHOD_DEF => MemberToken::Method(get(&t.methods, rid, "Method")?),
+            MDToken::MEMBER_REF => MemberToken::MemberRef(get(&t.member_refs, rid, "MemberRef")?),
+            MDToken::TYPE_SPEC => MemberToken::TypeSpec(get(&t.type_specs, rid, "TypeSpec")?),
+            MDToken::METHOD_SPEC => {
+                MemberToken::MethodSpec(get(&t.method_specs, rid, "MethodSpec")?)
+            }
+            // No other table holds a type, field or method.
             _ => return Err(HaoError::InvalidToken(token)),
         })
     }
 
     fn user_string(&self, token: u32) -> Result<Vec<u16>> {
-        if token >> 24 != 0x70 {
+        if MDToken::from(token).table() != MDToken::USER_STRING {
             return Err(HaoError::InvalidToken(token));
         }
         self.streams
             .user_strings_stream
             .as_ref()
             .ok_or(HaoError::BadImageFormat("No user strings stream (#US)"))?
-            .read_utf16(token & 0x00FF_FFFF)
+            .read_utf16(MDToken::from(token).rid())
     }
 
     fn stand_alone_sig(&self, token: u32) -> Result<StandAloneSig> {
-        if token >> 24 != 0x11 {
+        if MDToken::from(token).table() != MDToken::STAND_ALONE_SIG {
             return Err(HaoError::InvalidToken(token));
         }
-        let offset = (token & 0x00FF_FFFF)
+        let offset = MDToken::from(token)
+            .rid()
             .checked_sub(1)
             .and_then(|i| self.t.stand_alone_sigs.get(i as usize))
             .ok_or(HaoError::InvalidToken(token))?;
