@@ -139,3 +139,96 @@ fn importing_a_reference_back_to_this_module_uses_the_definition() {
         "no reference from App to itself"
     );
 }
+
+/// A type `NS.Holder` with `static object Echo(object)` and `static int Count`.
+fn holder_module(assembly: &str) -> (Module, Entry<TypeDef>) {
+    let mut module = Module::new(assembly, ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let holder = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "NS",
+        "Holder",
+        Some(object.clone()),
+    ));
+    let object = TypeSig::Class(object);
+    holder.add_method(Method::public_static(
+        "Echo",
+        MethodSig::new_static(object.clone(), vec![object]),
+    ));
+    holder.add_field(Field::public_static(
+        "Count",
+        FieldSig { ty: TypeSig::INT32 },
+    ));
+    (module, holder)
+}
+
+#[test]
+fn import_method_on_a_definition_compares_signatures_by_what_they_name() {
+    let (mut module, holder) = holder_module("Structural");
+    // A second reference to System.Object: equal by name, a different entry.
+    let other_object = TypeSig::Class(TypeDefOrRef::TypeRef(Entry::new(TypeRef {
+        scope: module.corlib().map(ResolutionScope::AssemblyRef),
+        namespace: "System".into(),
+        name: "Object".into(),
+        custom_attributes: Vec::new(),
+    })));
+    let found = module
+        .import_method_on(
+            &TypeDefOrRef::TypeDef(holder.clone()),
+            "Echo",
+            MethodSig::new_static(other_object.clone(), vec![other_object]),
+        )
+        .unwrap();
+    assert_eq!(
+        found,
+        MemberToken::Method(holder.get().find_method("Echo").unwrap())
+    );
+}
+
+#[test]
+fn import_field_on_a_definition_checks_the_signature() {
+    let (mut module, holder) = holder_module("Fields");
+    let holder_type = TypeDefOrRef::TypeDef(holder.clone());
+    let found = module
+        .import_field_on(&holder_type, "Count", FieldSig { ty: TypeSig::INT32 })
+        .unwrap();
+    assert_eq!(
+        found,
+        MemberToken::Field(holder.get().find_field("Count").unwrap())
+    );
+    assert!(module
+        .import_field_on(
+            &holder_type,
+            "Count",
+            FieldSig {
+                ty: TypeSig::STRING
+            }
+        )
+        .is_err());
+}
+
+#[test]
+fn importing_a_field_of_this_modules_own_assembly_uses_the_definition() {
+    let (mut module, holder) = holder_module("Shared");
+    let (source, source_holder) = holder_module("Shared");
+    let source_field = source_holder.get().find_field("Count").unwrap();
+    assert_eq!(
+        module.import_foreign_field(&source_field, &source).unwrap(),
+        MemberToken::Field(holder.get().find_field("Count").unwrap())
+    );
+}
+
+#[test]
+fn importing_a_field_of_a_generic_type_is_an_error() {
+    let mut module = Module::new("Importer", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let (source, source_holder) = holder_module("Generic");
+    source_holder
+        .get_mut()
+        .generic_params
+        .push(Entry::new(GenericParam {
+            name: "T".into(),
+            ..Default::default()
+        }));
+    let source_field = source_holder.get().find_field("Count").unwrap();
+    assert!(module.import_foreign_field(&source_field, &source).is_err());
+}

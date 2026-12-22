@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     dotnet::{
         il::MemberToken,
-        signature::{FieldSig, MemberRefSig, MethodSig, TypeSig},
+        signature::{FieldSig, MemberRefSig, MethodSig, SigComparer, TypeSig},
     },
     error::{HaoError, Result},
 };
@@ -35,7 +35,11 @@ impl Module {
     }
 
     /// Like [`Module::import_method`] for a type you already have, such as one from
-    /// [`Module::import_type_from`] or a generic instance [`TypeSpec`].
+    /// [`Module::import_type_from`] or a generic instance [`TypeSpec`]: the
+    /// method itself when `ty` is defined here, else a method `MemberRef` on
+    /// `ty`. A definition's methods are matched by name and by what the
+    /// signature names (see [`SigComparer`]), so two references to one type
+    /// compare equal.
     pub fn import_method_on(
         &mut self,
         ty: &TypeDefOrRef,
@@ -47,7 +51,10 @@ impl Module {
                 .get()
                 .methods
                 .iter()
-                .find(|m| m.get().name == name && m.get().signature == signature)
+                .find(|m| {
+                    let m = m.get();
+                    m.name == name && SigComparer::new().eq_method_sig(&m.signature, &signature)
+                })
                 .cloned()
                 .map(MemberToken::Method)
                 .ok_or_else(|| {
@@ -200,7 +207,9 @@ impl Module {
 
     /// Like [`Module::import_field`] for a type you already have, such as a
     /// nested type's reference or a generic instance [`TypeSpec`]: the field
-    /// itself when `ty` is defined here, else a field `MemberRef` on `ty`.
+    /// itself when `ty` is defined here, else a field `MemberRef` on `ty`. A
+    /// definition's fields are matched by name and by the type `signature`
+    /// names.
     pub fn import_field_on(
         &mut self,
         ty: &TypeDefOrRef,
@@ -210,9 +219,17 @@ impl Module {
         match ty {
             TypeDefOrRef::TypeDef(def) => def
                 .get()
-                .find_field(name)
+                .fields
+                .iter()
+                .find(|f| {
+                    let f = f.get();
+                    f.name == name && SigComparer::new().eq_field_sig(&f.signature, &signature)
+                })
+                .cloned()
                 .map(MemberToken::Field)
-                .ok_or_else(|| not_found(format!("no {}::{}", ty.full_name(), name))),
+                .ok_or_else(|| {
+                    not_found(format!("no {}::{} with that type", ty.full_name(), name))
+                }),
             parent => Ok(MemberToken::MemberRef(self.import_member_ref(
                 parent.clone(),
                 name,

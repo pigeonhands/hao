@@ -263,7 +263,8 @@ impl Module {
         self.import_method_on(&parent, &name, signature)
     }
 
-    /// A reference to `field`, which is defined in `source`.
+    /// A reference to `field`, which is defined in `source`; this module's own
+    /// field when `source` names a type of this module's assembly.
     pub fn import_foreign_field(
         &mut self,
         field: &Entry<Field>,
@@ -279,13 +280,15 @@ impl Module {
         };
         let declaring =
             declaring.ok_or_else(|| HaoError::Import(format!("{} has no declaring type", name)))?;
+        if !declaring.get().generic_params.is_empty() {
+            return Err(HaoError::Import(format!(
+                "fields of generic types aren't supported ({})",
+                declaring.get().full_name()
+            )));
+        }
         let parent = self.import_foreign_type(&TypeDefOrRef::TypeDef(declaring), source)?;
         let ty = self.import_foreign_signature(&signature.ty, source)?;
-        Ok(MemberToken::MemberRef(self.import_member_ref(
-            parent,
-            &name,
-            MemberRefSig::Field(FieldSig { ty }),
-        )))
+        self.import_field_on(&parent, &name, FieldSig { ty })
     }
 
     /// Deep-imports a custom attribute that belongs to `source` so it can be
