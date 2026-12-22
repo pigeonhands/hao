@@ -28,13 +28,19 @@ pub const DEFAULT_MAX_TABLE_ROWS: u32 = 0x0100_0000;
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct ModuleLoadOptions {
-    /// Fail to load when a field initializer's size can't be determined (an
-    /// external value type in the last `FieldRVA` entry) instead of skipping it.
+    /// Fail to load when a field initializer can't be read instead of
+    /// skipping it: its size can't be determined (an external value type in
+    /// the last `FieldRVA` entry), or its RVA lies outside the image.
     ///
     /// Default `false`: such an initializer is skipped (its `initial_value`
-    /// stays `None`) so the module still opens. Set `true` to restore the hard
-    /// `BadImageFormat` error.
+    /// stays `None`) so the module still opens. Set `true` to fail instead.
     pub strict_field_rva: bool,
+    /// Fail to load when an embedded resource's offset lies outside the
+    /// image's resources.
+    ///
+    /// Default `false`: such a resource is kept with empty data so the module
+    /// still opens. Set `true` to fail instead.
+    pub strict_resources: bool,
     /// Skip decoding method bodies, leaving every [`Method::body`](crate::dotnet::entries::Method::body)
     /// `None` while all other metadata (types, methods, signatures) is loaded.
     ///
@@ -61,6 +67,7 @@ impl Default for ModuleLoadOptions {
     fn default() -> Self {
         Self {
             strict_field_rva: false,
+            strict_resources: false,
             skip_method_bodies: false,
             max_table_rows: Some(DEFAULT_MAX_TABLE_ROWS),
             metadata: MetadataLoadOptions::default(),
@@ -103,6 +110,12 @@ impl ModuleLoadOptions {
     /// Sets [`strict_field_rva`](Self::strict_field_rva), returning `self`.
     pub fn with_strict_field_rva(mut self, strict_field_rva: bool) -> Self {
         self.strict_field_rva = strict_field_rva;
+        self
+    }
+
+    /// Sets [`strict_resources`](Self::strict_resources), returning `self`.
+    pub fn with_strict_resources(mut self, strict_resources: bool) -> Self {
+        self.strict_resources = strict_resources;
         self
     }
 

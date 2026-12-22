@@ -297,7 +297,12 @@ impl Loader<'_> {
             // `read_virtual_slice` (not `create_reader`) so a FieldRVA pointing
             // into a section's zero-filled virtual tail — the virtual-segment
             // trick — reads back as zeroes instead of failing.
-            let data = self.md.pe_image.read_virtual_slice(row.rva, size)?;
+            let data = match self.md.pe_image.read_virtual_slice(row.rva, size) {
+                Ok(data) => data,
+                Err(error) if self.options.strict_field_rva => return Err(error),
+                // An RVA outside the image: leave the initializer unset too.
+                Err(_) => continue,
+            };
             field.get_mut().initial_value = Some(data);
         }
         Ok(())

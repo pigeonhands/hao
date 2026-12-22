@@ -4,8 +4,8 @@
 //! `WriterHook` that corrupts the tables after the module is laid out.
 
 use hao::dotnet::{
-    CodedToken, MetadataEdit, MetadataTable, NestedClassTableRow, ResolutionScopeToken,
-    TypeDefTableOffset, WriterHook, WriterOptions,
+    CodedToken, ManifestResourceFlags, MetadataEdit, MetadataTable, NestedClassTableRow,
+    ResolutionScopeToken, TypeDefTableOffset, WriterHook, WriterOptions,
 };
 use hao::prelude::{well_known::SystemType, *};
 
@@ -291,4 +291,58 @@ fn reloading_a_body_after_adding_entries_keeps_its_original_tokens() {
         }
         other => panic!("unexpected operand {other:?}"),
     }
+}
+
+/// An RVA no section of a written module reaches.
+const UNMAPPED_RVA: u32 = 0x7FFF_0000;
+
+#[test]
+fn an_unreadable_field_rva_is_skipped_unless_strict() {
+    let mut module = Module::new("Rva", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    let object = module.corlib_type(SystemType::Object).unwrap();
+    let holder = module.add_type(TypeDef::new(
+        TypeAttributes::Public,
+        "NS",
+        "Holder",
+        Some(object),
+    ));
+    let mut data = Field::new(
+        FieldFlags::Assembly | FieldFlags::Static | FieldFlags::HasFieldRVA,
+        "data",
+        FieldSig { ty: TypeSig::INT32 },
+    );
+    data.initial_value = Some(vec![1, 2, 3, 4]);
+    holder.add_field(data);
+    let bytes = write_with(&module, |md| {
+        md.field_rva_rows_mut()[0].rva = UNMAPPED_RVA;
+        Ok(())
+    });
+
+    let loaded = Module::from_bytes(&bytes).unwrap();
+    let field = loaded.find_field("NS.Holder", "data").unwrap();
+    assert!(field.get().initial_value.is_none());
+
+    let strict = ModuleLoadOptions::default().with_strict_field_rva(true);
+    assert!(Module::from_bytes_with_options(&bytes, strict).is_err());
+}
+
+#[test]
+fn an_unreadable_embedded_resource_is_left_empty_unless_strict() {
+    let mut module = Module::new("Res", ModuleKind::Dll, TargetRuntime::NetCore(9));
+    module.add_embedded_resource("first", ManifestResourceFlags::Public, b"one".to_vec());
+    module.add_embedded_resource("second", ManifestResourceFlags::Public, b"two".to_vec());
+    let bytes = write_with(&module, |md| {
+        md.manifest_resource_rows_mut()[0].offset = UNMAPPED_RVA;
+        Ok(())
+    });
+
+    let loaded = Module::from_bytes(&bytes).unwrap();
+    assert_eq!(loaded.embedded_resource("first").as_deref(), Some(&[][..]));
+    assert_eq!(
+        loaded.embedded_resource("second").as_deref(),
+        Some(&b"two"[..])
+    );
+
+    let strict = ModuleLoadOptions::default().with_strict_resources(true);
+    assert!(Module::from_bytes_with_options(&bytes, strict).is_err());
 }

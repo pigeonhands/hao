@@ -382,7 +382,11 @@ impl<'a> Loader<'a> {
                     implementation,
                     offset: row.offset,
                 },
-                None => ResourceData::Embedded(self.embedded_resource(row.offset)?),
+                None => ResourceData::Embedded(match self.embedded_resource(row.offset) {
+                    Ok(data) => data,
+                    Err(error) if self.options.strict_resources => return Err(error),
+                    Err(_) => Vec::new(),
+                }),
             };
             entry.replace(ManifestResource {
                 flags: row.flags,
