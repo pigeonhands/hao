@@ -76,7 +76,7 @@ enum CallResult {
 /// exception (its type's full name, a newline, its message) to `*thrown`.
 /// `*thrown` is left alone when describing the exception itself throws.
 struct InvokeHelper {
-    name: &'static str,
+    name: String,
     /// The `calli` is an instance call: the first argument is `this`. This puts
     /// a hidden return buffer after `this`, where an instance method expects it.
     instance: bool,
@@ -408,15 +408,15 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
             .collect::<Vec<_>>()
     };
     let this_and = |value: CallArg| vec![CallArg::Value(TypeSig::INT64), value];
-    let helper = |name, instance, args, result| InvokeHelper {
-        name,
+    let helper = |name: &str, instance, args, result| InvokeHelper {
+        name: name.to_owned(),
         instance,
         args,
         result,
         cooperative_twin: false,
     };
-    let with_twin = |name, args, result| InvokeHelper {
-        name,
+    let with_twin = |name: &str, args, result| InvokeHelper {
+        name: name.to_owned(),
         instance: false,
         args,
         result,
@@ -427,7 +427,7 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
         args[0] = CallArg::HandleTarget;
         args
     };
-    Ok(vec![
+    let mut helpers = vec![
         with_twin("InvokeI64", integers(), CallResult::Value(TypeSig::INT64)),
         with_twin("InvokeF64", integers(), CallResult::Value(TypeSig::FLOAT64)),
         with_twin("InvokeHandle", integers(), CallResult::Handle),
@@ -490,7 +490,58 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
             this_and(CallArg::Struct(float3)),
             CallResult::Nothing,
         ),
-    ])
+    ];
+    // A float after the integers is placed by its position on some calling
+    // conventions, so these pass exactly the integers the method takes: one
+    // helper per integer count.
+    for float in [FloatArgument::F32, FloatArgument::F64] {
+        for integer_count in 0..=MAX_INTEGERS_BEFORE_FLOAT {
+            let mut args: Vec<CallArg> = (0..integer_count)
+                .map(|_| CallArg::Value(TypeSig::INT64))
+                .collect();
+            args.push(CallArg::Value(float.type_sig()));
+            helpers.push(with_twin(
+                &float_argument_helper_name(float, integer_count),
+                args,
+                CallResult::Nothing,
+            ));
+        }
+    }
+    Ok(helpers)
+}
+
+/// The type of the trailing floating-point argument of an
+/// `InvokeVoid{F32,F64}After<n>` helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FloatArgument {
+    /// `float` (`System.Single`).
+    F32,
+    /// `double` (`System.Double`).
+    F64,
+}
+
+impl FloatArgument {
+    fn type_sig(self) -> TypeSig {
+        match self {
+            FloatArgument::F32 => TypeSig::FLOAT32,
+            FloatArgument::F64 => TypeSig::FLOAT64,
+        }
+    }
+}
+
+/// The most integer arguments an `InvokeVoid{F32,F64}After<n>` helper passes
+/// before the float.
+pub(crate) const MAX_INTEGERS_BEFORE_FLOAT: usize = 6;
+
+/// The name of the helper that calls a `void` method taking `integer_count`
+/// integer arguments and then one `float`: `InvokeVoidF32After2` for
+/// `void M(long, long, float)`. Its cooperative twin is `Coop` + this name.
+pub(crate) fn float_argument_helper_name(float: FloatArgument, integer_count: usize) -> String {
+    let float = match float {
+        FloatArgument::F32 => "F32",
+        FloatArgument::F64 => "F64",
+    };
+    format!("InvokeVoid{float}After{integer_count}")
 }
 
 // ---------------------------------------------------------------------------
@@ -516,7 +567,9 @@ fn invoke_helpers(module: &mut Module) -> hao::error::Result<Vec<InvokeHelper>> 
 ///   back as a `GCHandle` or a copied string, `InvokeOnHandle` passes the
 ///   target of a `GCHandle` as the first argument, and
 ///   `InvokeOnHandleReturningHandle` and `InvokeOnHandleReturningString` do
-///   both.
+///   both. `InvokeVoidF32After<n>` and `InvokeVoidF64After<n>` (`n` from 0 to
+///   6) call a `void` method taking `n` integers and then one `float` or
+///   `double`.
 /// - `void FreeHandle(IntPtr handle)` — frees such a `GCHandle`.
 pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
     let build = || -> hao::error::Result<Vec<u8>> {
@@ -881,7 +934,7 @@ pub fn loader_assembly(major: u16) -> Result<Vec<u8>> {
         }?;
         for helper in &helpers {
             loader.add_method(
-                Method::public_static(helper.name, helper.signature())
+                Method::public_static(helper.name.as_str(), helper.signature())
                     .with_attribute(unmanaged_callers_only.clone())
                     .with_body(helper.body(&thrown)),
             );

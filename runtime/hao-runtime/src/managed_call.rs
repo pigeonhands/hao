@@ -90,11 +90,13 @@ impl Runtime {
         Ok(unsafe { crate::jit::call_native_float(ptr, args) }?)
     }
 
-    /// Prepares [`try_call_integers`](Self::try_call_integers) and
-    /// [`try_call_f64`](Self::try_call_f64) for use from a cooperative-mode
-    /// thread by JIT-compiling their managed `try`/`catch` wrappers now. Call
-    /// once off the hook thread (e.g. at init); a no-op on Mono and when there is
-    /// no CoreCLR. Idempotent.
+    /// Prepares [`try_call_integers`](Self::try_call_integers),
+    /// [`try_call_f64`](Self::try_call_f64),
+    /// [`try_call_void_f32`](Self::try_call_void_f32) and
+    /// [`try_call_void_f64`](Self::try_call_void_f64) for use from a
+    /// cooperative-mode thread by JIT-compiling their managed `try`/`catch`
+    /// wrappers now. Call once off the hook thread (e.g. at init); a no-op on
+    /// Mono and when there is no CoreCLR. Idempotent.
     pub fn warm_try_call(&self) -> Result<()> {
         #[cfg(feature = "coreclr")]
         if let Some(clr) = self.coreclr_backend() {

@@ -79,8 +79,9 @@ impl CoreClr {
     }
 
     /// JIT-compiles and caches the loader's `Coop*` helpers and `FreeHandle`, so
-    /// that [`try_call`](Self::try_call), [`try_call_float`](Self::try_call_float)
-    /// and the handle and string calls work from a cooperative-mode thread.
+    /// that [`try_call`](Self::try_call), [`try_call_float`](Self::try_call_float),
+    /// [`try_call_void_with_float`](Self::try_call_void_with_float) and the
+    /// handle and string calls work from a cooperative-mode thread.
     /// Resolution goes through the `[UnmanagedCallersOnly]` loader helpers, so
     /// this MUST be called off such a thread (e.g. at init, like
     /// [`warm_enumerate`](Self::warm_enumerate)). Idempotent.
@@ -97,6 +98,7 @@ impl CoreClr {
                 invoke_on_handle: entry("CoopInvokeOnHandle")?,
                 invoke_on_handle_returning_handle: entry("CoopInvokeOnHandleReturningHandle")?,
                 invoke_on_handle_returning_string: entry("CoopInvokeOnHandleReturningString")?,
+                void_with_float: self.cooperative_float_argument_helpers()?,
             });
         }
         self.free_handle_entry().map(drop)
@@ -299,7 +301,7 @@ fn call_integers_helper<R: Default>(
 /// The outcome of an `Invoke*` helper: its status is 0, or the `HResult` of the
 /// managed exception the call threw, which `thrown` then describes (and which
 /// is freed here).
-fn check_invoke(status: i32, thrown: Thrown) -> Result<()> {
+pub(super) fn check_invoke(status: i32, thrown: Thrown) -> Result<()> {
     if status == 0 {
         return Ok(());
     }

@@ -17,6 +17,8 @@
 //! | [`Runtime::method_pointer`], [`Runtime::find_method_from_loaded`] | any static method's compiled code, by name, parameter count or parameter types |
 //! | [`Runtime::call`] | a typed call over such a pointer, floats included |
 //! | [`Runtime::invoke`], [`Runtime::invoke_float`] | an untyped call with integer-sized arguments, reporting exceptions |
+//! | [`Runtime::try_call_integers`], [`Runtime::try_call_f64`] | the same call, reporting exceptions from a thread inside managed code too |
+//! | [`Runtime::try_call_void_f32`], [`Runtime::try_call_void_f64`] | such a call to a `void` method taking integer-sized arguments and then one `float` or `double` |
 //! | [`Runtime::call_returning_handle`], [`Runtime::call_returning_string`] | calls whose object or string result comes back rooted ([`ObjectHandle`]) or copied |
 //! | [`Runtime::call_on_handle`], [`Runtime::call_on_handle_returning_handle`], [`Runtime::call_on_handle_returning_string`] | calls on a rooted receiver, returning an integer, a rooted object or a copied string |
 //! | [`Binding`], [`bindings!`] | a method named once in a `static`, resolved on first use, with typed `call*` methods |
@@ -102,6 +104,7 @@ mod coreclr;
 mod declare_bindings;
 pub mod dispatch;
 mod error;
+mod float_argument_call;
 pub mod gc_mode;
 #[cfg(all(feature = "coreclr", target_arch = "x86_64"))]
 pub mod hook;

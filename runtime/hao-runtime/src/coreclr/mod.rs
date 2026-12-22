@@ -7,6 +7,7 @@
 mod fields;
 mod host;
 mod invoke;
+mod invoke_float_argument;
 mod lookup;
 mod method_cache;
 mod objects;
@@ -119,6 +120,8 @@ struct CooperativeHelpers {
     invoke_on_handle: usize,
     invoke_on_handle_returning_handle: usize,
     invoke_on_handle_returning_string: usize,
+    /// The `CoopInvokeVoid{F32,F64}After<n>` helpers.
+    void_with_float: invoke_float_argument::CooperativeFloatArgumentHelpers,
 }
 
 /// The `Hao.Loader` helpers, built and loaded on first use.
@@ -178,6 +181,9 @@ pub(crate) struct CoreClr {
     // The loader's helpers a cooperative-mode thread calls directly, JIT-compiled
     // and cached by `warm_try_call` off such a thread.
     cooperative: OnceLock<CooperativeHelpers>,
+    // The loader's `InvokeVoid{F32,F64}After<n>` helpers, each resolved on
+    // first use.
+    float_argument_helpers: invoke_float_argument::PreemptiveFloatArgumentHelpers,
     // `Hao.Loader::FreeHandle`, JIT-compiled and cached on first use.
     free_handle: OnceLock<usize>,
     // Native entry points found by the loader's reflection lookups. A prepared
@@ -207,6 +213,7 @@ impl CoreClr {
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
             cooperative: OnceLock::new(),
+            float_argument_helpers: Default::default(),
             free_handle: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]
@@ -241,6 +248,7 @@ impl CoreClr {
             enumerate: OnceLock::new(),
             alloc_string: OnceLock::new(),
             cooperative: OnceLock::new(),
+            float_argument_helpers: Default::default(),
             free_handle: OnceLock::new(),
             methods: MethodCache::default(),
             #[cfg(target_arch = "x86_64")]

@@ -296,6 +296,7 @@ operation.
 | `method_pointer`, `method_pointer_from_loaded`, `corlib_method_pointer` | yes | yes |
 | `find_method_from_loaded`, `_typed`, `_sig`; `Binding`, `bindings!` | yes | yes |
 | `call`, `invoke`, `invoke_float`, `Binding::call*` | yes, routed by GC mode | yes |
+| `try_call_integers`, `try_call_f64`, `try_call_void_f32`, `try_call_void_f64` | yes, routed by GC mode; an exception is an error in a raw detour too | a direct call, which does not catch an exception |
 | `call_returning_handle`, `call_returning_string`, `ObjectHandle` | yes | yes |
 | `call_on_handle`, `call_on_handle_returning_handle`, `call_on_handle_returning_string` | yes | yes |
 | `new_managed_string`, `read_managed_string` | yes | yes |
